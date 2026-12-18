@@ -1,30 +1,40 @@
 # Katabatic
 
-Katabatic schedules work across several spindrift Consumers on one host. It
-borrows spindrift's language wherever the concept is the same; this glossary
-holds only what katabatic adds or narrows.
+Katabatic schedules work across several Projects on one host. It borrows
+spindrift's language wherever the concept is the same; this glossary holds
+only what katabatic adds or narrows.
 
 ## Language
 
 **Katabatic**:
-The unattended driving loop one level above a spindrift Consumer: one process
-on one host that owns the only Slots there and fills them from every managed
-Consumer's work. Complementary to spindrift's own Daemon, which stays the
-choice for a single Consumer.
+The unattended driving loop one level above spindrift: one process on one
+host that owns the only Slots there and fills them from every Project's work.
+Complementary to spindrift's own Daemon, which stays the choice for a single
+Consumer flake.
 _Avoid_: super-daemon, meta-daemon, orchestrator (spindrift's in-box review
 role), supervisor.
 
+**Project**:
+One named thing Katabatic manages: an entry in its configuration that points
+at exactly one spindrift Consumer flake and carries whatever the host imposes
+on it. The name is its identity, so one Consumer flake under two names is two
+Projects. Distinct from the Consumer flake, which an operator writes and which
+exists whether or not Katabatic manages it, and from the Target repo, of which
+a Project may work several.
+_Avoid_: Consumer, managed Consumer, tenant, repo, spindrift flake (reads as
+spindrift's own flake), Jira project (a Tracker scope).
+
 **Slot**:
 One unit of host-wide dispatch concurrency, held by Katabatic and shared by
-every managed Consumer. A busy Slot holds exactly one child.
+every Project. A busy Slot holds exactly one Child.
 _Avoid_: worker, runner, per-project slot.
 
 **Child**:
 The single launcher invocation that fills a Slot, started on behalf of one
-Consumer. Katabatic supervises it; it never runs a Box itself.
+Project. Katabatic supervises it; it never runs a Box itself.
 _Avoid_: runner (spindrift's Box isolation seam), job, worker.
 
 **Runtime override**:
-The host operator's choice of Box runtime, imposed on a managed Consumer whose
-own flake declares a different one.
+The host operator's choice of Box runtime, imposed on a Project whose
+Consumer flake declares a different one.
 _Avoid_: runner override, runtime switch.
