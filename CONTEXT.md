@@ -29,6 +29,22 @@ One unit of host-wide dispatch concurrency, held by Katabatic and shared by
 every Project. A busy Slot holds exactly one Child.
 _Avoid_: worker, runner, per-project slot.
 
+**Pool**:
+All of Katabatic's Slots on the host, sized by one number the operator
+declares. There is exactly one, and no Project owns any part of it.
+_Avoid_: slot pool per project, fleet, capacity, `MAX_PARALLEL` (a Consumer
+flake's setting for a standalone run, which Katabatic ignores).
+
+**Weight**:
+A Project's relative claim on the Pool while Projects compete for Slots. It
+sets a share, never a reservation: an idle Project's share goes to the others.
+_Avoid_: priority (spindrift's issue labels), tier, quota.
+
+**Cap**:
+The most Children a Project may have running at once, however free the Pool
+is. Declared by the host operator, not by the Consumer flake.
+_Avoid_: limit, quota, `MAX_PARALLEL`, reservation.
+
 **Child**:
 The single launcher invocation that fills a Slot, started on behalf of one
 Project. Katabatic supervises it; it never runs a Box itself.
