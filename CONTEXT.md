@@ -24,6 +24,12 @@ a Project may work several.
 _Avoid_: Consumer, managed Consumer, tenant, repo, spindrift flake (reads as
 spindrift's own flake), Jira project (a Tracker scope).
 
+**Pin**:
+The commit of a Project's Consumer flake that Katabatic's lock file records.
+A Project runs at its Pin and nowhere else. Only the operator moves it, by
+updating the lock file; Katabatic never follows a Consumer flake by itself.
+_Avoid_: tip, revision (spindrift's stamp on a harness), version.
+
 **Slot**:
 One unit of host-wide dispatch concurrency, held by Katabatic and shared by
 every Project. A busy Slot holds exactly one Child.
