@@ -47,7 +47,9 @@ _Avoid_: limit, quota, `MAX_PARALLEL`, reservation.
 
 **Child**:
 The single launcher invocation that fills a Slot, started on behalf of one
-Project. Katabatic supervises it; it never runs a Box itself.
+Project. Katabatic supervises it; it never runs a Box itself. The shorter
+launcher invocations Katabatic makes for a Project without filling a Slot,
+such as asking for its Demand, are not Children.
 _Avoid_: runner (spindrift's Box isolation seam), job, worker.
 
 **Runtime override**:
