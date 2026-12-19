@@ -1,0 +1,13 @@
+result
+result-*
+
+# secrets
+harness.env
+
+# spindrift run state: logs, local issues, image fallback artifacts
+.spindrift/
+.spindrift-image.tar
+.spindrift-image-path
+
+.direnv/
+target/

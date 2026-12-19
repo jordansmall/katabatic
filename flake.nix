@@ -1,0 +1,79 @@
+{
+  description = "Katabatic — schedules work across several spindrift Consumers on one host";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    flake-parts.url = "github:hercules-ci/flake-parts";
+    spindrift.url = "github:jordansmall/spindrift";
+  };
+
+  outputs =
+    inputs@{
+      flake-parts,
+      spindrift,
+      ...
+    }:
+    let
+      # One list for both the Box image and the ci shell: a function of pkgs
+      # because the image re-instantiates nixpkgs for Linux.
+      toolchain = p: [
+        p.cargo
+        p.rustc
+        p.clippy
+        p.rustfmt
+      ];
+    in
+    flake-parts.lib.mkFlake { inherit inputs; } {
+      systems = [
+        "aarch64-darwin"
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+
+      imports = [ spindrift.flakeModules.default ];
+
+      perSystem =
+        { config, pkgs, ... }:
+        {
+          spindrift = {
+            forge.repoSlug = "jordansmall/katabatic";
+            infra.runtime = "bwrap";
+            infra.image.packages = toolchain;
+            # The Box enters `ci`, not `default`: `default` carries the
+            # spindrift CLI, which a Box would have to build before starting.
+            infra.devShell.name = "ci";
+            # Entering a devShell in the Box realises this flake's inputs and
+            # the shell derivation, which a read-only store refuses.
+            infra.nix.storeWritable = true;
+
+            agents.drivers.claude = {
+              models.default = "claude-opus-5-5";
+              models.effort = "high";
+              models.roster = (spindrift.lib.rosterLib { inherit (pkgs) lib; }).defaultRoster {
+                models = {
+                  reviewer = "claude-opus-5-5";
+                  worker = "claude-sonnet-5-5";
+                };
+              };
+            };
+          };
+
+          devShells.ci = pkgs.mkShell {
+            packages = toolchain pkgs;
+          };
+
+          devShells.default = pkgs.mkShell {
+            inputsFrom = [ config.devShells.ci ];
+            packages = [
+              config.packages.spindrift
+              pkgs.rust-analyzer
+            ]
+            # The launcher runs these two from PATH rather than pinning them.
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              pkgs.bubblewrap
+              pkgs.passt
+            ];
+          };
+        };
+    };
+}
