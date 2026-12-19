@@ -16,6 +16,10 @@ that run unconfined on the host come only from Katabatic's own closure.
 The rule this protects:
 
 - Programs that run unconfined on the host come only from Katabatic's closure.
+  The one exception is a Box runtime's program that the operator's
+  configuration names by its location on the host, because some runtimes
+  cannot be supplied from a build. It is the operator's choice and never a
+  Consumer's.
 - Consumer-authored code runs in exactly four places: a Box, Nix evaluation,
   the Nix build sandbox, and spindrift's Connector sandbox.
 - All Nix evaluation and building happens when Katabatic's configuration is
