@@ -80,6 +80,13 @@ launcher invocations Katabatic makes for a Project without filling a Slot,
 such as asking for its Demand, are not Children.
 _Avoid_: runner (spindrift's Box isolation seam), job, worker.
 
+**Demand**:
+The number of issues, per kind, that a Child started for a Project now would
+take. An issue whose blocker is not yet satisfied is not Demand, whichever
+repo the blocker is in.
+_Avoid_: ready count, queue length, labelled issues (spindrift's standalone
+count, which includes blocked issues).
+
 **Handoff**:
 The passing of every running Child from a Katabatic to the Applied build that
 replaces it, so that the Children never notice the change. A Katabatic that
@@ -127,6 +134,17 @@ launcher is working, because the Child that claimed it died without
 releasing it. It does not make the Project Held; a recover Child takes it
 up. Distinct from a Foreign claim, which has no Local trace.
 _Avoid_: orphan, stale claim, stuck issue, zombie.
+
+**External blocker**:
+An issue that blocks one of a Project's issues and is external to that
+Project: its own Children will never work it, because it is in another repo
+or outside the Project's route. It may belong to another Project or to none.
+An issue waiting on one is not Demand, and Katabatic names both sides for the
+operator. It does not make the Project Held: the Project's other issues carry
+on.
+_Avoid_: foreign blocker (too close to Foreign claim, which is about who is
+working an issue), cross-Project dependency (the other side need not be a
+Project), outside blocker, upstream.
 
 **Backing off**:
 The state of an enabled Project whose Children keep failing for a cause
