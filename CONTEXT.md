@@ -98,10 +98,10 @@ reads), env file, credential command.
 
 **Held**:
 The state of an enabled Project for which Katabatic starts nothing new,
-either because something it needs is missing, such as a credential or a
-Runtime the host cannot run, or because starting more would do harm, as with
-a Foreign claim. Its running
-Children continue, and the hold ends by itself once the cause is fixed.
+either because something it needs is missing, such as a credential, a
+Runtime the host cannot run or a Box that is not yet ready, or because
+starting more would do harm, as with a Foreign claim. Its running Children
+continue, and the hold ends by itself once the cause is fixed.
 Distinct from a disabled Project, which the operator declared.
 _Avoid_: paused, disabled, broken, blocked (spindrift's issue state).
 

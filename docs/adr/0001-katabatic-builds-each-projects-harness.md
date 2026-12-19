@@ -10,7 +10,7 @@ with that Project's credentials. Katabatic instead takes each Project's
 Consumer flake as an input to its own configuration flake and calls spindrift's
 `mkHarness` itself, with the one spindrift version Katabatic pins and the
 settings the Consumer flake exports. The launcher, Connector host, Box and
-input document for a Project therefore come from one build, and the programs
+input document for a Project are therefore fixed by one build, and the programs
 that run unconfined on the host come only from Katabatic's own closure.
 
 The rule this protects:
@@ -22,8 +22,10 @@ The rule this protects:
   Consumer's.
 - Consumer-authored code runs in exactly four places: a Box, Nix evaluation,
   the Nix build sandbox, and spindrift's Connector sandbox.
-- All Nix evaluation and building happens when Katabatic's configuration is
-  built, never when a Child starts.
+- All Nix evaluation, and the building of every program that runs on the
+  host, happens when Katabatic's configuration is built. A Project's Box is
+  the one thing built later: on the host, after Apply, from the recipe that
+  build fixed, by Katabatic and never by a Child.
 - A Consumer setting that would make the host run a Consumer-named program
   fails the configuration build. It is not silently ignored.
 
@@ -52,6 +54,11 @@ The rule this protects:
 - Every Consumer flake change, including a prompt edit, reaches a Project only
   through an update of Katabatic's lock file and a rebuild. The lock file is
   the record of which commit the operator accepted.
+- The Box is left out of the configuration build so that the build stays
+  quick however many Projects there are, and so that a Box which cannot be
+  built stops only its own Project. Building it with the configuration would
+  have shown a broken Box before Apply, but one broken Box would then block
+  every Project's changes, and a first start would wait on every Box.
 - Spindrift has to let a caller supply the nixpkgs for host-side programs
   separately from the Box's, and has to publish each Consumer's resolved
   harness arguments as a flake output.
