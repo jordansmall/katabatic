@@ -30,6 +30,27 @@ A Project runs at its Pin and nowhere else. Only the operator moves it, by
 updating the lock file; Katabatic never follows a Consumer flake by itself.
 _Avoid_: tip, revision (spindrift's stamp on a harness), version.
 
+**Configuration flake**:
+The operator's own flake that declares the Pool, the Projects and every other
+Katabatic setting, with each Project's Consumer flake as an input. It is the
+only thing an operator edits; building it yields one build of Katabatic, its
+Dashboard and their configuration together.
+_Avoid_: config file, katabatic flake (reads as Katabatic's own source flake),
+Consumer flake (a Project's, written for spindrift).
+
+**Applied build**:
+The one build of the Configuration flake the operator has accepted for this
+host. A running Katabatic is, or is becoming, the Applied build, and a
+Katabatic that starts from nothing starts as it. A build that has not been
+applied changes nothing.
+_Avoid_: current config, live config, generation, deployed version.
+
+**Apply**:
+The operator's act of accepting a build, making it the Applied build. It is
+the only way a change to the Configuration flake reaches the host, and it
+never costs a running Child.
+_Avoid_: deploy, reload, switch, restart.
+
 **Slot**:
 One unit of host-wide dispatch concurrency, held by Katabatic and shared by
 every Project. A busy Slot holds exactly one Child.
@@ -57,6 +78,14 @@ Project. Katabatic supervises it; it never runs a Box itself. The shorter
 launcher invocations Katabatic makes for a Project without filling a Slot,
 such as asking for its Demand, are not Children.
 _Avoid_: runner (spindrift's Box isolation seam), job, worker.
+
+**Handoff**:
+The passing of every running Child from a Katabatic to the Applied build that
+replaces it, so that the Children never notice the change. A Katabatic that
+ends without one leaves its Children behind, and the next to start ends them
+before it fills a Slot.
+_Avoid_: restart, reload, re-adoption (taking up Children after no Handoff,
+which Katabatic does not do), migration.
 
 **Secrets file**:
 A file outside the Nix store, named in Katabatic's configuration, that holds
@@ -93,6 +122,14 @@ issue, collision.
 The host operator's choice of Box runtime, imposed on a Project whose
 Consumer flake declares a different one.
 _Avoid_: runner override, runtime switch.
+
+**State root**:
+The one directory on the host under which Katabatic keeps everything it
+writes: the record of the Applied build, its Published surfaces, and a state
+directory for each Project. It is chosen before any configuration is read, so
+the Configuration flake cannot name it.
+_Avoid_: data dir, home, working directory, checkout (Katabatic never runs in
+one).
 
 **Published surface**:
 Data Katabatic writes for readers outside its own process and promises to
