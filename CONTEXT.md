@@ -100,8 +100,9 @@ reads), env file, credential command.
 The state of an enabled Project for which Katabatic starts nothing new,
 either because something it needs is missing, such as a credential, a
 Runtime the host cannot run or a Box that is not yet ready, or because
-starting more would do harm, as with a Foreign claim. Its running Children
-continue, and the hold ends by itself once the cause is fixed.
+starting more would do harm, as with a Foreign claim or a limited Model
+account. Its running Children continue, and the hold ends by itself once the
+cause is fixed.
 Distinct from a disabled Project, which the operator declared.
 _Avoid_: paused, disabled, broken, blocked (spindrift's issue state).
 
@@ -135,6 +136,23 @@ out whether its Children still fail. It is an ordinary Child in every other
 way and takes a Slot like any other.
 _Avoid_: probe (asking a Project for its Demand, which fills no Slot),
 canary, retry.
+
+**Model account**:
+The named thing a Project's Children draw their model usage from, and
+against which a model provider's rate and usage limits are counted. Every
+Project draws on the host's one Model account unless its entry names
+another. It is a name the operator declares, not a credential: two
+credentials may belong to one Model account. It is limited while any Child
+drawing on it is Waiting out a limit, and every Project on it is then Held.
+_Avoid_: credential, API key, subscription, provider, Secrets file (where
+credential values live).
+
+**Waiting out a limit**:
+What a Child is doing when its Model account has refused more work and the
+Child sleeps, still in its Slot and still holding its issue, until it can
+run its Box again.
+_Avoid_: holding (spindrift's log word, too close to Held), Held (a
+Project's state), Backing off, rate-limited (also said of a Tracker).
 
 **Awake window**:
 The spans of the week in which Katabatic acts for a Project. The operator
