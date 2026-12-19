@@ -121,6 +121,13 @@ Project has traced is not foreign, only matched by both.
 _Avoid_: double-drive (the situation, not the issue), conflict, stolen
 issue, collision.
 
+**Stranded claim**:
+An in-progress issue that a Project has a Local trace for but that no
+launcher is working, because the Child that claimed it died without
+releasing it. It does not make the Project Held; a recover Child takes it
+up. Distinct from a Foreign claim, which has no Local trace.
+_Avoid_: orphan, stale claim, stuck issue, zombie.
+
 **Backing off**:
 The state of an enabled Project whose Children keep failing for a cause
 Katabatic cannot name. It waits, starts one Trial Child, and waits longer
