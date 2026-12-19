@@ -132,8 +132,10 @@ off.
 
 **Trial Child**:
 The one Child a Project that is Backing off starts after each wait, to find
-out whether its Children still fail. It is an ordinary Child in every other
-way and takes a Slot like any other.
+out whether its Children still fail. It is always a Child that takes up
+fresh research or work, never a recover Child, whose result says nothing
+about whether new work would succeed. It is an ordinary Child in every
+other way and takes a Slot like any other.
 _Avoid_: probe (asking a Project for its Demand, which fills no Slot),
 canary, retry.
 
