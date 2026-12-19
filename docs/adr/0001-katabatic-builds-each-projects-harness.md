@@ -41,9 +41,10 @@ The rule this protects:
 
 - A Project's Box is built with Katabatic's spindrift version, not the one its
   Consumer flake pins, so a standalone run of the same flake can differ.
-- A Consumer flake written for a different spindrift version fails as an
-  ordinary Nix error when Katabatic's configuration is built, before anything
-  runs.
+- A Consumer flake whose spindrift version is separated from Katabatic's by a
+  contract-breaking release fails an explicit check when Katabatic's
+  configuration is built, before anything runs. The failure names the Project
+  and both versions.
 - Every Consumer flake change, including a prompt edit, reaches a Project only
   through an update of Katabatic's lock file and a rebuild. The lock file is
   the record of which commit the operator accepted.
