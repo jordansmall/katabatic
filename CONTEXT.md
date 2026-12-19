@@ -97,8 +97,9 @@ reads), env file, credential command.
 
 **Held**:
 The state of an enabled Project for which Katabatic starts nothing new,
-either because something it needs is missing, such as a credential, or
-because starting more would do harm, as with a Foreign claim. Its running
+either because something it needs is missing, such as a credential or a
+Runtime the host cannot run, or because starting more would do harm, as with
+a Foreign claim. Its running
 Children continue, and the hold ends by itself once the cause is fixed.
 Distinct from a disabled Project, which the operator declared.
 _Avoid_: paused, disabled, broken, blocked (spindrift's issue state).
@@ -118,10 +119,11 @@ Project has traced is not foreign, only matched by both.
 _Avoid_: double-drive (the situation, not the issue), conflict, stolen
 issue, collision.
 
-**Runtime override**:
-The host operator's choice of Box runtime, imposed on a Project whose
-Consumer flake declares a different one.
-_Avoid_: runner override, runtime switch.
+**Runtime**:
+The Box runtime a Project's Children use. Katabatic's configuration declares
+it, once for the host and optionally for a single Project; a Consumer flake's
+own choice is not read.
+_Avoid_: runtime override (nothing is overridden), runner, runner kind.
 
 **State root**:
 The one directory on the host under which Katabatic keeps everything it
