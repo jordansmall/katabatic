@@ -120,6 +120,31 @@ Project has traced is not foreign, only matched by both.
 _Avoid_: double-drive (the situation, not the issue), conflict, stolen
 issue, collision.
 
+**Backing off**:
+The state of an enabled Project whose Children keep failing for a cause
+Katabatic cannot name. It waits, starts one Trial Child, and waits longer
+if that fails too; the state ends by itself when a Child completes its
+issue. Distinct from Held, where the cause is known and checked directly
+and nothing is started at all.
+_Avoid_: paused, tripped, breaker (nothing has to be reset), Held, cooling
+off.
+
+**Trial Child**:
+The one Child a Project that is Backing off starts after each wait, to find
+out whether its Children still fail. It is an ordinary Child in every other
+way and takes a Slot like any other.
+_Avoid_: probe (asking a Project for its Demand, which fills no Slot),
+canary, retry.
+
+**Awake window**:
+The spans of the week in which Katabatic acts for a Project. The operator
+may declare one for the whole host and one for a single Project, and a
+Project is awake only inside both. Outside it Katabatic does nothing for
+the Project, though Children already running finish. A Consumer flake's own
+awake setting is for a standalone run and is ignored.
+_Avoid_: schedule, quiet hours, maintenance window, Held (an asleep Project
+is missing nothing).
+
 **Runtime**:
 The Box runtime a Project's Children use. Katabatic's configuration declares
 it, once for the host and optionally for a single Project; a Consumer flake's
