@@ -18,11 +18,12 @@ role), supervisor.
 One named thing Katabatic manages: an entry in its configuration that points
 at exactly one spindrift Consumer flake and carries whatever the host imposes
 on it. The name is its identity, so one Consumer flake under two names is two
-Projects. Distinct from the Consumer flake, which an operator writes and which
-exists whether or not Katabatic manages it, and from the Target repo, of which
-a Project may work several.
+Projects. A Project runs exactly one Driver: the Consumer flake's default,
+unless the entry names another the flake declares. Distinct from the Consumer
+flake, which an operator writes and which exists whether or not Katabatic
+manages it, and from the Target repo, of which a Project may work several.
 _Avoid_: Consumer, managed Consumer, tenant, repo, spindrift flake (reads as
-spindrift's own flake), Jira project (a Tracker scope).
+spindrift's own flake), Jira project (a Tracker scope), per-Driver Project.
 
 **Pin**:
 The commit of a Project's Consumer flake that Katabatic's lock file records.
