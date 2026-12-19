@@ -67,11 +67,27 @@ _Avoid_: `harness.env` (spindrift's sourced shell file, which Katabatic never
 reads), env file, credential command.
 
 **Held**:
-The state of an enabled Project for which Katabatic starts nothing new
-because something it needs is missing, such as a credential. Its running
+The state of an enabled Project for which Katabatic starts nothing new,
+either because something it needs is missing, such as a credential, or
+because starting more would do harm, as with a Foreign claim. Its running
 Children continue, and the hold ends by itself once the cause is fixed.
 Distinct from a disabled Project, which the operator declared.
 _Avoid_: paused, disabled, broken, blocked (spindrift's issue state).
+
+**Local trace**:
+What a launcher run for a Project leaves behind for an issue it claimed,
+kept where that Project's launchers run. Its presence is the only thing
+that makes an in-progress issue the Project's own.
+_Avoid_: Dispatch Record (spindrift's stored row, built later from the
+trace), claim record, ownership.
+
+**Foreign claim**:
+An in-progress issue that a Project would have taken but that no Project
+sharing its Tracker has a Local trace for, so something other than
+Katabatic is working it. It makes the Project Held. An issue another
+Project has traced is not foreign, only matched by both.
+_Avoid_: double-drive (the situation, not the issue), conflict, stolen
+issue, collision.
 
 **Runtime override**:
 The host operator's choice of Box runtime, imposed on a Project whose
