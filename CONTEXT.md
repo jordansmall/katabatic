@@ -52,6 +52,21 @@ launcher invocations Katabatic makes for a Project without filling a Slot,
 such as asking for its Demand, are not Children.
 _Avoid_: runner (spindrift's Box isolation seam), job, worker.
 
+**Secrets file**:
+A file outside the Nix store, named in Katabatic's configuration, that holds
+credential values as plain data. One is host-wide and offered to every
+Project; a Project may name its own, whose values win. A Project receives
+only the credentials its Consumer flake needs.
+_Avoid_: `harness.env` (spindrift's sourced shell file, which Katabatic never
+reads), env file, credential command.
+
+**Held**:
+The state of an enabled Project for which Katabatic starts nothing new
+because something it needs is missing, such as a credential. Its running
+Children continue, and the hold ends by itself once the cause is fixed.
+Distinct from a disabled Project, which the operator declared.
+_Avoid_: paused, disabled, broken, blocked (spindrift's issue state).
+
 **Runtime override**:
 The host operator's choice of Box runtime, imposed on a Project whose
 Consumer flake declares a different one.
