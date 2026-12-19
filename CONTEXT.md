@@ -77,3 +77,26 @@ _Avoid_: paused, disabled, broken, blocked (spindrift's issue state).
 The host operator's choice of Box runtime, imposed on a Project whose
 Consumer flake declares a different one.
 _Avoid_: runner override, runtime switch.
+
+**Published surface**:
+Data Katabatic writes for readers outside its own process and promises to
+keep readable: its status file, its Events file, and the machine-readable
+forms of its status and comparison commands. Each carries its own schema
+integer and is pinned by a fixture Katabatic's own writer produces. Anything
+else Katabatic writes is internal, however readable, and what a Project's
+spindrift publishes stays spindrift's.
+_Avoid_: API, output, per-project status.
+
+**Child log**:
+One Child's own output, the launcher's side of its work, written straight to
+a file that Katabatic names and the Child's start event points at. The only
+record of a Child that failed outside its Box.
+_Avoid_: runner log, katabatic log, box log.
+
+**Dashboard**:
+A read-only view of Katabatic across every managed Consumer: the Slots and
+who holds each, the state of each Consumer's work, the recent history, and
+each Child's logs. It reads only Published surfaces and never starts, stops
+or schedules anything. Distinct from spindrift's Dashboard, which views one
+Daemon.
+_Avoid_: monitor, console, UI, status page.
