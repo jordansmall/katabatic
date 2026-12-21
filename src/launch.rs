@@ -3,21 +3,22 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::process::ExitStatusExt;
-use std::process::{Command, Stdio};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::Sender;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use std::path::PathBuf;
-use std::sync::mpsc::Sender;
-use std::time::Duration;
 
 /// Katabatic's own state-directory files are named `katabatic-*`, apart from `.spindrift/`.
 const STAMP_FILE: &str = "katabatic-stamp.json";
 
 /// Names launcher_env always sets; an extra variable may not take one.
 const BASE_VARS: [&str; 6] = ["PATH", "HOME", "USER", "XDG_RUNTIME_DIR", "TMPDIR", "LANG"];
+
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 pub struct Host {
     pub state_root: PathBuf,
@@ -34,6 +35,7 @@ pub struct Project {
 
 pub struct Run {
     pub args: Vec<String>,
+    /// A limit too large for `Instant` to represent (e.g. `Duration::MAX`) means no limit.
     pub time_limit: Duration,
 }
 
@@ -43,6 +45,10 @@ pub enum Report {
         project: String,
         code: Option<i32>,
         signal: Option<i32>,
+    },
+    TimedOut {
+        project: String,
+        time_limit: Duration,
     },
 }
 
@@ -60,16 +66,25 @@ pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) 
         .stdout(Stdio::null())
         // Launcher output is deliberately discarded until Child logs exist (a later ticket).
         .stderr(Stdio::null())
+        // Own process group, so a timeout can end the launcher's descendants too.
+        .process_group(0)
         .spawn()?;
 
     let name = project.name.clone();
+    let time_limit = run.time_limit;
     thread::spawn(move || {
-        let report = match child.wait() {
-            Ok(status) => Report::Exited {
+        let report = match wait_until(&mut child, time_limit) {
+            Ok(Some(status)) => Report::Exited {
                 project: name,
                 code: status.code(),
                 signal: status.signal(),
             },
+            Ok(None) => Report::TimedOut {
+                project: name,
+                time_limit,
+            },
+            // Our Child was reaped elsewhere, so its pid may be reused: no group
+            // kill, and the run is reported ended with no known status.
             Err(_) => Report::Exited {
                 project: name,
                 code: None,
@@ -79,6 +94,28 @@ pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) 
         let _ = reports.send(report);
     });
     Ok(())
+}
+
+/// Waits for the child to exit, or kills its whole process group once
+/// `limit` has passed (`None`). Polls rather than waiting on a second thread
+/// so the group is only signalled while the leader is still unreaped: its
+/// pid, and so the group id, cannot have been reused.
+fn wait_until(child: &mut Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
+    // `None`: the limit is too far off to represent (e.g. Duration::MAX), so never time out.
+    let deadline = Instant::now().checked_add(limit);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        if left.is_some_and(|l| l.is_zero()) {
+            // SAFETY: kill has no memory preconditions; the child is unreaped, so its pid is ours.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            child.wait()?;
+            return Ok(None);
+        }
+        thread::sleep(left.map_or(POLL_INTERVAL, |l| l.min(POLL_INTERVAL)));
+    }
 }
 
 fn invalid(message: &str) -> io::Error {

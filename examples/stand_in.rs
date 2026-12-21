@@ -30,6 +30,7 @@ fn main() {
         .map(|dir| Value::Object(record_tree(Path::new(&dir))));
 
     let record = json!({
+        "pid": process::id(),
         "cwd": env::current_dir().unwrap().to_string_lossy(),
         "args": env::args().skip(1).collect::<Vec<_>>(),
         "env": env_map,

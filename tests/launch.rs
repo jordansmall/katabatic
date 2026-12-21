@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use katabatic::launch::{Host, Project, Report, Run, start};
 use serde_json::Value;
@@ -371,4 +371,105 @@ fn search_path_directories_that_are_relative_malformed_or_not_utf8_are_rejected(
             "{label}: nothing created for rejected input"
         );
     }
+}
+
+fn wait_for_record(path: &Path) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(bytes) = fs::read(path) {
+            return serde_json::from_slice(&bytes).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the launcher never wrote its record");
+}
+
+#[test]
+fn a_run_past_its_time_limit_is_ended_and_reported() {
+    let mut fx = Fixture::new("timeout");
+    let record_path = fx.record_path();
+    fx.set_var("STAND_IN_RECORD", record_path.to_str().unwrap());
+    fx.set_var("STAND_IN_HANG", "1");
+    let (tx, rx) = mpsc::channel();
+    let began = Instant::now();
+    start(
+        &fx.host,
+        &fx.project,
+        Run {
+            args: vec![],
+            time_limit: Duration::from_millis(300),
+        },
+        tx,
+    )
+    .unwrap();
+
+    let record = wait_for_record(&record_path);
+    let report = next_report(&rx);
+    assert!(began.elapsed() < Duration::from_secs(5), "ended late");
+    assert_eq!(
+        report,
+        Report::TimedOut {
+            project: "demo".into(),
+            time_limit: Duration::from_millis(300)
+        }
+    );
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_err(),
+        "exactly one report per start"
+    );
+
+    let pid = record["pid"].as_i64().unwrap() as libc::pid_t;
+    // SAFETY: signal 0 only checks that the process exists.
+    let rc = unsafe { libc::kill(pid, 0) };
+    assert_eq!(rc, -1, "the launcher is still running");
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+}
+
+#[test]
+fn an_unrepresentable_time_limit_never_ends_the_run() {
+    let mut fx = Fixture::new("maxlimit");
+    let record_path = fx.record_path();
+    fx.set_var("STAND_IN_RECORD", record_path.to_str().unwrap());
+    fx.set_var("STAND_IN_EXIT", "3");
+    let (tx, rx) = mpsc::channel();
+    start(
+        &fx.host,
+        &fx.project,
+        Run {
+            args: vec![],
+            time_limit: Duration::MAX,
+        },
+        tx,
+    )
+    .unwrap();
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Exited {
+            project: "demo".into(),
+            code: Some(3),
+            signal: None
+        }
+    );
+}
+
+#[test]
+fn a_directory_under_projects_that_matches_no_project_is_left_untouched() {
+    let mut fx = Fixture::new("stray");
+    let projects = fx.host.state_root.join("projects");
+    fs::create_dir_all(projects.join("stray")).unwrap();
+    fs::write(projects.join("stray").join("notes.txt"), "keep me").unwrap();
+    fx.set_var("STAND_IN_TREE", projects.to_str().unwrap());
+
+    let (record, _) = fx.run_once();
+    let tree = &record["tree"];
+    assert!(tree.get("stray").is_some(), "the stray dir is still there");
+    assert_eq!(tree["stray/notes.txt"], "keep me");
+    assert!(
+        tree.get("demo").is_some(),
+        "the started Project has its dir"
+    );
 }
