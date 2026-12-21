@@ -1,0 +1,146 @@
+# The builder behind `katabatic.lib.mkConfiguration`: evaluates the
+# Configuration's options, then builds each Project's harness from Katabatic's
+# own pinned spindrift (ADR 0001), so no host program comes from a Consumer.
+{ nixpkgs, spindrift }:
+{ system, ... }@args:
+let
+  pkgs = nixpkgs.legacyPackages.${system};
+  inherit (pkgs) lib;
+
+  evaluated = lib.evalModules {
+    modules = [
+      ./options.nix
+      { config = removeAttrs args [ "system" ]; }
+    ];
+  };
+  # Forced before any Consumer flake is read, so a bad option or Project name
+  # surfaces before an error from inside a Consumer.
+  projectNames = builtins.attrNames evaluated.config.projects;
+  # Names become directory names in the result, where these would collide or
+  # escape `projects/`.
+  badName = lib.findFirst (
+    n: n == "" || n == "." || n == ".." || lib.hasInfix "/" n
+  ) null projectNames;
+  config = builtins.seq evaluated.config.pool.size (
+    builtins.seq evaluated.config.runtime (
+      if badName != null then
+        throw "projects.${builtins.toJSON badName} is not a usable Project name: it must not be empty, '.', '..', or contain '/'. Rename the entry."
+      else
+        builtins.deepSeq projectNames evaluated.config
+    )
+  );
+
+  spindriftVersion =
+    (builtins.fromJSON (builtins.readFile "${spindrift}/.release-please-manifest.json")).".";
+
+  # One sentence for every Project failure, so an operator always gets the
+  # same ways through without reading Katabatic's source.
+  waysThrough = "Ways through: fix the Consumer flake and move its Pin, put the Pin back, or disable the Project.";
+
+  projectOf =
+    name: project:
+    let
+      fail = what: throw "Project '${name}' cannot be built: ${what}";
+      # Everything read from the Consumer is forced once, inside one context,
+      # so the Project and the ways through are printed exactly once. `or`
+      # does not catch a throw from the Consumer's own outputs, so those land
+      # in this context too.
+      resolved = builtins.addErrorContext "while reading the flake of Project '${name}'. ${waysThrough}" (
+        let
+          outputs =
+            project.flake.legacyPackages
+              or (fail "its flake has no legacyPackages output, so it does not export spindriftHarnessArguments and is not a spindrift Consumer.");
+          perSystem =
+            outputs.${system}
+              or (fail "its flake has no legacyPackages.${system} output, so it does not export spindriftHarnessArguments for ${system}.");
+          export =
+            perSystem.spindriftHarnessArguments
+              or (fail "its flake does not export spindriftHarnessArguments (legacyPackages.${system}.spindriftHarnessArguments), so it is not a spindrift Consumer.");
+          driver =
+            export.defaultDriver
+              or (fail "its spindriftHarnessArguments export has no defaultDriver, so there is no driver to build the harness from.");
+          args =
+            export.drivers.${driver}
+              or (fail "its spindriftHarnessArguments export has no driver '${driver}' in drivers.");
+        in
+        builtins.seq args { inherit driver args; }
+      );
+      inherit (resolved) driver;
+      # The export's own nixpkgs is the Consumer's, for its Box; the host
+      # programs must come from Katabatic's. Image build knobs are dropped:
+      # no runtime in this Configuration builds an image.
+      built = spindrift.lib.mkHarness (
+        removeAttrs resolved.args [
+          "nixBuilderImage"
+          "imageAttrName"
+        ]
+        // {
+          hostNixpkgs = nixpkgs;
+          inherit (config) runtime;
+          revision = project.flake.rev;
+          builderFallback = false;
+        }
+      );
+      # Forced here, not left lazy, so a Consumer whose harness cannot be
+      # evaluated fails with the Project named rather than at first use. The
+      # read is forced first so a read failure never gets both contexts.
+      harness =
+        builtins.seq resolved
+          (builtins.addErrorContext "while building the harness of Project '${name}'. ${waysThrough}"
+            (builtins.deepSeq (map (d: d.drvPath) ([ built.spindrift ] ++ lib.attrValues built.boxRecipes)) built)
+          );
+      # mkHarness takes no bwrap or pasta path and its launcher finds both on
+      # PATH, so a host's own `bwrap` would otherwise run unconfined.
+      launcher = pkgs.writeShellApplication {
+        name = "launcher";
+        runtimeInputs = [
+          pkgs.bubblewrap
+          pkgs.passt
+        ];
+        text = ''
+          exec ${harness.spindrift}/bin/spindrift "$@"
+        '';
+      };
+    in
+    {
+      inherit driver harness;
+      pin = project.flake.rev;
+      launcher = "${launcher}/bin/launcher";
+    };
+
+  projects = lib.mapAttrs projectOf config.projects;
+
+  description = {
+    pool.size = config.pool.size;
+    inherit spindriftVersion;
+    projects = lib.mapAttrs (_: p: {
+      inherit (p) pin driver launcher;
+      inherit (config) runtime;
+      inherit spindriftVersion;
+    }) projects;
+  };
+
+  # `unsafeDiscardOutputDependency` keeps the .drv alive in the result's
+  # closure without making the result build the recipe's outputs.
+  linkProject = name: p: ''
+    dir="$out/projects/"${lib.escapeShellArg name}
+    mkdir -p "$dir/box-recipes"
+    ln -s ${p.launcher} "$dir/launcher"
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (
+        key: drv:
+        "ln -s ${builtins.unsafeDiscardOutputDependency drv.drvPath} \"$dir/box-recipes/\"${lib.escapeShellArg key}"
+      ) p.harness.boxRecipes
+    )}
+  '';
+in
+pkgs.runCommand "katabatic-configuration"
+  {
+    descriptionJson = builtins.toJSON description;
+    passAsFile = [ "descriptionJson" ];
+  }
+  ''
+    mkdir -p $out
+    cp $descriptionJsonPath $out/description.json
+    ${lib.concatStringsSep "\n" (lib.mapAttrsToList linkProject projects)}
+  ''

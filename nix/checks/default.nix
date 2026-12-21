@@ -1,0 +1,495 @@
+{
+  self,
+  nixpkgs,
+  pkgs,
+  system,
+  fixtures,
+  spindrift,
+}:
+let
+  # `extra` is merged over the Consumer's spindrift options.
+  mkDemo =
+    extra:
+    fixtures.mkConsumer {
+      rev = "0123456789abcdef0123456789abcdef01234567";
+      perSystem = _: {
+        spindrift = pkgs.lib.recursiveUpdate {
+          forge.repoSlug = "example/demo";
+          git.merge.policy = "immediate";
+          infra.runtime = "bwrap";
+        } extra;
+      };
+    };
+
+  # Built the way an operator builds one: as the default package of a
+  # Configuration flake that takes its Projects as inputs.
+  configurationFlakeOf =
+    projects:
+    fixtures.mkConfigurationFlake {
+      inherit system projects;
+      katabatic = self;
+      pool.size = 2;
+      runtime = "bwrap";
+    };
+
+  configurationOf = consumer: (configurationFlakeOf { demo = consumer; }).packages.${system}.default;
+
+  configuration = configurationOf (mkDemo { });
+
+  # A Project's name is an arbitrary attribute name, so it reaches the build
+  # script with a space and shell syntax in it.
+  awkwardName = "my app $(touch pwned)";
+  awkwardlyNamed =
+    (configurationFlakeOf {
+      ${awkwardName} = mkDemo { };
+    }).packages.${system}.default;
+
+  markGoModule = _final: prev: {
+    buildGoModule = args: prev.buildGoModule (args // { CONSUMER_OVERLAY_MARKER = "1"; });
+  };
+  overlaid = configurationOf (mkDemo {
+    infra.overlays = [ markGoModule ];
+  });
+
+  evalFails = import ./eval-fails.nix {
+    inherit
+      pkgs
+      nixpkgs
+      system
+      spindrift
+      ;
+  };
+
+  # Each failure names what the operator must fix; the module system's own
+  # messages are what carry the names.
+  failures = {
+    pool-size-missing = {
+      configuration = ''{ runtime = "bwrap"; }'';
+      expect = [
+        "pool.size"
+        "has no value defined"
+      ];
+    };
+    runtime-missing = {
+      configuration = "{ pool.size = 2; }";
+      expect = [
+        "runtime"
+        "has no value defined"
+      ];
+    };
+    pool-option-misspelled = {
+      configuration = ''{ pool = { size = 2; sise = 2; }; runtime = "bwrap"; }'';
+      expect = [
+        "pool.sise"
+        "does not exist"
+      ];
+    };
+    project-option-misspelled = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; flak = stubFlake; };
+        }
+      '';
+      expect = [
+        "projects.demo.flak"
+        "does not exist"
+      ];
+    };
+    pool-size-mistyped = {
+      configuration = ''{ pool.size = "four"; runtime = "bwrap"; }'';
+      expect = [
+        "pool.size"
+        "is not of type"
+      ];
+    };
+    runtime-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "podman"; }'';
+      expect = [
+        "runtime"
+        "is not of type"
+      ];
+    };
+    state-root-absent = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; stateRoot = "/var/lib/katabatic"; }'';
+      expect = [
+        "stateRoot"
+        "does not exist"
+      ];
+    };
+    consumer-without-export = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake;
+        }
+      '';
+      expect = [
+        "myproj"
+        "spindriftHarnessArguments"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+      once = [ "Ways through" ];
+    };
+    # Hand-written, since spindrift's own module would refuse to produce an
+    # export whose driver cannot be built.
+    consumer-harness-throws = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              defaultDriver = "claude";
+              drivers.claude = throw "the driver is broken";
+            };
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "the driver is broken"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+      once = [ "Ways through" ];
+    };
+    consumer-outputs-throw = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages = throw "the outputs are broken";
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "the outputs are broken"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+      once = [
+        "Ways through"
+        "while reading the flake of Project 'myproj'"
+      ];
+    };
+    consumer-export-throws = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = throw "the export is broken";
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "the export is broken"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+    };
+    # Hand-written, since spindrift's own module would refuse to produce an
+    # export with no default driver.
+    consumer-without-default-driver = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = { drivers = { }; };
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "has no defaultDriver"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+    };
+    consumer-default-driver-undefined = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              defaultDriver = "claude";
+              drivers = { };
+            };
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "claude"
+        "has no driver"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+      once = [ "Ways through" ];
+    };
+    project-name-dotdot = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.".." .flake = stubFlake;
+        }
+      '';
+      expect = [
+        "projects.\"..\""
+        "Rename the entry"
+      ];
+    };
+    project-name-with-slash = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects."a/." .flake = stubFlake;
+        }
+      '';
+      expect = [
+        "projects.\"a/.\""
+        "Rename the entry"
+      ];
+    };
+    project-name-empty = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects."".flake = stubFlake;
+        }
+      '';
+      expect = [
+        "projects.\"\""
+        "Rename the entry"
+      ];
+    };
+    project-name-dot = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.".".flake = stubFlake;
+        }
+      '';
+      expect = [
+        "projects.\".\""
+        "Rename the entry"
+      ];
+    };
+    project-flake-mistyped = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo.flake = "github:example/demo";
+        }
+      '';
+      expect = [
+        "projects.demo.flake"
+        "is not of type"
+      ];
+    };
+  };
+in
+{
+  configuration-builds =
+    pkgs.runCommand "configuration-builds"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit configuration;
+      }
+      ''
+        d=$configuration/description.json
+        # What the pinned spindrift's own binary reports, not the manifest the builder reads.
+        spindriftVersion=$("$configuration/projects/demo/launcher" --version | sed -n 's/^spindrift \([^ ]*\) .*/\1/p')
+        [ -n "$spindriftVersion" ] || { echo "the launcher reports no spindrift version" >&2; exit 1; }
+        check() { jq -e "$1" "$d" >/dev/null || { echo "description.json: expected $1" >&2; cat "$d" >&2; exit 1; }; }
+        check '.pool.size == 2'
+        check '.spindriftVersion == "'"$spindriftVersion"'"'
+        check '.projects | keys == ["demo"]'
+        check '.projects.demo.pin == "0123456789abcdef0123456789abcdef01234567"'
+        check '.projects.demo.driver == "claude"'
+        check '.projects.demo.runtime == "bwrap"'
+        check '.projects.demo.spindriftVersion == "'"$spindriftVersion"'"'
+        launcher=$(jq -r .projects.demo.launcher "$d")
+        [ -x "$launcher" ] || { echo "launcher $launcher is not an executable" >&2; exit 1; }
+        touch $out
+      '';
+
+  # The Project's name is its identity, so it must come through verbatim.
+  project-name-is-quoted =
+    pkgs.runCommand "project-name-is-quoted"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit awkwardlyNamed awkwardName;
+      }
+      ''
+        d=$awkwardlyNamed/description.json
+        jq -e --arg n "$awkwardName" '.projects | keys == [$n]' "$d" >/dev/null || {
+          echo "description.json: expected the one Project named '$awkwardName'" >&2
+          cat "$d" >&2
+          exit 1
+        }
+        p="$awkwardlyNamed/projects/$awkwardName"
+        [ -x "$p/launcher" ] || { echo "no executable launcher at '$p/launcher'" >&2; exit 1; }
+        [ -n "$(ls "$p/box-recipes")" ] || { echo "no box recipes linked under '$p'" >&2; exit 1; }
+        [ "$(ls "$awkwardlyNamed/projects" | wc -l)" = 1 ] || {
+          echo "the Project's name was split into several entries" >&2
+          ls "$awkwardlyNamed/projects" >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  host-programs-ignore-consumer-overlay =
+    pkgs.runCommand "host-programs-ignore-consumer-overlay" { inherit configuration overlaid; }
+      ''
+        # The result's launcher wraps spindrift's, which wraps the binary.
+        spindrift() { grep -o '/nix/store/[^ ]*/bin/spindrift' "$1/projects/demo/launcher"; }
+        binary() { grep -o '/nix/store/[^ ]*/bin/launcher' "$(spindrift "$1")"; }
+        recipe() { readlink "$1/projects/demo/box-recipes/$2"; }
+
+        # The overlay must reach the Box, or the comparisons below prove nothing.
+        [ "$(recipe $configuration AGENT_ENV_DRV)" != "$(recipe $overlaid AGENT_ENV_DRV)" ] || {
+          echo "the overlay did not change the Box: this check is vacuous" >&2
+          exit 1
+        }
+        [ "$(binary $configuration)" = "$(binary $overlaid)" ] || {
+          echo "the launcher changed with the Consumer's overlay" >&2
+          exit 1
+        }
+        [ "$(recipe $configuration CONNECTOR_HOST_DRV)" = "$(recipe $overlaid CONNECTOR_HOST_DRV)" ] || {
+          echo "the Connector host changed with the Consumer's overlay" >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  # What the operator sees of a Configuration built from a Consumer that asks
+  # for another runtime, or names none: the Runtime the Configuration declares.
+  runtime-comes-from-the-configuration =
+    pkgs.runCommand "runtime-comes-from-the-configuration"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit configuration;
+        consumers = [
+          (configurationOf (mkDemo {
+            infra.runtime = "podman";
+          }))
+          (configurationOf (mkDemo {
+            infra.runtime = "docker";
+          }))
+          (configurationOf (mkDemo {
+            infra.runtime = null;
+          }))
+        ];
+      }
+      ''
+        recipes() { ls "$1/projects/demo/box-recipes"; }
+        input() {
+          sed -n 's|.*--input \([^ ]*\).*|\1|p' \
+            "$(grep -o '/nix/store/[^ ]*/bin/spindrift' "$1/projects/demo/launcher")"
+        }
+
+        for c in $consumers; do
+          [ "$(jq -r .projects.demo.runtime $c/description.json)" = bwrap ] || {
+            echo "$c: description does not say bwrap" >&2
+            exit 1
+          }
+          [ "$(recipes $c)" = "$(recipes $configuration)" ] || {
+            echo "$c: the Box recipes are not the bwrap harness's" >&2
+            exit 1
+          }
+          [ "$(jq -r .artifacts.RUNTIME "$(input $c)")" = bwrap ] || {
+            echo "$c: the launcher does not run bwrap" >&2
+            exit 1
+          }
+        done
+        touch $out
+      '';
+
+  # The launcher must run bwrap and pasta from Katabatic's nixpkgs even when the
+  # host's PATH offers others. A BASH_ENV `exec` function stands in for the
+  # final exec, so the real wrapper script runs and we see the PATH it would
+  # hand to the launcher.
+  runner-programs-come-from-katabatic =
+    pkgs.runCommand "runner-programs-come-from-katabatic"
+      {
+        inherit configuration;
+        bubblewrap = pkgs.bubblewrap;
+        passt = pkgs.passt;
+      }
+      ''
+        mkdir hostile
+        for p in bwrap pasta; do
+          printf '#!/bin/sh\nexit 0\n' > hostile/$p
+          chmod +x hostile/$p
+        done
+        cat > probe.sh <<'PROBE'
+        exec() {
+          echo "bwrap=$(command -v bwrap)"
+          echo "pasta=$(command -v pasta)"
+          exit 0
+        }
+        PROBE
+        seen=$(env PATH="$PWD/hostile:$PATH" BASH_ENV="$PWD/probe.sh" "$configuration/projects/demo/launcher")
+        echo "$seen"
+        [ "$(echo "$seen" | sed -n 's/^bwrap=//p')" = "$bubblewrap/bin/bwrap" ] || {
+          echo "the launcher would run a bwrap that is not Katabatic's" >&2
+          exit 1
+        }
+        [ "$(echo "$seen" | sed -n 's/^pasta=//p')" = "$passt/bin/pasta" ] || {
+          echo "the launcher would run a pasta that is not Katabatic's" >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  revision-is-the-consumer-commit =
+    pkgs.runCommand "revision-is-the-consumer-commit" { inherit configuration; }
+      ''
+        "$configuration/projects/demo/launcher" --version | tee version
+        grep -qF "0123456789abcdef0123456789abcdef01234567" version || {
+          echo "the launcher does not report the Consumer commit" >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  # A Consumer whose Box cannot be built: a Configuration that built any Box
+  # would fail here.
+  building-builds-no-box =
+    let
+      poisoned = configurationOf (mkDemo {
+        infra.image.packages = p: [ (p.runCommand "box-poison" { } "exit 1") ];
+      });
+    in
+    pkgs.runCommand "building-builds-no-box" { inherit poisoned; } ''
+      recipes=$(ls "$poisoned/projects/demo/box-recipes")
+      [ -n "$recipes" ] || { echo "the result keeps no Box recipes" >&2; exit 1; }
+      for r in $recipes; do
+        drv=$(readlink "$poisoned/projects/demo/box-recipes/$r")
+        [ -f "$drv" ] || { echo "$r: $drv is not in the result's closure" >&2; exit 1; }
+      done
+      touch $out
+    '';
+}
+// builtins.mapAttrs (name: case: evalFails ({ inherit name; } // case)) failures
