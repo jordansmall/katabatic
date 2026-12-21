@@ -45,11 +45,59 @@ exactly:
 The host-wide extra non-secret variables are added on top. An extra variable
 that would replace one of the names above, whose name is empty or contains
 `=` or NUL, or whose value contains NUL, is refused before anything is
-created. There are no per-Project variables. Two starts with the same inputs
-get the same environment.
+created. There are no per-Project variables. The Project's credentials (see
+[Credentials](#credentials)) are added last, after the extra variables. Two
+starts with the same inputs and the same Secrets files get the same
+environment.
 
 The launcher is started by its absolute path; nothing is looked up on the
 host by name, and starting it evaluates no Nix and builds nothing.
+
+### Credentials
+
+Credentials reach a launcher only from Secrets files. A start is given up to
+two: the host-wide one (`Host.secrets_file`), offered to every Project, and the
+Project's own (`Project.secrets_file`). Both are optional. A Project declares
+the names it needs (`Project.credential_names`); only those names are passed.
+A name a file holds that the Project does not declare is dropped without
+error. When both files hold a declared name, the Project's own value wins.
+A declared name outside `[A-Za-z_][A-Za-z0-9_]*`, or one of the base
+variables above, is refused before anything is created.
+
+A Secrets file is `NAME=value` lines read as data. Nothing is sourced as
+shell and there is no command form.
+
+- The value is everything after the first `=`, taken literally: no quoting,
+  trimming or expansion. Lines split on `\n` only, so a CRLF file leaves a
+  trailing carriage return in each value.
+- An empty line, or a line starting with `#`, is skipped.
+- A line with no `=`, a name outside `[A-Za-z_][A-Za-z0-9_]*`, a NUL, or
+  bytes that are not valid UTF-8 make the whole file malformed. The problem
+  names a line number, never the line.
+- Katabatic opens the file itself, with a non-blocking open so a FIFO at the
+  path cannot hang a start, and checks the opened file rather than the path.
+  It must be a regular file, and a file whose mode has the "other" read bit
+  is refused.
+
+The files are read afresh at every start and nothing is cached. A launcher
+that is already running keeps the values it started with; a changed file
+reaches only the next start.
+
+#### The Hold
+
+After validation, every start checks its credentials. If a configured file
+is absent, unreadable, readable by other or malformed, or a declared name is
+supplied by no usable file, the Project is Held for that start. Katabatic
+sends `Report::Held { project, missing, files }` on the reports channel,
+where `missing` is the declared names no usable file supplied and `files` is
+each unusable file's path with its problem. Nothing is started and no state
+directory is created, and `start` returns `Ok`.
+
+Every configured file is checked even when the Project declares no names, so
+a bad file Holds the Project before it needs anything from it. The Hold ends
+at the next start once the cause is fixed, with no other step. It affects only
+that start: other Projects and already running launchers are untouched. A
+report or error carries names, paths and line numbers, never a value.
 
 ### Ending a run
 
