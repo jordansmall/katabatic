@@ -164,7 +164,8 @@ External blocker lists in the record are not read yet.
 `src/child.rs` runs one Child: one launcher run for one Project and one kind,
 research or work (recover is not built yet). `child::start` is given the Host,
 the Project, a Slot, the kind and a time limit, and reports by sending
-`Message`s, never by returning the outcome.
+`Message`s, never by returning the outcome. It returns a `Stop` handle, inert
+when nothing was started (the Project is Held).
 
 - The launcher is run, through the launch module, as
   `<verb> --max-jobs 1 --max-parallel 1 --continuous-dispatch=0 --no-build`,
@@ -227,8 +228,27 @@ the Project, a Slot, the kind and a time limit, and reports by sending
   confirmed by reading the pinned spindrift source and the Go runtime source,
   not by running a real launcher.
 
-Not built yet (later tickets): stopping a Child, recover, and waiting out a
-limit.
+- `Stop::request` asks the Child to stop, by signalling the launcher. The
+  first request sends SIGTERM, a drain: the Child finishes its issue. The
+  second sends SIGINT, an abort: the Child reaps its Boxes and releases its
+  issue itself. Later requests do nothing, since the pinned spindrift launcher
+  counts SIGTERM and SIGINT together and reads no third. The two signals
+  differ because deliveries of one signal can coalesce. Only the launcher's
+  pid is signalled, never its process group, and only while it is unreaped.
+- `Ended` carries `stopped_on_request`: true when the launcher ended, by exit
+  or by a signal, after the abort request reached it still running. A request
+  that finds the launcher already exited or reaped still advances `requests`,
+  so a later one sends nothing; it only does not count toward
+  `stopped_on_request`. A drain alone ends normally. It is not read from exit code 7, which a
+  drained launcher shares.
+- If the launcher is still running `abort_wait` after the abort request
+  (`Child.abort_wait`, default `ABORT_WAIT`, 2 minutes), `DidNotStop` is sent
+  with the Project, the Slot and the wait. Nothing is killed. `Ended` still
+  follows when the launcher exits or reaches its time limit, never before
+  `DidNotStop`.
+
+Not built yet (later tickets): when Katabatic decides to stop a Child,
+recover, and waiting out a limit.
 
 ## The stand-in launcher
 
@@ -246,8 +266,15 @@ per start, and `STAND_IN_WAIT_FOR` a path it waits to exist before exiting.
 `STAND_IN_REPORT_FILE` names a file whose bytes it writes verbatim to the
 report descriptor, and `STAND_IN_REPORT` is text written the same way; both
 come after the output and before the wait. `STAND_IN_REPORT_AFTER` is written
-after `STAND_IN_WAIT_FOR`. Its record has `report_fd_is_pipe`, whether the
-descriptor `SPINDRIFT_REPORT_FD` names is a pipe.
+after `STAND_IN_WAIT_FOR`. `STAND_IN_SIGNALS` names a file it creates at once;
+it blocks SIGTERM and SIGINT and appends a `TERM` or `INT` line for each one
+received, and alone it ignores both and keeps running.
+`STAND_IN_EXIT_ON_SIGNAL`, a count `n`, makes the nth signal write
+`STAND_IN_REPORT_ON_STOP` to the report descriptor and exit with
+`STAND_IN_EXIT`. `STAND_IN_LINGER=<seconds>` makes that exit leave a copy of
+itself asleep that long, holding the report pipe open after the launcher is
+gone. Its record has `report_fd_is_pipe`, whether the descriptor
+`SPINDRIFT_REPORT_FD` names is a pipe.
 Tests hand it these variables as host-wide extra variables.
 
 The Child tests decode spindrift's producer-written fixture
