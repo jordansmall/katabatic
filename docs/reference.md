@@ -445,6 +445,7 @@ katabatic.lib.mkConfiguration {
 | ------------------------ | ---------------------------------------------------------- |
 | `pool.size`              | How many Boxes the Pool runs at once. A positive integer, required, no default. |
 | `runtime`                | The Runtime every Project's harness is built for. Required, no default; `bwrap` is the only value accepted. |
+| `revision`               | The Configuration flake's own revision; an operator passes `self.rev or null`. Optional, default `null`. A dirty tree has no `rev`, and the description then omits it. |
 | `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must have a `rev`. `projects` itself defaults to none. |
 
 The lock file's commit for the input (its `rev`) is the Project's Pin. There
@@ -494,6 +495,7 @@ spindrift's `mkHarness`:
 
 ```
 description.json
+bin/katabatic
 projects/<name>/launcher
 projects/<name>/box-recipes/<KEY>
 ```
@@ -501,30 +503,81 @@ projects/<name>/box-recipes/<KEY>
 `launcher` is a link to the Project's spindrift launcher. Each `<KEY>` is a
 link to the `.drv` of one Box recipe the harness defines, such as
 `AGENT_ENV_DRV`; the result's closure holds the `.drv` but not its output.
+`bin/katabatic` is a wrapper that runs Katabatic's program, built from
+Katabatic's own nixpkgs, with this build's own `description.json`.
 
 `description.json` has these fields:
 
 | Field                                | Value                                          |
 | ------------------------------------ | ---------------------------------------------- |
-| `pool.size`                          | the `pool.size` option                         |
+| `host.pool.size`                     | the `pool.size` option                         |
+| `host.runtime`                       | the `runtime` option                           |
 | `spindriftVersion`                   | the version of Katabatic's pinned spindrift    |
+| `katabatic`                          | the store path of the program itself, not the result's wrapper |
+| `revision`                           | the `revision` option; absent when it is `null` |
+| `projects.<name>.enabled`            | always `true` for now                          |
 | `projects.<name>.pin`                | the Consumer flake's commit                    |
 | `projects.<name>.driver`             | the Consumer flake's default Driver            |
-| `projects.<name>.launcher`           | the store path of the launcher                 |
 | `projects.<name>.runtime`            | the `runtime` option                           |
+| `projects.<name>.runtimeProgram`     | the store path of the `bwrap` the launcher puts on `PATH` |
+| `projects.<name>.helperPrograms`     | the store paths of the other programs it puts there (`pasta`) |
+| `projects.<name>.launcher`           | the store path of the launcher                 |
 | `projects.<name>.spindriftVersion`   | the same version as the top-level field        |
+| `projects.<name>.settings`           | the harness's resolved settings, read from its own run input rather than derived again; secret-marked settings are withheld |
+| `projects.<name>.issueTracker`       | `name`, the tracker the harness uses; `scope`, its Tracker scope, derived with spindrift's own rule; `route`, the harness's Issue route |
+| `projects.<name>.credentialNames`    | sorted and unique: the default Driver's credential alternatives, its env files and merges, and the credential of each backend row (first-party or Connector) |
+
+`credentialNames` come from spindrift's `lib.credentialNames` over the
+exported harness arguments, so a Driver or tracker the Consumer's own
+Connector declares is included. If that call throws, for example for an
+unknown Driver, the Project fails to build with the same context and ways
+through as any other Consumer failure.
+
+The description is internal to Katabatic. It carries no version marker,
+because the program that reads it is built in the same result, and it is not a
+Published surface.
+
+### The description reader
+
+`katabatic --description <path>` reads the `description.json` at `<path>`. It
+exits 0 when it can read it, printing nothing; it evaluates no Nix and starts
+no process. With no arguments or any other arguments it prints
+`usage: katabatic --description <path>` and exits 2. When it cannot read the
+description it exits 1 with
+
+```
+katabatic: cannot read the description of the build at <dir>: <why>
+```
+
+where `<dir>` is the directory holding the file. The reader refuses a file
+that is missing or not valid JSON, a missing or unknown field at any level,
+and a value of the wrong type. It also refuses what starting a launcher would
+refuse later: a Project name that is not a single safe path component, a
+`launcher` that is not an absolute path, a `katabatic`, `runtimeProgram` or
+`helperPrograms` entry that is not an absolute path to a file in a directory
+without `:`, and a credential name that is empty, malformed or shadows the
+base. The program does nothing else with a description yet.
 
 ### Flake checks
 
 `nix flake check` builds the Configuration from a fixture Consumer on Linux,
 as the `packages.<system>.default` of a fixture Configuration flake. It checks
-the description, that host programs ignore the Consumer's overlay, that the
-Runtime comes from the Configuration, that the revision is the Consumer's
-commit, that no Box is built, and that a Project name with spaces or shell
-syntax reaches the result verbatim. It runs the launcher with a hostile `PATH`
-and checks that `bwrap` and `pasta` still come from Katabatic. It checks that
-each options error above names what to fix, that unusable Project names fail,
-and that each Consumer failure above (no export, no `defaultDriver`, a
+the description, including a Configuration built with a `revision` and one
+without, the Tracker scope and Issue route under two trackers, and that the
+credential names include those a Consumer's own Driver row and Connector
+declare, sorted and unique. It checks that `tests/fixtures/description.json`,
+which the reader's tests read, matches what the builder writes with store
+hashes zeroed; on a mismatch the check prints the built document to replace
+the fixture with. It checks that the result holds an executable
+`bin/katabatic` that reads its own build's description, and that the program
+refuses a truncated description naming the build and the reason. It also
+checks that host programs ignore the Consumer's overlay, that the Runtime
+comes from the Configuration, that the revision is the Consumer's commit, that
+no Box is built, and that a Project name with spaces or shell syntax reaches
+the result verbatim. It runs the launcher with a hostile `PATH` and checks
+that `bwrap` and `pasta` still come from Katabatic. It checks that each
+options error above names what to fix, that unusable Project names fail, and
+that each Consumer failure above (no export, no `defaultDriver`, a
 `defaultDriver` missing from `drivers`, a throwing harness, throwing outputs
-or export) names the Project and the ways through. CI runs it on every pull
-request as the `flake-check` job.
+or export, credential names that throw) names the Project and the ways
+through. CI runs it on every pull request as the `flake-check` job.
