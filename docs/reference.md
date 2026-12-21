@@ -101,11 +101,52 @@ report or error carries names, paths and line numbers, never a value.
 
 ### Ending a run
 
-A launcher runs in its own process group with no standard input or output.
-When it exits, the module reports `Exited` with its exit code or signal. A
-run still going at its time limit has its whole process group killed and is
-reported as `TimedOut` instead. A time limit too large to represent (such as
-`Duration::MAX`) never times out.
+A launcher runs in its own process group with no standard input. Its output is
+discarded unless the Run names a `katabatic-` file (`Run.output`), which then
+receives its stdout and stderr. When it exits, the module reports `Exited`
+with its exit code or signal. A run still going at its time limit has its
+whole process group killed and is reported as `TimedOut` instead. A time limit
+too large to represent (such as `Duration::MAX`) never times out.
+
+## The Demand probe
+
+`src/demand.rs` asks a Project's launcher for its Demand. `Prober::probe`
+takes the Host, the Project, a time limit and a `Sender<Reading>`, and runs
+the Project's launcher as `demand --include-stranded` through the launch
+module: in the Project's state directory, with the environment a Child gets.
+The time limit is passed as a value; `DEFAULT_TIME_LIMIT` is 2 minutes.
+`probe` returns once the launcher has started (`Probe::Started`), and the
+answer arrives later as one `Reading` per probe on the readings channel:
+
+- `Counts { work, research, recover }` carries each kind's `ready` count.
+  An issue waiting on a blocker is not counted: spindrift leaves it out of
+  `ready` and the reader adds nothing back. A count of zero is an answer.
+- `RateLimited { reset, output }` is a launcher that exited 4 with a record
+  whose error class is `rate_limited`. `reset` is read from spindrift's
+  `YYYY-MM-DDTHH:MM:SSZ` and is `None` when absent or unreadable. The class
+  without exit 4 is an ordinary failed ask.
+- `CouldNotAsk { cause, output }` is a probe that got no answer, never an
+  empty count. The cause is `Exited` (a non-zero exit, or a signal),
+  `TimedOut` (the time limit passed and the process group was killed),
+  `Held` (the Project is Held, so nothing started) or `Undecodable` (exit 0
+  but no version 1 record with counts).
+
+The launcher's stdout and stderr go to one file in the state directory,
+`katabatic-demand-<nanos>-<seq>.log`, readable by its owner only. The answer
+is decoded from the last line of it that parses as a record, so noise beside
+the record is harmless. Only
+record version 1 is read, as pinned against spindrift `eced6598`. The file is
+removed after a `Counts` reading. Every other reading with a file names it in
+`output` and leaves it in place; `Held` has no file because nothing started.
+
+A probe is single-flight per Project: while one runs, `probe` returns
+`Probe::AlreadyRunning`, starts no launcher and sends no reading, and the
+running probe's one reading answers both requests. The Project is free again
+before that reading is sent, so a caller that probes on receiving a reading
+is never refused. A start refused with an error frees it too.
+
+A probe fills no Slot and takes no starting turn. The in-progress and
+External blocker lists in the record are not read yet.
 
 ## The stand-in launcher
 
@@ -114,8 +155,11 @@ Applies. It writes a JSON record of its working directory, arguments,
 environment, open descriptors and process id to the file named by
 `STAND_IN_RECORD`, and, when `STAND_IN_TREE` names a directory, every file
 and directory under it. `STAND_IN_EXIT` sets its exit code, and
-`STAND_IN_HANG=1` makes it hang after writing the record. Tests hand it
-these variables as host-wide extra variables.
+`STAND_IN_HANG=1` makes it hang after writing the record. `STAND_IN_STDOUT`
+is printed to its stdout and `STAND_IN_STDERR` to its stderr, after the
+record. `STAND_IN_STARTS` names a file it appends its process id to, one line
+per start, and `STAND_IN_WAIT_FOR` a path it waits to exist before exiting.
+Tests hand it these variables as host-wide extra variables.
 
 `cargo test` builds it. A narrower run needs it built first:
-`cargo build --examples && cargo test --test launch`.
+`cargo build --examples && cargo test --test launch` (or `--test demand`).
