@@ -69,9 +69,11 @@ host by name, and starting it evaluates no Nix and builds nothing.
 Credentials reach a launcher only from Secrets files. A start is given up to
 two: the host-wide one (`Host.secrets_file`), offered to every Project, and the
 Project's own (`Project.secrets_file`). Both are optional. A Project declares
-the names it needs (`Project.credential_names`); only those names are passed.
-A name a file holds that the Project does not declare is dropped without
-error. When both files hold a declared name, the Project's own value wins.
+its credential rules (`Project.credentials`). A rule lists alternative names,
+and any one of them meets it. Every alternative a file supplies is passed, not
+only the first, so the launcher can use whichever it prefers. A name a file
+holds that no rule declares is dropped without error. When both files hold a
+declared name, the Project's own value wins.
 A declared name outside `[A-Za-z_][A-Za-z0-9_]*`, or one of the base
 variables above, is refused before anything is created.
 
@@ -97,12 +99,12 @@ reaches only the next start.
 #### The Hold
 
 After validation, every start checks its credentials. If a configured file
-is absent, unreadable, readable by other or malformed, or a declared name is
-supplied by no usable file, the Project is Held for that start. Katabatic
-sends `Report::Held { project, missing, files }` on the reports channel,
-where `missing` is the declared names no usable file supplied and `files` is
-each unusable file's path with its problem. Nothing is started and no state
-directory is created, and `start` returns `Ok`.
+is absent, unreadable, readable by other or malformed, or a rule has no
+alternative supplied by a usable file, the Project is Held for that start.
+Katabatic sends `Report::Held { project, missing, files }` on the reports
+channel, where `missing` is each unmet rule, as its alternatives together,
+and `files` is each unusable file's path with its problem. Nothing is
+started and no state directory is created, and `start` returns `Ok`.
 
 Every configured file is checked even when the Project declares no names, so
 a bad file Holds the Project before it needs anything from it. The Hold ends
@@ -557,13 +559,17 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.spindriftVersion`   | the same version as the top-level field        |
 | `projects.<name>.settings`           | the harness's resolved settings, read from its own run input rather than derived again; secret-marked settings are withheld |
 | `projects.<name>.issueTracker`       | `name`, the tracker the harness uses; `scope`, its Tracker scope, derived with spindrift's own rule; `route`, the harness's Issue route |
-| `projects.<name>.credentialNames`    | sorted and unique: the default Driver's credential alternatives, its env files and merges, and the credential of each backend row (first-party or Connector) |
+| `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per credential of the default Driver with its alternatives kept together, one one-name rule for each of its env files and merges, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
 
-`credentialNames` come from spindrift's `lib.credentialNames` over the
-exported harness arguments, so a Driver or tracker the Consumer's own
-Connector declares is included. If that call throws, for example for an
-unknown Driver, the Project fails to build with the same context and ways
-through as any other Consumer failure.
+`credentials` come from spindrift's `lib.credentialNames` over the exported
+harness arguments, so a Driver or tracker the Consumer's own Connector
+declares is included. Any one alternative meets a rule. A backend the harness
+knows but uses as neither its Issue Tracker nor its Code Forge
+(`settings.ISSUE_TRACKER`, `settings.CODE_FORGE`) needs nothing, so a GitHub
+Project is not asked for a Forgejo credential. A Driver rule's `modelPrefix`
+is not carried, so such a rule is always needed. If that call throws, for
+example for an unknown Driver, the Project fails to build with the same
+context and ways through as any other Consumer failure.
 
 The description is internal to Katabatic. It carries no version marker,
 because the program that reads it is built in the same result, and it is not a
@@ -653,8 +659,9 @@ blocked signal mask.
 as the `packages.<system>.default` of a fixture Configuration flake. It checks
 the description, including a Configuration built with a `revision` and one
 without, the Tracker scope and Issue route under two trackers, and that the
-credential names include those a Consumer's own Driver row and Connector
-declare, sorted and unique. It checks that `tests/fixtures/description.json`,
+credential rules include those a Consumer's own Driver row and Connector
+declare, that a backend the harness does not use adds none, and that the
+rules are unique. It checks that `tests/fixtures/description.json`,
 which the reader's tests read, matches what the builder writes with store
 hashes zeroed and katabatic's own version replaced by `VERSION`; on a
 mismatch the check prints the built document to replace the fixture with. It
