@@ -55,6 +55,7 @@ impl Fixture {
             state_root: root.join("state"),
             katabatic_bins: vec![],
             extra_vars: BTreeMap::new(),
+            git_config: root.join("gitconfig"),
             secrets_file: None,
         };
         let project = Project {
@@ -482,6 +483,8 @@ fn a_bad_credential_name_is_refused_and_nothing_starts() {
         "XDG_RUNTIME_DIR",
         "TMPDIR",
         "LANG",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
         "API-TOKEN",
         "1TOKEN",
     ];

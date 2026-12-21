@@ -55,6 +55,7 @@ impl Fixture {
             state_root: root.join("state"),
             katabatic_bins: vec![],
             extra_vars,
+            git_config: root.join("gitconfig"),
             secrets_file: None,
         };
         let project = Project {

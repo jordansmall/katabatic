@@ -58,6 +58,7 @@ impl Fixture {
             state_root: root.join("state"),
             katabatic_bins: vec![],
             extra_vars,
+            git_config: root.join("gitconfig"),
             secrets_file: None,
         };
         let project = Project {
@@ -158,6 +159,11 @@ fn a_child_is_invoked_for_one_issue_with_the_box_build_off_and_a_report_pipe() {
         );
         assert_eq!(record["env"]["SPINDRIFT_SKIP_LATE_MERGE_SWEEP"], "1");
         assert_eq!(record["env"]["SPINDRIFT_REPORT_FD"], "3");
+        assert_eq!(
+            record["env"]["GIT_CONFIG_GLOBAL"],
+            fx.host.git_config.to_str().unwrap()
+        );
+        assert_eq!(record["env"]["GIT_CONFIG_NOSYSTEM"], "1");
         assert!(record["fds"].as_array().unwrap().iter().any(|fd| fd == 3));
         assert_eq!(record["report_fd_is_pipe"], true);
     }

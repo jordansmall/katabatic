@@ -58,6 +58,7 @@ impl Fixture {
             state_root: root.join("state"),
             katabatic_bins: vec![],
             extra_vars: BTreeMap::new(),
+            git_config: root.join("gitconfig"),
             secrets_file: None,
         };
         let project = Project {
@@ -344,6 +345,11 @@ fn the_launcher_environment_is_the_fixed_base_and_nothing_else() {
         ("XDG_RUNTIME_DIR", format!("/run/user/{uid}")),
         ("TMPDIR", "/tmp".to_owned()),
         ("LANG", "C.UTF-8".to_owned()),
+        (
+            "GIT_CONFIG_GLOBAL",
+            fx.host.git_config.display().to_string(),
+        ),
+        ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
         ("STAND_IN_RECORD", fx.record_path().display().to_string()),
     ]
     .into_iter()
@@ -381,6 +387,8 @@ fn extra_variables_that_shadow_the_base_or_are_malformed_are_rejected() {
         ("XDG_RUNTIME_DIR", "/x"),
         ("TMPDIR", "/x"),
         ("LANG", "C"),
+        ("GIT_CONFIG_GLOBAL", "/x"),
+        ("GIT_CONFIG_NOSYSTEM", "0"),
         ("", "v"),
         ("A=B", "v"),
         ("A\0B", "v"),
@@ -417,7 +425,7 @@ fn search_path_directories_that_are_relative_malformed_or_not_utf8_are_rejected(
     use std::os::unix::ffi::OsStrExt;
 
     type Mutate = fn(&mut Fixture);
-    let cases: [(&str, Mutate); 4] = [
+    let cases: [(&str, Mutate); 5] = [
         ("relative runtime_bin", |fx| {
             fx.project.runtime_bin = "bin".into();
         }),
@@ -429,6 +437,9 @@ fn search_path_directories_that_are_relative_malformed_or_not_utf8_are_rejected(
         }),
         ("non-UTF-8 runtime_bin", |fx| {
             fx.project.runtime_bin = OsStr::from_bytes(b"/tmp/\xff").into();
+        }),
+        ("non-UTF-8 git_config", |fx| {
+            fx.host.git_config = OsStr::from_bytes(b"/tmp/\xff").into();
         }),
     ];
     for (label, mutate) in cases {
@@ -671,6 +682,8 @@ fn per_run_variables_that_shadow_the_base_or_are_malformed_are_refused() {
         ("", "x"),
         ("A=B", "x"),
         ("PATH", "x"),
+        ("GIT_CONFIG_GLOBAL", "x"),
+        ("GIT_CONFIG_NOSYSTEM", "0"),
         ("SPINDRIFT_REPORT_FD", "9"),
         ("OK", "a\0b"),
     ] {
@@ -809,4 +822,72 @@ fn a_script_beside_the_launcher_path_picks_each_runs_variables_and_logs_in_order
             .collect::<Vec<_>>(),
         lines
     );
+}
+
+/// The launcher's PATH is the fixed base, so the test names git and sh by absolute path.
+fn on_search_path(program: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("{program} is not on the test's PATH"))
+}
+
+#[test]
+fn git_in_the_launcher_reads_only_the_declared_configuration() {
+    let mut fx = Fixture::new("git-identity");
+    fs::write(
+        &fx.host.git_config,
+        "[user]\n\tname = Declared Name\n\temail = declared@example.invalid\n",
+    )
+    .unwrap();
+    let git = on_search_path("git");
+    let script = fx.root.join("launcher.sh");
+    fs::write(
+        &script,
+        format!(
+            "{git} config --get user.name\n\
+             {git} config --get user.email\n\
+             {git} ls-remote --get-url https://github.com/example/demo\n\
+             {git} config --list --show-origin\n",
+            git = git.display(),
+        ),
+    )
+    .unwrap();
+    // Run through sh rather than exec the script: a concurrent test's fork can hold the
+    // write fd open, and exec of a file open for writing fails with ETXTBSY.
+    fx.project.launcher = on_search_path("sh");
+    fx.output = Some("katabatic-git.out".into());
+    let (tx, rx) = mpsc::channel();
+    start(
+        &fx.host,
+        &fx.project,
+        Run {
+            args: vec![script.to_str().unwrap().into()],
+            time_limit: Duration::from_secs(30),
+            output: fx.output.clone(),
+            env: BTreeMap::new(),
+            report_pipe: None,
+        },
+        tx,
+    )
+    .unwrap();
+    assert!(matches!(
+        next_report(&rx),
+        Report::Exited { code: Some(0), .. }
+    ));
+
+    let out = fs::read_to_string(fx.state_dir().join("katabatic-git.out")).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "Declared Name",
+            "declared@example.invalid",
+            "https://github.com/example/demo"
+        ]
+    );
+    let origin = format!("file:{}", fx.host.git_config.display());
+    for line in &lines[3..] {
+        assert!(line.starts_with(&origin), "setting from elsewhere: {line}");
+    }
 }
