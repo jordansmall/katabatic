@@ -59,6 +59,21 @@ in
       description = "The Box runtime every Project's harness is built for.";
     };
 
+    # Required: with the host's own git configuration hidden from launchers,
+    # a Project whose Consumer flake sets none would fail every probe.
+    git = {
+      name = lib.mkOption {
+        type = lib.types.nonEmptyStr;
+        example = "Katabatic Operator";
+        description = "The git `user.name` a launcher uses when its Consumer flake sets none.";
+      };
+      email = lib.mkOption {
+        type = lib.types.nonEmptyStr;
+        example = "operator@example.com";
+        description = "The git `user.email` a launcher uses when its Consumer flake sets none.";
+      };
+    };
+
     secretsFile = lib.mkOption {
       # A string, never a Nix path: a path value would be copied into the
       # store, which anyone can read.
