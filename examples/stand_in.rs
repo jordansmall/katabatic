@@ -18,23 +18,44 @@
 //! that exit, holding the report pipe open after the launcher itself is gone.
 //! That copy is started with `STAND_IN_LINGER_ONLY=<seconds>`, which makes it
 //! do nothing but sleep; it is internal and not for tests to set.
+//!
+//! `STAND_IN_STDOUT_WAIT_FOR=<path>` holds `STAND_IN_STDOUT` back until that file exists, so a
+//! probe's answer can arrive after something else has happened. It gives up, exiting 1, after
+//! 60 seconds.
+//!
+//! A launcher started by Katabatic inherits no `STAND_IN_*` variable, so the
+//! variables can come from a script file instead: when `<argv[0]>.script.json`
+//! exists (argv[0] as given, so each symlink to this binary has its own), it is
+//! read before anything else. Its `env` object applies to every run, and
+//! `runs.<verb>` is a list of such objects, keyed by the first argument: the
+//! nth start of that verb, counted across processes, takes the nth entry (the
+//! last once past the end). Its `log` names a file that gets one line per event,
+//! in order across processes: `start <verb> <pid>` once the record is written,
+//! `report <pid>` just before each report write, `signal <TERM|INT> <pid>`, and
+//! `exit <pid>` just before the process exits.
 
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::os::fd::FromRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+/// The script's `log` path, set once at the top of main.
+static LOG: OnceLock<PathBuf> = OnceLock::new();
 
 fn main() {
     if let Ok(seconds) = env::var("STAND_IN_LINGER_ONLY") {
         std::thread::sleep(Duration::from_secs_f64(seconds.parse().unwrap()));
         return;
     }
+    // Before any thread exists and before any STAND_IN_* variable is read.
+    apply_script();
     // Blocked before any thread exists, so every thread inherits the mask and
     // only the watcher's sigwait can take a signal.
     let signals = env::var("STAND_IN_SIGNALS").ok().map(block_signals);
@@ -77,9 +98,26 @@ fn main() {
             .unwrap();
         writeln!(starts, "{}", process::id()).unwrap();
     }
+    log_line(&format!(
+        "start {} {}",
+        env::args().nth(1).unwrap_or_default(),
+        process::id()
+    ));
 
     if let Some((set, file)) = signals {
         std::thread::spawn(move || watch_signals(set, file));
+    }
+
+    if let Ok(path) = env::var("STAND_IN_STDOUT_WAIT_FOR") {
+        // Bounded, so a failed test cannot leave a stand-in polling forever.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !Path::new(&path).exists() {
+            if Instant::now() >= deadline {
+                eprintln!("stand-in: gave up waiting for {path}");
+                process::exit(1);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     if let Ok(text) = env::var("STAND_IN_STDOUT") {
@@ -130,7 +168,86 @@ fn main() {
         .ok()
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
+    log_line(&format!("exit {}", process::id()));
     process::exit(code);
+}
+
+/// Applies `<argv[0]>.script.json`, if it exists, to this process's environment.
+///
+/// argv[0] as given, not `current_exe`, so a symlink per Project can each have its own script.
+/// The nth start of a verb (counted across processes) takes the nth entry of `runs.<verb>`, the
+/// last entry once past the end.
+fn apply_script() {
+    let Some(argv0) = env::args_os().next() else {
+        return;
+    };
+    let mut script_path = argv0;
+    script_path.push(".script.json");
+    let script_path = PathBuf::from(script_path);
+    let Ok(text) = fs::read_to_string(&script_path) else {
+        return;
+    };
+    let script: Value = serde_json::from_str(&text).expect("the script is not JSON");
+
+    let mut vars: Vec<(String, String)> = Vec::new();
+    let mut collect = |entry: &Value| {
+        for (name, value) in entry.as_object().expect("script variables are an object") {
+            vars.push((
+                name.clone(),
+                value.as_str().expect("a variable is text").into(),
+            ));
+        }
+    };
+    if let Some(entry) = script.get("env") {
+        collect(entry);
+    }
+    let verb = env::args().nth(1).unwrap_or_default();
+    if let Some(list) = script.get("runs").and_then(|runs| runs.get(&verb)) {
+        let list = list.as_array().expect("a verb's runs are a list");
+        if !list.is_empty() {
+            let nth = claim_run(&script_path, &verb);
+            collect(&list[nth.min(list.len() - 1)]);
+        }
+    }
+    for (name, value) in vars {
+        // SAFETY: no thread exists yet; main calls this before spawning any.
+        unsafe { env::set_var(name, value) };
+    }
+    if let Some(path) = script.get("log").and_then(Value::as_str) {
+        LOG.set(path.into()).unwrap();
+    }
+}
+
+/// Takes the lowest unclaimed number for `verb`, by creating a file with `create_new` so
+/// concurrent stand-ins never share one.
+fn claim_run(script_path: &Path, verb: &str) -> usize {
+    (0..)
+        .find(|n| {
+            let mut claim = script_path.as_os_str().to_owned();
+            claim.push(format!(".{verb}.{n}"));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(claim)
+            {
+                Ok(_) => true,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+                Err(e) => panic!("cannot claim a run: {e}"),
+            }
+        })
+        .unwrap()
+}
+
+/// Appends one line to the script's log, if it names one. A single `write` on an O_APPEND file,
+/// so lines from concurrent processes never interleave.
+fn log_line(line: &str) {
+    let Some(path) = LOG.get() else { return };
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    file.write_all(format!("{line}\n").as_bytes()).unwrap();
 }
 
 /// Blocks SIGTERM and SIGINT in the calling thread and opens the record `path`.
@@ -171,6 +288,7 @@ fn watch_signals(set: libc::sigset_t, mut file: fs::File) {
         };
         // Unbuffered, so the line is in the file before anything the test sees afterwards.
         writeln!(file, "{name}").unwrap();
+        log_line(&format!("signal {name} {}", process::id()));
         count += 1;
         if exit_on == Some(count) {
             if let Ok(text) = env::var("STAND_IN_REPORT_ON_STOP") {
@@ -186,6 +304,7 @@ fn watch_signals(set: libc::sigset_t, mut file: fs::File) {
                     .unwrap();
             }
             let code = env::var("STAND_IN_EXIT").ok().and_then(|c| c.parse().ok());
+            log_line(&format!("exit {}", process::id()));
             process::exit(code.unwrap_or(0));
         }
     }
@@ -257,5 +376,7 @@ fn write_report(bytes: &[u8]) {
     let Some(fd) = report_fd() else { return };
     // SAFETY: the descriptor is the launcher's to use; ManuallyDrop keeps it open afterwards.
     let mut file = std::mem::ManuallyDrop::new(unsafe { fs::File::from_raw_fd(fd) });
+    // Logged first: once the bytes land the program may act on them before this process logs.
+    log_line(&format!("report {}", process::id()));
     file.write_all(bytes).unwrap();
 }

@@ -738,3 +738,58 @@ fn a_credential_cannot_replace_a_per_run_or_report_variable() {
     assert_eq!(record["env"]["SPINDRIFT_REPORT_FD"], "3");
     assert_eq!(record["env"]["SPINDRIFT_SKIP_LATE_MERGE_SWEEP"], "1");
 }
+
+#[test]
+fn a_script_beside_the_launcher_path_picks_each_runs_variables_and_logs_in_order() {
+    let mut fx = Fixture::new("script");
+    let bin = fx.root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(stand_in(), bin.join("demo")).unwrap();
+    fx.project.launcher = bin.join("demo");
+    let log = fx.root.join("log");
+    let script = serde_json::json!({
+        "env": { "STAND_IN_RECORD": fx.record_path() },
+        "log": log,
+        "runs": { "dispatch": [{ "STAND_IN_EXIT": "3" }, { "STAND_IN_EXIT": "4" }] },
+    });
+    fs::write(bin.join("demo.script.json"), script.to_string()).unwrap();
+
+    let mut lines = Vec::new();
+    // The third run is past the end of the list and repeats the last entry.
+    for expected in [3, 4, 4] {
+        let (tx, rx) = mpsc::channel();
+        start(
+            &fx.host,
+            &fx.project,
+            Run {
+                args: vec!["dispatch".into()],
+                time_limit: Duration::from_secs(30),
+                output: None,
+                env: BTreeMap::new(),
+                report_pipe: None,
+            },
+            tx,
+        )
+        .unwrap();
+        let report = next_report(&rx);
+        assert_eq!(
+            report,
+            Report::Exited {
+                project: "demo".into(),
+                code: Some(expected),
+                signal: None
+            }
+        );
+        let record: Value = serde_json::from_slice(&fs::read(fx.record_path()).unwrap()).unwrap();
+        let pid = record["pid"].as_u64().unwrap();
+        lines.push(format!("start dispatch {pid}"));
+        lines.push(format!("exit {pid}"));
+    }
+    assert_eq!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        lines
+    );
+}
