@@ -16,6 +16,7 @@ use crate::child::{self, Child, Message, Stop};
 use crate::demand::{Cause, Probe, Prober, Reading};
 use crate::description::Description;
 use crate::launch::{Host, Project};
+use crate::report::{NoteClass, Outcome};
 use crate::schedule::{
     Action, ChildId, Config, Core, Demand, Event, Kind, ProjectConfig, Record, Timer,
 };
@@ -273,6 +274,7 @@ impl Edge {
     fn follow(&mut self, input: Input) {
         match input {
             Input::Child(Message::Ended(end)) => {
+                self.print_end(&end);
                 self.live.remove(&(end.project, end.slot));
             }
             Input::Child(Message::Held { project, slot, .. }) => {
@@ -331,6 +333,14 @@ impl Edge {
             after / 10,
             after % 10
         ));
+    }
+
+    /// The end of a Child the edge still holds; one without an id has nothing to name it by.
+    fn print_end(&self, end: &child::End) {
+        let Some((child, _)) = self.live.get(&(end.project.clone(), end.slot)) else {
+            return;
+        };
+        print_line(&end_line(child.0, end));
     }
 
     /// A probe that yielded no reading. Only a Hold is reported; the probe is asked again either way.
@@ -438,6 +448,7 @@ impl Edge {
                     .collect()
             }
             Message::Ended(end) => {
+                self.print_end(&end);
                 let Some(child) = id(self, &end.project, end.slot) else {
                     return Vec::new();
                 };
@@ -597,6 +608,80 @@ fn print_line(line: &str) {
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
+}
+
+fn end_line(child: impl std::fmt::Display, end: &child::End) -> String {
+    let mut line = format!("child-ended child={child} project={}", end.project);
+    let mut field = |name: &str, text: &str| {
+        line.push_str(&format!(" {name}={text}"));
+    };
+    if let Some(issue) = &end.issue {
+        field("issue", &value(issue));
+    }
+    match end.exit {
+        child::Exit::Exited { code, signal } => {
+            field("exit", "exited");
+            if let Some(code) = code {
+                field("code", &code.to_string());
+            }
+            if let Some(reason) = end.reason {
+                field("reason", reason_name(reason));
+            }
+            if let Some(signal) = signal {
+                field("signal", &signal.to_string());
+            }
+        }
+        child::Exit::TimedOut { time_limit } => {
+            field("exit", "timed-out");
+            field("time-limit", &format!("{}s", time_limit.as_secs()));
+        }
+    }
+    if let Some(settle) = &end.settle {
+        if let Some(outcome) = settle.outcome {
+            field("outcome", outcome_name(outcome));
+        }
+        if let Some(note) = settle.note {
+            field("note", note_name(note));
+        }
+    }
+    if let Some(pr) = &end.pr_url {
+        field("pr", &value(pr));
+    }
+    field("log", &value(&end.child_log.to_string_lossy()));
+    if !end.pass_logs.is_empty() {
+        // One value for the list, so a comma or space in a path cannot pass for a separator.
+        let joined: Vec<_> = end.pass_logs.iter().map(|p| p.to_string_lossy()).collect();
+        field("pass-logs", &value(&joined.join(",")));
+    }
+    field("stopped-on-request", &end.stopped_on_request.to_string());
+    line
+}
+
+fn reason_name(reason: child::Reason) -> &'static str {
+    match reason {
+        child::Reason::NothingToDo => "nothing-to-do",
+        child::Reason::NoneDispatchable => "none-dispatchable",
+        child::Reason::BoxAbsent => "box-absent",
+        child::Reason::ConfigInvalid => "config-invalid",
+        child::Reason::StoppedOnRequest => "stopped-on-request",
+        child::Reason::Failed => "failed",
+    }
+}
+
+fn outcome_name(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Complete => "complete",
+        Outcome::Failed => "failed",
+        Outcome::Ambiguous => "ambiguous",
+        Outcome::Recoverable => "recoverable",
+    }
+}
+
+fn note_name(note: NoteClass) -> &'static str {
+    match note {
+        NoteClass::BudgetExhausted => "budget-exhausted",
+        NoteClass::LimitGiveUp => "limit-give-up",
+    }
 }
 
 /// A value for a `key=value` line: bare when a reader splitting on whitespace and `=` would get it
