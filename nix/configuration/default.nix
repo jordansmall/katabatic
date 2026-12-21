@@ -1,7 +1,11 @@
 # The builder behind `katabatic.lib.mkConfiguration`: evaluates the
 # Configuration's options, then builds each Project's harness from Katabatic's
 # own pinned spindrift (ADR 0001), so no host program comes from a Consumer.
-{ nixpkgs, spindrift }:
+{
+  nixpkgs,
+  spindrift,
+  crate,
+}:
 { system, ... }@args:
 let
   pkgs = nixpkgs.legacyPackages.${system};
@@ -32,6 +36,19 @@ let
 
   spindriftVersion =
     (builtins.fromJSON (builtins.readFile "${spindrift}/.release-please-manifest.json")).".";
+
+  # Built from Katabatic's own nixpkgs, so the program that runs unconfined on
+  # the host is never one a Consumer chose. `crate` is passed in rather than
+  # reached for with `../..`, so this directory evaluates without the repo
+  # around it (the eval-failure checks copy only this directory).
+  katabatic = pkgs.rustPlatform.buildRustPackage {
+    pname = "katabatic";
+    version = (lib.importTOML "${crate}/Cargo.toml").package.version;
+    src = crate;
+    cargoLock.lockFile = "${crate}/Cargo.lock";
+    # The tests need the stand-in example; CI's cargo job runs them.
+    doCheck = false;
+  };
 
   # spindrift's own scope derivation and tables, so no tracker is special-cased
   # here. mkHarness computes the scope but does not export it, and a name no
@@ -172,6 +189,7 @@ let
       inherit (config) runtime;
     };
     inherit spindriftVersion;
+    katabatic = "${katabatic}/bin/katabatic";
   }
   // lib.optionalAttrs (config.revision != null) { inherit (config) revision; }
   // {
@@ -212,5 +230,12 @@ pkgs.runCommand "katabatic-configuration"
   ''
     mkdir -p $out
     cp $descriptionJsonPath $out/description.json
+    # Baked in, so this result's program always reads its own build's description.
+    mkdir -p $out/bin
+    {
+      echo '#!${pkgs.runtimeShell}'
+      echo "exec ${katabatic}/bin/katabatic --description $out/description.json"
+    } > $out/bin/katabatic
+    chmod +x $out/bin/katabatic
     ${lib.concatStringsSep "\n" (lib.mapAttrsToList linkProject projects)}
   ''

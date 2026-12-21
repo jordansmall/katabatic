@@ -16,6 +16,8 @@ pub struct Description {
     pub pool_size: u64,
     pub runtime: String,
     pub spindrift_version: String,
+    /// The program this description was built beside, not the result's wrapper.
+    pub katabatic: PathBuf,
     /// Absent when the Configuration flake was built from a dirty tree.
     pub revision: Option<String>,
     /// In name order.
@@ -54,6 +56,7 @@ pub struct IssueTracker {
 struct Raw {
     host: RawHost,
     spindrift_version: String,
+    katabatic: PathBuf,
     revision: Option<String>,
     projects: BTreeMap<String, Project>,
 }
@@ -126,6 +129,7 @@ pub fn read(path: &Path) -> Result<Description, Error> {
             .check()
             .map_err(|why| fail(Cause::Invalid(format!("project {name:?}: {why}"))))?;
     }
+    program("katabatic", &raw.katabatic).map_err(|why| fail(Cause::Invalid(why)))?;
     let projects = raw
         .projects
         .into_iter()
@@ -135,6 +139,7 @@ pub fn read(path: &Path) -> Result<Description, Error> {
         pool_size: raw.host.pool.size,
         runtime: raw.host.runtime,
         spindrift_version: raw.spindrift_version,
+        katabatic: raw.katabatic,
         revision: raw.revision,
         projects,
     })
@@ -184,7 +189,7 @@ impl Description {
     pub fn launch_host(&self, state_root: PathBuf) -> launch::Host {
         launch::Host {
             state_root,
-            katabatic_bins: vec![],
+            katabatic_bins: vec![program_dir(&self.katabatic)],
             extra_vars: BTreeMap::new(),
             secrets_file: None,
         }

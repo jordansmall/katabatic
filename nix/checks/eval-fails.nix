@@ -6,6 +6,7 @@
   nixpkgs,
   system,
   spindrift,
+  crate,
 }:
 {
   name,
@@ -29,7 +30,7 @@ let
       };
       stubFlake = { outPath = "/stub"; rev = "0000000000000000000000000000000000000000"; };
     in
-    (import ${../configuration} { inherit nixpkgs spindrift; }) ({ system = "${system}"; } // (${configuration}))
+    (import ${../configuration} { inherit nixpkgs spindrift; crate = "${crate}"; }) ({ system = "${system}"; } // (${configuration}))
   '';
 in
 pkgs.runCommand name
