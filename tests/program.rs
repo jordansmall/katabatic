@@ -220,7 +220,8 @@ impl Build {
             r#"{{"v":1,"kinds":{{"work":{{"ready":{}}},"research":{{"ready":{}}},"recover":{{"ready":0}}}},"error":null}}"#,
             self.work_demand, self.research_demand
         );
-        let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial"}"#;
+        let claim =
+            r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
         let child = json!({
             "STAND_IN_REPORT": format!("{claim}\n"),
             "STAND_IN_WAIT_FOR": root.join("release"),
@@ -885,4 +886,53 @@ fn a_path_with_a_space_in_a_line_is_written_as_a_json_string() {
         .unwrap();
     let kept: PathBuf = serde_json::from_str(kept).unwrap_or_else(|_| panic!("{line:?}"));
     assert!(kept.exists(), "{kept:?}");
+}
+
+#[test]
+fn child_started_names_the_child_log_and_the_file_exists_by_then() {
+    let run = Build {
+        work_demand: 1,
+        ..Build::default()
+    }
+    .start("child-log");
+
+    let out = run.wait_for_output("child-started ");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("child-started "))
+        .unwrap();
+    let log = line.split_once(" log=").unwrap().1;
+    assert!(!log.contains(' '), "{line:?}");
+    let log = Path::new(log);
+    assert!(log.is_absolute(), "{line:?}");
+    assert!(log.is_file(), "{line:?}");
+}
+
+#[test]
+fn a_claim_is_printed_with_its_issue_pass_log_and_time_since_the_start() {
+    let run = Build {
+        work_demand: 1,
+        ..Build::default()
+    }
+    .start("claim-line");
+
+    let out = run.wait_for_output("claimed ");
+    let line = out.lines().find(|l| l.starts_with("claimed ")).unwrap();
+    let rest = line
+        .strip_prefix("claimed child=")
+        .and_then(|r| r.split_once(" project=demo issue=1 pass-log="))
+        .unwrap_or_else(|| panic!("{line:?}"))
+        .1;
+    let (pass_log, after) = rest.split_once(" after=").unwrap();
+    assert!(
+        Path::new(pass_log).is_absolute() && pass_log.ends_with("/pass-1.log"),
+        "{line:?}"
+    );
+    let secs = after.strip_suffix('s').unwrap();
+    let (whole, tenth) = secs.split_once('.').unwrap();
+    assert!(
+        whole.parse::<u32>().is_ok() && tenth.len() == 1 && tenth.parse::<u32>().is_ok(),
+        "{line:?}"
+    );
+    assert_eq!(out.matches("claimed ").count(), 1, "{out:?}");
 }

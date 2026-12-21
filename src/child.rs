@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -103,6 +103,16 @@ pub struct Stop {
     launcher: launch::Signaller,
     /// `None` for a Stop that holds no launcher: there is nothing to give up on.
     give_up: Option<GiveUp>,
+    /// `None` for a Stop that holds no launcher.
+    launched: Option<Launched>,
+}
+
+/// What the edge needs of a started Child before its `Started` message is heard. It repeats
+/// what `Started` carries because the core's `ChildStarted` record is printed first.
+#[derive(Debug, Clone)]
+struct Launched {
+    child_log: PathBuf,
+    start: SystemTime,
 }
 
 /// What the bound's timer needs to report that an aborting Child did not stop.
@@ -115,6 +125,17 @@ struct GiveUp {
 }
 
 impl Stop {
+    /// The Child's log. It exists once `start` has returned: the launcher's output file is
+    /// created before the launcher is spawned.
+    pub fn child_log(&self) -> Option<&Path> {
+        self.launched.as_ref().map(|l| l.child_log.as_path())
+    }
+
+    /// The `start` of the Child's `Started` message.
+    pub fn start(&self) -> Option<SystemTime> {
+        self.launched.as_ref().map(|l| l.start)
+    }
+
     /// The first request lets the Child finish its issue (SIGTERM), the second asks it to abort
     /// (SIGINT); later ones send nothing, as the launcher reads no third signal.
     pub fn request(&self) {
@@ -167,6 +188,7 @@ pub fn start(
     // Resolved before anything is sent: a failure after `Started` would leave no `Ended` to follow it.
     let state_dir = std::path::absolute(launch::state_dir(host, &project.name))?;
     let child_log = state_dir.join(&output);
+    let log_path = child_log.clone();
     let (read, write) = launch::report_pipe()?;
     let (tx, rx) = mpsc::channel();
     let start = SystemTime::now();
@@ -371,6 +393,10 @@ pub fn start(
         aborted,
         launcher,
         give_up,
+        launched: Some(Launched {
+            child_log: log_path,
+            start,
+        }),
     })
 }
 

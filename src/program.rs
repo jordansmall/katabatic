@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
@@ -288,9 +288,49 @@ impl Edge {
                 );
                 self.live.remove(&(project, slot));
             }
+            Input::Child(Message::Claimed {
+                project,
+                slot,
+                issue,
+                at,
+                pass_log,
+                ..
+            }) => self.print_claim(&project, slot, &issue, at, pass_log.as_deref()),
             Input::StartFailed(child) => self.forget(child),
             _ => {}
         }
+    }
+
+    /// A claim by a Child the edge still holds. `after` is from the Child's start, one decimal
+    /// place, and never negative when the clock stepped back.
+    fn print_claim(
+        &self,
+        project: &str,
+        slot: u32,
+        issue: &str,
+        at: SystemTime,
+        pass_log: Option<&Path>,
+    ) {
+        let Some((child, stop)) = self.live.get(&(project.to_string(), slot)) else {
+            return;
+        };
+        let after = stop
+            .start()
+            .map_or(Duration::ZERO, |start| {
+                at.duration_since(start).unwrap_or_default()
+            })
+            .as_millis()
+            / 100;
+        let pass_log = pass_log
+            .map(|p| format!(" pass-log={}", value(&p.to_string_lossy())))
+            .unwrap_or_default();
+        print_line(&format!(
+            "claimed child={} project={project} issue={}{pass_log} after={}.{}s",
+            child.0,
+            value(issue),
+            after / 10,
+            after % 10
+        ));
     }
 
     /// A probe that yielded no reading. Only a Hold is reported; the probe is asked again either way.
@@ -383,10 +423,20 @@ impl Edge {
                 .map(|child| Event::ChildStarted { child, at })
                 .into_iter()
                 .collect(),
-            Message::Claimed { project, slot, .. } => id(self, &project, slot)
-                .map(|child| Event::ChildClaimed { child, at })
-                .into_iter()
-                .collect(),
+            Message::Claimed {
+                project,
+                slot,
+                issue,
+                at: claimed,
+                pass_log,
+                ..
+            } => {
+                self.print_claim(&project, slot, &issue, claimed, pass_log.as_deref());
+                id(self, &project, slot)
+                    .map(|child| Event::ChildClaimed { child, at })
+                    .into_iter()
+                    .collect()
+            }
             Message::Ended(end) => {
                 let Some(child) = id(self, &end.project, end.slot) else {
                     return Vec::new();
@@ -426,7 +476,7 @@ impl Edge {
     fn carry_out(&mut self, actions: Vec<Action>) {
         for action in actions {
             match action {
-                Action::WriteEvent(record) => write_record(&record),
+                Action::WriteEvent(record) => self.write_record(&record),
                 Action::StartChild {
                     child,
                     project,
@@ -510,26 +560,37 @@ impl Edge {
     }
 }
 
-fn write_record(record: &Record) {
-    let kind = |kind: &Kind| match kind {
-        Kind::Research => "research",
-        Kind::Work => "work",
-    };
-    let line = match record {
-        Record::ChildStarted {
-            child,
-            project,
-            kind: k,
-            slot,
-        } => format!(
-            "child-started child={} project={project} kind={} slot={slot}",
-            child.0,
-            kind(k)
-        ),
-        Record::TurnExpired { child } => format!("turn-expired child={}", child.0),
-        Record::PoolResized { from, to } => format!("pool-resized from={from} to={to}"),
-    };
-    print_line(&line);
+impl Edge {
+    fn write_record(&self, record: &Record) {
+        let kind = |kind: &Kind| match kind {
+            Kind::Research => "research",
+            Kind::Work => "work",
+        };
+        let line = match record {
+            Record::ChildStarted {
+                child,
+                project,
+                kind: k,
+                slot,
+            } => {
+                // The core records a start right after asking for it, so `live` holds the Child.
+                let log = u32::try_from(*slot)
+                    .ok()
+                    .and_then(|slot| self.live.get(&(project.clone(), slot)))
+                    .and_then(|(_, stop)| stop.child_log())
+                    .map(|path| format!(" log={}", value(&path.to_string_lossy())))
+                    .unwrap_or_default();
+                format!(
+                    "child-started child={} project={project} kind={} slot={slot}{log}",
+                    child.0,
+                    kind(k)
+                )
+            }
+            Record::TurnExpired { child } => format!("turn-expired child={}", child.0),
+            Record::PoolResized { from, to } => format!("pool-resized from={from} to={to}"),
+        };
+        print_line(&line);
+    }
 }
 
 fn print_line(line: &str) {
