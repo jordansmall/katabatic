@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::child::{self, Child, Event, Exit, Kind, Message, Outcome, Reason};
+use katabatic::child::{
+    self, Child, Event, Exit, Kind, Message, NoteClass, Outcome, Reason, Settle,
+};
 use katabatic::launch::{Host, Project};
 use serde_json::Value;
 
@@ -253,7 +255,7 @@ fn a_settled_complete_record_ends_the_child_with_that_outcome() {
         Some("https://github.com/example/repo/pull/77")
     );
     assert_eq!(end.child_log, child_log);
-    assert_eq!(end.outcome, Some(Outcome::Complete));
+    assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Complete));
     assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
@@ -335,7 +337,10 @@ fn a_later_box_is_no_second_claim_and_the_exit_never_decides_the_outcome() {
     let Message::Ended(end) = next(&rx) else {
         panic!("expected Ended, not a second Claimed");
     };
-    assert_eq!(end.outcome, Some(Outcome::Recoverable));
+    assert_eq!(
+        end.settle.and_then(|s| s.outcome),
+        Some(Outcome::Recoverable)
+    );
     assert_eq!(
         end.exit,
         Exit::Exited {
@@ -351,7 +356,7 @@ fn a_later_box_is_no_second_claim_and_the_exit_never_decides_the_outcome() {
     let Message::Ended(end) = next(&rx) else {
         panic!("expected Ended without a Claimed");
     };
-    assert_eq!((end.issue, end.claim, end.outcome), (None, None, None));
+    assert_eq!((end.issue, end.claim, end.settle), (None, None, None));
 }
 
 #[test]
@@ -368,7 +373,7 @@ fn a_settled_failed_record_is_the_outcome_even_when_the_launcher_exits_zero() {
     let Message::Ended(end) = next(&rx) else {
         panic!("expected Ended");
     };
-    assert_eq!(end.outcome, Some(Outcome::Failed));
+    assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Failed));
 }
 
 #[test]
@@ -472,7 +477,7 @@ fn records_that_decide_nothing_are_reported_and_change_neither_claim_nor_outcome
         panic!("expected Ended");
     };
     assert_eq!(end.issue.as_deref(), Some("4242"));
-    assert_eq!(end.outcome, Some(Outcome::Complete));
+    assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Complete));
 }
 
 #[test]
@@ -491,7 +496,7 @@ fn a_line_that_is_not_utf8_is_skipped_and_the_claim_still_comes() {
     let Message::Ended(end) = next(&rx) else {
         panic!("expected Ended");
     };
-    assert_eq!(end.outcome, Some(Outcome::Complete));
+    assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Complete));
 }
 
 #[test]
@@ -553,7 +558,7 @@ fn the_fixture_spindrifts_own_writer_produces_is_decoded() {
     let Message::Ended(end) = next(&rx) else {
         panic!("expected Ended, with no second Claimed");
     };
-    assert_eq!(end.outcome, Some(Outcome::Complete));
+    assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Complete));
     assert_eq!(
         end.pr_url.as_deref(),
         Some("https://github.com/example/repo/pull/77")
@@ -670,4 +675,120 @@ fn a_stand_in_killed_by_a_signal_before_its_claim_is_a_signal_with_no_claim_and_
         }
     );
     assert_eq!(end.reason, None);
+}
+
+fn ended_after_claim(fx: &Fixture) -> child::End {
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended after Claimed");
+    };
+    end
+}
+
+#[test]
+fn a_child_that_claims_and_exits_without_settling_is_claimed_with_no_settle() {
+    let mut fx = Fixture::new("claim-only");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_EXIT", "1");
+    let end = ended_after_claim(&fx);
+    assert_eq!(end.issue.as_deref(), Some("4242"));
+    assert!(end.claim.is_some());
+    assert_eq!(end.settle, None);
+}
+
+#[test]
+fn a_stand_in_killed_by_a_signal_after_its_claim_is_claimed_killed_with_no_settle() {
+    let mut fx = Fixture::new("claim-then-killed");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_KILL", "9");
+    let end = ended_after_claim(&fx);
+    assert!(end.claim.is_some());
+    assert_eq!(
+        end.exit,
+        Exit::Exited {
+            code: None,
+            signal: Some(9)
+        }
+    );
+    assert_eq!(end.reason, None);
+    assert_eq!(end.settle, None);
+}
+
+/// A settled record for the fixture's claimed issue with `note` on it.
+fn settled_with_note(state: &str, note: &str) -> String {
+    fixture_settled()
+        .replace(r#""state":"complete""#, &format!(r#""state":"{state}""#))
+        .replace(
+            r#""note":"merged after one fix pass""#,
+            &format!(r#""note":"{note}""#),
+        )
+}
+
+#[test]
+fn a_settle_with_the_budget_exhausted_note_is_reported_with_that_note_class() {
+    let mut fx = Fixture::new("budget");
+    let settled = settled_with_note("failed", "budget-exhausted: spent 12 of 10 passes");
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{}\n{settled}\n", fixture_box()),
+    );
+    fx.set_var("STAND_IN_EXIT", "1");
+    let end = ended_after_claim(&fx);
+    assert_eq!(
+        end.settle,
+        Some(Settle {
+            outcome: Some(Outcome::Failed),
+            note: Some(NoteClass::BudgetExhausted)
+        })
+    );
+}
+
+#[test]
+fn a_settle_with_the_limit_give_up_note_is_reported_with_that_note_class() {
+    let mut fx = Fixture::new("limit");
+    let settled = settled_with_note(
+        "failed",
+        "limit-exhausted: model-account limit still in force after 3 hold(s)",
+    );
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{}\n{settled}\n", fixture_box()),
+    );
+    fx.set_var("STAND_IN_EXIT", "1");
+    let end = ended_after_claim(&fx);
+    assert_eq!(
+        end.settle,
+        Some(Settle {
+            outcome: Some(Outcome::Failed),
+            note: Some(NoteClass::LimitGiveUp)
+        })
+    );
+}
+
+#[test]
+fn a_plain_failed_settle_and_one_with_another_note_have_no_note_class() {
+    for note in [
+        "",
+        "fix-failed: fix pass 1 exited non-zero",
+        "limit-exhausted",
+    ] {
+        let mut fx = Fixture::new("no-class");
+        let settled = settled_with_note("failed", note);
+        fx.set_var(
+            "STAND_IN_REPORT",
+            &format!("{}\n{settled}\n", fixture_box()),
+        );
+        fx.set_var("STAND_IN_EXIT", "1");
+        let end = ended_after_claim(&fx);
+        assert_eq!(
+            end.settle,
+            Some(Settle {
+                outcome: Some(Outcome::Failed),
+                note: None
+            }),
+            "note {note:?}"
+        );
+    }
 }
