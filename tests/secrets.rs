@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::launch::{Host, Project, Report, Run, start};
+use katabatic::secrets::FileProblem;
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -81,6 +82,37 @@ impl Fixture {
 
     fn declare(&mut self, names: &[&str]) {
         self.project.credential_names = names.iter().map(|n| n.to_string()).collect();
+    }
+
+    fn record_path(&self) -> PathBuf {
+        self.root.join("record.json")
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        self.host
+            .state_root
+            .join("projects")
+            .join(&self.project.name)
+    }
+
+    /// Starts the stand-in without waiting for it; start() itself must succeed.
+    fn start_only(&mut self, time_limit: Duration) -> Receiver<Report> {
+        let record = self.record_path();
+        self.host
+            .extra_vars
+            .insert("STAND_IN_RECORD".into(), record.to_str().unwrap().into());
+        let (tx, rx) = mpsc::channel();
+        start(
+            &self.host,
+            &self.project,
+            Run {
+                args: vec![],
+                time_limit,
+            },
+            tx,
+        )
+        .unwrap();
+        rx
     }
 
     /// Starts the stand-in once and returns what it recorded plus the report.
@@ -183,4 +215,349 @@ fn a_value_rotated_between_starts_reaches_only_the_second_launcher() {
 
     assert_eq!(first["env"]["TOKEN"], "old");
     assert_eq!(second["env"]["TOKEN"], "new");
+}
+
+#[test]
+fn a_file_readable_by_other_starts_nothing_and_holds_the_project() {
+    let mut fx = Fixture::new("hold-refused");
+    let file = fx.secrets("host.secrets", "TOKEN=x\n");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    fx.host.secrets_file = Some(file.clone());
+    fx.declare(&["TOKEN"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec!["TOKEN".into()],
+            files: vec![(file, FileProblem::ReadableByOther)],
+        }
+    );
+    assert!(!fx.record_path().exists());
+    assert!(!fx.state_dir().exists());
+}
+
+#[test]
+fn a_missing_declared_name_starts_nothing_and_is_named_in_the_hold() {
+    let mut fx = Fixture::new("hold-missing");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", "HAVE=1\n"));
+    fx.declare(&["HAVE", "ZED", "ABSENT"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec!["ABSENT".into(), "ZED".into()],
+            files: vec![],
+        }
+    );
+    assert!(!fx.record_path().exists());
+    assert!(!fx.state_dir().exists());
+}
+
+#[test]
+fn an_absent_file_starts_nothing_and_holds_even_with_no_names_declared() {
+    let mut fx = Fixture::new("hold-absent");
+    let file = fx.root.join("nowhere.secrets");
+    fx.host.secrets_file = Some(file.clone());
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec![],
+            files: vec![(file, FileProblem::Absent)],
+        }
+    );
+    assert!(!fx.record_path().exists());
+    assert!(!fx.state_dir().exists());
+}
+
+#[test]
+fn an_unreadable_file_starts_nothing_and_holds_the_project() {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        // Root reads a mode 000 file, so the file would not be unreadable.
+        eprintln!("skipped: running as root");
+        return;
+    }
+    let mut fx = Fixture::new("hold-unreadable");
+    let file = fx.secrets("host.secrets", "TOKEN=x\n");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    fx.host.secrets_file = Some(file.clone());
+    fx.declare(&["TOKEN"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec!["TOKEN".into()],
+            files: vec![(file, FileProblem::Unreadable)],
+        }
+    );
+    assert!(!fx.record_path().exists());
+    assert!(!fx.state_dir().exists());
+}
+
+#[test]
+fn fixing_the_file_ends_the_hold_at_the_next_start() {
+    let mut fx = Fixture::new("hold-fixed");
+    let file = fx.secrets("host.secrets", "TOKEN=fine\n");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    fx.host.secrets_file = Some(file.clone());
+    fx.declare(&["TOKEN"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+    assert!(matches!(next_report(&rx), Report::Held { .. }));
+    assert!(!fx.record_path().exists());
+
+    fx.secrets("host.secrets", "TOKEN=fine\n");
+    let (record, report) = fx.run_once();
+
+    assert_eq!(record["env"]["TOKEN"], "fine");
+    assert!(matches!(report, Report::Exited { code: Some(0), .. }));
+}
+
+#[test]
+fn one_projects_hold_does_not_stop_another_project_starting() {
+    let mut fx = Fixture::new("hold-isolated");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", "SHARED=ok\n"));
+    fx.project.secrets_file = Some(fx.root.join("nowhere.secrets"));
+    fx.declare(&["SHARED"]);
+    let rx = fx.start_only(Duration::from_secs(30));
+    assert!(matches!(next_report(&rx), Report::Held { .. }));
+    assert!(!fx.record_path().exists());
+
+    fx.project = Project {
+        name: "other".into(),
+        launcher: stand_in(),
+        runtime_bin: fx.root.join("runtime-bin"),
+        helper_bins: vec![],
+        credential_names: vec!["SHARED".into()],
+        secrets_file: None,
+    };
+    let (record, report) = fx.run_once();
+
+    assert_eq!(record["env"]["SHARED"], "ok");
+    assert!(matches!(report, Report::Exited { code: Some(0), .. }));
+}
+
+fn wait_for_file(path: &Path) {
+    for _ in 0..1000 {
+        if path.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{} never appeared", path.display());
+}
+
+#[test]
+fn a_later_hold_leaves_the_running_launcher_alone() {
+    let mut fx = Fixture::new("hold-running");
+    let file = fx.secrets("host.secrets", "TOKEN=original\n");
+    fx.host.secrets_file = Some(file.clone());
+    fx.host
+        .extra_vars
+        .insert("STAND_IN_HANG".into(), "1".into());
+    fx.declare(&["TOKEN"]);
+
+    let first = fx.start_only(Duration::from_secs(2));
+    wait_for_file(&fx.record_path());
+    let record: Value = serde_json::from_slice(&fs::read(fx.record_path()).unwrap()).unwrap();
+    let pid = record["pid"].as_i64().unwrap() as i32;
+    assert_eq!(record["env"]["TOKEN"], "original");
+
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let second = fx.start_only(Duration::from_secs(2));
+
+    assert!(matches!(next_report(&second), Report::Held { .. }));
+    // SAFETY: signal 0 only probes whether the process exists.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "the launcher was stopped");
+    assert_eq!(
+        next_report(&first),
+        Report::TimedOut {
+            project: "demo".into(),
+            time_limit: Duration::from_secs(2),
+        }
+    );
+}
+
+#[test]
+fn no_credential_value_appears_in_a_report_or_the_launchers_arguments() {
+    const VALUE: &str = "zq7-distinct-value-91";
+    let mut fx = Fixture::new("no-leak");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", &format!("TOKEN={VALUE}\n")));
+    fx.declare(&["TOKEN"]);
+
+    let (record, report) = fx.run_once();
+    assert_eq!(record["env"]["TOKEN"], VALUE);
+    assert!(!record["args"].to_string().contains(VALUE));
+    assert!(!format!("{report:?}").contains(VALUE));
+
+    fx.declare(&["TOKEN", "OTHER"]);
+    let rx = fx.start_only(Duration::from_secs(30));
+    let held = next_report(&rx);
+    assert!(matches!(held, Report::Held { .. }));
+    assert!(!format!("{held:?}").contains(VALUE));
+
+    fx.declare(&["TOKEN"]);
+    fx.secrets(
+        "host.secrets",
+        &format!("TOKEN={VALUE}\nBAD LINE {VALUE}\n"),
+    );
+    let rx = fx.start_only(Duration::from_secs(30));
+    let held = next_report(&rx);
+    assert!(matches!(held, Report::Held { .. }));
+    assert!(!format!("{held:?}").contains(VALUE));
+}
+
+#[test]
+fn comment_and_blank_lines_are_skipped() {
+    let mut fx = Fixture::new("parse-skip");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", "# comment\n\nTOKEN=x\n# TOKEN=y\n"));
+    fx.declare(&["TOKEN"]);
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["TOKEN"], "x");
+}
+
+#[test]
+fn a_malformed_line_holds_the_project_and_names_its_line() {
+    let cases: [(&str, &[u8]); 4] = [
+        ("no equals sign", b"TOKEN=x\nJUSTWORDS\n"),
+        ("name with a dash", b"TOKEN=x\nAPI-TOKEN=x\n"),
+        ("name starting with a digit", b"TOKEN=x\n1X=y\n"),
+        ("NUL in the line", b"TOKEN=x\nOTHER=a\0b\n"),
+    ];
+    let invalid_utf8: (&str, &[u8]) = ("invalid UTF-8", b"TOKEN=x\nOTHER=\xff\xfe\n");
+    for (what, body) in cases.into_iter().chain([invalid_utf8]) {
+        let mut fx = Fixture::new("parse-malformed");
+        let file = fx.root.join("host.secrets");
+        fs::write(&file, body).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        fx.host.secrets_file = Some(file.clone());
+        fx.declare(&["TOKEN"]);
+
+        let rx = fx.start_only(Duration::from_secs(30));
+
+        assert_eq!(
+            next_report(&rx),
+            Report::Held {
+                project: "demo".into(),
+                missing: vec!["TOKEN".into()],
+                files: vec![(file, FileProblem::Malformed { line: 2 })],
+            },
+            "{what}"
+        );
+        assert!(!fx.record_path().exists(), "{what}");
+        assert!(!fx.state_dir().exists(), "{what}");
+    }
+}
+
+#[test]
+fn a_bad_credential_name_is_refused_and_nothing_starts() {
+    let names = [
+        "",
+        "A=B",
+        "A\0B",
+        "PATH",
+        "HOME",
+        "USER",
+        "XDG_RUNTIME_DIR",
+        "TMPDIR",
+        "LANG",
+        "API-TOKEN",
+        "1TOKEN",
+    ];
+    for name in names {
+        let mut fx = Fixture::new("bad-credential-name");
+        // The attack the PATH case guards against: a Secrets file overriding the base.
+        fx.host.secrets_file = Some(fx.secrets("host.secrets", "PATH=/attacker/bin\n"));
+        fx.declare(&[name]);
+        fx.host.extra_vars.insert(
+            "STAND_IN_RECORD".into(),
+            fx.record_path().to_str().unwrap().into(),
+        );
+
+        let (tx, rx) = mpsc::channel();
+        let err = start(
+            &fx.host,
+            &fx.project,
+            Run {
+                args: vec![],
+                time_limit: Duration::from_secs(30),
+            },
+            tx,
+        )
+        .unwrap_err();
+
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
+        assert!(rx.try_recv().is_err(), "{name:?}");
+        assert!(!fx.record_path().exists(), "{name:?}");
+        assert!(!fx.state_dir().exists(), "{name:?}");
+    }
+}
+
+#[test]
+fn a_directory_at_the_secrets_path_holds_the_project() {
+    let mut fx = Fixture::new("hold-directory");
+    let dir = fx.root.join("a-directory");
+    fs::create_dir(&dir).unwrap();
+    fx.host.secrets_file = Some(dir.clone());
+    fx.declare(&["TOKEN"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec!["TOKEN".into()],
+            files: vec![(dir, FileProblem::Unreadable)],
+        }
+    );
+    assert!(!fx.record_path().exists());
+    assert!(!fx.state_dir().exists());
+}
+
+#[test]
+fn a_fifo_at_the_secrets_path_holds_the_project_without_blocking() {
+    let mut fx = Fixture::new("hold-fifo");
+    let fifo = fx.root.join("a-fifo");
+    let c_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    fx.host.secrets_file = Some(fifo.clone());
+    fx.declare(&["TOKEN"]);
+
+    // start() runs on its own thread so a hang fails this test instead of wedging it.
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let rx = fx.start_only(Duration::from_secs(30));
+        let report = next_report(&rx);
+        let started = fx.record_path().exists() || fx.state_dir().exists();
+        let _ = done_tx.send((report, started));
+    });
+    let (report, started) = done_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("start() hung on a FIFO");
+
+    assert_eq!(
+        report,
+        Report::Held {
+            project: "demo".into(),
+            missing: vec!["TOKEN".into()],
+            files: vec![(fifo, FileProblem::Unreadable)],
+        }
+    );
+    assert!(!started);
 }

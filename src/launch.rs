@@ -1,6 +1,6 @@
 //! Starting a Project's launcher in the Project's state directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::secrets::{self, Secrets};
+use crate::secrets::{self, FileProblem, Secrets};
 
 /// Katabatic's own state-directory files are named `katabatic-*`, apart from `.spindrift/`.
 const STAMP_FILE: &str = "katabatic-stamp.json";
@@ -58,11 +58,29 @@ pub enum Report {
         project: String,
         time_limit: Duration,
     },
+    /// Nothing was started: credentials the Project needs are not usable.
+    /// Names and paths only, never a value.
+    Held {
+        project: String,
+        missing: Vec<String>,
+        files: Vec<(PathBuf, FileProblem)>,
+    },
 }
 
 pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) -> io::Result<()> {
     validate(host, project)?;
-    let env = launcher_env(host, project)?;
+    let credentials = match credentials(host, project) {
+        Ok(credentials) => credentials,
+        Err(Hold { missing, files }) => {
+            let _ = reports.send(Report::Held {
+                project: project.name.clone(),
+                missing,
+                files,
+            });
+            return Ok(());
+        }
+    };
+    let env = launcher_env(host, project, credentials)?;
     let state_dir = ensure_state_dir(host, &project.name)?;
 
     let mut child = Command::new(&project.launcher)
@@ -163,7 +181,11 @@ fn validate(host: &Host, project: &Project) -> io::Result<()> {
 }
 
 /// The whole environment a launcher starts with, built from nothing.
-fn launcher_env(host: &Host, project: &Project) -> io::Result<BTreeMap<String, String>> {
+fn launcher_env(
+    host: &Host,
+    project: &Project,
+    credentials: BTreeMap<String, String>,
+) -> io::Result<BTreeMap<String, String>> {
     let dirs = std::iter::once(&project.runtime_bin)
         .chain(&project.helper_bins)
         .chain(&host.katabatic_bins);
@@ -192,33 +214,55 @@ fn launcher_env(host: &Host, project: &Project) -> io::Result<BTreeMap<String, S
         ("LANG".to_string(), "C.UTF-8".to_string()),
     ]);
     env.extend(host.extra_vars.clone());
-    env.extend(credentials(host, project)?);
+    env.extend(credentials);
     Ok(env)
 }
 
+/// Why a Project cannot start: what no usable file supplies, and which
+/// configured files are unusable. Names and paths only, never a value.
+struct Hold {
+    missing: Vec<String>,
+    files: Vec<(PathBuf, FileProblem)>,
+}
+
 /// The Project's declared credentials, from Secrets files read afresh now.
-/// Names a file holds that the Project does not declare are dropped.
-fn credentials(host: &Host, project: &Project) -> io::Result<BTreeMap<String, String>> {
-    let mut found = BTreeMap::new();
-    if project.credential_names.is_empty() {
-        return Ok(found);
-    }
-    let load = |path: &Option<PathBuf>| -> io::Result<Secrets> {
-        match path {
-            Some(path) => secrets::read(path).map_err(io::Error::other),
-            None => Ok(Secrets::default()),
-        }
+/// Names a file holds that the Project does not declare are dropped. Every
+/// configured file is checked even when nothing is declared, so a bad file
+/// holds the Project before it ever needs a name from it.
+fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String>, Hold> {
+    let mut files = Vec::new();
+    let mut load = |path: &Option<PathBuf>| -> Secrets {
+        let Some(path) = path else {
+            return Secrets::default();
+        };
+        secrets::read(path).unwrap_or_else(|problem| {
+            files.push((path.clone(), problem));
+            Secrets::default()
+        })
     };
-    let host_wide = load(&host.secrets_file)?;
-    let own = load(&project.secrets_file)?;
+    let host_wide = load(&host.secrets_file);
+    let own = load(&project.secrets_file);
+
+    let mut found = BTreeMap::new();
+    let mut missing = BTreeSet::new();
     for name in &project.credential_names {
-        let value = own.get(name).or_else(|| host_wide.get(name));
-        let value = value.ok_or_else(|| {
-            io::Error::other(format!("no Secrets file supplies credential {name}"))
-        })?;
-        found.insert(name.clone(), value.to_string());
+        match own.get(name).or_else(|| host_wide.get(name)) {
+            Some(value) => {
+                found.insert(name.clone(), value.to_string());
+            }
+            None => {
+                missing.insert(name.clone());
+            }
+        }
     }
-    Ok(found)
+    if missing.is_empty() && files.is_empty() {
+        Ok(found)
+    } else {
+        Err(Hold {
+            missing: missing.into_iter().collect(),
+            files,
+        })
+    }
 }
 
 /// Home directory and login name of whoever Katabatic runs as, from the
