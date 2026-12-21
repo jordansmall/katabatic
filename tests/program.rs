@@ -59,6 +59,14 @@ impl Run {
         fs::read_to_string(self.root.join("stdout")).unwrap_or_default()
     }
 
+    fn stderr(&self) -> String {
+        fs::read_to_string(self.root.join("stderr")).unwrap_or_default()
+    }
+
+    fn release_probe(&self) {
+        fs::write(self.root.join("probe-gate"), "").unwrap();
+    }
+
     fn signal_program(&self, signal: &str) {
         let status = Command::new("kill")
             .arg(format!("-{signal}"))
@@ -157,6 +165,9 @@ struct Build {
     /// One work issue; the second probe's answer is held until `probe-gate`, the Child's claim
     /// until `claim-gate`, and the third probe finds the issue taken.
     claim_during_probe: bool,
+    /// The Project's credential is in the Secrets file, and the first probe's answer is held until
+    /// `probe-gate`, so a test can change the host while that probe is out.
+    gate_first_probe: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -181,6 +192,7 @@ impl Default for Build {
             signals: None,
             abort_wait: 5,
             claim_during_probe: false,
+            gate_first_probe: false,
         }
     }
 }
@@ -239,6 +251,14 @@ impl Build {
                     "STAND_IN_HANG": "1",
                 }]),
             )
+        } else if self.gate_first_probe {
+            (
+                json!([
+                    { "STAND_IN_STDOUT": demand, "STAND_IN_STDOUT_WAIT_FOR": root.join("probe-gate") },
+                    { "STAND_IN_STDOUT": demand },
+                ]),
+                dispatch,
+            )
         } else {
             (json!([{ "STAND_IN_STDOUT": demand }]), dispatch)
         };
@@ -258,8 +278,14 @@ impl Build {
         .unwrap();
 
         let secrets = root.join("secrets");
-        if self.missing_credential {
-            write_secrets(&secrets, "OTHER=y\n");
+        let needs_credential = self.missing_credential || self.gate_first_probe;
+        if needs_credential {
+            let token = if self.gate_first_probe {
+                "DEMO_TOKEN=x\n"
+            } else {
+                ""
+            };
+            write_secrets(&secrets, &format!("OTHER=y\n{token}"));
         }
 
         let program = launcher.to_str().unwrap();
@@ -271,11 +297,11 @@ impl Build {
                 "pool": { "size": self.pool },
                 "probe": { "baseInterval": 1, "idleCeiling": 601, "timeLimit": 30 },
                 "runtime": "bwrap",
-                "secretsFile": self.missing_credential.then_some(&secrets),
+                "secretsFile": needs_credential.then_some(&secrets),
             },
             "katabatic": program,
             "projects": { "demo": {
-                "credentialNames": if self.missing_credential { vec!["DEMO_TOKEN"] } else { vec![] },
+                "credentialNames": if needs_credential { vec!["DEMO_TOKEN"] } else { vec![] },
                 "driver": "claude",
                 "enabled": true,
                 "helperPrograms": [program],
@@ -294,6 +320,7 @@ impl Build {
         fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
 
         let stdout = fs::File::create(root.join("stdout")).unwrap();
+        let stderr = fs::File::create(root.join("stderr")).unwrap();
         let program = Command::new(env!("CARGO_BIN_EXE_katabatic"))
             .arg("--description")
             .arg(&description_path)
@@ -302,6 +329,7 @@ impl Build {
             .env_clear()
             .stdin(Stdio::null())
             .stdout(stdout)
+            .stderr(stderr)
             .spawn()
             .unwrap();
         Run { root, program }
@@ -535,6 +563,86 @@ fn a_project_with_a_missing_credential_starts_nothing_until_the_secrets_file_is_
             .any(|l| l == "hold-ended project=demo cause=credentials"),
         "{out:?}"
     );
+}
+
+#[test]
+fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts_forever() {
+    let mut run = Build {
+        work_demand: 1,
+        gate_first_probe: true,
+        ..Build::default()
+    }
+    .start("lost-credential");
+
+    // The probe was launched with the credential in place; it is gone before the answer that
+    // asks for a Child arrives.
+    run.wait_for("the first probe", |log| count(log, "start demand") >= 1);
+    write_secrets(&run.root.join("secrets"), "OTHER=y\n");
+    run.release_probe();
+
+    run.wait_for_output("held ");
+    // Past two probe intervals, so a program that kept refilling or probing would show it.
+    thread::sleep(Duration::from_millis(2500));
+    let log = run.log();
+    assert_eq!(count(&log, "start dispatch"), 0, "{log:?}");
+    let out = run.stdout();
+    assert!(
+        out.lines()
+            .any(|l| l == "held project=demo cause=credentials"),
+        "{out:?}"
+    );
+    assert_eq!(out.matches("held project=demo").count(), 1, "{out:?}");
+    // The refused start is the only one: the hold is known before the Slot is given back.
+    assert_eq!(out.matches("child-started ").count(), 1, "{out:?}");
+
+    write_secrets(&run.root.join("secrets"), "OTHER=y\nDEMO_TOKEN=x\n");
+    run.wait_for("a Child after the fix", |log| {
+        count(log, "start dispatch") >= 1
+    });
+    let out = run.wait_for_output("hold-ended ");
+    assert!(
+        out.lines()
+            .any(|l| l == "hold-ended project=demo cause=credentials"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_child_that_cannot_be_launched_is_reported_and_started_once_the_launcher_is_back() {
+    let mut run = Build {
+        work_demand: 1,
+        gate_first_probe: true,
+        ..Build::default()
+    }
+    .start("launcher-gone");
+
+    // The probe ran; the launcher is gone by the time its answer asks for a Child.
+    run.wait_for("the first probe", |log| count(log, "start demand") >= 1);
+    let launcher = run.root.join("bin").join("demo");
+    fs::remove_file(&launcher).unwrap();
+    run.release_probe();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !run
+        .stderr()
+        .lines()
+        .any(|l| l.starts_with("katabatic: cannot start a Child of demo"))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no refusal reported: {:?}",
+            run.stderr().lines().take(5).collect::<Vec<_>>()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    // A failing start is retried at once, so put the launcher back before the output grows.
+    // Pacing a repeatedly failing start belongs to #92 / #99, not this edge.
+    symlink(stand_in(), &launcher).unwrap();
+
+    let log = run.wait_for("a Child once the launcher is back", |log| {
+        count(log, "start dispatch") >= 1
+    });
+    assert_eq!(count(&log, "start dispatch"), 1, "{log:?}");
 }
 
 #[test]
