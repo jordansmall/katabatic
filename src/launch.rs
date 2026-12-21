@@ -95,10 +95,42 @@ impl Signaller {
     /// is the one that takes the group). Whether it was delivered: `false` once
     /// the launcher has been reaped, so a reused pid is never signalled.
     pub fn signal(&self, signal: i32) -> bool {
-        let pid = lock(&self.pid);
-        // SAFETY: kill has no memory preconditions; the pid is ours while the waiter has not reaped it.
-        pid.is_some_and(|pid| unsafe { libc::kill(pid as i32, signal) } == 0)
+        self.signal_then(signal, || {})
     }
+
+    /// Like `signal`, running `delivered` before the pid lock is released if the signal went
+    /// out, so the waiter cannot reap and report in between. A launcher that has exited but not
+    /// yet been reaped gets nothing: it can no longer act on the signal.
+    pub fn signal_then(&self, signal: i32, delivered: impl FnOnce()) -> bool {
+        let pid = lock(&self.pid);
+        let Some(pid) = *pid else { return false };
+        if has_exited(pid) {
+            return false;
+        }
+        // SAFETY: kill has no memory preconditions; the pid is ours while the waiter has not reaped it.
+        let sent = unsafe { libc::kill(pid as i32, signal) } == 0;
+        if sent {
+            delivered();
+        }
+        sent
+    }
+}
+
+/// Whether the unreaped child `pid` has already exited. WNOWAIT leaves it for the waiter's `try_wait`.
+fn has_exited(pid: u32) -> bool {
+    // SAFETY: an all-zero siginfo_t is a valid out-parameter for waitid.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: info outlives the call; waitid with WNOHANG does not block.
+    let status = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // SAFETY: waitid filled info in on success; si_pid is zero while the child still runs.
+    status == 0 && unsafe { info.si_pid() } != 0
 }
 
 fn lock(pid: &Mutex<Option<u32>>) -> MutexGuard<'_, Option<u32>> {

@@ -14,6 +14,8 @@
 //! `STAND_IN_EXIT_ON_SIGNAL=<n>` makes the nth signal write
 //! `STAND_IN_REPORT_ON_STOP` to the report pipe and exit with `STAND_IN_EXIT`,
 //! as a launcher exits 7 after a stop. Combine with `STAND_IN_HANG=1` to stop mid-issue.
+//! `STAND_IN_LINGER=<seconds>` leaves a copy of itself asleep at that exit, holding the report pipe open
+//! after the launcher itself is gone.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -27,6 +29,10 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 fn main() {
+    if let Ok(seconds) = env::var("STAND_IN_LINGER_ONLY") {
+        std::thread::sleep(Duration::from_secs_f64(seconds.parse().unwrap()));
+        return;
+    }
     // Blocked before any thread exists, so every thread inherits the mask and
     // only the watcher's sigwait can take a signal.
     let signals = env::var("STAND_IN_SIGNALS").ok().map(block_signals);
@@ -166,6 +172,14 @@ fn watch_signals(set: libc::sigset_t, mut file: fs::File) {
         if exit_on == Some(count) {
             if let Ok(text) = env::var("STAND_IN_REPORT_ON_STOP") {
                 write_report(text.as_bytes());
+            }
+            if let Ok(seconds) = env::var("STAND_IN_LINGER") {
+                // Inherits the report descriptor; not waited for. Its own binary, as PATH is not ours.
+                #[allow(clippy::zombie_processes)]
+                let _lingerer = process::Command::new(env::current_exe().unwrap())
+                    .env("STAND_IN_LINGER_ONLY", seconds)
+                    .spawn()
+                    .unwrap();
             }
             let code = env::var("STAND_IN_EXIT").ok().and_then(|c| c.parse().ok());
             process::exit(code.unwrap_or(0));

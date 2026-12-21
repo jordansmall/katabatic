@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -82,17 +82,27 @@ pub enum Message {
 #[derive(Debug, Clone, Default)]
 pub struct Stop {
     /// Requests made so far: the launcher counts the signals it gets, so the
-    /// kind sent depends on how many came before.
+    /// kind sent depends on how many came before. Says nothing of what was delivered.
     requests: Arc<AtomicU32>,
+    /// Set when the abort signal reached a live launcher; see `Signaller::signal_then`.
+    aborted: Arc<AtomicBool>,
     launcher: launch::Signaller,
 }
 
 impl Stop {
-    /// The first request lets the Child finish its issue (SIGTERM); later ones are not yet acted on.
+    /// The first request lets the Child finish its issue (SIGTERM), the second asks it to abort
+    /// (SIGINT); later ones send nothing, as the launcher reads no third signal.
     pub fn request(&self) {
-        if self.requests.fetch_add(1, Ordering::SeqCst) == 0 {
-            self.launcher.signal(libc::SIGTERM);
-        }
+        // A different signal each time: same-kind deliveries can coalesce into one.
+        match self.requests.fetch_add(1, Ordering::SeqCst) {
+            0 => self.launcher.signal(libc::SIGTERM),
+            1 => {
+                let aborted = &self.aborted;
+                self.launcher
+                    .signal_then(libc::SIGINT, || aborted.store(true, Ordering::SeqCst))
+            }
+            _ => false,
+        };
     }
 }
 
@@ -150,6 +160,9 @@ pub fn start(
         Ok(report) => Some(report),
         Err(_) => None,
     };
+    let requests = Arc::<AtomicU32>::default();
+    let aborted = Arc::<AtomicBool>::default();
+    let seen = Arc::clone(&aborted);
     let project = project.name.clone();
     let _ = messages.send(Message::Started {
         project: project.clone(),
@@ -274,6 +287,9 @@ pub fn start(
             ) => Some(Reason::from_code(*code)),
             _ => None,
         };
+        // Set under the lock the waiter clears the pid with, so before the report this follows:
+        // true only if the abort reached a launcher that was still unreaped.
+        let stopped_on_request = matches!(exit, Exit::Exited { .. }) && seen.load(Ordering::SeqCst);
         let record_id = settled
             .as_ref()
             .and_then(|s| s.record_id.clone())
@@ -287,6 +303,7 @@ pub fn start(
             claim: claim.as_ref().map(|c| c.at),
             exit,
             reason,
+            stopped_on_request,
             record_id,
             pr_url: settled.as_ref().and_then(|s| s.pr_url.clone()),
             child_log,
@@ -298,7 +315,8 @@ pub fn start(
         }));
     });
     Ok(Stop {
-        requests: Arc::default(),
+        requests,
+        aborted,
         launcher,
     })
 }
@@ -329,6 +347,10 @@ pub struct End {
     /// Why a Child that exited with a code made no claim; `None` when it
     /// claimed, was killed by a signal, or timed out.
     pub reason: Option<Reason>,
+    /// The launcher ended, by exit or by a signal, after the abort (the second stop request)
+    /// reached it still running. False after a drain alone, when it was already gone, and for a
+    /// timeout; not read from the exit code, which a drained launcher shares.
+    pub stopped_on_request: bool,
     pub record_id: Option<String>,
     pub pr_url: Option<String>,
     pub child_log: PathBuf,
