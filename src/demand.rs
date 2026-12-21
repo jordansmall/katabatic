@@ -1,6 +1,6 @@
 //! Asking a Project's launcher how much Demand it has.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -153,6 +153,8 @@ impl Prober {
                 args: vec!["demand".into(), "--include-stranded".into()],
                 time_limit,
                 output: Some(output),
+                env: BTreeMap::new(),
+                report_pipe: None,
             },
             tx,
         )?;

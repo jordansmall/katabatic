@@ -50,6 +50,17 @@ created. There are no per-Project variables. The Project's credentials (see
 starts with the same inputs and the same Secrets files get the same
 environment.
 
+A run may also carry its own non-secret variables (`Run.env`), set after the
+host-wide extra ones and before the credentials, under the same name and NUL
+rules and also refused for `SPINDRIFT_REPORT_FD`.
+
+When a run carries a report pipe (`Run.report_pipe`, the write end of a pipe
+made with `launch::report_pipe()`), the launcher is also given that pipe as
+descriptor 3 and `SPINDRIFT_REPORT_FD=3`, which is how spindrift is told where
+to write its records. Katabatic closes its own copy of the write end once the
+launcher is started, or at once when nothing is started (a Held start), so the
+reader sees end-of-file when the launcher and its descendants are gone.
+
 The launcher is started by its absolute path; nothing is looked up on the
 host by name, and starting it evaluates no Nix and builds nothing.
 

@@ -1,8 +1,9 @@
 //! Starting a Project's launcher in the Project's state directory.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
@@ -22,6 +23,10 @@ const STAMP_FILE: &str = "katabatic-stamp.json";
 const BASE_VARS: [&str; 6] = ["PATH", "HOME", "USER", "XDG_RUNTIME_DIR", "TMPDIR", "LANG"];
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// The descriptor number a report pipe has in the launcher, as spindrift's own Daemon uses.
+pub const REPORT_FD: i32 = 3;
+const REPORT_FD_VAR: &str = "SPINDRIFT_REPORT_FD";
 
 pub struct Host {
     pub state_root: PathBuf,
@@ -48,6 +53,13 @@ pub struct Run {
     pub time_limit: Duration,
     /// File name in the state directory that receives the launcher's stdout and stderr; discarded when `None`.
     pub output: Option<String>,
+    /// Non-secret variables Katabatic sets for this run: after the host's extra variables, before credentials.
+    pub env: BTreeMap<String, String>,
+    /// Write end of a pipe the caller made (see `report_pipe`). The launcher gets it as
+    /// `REPORT_FD`, named in `SPINDRIFT_REPORT_FD`. Start consumes it, so the caller's
+    /// reader sees EOF once the launcher and its descendants close theirs. Dropped
+    /// unused when nothing is started.
+    pub report_pipe: Option<OwnedFd>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,7 +95,7 @@ pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) 
             return Ok(());
         }
     };
-    let env = launcher_env(host, project, credentials)?;
+    let env = launcher_env(host, project, &run, credentials)?;
     let state_dir = ensure_state_dir(host, &project.name)?;
     let output_path = run.output.as_ref().map(|name| state_dir.join(name));
     let (stdout, stderr) = match &output_path {
@@ -100,7 +112,8 @@ pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) 
         None => (Stdio::null(), Stdio::null()),
     };
 
-    let spawned = Command::new(&project.launcher)
+    let mut command = Command::new(&project.launcher);
+    command
         .args(&run.args)
         .current_dir(&state_dir)
         .env_clear()
@@ -110,8 +123,15 @@ pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) 
         .stdout(stdout)
         .stderr(stderr)
         // Own process group, so a timeout can end the launcher's descendants too.
-        .process_group(0)
-        .spawn();
+        .process_group(0);
+    if let Some(pipe) = &run.report_pipe {
+        let fd = pipe.as_raw_fd();
+        // SAFETY: place_report_fd calls only async-signal-safe functions.
+        unsafe { command.pre_exec(move || place_report_fd(fd)) };
+    }
+    let spawned = command.spawn();
+    // Our copy must go once the launcher holds its own, or the reader never sees EOF.
+    drop(run.report_pipe);
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
@@ -203,6 +223,16 @@ fn validate(host: &Host, project: &Project, run: &Run) -> io::Result<()> {
             return Err(invalid("extra variable value contains NUL"));
         }
     }
+    for (name, value) in &run.env {
+        if bad_var_name(name) || name == REPORT_FD_VAR {
+            return Err(invalid(
+                "run variable name is empty, malformed or shadows the base",
+            ));
+        }
+        if value.contains('\0') {
+            return Err(invalid("run variable value contains NUL"));
+        }
+    }
     for name in &project.credential_names {
         if bad_var_name(name) || !secrets::is_name(name) {
             return Err(invalid(
@@ -217,6 +247,7 @@ fn validate(host: &Host, project: &Project, run: &Run) -> io::Result<()> {
 fn launcher_env(
     host: &Host,
     project: &Project,
+    run: &Run,
     credentials: BTreeMap<String, String>,
 ) -> io::Result<BTreeMap<String, String>> {
     let dirs = std::iter::once(&project.runtime_bin)
@@ -247,7 +278,12 @@ fn launcher_env(
         ("LANG".to_string(), "C.UTF-8".to_string()),
     ]);
     env.extend(host.extra_vars.clone());
+    // Before the per-run values, so a credential's name cannot displace Katabatic's own.
     env.extend(credentials);
+    env.extend(run.env.clone());
+    if run.report_pipe.is_some() {
+        env.insert(REPORT_FD_VAR.to_string(), REPORT_FD.to_string());
+    }
     Ok(env)
 }
 
@@ -372,4 +408,32 @@ fn ensure_state_dir(host: &Host, name: &str) -> io::Result<PathBuf> {
         Err(e) => return Err(e),
     }
     Ok(dir)
+}
+
+/// A pipe for a launcher's report records: the read end for the caller, the
+/// write end for `Run.report_pipe`. Both are close-on-exec.
+pub fn report_pipe() -> io::Result<(File, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: fds has room for the two descriptors pipe2 writes.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: pipe2 succeeded, so both are open descriptors nothing else owns.
+    Ok(unsafe { (File::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+/// Runs between fork and exec: makes `fd` the launcher's `REPORT_FD`, open across exec.
+fn place_report_fd(fd: i32) -> io::Result<()> {
+    // SAFETY: dup2 and fcntl take no pointers and are async-signal-safe.
+    unsafe {
+        if libc::dup2(fd, REPORT_FD) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // dup2 onto itself (fd == REPORT_FD) keeps close-on-exec, so clear it explicitly.
+        let flags = libc::fcntl(REPORT_FD, libc::F_GETFD);
+        if flags < 0 || libc::fcntl(REPORT_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }

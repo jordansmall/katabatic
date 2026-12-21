@@ -220,6 +220,8 @@ fn the_launcher_is_asked_to_demand_in_the_state_dir_with_a_childs_environment() 
             args: vec![],
             time_limit: Duration::from_secs(5),
             output: None,
+            env: BTreeMap::new(),
+            report_pipe: None,
         },
         tx,
     )
