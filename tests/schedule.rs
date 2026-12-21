@@ -859,3 +859,139 @@ fn a_turn_bound_taken_in_by_a_new_configuration_times_the_next_start() {
         at: secs(40),
     }));
 }
+
+#[test]
+fn a_child_that_could_not_be_started_frees_its_slot_and_the_next_start_follows_at_once() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
+
+    let actions = core.handle(Event::ChildNotStarted {
+        child: first,
+        at: secs(2),
+    });
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+    let next = started(&actions)[0];
+    assert_eq!(core.starting_turn(), Some(next));
+}
+
+#[test]
+fn a_child_that_could_not_be_started_does_not_use_up_the_demand_it_was_started_for() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+
+    let actions = core.handle(Event::ChildNotStarted {
+        child: first,
+        at: secs(2),
+    });
+
+    assert_eq!(starts(&actions).len(), 1);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+}
+
+#[test]
+fn a_report_of_an_unknown_child_not_started_does_nothing() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
+
+    let actions = core.handle(Event::ChildNotStarted {
+        child: ChildId(99),
+        at: secs(2),
+    });
+
+    assert_eq!(actions, vec![]);
+    assert_eq!(core.starting_turn(), Some(first));
+}
+
+#[test]
+fn a_turn_timer_of_a_child_that_could_not_be_started_does_not_end_the_next_turn() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
+    let next = started(&core.handle(Event::ChildNotStarted {
+        child: first,
+        at: secs(2),
+    }))[0];
+
+    let actions = core.handle(turn_timer(first, 100));
+
+    assert_eq!(actions, vec![]);
+    assert_eq!(core.starting_turn(), Some(next));
+}
+
+#[test]
+fn a_child_that_could_not_be_started_after_losing_the_turn_leaves_the_next_childs_turn_alone() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(10), 4)))[0];
+    let second = started(&core.handle(turn_timer(first, 130)))[0];
+
+    let actions = core.handle(Event::ChildNotStarted {
+        child: first,
+        at: secs(140),
+    });
+
+    assert_eq!(started(&actions), vec![]);
+    assert_eq!(core.starting_turn(), Some(second));
+}
+
+#[test]
+fn a_not_started_report_for_a_child_that_already_claimed_does_not_free_its_demand() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(2),
+    });
+
+    let actions = core.handle(Event::ChildNotStarted {
+        child: first,
+        at: secs(3),
+    });
+
+    assert_eq!(started(&actions), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+}
+
+#[test]
+fn a_probe_is_asked_for_while_a_started_child_holds_the_turn() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let holder = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(61),
+    });
+
+    assert_eq!(
+        actions,
+        vec![Action::Probe {
+            project: "alpha".to_string()
+        }]
+    );
+    assert_eq!(core.starting_turn(), Some(holder));
+}
+
+#[test]
+fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
+    let disabled = ProjectConfig {
+        name: "alpha".to_string(),
+        enabled: false,
+    };
+    let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    let holder = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(reading("beta", secs(2), 1));
+
+    let reconfigured = core.handle(Event::Configured {
+        config: config(4, vec![disabled, project("beta")]),
+        at: secs(3),
+    });
+
+    assert_eq!(starts(&reconfigured), vec![]);
+    assert_eq!(core.starting_turn(), Some(holder));
+
+    let claimed = core.handle(Event::ChildClaimed {
+        child: holder,
+        at: secs(4),
+    });
+
+    assert_eq!(starts(&claimed), vec![("beta".to_string(), 1)]);
+}
