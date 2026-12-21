@@ -59,6 +59,31 @@ impl Run {
         fs::read_to_string(self.root.join("stdout")).unwrap_or_default()
     }
 
+    fn signal_program(&self, signal: &str) {
+        let status = Command::new("kill")
+            .arg(format!("-{signal}"))
+            .arg(self.program.id().to_string())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    /// Polls for the program to exit, for a bounded time.
+    fn wait_for_exit(&mut self, within: Duration) -> std::process::ExitStatus {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(status) = self.program.try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the program did not exit within {within:?}: {:?}",
+                self.log()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn release(&self) {
         fs::write(self.release_path(), "").unwrap();
     }
@@ -126,6 +151,19 @@ struct Build {
     hang_first_dispatch: bool,
     /// The Project needs `DEMO_TOKEN`, which the host-wide Secrets file does not yet have.
     missing_credential: bool,
+    /// How the dispatch Children take SIGTERM and SIGINT; they hold mid-issue after the claim.
+    signals: Option<Signals>,
+    abort_wait: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Signals {
+    /// Left alone: the Child keeps the disposition it was started with.
+    Untouched,
+    /// Taken as data, and the Child runs on.
+    Ignored,
+    /// The nth signal ends the Child.
+    ExitOn(u32),
 }
 
 impl Default for Build {
@@ -137,6 +175,8 @@ impl Default for Build {
             turn_bound: 30,
             hang_first_dispatch: false,
             missing_credential: false,
+            signals: None,
+            abort_wait: 5,
         }
     }
 }
@@ -166,7 +206,17 @@ impl Build {
             "STAND_IN_REPORT": format!("{claim}\n"),
             "STAND_IN_WAIT_FOR": root.join("release"),
         });
-        let dispatch = if self.hang_first_dispatch {
+        let dispatch = if let Some(signals) = self.signals {
+            let mut held = child.clone();
+            if !matches!(signals, Signals::Untouched) {
+                held["STAND_IN_SIGNALS"] = json!(root.join("signals"));
+            }
+            held["STAND_IN_HANG"] = json!("1");
+            if let Signals::ExitOn(n) = signals {
+                held["STAND_IN_EXIT_ON_SIGNAL"] = json!(n.to_string());
+            }
+            json!([held])
+        } else if self.hang_first_dispatch {
             json!([{ "STAND_IN_HANG": "1" }, child])
         } else {
             json!([child])
@@ -195,7 +245,7 @@ impl Build {
         let description = json!({
             "host": {
                 "backingOff": { "ceiling": 3601, "firstWait": 301, "threshold": 4 },
-                "child": { "abortWait": 5, "turnBound": self.turn_bound },
+                "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
                 "lateMergeSweep": { "interval": 602, "timeLimit": 302 },
                 "pool": { "size": self.pool },
                 "probe": { "baseInterval": 1, "idleCeiling": 601, "timeLimit": 30 },
@@ -408,4 +458,150 @@ fn a_project_with_a_missing_credential_starts_nothing_until_the_secrets_file_is_
             .any(|l| l == "hold-ended project=demo cause=credentials"),
         "{out:?}"
     );
+}
+
+#[test]
+fn asked_to_stop_the_program_starts_nothing_and_exits_once_its_child_has() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 3,
+        signals: Some(Signals::ExitOn(1)),
+        ..Build::default()
+    }
+    .start("stop");
+
+    let log = run.wait_for("the Child's claim", |log| {
+        log.iter()
+            .position(|l| l.starts_with("start dispatch"))
+            .is_some_and(|i| log[i..].iter().any(|l| l.starts_with("report ")))
+    });
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    let before = log.len();
+    run.signal_program("TERM");
+
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    let log = run.log();
+    let after: Vec<&String> = log[before..].iter().collect();
+    assert_eq!(
+        after,
+        [&format!("signal TERM {child}"), &format!("exit {child}")],
+        "{log:?}"
+    );
+    let out = run.stdout();
+    assert!(out.lines().any(|l| l == "stopping"), "{out:?}");
+}
+
+#[test]
+fn a_second_request_to_stop_aborts_the_child() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 3,
+        signals: Some(Signals::ExitOn(2)),
+        ..Build::default()
+    }
+    .start("two-steps");
+
+    let log = run.wait_for("the Child's claim", |log| {
+        log.iter()
+            .position(|l| l.starts_with("start dispatch"))
+            .is_some_and(|i| log[i..].iter().any(|l| l.starts_with("report ")))
+    });
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.signal_program("TERM");
+    run.wait_for("the drain", |log| {
+        log.contains(&format!("signal TERM {child}"))
+    });
+    thread::sleep(Duration::from_millis(500));
+    assert!(run.program.try_wait().unwrap().is_none(), "{:?}", run.log());
+
+    run.signal_program("TERM");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    let log = run.log();
+    let ends: Vec<&String> = log
+        .iter()
+        .skip_while(|l| **l != format!("signal TERM {child}"))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            &format!("signal TERM {child}"),
+            &format!("signal INT {child}"),
+            &format!("exit {child}")
+        ],
+        "{log:?}"
+    );
+}
+
+#[test]
+fn the_program_stops_waiting_for_a_child_that_does_not_stop_within_the_abort_wait() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 3,
+        signals: Some(Signals::Ignored),
+        abort_wait: 1,
+        ..Build::default()
+    }
+    .start("did-not-stop");
+
+    let log = run.wait_for("the Child's claim", |log| {
+        log.iter()
+            .position(|l| l.starts_with("start dispatch"))
+            .is_some_and(|i| log[i..].iter().any(|l| l.starts_with("report ")))
+    });
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.signal_program("TERM");
+    run.wait_for("the drain", |log| {
+        log.contains(&format!("signal TERM {child}"))
+    });
+    run.signal_program("TERM");
+    run.wait_for("the abort", |log| {
+        log.contains(&format!("signal INT {child}"))
+    });
+    let began = Instant::now();
+
+    let status = run.wait_for_exit(Duration::from_secs(4));
+    assert!(status.success(), "{status}");
+    assert!(
+        began.elapsed() >= Duration::from_millis(700),
+        "left before the abort wait: {:?}",
+        began.elapsed()
+    );
+    let log = run.log();
+    assert!(!log.contains(&format!("exit {child}")), "{log:?}");
+}
+
+#[test]
+fn a_launcher_started_by_the_program_can_be_stopped_by_the_signals_it_sends() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 3,
+        signals: Some(Signals::Untouched),
+        ..Build::default()
+    }
+    .start("clean-mask");
+
+    run.wait_for("the Child's claim", |log| {
+        log.iter()
+            .position(|l| l.starts_with("start dispatch"))
+            .is_some_and(|i| log[i..].iter().any(|l| l.starts_with("report ")))
+    });
+    run.signal_program("TERM");
+
+    // The Child dies of the default disposition, so only the program's exit shows it ended.
+    let status = run.wait_for_exit(Duration::from_secs(4));
+    assert!(status.success(), "{status}");
 }
