@@ -291,14 +291,16 @@ dev shells set.
 It is a pure state machine: `Core::new(config, at)` and `Core::handle(event)`
 return a list of actions. It never waits, starts a process or reads a clock;
 every event carries its own time, a `Duration` since an origin the edge
-chooses. `Core::status(project)` reports a Project's running Children and
-when its next probe is due. `Core::starting_turn()` reports which Child, if
+chooses. `Core::status(project)` reports a Project's running Children, the
+causes it is Held for (`held`, sorted; empty when it is not Held) and when its
+next probe is due. `Core::starting_turn()` reports which Child, if
 any, holds the starting turn.
 
 ### Events and actions
 
 - Events in: `Configured`, `Reading` (a Project's Demand), `ChildStarted`,
-  `ChildClaimed`, `ChildNotStarted`, `ChildEnded` and `TimerFired`.
+  `ChildClaimed`, `ChildNotStarted`, `ChildEnded`, `TimerFired`, `Held` and
+  `HoldEnded`.
 - Actions out: `Probe`, `SetTimer` (for a probe or a turn), `StartChild` (with
   its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
   `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
@@ -391,6 +393,26 @@ any, holds the starting turn.
 - A Project disabled by a new configuration keeps the Children it already
   has running; their exits start nothing for it. Its status reports those
   Children with no next probe, and is `None` once none run.
+
+### Held Projects
+
+- `Held { project, cause, at }` makes a Project Held for a cause;
+  `HoldEnded { project, cause, at }` ends that cause. Causes are a set: a
+  cause reported twice is one cause, and one `HoldEnded` releases it.
+- While any cause remains, nothing of any kind is started for the Project,
+  whatever its Demand or the free Slots.
+- Probes continue, and Children already running keep running; their exits
+  are handled as usual.
+- When the last cause ends, the Demand the Project has is acted on at once,
+  with no trial step first.
+- Other Projects are unaffected and are started for as usual.
+- The status lists each cause in `held`, and none once all have ended.
+- No command releases a Project from Held; only `HoldEnded` does.
+- Holds are not persisted: they start empty at every start of Katabatic. A
+  hold is kept while its Project is disabled and applies again once it is
+  enabled; a `Held` for a Project not yet enabled holds it once it is.
+  While such a Project has no running Children, `status` returns `None`, so
+  its causes are not listed until it is enabled.
 
 ### Not yet built
 
