@@ -2,7 +2,7 @@
 //! modules report and the timers it sets into the core's events, and carries out the core's
 //! actions. It decides nothing itself.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::child::{self, Child, Message};
-use crate::demand::{Prober, Reading};
+use crate::demand::{Cause, Prober, Reading};
 use crate::description::Description;
 use crate::launch::{Host, Project};
 use crate::schedule::{
@@ -22,6 +22,8 @@ enum Input {
     Child(Message),
     Reading(Reading),
     Timer(Timer),
+    /// A probe yielded no reading, so it is asked again.
+    Reprobe(String),
     /// `child::start` failed outright, so no message will ever come for the Child.
     StartFailed(ChildId),
 }
@@ -31,6 +33,7 @@ struct Edge {
     projects: HashMap<String, Project>,
     prober: Prober,
     abort_wait: Duration,
+    base_interval: Duration,
     probe_time_limit: Duration,
     origin: Instant,
     inputs: Sender<Input>,
@@ -38,6 +41,8 @@ struct Edge {
     readings: Sender<Reading>,
     /// A Child's messages name it by Project and Slot, the core's events by id.
     live: HashMap<(String, u32), ChildId>,
+    /// The Projects the edge has reported Held for "credentials" and not yet ended.
+    held: HashSet<String>,
 }
 
 /// Runs the program on `description` until the process is stopped.
@@ -59,12 +64,14 @@ pub fn run(description: &Description, state_root: PathBuf) {
             .collect(),
         prober: Prober::new(),
         abort_wait: settings.child_abort_wait,
+        base_interval: settings.probe_base_interval,
         probe_time_limit: settings.probe_time_limit,
         origin,
         inputs,
         messages,
         readings,
         live: HashMap::new(),
+        held: HashSet::new(),
     };
     let config = Config {
         pool_size: usize::try_from(description.pool_size).unwrap_or(usize::MAX),
@@ -119,21 +126,77 @@ impl Edge {
                 work,
                 research,
                 ..
-            }) => vec![Event::Reading {
-                project,
-                at,
-                demand: Demand {
-                    research: usize::try_from(research).unwrap_or(usize::MAX),
-                    work: usize::try_from(work).unwrap_or(usize::MAX),
-                },
-            }],
-            // The Hold these call for, and the re-probe, are not carried out yet.
-            Input::Reading(other) => {
-                eprintln!("katabatic: demand reading failed: {other:?}");
+            }) => {
+                let mut events = Vec::new();
+                // Before the reading, so the refill it triggers sees no Hold.
+                if self.held.remove(&project) {
+                    print_line(&format!("hold-ended project={project} cause=credentials"));
+                    events.push(Event::HoldEnded {
+                        project: project.clone(),
+                        cause: "credentials".into(),
+                        at,
+                    });
+                }
+                events.push(Event::Reading {
+                    project,
+                    at,
+                    demand: Demand {
+                        research: usize::try_from(research).unwrap_or(usize::MAX),
+                        work: usize::try_from(work).unwrap_or(usize::MAX),
+                    },
+                });
+                events
+            }
+            Input::Reading(other) => self.no_reading(other, at),
+            Input::Reprobe(project) => {
+                self.probe(&project);
                 Vec::new()
             }
             Input::Child(message) => self.child_events(message, at),
         }
+    }
+
+    /// A probe that yielded no reading. Only a Hold is reported; the probe is asked again either way.
+    fn no_reading(&mut self, reading: Reading, at: Duration) -> Vec<Event> {
+        let (Reading::Counts { project, .. }
+        | Reading::CouldNotAsk { project, .. }
+        | Reading::RateLimited { project, .. }) = &reading;
+        let project = project.clone();
+        self.reprobe_later(&project);
+        match reading {
+            Reading::CouldNotAsk {
+                cause: Cause::Held { .. },
+                ..
+            } => self.hold(project, at).into_iter().collect(),
+            other => {
+                eprintln!("katabatic: demand reading failed: {other:?}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// The Held event for `project`, unless it is already held for credentials.
+    fn hold(&mut self, project: String, at: Duration) -> Option<Event> {
+        if !self.held.insert(project.clone()) {
+            return None;
+        }
+        print_line(&format!("held project={project} cause=credentials"));
+        Some(Event::Held {
+            project,
+            cause: "credentials".into(),
+            at,
+        })
+    }
+
+    /// Stands in for the core retrying a probe that never returned a reading (#90); no backoff.
+    fn reprobe_later(&self, project: &str) {
+        let inputs = self.inputs.clone();
+        let project = project.to_string();
+        let wait = self.base_interval;
+        thread::spawn(move || {
+            thread::sleep(wait);
+            let _ = inputs.send(Input::Reprobe(project));
+        });
     }
 
     fn child_events(&mut self, message: Message, at: Duration) -> Vec<Event> {
@@ -162,14 +225,10 @@ impl Edge {
                     return Vec::new();
                 };
                 self.forget(child);
-                vec![
-                    Event::Held {
-                        project,
-                        cause: "credentials".into(),
-                        at,
-                    },
-                    Event::ChildNotStarted { child, at },
-                ]
+                self.hold(project, at)
+                    .into_iter()
+                    .chain([Event::ChildNotStarted { child, at }])
+                    .collect()
             }
             Message::DidNotStop {
                 project,
@@ -247,6 +306,7 @@ impl Edge {
             self.readings.clone(),
         ) {
             eprintln!("katabatic: cannot probe {project}: {e}");
+            self.reprobe_later(project);
         }
     }
 
@@ -281,6 +341,10 @@ fn write_record(record: &Record) {
         Record::TurnExpired { child } => format!("turn-expired child={}", child.0),
         Record::PoolResized { from, to } => format!("pool-resized from={from} to={to}"),
     };
+    print_line(&line);
+}
+
+fn print_line(line: &str) {
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();

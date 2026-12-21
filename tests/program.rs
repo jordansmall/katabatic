@@ -3,7 +3,8 @@
 //! prints; the scheduling rules themselves are the core's tests.
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -123,6 +124,8 @@ struct Build {
     work_demand: u64,
     turn_bound: u64,
     hang_first_dispatch: bool,
+    /// The Project needs `DEMO_TOKEN`, which the host-wide Secrets file does not yet have.
+    missing_credential: bool,
 }
 
 impl Default for Build {
@@ -133,6 +136,7 @@ impl Default for Build {
             work_demand: 0,
             turn_bound: 30,
             hang_first_dispatch: false,
+            missing_credential: false,
         }
     }
 }
@@ -182,6 +186,11 @@ impl Build {
         )
         .unwrap();
 
+        let secrets = root.join("secrets");
+        if self.missing_credential {
+            write_secrets(&secrets, "OTHER=y\n");
+        }
+
         let program = launcher.to_str().unwrap();
         let description = json!({
             "host": {
@@ -191,11 +200,11 @@ impl Build {
                 "pool": { "size": self.pool },
                 "probe": { "baseInterval": 1, "idleCeiling": 601, "timeLimit": 30 },
                 "runtime": "bwrap",
-                "secretsFile": null,
+                "secretsFile": self.missing_credential.then_some(&secrets),
             },
             "katabatic": program,
             "projects": { "demo": {
-                "credentialNames": [],
+                "credentialNames": if self.missing_credential { vec!["DEMO_TOKEN"] } else { vec![] },
                 "driver": "claude",
                 "enabled": true,
                 "helperPrograms": [program],
@@ -351,4 +360,52 @@ fn a_child_that_hangs_before_its_claim_loses_the_turn_and_the_next_child_starts(
 
     let out = run.wait_for_output("turn-expired ");
     assert!(out.lines().any(|l| l == "turn-expired child=0"), "{out:?}");
+}
+
+/// Replaces the file whole, so a reader never sees it half written.
+fn write_secrets(path: &Path, contents: &str) {
+    let staged = path.with_extension("new");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&staged)
+        .unwrap();
+    file.write_all(contents.as_bytes()).unwrap();
+    fs::rename(&staged, path).unwrap();
+}
+
+#[test]
+fn a_project_with_a_missing_credential_starts_nothing_until_the_secrets_file_is_fixed() {
+    let mut run = Build {
+        work_demand: 1,
+        missing_credential: true,
+        ..Build::default()
+    }
+    .start("held");
+
+    run.wait_for_output("held ");
+    // Past two probe intervals, so a program that never asked again would be seen not to start.
+    thread::sleep(Duration::from_millis(2500));
+    let log = run.log();
+    assert_eq!(count(&log, "start "), 0, "{log:?}");
+    let out = run.stdout();
+    assert!(
+        out.lines()
+            .any(|l| l == "held project=demo cause=credentials"),
+        "{out:?}"
+    );
+    assert_eq!(out.matches("held project=demo").count(), 1, "{out:?}");
+
+    write_secrets(&run.root.join("secrets"), "OTHER=y\nDEMO_TOKEN=x\n");
+    run.wait_for("a Child after the fix", |log| {
+        count(log, "start dispatch") >= 1
+    });
+    let out = run.wait_for_output("hold-ended ");
+    assert!(
+        out.lines()
+            .any(|l| l == "hold-ended project=demo cause=credentials"),
+        "{out:?}"
+    );
 }
