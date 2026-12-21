@@ -265,25 +265,30 @@ It is a pure state machine: `Core::new(config, at)` and `Core::handle(event)`
 return a list of actions. It never waits, starts a process or reads a clock;
 every event carries its own time, a `Duration` since an origin the edge
 chooses. `Core::status(project)` reports a Project's running Children and
-when its next probe is due.
+when its next probe is due. `Core::starting_turn()` reports which Child, if
+any, holds the starting turn.
 
 ### Events and actions
 
 - Events in: `Configured`, `Reading` (a Project's Demand), `ChildStarted`,
-  `ChildClaimed`, `ChildEnded` and `TimerFired`.
-- Actions out: `Probe`, `SetTimer`, `StartChild` (with its Slot) and
-  `WriteEvent`, the core's own event log. `WriteEvent` carries
-  `ChildStarted`, emitted right after each `StartChild`, or `PoolResized`,
+  `ChildClaimed`, `ChildNotStarted`, `ChildEnded` and `TimerFired`.
+- Actions out: `Probe`, `SetTimer` (for a probe or a turn), `StartChild` (with
+  its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
+  `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
   emitted when a new configuration changes the Pool size, so the log shows
-  each Pool size change.
-- The Pool size is required in the configuration; there is no default.
+  each Pool size change, or `TurnExpired`.
+- The Pool size and the turn bound (`Config.turn_bound`) are required in the
+  configuration; there is no default in the core.
 
 ### Starting Children
 
 - A Child counts against the Pool from the moment the core emits its
   `StartChild` until it exits, not from when the edge reports it started. The
-  edge must report a Child that fails to start as `ChildEnded`; until it does,
-  that Child holds its Slot.
+  edge reports a Child it could not start at all as `ChildNotStarted`: the
+  core forgets that Child, frees its Slot, counts it against no Demand and
+  ends its turn at once, so the next start follows at once. Until then that
+  Child holds its Slot. A `ChildNotStarted` for a Child that already claimed
+  or exited is ignored.
 - The remaining Demand is the latest reading's work count less the Children
   that reading could not have seen: those that neither claimed nor ended at or
   before it. A Child that claimed after the reading still counts once it has
@@ -292,12 +297,35 @@ when its next probe is due.
   and sets no timer.
 - The Pool is filled only while remaining Demand exists and fewer Children are
   running, across the whole Pool, than its size. It is never filled for its own
-  sake. A Child's exit frees its Slot and fills it the same way, and so does a
+  sake. It fills one Child at a time, as each starting turn ends (see below).
+  A Child's exit frees its Slot and fills it the same way, and so does a
   claim. The free Slot goes to any enabled Project with remaining Demand, in
   name order, not only to the Project of the Child that ended; sharing Slots
   between Projects by any other rule is a later ticket.
 - A Child is dropped from the core's records once no reading of its Project
   can count it, or at its end when its Project is disabled.
+
+### The starting turn
+
+- Across the whole Pool, only one Child at a time holds the starting turn: from
+  the core emitting its `StartChild` until its claim, its exit without one, or
+  the bound on the turn expiring. No other Child starts while it is held, in
+  any Project, so two Children never race for one issue. The next start is
+  decided the moment the turn ends; no timer spaces starts apart.
+- Each start emits a `SetTimer` for `Timer::Turn(child)` one `turn_bound` on.
+  If it fires while that Child still holds the turn, the turn passes on,
+  `WriteEvent(TurnExpired)` is written once for that Child and the next start
+  follows. The Child is not stopped and keeps its Slot. A turn timer firing
+  after its Child claimed, exited or failed to start does nothing. A new
+  `turn_bound` from a `Configured` event times only later starts; the timer of
+  a turn already held keeps the bound it was set with.
+- A Child whose turn expired and which later claims or exits does not end
+  another Child's turn. Its late claim falls outside any starting turn;
+  whether a probe's in-progress guard should widen for it is the Claims spec's
+  question.
+- Disabling the Project of the Child holding the turn leaves the turn held
+  until that Child claims, exits or its bound expires.
+- A probe never takes the turn and never waits for it.
 
 ### Probing
 
@@ -338,3 +366,7 @@ when its next probe is due.
   Child.
 - A probe that never returns a reading leaves its Project unprobed, since
   nothing in the core retries it yet (#90).
+- No failure count is kept from turn expiries yet; the `TurnExpired` record is
+  what a later ticket builds it from.
+- Recover Children do not exist yet. When they do, they take the starting turn
+  like any other kind.
