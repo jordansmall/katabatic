@@ -66,6 +66,7 @@ let
           timeLimit = 302;
         };
         child.abortWait = 122;
+        child.turnBound = 123;
       };
     }).packages.${system}.default;
 
@@ -187,6 +188,13 @@ let
       configuration = ''{ pool.size = 2; runtime = "bwrap"; lateMergeSweep.interval = -5; }'';
       expect = [
         "lateMergeSweep.interval"
+        "is not of type"
+      ];
+    };
+    host-setting-negative-turn-bound = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; child.turnBound = -1; }'';
+      expect = [
+        "child.turnBound"
         "is not of type"
       ];
     };
@@ -462,6 +470,7 @@ let
         "backingOff.firstWait"
         "lateMergeSweep.interval"
         "child.abortWait"
+        "child.turnBound"
       ]
   );
 
@@ -602,7 +611,7 @@ in
           probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 120},
           backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
           lateMergeSweep: {interval: 600, timeLimit: 300},
-          child: {abortWait: 120}
+          child: {abortWait: 120, turnBound: 120}
         }' $configuration/description.json >/dev/null || {
           echo "description.json: expected the default host settings" >&2
           jq .host $configuration/description.json >&2
@@ -633,7 +642,7 @@ in
           probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 90},
           backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
           lateMergeSweep: {interval: 600, timeLimit: 300},
-          child: {abortWait: 120}
+          child: {abortWait: 120, turnBound: 120}
         }' $tuned/description.json >/dev/null || {
           echo "description.json: expected only probe.timeLimit changed, to 90" >&2
           jq .host $tuned/description.json >&2
