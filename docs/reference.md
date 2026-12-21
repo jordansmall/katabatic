@@ -620,14 +620,30 @@ runs it. `src/program.rs` is the edge around the scheduling core.
 
 | Line | When |
 | ---- | ---- |
-| `child-started child=<id> project=<name> kind=<research\|work> slot=<n>` | a Child is started |
+| `demand project=<name> research=<n> work=<n> recover=<n>` | a probe read the Project's Demand |
+| `probe-failed project=<name> cause=<exited\|timed-out\|undecodable> [code=<n>] [signal=<n>] [time-limit=<secs>s] [output=<path>]` | a probe got no answer; `output` is the file that kept what it printed |
+| `rate-limited project=<name> [reset=<time>] output=<path>` | a probe was refused for the rate limit; `reset` is when it lifts |
+| `child-started child=<id> project=<name> kind=<research\|work> slot=<n> log=<path>` | a Child is started; `log` is the Child log |
+| `claimed child=<id> project=<name> issue=<issue> [pass-log=<path>] after=<secs>s` | a Child claimed an issue, `after` its start |
+| `child-ended child=<id> project=<name> [issue=<issue>] exit=<exited\|timed-out> [code=<n>] [reason=<r>] [signal=<n>] [time-limit=<secs>s] [outcome=<o>] [note=<n>] [pr=<url>] log=<path> [pass-logs=<p1>,<p2>,...] stopped-on-request=<true\|false>` | a Child ended, also while the program is stopping |
 | `turn-expired child=<id>` | a Child's turn bound expired |
 | `pool-resized from=<a> to=<b>` | the Pool size changed |
 | `held project=<name> cause=credentials` | a Project is Held |
 | `hold-ended project=<name> cause=credentials` | that Hold ended |
 | `stopping` | the first request to stop |
 
-- Failures go to stderr as `katabatic: ...` lines.
+- On `child-ended`, `issue` is present only when the Child claimed one and
+  `reason` only when it exited with a code and made no claim (`nothing-to-do`,
+  `none-dispatchable`, `box-absent`, `config-invalid`, `stopped-on-request` or
+  `failed`). `outcome` (`complete`, `failed`, `ambiguous`, `recoverable`) and
+  `note` (`budget-exhausted`, `limit-give-up`) come from the Child's settled
+  record, `pr` from it too. `pass-logs` lists every Pass log in order as one
+  value; `stopped-on-request` is true when the launcher was still running when
+  the abort reached it. No line carries a credential value.
+- A value that holds whitespace, `=`, a quote or a control character is written
+  as a JSON string.
+- Other failures go to stderr as `katabatic: ...` lines; a failed probe is a
+  `probe-failed` line on stdout.
 - A Child's `Started`, `Claimed` and `Ended` become the core's `ChildStarted`,
   `ChildClaimed` and `ChildEnded`. A start refused for credentials becomes
   `Held`, then `ChildNotStarted`; an io error starting a Child becomes
@@ -649,7 +665,9 @@ first stop request, the drain. Each later signal sends the next request; the
 second is the abort, and only then does `abort_wait` bound the wait: after a single
 SIGTERM a draining Child keeps the program running, unbounded, until it ends. The
 program exits 0 once no Child is live and no probe is
-in flight. A Child that reports `DidNotStop` is no longer waited for. The
+in flight. A Child that reports `DidNotStop` is no longer waited for. While
+stopping, claims and ends are still printed, but a probe's reading heard then
+prints nothing. The
 signals are caught by a handler, not blocked, because a launcher inherits a
 blocked signal mask.
 
