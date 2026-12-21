@@ -64,6 +64,46 @@ reader sees end-of-file when the launcher and its descendants are gone.
 The launcher is started by its absolute path; nothing is looked up on the
 host by name, and starting it evaluates no Nix and builds nothing.
 
+### Programs the launcher runs by name
+
+Line numbers in this section are at spindrift `dda6afe`, the pinned source
+when it was written.
+
+The launcher's effective `PATH` holds, in order, the programs of spindrift's
+own wrapper (`git`, coreutils and `sqlite3`, its `runtimeInputs`,
+`lib/mkHarness.nix:1767-1771`), then those of the Project launcher (`bwrap`,
+`pasta` and `sh`), then the `PATH` from the table above. Inside a Box, `PATH`
+is set by bwrap to the Box's own agent environment
+(`--setenv PATH <agentEnv>/bin`, `bwrap.go:634`), so what a Child runs inside
+its Box (its toolchain's `nix develop`, `bash`, its own `git`) never comes
+from this search path. Only `pasta` inherits the launcher's `PATH`, to exec
+`sh` and `bwrap` (`bwrap.go:1242`).
+
+Every program the launcher runs by bare name on the host for a Demand probe
+or a Child on the bwrap Runtime, and who holds it (paths are under
+`cmd/launcher/`, `bwrap.go` and `generation.go` under
+`internal/runner/bwrap/`):
+
+| Program   | Run for                                                                                                                                   | Held by                          |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `bwrap`   | the Runtime check, every Box start (`bwrap.go:697,709`), the Connector sandbox (`bwrap.go:2312`)                                          | Katabatic's, the Runtime program |
+| `pasta`   | the Runtime check (`bwrap_validate.go:70,77`), a Box start's network (`bwrap.go:711`)                                                     | Katabatic's, a helper program    |
+| `sh`      | `pasta`'s step before `bwrap` (`bwrap.go:702,707`); a `*_CMD` secret command (`internal/secretcmd/secretcmd.go:51`)                       | Katabatic's, a helper program    |
+| `git`     | a Child's host-side forge, bundle and ledger work (`internal/gitexec/gitexec.go:23`, `internal/forge/`, `inputdoc.go:42`)                 | spindrift's wrapper              |
+| `sqlite3` | the Nix store database snapshot (`generation.go:399,541`)                                                                                 | spindrift's wrapper              |
+| `true`    | the overlay probe of the Runtime check (`bwrap_validate.go:127`)                                                                          | spindrift's wrapper (coreutils)  |
+| `nix`     | re-rooting a Box generation whose GC roots were reclaimed (`generation.go:222`)                                                           | not held                         |
+
+`nix` is left out on purpose: a failure only prints a warning
+(`generation.go:225-227`) and the start goes on, and adding `nix` would bring
+a large toolset onto the search path.
+
+A Katabatic start never reaches `launcher build`'s `nix` and `nix-store`
+(`bwrap.go:1813,1817,1837,2184`; Children run with `--no-build`, see
+`src/child.rs:206`), continuous dispatch (off, `--continuous-dispatch=0`),
+`gh` (quickstart only) or `podman` (another Runtime), so the search path
+holds none of them.
+
 ### Credentials
 
 Credentials reach a launcher only from Secrets files. A start is given up to
@@ -506,9 +546,11 @@ spindrift's `mkHarness`:
 - Katabatic's own spindrift and nixpkgs build every host program, so a
   Consumer's overlays and package set never reach one. The Consumer's nixpkgs
   builds only the Box.
-- The Project's launcher is a wrapper that puts `bwrap` and `pasta` from
-  Katabatic's nixpkgs ahead of the host's `PATH`, so a `bwrap` the host
-  happens to have is not the one that runs. This holds unless a `harness.env`
+- The Project's launcher is a wrapper that puts `bwrap`, `pasta` and a
+  `sh` from Katabatic's nixpkgs ahead of the host's `PATH`, so a `bwrap` the
+  host happens to have is not the one that runs. The `sh` is there because
+  the launcher's `pasta` runs `sh` by bare name; its directory holds only
+  `sh`, so no other tool comes with it. This holds unless a `harness.env`
   in the launcher's working directory resets `PATH`: spindrift's wrapper
   sources it with every assignment exported. Do not run the launcher from a
   directory someone else controls, such as a Consumer checkout.
@@ -554,7 +596,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.driver`             | the Consumer flake's default Driver            |
 | `projects.<name>.runtime`            | the `runtime` option                           |
 | `projects.<name>.runtimeProgram`     | the store path of the `bwrap` the launcher puts on `PATH` |
-| `projects.<name>.helperPrograms`     | the store paths of the other programs it puts there (`pasta`) |
+| `projects.<name>.helperPrograms`     | the store paths of the other programs it puts there (`pasta`, `sh`) |
 | `projects.<name>.launcher`           | the store path of the launcher                 |
 | `projects.<name>.spindriftVersion`   | the same version as the top-level field        |
 | `projects.<name>.settings`           | the harness's resolved settings, read from its own run input rather than derived again; secret-marked settings are withheld |
@@ -679,25 +721,27 @@ the description, including a Configuration built with a `revision` and one
 without, the Tracker scope and Issue route under two trackers, and that the
 credential rules include those a Consumer's own Driver row and Connector
 declare, that a backend the harness does not use adds none, and that the
-rules are unique. It checks that `tests/fixtures/description.json`,
-which the reader's tests read, matches what the builder writes with store
-hashes zeroed and katabatic's own version replaced by `VERSION`; on a
-mismatch the check prints the built document to replace the fixture with. It
-checks that the result holds an executable
-`bin/katabatic` that reads its own build's description, and that the program
-refuses a truncated description naming the build and the reason. It also
-checks that host programs ignore the Consumer's overlay, that the Runtime
-comes from the Configuration, that the revision is the Consumer's commit, that
-no Box is built, and that a Project name with spaces or shell syntax reaches
-the result verbatim. It runs the launcher with a hostile `PATH` and checks
-that `bwrap` and `pasta` still come from Katabatic. It checks that each
-options error above names what to fix, that unusable Project names fail,
+rules are unique. It checks that `tests/fixtures/description.json`, which
+the reader's tests read, matches what the builder writes with store hashes
+zeroed and katabatic's own version replaced by `VERSION`; on a mismatch the
+check prints the built document to replace the fixture with. It checks that
+the result holds an executable `bin/katabatic` that reads its own build's
+description, and that the program refuses a truncated description naming the
+build and the reason. It also checks that host programs ignore the Consumer's
+overlay, that the Runtime comes from the Configuration, that the revision is
+the Consumer's commit, that no Box is built, and that a Project name with
+spaces or shell syntax reaches the result verbatim. It runs the launcher
+with a hostile `PATH` and checks that `bwrap`, `pasta` and `sh` still come
+from Katabatic, and that the shell step `pasta` runs, given only the `PATH`
+the launcher builds, starts and finds `bwrap`; that check makes `pasta`'s
+exec itself, since `pasta` cannot run in the Nix sandbox. It checks that
+each options error above names what to fix, that unusable Project names fail,
 that the host timing and limit settings' defaults reach the description, that
-changing one leaves the others at their defaults, and that a mistyped, zero or
-negative value, or one set on a Project entry, fails naming the setting, and
-that the host Secrets file reaches the description and a relative, Nix path or
-mistyped one fails naming `secretsFile`. It
-checks that each Consumer failure above (no export, no `defaultDriver`, a
-`defaultDriver` missing from `drivers`, a throwing harness, throwing outputs
-or export, credential names that throw) names the Project and the ways
-through. CI runs it on every pull request as the `flake-check` job.
+changing one leaves the others at their defaults, and that a mistyped, zero
+or negative value, or one set on a Project entry, fails naming the setting,
+and that the host Secrets file reaches the description and a relative, Nix
+path or mistyped one fails naming `secretsFile`. It checks that each Consumer
+failure above (no export, no `defaultDriver`, a `defaultDriver` missing from
+`drivers`, a throwing harness, throwing outputs or export, credential names
+that throw) names the Project and the ways through. CI runs it on every pull
+request as the `flake-check` job.
