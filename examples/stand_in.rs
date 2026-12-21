@@ -13,9 +13,11 @@
 //! `INT` line. Alone, that is a launcher that ignores both and keeps running.
 //! `STAND_IN_EXIT_ON_SIGNAL=<n>` makes the nth signal write
 //! `STAND_IN_REPORT_ON_STOP` to the report pipe and exit with `STAND_IN_EXIT`,
-//! as a launcher exits 7 after a stop. Combine with `STAND_IN_HANG=1` to stop mid-issue.
-//! `STAND_IN_LINGER=<seconds>` leaves a copy of itself asleep at that exit, holding the report pipe open
-//! after the launcher itself is gone.
+//! as a launcher exits 7 after a stop. Combine with `STAND_IN_HANG=1` to stop
+//! mid-issue. `STAND_IN_LINGER=<seconds>` leaves a copy of itself asleep at
+//! that exit, holding the report pipe open after the launcher itself is gone.
+//! That copy is started with `STAND_IN_LINGER_ONLY=<seconds>`, which makes it
+//! do nothing but sleep; it is internal and not for tests to set.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -138,7 +140,8 @@ fn block_signals(path: String) -> (libc::sigset_t, fs::File) {
         .append(true)
         .open(path)
         .unwrap();
-    // SAFETY: an all-zero sigset_t is a valid out-parameter for sigemptyset, which then initialises it.
+    // SAFETY: an all-zero sigset_t is a valid out-parameter for sigemptyset, which then
+    // initialises it.
     let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
     // SAFETY: set outlives these calls; a null old-mask pointer is allowed.
     unsafe {
@@ -174,7 +177,8 @@ fn watch_signals(set: libc::sigset_t, mut file: fs::File) {
                 write_report(text.as_bytes());
             }
             if let Ok(seconds) = env::var("STAND_IN_LINGER") {
-                // Inherits the report descriptor; not waited for. Its own binary, as PATH is not ours.
+                // Inherits the report descriptor; not waited for. Its own binary, as PATH is not
+                // ours.
                 #[allow(clippy::zombie_processes)]
                 let _lingerer = process::Command::new(env::current_exe().unwrap())
                     .env("STAND_IN_LINGER_ONLY", seconds)

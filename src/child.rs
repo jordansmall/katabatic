@@ -17,6 +17,9 @@ use crate::secrets::FileProblem;
 /// Keeps names unique when the wall clock repeats a stamp (it can step back).
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// How long Katabatic waits for a Child it asked to abort, unless the `Child` says otherwise.
+pub const ABORT_WAIT: Duration = Duration::from_secs(120);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Research,
@@ -38,6 +41,9 @@ pub struct Child {
     pub slot: u32,
     pub kind: Kind,
     pub time_limit: Duration,
+    /// How long to wait, after asking the Child to abort, before reporting that it did not stop.
+    /// [`ABORT_WAIT`] is the default.
+    pub abort_wait: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +57,14 @@ pub enum Message {
         child_log: PathBuf,
     },
     Ended(End),
+    /// The Child was asked to abort and was still running when `abort_wait` passed. Katabatic
+    /// stops waiting but does not kill it: `Ended` follows when it ends, by exiting or by the
+    /// time limit.
+    DidNotStop {
+        project: String,
+        slot: u32,
+        abort_wait: Duration,
+    },
     /// Nothing was started: credentials the Project needs are not usable.
     /// Names and paths only, never a value.
     Held {
@@ -87,6 +101,17 @@ pub struct Stop {
     /// Set when the abort signal reached a live launcher; see `Signaller::signal_then`.
     aborted: Arc<AtomicBool>,
     launcher: launch::Signaller,
+    /// `None` for a Stop that holds no launcher: there is nothing to give up on.
+    give_up: Option<GiveUp>,
+}
+
+/// What the bound's timer needs to report that an aborting Child did not stop.
+#[derive(Debug, Clone)]
+struct GiveUp {
+    messages: Sender<Message>,
+    project: String,
+    slot: u32,
+    abort_wait: Duration,
 }
 
 impl Stop {
@@ -95,14 +120,35 @@ impl Stop {
     pub fn request(&self) {
         // A different signal each time: same-kind deliveries can coalesce into one.
         match self.requests.fetch_add(1, Ordering::SeqCst) {
-            0 => self.launcher.signal(libc::SIGTERM),
+            0 => {
+                self.launcher.signal(libc::SIGTERM);
+            }
             1 => {
                 let aborted = &self.aborted;
-                self.launcher
+                if self
+                    .launcher
                     .signal_then(libc::SIGINT, || aborted.store(true, Ordering::SeqCst))
+                    && let Some(give_up) = self.give_up.clone()
+                {
+                    let launcher = self.launcher.clone();
+                    // A thread, not a wait here: the caller must not block for the bound.
+                    thread::spawn(move || {
+                        // Sent under the pid lock, which the waiter takes to clear the pid before
+                        // its report: `Ended` can never come before this message. Returns early
+                        // once the launcher is reaped, so this thread does not keep the channel
+                        // open.
+                        launcher.after_unless_reaped(give_up.abort_wait, || {
+                            let _ = give_up.messages.send(Message::DidNotStop {
+                                project: give_up.project,
+                                slot: give_up.slot,
+                                abort_wait: give_up.abort_wait,
+                            });
+                        });
+                    });
+                }
             }
-            _ => false,
-        };
+            _ => {}
+        }
     }
 }
 
@@ -164,6 +210,12 @@ pub fn start(
     let aborted = Arc::<AtomicBool>::default();
     let seen = Arc::clone(&aborted);
     let project = project.name.clone();
+    let give_up = Some(GiveUp {
+        messages: messages.clone(),
+        project: project.clone(),
+        slot: child.slot,
+        abort_wait: child.abort_wait,
+    });
     let _ = messages.send(Message::Started {
         project: project.clone(),
         slot: child.slot,
@@ -318,6 +370,7 @@ pub fn start(
         requests,
         aborted,
         launcher,
+        give_up,
     })
 }
 
