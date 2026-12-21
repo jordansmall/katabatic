@@ -284,6 +284,7 @@ impl Description {
             state_root,
             katabatic_bins: vec![program_dir(&self.katabatic)],
             extra_vars: BTreeMap::new(),
+            git_config: PathBuf::new(),
             secrets_file: self.secrets_file.clone(),
         }
     }

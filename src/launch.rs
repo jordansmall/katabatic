@@ -21,7 +21,16 @@ use crate::secrets::{self, FileProblem, Secrets};
 const STAMP_FILE: &str = "katabatic-stamp.json";
 
 /// Names launcher_env always sets; neither an extra variable nor a credential name may take one.
-const BASE_VARS: [&str; 6] = ["PATH", "HOME", "USER", "XDG_RUNTIME_DIR", "TMPDIR", "LANG"];
+const BASE_VARS: [&str; 8] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "XDG_RUNTIME_DIR",
+    "TMPDIR",
+    "LANG",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+];
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -33,6 +42,8 @@ pub struct Host {
     pub state_root: PathBuf,
     pub katabatic_bins: Vec<PathBuf>,
     pub extra_vars: BTreeMap<String, String>,
+    /// The git configuration file every launcher gets as git's global configuration.
+    pub git_config: PathBuf,
     /// Offered to every Project; `None` means none configured.
     pub secrets_file: Option<PathBuf>,
 }
@@ -387,6 +398,10 @@ fn launcher_env(
         path.push(dir);
     }
 
+    let git_config = host
+        .git_config
+        .to_str()
+        .ok_or_else(|| invalid("the git configuration path must be UTF-8"))?;
     let (home, user) = current_account()?;
     // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
@@ -397,6 +412,8 @@ fn launcher_env(
         ("XDG_RUNTIME_DIR".to_string(), format!("/run/user/{uid}")),
         ("TMPDIR".to_string(), "/tmp".to_string()),
         ("LANG".to_string(), "C.UTF-8".to_string()),
+        ("GIT_CONFIG_GLOBAL".to_string(), git_config.to_string()),
+        ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
     ]);
     env.extend(host.extra_vars.clone());
     // Before the per-run values, so a credential's name cannot displace Katabatic's own.
