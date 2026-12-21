@@ -1,7 +1,7 @@
 //! Supervising one Child: a launcher run for a single issue of a Project.
 
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -9,8 +9,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::launch::{self, Host, Project, Report, Run};
-pub use crate::report::Outcome;
 use crate::report::{self, Record};
+pub use crate::report::{Event, Outcome};
 use crate::secrets::FileProblem;
 
 /// Keeps names unique when the wall clock repeats a stamp (it can step back).
@@ -66,6 +66,14 @@ pub enum Message {
         issue: String,
         at: SystemTime,
         record_id: Option<String>,
+        /// Absolute; `None` for a Box that has no pass log.
+        pass_log: Option<PathBuf>,
+    },
+    /// Something the Child reported that changes neither its claim nor its outcome.
+    Event {
+        project: String,
+        slot: u32,
+        event: Event,
     },
 }
 
@@ -81,7 +89,9 @@ pub fn start(
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let output = format!("katabatic-child-{nanos}-{sequence}.log");
     // The launcher runs inside the state directory, so a relative path would mislead its reader.
-    let child_log = std::path::absolute(launch::state_dir(host, &project.name))?.join(&output);
+    // Resolved before anything is sent: a failure after `Started` would leave no `Ended` to follow it.
+    let state_dir = std::path::absolute(launch::state_dir(host, &project.name))?;
+    let child_log = state_dir.join(&output);
     let (read, write) = launch::report_pipe()?;
     let (tx, rx) = mpsc::channel();
     let start = SystemTime::now();
@@ -130,15 +140,42 @@ pub fn start(
         child_log: child_log.clone(),
     });
     thread::spawn(move || {
+        let mut pass_logs: Vec<PathBuf> = Vec::new();
         let mut claim: Option<Claim> = None;
         let mut settled: Option<Settled> = None;
-        for line in BufReader::new(read).lines() {
-            let Ok(line) = line else { break };
-            match report::decode(&line) {
+        let mut reader = BufReader::new(read);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            // Bytes, not lines(): one line that is not UTF-8 must not end the reading of the pipe.
+            match (&mut reader)
+                .take(report::MAX_LINE as u64)
+                .read_until(b'\n', &mut buf)
+            {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if buf.len() == report::MAX_LINE && buf.last() != Some(&b'\n') {
+                // Too long to be a record: drop the rest of the line, as spindrift's reader does.
+                match reader.skip_until(b'\n') {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
+                }
+            }
+            let Ok(line) = std::str::from_utf8(&buf) else {
+                continue;
+            };
+            match report::decode(line) {
                 // A later Box is a retry or a fix pass of the same Dispatch, not a second claim.
                 Some(Record::BoxStarted {
-                    issue, record_id, ..
+                    issue,
+                    record_id,
+                    pass_log,
+                    ..
                 }) if claim.is_none() => {
+                    // The launcher wrote it relative to the directory it runs in.
+                    let pass_log = pass_log.map(|p| state_dir.join(p));
+                    pass_logs.extend(pass_log.clone());
                     let at = SystemTime::now();
                     let _ = messages.send(Message::Claimed {
                         project: project.clone(),
@@ -147,11 +184,33 @@ pub fn start(
                         issue: issue.clone(),
                         at,
                         record_id: record_id.clone(),
+                        pass_log,
                     });
                     claim = Some(Claim {
                         issue,
                         at,
                         record_id,
+                    });
+                }
+                Some(Record::BoxStarted {
+                    issue,
+                    phase,
+                    pass_log,
+                    ..
+                }) if claim.as_ref().is_some_and(|c| c.issue == issue) => {
+                    let pass_log = pass_log.map(|p| state_dir.join(p));
+                    pass_logs.extend(pass_log.clone());
+                    let _ = messages.send(Message::Event {
+                        project: project.clone(),
+                        slot: child.slot,
+                        event: Event::Box { phase, pass_log },
+                    });
+                }
+                Some(Record::Event(event)) => {
+                    let _ = messages.send(Message::Event {
+                        project: project.clone(),
+                        slot: child.slot,
+                        event,
                     });
                 }
                 Some(Record::Settled {
@@ -192,6 +251,7 @@ pub fn start(
             record_id,
             pr_url: settled.as_ref().and_then(|s| s.pr_url.clone()),
             child_log,
+            pass_logs,
             outcome: settled.and_then(|s| s.outcome),
         }));
     });
@@ -223,6 +283,8 @@ pub struct End {
     pub record_id: Option<String>,
     pub pr_url: Option<String>,
     pub child_log: PathBuf,
+    /// Every Pass log the Child's Boxes announced, in order, as absolute paths.
+    pub pass_logs: Vec<PathBuf>,
     /// What the Child's own settled record said; never inferred from the exit.
     pub outcome: Option<Outcome>,
 }

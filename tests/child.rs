@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::child::{self, Child, Exit, Kind, Message, Outcome};
+use katabatic::child::{self, Child, Event, Exit, Kind, Message, Outcome};
 use katabatic::launch::{Host, Project};
 use serde_json::Value;
 
@@ -142,9 +142,39 @@ fn a_child_is_invoked_for_one_issue_with_the_box_build_off_and_a_report_pipe() {
     }
 }
 
-const BOX: &str = r#"{"v":1,"event":"box","issue":"4242","phase":"initial","pass_log":".spindrift/logs/issue-4242.log","record_id":"work:4242@2026-03-14T09:26:53.000Z"}"#;
-const SETTLED_COMPLETE: &str = r#"{"v":1,"event":"settled","issue":"4242","state":"complete","note":"merged after one fix pass","record_id":"work:4242@2026-03-14T09:26:53.000Z","pr_url":"https://github.com/example/repo/pull/77"}"#;
-const RECORD_ID: &str = "work:4242@2026-03-14T09:26:53.000Z";
+/// The path of spindrift's own fixture of what its writer produces.
+fn spindrift_fixture() -> PathBuf {
+    let src = std::env::var("KATABATIC_SPINDRIFT_SRC").expect(
+        "KATABATIC_SPINDRIFT_SRC must name the pinned spindrift source; \
+         run the tests inside `nix develop .#ci`",
+    );
+    Path::new(&src).join("dashboard/testdata/report-pipe/records.jsonl")
+}
+
+/// The fixture line whose fields include all of `fields`.
+fn fixture_line(fields: &[(&str, &str)]) -> String {
+    let text = fs::read_to_string(spindrift_fixture()).unwrap();
+    text.lines()
+        .find(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            fields.iter().all(|(key, value)| record[*key] == *value)
+        })
+        .unwrap_or_else(|| panic!("no fixture line with {fields:?}"))
+        .to_string()
+}
+
+fn fixture_box() -> String {
+    fixture_line(&[("event", "box"), ("issue", "4242"), ("phase", "initial")])
+}
+
+fn fixture_settled() -> String {
+    fixture_line(&[("event", "settled"), ("issue", "4242")])
+}
+
+fn fixture_record_id() -> String {
+    let record: Value = serde_json::from_str(&fixture_box()).unwrap();
+    record["record_id"].as_str().unwrap().to_string()
+}
 
 fn next(rx: &Receiver<Message>) -> Message {
     rx.recv_timeout(Duration::from_secs(10))
@@ -154,8 +184,10 @@ fn next(rx: &Receiver<Message>) -> Message {
 #[test]
 fn the_claim_is_sent_when_the_box_record_is_read_not_when_the_child_exits() {
     let mut fx = Fixture::new("claim");
+    let expected_id = fixture_record_id();
+    let box_line = fixture_box();
     let gate = fx.root.join("gate");
-    fx.set_var("STAND_IN_REPORT", &format!("{BOX}\n"));
+    fx.set_var("STAND_IN_REPORT", &format!("{box_line}\n"));
     fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
     let rx = fx.start(Kind::Work);
     assert!(matches!(next(&rx), Message::Started { .. }));
@@ -174,17 +206,20 @@ fn the_claim_is_sent_when_the_box_record_is_read_not_when_the_child_exits() {
         (project.as_str(), slot, kind, issue.as_str()),
         ("demo", 1, Kind::Work, "4242")
     );
-    assert_eq!(record_id.as_deref(), Some(RECORD_ID));
+    assert_eq!(record_id.as_deref(), Some(expected_id.as_str()));
     fs::write(&gate, "").unwrap();
 }
 
 #[test]
 fn a_settled_complete_record_ends_the_child_with_that_outcome() {
     let mut fx = Fixture::new("complete");
+    let expected_id = fixture_record_id();
+    let box_line = fixture_box();
+    let settled_complete = fixture_settled();
     let gate = fx.root.join("gate");
-    fx.set_var("STAND_IN_REPORT", &format!("{BOX}\n"));
+    fx.set_var("STAND_IN_REPORT", &format!("{box_line}\n"));
     fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
-    fx.set_var("STAND_IN_REPORT_AFTER", &format!("{SETTLED_COMPLETE}\n"));
+    fx.set_var("STAND_IN_REPORT_AFTER", &format!("{settled_complete}\n"));
     let rx = fx.start(Kind::Work);
     let Message::Started {
         start, child_log, ..
@@ -212,7 +247,7 @@ fn a_settled_complete_record_ends_the_child_with_that_outcome() {
             signal: None
         }
     );
-    assert_eq!(end.record_id.as_deref(), Some(RECORD_ID));
+    assert_eq!(end.record_id.as_deref(), Some(expected_id.as_str()));
     assert_eq!(
         end.pr_url.as_deref(),
         Some("https://github.com/example/repo/pull/77")
@@ -284,13 +319,19 @@ fn the_child_log_path_is_absolute_even_for_a_relative_state_root() {
 #[test]
 fn a_later_box_is_no_second_claim_and_the_exit_never_decides_the_outcome() {
     let mut fx = Fixture::new("retry");
-    let retry = BOX.replace(r#""phase":"initial""#, r#""phase":"retry""#);
-    let settled = SETTLED_COMPLETE.replace(r#""state":"complete""#, r#""state":"recoverable""#);
-    fx.set_var("STAND_IN_REPORT", &format!("{BOX}\n{retry}\n{settled}\n"));
+    let box_line = fixture_box();
+    let settled_complete = fixture_settled();
+    let retry = box_line.replace(r#""phase":"initial""#, r#""phase":"retry""#);
+    let settled = settled_complete.replace(r#""state":"complete""#, r#""state":"recoverable""#);
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{box_line}\n{retry}\n{settled}\n"),
+    );
     fx.set_var("STAND_IN_EXIT", "1");
     let rx = fx.start(Kind::Work);
     assert!(matches!(next(&rx), Message::Started { .. }));
     assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert!(matches!(next(&rx), Message::Event { .. }));
     let Message::Ended(end) = next(&rx) else {
         panic!("expected Ended, not a second Claimed");
     };
@@ -311,4 +352,256 @@ fn a_later_box_is_no_second_claim_and_the_exit_never_decides_the_outcome() {
         panic!("expected Ended without a Claimed");
     };
     assert_eq!((end.issue, end.claim, end.outcome), (None, None, None));
+}
+
+#[test]
+fn a_settled_failed_record_is_the_outcome_even_when_the_launcher_exits_zero() {
+    let mut fx = Fixture::new("failed");
+    let box_line = fixture_box();
+    let settled_complete = fixture_settled();
+    let settled = settled_complete.replace(r#""state":"complete""#, r#""state":"failed""#);
+    fx.set_var("STAND_IN_REPORT", &format!("{box_line}\n{settled}\n"));
+    fx.set_var("STAND_IN_EXIT", "0");
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended");
+    };
+    assert_eq!(end.outcome, Some(Outcome::Failed));
+}
+
+#[test]
+fn a_relative_pass_log_is_published_under_the_state_directory() {
+    let mut fx = Fixture::new("passlog");
+    let box_line = fixture_box();
+    let settled_complete = fixture_settled();
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{box_line}\n{settled_complete}\n"),
+    );
+    let rx = fx.start(Kind::Work);
+    let state = fx.host.state_root.join("projects").join("demo");
+    let expected = state.join(".spindrift/logs/issue-4242.log");
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    let Message::Claimed { pass_log, .. } = next(&rx) else {
+        panic!("expected Claimed");
+    };
+    assert_eq!(pass_log, Some(expected.clone()));
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended");
+    };
+    assert_eq!(end.pass_logs, vec![expected]);
+}
+
+#[test]
+fn a_later_box_is_an_event_with_its_phase_and_pass_log_and_the_end_lists_every_pass_log() {
+    let mut fx = Fixture::new("fixpass");
+    let box_line = fixture_box();
+    let fix = box_line
+        .replace(r#""phase":"initial""#, r#""phase":"fix-pass-1""#)
+        .replace("issue-4242.log", "issue-4242-fix-1.log");
+    fx.set_var("STAND_IN_REPORT", &format!("{box_line}\n{fix}\n"));
+    let rx = fx.start(Kind::Work);
+    let logs = fx
+        .host
+        .state_root
+        .join("projects")
+        .join("demo")
+        .join(".spindrift/logs");
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert_eq!(
+        next(&rx),
+        Message::Event {
+            project: "demo".into(),
+            slot: 1,
+            event: Event::Box {
+                phase: "fix-pass-1".into(),
+                pass_log: Some(logs.join("issue-4242-fix-1.log")),
+            },
+        }
+    );
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended");
+    };
+    assert_eq!(
+        end.pass_logs,
+        [
+            logs.join("issue-4242.log"),
+            logs.join("issue-4242-fix-1.log")
+        ]
+    );
+}
+
+fn event(event: Event) -> Message {
+    Message::Event {
+        project: "demo".into(),
+        slot: 1,
+        event,
+    }
+}
+
+#[test]
+fn records_that_decide_nothing_are_reported_and_change_neither_claim_nor_outcome() {
+    let mut fx = Fixture::new("events");
+    let box_line = fixture_box();
+    let settled_complete = fixture_settled();
+    let report = [
+        r#"{"v":1,"event":"image_build","state":"started"}"#,
+        r#"{"v":1,"event":"image_build","state":"finished"}"#,
+        box_line.as_str(),
+        r#"{"v":1,"event":"model","issue":"4242","model":"claude-sonnet-5-5","model_role":"main"}"#,
+        settled_complete.as_str(),
+    ]
+    .join("\n");
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert_eq!(next(&rx), event(Event::ImageBuildStarted));
+    assert_eq!(next(&rx), event(Event::ImageBuildFinished));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert_eq!(
+        next(&rx),
+        event(Event::Model {
+            model: "claude-sonnet-5-5".into(),
+            role: "main".into()
+        })
+    );
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended");
+    };
+    assert_eq!(end.issue.as_deref(), Some("4242"));
+    assert_eq!(end.outcome, Some(Outcome::Complete));
+}
+
+#[test]
+fn a_line_that_is_not_utf8_is_skipped_and_the_claim_still_comes() {
+    let mut fx = Fixture::new("binary");
+    let box_line = fixture_box();
+    let settled_complete = fixture_settled();
+    let file = fx.root.join("report");
+    let mut bytes = b"\xff\xfe not text\n".to_vec();
+    bytes.extend_from_slice(format!("{box_line}\n{settled_complete}\n").as_bytes());
+    fs::write(&file, bytes).unwrap();
+    fx.set_var("STAND_IN_REPORT_FILE", file.to_str().unwrap());
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended");
+    };
+    assert_eq!(end.outcome, Some(Outcome::Complete));
+}
+
+#[test]
+fn the_fixture_spindrifts_own_writer_produces_is_decoded() {
+    let fixture = spindrift_fixture();
+    let mut fx = Fixture::new("fixture");
+    let expected_id = fixture_record_id();
+    fx.set_var("STAND_IN_REPORT_FILE", fixture.to_str().unwrap());
+    let rx = fx.start(Kind::Work);
+    let logs = fx
+        .host
+        .state_root
+        .join("projects")
+        .join("demo")
+        .join(".spindrift/logs");
+    let log = |name: &str| logs.join(name);
+
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    let Message::Claimed {
+        issue,
+        record_id,
+        pass_log,
+        ..
+    } = next(&rx)
+    else {
+        panic!("expected Claimed");
+    };
+    assert_eq!(issue, "4242");
+    assert_eq!(record_id.as_deref(), Some(expected_id.as_str()));
+    assert_eq!(pass_log, Some(log("issue-4242.log")));
+
+    let expected = [
+        Event::Box {
+            phase: "fix-pass-1".into(),
+            pass_log: Some(log("issue-4242-fix-1.log")),
+        },
+        Event::Box {
+            phase: "conflict-resolve".into(),
+            pass_log: Some(log("issue-4242-conflict.log")),
+        },
+        Event::Model {
+            model: "claude-sonnet-5-5".into(),
+            role: "main".into(),
+        },
+        Event::CiWait {
+            pr_url: "https://github.com/example/repo/pull/77".into(),
+            run_url: None,
+        },
+        Event::CiWait {
+            pr_url: "https://github.com/example/repo/pull/77".into(),
+            run_url: Some("https://github.com/example/repo/actions/runs/9001".into()),
+        },
+        Event::ImageBuildStarted,
+        Event::ImageBuildFinished,
+    ];
+    for want in expected {
+        assert_eq!(next(&rx), event(want));
+    }
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended, with no second Claimed");
+    };
+    assert_eq!(end.outcome, Some(Outcome::Complete));
+    assert_eq!(
+        end.pr_url.as_deref(),
+        Some("https://github.com/example/repo/pull/77")
+    );
+    assert_eq!(end.record_id.as_deref(), Some(expected_id.as_str()));
+    assert_eq!(
+        end.pass_logs,
+        [
+            log("issue-4242.log"),
+            log("issue-4242-fix-1.log"),
+            log("issue-4242-conflict.log")
+        ]
+    );
+}
+
+/// `box_line` with an unknown field sized so the line, newline included, is `total` bytes.
+fn padded_to(box_line: &str, total: usize) -> String {
+    let without_pad = box_line.trim_end_matches('}').to_string() + r#","pad":""}"#;
+    let fill = total - 1 - without_pad.len();
+    let line = without_pad.replace(r#""pad":"""#, &format!(r#""pad":"{}""#, "x".repeat(fill)));
+    assert_eq!(line.len() + 1, total);
+    line
+}
+
+#[test]
+fn a_line_over_the_maximum_is_skipped_and_the_next_record_is_still_read() {
+    let mut fx = Fixture::new("overlong");
+    let box_line = fixture_box();
+    let other = box_line.replace(r#""issue":"4242""#, r#""issue":"9999""#);
+    let oversized = padded_to(&other, 4097);
+    fx.set_var("STAND_IN_REPORT", &format!("{oversized}\n{box_line}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    let Message::Claimed { issue, .. } = next(&rx) else {
+        panic!("expected Claimed");
+    };
+    assert_eq!(issue, "4242");
+}
+
+#[test]
+fn a_line_of_exactly_the_maximum_is_still_read() {
+    let mut fx = Fixture::new("maxline");
+    let exact = padded_to(&fixture_box(), 4096);
+    fx.set_var("STAND_IN_REPORT", &format!("{exact}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    let Message::Claimed { issue, .. } = next(&rx) else {
+        panic!("expected Claimed");
+    };
+    assert_eq!(issue, "4242");
 }
