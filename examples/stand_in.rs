@@ -7,6 +7,13 @@
 //! Where it would exit with `STAND_IN_EXIT`, `STAND_IN_KILL=<signal number>`
 //! makes it send that signal to itself instead, after any report lines are
 //! written.
+//!
+//! `STAND_IN_SIGNALS=<path>` makes it take SIGTERM and SIGINT as data: the file
+//! is created at once and each signal received is appended as a `TERM` or
+//! `INT` line. Alone, that is a launcher that ignores both and keeps running.
+//! `STAND_IN_EXIT_ON_SIGNAL=<n>` makes the nth signal write
+//! `STAND_IN_REPORT_ON_STOP` to the report pipe and exit with `STAND_IN_EXIT`,
+//! as a launcher exits 7 after a stop. Combine with `STAND_IN_HANG=1` to stop mid-issue.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -20,6 +27,10 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 fn main() {
+    // Blocked before any thread exists, so every thread inherits the mask and
+    // only the watcher's sigwait can take a signal.
+    let signals = env::var("STAND_IN_SIGNALS").ok().map(block_signals);
+
     let record_path = env::var("STAND_IN_RECORD").expect("STAND_IN_RECORD is required");
 
     let env_map: BTreeMap<String, String> = env::vars_os()
@@ -57,6 +68,10 @@ fn main() {
             .open(path)
             .unwrap();
         writeln!(starts, "{}", process::id()).unwrap();
+    }
+
+    if let Some((set, file)) = signals {
+        std::thread::spawn(move || watch_signals(set, file));
     }
 
     if let Ok(text) = env::var("STAND_IN_STDOUT") {
@@ -108,6 +123,54 @@ fn main() {
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
     process::exit(code);
+}
+
+/// Blocks SIGTERM and SIGINT in the calling thread and opens the record `path`.
+fn block_signals(path: String) -> (libc::sigset_t, fs::File) {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    // SAFETY: an all-zero sigset_t is a valid out-parameter for sigemptyset, which then initialises it.
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: set outlives these calls; a null old-mask pointer is allowed.
+    unsafe {
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+    (set, file)
+}
+
+fn watch_signals(set: libc::sigset_t, mut file: fs::File) {
+    let exit_on: Option<u32> = env::var("STAND_IN_EXIT_ON_SIGNAL")
+        .ok()
+        .and_then(|n| n.parse().ok());
+    let mut count = 0;
+    loop {
+        let mut signal = 0;
+        // SAFETY: set and signal outlive the call.
+        if unsafe { libc::sigwait(&set, &mut signal) } != 0 {
+            continue;
+        }
+        let name = if signal == libc::SIGTERM {
+            "TERM"
+        } else {
+            "INT"
+        };
+        // Unbuffered, so the line is in the file before anything the test sees afterwards.
+        writeln!(file, "{name}").unwrap();
+        count += 1;
+        if exit_on == Some(count) {
+            if let Ok(text) = env::var("STAND_IN_REPORT_ON_STOP") {
+                write_report(text.as_bytes());
+            }
+            let code = env::var("STAND_IN_EXIT").ok().and_then(|c| c.parse().ok());
+            process::exit(code.unwrap_or(0));
+        }
+    }
 }
 
 /// Descriptors open in this process, excluding the one `read_dir` itself holds

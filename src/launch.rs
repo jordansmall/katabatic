@@ -9,6 +9,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -82,7 +83,34 @@ pub enum Report {
     },
 }
 
-pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) -> io::Result<()> {
+/// Sends signals to a started launcher. Inert when nothing was started or once the launcher is reaped.
+#[derive(Debug, Clone, Default)]
+pub struct Signaller {
+    /// `Some` only while the launcher is unreaped; the waiter clears it under the lock it reaps with.
+    pid: Arc<Mutex<Option<u32>>>,
+}
+
+impl Signaller {
+    /// Signals the launcher itself, not its process group (the time limit's kill
+    /// is the one that takes the group). Whether it was delivered: `false` once
+    /// the launcher has been reaped, so a reused pid is never signalled.
+    pub fn signal(&self, signal: i32) -> bool {
+        let pid = lock(&self.pid);
+        // SAFETY: kill has no memory preconditions; the pid is ours while the waiter has not reaped it.
+        pid.is_some_and(|pid| unsafe { libc::kill(pid as i32, signal) } == 0)
+    }
+}
+
+fn lock(pid: &Mutex<Option<u32>>) -> MutexGuard<'_, Option<u32>> {
+    pid.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub fn start(
+    host: &Host,
+    project: &Project,
+    run: Run,
+    reports: Sender<Report>,
+) -> io::Result<Signaller> {
     validate(host, project, &run)?;
     let credentials = match credentials(host, project) {
         Ok(credentials) => credentials,
@@ -92,7 +120,7 @@ pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) 
                 missing,
                 files,
             });
-            return Ok(());
+            return Ok(Signaller::default());
         }
     };
     let env = launcher_env(host, project, &run, credentials)?;
@@ -144,8 +172,12 @@ pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) 
 
     let name = project.name.clone();
     let time_limit = run.time_limit;
+    let signaller = Signaller {
+        pid: Arc::new(Mutex::new(Some(child.id()))),
+    };
+    let waiter_pid = Arc::clone(&signaller.pid);
     thread::spawn(move || {
-        let report = match wait_until(&mut child, time_limit) {
+        let report = match wait_until(&mut child, time_limit, &waiter_pid) {
             Ok(Some(status)) => Report::Exited {
                 project: name,
                 code: status.code(),
@@ -165,26 +197,40 @@ pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) 
         };
         let _ = reports.send(report);
     });
-    Ok(())
+    Ok(signaller)
 }
 
 /// Waits for the child to exit, or kills its whole process group once
 /// `limit` has passed (`None`). Polls rather than waiting on a second thread
 /// so the group is only signalled while the leader is still unreaped: its
-/// pid, and so the group id, cannot have been reused.
-fn wait_until(child: &mut Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
+/// pid, and so the group id, cannot have been reused. `pid` is cleared under
+/// its lock in the same step that reaps, so a `Signaller` never sees a reaped pid.
+fn wait_until(
+    child: &mut Child,
+    limit: Duration,
+    pid: &Mutex<Option<u32>>,
+) -> io::Result<Option<ExitStatus>> {
     // `None`: the limit is too far off to represent (e.g. Duration::MAX), so never time out.
     let deadline = Instant::now().checked_add(limit);
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
-        }
         let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-        if left.is_some_and(|l| l.is_zero()) {
-            // SAFETY: kill has no memory preconditions; the child is unreaped, so its pid is ours.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-            child.wait()?;
-            return Ok(None);
+        {
+            let mut pid = lock(pid);
+            match child.try_wait() {
+                Ok(None) => {}
+                reaped => {
+                    *pid = None;
+                    return reaped;
+                }
+            }
+            if left.is_some_and(|l| l.is_zero()) {
+                // SAFETY: kill has no memory preconditions; the child is unreaped, so its pid is ours.
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                let waited = child.wait();
+                *pid = None;
+                waited?;
+                return Ok(None);
+            }
         }
         thread::sleep(left.map_or(POLL_INTERVAL, |l| l.min(POLL_INTERVAL)));
     }

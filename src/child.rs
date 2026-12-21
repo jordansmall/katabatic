@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -77,12 +78,30 @@ pub enum Message {
     },
 }
 
+/// Asks a started Child to stop. Inert when nothing was started.
+#[derive(Debug, Clone, Default)]
+pub struct Stop {
+    /// Requests made so far: the launcher counts the signals it gets, so the
+    /// kind sent depends on how many came before.
+    requests: Arc<AtomicU32>,
+    launcher: launch::Signaller,
+}
+
+impl Stop {
+    /// The first request lets the Child finish its issue (SIGTERM); later ones are not yet acted on.
+    pub fn request(&self) {
+        if self.requests.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.launcher.signal(libc::SIGTERM);
+        }
+    }
+}
+
 pub fn start(
     host: &Host,
     project: &Project,
     child: Child,
     messages: Sender<Message>,
-) -> io::Result<()> {
+) -> io::Result<Stop> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -95,7 +114,7 @@ pub fn start(
     let (read, write) = launch::report_pipe()?;
     let (tx, rx) = mpsc::channel();
     let start = SystemTime::now();
-    launch::start(
+    let launcher = launch::start(
         host,
         project,
         Run {
@@ -126,7 +145,7 @@ pub fn start(
                 missing,
                 files,
             });
-            return Ok(());
+            return Ok(Stop::default());
         }
         Ok(report) => Some(report),
         Err(_) => None,
@@ -278,7 +297,10 @@ pub fn start(
             }),
         }));
     });
-    Ok(())
+    Ok(Stop {
+        requests: Arc::default(),
+        launcher,
+    })
 }
 
 struct Claim {
