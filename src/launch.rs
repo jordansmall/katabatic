@@ -16,6 +16,9 @@ use std::time::Duration;
 /// Katabatic's own state-directory files are named `katabatic-*`, apart from `.spindrift/`.
 const STAMP_FILE: &str = "katabatic-stamp.json";
 
+/// Names launcher_env always sets; an extra variable may not take one.
+const BASE_VARS: [&str; 6] = ["PATH", "HOME", "USER", "XDG_RUNTIME_DIR", "TMPDIR", "LANG"];
+
 pub struct Host {
     pub state_root: PathBuf,
     pub katabatic_bins: Vec<PathBuf>,
@@ -44,13 +47,15 @@ pub enum Report {
 }
 
 pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) -> io::Result<()> {
-    validate(project)?;
+    validate(host, project)?;
+    let env = launcher_env(host, project)?;
     let state_dir = ensure_state_dir(host, &project.name)?;
 
     let mut child = Command::new(&project.launcher)
         .args(&run.args)
         .current_dir(&state_dir)
-        .envs(&host.extra_vars)
+        .env_clear()
+        .envs(&env)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         // Launcher output is deliberately discarded until Child logs exist (a later ticket).
@@ -80,7 +85,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_string())
 }
 
-fn validate(project: &Project) -> io::Result<()> {
+fn validate(host: &Host, project: &Project) -> io::Result<()> {
     let name = &project.name;
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
         return Err(invalid("project name must be a single safe path component"));
@@ -88,7 +93,90 @@ fn validate(project: &Project) -> io::Result<()> {
     if !project.launcher.is_absolute() {
         return Err(invalid("launcher must be an absolute path"));
     }
+    for (name, value) in &host.extra_vars {
+        if name.is_empty() || name.contains(['=', '\0']) || BASE_VARS.contains(&name.as_str()) {
+            return Err(invalid(
+                "extra variable name is empty, malformed or shadows the base",
+            ));
+        }
+        if value.contains('\0') {
+            return Err(invalid("extra variable value contains NUL"));
+        }
+    }
     Ok(())
+}
+
+/// The whole environment a launcher starts with. Built from nothing; later
+/// additions (Secrets) belong here too.
+fn launcher_env(host: &Host, project: &Project) -> io::Result<BTreeMap<String, String>> {
+    let dirs = std::iter::once(&project.runtime_bin)
+        .chain(&project.helper_bins)
+        .chain(&host.katabatic_bins);
+    let mut path = Vec::new();
+    for dir in dirs {
+        let dir = dir
+            .to_str()
+            .ok_or_else(|| invalid("search path directories must be UTF-8"))?;
+        if !dir.starts_with('/') || dir.contains(':') {
+            return Err(invalid(
+                "search path directories must be absolute and free of ':'",
+            ));
+        }
+        path.push(dir);
+    }
+
+    let (home, user) = current_account()?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    let mut env = BTreeMap::from([
+        ("PATH".to_string(), path.join(":")),
+        ("HOME".to_string(), home),
+        ("USER".to_string(), user),
+        ("XDG_RUNTIME_DIR".to_string(), format!("/run/user/{uid}")),
+        ("TMPDIR".to_string(), "/tmp".to_string()),
+        ("LANG".to_string(), "C.UTF-8".to_string()),
+    ]);
+    env.extend(host.extra_vars.clone());
+    Ok(env)
+}
+
+/// Home directory and login name of whoever Katabatic runs as, from the
+/// account database rather than the process environment.
+fn current_account() -> io::Result<(String, String)> {
+    use std::ffi::CStr;
+    let mut buf = vec![0 as libc::c_char; 4096];
+    loop {
+        // SAFETY: an all-zero passwd is a valid out-parameter for getpwuid_r.
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: buf and pwd outlive the call; the strings it fills in point into buf.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                libc::geteuid(),
+                &mut pwd,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut found,
+            )
+        };
+        if rc == libc::ERANGE {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+        if found.is_null() {
+            return Err(io::Error::other(
+                "no account entry for the user Katabatic runs as",
+            ));
+        }
+        let text = |p: *const libc::c_char| {
+            // SAFETY: on success pw_dir and pw_name are NUL-terminated strings inside buf.
+            unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+        };
+        return Ok((text(pwd.pw_dir), text(pwd.pw_name)));
+    }
 }
 
 #[derive(Serialize)]

@@ -204,3 +204,171 @@ fn unsafe_project_names_and_relative_launchers_are_rejected() {
         "nothing created for rejected input"
     );
 }
+
+#[test]
+fn nothing_from_the_katabatic_process_environment_reaches_the_launcher() {
+    assert!(
+        std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+        "cargo sets this for test runs"
+    );
+    let mut fx = Fixture::new("noinherit");
+    let (record, _) = fx.run_once();
+    assert!(record["env"].get("CARGO_MANIFEST_DIR").is_none());
+}
+
+fn current_user() -> (String, String) {
+    use std::ffi::CStr;
+    let mut buf = vec![0 as libc::c_char; 4096];
+    // SAFETY: an all-zero passwd is a valid out-parameter for getpwuid_r.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: buf and pwd outlive the call; the strings it fills in point into buf.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            &mut pwd,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut result,
+        )
+    };
+    assert!(rc == 0 && !result.is_null(), "no passwd entry for euid");
+    // SAFETY: on success pw_dir and pw_name are NUL-terminated strings inside buf.
+    let text = |p: *const libc::c_char| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned();
+    (text(pwd.pw_dir), text(pwd.pw_name))
+}
+
+fn env_of(record: &Value) -> BTreeMap<String, String> {
+    record["env"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+        .collect()
+}
+
+#[test]
+fn the_launcher_environment_is_the_fixed_base_and_nothing_else() {
+    let mut fx = Fixture::new("base");
+    fx.project.helper_bins = vec!["/helpers/a".into(), "/helpers/b".into()];
+    fx.host.katabatic_bins = vec!["/katabatic/bin".into(), "/katabatic/libexec".into()];
+    let (record, _) = fx.run_once();
+
+    let (home, user) = current_user();
+    let uid = unsafe { libc::geteuid() };
+    let runtime = fx.project.runtime_bin.display();
+    let expected: BTreeMap<String, String> = [
+        (
+            "PATH",
+            format!("{runtime}:/helpers/a:/helpers/b:/katabatic/bin:/katabatic/libexec"),
+        ),
+        ("HOME", home),
+        ("USER", user),
+        ("XDG_RUNTIME_DIR", format!("/run/user/{uid}")),
+        ("TMPDIR", "/tmp".to_owned()),
+        ("LANG", "C.UTF-8".to_owned()),
+        ("STAND_IN_RECORD", fx.record_path().display().to_string()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    assert_eq!(env_of(&record), expected);
+}
+
+#[test]
+fn a_declared_extra_variable_reaches_the_launcher() {
+    let mut fx = Fixture::new("extra");
+    fx.set_var("PUBLIC_ENDPOINT", "https://example.invalid");
+    let (record, _) = fx.run_once();
+    assert_eq!(
+        env_of(&record).get("PUBLIC_ENDPOINT").map(String::as_str),
+        Some("https://example.invalid")
+    );
+}
+
+#[test]
+fn two_starts_with_the_same_inputs_get_the_same_environment() {
+    let mut fx = Fixture::new("repeat");
+    fx.set_var("PUBLIC_ENDPOINT", "https://example.invalid");
+    let (first, _) = fx.run_once();
+    let (second, _) = fx.run_once();
+    assert_eq!(env_of(&first), env_of(&second));
+}
+
+#[test]
+fn extra_variables_that_shadow_the_base_or_are_malformed_are_rejected() {
+    let bad = [
+        ("PATH", "/bin"),
+        ("HOME", "/root"),
+        ("USER", "root"),
+        ("XDG_RUNTIME_DIR", "/x"),
+        ("TMPDIR", "/x"),
+        ("LANG", "C"),
+        ("", "v"),
+        ("A=B", "v"),
+        ("A\0B", "v"),
+        ("A", "v\0w"),
+    ];
+    for (key, value) in bad {
+        let mut fx = Fixture::new("badvar");
+        fx.set_var(key, value);
+        let (tx, _rx) = mpsc::channel();
+        let err = start(
+            &fx.host,
+            &fx.project,
+            Run {
+                args: vec![],
+                time_limit: Duration::from_secs(30),
+            },
+            tx,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{key:?}");
+        assert!(
+            !fx.host.state_root.exists(),
+            "nothing created for rejected input"
+        );
+    }
+}
+
+#[test]
+fn search_path_directories_that_are_relative_malformed_or_not_utf8_are_rejected() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    type Mutate = fn(&mut Fixture);
+    let cases: [(&str, Mutate); 4] = [
+        ("relative runtime_bin", |fx| {
+            fx.project.runtime_bin = "bin".into();
+        }),
+        ("helper dir containing ':'", |fx| {
+            fx.project.helper_bins = vec!["/opt/a:b".into()];
+        }),
+        ("relative katabatic_bins entry", |fx| {
+            fx.host.katabatic_bins = vec!["bin".into()];
+        }),
+        ("non-UTF-8 runtime_bin", |fx| {
+            fx.project.runtime_bin = OsStr::from_bytes(b"/tmp/\xff").into();
+        }),
+    ];
+    for (label, mutate) in cases {
+        let mut fx = Fixture::new("badpath");
+        mutate(&mut fx);
+        let (tx, _rx) = mpsc::channel();
+        let err = start(
+            &fx.host,
+            &fx.project,
+            Run {
+                args: vec![],
+                time_limit: Duration::from_secs(30),
+            },
+            tx,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{label}");
+        assert!(
+            !fx.host.state_root.exists(),
+            "{label}: nothing created for rejected input"
+        );
+    }
+}
