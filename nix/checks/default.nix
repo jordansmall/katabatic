@@ -41,6 +41,16 @@ let
 
   configuration = configurationOf (mkDemo { });
 
+  revision = "fedcba9876543210fedcba9876543210fedcba98";
+  revisioned =
+    (fixtures.mkConfigurationFlake {
+      inherit system revision;
+      katabatic = self;
+      projects.demo = mkDemo { };
+      pool.size = 2;
+      runtime = "bwrap";
+    }).packages.${system}.default;
+
   # spindrift's flake module never exports these image keys, so they are added
   # by hand over a real module export.
   imageSettingsConsumer =
@@ -461,15 +471,7 @@ in
 
   configuration-revision =
     let
-      revision = "fedcba9876543210fedcba9876543210fedcba98";
-      withRevision =
-        (fixtures.mkConfigurationFlake {
-          inherit system revision;
-          katabatic = self;
-          projects.demo = mkDemo { };
-          pool.size = 2;
-          runtime = "bwrap";
-        }).packages.${system}.default;
+      withRevision = revisioned;
     in
     pkgs.runCommand "configuration-revision"
       {
@@ -480,6 +482,29 @@ in
         jq -e --arg r "$revision" '.revision == $r' $withRevision/description.json >/dev/null || {
           echo "description.json: expected .revision == $revision" >&2
           cat $withRevision/description.json >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  # The Rust reader's tests read tests/fixtures/description.json; this keeps it
+  # what the builder writes. Store hashes are zeroed because they change with
+  # every input, not with the description's shape.
+  description-fixture-in-step =
+    pkgs.runCommand "description-fixture-in-step"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit revisioned;
+        committed = "${self}/tests/fixtures/description.json";
+      }
+      ''
+        sed -E 's|/nix/store/[a-z0-9]{32}-|/nix/store/00000000000000000000000000000000-|g' \
+          "$revisioned/description.json" | jq -S . > built.json
+        jq -S . "$committed" > committed.json
+        cmp -s built.json committed.json || {
+          echo "tests/fixtures/description.json is out of step with the builder's description." >&2
+          echo "Replace it with the following:" >&2
+          cat built.json >&2
           exit 1
         }
         touch $out

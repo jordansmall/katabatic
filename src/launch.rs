@@ -306,9 +306,18 @@ fn bad_var_name(name: &str) -> bool {
     name.is_empty() || name.contains(['=', '\0']) || BASE_VARS.contains(&name)
 }
 
+/// A name that would not be a single component of the state root's `projects` directory.
+pub(crate) fn bad_project_name(name: &str) -> bool {
+    name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0'])
+}
+
+pub(crate) fn bad_credential_name(name: &str) -> bool {
+    bad_var_name(name) || !secrets::is_name(name)
+}
+
 fn validate(host: &Host, project: &Project, run: &Run) -> io::Result<()> {
     let name = &project.name;
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+    if bad_project_name(name) {
         return Err(invalid("project name must be a single safe path component"));
     }
     if let Some(output) = &run.output
@@ -342,7 +351,7 @@ fn validate(host: &Host, project: &Project, run: &Run) -> io::Result<()> {
         }
     }
     for name in &project.credential_names {
-        if bad_var_name(name) || !secrets::is_name(name) {
+        if bad_credential_name(name) {
             return Err(invalid(
                 "credential name is empty, malformed or shadows the base",
             ));
