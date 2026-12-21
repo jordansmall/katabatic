@@ -369,8 +369,58 @@ in
         check '.projects.demo.spindriftVersion == "'"$spindriftVersion"'"'
         check '.projects.demo.runtimeProgram == "'"$bubblewrap"'/bin/bwrap"'
         check '.projects.demo.helperPrograms == ["'"$passt"'/bin/pasta"]'
+        check '.projects.demo.settings.REPO_SLUG == "example/demo"'
+        check '.projects.demo.settings.ISSUE_TRACKER == "github"'
+        check '.projects.demo.issueTracker == {name: "github", scope: "example/demo", route: ""}'
         launcher=$(jq -r .projects.demo.launcher "$d")
         [ -x "$launcher" ] || { echo "launcher $launcher is not an executable" >&2; exit 1; }
+        touch $out
+      '';
+
+  # The Issue route and the Tracker scope the operator sees are the harness's own
+  # resolved ones, whichever tracker the Consumer picks.
+  issue-tracker-scope-and-route =
+    let
+      routed = configurationOf (mkDemo {
+        issues.route = {
+          label = "orders-api";
+        };
+      });
+      onJira = configurationOf (mkDemo {
+        issues = {
+          tracker = "jira";
+          route = {
+            label = "orders-api";
+            component = "billing";
+          };
+          jira = {
+            baseURL = "https://example.invalid";
+            projectKey = "ENG";
+          };
+        };
+      });
+      # A Connector's tracker has no first-party row to name its scope knob.
+      onConnector = configurationOf (
+        mkDemoWith
+          (
+            with import ./fixtures/connectors.nix {
+              inherit spindrift;
+              inherit (pkgs) lib;
+            }; [ tracker ]
+          )
+          { issues.tracker = "fixturetracker"; }
+      );
+    in
+    pkgs.runCommand "issue-tracker-scope-and-route"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit routed onJira onConnector;
+      }
+      ''
+        check() { jq -e "$2" "$1/description.json" >/dev/null || { echo "description.json: expected $2" >&2; cat "$1/description.json" >&2; exit 1; }; }
+        check $routed '.projects.demo.issueTracker == {name: "github", scope: "example/demo", route: "label=orders-api"}'
+        check $onJira '.projects.demo.issueTracker == {name: "jira", scope: "ENG", route: "component=billing,label=orders-api"}'
+        check $onConnector '.projects.demo.issueTracker == {name: "fixturetracker", scope: "example/demo", route: ""}'
         touch $out
       '';
 

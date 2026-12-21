@@ -33,6 +33,29 @@ let
   spindriftVersion =
     (builtins.fromJSON (builtins.readFile "${spindrift}/.release-please-manifest.json")).".";
 
+  # spindrift's own scope derivation and tables, so no tracker is special-cased
+  # here. mkHarness computes the scope but does not export it, and a name no
+  # first-party row owns (a Connector's tracker) has no row, as in mkHarness.
+  trackerScope = import "${spindrift}/lib/tracker-scope.nix" { inherit lib; };
+  backends = import "${spindrift}/lib/backends/default.nix";
+  envSchema = import "${spindrift}/lib/env-schema.nix";
+
+  issueTrackerOf =
+    settings:
+    let
+      name = settings.ISSUE_TRACKER;
+      row = lib.findFirst (r: r.name == name) { } backends;
+      scopeKey = row.trackerScopeKnob or "repoSlug";
+    in
+    {
+      inherit name;
+      scope = trackerScope.of {
+        inherit row;
+        mergedDefaults.${scopeKey} = settings.${envSchema.${scopeKey}.env};
+      };
+      route = settings.ISSUE_ROUTE;
+    };
+
   # Must be the programs the launcher puts on PATH (`runtimeInputs` below).
   # Executables, not directories.
   runtimeProgram = "${pkgs.bubblewrap}/bin/bwrap";
@@ -106,9 +129,18 @@ let
           exec ${harness.spindrift}/bin/spindrift "$@"
         '';
       };
+      # The harness's own resolved run input, so nothing here re-derives a
+      # setting. Secret-marked knobs are withheld: description.json is world-readable.
+      # The document's context is discarded: it names the Box recipes' store
+      # paths, which a description must not depend on.
+      secretEnvs = lib.mapAttrsToList (_: k: k.env) (lib.filterAttrs (_: k: k.secret or false) envSchema);
+      settings = lib.filterAttrs (env: _: !(lib.elem env secretEnvs)) (
+        (builtins.fromJSON (builtins.unsafeDiscardStringContext harness.internals.runInputDocument))
+        .settings
+      );
     in
     {
-      inherit driver harness;
+      inherit driver harness settings;
       pin = project.flake.rev;
       launcher = "${launcher}/bin/launcher";
     };
@@ -126,7 +158,13 @@ let
   // {
     projects = lib.mapAttrs (_: p: {
       enabled = true;
-      inherit (p) pin driver launcher;
+      inherit (p)
+        pin
+        driver
+        launcher
+        settings
+        ;
+      issueTracker = issueTrackerOf p.settings;
       inherit (config) runtime;
       inherit spindriftVersion runtimeProgram helperPrograms;
     }) projects;
