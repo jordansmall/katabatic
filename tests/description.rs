@@ -38,6 +38,7 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     assert_eq!(host.late_merge_sweep_interval, secs(602));
     assert_eq!(host.late_merge_sweep_time_limit, secs(302));
     assert_eq!(host.child_abort_wait, secs(122));
+    assert_eq!(host.child_turn_bound, secs(123));
 
     assert_eq!(description.projects.len(), 1);
     let demo = &description.projects[0];
