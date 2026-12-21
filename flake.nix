@@ -9,6 +9,7 @@
 
   outputs =
     inputs@{
+      self,
       flake-parts,
       spindrift,
       ...
@@ -24,6 +25,10 @@
       ];
     in
     flake-parts.lib.mkFlake { inherit inputs; } {
+      flake.lib.mkConfiguration = import ./nix/configuration {
+        inherit (inputs) nixpkgs spindrift;
+      };
+
       systems = [
         "aarch64-darwin"
         "aarch64-linux"
@@ -33,8 +38,26 @@
       imports = [ spindrift.flakeModules.default ];
 
       perSystem =
-        { config, pkgs, ... }:
         {
+          config,
+          pkgs,
+          system,
+          ...
+        }:
+        {
+          checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+            import ./nix/checks {
+              inherit
+                self
+                pkgs
+                system
+                spindrift
+                ;
+              inherit (inputs) nixpkgs;
+              fixtures = import ./nix/checks/fixtures.nix { inherit (inputs) nixpkgs flake-parts spindrift; };
+            }
+          );
+
           spindrift = {
             forge.repoSlug = "jordansmall/katabatic";
             git.merge.policy = "immediate";

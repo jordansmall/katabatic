@@ -1,0 +1,59 @@
+# A check that a Configuration fails to build, and says why. `tryEval` cannot
+# read a thrown message, so the evaluation runs inside the build, where its
+# stderr can be captured and matched.
+{
+  pkgs,
+  nixpkgs,
+  system,
+  spindrift,
+}:
+{
+  name,
+  # Nix source for the arguments after `system`.
+  configuration,
+  # Text the failure message must contain.
+  expect,
+  # Text the failure message must contain exactly once: a context stacked
+  # twice reads as noise.
+  once ? [ ],
+}:
+let
+  # The flake export's builder, given store paths in place of flake inputs:
+  # there is no flake inside the build.
+  expression = pkgs.writeText "${name}.nix" ''
+    let
+      nixpkgs.legacyPackages.${system} = import ${nixpkgs} { system = "${system}"; };
+      spindrift = {
+        outPath = ${spindrift};
+        lib = (import ${spindrift}/core).lib;
+      };
+      stubFlake = { outPath = "/stub"; rev = "0000000000000000000000000000000000000000"; };
+    in
+    (import ${../configuration} { inherit nixpkgs spindrift; }) ({ system = "${system}"; } // (${configuration}))
+  '';
+in
+pkgs.runCommand name
+  {
+    nativeBuildInputs = [ pkgs.nix ];
+    inherit expression;
+    expected = pkgs.lib.concatStringsSep "\n" expect;
+    expectedOnce = pkgs.lib.concatStringsSep "\n" once;
+  }
+  ''
+    export HOME=$TMPDIR
+    if nix-instantiate --eval --strict --readonly-mode --store dummy:// \
+      "$expression" -A drvPath 2> stderr >/dev/null; then
+      echo "evaluation succeeded; expected it to fail" >&2
+      exit 1
+    fi
+    cat stderr >&2
+    while IFS= read -r text; do
+      grep -qF -- "$text" stderr || { echo "message does not mention: $text" >&2; exit 1; }
+    done <<< "$expected"
+    while IFS= read -r text; do
+      [ -n "$text" ] || continue
+      count=$(grep -oF -- "$text" stderr | wc -l)
+      [ "$count" -eq 1 ] || { echo "message mentions $text $count times, expected once" >&2; exit 1; }
+    done <<< "$expectedOnce"
+    touch $out
+  ''
