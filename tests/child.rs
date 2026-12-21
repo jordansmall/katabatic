@@ -88,6 +88,15 @@ impl Fixture {
     }
 
     fn start_stoppable(&self, kind: Kind, time_limit: Duration) -> (Stop, Receiver<Message>) {
+        self.start_aborting(kind, time_limit, child::ABORT_WAIT)
+    }
+
+    fn start_aborting(
+        &self,
+        kind: Kind,
+        time_limit: Duration,
+        abort_wait: Duration,
+    ) -> (Stop, Receiver<Message>) {
         let (tx, rx) = mpsc::channel();
         let stop = child::start(
             &self.host,
@@ -96,6 +105,7 @@ impl Fixture {
                 slot: 1,
                 kind,
                 time_limit,
+                abort_wait,
             },
             tx,
         )
@@ -1089,7 +1099,11 @@ fn a_second_stop_request_asks_the_child_to_abort_and_its_exit_is_stopped_on_requ
     );
     fx.set_var("STAND_IN_EXIT_ON_SIGNAL", "2");
     fx.set_var("STAND_IN_EXIT", "7");
-    let (stop, rx) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    let (stop, rx) = fx.start_aborting(
+        Kind::Work,
+        Duration::from_secs(30),
+        Duration::from_millis(300),
+    );
     assert!(matches!(next(&rx), Message::Started { .. }));
     assert!(matches!(next(&rx), Message::Claimed { .. }));
     stop.request();
@@ -1114,4 +1128,84 @@ fn a_second_stop_request_asks_the_child_to_abort_and_its_exit_is_stopped_on_requ
     );
     assert!(end.stopped_on_request);
     assert_eq!(end.settle, None);
+    // The bound passes with the Child already gone: nothing is reported, and the channel closes.
+    assert!(rx.recv_timeout(Duration::from_secs(2)).is_err());
+}
+
+#[test]
+fn a_child_that_ignores_both_requests_is_given_up_on_when_the_bound_passes() {
+    let mut fx = Fixture::new("stop-ignored");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    let bound = Duration::from_millis(300);
+    let (stop, rx) = fx.start_aborting(Kind::Work, Duration::from_secs(4), bound);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    stop.request();
+    let record = fx.root.join("signals");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fs::read_to_string(&record).map_or(true, |s| s.is_empty()) {
+        assert!(Instant::now() < deadline, "the first request never arrived");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let asked = Instant::now();
+    stop.request();
+    assert_eq!(
+        next(&rx),
+        Message::DidNotStop {
+            project: "demo".into(),
+            slot: 1,
+            abort_wait: bound,
+        }
+    );
+    assert!(asked.elapsed() >= bound);
+    // A third request while the launcher is still live must send nothing more. A stray signal
+    // lands within microseconds, so a bounded wait for one is enough.
+    stop.request();
+    let settle = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < settle && signals_received(&fx).len() < 3 {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(signals_received(&fx), ["TERM", "INT"]);
+    // Giving up does not kill: the time limit is what ends it.
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended after the give-up report");
+    };
+    assert!(matches!(end.exit, Exit::TimedOut { .. }));
+    assert_eq!(signals_received(&fx), ["TERM", "INT"]);
+}
+
+#[test]
+fn the_channel_closes_once_an_aborted_child_ends_however_long_the_bound() {
+    let mut fx = Fixture::new("stop-closes");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    fx.set_var("STAND_IN_EXIT_ON_SIGNAL", "2");
+    let (stop, rx) =
+        fx.start_aborting(Kind::Work, Duration::from_secs(30), Duration::from_secs(60));
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    stop.request();
+    let record = fx.root.join("signals");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fs::read_to_string(&record).map_or(true, |s| s.is_empty()) {
+        assert!(Instant::now() < deadline, "the first request never arrived");
+        thread::sleep(Duration::from_millis(10));
+    }
+    stop.request();
+    assert!(matches!(next(&rx), Message::Ended(_)));
+    drop(stop);
+    // The bound's timer must not outlive the Child it was watching.
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
 }

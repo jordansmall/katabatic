@@ -9,7 +9,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -83,11 +83,20 @@ pub enum Report {
     },
 }
 
-/// Sends signals to a started launcher. Inert when nothing was started or once the launcher is reaped.
+/// Sends signals to a started launcher. Inert when nothing was started or once the launcher is
+/// reaped.
 #[derive(Debug, Clone, Default)]
 pub struct Signaller {
-    /// `Some` only while the launcher is unreaped; the waiter clears it under the lock it reaps with.
-    pid: Arc<Mutex<Option<u32>>>,
+    /// `Some` only while the launcher is unreaped; the waiter clears it under the lock it reaps
+    /// with.
+    pid: Arc<Pid>,
+}
+
+/// The pid lock, with a condvar notified when the waiter clears the pid.
+#[derive(Debug, Default)]
+struct Pid {
+    running: Mutex<Option<u32>>,
+    cleared: Condvar,
 }
 
 impl Signaller {
@@ -102,21 +111,38 @@ impl Signaller {
     /// out, so the waiter cannot reap and report in between. A launcher that has exited but not
     /// yet been reaped gets nothing: it can no longer act on the signal.
     pub fn signal_then(&self, signal: i32, delivered: impl FnOnce()) -> bool {
-        let pid = lock(&self.pid);
+        let pid = lock(&self.pid.running);
         let Some(pid) = *pid else { return false };
         if has_exited(pid) {
             return false;
         }
-        // SAFETY: kill has no memory preconditions; the pid is ours while the waiter has not reaped it.
+        // SAFETY: kill has no memory preconditions; the pid is ours while the waiter has not
+        // reaped it.
         let sent = unsafe { libc::kill(pid as i32, signal) } == 0;
         if sent {
             delivered();
         }
         sent
     }
+
+    /// Waits up to `wait` for the launcher to be reaped, returning as soon as it is. If it is still
+    /// unreaped then, runs `f` while holding the pid lock; whether it ran.
+    pub fn after_unless_reaped(&self, wait: Duration, f: impl FnOnce()) -> bool {
+        let (pid, _) = self
+            .pid
+            .cleared
+            .wait_timeout_while(lock(&self.pid.running), wait, |pid| pid.is_some())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let running = pid.is_some();
+        if running {
+            f();
+        }
+        running
+    }
 }
 
-/// Whether the unreaped child `pid` has already exited. WNOWAIT leaves it for the waiter's `try_wait`.
+/// Whether the unreaped child `pid` has already exited. WNOWAIT leaves it for the waiter's
+/// `try_wait`.
 fn has_exited(pid: u32) -> bool {
     // SAFETY: an all-zero siginfo_t is a valid out-parameter for waitid.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -205,7 +231,10 @@ pub fn start(
     let name = project.name.clone();
     let time_limit = run.time_limit;
     let signaller = Signaller {
-        pid: Arc::new(Mutex::new(Some(child.id()))),
+        pid: Arc::new(Pid {
+            running: Mutex::new(Some(child.id())),
+            cleared: Condvar::new(),
+        }),
     };
     let waiter_pid = Arc::clone(&signaller.pid);
     thread::spawn(move || {
@@ -237,30 +266,31 @@ pub fn start(
 /// so the group is only signalled while the leader is still unreaped: its
 /// pid, and so the group id, cannot have been reused. `pid` is cleared under
 /// its lock in the same step that reaps, so a `Signaller` never sees a reaped pid.
-fn wait_until(
-    child: &mut Child,
-    limit: Duration,
-    pid: &Mutex<Option<u32>>,
-) -> io::Result<Option<ExitStatus>> {
+fn wait_until(child: &mut Child, limit: Duration, pid: &Pid) -> io::Result<Option<ExitStatus>> {
     // `None`: the limit is too far off to represent (e.g. Duration::MAX), so never time out.
     let deadline = Instant::now().checked_add(limit);
     loop {
         let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
         {
-            let mut pid = lock(pid);
+            let mut guard = lock(&pid.running);
             match child.try_wait() {
                 Ok(None) => {}
                 reaped => {
-                    *pid = None;
+                    *guard = None;
+                    pid.cleared.notify_all();
                     return reaped;
                 }
             }
             if left.is_some_and(|l| l.is_zero()) {
-                // SAFETY: kill has no memory preconditions; the child is unreaped, so its pid is ours.
+                // SAFETY: kill has no memory preconditions; the child is unreaped, so its pid is
+                // ours.
                 unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-                let waited = child.wait();
-                *pid = None;
-                waited?;
+                // Cleared and unlocked before the wait: a launcher stuck in uninterruptible sleep
+                // must not block a `Signaller`, which signals only while the pid is `Some`.
+                *guard = None;
+                pid.cleared.notify_all();
+                drop(guard);
+                child.wait()?;
                 return Ok(None);
             }
         }
@@ -514,4 +544,37 @@ fn place_report_fd(fd: i32) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn has_exited_sees_an_exited_child_without_reaping_it() {
+        let mut child = Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
+        assert!(wait_until(|| has_exited(child.id())));
+        // Still unreaped, so the waiter's `try_wait` gets the status WNOWAIT left behind.
+        let status = child.try_wait().unwrap().expect("status was left unreaped");
+        assert_eq!(status.code(), Some(3));
+    }
+
+    #[test]
+    fn has_exited_is_false_for_a_running_child() {
+        let mut child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
+        assert!(!has_exited(child.id()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
 }
