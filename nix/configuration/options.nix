@@ -59,6 +59,19 @@ in
       description = "The Box runtime every Project's harness is built for.";
     };
 
+    secretsFile = lib.mkOption {
+      # A string, never a Nix path: a path value would be copied into the
+      # store, which anyone can read.
+      type = lib.types.nullOr (lib.types.strMatching "/.*");
+      default = null;
+      example = "/run/secrets/katabatic.env";
+      description = ''
+        An absolute path, outside the Nix store, to the host-wide Secrets
+        file: credential values as plain data, offered to every Project.
+        The description omits it when null.
+      '';
+    };
+
     revision = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;

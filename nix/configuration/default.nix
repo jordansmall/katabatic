@@ -33,6 +33,7 @@ let
           evaluated.config.backingOff
           evaluated.config.lateMergeSweep
           evaluated.config.child
+          evaluated.config.secretsFile
         ]
         (
           if badName != null then
@@ -202,7 +203,8 @@ let
         lateMergeSweep
         child
         ;
-    };
+    }
+    // lib.optionalAttrs (config.secretsFile != null) { inherit (config) secretsFile; };
     inherit spindriftVersion;
     katabatic = "${katabatic}/bin/katabatic";
   }
