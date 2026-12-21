@@ -183,22 +183,52 @@ the Project, a Slot, the kind and a time limit, and reports by sending
   closed, so a descendant that left the launcher's process group and still
   holds descriptor 3 delays it until it closes the descriptor. It carries the
   issue (if claimed), the start and claim times, the exit, the record id, the
-  pull request URL, the Child log, every Pass log and the outcome. A Child that
-  exits without a claim ends with `Ended` carrying no issue, claim or outcome.
-- The outcome (complete, failed, ambiguous or recoverable) comes only from the
-  settled record for the claimed issue, never from the exit code. A state the
-  reader does not know leaves it empty.
+  pull request URL, the Child log, every Pass log, the reason (below) and the
+  settle. A Child that exits without a claim ends with `Ended` carrying no
+  issue, claim or settle.
+- The reason is why a Child that exited with a code and made no claim ended:
+  nothing to do (exit 2), none dispatchable (3), configuration invalid (6),
+  stopped on request (7), Box absent (8). Every other code, unknown ones
+  included, reads as failed, so 0, 4 and 5 read as failed too. A Child killed
+  by a signal is reported as a signal, never as a code, and a timed-out Child
+  as timed out; neither has a reason.
+- The settle is present only when a settled record for the claimed issue
+  arrived. A claimed Child that exited, or was killed, without one is reported
+  as claimed with no settle. The settle carries the outcome (complete, failed,
+  ambiguous or recoverable), which comes only from that record, never from the
+  exit code, and is empty for a state the reader does not know. It also carries
+  the note class: budget exhausted (the note starts `budget-exhausted:`), gave
+  up on a model limit (`limit-exhausted:`), or none.
 - A Pass log the launcher reports relative to the state directory, its working
   directory, is joined to the state directory and republished; an absolute path
   is kept as it is, and `..` is not confined.
-- `src/report.rs` reads the pipe. Only version 1 records are read; any other
-  version or record type, a line that is not a record and a line that is not
-  UTF-8 are skipped without ending the read, as is a line over 4096 bytes,
-  newline included (spindrift's `report.MaxLine`), which is never held whole.
-  Records for other issues than the claimed one, and for chores, are ignored.
+- `src/report.rs` reads the pipe. It accepts every version marker of the
+  pinned spindrift's breaking series (0.39.x), which today is only `v=1`; a
+  bump is a minor release before 1.0, so a new series means a new pin. A line
+  it cannot decode is sent as an `Undecodable` event carrying the line (lossy
+  UTF-8 with control characters escaped, newline dropped, clipped to 4096
+  bytes) and skipped, and reading goes
+  on. Undecodable is: not UTF-8, not JSON, a marker or event name missing, a
+  marker outside the series, a known record missing a field the reader needs,
+  a blank line, or a line over 4096 bytes, newline included (spindrift's
+  `report.MaxLine`), which is never held whole. Unknown record types and
+  unknown fields are ignored without a note, as are records for other issues
+  than the claimed one and for chores.
+- When the reader of the report pipe is gone, a launcher does not stop.
+  Spindrift's reporter swallows write failures so that a broken pipe never
+  fails a dispatch (`cmd/launcher/internal/report/report.go`, `emit`), and it
+  writes its report descriptor with a raw `syscall.Write`, so Go's
+  SIGPIPE-on-EPIPE rule, which covers only descriptors 1 and 2 (`os/file_unix.go`,
+  `epipecheck`; `os/signal/doc.go`, "SIGPIPE"), never fires. Spindrift does
+  not call `signal.Notify` or `signal.Ignore` for SIGPIPE outside tests. The
+  launcher keeps running its dispatch; its writes fail with EPIPE and are
+  dropped, and records written after the loss are never resent. Its exit code
+  still arrives, since Katabatic waits on the process, not the pipe. This was
+  confirmed by reading the pinned spindrift source and the Go runtime source,
+  not by running a real launcher.
 
-Not built yet (later tickets): every other way a Child ends (#58), stopping a
-Child, recover, and waiting out a limit.
+Not built yet (later tickets): stopping a Child, recover, and waiting out a
+limit.
 
 ## The stand-in launcher
 
@@ -207,7 +237,9 @@ Applies. It writes a JSON record of its working directory, arguments,
 environment, open descriptors and process id to the file named by
 `STAND_IN_RECORD`, and, when `STAND_IN_TREE` names a directory, every file
 and directory under it. `STAND_IN_EXIT` sets its exit code, and
-`STAND_IN_HANG=1` makes it hang after writing the record. `STAND_IN_STDOUT`
+`STAND_IN_HANG=1` makes it hang after writing the record. `STAND_IN_KILL`,
+a signal number, makes it send that signal to itself instead of exiting,
+after any report lines are written. `STAND_IN_STDOUT`
 is printed to its stdout and `STAND_IN_STDERR` to its stderr, after the
 record. `STAND_IN_STARTS` names a file it appends its process id to, one line
 per start, and `STAND_IN_WAIT_FOR` a path it waits to exist before exiting.
