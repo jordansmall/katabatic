@@ -39,6 +39,8 @@ pub struct HostSettings {
     pub late_merge_sweep_interval: Duration,
     pub late_merge_sweep_time_limit: Duration,
     pub child_abort_wait: Duration,
+    /// How long a Child may hold the starting turn before it passes on.
+    pub child_turn_bound: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -102,6 +104,7 @@ struct RawBackingOff {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawChild {
     abort_wait: u64,
+    turn_bound: u64,
 }
 
 #[derive(Deserialize)]
@@ -210,6 +213,7 @@ impl RawHost {
             late_merge_sweep_interval: secs(self.late_merge_sweep.interval),
             late_merge_sweep_time_limit: secs(self.late_merge_sweep.time_limit),
             child_abort_wait: secs(self.child.abort_wait),
+            child_turn_bound: secs(self.child.turn_bound),
         }
     }
 }
