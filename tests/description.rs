@@ -73,10 +73,8 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     assert_eq!(
         launch.credentials,
         [
-            ["ANTHROPIC_API_KEY"],
-            ["CLAUDE_CODE_OAUTH_TOKEN"],
-            ["FORGEJO_TOKEN"],
-            ["GH_TOKEN"]
+            vec!["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"],
+            vec!["GH_TOKEN"]
         ]
     );
     assert_eq!(launch.secrets_file, None);
@@ -141,7 +139,7 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
     let description = description::read(&path).unwrap();
     let mut host = description.launch_host(root.join("state"));
     let project = description.projects[0].launch_project();
-    // Secrets files are the operator's to supply; the Project declares four names.
+    // Secrets files are the operator's to supply; the Project declares three names in two rules.
     let secrets = root.join("secrets");
     fs::write(
         &secrets,
@@ -184,6 +182,7 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
     let path = record["env"]["PATH"].as_str().unwrap();
     assert_eq!(record["env"]["GH_TOKEN"], "d");
     assert!(record["env"].get("UNDECLARED").is_none());
+    assert!(record["env"].get("FORGEJO_TOKEN").is_none());
     assert_eq!(
         path,
         "/nix/store/00000000000000000000000000000000-bubblewrap-0.13.1/bin:\
@@ -223,8 +222,9 @@ fn a_relative_launcher_is_refused_naming_the_build_and_the_project() {
 #[test]
 fn a_credential_name_launch_would_refuse_is_refused_naming_it() {
     for bad in ["PATH", "has=equals", "", "1LEADING_DIGIT", "with space"] {
-        let text =
-            fixture_with(|d| d["projects"]["demo"]["credentialNames"] = serde_json::json!([bad]));
+        let text = fixture_with(|d| {
+            d["projects"]["demo"]["credentials"] = serde_json::json!([{ "anyOf": [bad] }])
+        });
         let (build, message) = refused("bad-credential", &text);
 
         assert!(message.contains(&build.display().to_string()), "{message}");
@@ -318,7 +318,7 @@ fn a_missing_field_is_refused_naming_it() {
     for (place, field) in [
         (&["host"][..], "pool"),
         (&["projects", "demo"], "launcher"),
-        (&["projects", "demo"], "credentialNames"),
+        (&["projects", "demo"], "credentials"),
         (&[], "spindriftVersion"),
     ] {
         let text = fixture_with(|d| {
@@ -413,6 +413,21 @@ fn an_unreadable_bare_filename_names_the_current_directory_as_the_build() {
 
     assert!(
         message.starts_with("cannot read the description of the build at .: "),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_credential_rule_with_no_alternatives_is_refused_naming_it() {
+    let text = fixture_with(|d| {
+        d["projects"]["demo"]["credentials"] = serde_json::json!([{ "anyOf": [] }])
+    });
+    let (build, message) = refused("empty-rule", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("demo"), "{message}");
+    assert!(
+        message.contains("credential rule with no alternatives"),
         "{message}"
     );
 }

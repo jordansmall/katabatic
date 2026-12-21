@@ -301,7 +301,7 @@ impl Build {
             },
             "katabatic": program,
             "projects": { "demo": {
-                "credentialNames": if needs_credential { vec!["DEMO_TOKEN"] } else { vec![] },
+                "credentials": if needs_credential { vec![serde_json::json!({ "anyOf": ["DEMO_TOKEN"] })] } else { vec![] },
                 "driver": "claude",
                 "enabled": true,
                 "helperPrograms": [program],

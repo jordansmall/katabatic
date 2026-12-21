@@ -118,23 +118,10 @@ let
             export.drivers.${driver}
               or (fail "its spindriftHarnessArguments export has no driver '${driver}' in drivers.");
           rows = spindrift.lib.credentialNames args;
-          # Every `anyOf` alternative of every Driver rule, the Driver's env
-          # files and merges, and every backend row's credential.
-          names = lib.unique (
-            lib.concatMap (rule: rule.anyOf) rows.driver.credentials
-            ++ rows.driver.envFiles
-            ++ rows.driver.envMerges
-            ++ lib.attrValues rows.backends
-          );
         in
-        builtins.seq args (
-          builtins.deepSeq names {
-            inherit driver args;
-            credentialNames = lib.sort builtins.lessThan names;
-          }
-        )
+        builtins.seq args (builtins.deepSeq rows { inherit driver args rows; })
       );
-      inherit (resolved) driver credentialNames;
+      inherit (resolved) driver;
       # The export's own nixpkgs is the Consumer's, for its Box; the host
       # programs must come from Katabatic's. Image build knobs are dropped:
       # no runtime in this Configuration builds an image.
@@ -179,13 +166,36 @@ let
         (builtins.fromJSON (builtins.unsafeDiscardStringContext harness.internals.runInputDocument))
         .settings
       );
+      # One rule per Driver credential (`modelPrefix` dropped: the reader has
+      # no field for it), then each of the Driver's env files and merges as a
+      # one-name rule. Only a backend the harness uses as its Issue Tracker or
+      # Code Forge needs its credential.
+      credentials = lib.unique (
+        map (rule: { inherit (rule) anyOf; }) resolved.rows.driver.credentials
+        ++ map (n: { anyOf = [ n ]; }) (resolved.rows.driver.envFiles ++ resolved.rows.driver.envMerges)
+        ++
+          lib.concatMap
+            (
+              key:
+              let
+                used = settings.${key} or null;
+              in
+              lib.optional (used != null && resolved.rows.backends ? ${used}) {
+                anyOf = [ resolved.rows.backends.${used} ];
+              }
+            )
+            [
+              "ISSUE_TRACKER"
+              "CODE_FORGE"
+            ]
+      );
     in
     {
       inherit
         driver
         harness
         settings
-        credentialNames
+        credentials
         ;
       pin = project.flake.rev;
       launcher = "${launcher}/bin/launcher";
@@ -217,7 +227,7 @@ let
         driver
         launcher
         settings
-        credentialNames
+        credentials
         ;
       issueTracker = issueTrackerOf p.settings;
       inherit (config) runtime;
