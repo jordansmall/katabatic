@@ -1,10 +1,28 @@
 {
   "host": {
+    "backingOff": {
+      "ceiling": 3601,
+      "firstWait": 301,
+      "threshold": 4
+    },
+    "child": {
+      "abortWait": 122
+    },
+    "lateMergeSweep": {
+      "interval": 602,
+      "timeLimit": 302
+    },
     "pool": {
       "size": 2
     },
+    "probe": {
+      "baseInterval": 61,
+      "idleCeiling": 601,
+      "timeLimit": 121
+    },
     "runtime": "bwrap"
   },
+  "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-0.1.0/bin/katabatic",
   "projects": {
     "demo": {
       "credentialNames": [
@@ -141,6 +159,5 @@
     }
   },
   "revision": "fedcba9876543210fedcba9876543210fedcba98",
-  "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-0.1.0/bin/katabatic",
   "spindriftVersion": "0.40.0"
 }
