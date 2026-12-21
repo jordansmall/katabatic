@@ -90,10 +90,24 @@ let
           args =
             export.drivers.${driver}
               or (fail "its spindriftHarnessArguments export has no driver '${driver}' in drivers.");
+          rows = spindrift.lib.credentialNames args;
+          # Every `anyOf` alternative of every Driver rule, the Driver's env
+          # files and merges, and every backend row's credential.
+          names = lib.unique (
+            lib.concatMap (rule: rule.anyOf) rows.driver.credentials
+            ++ rows.driver.envFiles
+            ++ rows.driver.envMerges
+            ++ lib.attrValues rows.backends
+          );
         in
-        builtins.seq args { inherit driver args; }
+        builtins.seq args (
+          builtins.deepSeq names {
+            inherit driver args;
+            credentialNames = lib.sort builtins.lessThan names;
+          }
+        )
       );
-      inherit (resolved) driver;
+      inherit (resolved) driver credentialNames;
       # The export's own nixpkgs is the Consumer's, for its Box; the host
       # programs must come from Katabatic's. Image build knobs are dropped:
       # no runtime in this Configuration builds an image.
@@ -140,7 +154,12 @@ let
       );
     in
     {
-      inherit driver harness settings;
+      inherit
+        driver
+        harness
+        settings
+        credentialNames
+        ;
       pin = project.flake.rev;
       launcher = "${launcher}/bin/launcher";
     };
@@ -163,6 +182,7 @@ let
         driver
         launcher
         settings
+        credentialNames
         ;
       issueTracker = issueTrackerOf p.settings;
       inherit (config) runtime;

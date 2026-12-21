@@ -1,0 +1,10 @@
+{
+  "fixturetracker": {
+    "routes": [
+      { "method": "GET", "host": "{base}", "path": "/api/v1/repos/{repo}" }
+    ],
+    "credentialEnv": "FIXTURETRACKER_TOKEN",
+    "baseEnv": "SPINDRIFT_FIXTURETRACKER_BASE_URL",
+    "axes": ["tracker"]
+  }
+}
