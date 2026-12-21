@@ -225,3 +225,84 @@ dev shells set.
 
 `cargo test` builds it. A narrower run needs it built first:
 `cargo build --examples && cargo test --test launch` (or `--test demand`).
+
+## The scheduling core
+
+`src/schedule.rs` decides when to probe a Project and when to start a Child.
+It is a pure state machine: `Core::new(config, at)` and `Core::handle(event)`
+return a list of actions. It never waits, starts a process or reads a clock;
+every event carries its own time, a `Duration` since an origin the edge
+chooses. `Core::status(project)` reports a Project's running Children and
+when its next probe is due.
+
+### Events and actions
+
+- Events in: `Configured`, `Reading` (a Project's Demand), `ChildStarted`,
+  `ChildClaimed`, `ChildEnded` and `TimerFired`.
+- Actions out: `Probe`, `SetTimer`, `StartChild` (with its Slot) and
+  `WriteEvent`, the core's own event log. `WriteEvent` carries
+  `ChildStarted`, emitted right after each `StartChild`, or `PoolResized`,
+  emitted when a new configuration changes the Pool size, so the log shows
+  each Pool size change.
+- The Pool size is required in the configuration; there is no default.
+
+### Starting Children
+
+- A Child counts against the Pool from the moment the core emits its
+  `StartChild` until it exits, not from when the edge reports it started. The
+  edge must report a Child that fails to start as `ChildEnded`; until it does,
+  that Child holds its Slot.
+- The remaining Demand is the latest reading's work count less the Children
+  that reading could not have seen: those that neither claimed nor ended at or
+  before it. A Child that claimed after the reading still counts once it has
+  ended, because the reading counted the issue it took.
+- A reading older than the Project's latest one is ignored: it starts nothing
+  and sets no timer.
+- The Pool is filled only while remaining Demand exists and fewer Children are
+  running, across the whole Pool, than its size. It is never filled for its own
+  sake. A Child's exit frees its Slot and fills it the same way, and so does a
+  claim. The free Slot goes to any enabled Project with remaining Demand, in
+  name order, not only to the Project of the Child that ended; sharing Slots
+  between Projects by any other rule is a later ticket.
+- A Child is dropped from the core's records once no reading of its Project
+  can count it, or at its end when its Project is disabled.
+
+### Probing
+
+- Every enabled Project is probed when the core starts. A Project listed twice
+  in a configuration is probed once, at start and on a new configuration.
+- A reading sets a `SetTimer` for the Project's next probe one base interval
+  on. The fired timer emits a `Probe`.
+- While a probe is in flight the status shows no next probe, and a timer firing
+  then does nothing.
+- A probe timer firing before the Project's next probe is due (one an older
+  reading set) does nothing. The edge must stamp a timer event with an `at`
+  no earlier than the time the timer was set for; one stamped earlier is taken
+  for an older reading's and does nothing, so no new timer is set.
+
+### A new configuration
+
+- Raising the Pool size opens Slots at once: each enabled Project is filled
+  while it has remaining Demand.
+- Lowering it starts nothing until the running Children number fewer than the
+  new size, and stops none. No scheduling rule ever stops a Child.
+- A Project newly enabled is probed. A reading taken before the configuration
+  that enabled it is ignored. The new base interval applies to the next
+  reading.
+
+### Disabled Projects
+
+- A disabled Project is never probed and never started for. The core holds no
+  state for it, so a reading or timer for it does nothing.
+- A Project disabled by a new configuration keeps the Children it already
+  has running; their exits start nothing for it. Its status reports those
+  Children with no next probe, and is `None` once none run.
+
+### Not yet built
+
+- Nothing is persisted; the core's state is rebuilt at every start.
+- Only work Children are handled. A free Slot goes to enabled Projects in name
+  order, with no share across Projects (#87), no damping and no other kind of
+  Child.
+- A probe that never returns a reading leaves its Project unprobed, since
+  nothing in the core retries it yet (#90).
