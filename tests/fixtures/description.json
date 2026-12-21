@@ -22,7 +22,7 @@
     },
     "runtime": "bwrap"
   },
-  "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-0.1.0/bin/katabatic",
+  "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-VERSION/bin/katabatic",
   "projects": {
     "demo": {
       "credentialNames": [

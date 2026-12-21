@@ -76,11 +76,13 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     );
     assert_eq!(launch.secrets_file, None);
 
+    // `VERSION` stands in for katabatic's own version, which the fixture check masks;
+    // the reader does not parse it.
     let host = description.launch_host(PathBuf::from("/state"));
     assert_eq!(
         host.katabatic_bins,
         [Path::new(
-            "/nix/store/00000000000000000000000000000000-katabatic-0.1.0/bin"
+            "/nix/store/00000000000000000000000000000000-katabatic-VERSION/bin"
         )]
     );
 }
@@ -177,7 +179,7 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
         path,
         "/nix/store/00000000000000000000000000000000-bubblewrap-0.13.1/bin:\
          /nix/store/00000000000000000000000000000000-passt-2026_07_16.090d739/bin:\
-         /nix/store/00000000000000000000000000000000-katabatic-0.1.0/bin"
+         /nix/store/00000000000000000000000000000000-katabatic-VERSION/bin"
     );
 }
 

@@ -662,16 +662,20 @@ in
 
   # The Rust reader's tests read tests/fixtures/description.json; this keeps it
   # what the builder writes. Store hashes are zeroed because they change with
-  # every input, not with the description's shape.
+  # every input, not with the description's shape. Katabatic's own
+  # version is masked too, as every release bumps it; other versions still count.
   description-fixture-in-step =
     pkgs.runCommand "description-fixture-in-step"
       {
         nativeBuildInputs = [ pkgs.jq ];
         inherit revisioned;
         committed = "${self}/tests/fixtures/description.json";
+        katabaticVersion = pkgs.lib.escapeRegex (pkgs.lib.importTOML "${crate}/Cargo.toml").package.version;
       }
       ''
-        sed -E 's|/nix/store/[a-z0-9]{32}-|/nix/store/00000000000000000000000000000000-|g' \
+        sed -E \
+          -e 's|/nix/store/[a-z0-9]{32}-|/nix/store/00000000000000000000000000000000-|g' \
+          -e "s|/nix/store/[a-z0-9]{32}-katabatic-$katabaticVersion/|/nix/store/00000000000000000000000000000000-katabatic-VERSION/|g" \
           "$revisioned/description.json" | jq -S . > built.json
         jq -S . "$committed" > committed.json
         cmp -s built.json committed.json || {
