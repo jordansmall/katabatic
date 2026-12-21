@@ -1026,6 +1026,54 @@ fn a_probe_that_fails_is_reported_with_its_cause_and_the_output_it_kept() {
 }
 
 #[test]
+fn a_probe_that_exits_with_an_error_record_is_reported_with_its_class_and_message() {
+    let record = r#"{"v":1,"kinds":null,"error":{"class":"git-identity","message":"no git name","reset":null}}"#;
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n"), "STAND_IN_EXIT": "3" })),
+        ..Build::default()
+    }
+    .start("probe-error-record");
+
+    let out = run.wait_for_output("probe-failed ");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("probe-failed "))
+        .unwrap();
+    let kept = line
+        .strip_prefix(
+            "probe-failed project=demo cause=exited code=3 class=git-identity message=\"no git name\" output=",
+        )
+        .unwrap_or_else(|| panic!("{line:?}"));
+    assert!(fs::read_to_string(kept).unwrap().contains("no git name"));
+}
+
+#[test]
+fn a_launcher_message_with_control_characters_stays_on_one_clipped_line() {
+    let long = "z".repeat(10_000);
+    let record = json!({
+        "v": 1,
+        "kinds": null,
+        "error": { "class": "x", "message": format!("a\nb\u{1b}[31mc{long}"), "reset": null },
+    });
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n"), "STAND_IN_EXIT": "3" })),
+        ..Build::default()
+    }
+    .start("probe-error-controls");
+
+    let out = run.wait_for_output("probe-failed ");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("probe-failed "))
+        .unwrap();
+    let message = line.split_once(" message=").unwrap().1;
+    assert!(message.starts_with(r"a\nb\u{1b}[31mcz"), "{line:?}");
+    assert!(line.contains(" output="), "{line:?}");
+    assert!(!line.contains('\u{1b}'), "{line:?}");
+    assert!(line.len() < 4 * 1024 + 512, "{} bytes", line.len());
+}
+
+#[test]
 fn a_rate_limited_probe_is_reported_with_its_reset_and_the_output_it_kept() {
     let record =
         r#"{"v":1,"kinds":null,"error":{"class":"rate_limited","reset":"2026-12-21T10:00:00Z"}}"#;

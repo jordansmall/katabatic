@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::demand::{Cause, Probe, Prober, Reading};
+use katabatic::demand::{Cause, LauncherError, Probe, Prober, Reading};
 use katabatic::launch::{Host, Project, Run, start, state_dir};
 use serde_json::Value;
 
@@ -166,7 +166,11 @@ fn a_failed_ask_is_could_not_ask_and_keeps_the_output() {
         cause,
         Cause::Exited {
             code: Some(3),
-            signal: None
+            signal: None,
+            error: Some(LauncherError {
+                class: "tracker".into(),
+                message: "boom".into()
+            })
         }
     );
     assert_eq!(output.parent().unwrap(), state_dir(&fx.host, "demo"));
@@ -179,6 +183,27 @@ fn a_failed_ask_is_could_not_ask_and_keeps_the_output() {
             .starts_with("katabatic-")
     );
     assert!(fs::read_to_string(&output).unwrap().contains(message));
+}
+
+#[test]
+fn a_record_of_another_version_carries_no_error_on_a_failed_ask() {
+    let mut fx = Fixture::new("failure-v2");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        r#"{"v":2,"error":{"class":"tracker","message":"boom"}}"#,
+    );
+    fx.set_var("STAND_IN_EXIT", "3");
+    let Reading::CouldNotAsk { cause, .. } = fx.probe() else {
+        panic!("expected CouldNotAsk");
+    };
+    assert_eq!(
+        cause,
+        Cause::Exited {
+            code: Some(3),
+            signal: None,
+            error: None
+        }
+    );
 }
 
 #[test]

@@ -77,6 +77,8 @@ pub enum Cause {
     Exited {
         code: Option<i32>,
         signal: Option<i32>,
+        /// The error the launcher's last record carried, when it left one.
+        error: Option<LauncherError>,
     },
     TimedOut {
         time_limit: Duration,
@@ -90,6 +92,13 @@ pub enum Cause {
     },
 }
 
+/// The launcher's own words, as printed in its error record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LauncherError {
+    pub class: String,
+    pub message: String,
+}
+
 #[derive(Deserialize)]
 struct Record {
     v: u64,
@@ -100,6 +109,8 @@ struct Record {
 #[derive(Deserialize)]
 struct DemandError {
     class: String,
+    #[serde(default)]
+    message: String,
     reset: Option<String>,
 }
 
@@ -233,9 +244,19 @@ fn reading_for(report: Report, path: PathBuf) -> Reading {
             cause: Cause::Undecodable,
             output: Some(path),
         },
-        _ => Reading::CouldNotAsk {
+        record => Reading::CouldNotAsk {
             project,
-            cause: Cause::Exited { code, signal },
+            cause: Cause::Exited {
+                code,
+                signal,
+                error: record
+                    .filter(|record| record.v == 1)
+                    .and_then(|record| record.error)
+                    .map(|error| LauncherError {
+                        class: error.class,
+                        message: error.message,
+                    }),
+            },
             output: Some(path),
         },
     }
