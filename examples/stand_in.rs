@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
+use std::os::fd::FromRawFd;
 use std::path::Path;
 use std::process;
 use std::time::Duration;
@@ -37,6 +38,7 @@ fn main() {
         "env": env_map,
         "fds": open_fds(),
         "tree": tree,
+        "report_fd_is_pipe": report_fd_is_pipe(),
     });
 
     // Atomic so a test never reads a half-written record.
@@ -62,10 +64,21 @@ fn main() {
         eprint!("{text}");
     }
 
+    if let Ok(path) = env::var("STAND_IN_REPORT_FILE") {
+        write_report(&fs::read_to_string(path).unwrap());
+    }
+    if let Ok(text) = env::var("STAND_IN_REPORT") {
+        write_report(&text);
+    }
+
     if let Ok(path) = env::var("STAND_IN_WAIT_FOR") {
         while !Path::new(&path).exists() {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    if let Ok(text) = env::var("STAND_IN_REPORT_AFTER") {
+        write_report(&text);
     }
 
     if env::var("STAND_IN_HANG").as_deref() == Ok("1") {
@@ -127,4 +140,25 @@ fn walk(root: &Path, dir: &Path, out: &mut serde_json::Map<String, Value>) {
             );
         }
     }
+}
+
+/// The descriptor `SPINDRIFT_REPORT_FD` names, if set and numeric.
+fn report_fd() -> Option<i32> {
+    env::var("SPINDRIFT_REPORT_FD").ok()?.parse().ok()
+}
+
+fn report_fd_is_pipe() -> bool {
+    let Some(fd) = report_fd() else { return false };
+    // SAFETY: an all-zero stat is a valid out-parameter for fstat.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: st outlives the call.
+    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFIFO }
+}
+
+/// Writes `text` verbatim to the report descriptor; nothing when none was given.
+fn write_report(text: &str) {
+    let Some(fd) = report_fd() else { return };
+    // SAFETY: the descriptor is the launcher's to use; ManuallyDrop keeps it open afterwards.
+    let mut file = std::mem::ManuallyDrop::new(unsafe { fs::File::from_raw_fd(fd) });
+    file.write_all(text.as_bytes()).unwrap();
 }

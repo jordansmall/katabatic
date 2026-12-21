@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use katabatic::launch::{Host, Project, Report, Run, start, state_dir};
+use katabatic::launch::{Host, Project, REPORT_FD, Report, Run, report_pipe, start, state_dir};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -45,6 +47,8 @@ struct Fixture {
     host: Host,
     project: Project,
     output: Option<String>,
+    env: BTreeMap<String, String>,
+    report_pipe: Option<OwnedFd>,
 }
 
 impl Fixture {
@@ -69,6 +73,8 @@ impl Fixture {
             host,
             project,
             output: None,
+            env: BTreeMap::new(),
+            report_pipe: None,
         }
     }
 
@@ -100,6 +106,8 @@ impl Fixture {
                 args: vec![],
                 time_limit: Duration::from_secs(30),
                 output: self.output.clone(),
+                env: self.env.clone(),
+                report_pipe: self.report_pipe.take(),
             },
             tx,
         )
@@ -177,6 +185,8 @@ fn an_output_name_that_is_not_a_katabatic_file_is_refused_and_creates_nothing() 
                 args: vec![],
                 time_limit: Duration::from_secs(30),
                 output: fx.output.clone(),
+                env: BTreeMap::new(),
+                report_pipe: None,
             },
             tx,
         )
@@ -239,6 +249,8 @@ fn unsafe_project_names_and_relative_launchers_are_rejected() {
         args: vec![],
         time_limit: Duration::from_secs(30),
         output: None,
+        env: BTreeMap::new(),
+        report_pipe: None,
     };
     for name in ["", ".", "..", "a/b", "a\0b"] {
         let project = Project {
@@ -385,6 +397,8 @@ fn extra_variables_that_shadow_the_base_or_are_malformed_are_rejected() {
                 args: vec![],
                 time_limit: Duration::from_secs(30),
                 output: None,
+                env: BTreeMap::new(),
+                report_pipe: None,
             },
             tx,
         )
@@ -428,6 +442,8 @@ fn search_path_directories_that_are_relative_malformed_or_not_utf8_are_rejected(
                 args: vec![],
                 time_limit: Duration::from_secs(30),
                 output: None,
+                env: BTreeMap::new(),
+                report_pipe: None,
             },
             tx,
         )
@@ -466,6 +482,8 @@ fn a_run_past_its_time_limit_is_ended_and_reported() {
             args: vec![],
             time_limit: Duration::from_millis(300),
             output: None,
+            env: BTreeMap::new(),
+            report_pipe: None,
         },
         tx,
     )
@@ -510,6 +528,8 @@ fn an_unrepresentable_time_limit_never_ends_the_run() {
             args: vec![],
             time_limit: Duration::MAX,
             output: None,
+            env: BTreeMap::new(),
+            report_pipe: None,
         },
         tx,
     )
@@ -587,6 +607,8 @@ fn a_launcher_told_to_wait_for_a_file_runs_until_it_exists() {
             args: vec![],
             time_limit: Duration::from_secs(30),
             output: None,
+            env: BTreeMap::new(),
+            report_pipe: None,
         },
         tx,
     )
@@ -603,4 +625,116 @@ fn a_launcher_told_to_wait_for_a_file_runs_until_it_exists() {
             signal: None
         }
     );
+}
+
+#[test]
+fn a_run_with_a_report_pipe_hands_the_launcher_it_as_fd_3() {
+    let mut fx = Fixture::new("report-pipe");
+    let (mut read_end, write_end) = report_pipe().unwrap();
+    fx.report_pipe = Some(write_end);
+    let text = "{\"a\":1}\n{\"b\":2}\n";
+    fx.set_var("STAND_IN_REPORT", text);
+    let (record, _) = fx.run_once();
+
+    assert_eq!(REPORT_FD, 3);
+    assert!(record["fds"].as_array().unwrap().contains(&Value::from(3)));
+    assert_eq!(record["env"]["SPINDRIFT_REPORT_FD"], "3");
+    assert_eq!(record["report_fd_is_pipe"], true);
+    // EOF only arrives once every copy of the write end is gone, the parent's included.
+    let mut got = String::new();
+    read_end.read_to_string(&mut got).unwrap();
+    assert_eq!(got, text);
+}
+
+#[test]
+fn a_run_without_a_report_pipe_has_no_fd_3_and_no_report_variable() {
+    let mut fx = Fixture::new("no-report-pipe");
+    let (record, _) = fx.run_once();
+
+    assert!(!record["fds"].as_array().unwrap().contains(&Value::from(3)));
+    assert!(record["env"].get("SPINDRIFT_REPORT_FD").is_none());
+    assert_eq!(record["report_fd_is_pipe"], false);
+}
+
+#[test]
+fn a_per_run_variable_reaches_the_launcher() {
+    let mut fx = Fixture::new("run-env");
+    fx.env.insert("PER_RUN".into(), "yes".into());
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["PER_RUN"], "yes");
+}
+
+#[test]
+fn per_run_variables_that_shadow_the_base_or_are_malformed_are_refused() {
+    for (name, value) in [
+        ("", "x"),
+        ("A=B", "x"),
+        ("PATH", "x"),
+        ("SPINDRIFT_REPORT_FD", "9"),
+        ("OK", "a\0b"),
+    ] {
+        let mut fx = Fixture::new("run-env-invalid");
+        fx.env.insert(name.into(), value.into());
+        let (tx, _rx) = mpsc::channel();
+        let run = Run {
+            args: vec![],
+            time_limit: Duration::from_secs(30),
+            output: None,
+            env: fx.env.clone(),
+            report_pipe: None,
+        };
+        let error = start(&fx.host, &fx.project, run, tx).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
+        assert!(!fx.state_dir().exists());
+    }
+}
+
+#[test]
+fn a_held_start_drops_the_report_pipe_so_its_reader_sees_eof() {
+    let mut fx = Fixture::new("held-report-pipe");
+    fx.project.credential_names = vec!["GH_TOKEN".into()];
+    let (mut read_end, write_end) = report_pipe().unwrap();
+    fx.report_pipe = Some(write_end);
+    let (tx, rx) = mpsc::channel();
+    let run = Run {
+        args: vec![],
+        time_limit: Duration::from_secs(30),
+        output: None,
+        env: BTreeMap::new(),
+        report_pipe: fx.report_pipe.take(),
+    };
+    start(&fx.host, &fx.project, run, tx).unwrap();
+
+    assert!(matches!(next_report(&rx), Report::Held { .. }));
+    let mut got = String::new();
+    read_end.read_to_string(&mut got).unwrap();
+    assert_eq!(got, "");
+}
+
+#[test]
+fn a_credential_cannot_replace_a_per_run_or_report_variable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fx = Fixture::new("credential-shadow");
+    let file = fx.root.join("host.secrets");
+    fs::write(
+        &file,
+        "SPINDRIFT_REPORT_FD=9\nSPINDRIFT_SKIP_LATE_MERGE_SWEEP=0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    fx.host.secrets_file = Some(file);
+    fx.project.credential_names = vec![
+        "SPINDRIFT_REPORT_FD".into(),
+        "SPINDRIFT_SKIP_LATE_MERGE_SWEEP".into(),
+    ];
+    fx.env
+        .insert("SPINDRIFT_SKIP_LATE_MERGE_SWEEP".into(), "1".into());
+    let (_read_end, write_end) = report_pipe().unwrap();
+    fx.report_pipe = Some(write_end);
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["SPINDRIFT_REPORT_FD"], "3");
+    assert_eq!(record["env"]["SPINDRIFT_SKIP_LATE_MERGE_SWEEP"], "1");
 }

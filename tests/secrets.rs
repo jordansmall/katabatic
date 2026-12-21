@@ -109,6 +109,8 @@ impl Fixture {
                 args: vec![],
                 time_limit,
                 output: None,
+                env: BTreeMap::new(),
+                report_pipe: None,
             },
             tx,
         )
@@ -131,6 +133,8 @@ impl Fixture {
                 args: vec![],
                 time_limit: Duration::from_secs(30),
                 output: None,
+                env: BTreeMap::new(),
+                report_pipe: None,
             },
             tx,
         )
@@ -499,6 +503,8 @@ fn a_bad_credential_name_is_refused_and_nothing_starts() {
                 args: vec![],
                 time_limit: Duration::from_secs(30),
                 output: None,
+                env: BTreeMap::new(),
+                report_pipe: None,
             },
             tx,
         )
