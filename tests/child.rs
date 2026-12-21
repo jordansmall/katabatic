@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::child::{self, Child, Event, Exit, Kind, Message, Outcome};
+use katabatic::child::{self, Child, Event, Exit, Kind, Message, Outcome, Reason};
 use katabatic::launch::{Host, Project};
 use serde_json::Value;
 
@@ -604,4 +604,70 @@ fn a_line_of_exactly_the_maximum_is_still_read() {
         panic!("expected Claimed");
     };
     assert_eq!(issue, "4242");
+}
+
+fn ended_without_claim(fx: &Fixture) -> child::End {
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended straight after Started");
+    };
+    end
+}
+
+#[test]
+fn an_exit_with_nothing_to_do_and_no_claim_is_reported_as_that_reason() {
+    let mut fx = Fixture::new("nothing-to-do");
+    fx.set_var("STAND_IN_EXIT", "2");
+    let end = ended_without_claim(&fx);
+    assert_eq!(end.claim, None);
+    assert_eq!(
+        end.exit,
+        Exit::Exited {
+            code: Some(2),
+            signal: None
+        }
+    );
+    assert_eq!(end.reason, Some(Reason::NothingToDo));
+}
+
+#[test]
+fn each_other_exit_without_a_claim_is_its_own_reason() {
+    for (code, reason) in [
+        (3, Reason::NoneDispatchable),
+        (6, Reason::ConfigInvalid),
+        (7, Reason::StoppedOnRequest),
+        (8, Reason::BoxAbsent),
+    ] {
+        let mut fx = Fixture::new("reason");
+        fx.set_var("STAND_IN_EXIT", &code.to_string());
+        let end = ended_without_claim(&fx);
+        assert_eq!(end.reason, Some(reason), "exit code {code}");
+    }
+}
+
+#[test]
+fn an_exit_code_outside_the_table_with_no_claim_is_failed() {
+    for code in [0, 1, 4, 5, 99] {
+        let mut fx = Fixture::new("failed");
+        fx.set_var("STAND_IN_EXIT", &code.to_string());
+        let end = ended_without_claim(&fx);
+        assert_eq!(end.reason, Some(Reason::Failed), "exit code {code}");
+    }
+}
+
+#[test]
+fn a_stand_in_killed_by_a_signal_before_its_claim_is_a_signal_with_no_claim_and_no_reason() {
+    let mut fx = Fixture::new("killed");
+    fx.set_var("STAND_IN_KILL", "9");
+    let end = ended_without_claim(&fx);
+    assert_eq!(end.claim, None);
+    assert_eq!(
+        end.exit,
+        Exit::Exited {
+            code: None,
+            signal: Some(9)
+        }
+    );
+    assert_eq!(end.reason, None);
 }

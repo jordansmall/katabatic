@@ -236,6 +236,15 @@ pub fn start(
             Report::TimedOut { time_limit, .. } => Exit::TimedOut { time_limit },
             Report::Held { .. } => return,
         };
+        let reason = match (&exit, &claim) {
+            (
+                Exit::Exited {
+                    code: Some(code), ..
+                },
+                None,
+            ) => Some(Reason::from_code(*code)),
+            _ => None,
+        };
         let record_id = settled
             .as_ref()
             .and_then(|s| s.record_id.clone())
@@ -248,6 +257,7 @@ pub fn start(
             start,
             claim: claim.as_ref().map(|c| c.at),
             exit,
+            reason,
             record_id,
             pr_url: settled.as_ref().and_then(|s| s.pr_url.clone()),
             child_log,
@@ -280,6 +290,9 @@ pub struct End {
     pub start: SystemTime,
     pub claim: Option<SystemTime>,
     pub exit: Exit,
+    /// Why a Child that exited with a code made no claim; `None` when it
+    /// claimed, was killed by a signal, or timed out.
+    pub reason: Option<Reason>,
     pub record_id: Option<String>,
     pub pr_url: Option<String>,
     pub child_log: PathBuf,
@@ -287,6 +300,33 @@ pub struct End {
     pub pass_logs: Vec<PathBuf>,
     /// What the Child's own settled record said; never inferred from the exit.
     pub outcome: Option<Outcome>,
+}
+
+/// Why a Child ended without a claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    NothingToDo,
+    NoneDispatchable,
+    BoxAbsent,
+    ConfigInvalid,
+    StoppedOnRequest,
+    Failed,
+}
+
+impl Reason {
+    /// From spindrift's exit-code table (cmd/launcher/internal/exitcode,
+    /// `DispatchTable`). An unknown code reads as `Failed`, as spindrift's
+    /// `LookupDispatch` does; so do 0, 4 and 5, which are read as failed too.
+    fn from_code(code: i32) -> Reason {
+        match code {
+            2 => Reason::NothingToDo,
+            3 => Reason::NoneDispatchable,
+            6 => Reason::ConfigInvalid,
+            7 => Reason::StoppedOnRequest,
+            8 => Reason::BoxAbsent,
+            _ => Reason::Failed,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
