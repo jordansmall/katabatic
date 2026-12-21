@@ -20,6 +20,8 @@ pub struct Description {
     pub spindrift_version: String,
     /// The program this description was built beside, not the result's wrapper.
     pub katabatic: PathBuf,
+    /// The git configuration file in the build result, which every launcher reads in place of git's own.
+    pub git_config: PathBuf,
     /// Absent when the Configuration flake was built from a dirty tree.
     pub revision: Option<String>,
     /// The host-wide Secrets file, offered to every Project; absent when the Configuration names none.
@@ -95,6 +97,7 @@ struct Raw {
 struct RawHost {
     backing_off: RawBackingOff,
     child: RawChild,
+    git_config: PathBuf,
     late_merge_sweep: RawLateMergeSweep,
     pool: RawPool,
     probe: RawProbe,
@@ -199,6 +202,12 @@ pub fn read(path: &Path) -> Result<Description, Error> {
             "secretsFile must be an absolute path, not {file:?}"
         ))));
     }
+    if !raw.host.git_config.is_absolute() {
+        return Err(fail(Cause::Invalid(format!(
+            "gitConfig must be an absolute path, not {:?}",
+            raw.host.git_config
+        ))));
+    }
     let projects = raw
         .projects
         .into_iter()
@@ -210,6 +219,7 @@ pub fn read(path: &Path) -> Result<Description, Error> {
         runtime: raw.host.runtime,
         spindrift_version: raw.spindrift_version,
         katabatic: raw.katabatic,
+        git_config: raw.host.git_config,
         revision: raw.revision,
         secrets_file: raw.host.secrets_file,
         projects,
@@ -284,7 +294,7 @@ impl Description {
             state_root,
             katabatic_bins: vec![program_dir(&self.katabatic)],
             extra_vars: BTreeMap::new(),
-            git_config: PathBuf::new(),
+            git_config: self.git_config.clone(),
             secrets_file: self.secrets_file.clone(),
         }
     }
