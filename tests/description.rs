@@ -1,0 +1,319 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use katabatic::{description, launch};
+use serde_json::Value;
+
+const FIXTURE: &str = "tests/fixtures/description.json";
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE)
+}
+
+#[test]
+fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
+    let description = description::read(&fixture()).unwrap();
+
+    assert_eq!(description.pool_size, 2);
+    assert_eq!(description.runtime, "bwrap");
+    assert_eq!(
+        description.revision.as_deref(),
+        Some("fedcba9876543210fedcba9876543210fedcba98")
+    );
+    assert_eq!(description.spindrift_version, "0.40.0");
+
+    assert_eq!(description.projects.len(), 1);
+    let demo = &description.projects[0];
+    assert_eq!(demo.name, "demo");
+    assert!(demo.enabled);
+    assert_eq!(demo.pin, "0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(demo.driver, "claude");
+    assert_eq!(demo.issue_tracker.name, "github");
+    assert_eq!(demo.issue_tracker.scope, "example/demo");
+    assert_eq!(demo.issue_tracker.route, "");
+
+    let launch = demo.launch_project();
+    assert_eq!(launch.name, "demo");
+    assert_eq!(
+        launch.launcher,
+        Path::new("/nix/store/00000000000000000000000000000000-launcher/bin/launcher")
+    );
+    assert_eq!(
+        launch.runtime_bin,
+        Path::new("/nix/store/00000000000000000000000000000000-bubblewrap-0.13.1/bin")
+    );
+    assert_eq!(
+        launch.helper_bins,
+        [Path::new(
+            "/nix/store/00000000000000000000000000000000-passt-2026_07_16.090d739/bin"
+        )]
+    );
+    assert_eq!(
+        launch.credential_names,
+        [
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "FORGEJO_TOKEN",
+            "GH_TOKEN"
+        ]
+    );
+    assert_eq!(launch.secrets_file, None);
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "katabatic-{label}-{}-{}-{nanos}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn stand_in() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let path = exe
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("examples")
+        .join("stand_in");
+    assert!(
+        path.is_file(),
+        "stand-in launcher missing at {}; build it with `cargo build --examples` (plain `cargo test` does this)",
+        path.display()
+    );
+    path
+}
+
+#[test]
+fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
+    let root = unique_dir("description-start");
+    let mut text: Value = serde_json::from_slice(&fs::read(fixture()).unwrap()).unwrap();
+    text["projects"]["demo"]["launcher"] = stand_in().to_str().unwrap().into();
+    let build = root.join("build");
+    fs::create_dir_all(&build).unwrap();
+    let path = build.join("description.json");
+    fs::write(&path, serde_json::to_vec(&text).unwrap()).unwrap();
+
+    let description = description::read(&path).unwrap();
+    let mut host = description.launch_host(root.join("state"));
+    let project = description.projects[0].launch_project();
+    // Secrets files are the operator's to supply; the Project declares four names.
+    let secrets = root.join("secrets");
+    fs::write(
+        &secrets,
+        "ANTHROPIC_API_KEY=a\nCLAUDE_CODE_OAUTH_TOKEN=b\nFORGEJO_TOKEN=c\nGH_TOKEN=d\nUNDECLARED=e\n",
+    )
+    .unwrap();
+    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o600)).unwrap();
+    host.secrets_file = Some(secrets);
+    let record = root.join("record.json");
+    let (tx, rx) = mpsc::channel();
+    launch::start(
+        &host,
+        &project,
+        launch::Run {
+            args: vec![],
+            time_limit: Duration::from_secs(30),
+            output: None,
+            env: BTreeMap::from([("STAND_IN_RECORD".to_owned(), record.display().to_string())]),
+            report_pipe: None,
+        },
+        tx,
+    )
+    .unwrap();
+    let report = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let record: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+
+    assert_eq!(
+        report,
+        launch::Report::Exited {
+            project: "demo".into(),
+            code: Some(0),
+            signal: None
+        }
+    );
+    let cwd = fs::canonicalize(record["cwd"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        cwd,
+        fs::canonicalize(launch::state_dir(&host, "demo")).unwrap()
+    );
+    let path = record["env"]["PATH"].as_str().unwrap();
+    assert_eq!(record["env"]["GH_TOKEN"], "d");
+    assert!(record["env"].get("UNDECLARED").is_none());
+    assert_eq!(
+        path,
+        "/nix/store/00000000000000000000000000000000-bubblewrap-0.13.1/bin:\
+         /nix/store/00000000000000000000000000000000-passt-2026_07_16.090d739/bin"
+    );
+}
+
+/// Reads `text` as a build's description; returns the build directory and the refusal.
+fn refused(label: &str, text: &str) -> (PathBuf, String) {
+    let build = unique_dir(label);
+    let path = build.join("description.json");
+    fs::write(&path, text).unwrap();
+    let message = description::read(&path).unwrap_err().to_string();
+    (build, message)
+}
+
+fn fixture_with(change: impl FnOnce(&mut Value)) -> String {
+    let mut text: Value = serde_json::from_slice(&fs::read(fixture()).unwrap()).unwrap();
+    change(&mut text);
+    text.to_string()
+}
+
+#[test]
+fn a_relative_launcher_is_refused_naming_the_build_and_the_project() {
+    let text = fixture_with(|d| d["projects"]["demo"]["launcher"] = "bin/launcher".into());
+    let (build, message) = refused("relative-launcher", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("demo"), "{message}");
+    assert!(
+        message.contains("launcher must be an absolute path"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_credential_name_launch_would_refuse_is_refused_naming_it() {
+    for bad in ["PATH", "has=equals", "", "1LEADING_DIGIT", "with space"] {
+        let text =
+            fixture_with(|d| d["projects"]["demo"]["credentialNames"] = serde_json::json!([bad]));
+        let (build, message) = refused("bad-credential", &text);
+
+        assert!(message.contains(&build.display().to_string()), "{message}");
+        assert!(message.contains("demo"), "{message}");
+        assert!(
+            message.contains(&format!("credential name {bad:?}")),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_program_launch_could_not_put_on_the_path_is_refused_naming_it() {
+    for (field, bad) in [
+        ("runtimeProgram", serde_json::json!("bin/bwrap")),
+        ("runtimeProgram", serde_json::json!("/")),
+        ("runtimeProgram", serde_json::json!("/opt/a:b/bwrap")),
+        (
+            "helperPrograms",
+            serde_json::json!(["/ok/bin/pasta", "pasta"]),
+        ),
+        ("helperPrograms", serde_json::json!(["/"])),
+    ] {
+        let text = fixture_with(|d| d["projects"]["demo"][field] = bad.clone());
+        let (build, message) = refused("bad-program", &text);
+
+        assert!(message.contains(&build.display().to_string()), "{message}");
+        assert!(message.contains("demo"), "{message}");
+        assert!(message.contains(field), "{field} {bad}: {message}");
+    }
+}
+
+#[test]
+fn a_project_name_that_is_not_a_single_path_component_is_refused() {
+    for bad in ["", ".", "..", "a/b"] {
+        let text = fixture_with(|d| {
+            let demo = d["projects"]["demo"].take();
+            d["projects"] = serde_json::json!({ bad: demo });
+        });
+        let (build, message) = refused("bad-name", &text);
+
+        assert!(message.contains(&build.display().to_string()), "{message}");
+        assert!(message.contains(&format!("{bad:?}")), "{message}");
+        assert!(message.contains("single safe path component"), "{message}");
+    }
+}
+
+#[test]
+fn a_missing_description_is_refused_naming_the_build() {
+    let build = unique_dir("missing");
+    let message = description::read(&build.join("description.json"))
+        .unwrap_err()
+        .to_string();
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("No such file"), "{message}");
+}
+
+#[test]
+fn text_that_is_not_json_is_refused_with_its_position() {
+    let (build, message) = refused("not-json", "{\n  \"host\": nope\n}");
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("line 2"), "{message}");
+}
+
+#[test]
+fn an_unknown_field_is_refused_naming_it() {
+    for place in [
+        &[][..],
+        &["host"],
+        &["projects", "demo"],
+        &["projects", "demo", "issueTracker"],
+    ] {
+        let text = fixture_with(|d| {
+            let at = place.iter().fold(d, |v, key| &mut v[*key]);
+            at["surprise"] = true.into();
+        });
+        let (build, message) = refused("unknown-field", &text);
+
+        assert!(message.contains(&build.display().to_string()), "{message}");
+        assert!(
+            message.contains("unknown field `surprise`"),
+            "{place:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_field_is_refused_naming_it() {
+    for (place, field) in [
+        (&["host"][..], "pool"),
+        (&["projects", "demo"], "launcher"),
+        (&["projects", "demo"], "credentialNames"),
+        (&[], "spindriftVersion"),
+    ] {
+        let text = fixture_with(|d| {
+            let at = place.iter().fold(d, |v, key| &mut v[*key]);
+            at.as_object_mut().unwrap().remove(field);
+        });
+        let (build, message) = refused("missing-field", &text);
+
+        assert!(message.contains(&build.display().to_string()), "{message}");
+        assert!(
+            message.contains(&format!("missing field `{field}`")),
+            "{place:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_description_without_a_revision_hands_out_none() {
+    let build = unique_dir("no-revision");
+    let path = build.join("description.json");
+    fs::write(
+        &path,
+        fixture_with(|d| {
+            d.as_object_mut().unwrap().remove("revision");
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(description::read(&path).unwrap().revision, None);
+}

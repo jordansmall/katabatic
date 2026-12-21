@@ -1,0 +1,214 @@
+//! Reading a build's `description.json`: the host settings and each Project's facts.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::launch;
+
+/// Written by the builder of the same build, so there is no version marker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Description {
+    pub pool_size: u64,
+    pub runtime: String,
+    pub spindrift_version: String,
+    /// Absent when the Configuration flake was built from a dirty tree.
+    pub revision: Option<String>,
+    /// In name order.
+    pub projects: Vec<Project>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Project {
+    /// The key in the description's `projects`.
+    #[serde(skip)]
+    pub name: String,
+    pub enabled: bool,
+    pub pin: String,
+    pub driver: String,
+    pub runtime: String,
+    pub spindrift_version: String,
+    pub launcher: PathBuf,
+    pub runtime_program: PathBuf,
+    pub helper_programs: Vec<PathBuf>,
+    pub settings: BTreeMap<String, String>,
+    pub issue_tracker: IssueTracker,
+    pub credential_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssueTracker {
+    pub name: String,
+    pub scope: String,
+    pub route: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Raw {
+    host: RawHost,
+    spindrift_version: String,
+    revision: Option<String>,
+    projects: BTreeMap<String, Project>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHost {
+    pool: RawPool,
+    runtime: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPool {
+    size: u64,
+}
+
+/// Why a description could not be read; the message names the build.
+#[derive(Debug)]
+pub struct Error {
+    build: PathBuf,
+    cause: Cause,
+}
+
+#[derive(Debug)]
+enum Cause {
+    Io(io::Error),
+    Json(serde_json::Error),
+    Invalid(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "cannot read the description of the build at {}: ",
+            self.build.display()
+        )?;
+        match &self.cause {
+            Cause::Io(e) => write!(f, "{e}"),
+            Cause::Json(e) => write!(f, "{e}"),
+            Cause::Invalid(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// `path` is the build's `description.json`; the build is its directory.
+pub fn read(path: &Path) -> Result<Description, Error> {
+    // A bare filename has an empty parent, which would leave the error naming no build.
+    let build = match path.parent() {
+        Some(dir) if dir.as_os_str().is_empty() => PathBuf::from("."),
+        Some(dir) => dir.to_path_buf(),
+        None => path.to_path_buf(),
+    };
+    let fail = |cause| Error {
+        build: build.clone(),
+        cause,
+    };
+    let bytes = fs::read(path).map_err(|e| fail(Cause::Io(e)))?;
+    let raw: Raw = serde_json::from_slice(&bytes).map_err(|e| fail(Cause::Json(e)))?;
+    for (name, project) in &raw.projects {
+        if launch::bad_project_name(name) {
+            return Err(fail(Cause::Invalid(format!(
+                "project {name:?} is not usable: a name must be a single safe path component"
+            ))));
+        }
+        project
+            .check()
+            .map_err(|why| fail(Cause::Invalid(format!("project {name:?}: {why}"))))?;
+    }
+    let projects = raw
+        .projects
+        .into_iter()
+        .map(|(name, project)| Project { name, ..project })
+        .collect();
+    Ok(Description {
+        pool_size: raw.host.pool.size,
+        runtime: raw.host.runtime,
+        spindrift_version: raw.spindrift_version,
+        revision: raw.revision,
+        projects,
+    })
+}
+
+impl Project {
+    /// What `launch::start` would refuse later, refused when the description is read.
+    fn check(&self) -> Result<(), String> {
+        if !self.launcher.is_absolute() {
+            return Err("launcher must be an absolute path".into());
+        }
+        program("runtimeProgram", &self.runtime_program)?;
+        for helper in &self.helper_programs {
+            program("helperPrograms", helper)?;
+        }
+        if let Some(bad) = self
+            .credential_names
+            .iter()
+            .find(|n| launch::bad_credential_name(n))
+        {
+            return Err(format!(
+                "credential name {bad:?} is empty, malformed or shadows the base"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The facts `launch::start` takes. Secrets files are not in the description.
+    pub fn launch_project(&self) -> launch::Project {
+        launch::Project {
+            name: self.name.clone(),
+            launcher: self.launcher.clone(),
+            runtime_bin: program_dir(&self.runtime_program),
+            helper_bins: self
+                .helper_programs
+                .iter()
+                .map(|p| program_dir(p))
+                .collect(),
+            credential_names: self.credential_names.clone(),
+            secrets_file: None,
+        }
+    }
+}
+
+impl Description {
+    /// The state root is the program's to fix, never the description's.
+    pub fn launch_host(&self, state_root: PathBuf) -> launch::Host {
+        launch::Host {
+            state_root,
+            katabatic_bins: vec![],
+            extra_vars: BTreeMap::new(),
+            secrets_file: None,
+        }
+    }
+}
+
+/// `launch::start` puts directories on PATH, not the programs themselves.
+fn program_dir(program: &Path) -> PathBuf {
+    program.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
+/// Its directory goes on PATH, which `launch::start` takes only absolute, UTF-8 and free of ':'.
+fn program(field: &str, program: &Path) -> Result<(), String> {
+    let usable = program.is_absolute()
+        && program.file_name().is_some()
+        && program
+            .parent()
+            .and_then(Path::to_str)
+            .is_some_and(|dir| !dir.contains(':'));
+    if usable {
+        Ok(())
+    } else {
+        Err(format!(
+            "{field} {program:?} is not an absolute path to a file in a directory without ':'"
+        ))
+    }
+}
