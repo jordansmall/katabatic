@@ -316,10 +316,12 @@ any, holds the starting turn.
   ends its turn at once, so the next start follows at once. Until then that
   Child holds its Slot. A `ChildNotStarted` for a Child that already claimed
   or exited is ignored.
-- The remaining Demand is the latest reading's work count less the Children
-  that reading could not have seen: those that neither claimed nor ended at or
+- Remaining Demand is kept per kind, research and work. For each kind it is
+  the latest reading's count of that kind less the Children of that kind the
+  reading could not have seen: those that neither claimed nor ended at or
   before it. A Child that claimed after the reading still counts once it has
-  ended, because the reading counted the issue it took.
+  ended, because the reading counted the issue it took. A Child of one kind
+  never reduces the other kind's remaining Demand.
 - A reading older than the Project's latest one is ignored: it starts nothing
   and sets no timer.
 - The Pool is filled only while remaining Demand exists and fewer Children are
@@ -329,6 +331,11 @@ any, holds the starting turn.
   claim. The free Slot goes to any enabled Project with remaining Demand, in
   name order, not only to the Project of the Child that ended; sharing Slots
   between Projects by any other rule is a later ticket.
+- In the Project being filled, the next Child is research when research Demand
+  remains and no research Child of the Project is running, otherwise work when
+  work Demand remains, otherwise none. Research thus runs one Child at a time
+  per Project: a Project with only research Demand uses one Slot however deep
+  its queue. There is no setting for the split between kinds.
 - A Child is dropped from the core's records once no reading of its Project
   can count it, or at its end when its Project is disabled.
 
@@ -388,9 +395,8 @@ any, holds the starting turn.
 ### Not yet built
 
 - Nothing is persisted; the core's state is rebuilt at every start.
-- Only work Children are handled. A free Slot goes to enabled Projects in name
-  order, with no share across Projects (#87), no damping and no other kind of
-  Child.
+- A free Slot goes to enabled Projects in name order, with no share across
+  Projects (#87) and no damping.
 - A probe that never returns a reading leaves its Project unprobed, since
   nothing in the core retries it yet (#90).
 - No failure count is kept from turn expiries yet; the `TurnExpired` record is
