@@ -62,7 +62,7 @@ impl Fixture {
             launcher: stand_in(),
             runtime_bin: root.join("runtime-bin"),
             helper_bins: vec![],
-            credential_names: vec![],
+            credentials: vec![],
             secrets_file: None,
         };
         Fixture {
@@ -81,7 +81,7 @@ impl Fixture {
     }
 
     fn declare(&mut self, names: &[&str]) {
-        self.project.credential_names = names.iter().map(|n| n.to_string()).collect();
+        self.project.credentials = names.iter().map(|n| vec![n.to_string()]).collect();
     }
 
     fn record_path(&self) -> PathBuf {
@@ -237,7 +237,7 @@ fn a_file_readable_by_other_starts_nothing_and_holds_the_project() {
         next_report(&rx),
         Report::Held {
             project: "demo".into(),
-            missing: vec!["TOKEN".into()],
+            missing: vec![vec!["TOKEN".into()]],
             files: vec![(file, FileProblem::ReadableByOther)],
         }
     );
@@ -257,7 +257,7 @@ fn a_missing_declared_name_starts_nothing_and_is_named_in_the_hold() {
         next_report(&rx),
         Report::Held {
             project: "demo".into(),
-            missing: vec!["ABSENT".into(), "ZED".into()],
+            missing: vec![vec!["ABSENT".into()], vec!["ZED".into()]],
             files: vec![],
         }
     );
@@ -305,7 +305,7 @@ fn an_unreadable_file_starts_nothing_and_holds_the_project() {
         next_report(&rx),
         Report::Held {
             project: "demo".into(),
-            missing: vec!["TOKEN".into()],
+            missing: vec![vec!["TOKEN".into()]],
             files: vec![(file, FileProblem::Unreadable)],
         }
     );
@@ -347,7 +347,7 @@ fn one_projects_hold_does_not_stop_another_project_starting() {
         launcher: stand_in(),
         runtime_bin: fx.root.join("runtime-bin"),
         helper_bins: vec![],
-        credential_names: vec!["SHARED".into()],
+        credentials: vec![vec!["SHARED".into()]],
         secrets_file: None,
     };
     let (record, report) = fx.run_once();
@@ -460,7 +460,7 @@ fn a_malformed_line_holds_the_project_and_names_its_line() {
             next_report(&rx),
             Report::Held {
                 project: "demo".into(),
-                missing: vec!["TOKEN".into()],
+                missing: vec![vec!["TOKEN".into()]],
                 files: vec![(file, FileProblem::Malformed { line: 2 })],
             },
             "{what}"
@@ -531,7 +531,7 @@ fn a_directory_at_the_secrets_path_holds_the_project() {
         next_report(&rx),
         Report::Held {
             project: "demo".into(),
-            missing: vec!["TOKEN".into()],
+            missing: vec![vec!["TOKEN".into()]],
             files: vec![(dir, FileProblem::Unreadable)],
         }
     );
@@ -564,9 +564,67 @@ fn a_fifo_at_the_secrets_path_holds_the_project_without_blocking() {
         report,
         Report::Held {
             project: "demo".into(),
-            missing: vec!["TOKEN".into()],
+            missing: vec![vec!["TOKEN".into()]],
             files: vec![(fifo, FileProblem::Unreadable)],
         }
     );
     assert!(!started);
+}
+
+#[test]
+fn a_rule_is_met_by_either_alternative_and_only_the_supplied_one_reaches_the_launcher() {
+    let mut fx = Fixture::new("rule-one-alternative");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", "ANTHROPIC_API_KEY=key\n"));
+    fx.project.credentials = vec![vec![
+        "CLAUDE_CODE_OAUTH_TOKEN".into(),
+        "ANTHROPIC_API_KEY".into(),
+    ]];
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["ANTHROPIC_API_KEY"], "key");
+    assert!(record["env"].get("CLAUDE_CODE_OAUTH_TOKEN").is_none());
+}
+
+#[test]
+fn an_unmet_rule_holds_the_project_as_one_need_naming_every_alternative() {
+    let mut fx = Fixture::new("rule-unmet");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", "OTHER=1\n"));
+    fx.project.credentials = vec![vec![
+        "CLAUDE_CODE_OAUTH_TOKEN".into(),
+        "ANTHROPIC_API_KEY".into(),
+    ]];
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec![vec![
+                "CLAUDE_CODE_OAUTH_TOKEN".into(),
+                "ANTHROPIC_API_KEY".into()
+            ]],
+            files: vec![],
+        }
+    );
+    assert!(!fx.record_path().exists());
+}
+
+#[test]
+fn supplying_both_alternatives_of_a_rule_passes_both() {
+    let mut fx = Fixture::new("rule-both-alternatives");
+    fx.host.secrets_file = Some(fx.secrets(
+        "host.secrets",
+        "CLAUDE_CODE_OAUTH_TOKEN=oauth\nANTHROPIC_API_KEY=key\n",
+    ));
+    fx.project.credentials = vec![vec![
+        "CLAUDE_CODE_OAUTH_TOKEN".into(),
+        "ANTHROPIC_API_KEY".into(),
+    ]];
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["CLAUDE_CODE_OAUTH_TOKEN"], "oauth");
+    assert_eq!(record["env"]["ANTHROPIC_API_KEY"], "key");
 }

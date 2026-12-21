@@ -85,7 +85,7 @@ pub enum Cause {
     Undecodable,
     /// Nothing was started; names and paths only, never a value.
     Held {
-        missing: Vec<String>,
+        missing: Vec<Vec<String>>,
         files: Vec<(PathBuf, FileProblem)>,
     },
 }

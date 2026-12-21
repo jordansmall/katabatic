@@ -71,12 +71,12 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
         )]
     );
     assert_eq!(
-        launch.credential_names,
+        launch.credentials,
         [
-            "ANTHROPIC_API_KEY",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "FORGEJO_TOKEN",
-            "GH_TOKEN"
+            ["ANTHROPIC_API_KEY"],
+            ["CLAUDE_CODE_OAUTH_TOKEN"],
+            ["FORGEJO_TOKEN"],
+            ["GH_TOKEN"]
         ]
     );
     assert_eq!(launch.secrets_file, None);
