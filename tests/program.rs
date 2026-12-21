@@ -80,6 +80,22 @@ impl Run {
             thread::sleep(Duration::from_millis(20));
         }
     }
+
+    /// Polls the program's output until it has a line starting `prefix`, for a bounded time.
+    fn wait_for_output(&self, prefix: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let out = self.stdout();
+            if out.lines().any(|l| l.starts_with(prefix)) {
+                return out;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "gave up waiting for {prefix:?}: {out:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 impl Drop for Run {
@@ -87,13 +103,38 @@ impl Drop for Run {
         let _ = self.program.kill();
         let _ = self.program.wait();
         let _ = fs::write(self.release_path(), "");
+        // A stand-in that hangs ignores the release, so kill whatever the log shows still running.
+        let log = self.log();
+        for start in log.iter().filter(|l| l.starts_with("start ")) {
+            if !log.contains(&format!("exit {}", pid(start))) {
+                let _ = Command::new("kill")
+                    .arg("-9")
+                    .arg(pid(start))
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
     }
 }
 
 struct Build {
     pool: u64,
+    research_demand: u64,
     work_demand: u64,
     turn_bound: u64,
+    hang_first_dispatch: bool,
+}
+
+impl Default for Build {
+    fn default() -> Self {
+        Build {
+            pool: 2,
+            research_demand: 0,
+            work_demand: 0,
+            turn_bound: 30,
+            hang_first_dispatch: false,
+        }
+    }
 }
 
 impl Build {
@@ -113,19 +154,26 @@ impl Build {
         symlink(stand_in(), &launcher).unwrap();
 
         let demand = format!(
-            r#"{{"v":1,"kinds":{{"work":{{"ready":{}}},"research":{{"ready":0}},"recover":{{"ready":0}}}},"error":null}}"#,
-            self.work_demand
+            r#"{{"v":1,"kinds":{{"work":{{"ready":{}}},"research":{{"ready":{}}},"recover":{{"ready":0}}}},"error":null}}"#,
+            self.work_demand, self.research_demand
         );
         let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial"}"#;
+        let child = json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": root.join("release"),
+        });
+        let dispatch = if self.hang_first_dispatch {
+            json!([{ "STAND_IN_HANG": "1" }, child])
+        } else {
+            json!([child])
+        };
         let script = json!({
             "env": { "STAND_IN_RECORD": root.join("record.json") },
             "log": root.join("log"),
             "runs": {
                 "demand": [{ "STAND_IN_STDOUT": demand }],
-                "dispatch": [{
-                    "STAND_IN_REPORT": format!("{claim}\n"),
-                    "STAND_IN_WAIT_FOR": root.join("release"),
-                }],
+                "research": [child],
+                "dispatch": dispatch,
             },
         });
         fs::write(
@@ -184,6 +232,13 @@ fn count(log: &[String], prefix: &str) -> usize {
     log.iter().filter(|l| l.starts_with(prefix)).count()
 }
 
+/// The Child starts in the log, in order: every start but the probes.
+fn started(log: &[String]) -> impl Iterator<Item = &str> {
+    log.iter()
+        .filter(|l| l.starts_with("start ") && !l.starts_with("start demand"))
+        .map(|l| l.rsplit_once(' ').unwrap().0)
+}
+
 fn pid(line: &str) -> &str {
     line.rsplit(' ').next().unwrap()
 }
@@ -191,9 +246,8 @@ fn pid(line: &str) -> &str {
 #[test]
 fn the_pool_fills_to_its_size_and_a_released_slot_is_refilled() {
     let mut run = Build {
-        pool: 2,
         work_demand: 4,
-        turn_bound: 30,
+        ..Build::default()
     }
     .start("fill");
 
@@ -239,4 +293,62 @@ fn the_pool_fills_to_its_size_and_a_released_slot_is_refilled() {
         out.lines().any(|l| l.starts_with("child-started ")),
         "{out:?}"
     );
+}
+
+#[test]
+fn research_demand_has_a_research_child_started_before_any_work_child() {
+    let mut run = Build {
+        research_demand: 1,
+        work_demand: 2,
+        ..Build::default()
+    }
+    .start("research-first");
+
+    let log = run.wait_for("a Child start", |log| started(log).next().is_some());
+    assert_eq!(started(&log).next(), Some("start research"), "{log:?}");
+}
+
+#[test]
+fn no_demand_is_probed_again_and_nothing_else_is_started() {
+    let mut run = Build::default().start("idle");
+
+    let log = run.wait_for("a second probe", |log| count(log, "start demand") >= 2);
+    assert_eq!(started(&log).next(), None, "{log:?}");
+    let out = run.stdout();
+    assert!(!out.contains("child-started"), "{out:?}");
+}
+
+#[test]
+fn a_child_that_hangs_before_its_claim_loses_the_turn_and_the_next_child_starts() {
+    let bound = Duration::from_secs(1);
+    let mut run = Build {
+        work_demand: 2,
+        turn_bound: bound.as_secs(),
+        hang_first_dispatch: true,
+        ..Build::default()
+    }
+    .start("hang");
+
+    let log = run.wait_for("the first Child", |log| count(log, "start dispatch") >= 1);
+    let first = log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap();
+    let began = Instant::now();
+    let log = run.wait_for("the second Child", |log| count(log, "start dispatch") >= 2);
+    let waited = began.elapsed();
+
+    let second = log
+        .iter()
+        .rposition(|l| l.starts_with("start dispatch"))
+        .unwrap();
+    assert!(
+        !log[..second].contains(&format!("report {}", pid(first))),
+        "the first Child claimed: {log:?}"
+    );
+    // The poll that saw the first start may lag it a little, so allow slack below the bound.
+    assert!(waited >= bound - Duration::from_millis(300), "{waited:?}");
+
+    let out = run.wait_for_output("turn-expired ");
+    assert!(out.lines().any(|l| l == "turn-expired child=0"), "{out:?}");
 }
