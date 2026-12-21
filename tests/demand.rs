@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -235,4 +236,153 @@ fn the_launcher_is_asked_to_demand_in_the_state_dir_with_a_childs_environment() 
         state_dir(&fx.host, "demo").to_str().unwrap()
     );
     assert_eq!(probed["env"], child["env"]);
+}
+
+// 2026-12-21T15:04:05Z: 20808 days since the epoch, plus 15:04:05.
+const RESET_EPOCH_SECS: u64 = 20808 * 86_400 + 15 * 3_600 + 4 * 60 + 5;
+
+#[test]
+fn a_rate_limit_refusal_with_a_reset_carries_the_reset_and_keeps_the_output() {
+    let mut fx = Fixture::new("rate-limited");
+    let message = r#"{"v":1,"error":{"class":"rate_limited","message":"rate limited","reset":"2026-12-21T15:04:05Z"}}"#;
+    fx.set_var("STAND_IN_STDOUT", message);
+    fx.set_var("STAND_IN_EXIT", "4");
+    let Reading::RateLimited {
+        project,
+        reset,
+        output,
+    } = fx.probe()
+    else {
+        panic!("expected RateLimited");
+    };
+    assert_eq!(project, "demo");
+    assert_eq!(
+        reset,
+        Some(UNIX_EPOCH + Duration::from_secs(RESET_EPOCH_SECS))
+    );
+    assert_eq!(output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert!(fs::read_to_string(&output).unwrap().contains(message));
+}
+
+fn rate_limited_with(fx: &mut Fixture, error: &str, exit: &str) -> Reading {
+    fx.set_var("STAND_IN_STDOUT", &format!(r#"{{"v":1,"error":{error}}}"#));
+    fx.set_var("STAND_IN_EXIT", exit);
+    fx.probe()
+}
+
+#[test]
+fn a_rate_limit_refusal_without_a_usable_reset_is_still_rate_limited() {
+    for (label, error) in [
+        ("none", r#"{"class":"rate_limited","message":"slow down"}"#),
+        (
+            "garbled",
+            r#"{"class":"rate_limited","message":"m","reset":"tomorrow"}"#,
+        ),
+        (
+            "month",
+            r#"{"class":"rate_limited","message":"m","reset":"2026-13-21T15:04:05Z"}"#,
+        ),
+    ] {
+        let mut fx = Fixture::new(&format!("rl-{label}"));
+        let reading = rate_limited_with(&mut fx, error, "4");
+        assert!(
+            matches!(reading, Reading::RateLimited { reset: None, .. }),
+            "{label}: {reading:?}"
+        );
+    }
+}
+
+#[test]
+fn the_rate_limit_class_needs_the_rate_limit_exit_code_to_count() {
+    let mut fx = Fixture::new("rl-wrong-exit");
+    let reading = rate_limited_with(&mut fx, r#"{"class":"rate_limited","message":"m"}"#, "3");
+    assert!(
+        matches!(reading, Reading::CouldNotAsk { .. }),
+        "{reading:?}"
+    );
+}
+
+#[test]
+fn a_probe_that_hangs_is_ended_and_could_not_ask_with_its_output_kept() {
+    let mut fx = Fixture::new("hang");
+    fx.set_var("STAND_IN_STDOUT", "asking...\n");
+    fx.set_var("STAND_IN_HANG", "1");
+    let limit = Duration::from_millis(300);
+    let (tx, rx) = mpsc::channel();
+    Prober::new()
+        .probe(&fx.host, &fx.project, limit, tx)
+        .unwrap();
+    let reading = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("no reading from a hung probe");
+    let Reading::CouldNotAsk {
+        project,
+        cause,
+        output: Some(output),
+    } = reading
+    else {
+        panic!("expected CouldNotAsk naming an output file, got {reading:?}");
+    };
+    assert_eq!(project, "demo");
+    assert_eq!(cause, Cause::TimedOut { time_limit: limit });
+    assert!(fs::read_to_string(&output).unwrap().contains("asking..."));
+}
+
+#[test]
+fn a_held_project_is_could_not_ask_and_the_launcher_never_starts() {
+    let mut fx = Fixture::new("held");
+    let secrets = fx.root.join("host.secrets");
+    fs::write(&secrets, "OTHER=1\n").unwrap();
+    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o600)).unwrap();
+    fx.host.secrets_file = Some(secrets);
+    fx.project.credential_names = vec!["GH_TOKEN".into()];
+    assert_eq!(
+        fx.probe(),
+        Reading::CouldNotAsk {
+            project: "demo".into(),
+            cause: Cause::Held {
+                missing: vec!["GH_TOKEN".into()],
+                files: vec![],
+            },
+            output: None,
+        }
+    );
+    assert!(!fx.root.join("record.json").exists());
+}
+
+#[test]
+fn an_exit_zero_without_a_version_one_record_is_undecodable_never_counts() {
+    let counts_v2 = r#"{"v":2,"kinds":{"work":{"ready":3},"research":{"ready":2},"recover":{"ready":1}},"error":null}"#;
+    for (label, stdout) in [("garbage", "not json\n"), ("v2", counts_v2)] {
+        let mut fx = Fixture::new(&format!("undecodable-{label}"));
+        fx.set_var("STAND_IN_STDOUT", stdout);
+        let Reading::CouldNotAsk {
+            cause,
+            output: Some(output),
+            ..
+        } = fx.probe()
+        else {
+            panic!("{label}: expected CouldNotAsk naming an output file");
+        };
+        assert_eq!(cause, Cause::Undecodable, "{label}");
+        assert!(fs::read_to_string(&output).unwrap().contains(stdout.trim()));
+    }
+}
+
+#[test]
+fn a_reset_in_january_and_february_is_read_in_its_own_year() {
+    // 2024-02-29T00:00:00Z: 19723 days to 2024-01-01, plus 31 + 28.
+    let mut fx = Fixture::new("rl-leap");
+    let reading = rate_limited_with(
+        &mut fx,
+        r#"{"class":"rate_limited","message":"m","reset":"2024-02-29T00:00:00Z"}"#,
+        "4",
+    );
+    let Reading::RateLimited { reset, .. } = reading else {
+        panic!("expected RateLimited, got {reading:?}");
+    };
+    assert_eq!(
+        reset,
+        Some(UNIX_EPOCH + Duration::from_secs((19_723 + 31 + 28) * 86_400))
+    );
 }
