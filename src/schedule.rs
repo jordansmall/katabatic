@@ -46,6 +46,22 @@ pub enum Event {
         at: Duration,
         demand: Demand,
     },
+    ChildStarted {
+        child: ChildId,
+        at: Duration,
+    },
+    ChildClaimed {
+        child: ChildId,
+        at: Duration,
+    },
+    ChildEnded {
+        child: ChildId,
+        at: Duration,
+    },
+    TimerFired {
+        timer: Timer,
+        at: Duration,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,12 +84,23 @@ pub enum Action {
 #[derive(Default)]
 struct ProjectState {
     work: usize,
+    read_at: Duration,
     next_probe: Option<Duration>,
+}
+
+struct Child {
+    id: ChildId,
+    project: String,
+    kind: Kind,
+    slot: usize,
+    claimed_at: Option<Duration>,
+    ended_at: Option<Duration>,
 }
 
 pub struct Core {
     base_interval: Duration,
-    slots: Vec<Option<String>>,
+    pool_size: usize,
+    children: Vec<Child>,
     projects: HashMap<String, ProjectState>,
     next_child: u64,
 }
@@ -96,7 +123,8 @@ impl Core {
             .collect();
         let core = Core {
             base_interval: config.base_interval,
-            slots: (0..config.pool_size).map(|_| None).collect(),
+            pool_size: config.pool_size,
+            children: Vec::new(),
             projects,
             next_child: 0,
         };
@@ -112,8 +140,16 @@ impl Core {
             } => {
                 let next = at + self.base_interval;
                 let state = self.projects.entry(project.clone()).or_default();
+                if at < state.read_at {
+                    return Vec::new();
+                }
                 state.work = demand.work;
+                state.read_at = at;
                 state.next_probe = Some(next);
+                // An ended Child no reading from here on can count is spent.
+                self.children.retain(|c| {
+                    c.ended_at.is_none() || c.claimed_at.or(c.ended_at).is_some_and(|t| t > at)
+                });
                 let mut actions = self.fill(&project);
                 actions.push(Action::SetTimer {
                     timer: Timer::Probe(project),
@@ -121,6 +157,38 @@ impl Core {
                 });
                 actions
             }
+            // The core already counted the Child when it emitted StartChild;
+            // the edge's start time changes no count.
+            Event::ChildStarted { .. } => Vec::new(),
+            Event::ChildClaimed { child, at } => {
+                if let Some(c) = self.children.iter_mut().find(|c| c.id == child) {
+                    // A claim delivered late may still be stamped before the end.
+                    if c.ended_at.is_none_or(|ended| at <= ended) {
+                        c.claimed_at.get_or_insert(at);
+                    }
+                }
+                Vec::new()
+            }
+            Event::ChildEnded { child, at } => {
+                let Some(c) = self.children.iter_mut().find(|c| c.id == child) else {
+                    return Vec::new();
+                };
+                c.ended_at.get_or_insert(at);
+                let project = c.project.clone();
+                self.fill(&project)
+            }
+            Event::TimerFired {
+                timer: Timer::Probe(project),
+                at,
+            } => match self.projects.get_mut(&project) {
+                // The core cannot cancel a timer it set, so one from an older reading
+                // still fires.
+                Some(state) if state.next_probe.is_some_and(|due| at >= due) => {
+                    state.next_probe = None;
+                    vec![Action::Probe { project }]
+                }
+                _ => Vec::new(),
+            },
         }
     }
 
@@ -133,22 +201,51 @@ impl Core {
     }
 
     fn running(&self, project: &str) -> usize {
-        self.slots
+        self.children
             .iter()
-            .flatten()
-            .filter(|p| *p == project)
+            .filter(|c| c.project == project && c.ended_at.is_none())
             .count()
+    }
+
+    /// The latest reading's count less the Children it could not have seen
+    /// as claimed. A Child that claimed after the reading still counts once
+    /// it has ended, because the reading counted the issue it took.
+    fn remaining(&self, project: &str, kind: Kind) -> usize {
+        let state = &self.projects[project];
+        let unseen = self
+            .children
+            .iter()
+            .filter(|c| c.project == project && c.kind == kind)
+            .filter(|c| {
+                c.claimed_at
+                    .or(c.ended_at)
+                    .is_none_or(|t| t > state.read_at)
+            })
+            .count();
+        state.work.saturating_sub(unseen)
     }
 
     fn fill(&mut self, project: &str) -> Vec<Action> {
         let mut actions = Vec::new();
-        while self.running(project) < self.projects[project].work {
-            let Some(slot) = self.slots.iter().position(Option::is_none) else {
+        while self.remaining(project, Kind::Work) > 0 {
+            let Some(slot) = (0..self.pool_size).find(|s| {
+                !self
+                    .children
+                    .iter()
+                    .any(|c| c.ended_at.is_none() && c.slot == *s)
+            }) else {
                 break;
             };
             let child = ChildId(self.next_child);
             self.next_child += 1;
-            self.slots[slot] = Some(project.to_string());
+            self.children.push(Child {
+                id: child,
+                project: project.to_string(),
+                kind: Kind::Work,
+                slot,
+                claimed_at: None,
+                ended_at: None,
+            });
             actions.push(Action::StartChild {
                 child,
                 project: project.to_string(),
