@@ -456,6 +456,7 @@ katabatic.lib.mkConfiguration {
 | `lateMergeSweep.interval` | The interval between late-merge sweeps, in seconds. A positive integer, default 600 (10 minutes). |
 | `lateMergeSweep.timeLimit` | The time limit on a late-merge sweep, in seconds. A positive integer, default 300 (5 minutes). |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
+| `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
 
 The `probe`, `backingOff`, `lateMergeSweep` and `child` options are host-wide:
 they are set once at the top level, and a Project entry has no such option.
@@ -530,7 +531,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `host.probe.*`                       | the `probe` options, in whole seconds          |
 | `host.backingOff.*`                  | the `backingOff` options: `threshold` is a count, `firstWait` and `ceiling` are whole seconds |
 | `host.lateMergeSweep.*`              | the `lateMergeSweep` options, in whole seconds |
-| `host.child.abortWait`               | the `child.abortWait` option, in whole seconds |
+| `host.child.*`                       | the `child` options, in whole seconds |
 | `spindriftVersion`                   | the version of Katabatic's pinned spindrift    |
 | `katabatic`                          | the store path of the program itself, not the result's wrapper |
 | `revision`                           | the `revision` option; absent when it is `null` |

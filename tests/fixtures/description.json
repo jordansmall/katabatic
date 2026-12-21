@@ -6,7 +6,8 @@
       "threshold": 4
     },
     "child": {
-      "abortWait": 122
+      "abortWait": 122,
+      "turnBound": 123
     },
     "lateMergeSweep": {
       "interval": 602,
