@@ -277,6 +277,15 @@ gone. Its record has `report_fd_is_pipe`, whether the descriptor
 `SPINDRIFT_REPORT_FD` names is a pipe.
 Tests hand it these variables as host-wide extra variables.
 
+A launcher Katabatic starts inherits none of them, so the stand-in can also
+read a script, `<argv[0]>.script.json`, taking argv[0] as given so each symlink
+to the stand-in has its own. `env` is applied to every run, and `runs.<verb>`,
+keyed by the first argument, is a list of variable sets: the nth start of that
+verb across processes takes the nth, and the last once past the end. `log`
+names a file that gets one line per event, in order across processes:
+`start <verb> <pid>` after the record is written, `report <pid>` after each
+report write, `signal <TERM|INT> <pid>` and `exit <pid>` just before it exits.
+
 The Child tests decode spindrift's producer-written fixture
 `dashboard/testdata/report-pipe/records.jsonl` from the pinned spindrift
 source, found through `KATABATIC_SPINDRIFT_SRC`, which the `ci` and default
