@@ -33,14 +33,24 @@ returning the outcome to its caller.
 A launcher inherits nothing from Katabatic's own process environment. It gets
 exactly:
 
-| Variable          | Value                                                              |
-| ----------------- | ------------------------------------------------------------------ |
-| `PATH`            | the Runtime program's directory, then each helper program's directory, then Katabatic's own program directories, in that order |
-| `HOME`            | the home directory of the account Katabatic runs as, from the account database |
-| `USER`            | that account's login name                                          |
-| `XDG_RUNTIME_DIR` | `/run/user/<uid>`                                                  |
-| `TMPDIR`          | `/tmp`                                                             |
-| `LANG`            | `C.UTF-8`                                                          |
+| Variable              | Value                                                              |
+| --------------------- | ------------------------------------------------------------------ |
+| `PATH`                | the Runtime program's directory, then each helper program's directory, then Katabatic's own program directories, in that order |
+| `HOME`                | the home directory of the account Katabatic runs as, from the account database |
+| `USER`                | that account's login name                                          |
+| `XDG_RUNTIME_DIR`     | `/run/user/<uid>`                                                  |
+| `TMPDIR`              | `/tmp`                                                             |
+| `LANG`                | `C.UTF-8`                                                          |
+| `GIT_CONFIG_GLOBAL`   | the build's git configuration (`host.gitConfig`), holding only the `git.name` and `git.email` options |
+| `GIT_CONFIG_NOSYSTEM` | `1`                                                                |
+
+The two git variables replace git's own configuration files: git reads
+neither the home directory's `.gitconfig`, `$XDG_CONFIG_HOME/git/config` nor
+the system configuration. spindrift's launcher asks git for the commit name
+and email when the Consumer flake sets none, so it gets the Configuration's,
+and an address rewrite in the home directory's configuration does not apply.
+`HOME` is still the real one; ssh keys and package registry credentials in it
+are not affected.
 
 The host-wide extra non-secret variables are added on top. An extra variable
 that would replace one of the names above, whose name is empty or contains
@@ -489,6 +499,8 @@ katabatic.lib.mkConfiguration {
   system = "x86_64-linux";
   pool.size = 2;
   runtime = "bwrap";
+  git.name = "Katabatic Operator";
+  git.email = "operator@example.com";
   projects.demo.flake = inputs.demo;
 }
 ```
@@ -497,6 +509,8 @@ katabatic.lib.mkConfiguration {
 | ------------------------ | ---------------------------------------------------------- |
 | `pool.size`              | How many Boxes the Pool runs at once. A positive integer, required, no default. |
 | `runtime`                | The Runtime every Project's harness is built for. Required, no default; `bwrap` is the only value accepted. |
+| `git.name`               | The git `user.name` every launcher gets when its Consumer flake sets none. A string, required, no default. |
+| `git.email`              | The git `user.email` every launcher gets when its Consumer flake sets none. A string, required, no default. |
 | `secretsFile`            | The host-wide Secrets file, offered to every Project: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path or any other type fails the evaluation as `secretsFile ... is not of type`; a path value would copy the file into the store. The description omits it when `null`. |
 | `revision`               | The Configuration flake's own revision; an operator passes `self.rev or null`. Optional, default `null`. A dirty tree has no `rev`, and the description then omits it. |
 | `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must have a `rev`. `projects` itself defaults to none. |
@@ -511,7 +525,7 @@ katabatic.lib.mkConfiguration {
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
 
-The `probe`, `backingOff`, `lateMergeSweep` and `child` options are host-wide:
+The `git`, `probe`, `backingOff`, `lateMergeSweep` and `child` options are host-wide:
 they are set once at the top level, and a Project entry has no such option.
 
 The lock file's commit for the input (its `rev`) is the Project's Pin. There
@@ -566,14 +580,19 @@ spindrift's `mkHarness`:
 
 ```
 description.json
+gitconfig
 bin/katabatic
 projects/<name>/launcher
 projects/<name>/box-recipes/<KEY>
 ```
 
-`launcher` is a link to the Project's spindrift launcher. Each `<KEY>` is a
-link to the `.drv` of one Box recipe the harness defines, such as
-`AGENT_ENV_DRV`; the result's closure holds the `.drv` but not its output.
+`gitconfig` is a link to the git configuration every launcher gets as
+`GIT_CONFIG_GLOBAL`: a `user` section holding exactly `git.name` and
+`git.email`. It is written when the Configuration builds, never when a
+launcher starts. `launcher` is a link to the Project's spindrift launcher.
+Each `<KEY>` is a link to the `.drv` of one Box recipe the harness defines,
+such as `AGENT_ENV_DRV`; the result's closure holds the `.drv` but not its
+output.
 `bin/katabatic` is a wrapper that runs Katabatic's program, built from
 Katabatic's own nixpkgs, with this build's own `description.json`.
 
@@ -587,6 +606,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `host.backingOff.*`                  | the `backingOff` options: `threshold` is a count, `firstWait` and `ceiling` are whole seconds |
 | `host.lateMergeSweep.*`              | the `lateMergeSweep` options, in whole seconds |
 | `host.child.*`                       | the `child` options, in whole seconds |
+| `host.gitConfig`                     | the store path of the git configuration the result's `gitconfig` links to |
 | `spindriftVersion`                   | the version of Katabatic's pinned spindrift    |
 | `katabatic`                          | the store path of the program itself, not the result's wrapper |
 | `host.secretsFile`                   | the `secretsFile` option; absent when it is `null` |
@@ -636,7 +656,7 @@ refuse later: a Project name that is not a single safe path component, a
 `launcher` that is not an absolute path, a `katabatic`, `runtimeProgram` or
 `helperPrograms` entry that is not an absolute path to a file in a directory
 without `:`, a credential name that is empty, malformed or shadows the
-base, and a `host.secretsFile` that is not an absolute path. The reader hands
+base, and a `host.secretsFile` or `host.gitConfig` that is not an absolute path. The reader hands
 out the host Secrets file as a path, the host timings as plain values, the durations as
 `Duration`s and the Backing off threshold as a count. Running a build, below,
 uses the Pool size, the probe interval and time limit, `child.turnBound`,
@@ -745,11 +765,18 @@ the launcher builds, starts and finds `bwrap`; that check makes `pasta`'s
 exec itself, since `pasta` cannot run in the Nix sandbox. It checks that
 each options error above names what to fix, that unusable Project names fail,
 that the host timing and limit settings' defaults reach the description, that
-changing one leaves the others at their defaults, and that a mistyped, zero
-or negative value, or one set on a Project entry, fails naming the setting,
-and that the host Secrets file reaches the description and a relative, Nix
-path or mistyped one fails naming `secretsFile`. It checks that each Consumer
-failure above (no export, no `defaultDriver`, a `defaultDriver` missing from
-`drivers`, a throwing harness, throwing outputs or export, credential names
-that throw) names the Project and the ways through. CI runs it on every pull
-request as the `flake-check` job.
+changing one leaves the others at their defaults, and that a mistyped, zero or
+negative value, or one set on a Project entry, fails naming the setting, and
+that the host Secrets file reaches the description and a relative, Nix path or
+mistyped one fails naming `secretsFile`. It checks that the result holds a
+git configuration with exactly the declared name and email, even ones that
+need quoting, that the description names it, and that a missing `git.name` or
+`git.email` fails naming the setting, also when a Consumer's flake would throw
+first. It starts the fixture Consumer's launcher, which sets no identity, with
+a home directory holding only an address rewrite, and checks that its own
+`doctor` checks for a git name and email pass with the two git variables and
+fail without them. It
+checks that each Consumer failure above (no export, no `defaultDriver`, a
+`defaultDriver` missing from `drivers`, a throwing harness, throwing outputs
+or export, credential names that throw) names the Project and the ways
+through. CI runs it on every pull request as the `flake-check` job.
