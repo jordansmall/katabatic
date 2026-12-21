@@ -588,8 +588,9 @@ without, the Tracker scope and Issue route under two trackers, and that the
 credential names include those a Consumer's own Driver row and Connector
 declare, sorted and unique. It checks that `tests/fixtures/description.json`,
 which the reader's tests read, matches what the builder writes with store
-hashes zeroed; on a mismatch the check prints the built document to replace
-the fixture with. It checks that the result holds an executable
+hashes zeroed and katabatic's own version replaced by `VERSION`; on a
+mismatch the check prints the built document to replace the fixture with. It
+checks that the result holds an executable
 `bin/katabatic` that reads its own build's description, and that the program
 refuses a truncated description naming the build and the reason. It also
 checks that host programs ignore the Consumer's overlay, that the Runtime
