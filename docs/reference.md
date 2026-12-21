@@ -670,7 +670,7 @@ runs it. `src/program.rs` is the edge around the scheduling core.
 | `child-ended child=<id> project=<name> [issue=<issue>] exit=<exited\|timed-out> [code=<n>] [reason=<r>] [signal=<n>] [time-limit=<secs>s] [outcome=<o>] [note=<n>] [pr=<url>] log=<path> [pass-logs=<p1>,<p2>,...] stopped-on-request=<true\|false>` | a Child ended, also while the program is stopping |
 | `turn-expired child=<id>` | a Child's turn bound expired |
 | `pool-resized from=<a> to=<b>` | the Pool size changed |
-| `held project=<name> cause=credentials` | a Project is Held |
+| `held project=<name> cause=credentials [need=<alt>\|<alt>...]... [file=<path> problem=<absent\|unreadable\|readable-by-other\|malformed> [line=<n>]]...` | a Project is Held: one `need=` per unmet rule (its alternatives together), one `file=` group per unusable Secrets file; never a value |
 | `hold-ended project=<name> cause=credentials` | that Hold ended |
 | `stopping` | the first request to stop |
 

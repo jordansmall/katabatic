@@ -20,6 +20,7 @@ use crate::report::{NoteClass, Outcome};
 use crate::schedule::{
     Action, ChildId, Config, Core, Demand, Event, Kind, ProjectConfig, Record, Timer,
 };
+use crate::secrets::FileProblem;
 
 /// What wakes the loop: everything arrives on one channel so the core sees one event at a time.
 enum Input {
@@ -360,9 +361,12 @@ impl Edge {
         self.reprobe_later(&project);
         match reading {
             Reading::CouldNotAsk {
-                cause: Cause::Held { .. },
+                cause: Cause::Held { missing, files },
                 ..
-            } => self.hold(project, at).into_iter().collect(),
+            } => self
+                .hold(project, &missing, &files, at)
+                .into_iter()
+                .collect(),
             Reading::CouldNotAsk { cause, output, .. } => {
                 print_line(&probe_failed_line(&project, &cause, output.as_deref()));
                 Vec::new()
@@ -376,14 +380,17 @@ impl Edge {
     }
 
     /// The Held event for `project`, unless it is already held for credentials.
-    fn hold(&mut self, project: String, at: Duration) -> Option<Event> {
+    fn hold(
+        &mut self,
+        project: String,
+        missing: &[Vec<String>],
+        files: &[(PathBuf, FileProblem)],
+        at: Duration,
+    ) -> Option<Event> {
         if !self.held.insert(project.clone()) {
             return None;
         }
-        print_line(&format!(
-            "held project={} cause=credentials",
-            value(&project)
-        ));
+        print_line(&held_line(&project, missing, files));
         Some(Event::Held {
             project,
             cause: "credentials".into(),
@@ -436,12 +443,17 @@ impl Edge {
                 vec![Event::ChildEnded { child, at }]
             }
             // Held first, so the core's refill after the Child is given back sees the hold.
-            Message::Held { project, slot, .. } => {
+            Message::Held {
+                project,
+                slot,
+                missing,
+                files,
+            } => {
                 let Some(child) = id(self, &project, slot) else {
                     return Vec::new();
                 };
                 self.forget(child);
-                self.hold(project, at)
+                self.hold(project, &missing, &files, at)
                     .into_iter()
                     .chain([Event::ChildNotStarted { child, at }])
                     .collect()
@@ -692,6 +704,31 @@ fn outcome_name(outcome: Outcome) -> &'static str {
         Outcome::Ambiguous => "ambiguous",
         Outcome::Recoverable => "recoverable",
     }
+}
+
+/// The `held` line: each unmet rule as one `need=` with its alternatives joined by `|`, then each
+/// unusable file with its problem. Names, paths and line numbers only; a value never reaches it.
+fn held_line(project: &str, missing: &[Vec<String>], files: &[(PathBuf, FileProblem)]) -> String {
+    let mut line = format!("held project={} cause=credentials", value(project));
+    for rule in missing {
+        let names: Vec<String> = rule.iter().map(|name| value(name)).collect();
+        line.push_str(&format!(" need={}", names.join("|")));
+    }
+    for (path, problem) in files {
+        line.push_str(&format!(
+            " file={} problem=",
+            value(&path.to_string_lossy())
+        ));
+        match problem {
+            FileProblem::Absent => line.push_str("absent"),
+            FileProblem::Unreadable => line.push_str("unreadable"),
+            FileProblem::ReadableByOther => line.push_str("readable-by-other"),
+            FileProblem::Malformed { line: number } => {
+                line.push_str(&format!("malformed line={number}"));
+            }
+        }
+    }
+    line
 }
 
 fn note_name(note: NoteClass) -> &'static str {
