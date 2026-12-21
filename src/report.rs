@@ -32,6 +32,8 @@ pub enum Record {
         issue: String,
         outcome: Option<Outcome>,
         note: Option<NoteClass>,
+        /// The note's text, absent when empty.
+        why: Option<String>,
         pr_url: Option<String>,
         record_id: Option<String>,
     },
@@ -193,6 +195,7 @@ fn interpret(event: &str, f: Fields) -> Result<Option<Record>, Undecodable> {
             issue: need(f.issue)?,
             outcome: f.state.as_deref().and_then(outcome),
             note: f.note.as_deref().and_then(note_class),
+            why: f.note.filter(|n| !n.is_empty()),
             pr_url: f.pr_url,
             record_id: f.record_id,
         },

@@ -1205,6 +1205,50 @@ fn a_child_that_claims_and_settles_has_an_end_line_with_its_issue_outcome_and_lo
     assert_eq!(&words[10..], ["stopped-on-request=false"], "{line:?}");
 }
 
+fn end_line_after_settle_note(name: &str, note: &str) -> String {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled =
+        json!({"v": 1, "event": "settled", "issue": "1", "state": "failed", "note": note});
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
+        ..Build::default()
+    }
+    .start(name);
+    let out = run.wait_for_output("child-ended ");
+    out.lines()
+        .find(|l| l.starts_with("child-ended "))
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_settled_failure_with_an_unclassified_note_shows_the_note_text_as_why() {
+    let line = end_line_after_settle_note("end-why", "box failed: image missing");
+    assert!(
+        line.contains(r#" outcome=failed why="box failed: image missing" "#),
+        "{line:?}"
+    );
+    assert!(!line.contains(" note="), "{line:?}");
+}
+
+#[test]
+fn a_classified_note_shows_both_its_class_and_its_text() {
+    let line = end_line_after_settle_note("end-why-class", "budget-exhausted: 3 passes");
+    assert!(
+        line.contains(r#" note=budget-exhausted why="budget-exhausted: 3 passes" "#),
+        "{line:?}"
+    );
+}
+
+#[test]
+fn a_settle_note_with_control_characters_stays_on_one_line() {
+    let line = end_line_after_settle_note("end-why-controls", "a\nb\u{1b}[31mc");
+    assert!(line.contains(r" why=a\nb\u{1b}[31mc "), "{line:?}");
+    assert!(!line.contains('\u{1b}'), "{line:?}");
+}
+
 #[test]
 fn a_project_name_that_needs_quoting_is_quoted_on_every_line_that_names_it() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;

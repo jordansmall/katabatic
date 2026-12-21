@@ -331,11 +331,13 @@ pub fn start(
                     issue,
                     outcome,
                     note,
+                    why,
                     pr_url,
                     record_id,
                 }) if claim.as_ref().is_some_and(|c| c.issue == issue) => {
                     settled = Some(Settled {
                         note,
+                        why,
                         outcome,
                         pr_url,
                         record_id,
@@ -385,6 +387,7 @@ pub fn start(
             settle: settled.map(|s| Settle {
                 outcome: s.outcome,
                 note: s.note,
+                why: s.why,
             }),
         }));
     });
@@ -408,6 +411,7 @@ struct Claim {
 
 struct Settled {
     note: Option<NoteClass>,
+    why: Option<String>,
     outcome: Option<Outcome>,
     pr_url: Option<String>,
     record_id: Option<String>,
@@ -440,11 +444,13 @@ pub struct End {
     pub settle: Option<Settle>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settle {
     /// `None` for a state this reader does not know.
     pub outcome: Option<Outcome>,
     pub note: Option<NoteClass>,
+    /// The record's note text as the launcher wrote it; absent when empty.
+    pub why: Option<String>,
 }
 
 /// Why a Child ended without a claim.

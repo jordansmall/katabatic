@@ -681,6 +681,9 @@ fn end_line(child: impl std::fmt::Display, end: &child::End) -> String {
         if let Some(note) = settle.note {
             field("note", note_name(note));
         }
+        if let Some(why) = &settle.why {
+            field("why", &value(&launcher_text(why)));
+        }
     }
     if let Some(pr) = &end.pr_url {
         field("pr", &value(pr));
@@ -937,6 +940,7 @@ mod tests {
         end.settle = Some(child::Settle {
             outcome: Some(Outcome::Failed),
             note: Some(NoteClass::BudgetExhausted),
+            why: Some("spent 12 of 10 passes".into()),
         });
         end.pr_url = Some("https://example.test/pr/9".into());
         end.pass_logs = vec![
@@ -945,7 +949,7 @@ mod tests {
         ];
         assert_eq!(
             end_line(7, &end),
-            "child-ended child=7 project=demo issue=42 exit=exited code=0 outcome=failed note=budget-exhausted pr=https://example.test/pr/9 log=/state/demo/child.log pass-logs=/state/demo/pass-1.log,/state/demo/pass-2.log stopped-on-request=false"
+            "child-ended child=7 project=demo issue=42 exit=exited code=0 outcome=failed note=budget-exhausted why=\"spent 12 of 10 passes\" pr=https://example.test/pr/9 log=/state/demo/child.log pass-logs=/state/demo/pass-1.log,/state/demo/pass-2.log stopped-on-request=false"
         );
     }
 }
