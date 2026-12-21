@@ -347,7 +347,8 @@ impl Edge {
         print_line(&end_line(child.0, end));
     }
 
-    /// A probe that yielded no reading. Only a Hold is reported; the probe is asked again either way.
+    /// A probe that yielded no reading: a Hold, a failure or a rate limit is printed, and the
+    /// probe is asked again either way.
     fn no_reading(&mut self, reading: Reading, at: Duration) -> Vec<Event> {
         let (Reading::Counts { project, .. }
         | Reading::CouldNotAsk { project, .. }
@@ -363,39 +364,11 @@ impl Edge {
                 ..
             } => self.hold(project, at).into_iter().collect(),
             Reading::CouldNotAsk { cause, output, .. } => {
-                let mut line = format!("probe-failed project={}", value(&project));
-                match cause {
-                    Cause::Exited { code, signal } => {
-                        line.push_str(" cause=exited");
-                        if let Some(code) = code {
-                            line.push_str(&format!(" code={code}"));
-                        }
-                        if let Some(signal) = signal {
-                            line.push_str(&format!(" signal={signal}"));
-                        }
-                    }
-                    Cause::TimedOut { time_limit } => {
-                        line.push_str(&format!(
-                            " cause=timed-out time-limit={}s",
-                            time_limit.as_secs()
-                        ));
-                    }
-                    Cause::Undecodable => line.push_str(" cause=undecodable"),
-                    Cause::Held { .. } => unreachable!("a Hold is taken by the arm above"),
-                }
-                if let Some(output) = output {
-                    line.push_str(&format!(" output={}", value(&output.to_string_lossy())));
-                }
-                print_line(&line);
+                print_line(&probe_failed_line(&project, &cause, output.as_deref()));
                 Vec::new()
             }
             Reading::RateLimited { reset, output, .. } => {
-                let mut line = format!("rate-limited project={}", value(&project));
-                if let Some(reset) = reset.and_then(rfc3339) {
-                    line.push_str(&format!(" reset={reset}"));
-                }
-                line.push_str(&format!(" output={}", value(&output.to_string_lossy())));
-                print_line(&line);
+                print_line(&rate_limited_line(&project, reset, &output));
                 Vec::new()
             }
             Reading::Counts { .. } => Vec::new(),
@@ -618,6 +591,42 @@ fn print_line(line: &str) {
     let _ = out.flush();
 }
 
+fn probe_failed_line(project: &str, cause: &Cause, output: Option<&Path>) -> String {
+    let mut line = format!("probe-failed project={}", value(project));
+    match cause {
+        Cause::Exited { code, signal } => {
+            line.push_str(" cause=exited");
+            if let Some(code) = code {
+                line.push_str(&format!(" code={code}"));
+            }
+            if let Some(signal) = signal {
+                line.push_str(&format!(" signal={signal}"));
+            }
+        }
+        Cause::TimedOut { time_limit } => {
+            line.push_str(&format!(
+                " cause=timed-out time-limit={}s",
+                time_limit.as_secs()
+            ));
+        }
+        Cause::Undecodable => line.push_str(" cause=undecodable"),
+        Cause::Held { .. } => unreachable!("a Hold is taken before a failed probe is reported"),
+    }
+    if let Some(output) = output {
+        line.push_str(&format!(" output={}", value(&output.to_string_lossy())));
+    }
+    line
+}
+
+fn rate_limited_line(project: &str, reset: Option<SystemTime>, output: &Path) -> String {
+    let mut line = format!("rate-limited project={}", value(project));
+    if let Some(reset) = reset.and_then(rfc3339) {
+        line.push_str(&format!(" reset={reset}"));
+    }
+    line.push_str(&format!(" output={}", value(&output.to_string_lossy())));
+    line
+}
+
 fn end_line(child: impl std::fmt::Display, end: &child::End) -> String {
     let mut line = format!("child-ended child={child} project={}", value(&end.project));
     let mut field = |name: &str, text: &str| {
@@ -773,5 +782,123 @@ mod tests {
             Some("2025-12-31T23:59:59Z".into())
         );
         assert_eq!(rfc3339(UNIX_EPOCH - Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn a_probe_that_timed_out_names_its_time_limit() {
+        assert_eq!(
+            probe_failed_line(
+                "demo",
+                &Cause::TimedOut {
+                    time_limit: Duration::from_secs(90)
+                },
+                None
+            ),
+            "probe-failed project=demo cause=timed-out time-limit=90s"
+        );
+    }
+
+    #[test]
+    fn a_probe_with_an_undecodable_answer_names_no_code_or_limit() {
+        assert_eq!(
+            probe_failed_line("demo", &Cause::Undecodable, None),
+            "probe-failed project=demo cause=undecodable"
+        );
+    }
+
+    #[test]
+    fn a_probe_killed_by_a_signal_names_the_signal_before_the_output() {
+        assert_eq!(
+            probe_failed_line(
+                "demo",
+                &Cause::Exited {
+                    code: None,
+                    signal: Some(9)
+                },
+                Some(Path::new("/state/demo/probe.log"))
+            ),
+            "probe-failed project=demo cause=exited signal=9 output=/state/demo/probe.log"
+        );
+    }
+
+    #[test]
+    fn a_rate_limit_without_a_reset_names_only_the_output() {
+        assert_eq!(
+            rate_limited_line("demo", None, Path::new("/state/demo/probe.log")),
+            "rate-limited project=demo output=/state/demo/probe.log"
+        );
+    }
+
+    #[test]
+    fn a_rate_limit_with_a_reset_names_it_before_the_output() {
+        let reset = UNIX_EPOCH + Duration::from_secs(1_782_036_000);
+        assert_eq!(
+            rate_limited_line("demo", Some(reset), Path::new("/state/demo/probe.log")),
+            "rate-limited project=demo reset=2026-06-21T10:00:00Z output=/state/demo/probe.log"
+        );
+    }
+
+    fn an_end(exit: child::Exit) -> child::End {
+        child::End {
+            project: "demo".into(),
+            slot: 0,
+            kind: child::Kind::Work,
+            issue: None,
+            start: UNIX_EPOCH,
+            claim: None,
+            exit,
+            reason: None,
+            stopped_on_request: false,
+            record_id: None,
+            pr_url: None,
+            child_log: PathBuf::from("/state/demo/child.log"),
+            pass_logs: Vec::new(),
+            settle: None,
+        }
+    }
+
+    #[test]
+    fn a_child_that_timed_out_names_its_time_limit_after_the_exit() {
+        let end = an_end(child::Exit::TimedOut {
+            time_limit: Duration::from_secs(3600),
+        });
+        assert_eq!(
+            end_line(7, &end),
+            "child-ended child=7 project=demo exit=timed-out time-limit=3600s log=/state/demo/child.log stopped-on-request=false"
+        );
+    }
+
+    #[test]
+    fn a_child_killed_by_a_signal_names_the_signal_after_the_exit() {
+        let end = an_end(child::Exit::Exited {
+            code: None,
+            signal: Some(15),
+        });
+        assert_eq!(
+            end_line(7, &end),
+            "child-ended child=7 project=demo exit=exited signal=15 log=/state/demo/child.log stopped-on-request=false"
+        );
+    }
+
+    #[test]
+    fn a_settled_child_names_outcome_note_and_pr_before_the_logs() {
+        let mut end = an_end(child::Exit::Exited {
+            code: Some(0),
+            signal: None,
+        });
+        end.issue = Some("42".into());
+        end.settle = Some(child::Settle {
+            outcome: Some(Outcome::Failed),
+            note: Some(NoteClass::BudgetExhausted),
+        });
+        end.pr_url = Some("https://example.test/pr/9".into());
+        end.pass_logs = vec![
+            PathBuf::from("/state/demo/pass-1.log"),
+            PathBuf::from("/state/demo/pass-2.log"),
+        ];
+        assert_eq!(
+            end_line(7, &end),
+            "child-ended child=7 project=demo issue=42 exit=exited code=0 outcome=failed note=budget-exhausted pr=https://example.test/pr/9 log=/state/demo/child.log pass-logs=/state/demo/pass-1.log,/state/demo/pass-2.log stopped-on-request=false"
+        );
     }
 }
