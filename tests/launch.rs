@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use katabatic::launch::{Host, Project, Report, Run, start};
+use katabatic::launch::{Host, Project, Report, Run, start, state_dir};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -44,6 +44,7 @@ struct Fixture {
     root: PathBuf,
     host: Host,
     project: Project,
+    output: Option<String>,
 }
 
 impl Fixture {
@@ -67,6 +68,7 @@ impl Fixture {
             root,
             host,
             project,
+            output: None,
         }
     }
 
@@ -97,6 +99,7 @@ impl Fixture {
             Run {
                 args: vec![],
                 time_limit: Duration::from_secs(30),
+                output: self.output.clone(),
             },
             tx,
         )
@@ -127,6 +130,60 @@ fn launcher_runs_in_the_project_state_directory() {
             signal: None
         }
     );
+}
+
+#[test]
+fn a_run_with_output_leaves_the_launchers_stdout_in_the_named_state_file() {
+    let mut fx = Fixture::new("output-stdout");
+    fx.set_var("STAND_IN_STDOUT", "hello out");
+    fx.output = Some("katabatic-out.txt".into());
+    fx.run_once();
+
+    let kept = fs::read_to_string(fx.state_dir().join("katabatic-out.txt")).unwrap();
+    assert_eq!(kept, "hello out");
+}
+
+#[test]
+fn a_run_with_output_keeps_stderr_in_the_same_file_as_stdout() {
+    let mut fx = Fixture::new("output-both");
+    fx.set_var("STAND_IN_STDOUT", "to out;");
+    fx.set_var("STAND_IN_STDERR", "to err;");
+    fx.output = Some("katabatic-out.txt".into());
+    fx.run_once();
+
+    let kept = fs::read_to_string(fx.state_dir().join("katabatic-out.txt")).unwrap();
+    assert_eq!(kept, "to out;to err;");
+}
+
+#[test]
+fn an_output_name_that_is_not_a_katabatic_file_is_refused_and_creates_nothing() {
+    for name in [
+        "",
+        "out.txt",
+        "katabatic",
+        "katabatic-a/b",
+        "katabatic-/../x",
+        "../katabatic-x",
+        "/katabatic-x",
+        "katabatic-a\0b",
+    ] {
+        let mut fx = Fixture::new("output-refused");
+        fx.output = Some(name.into());
+        let (tx, _rx) = mpsc::channel();
+        let err = start(
+            &fx.host,
+            &fx.project,
+            Run {
+                args: vec![],
+                time_limit: Duration::from_secs(30),
+                output: fx.output.clone(),
+            },
+            tx,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
+        assert!(!fx.host.state_root.exists(), "{name:?} created state");
+    }
 }
 
 #[test]
@@ -181,6 +238,7 @@ fn unsafe_project_names_and_relative_launchers_are_rejected() {
     let run = || Run {
         args: vec![],
         time_limit: Duration::from_secs(30),
+        output: None,
     };
     for name in ["", ".", "..", "a/b", "a\0b"] {
         let project = Project {
@@ -326,6 +384,7 @@ fn extra_variables_that_shadow_the_base_or_are_malformed_are_rejected() {
             Run {
                 args: vec![],
                 time_limit: Duration::from_secs(30),
+                output: None,
             },
             tx,
         )
@@ -368,6 +427,7 @@ fn search_path_directories_that_are_relative_malformed_or_not_utf8_are_rejected(
             Run {
                 args: vec![],
                 time_limit: Duration::from_secs(30),
+                output: None,
             },
             tx,
         )
@@ -405,6 +465,7 @@ fn a_run_past_its_time_limit_is_ended_and_reported() {
         Run {
             args: vec![],
             time_limit: Duration::from_millis(300),
+            output: None,
         },
         tx,
     )
@@ -448,6 +509,7 @@ fn an_unrepresentable_time_limit_never_ends_the_run() {
         Run {
             args: vec![],
             time_limit: Duration::MAX,
+            output: None,
         },
         tx,
     )
@@ -478,5 +540,67 @@ fn a_directory_under_projects_that_matches_no_project_is_left_untouched() {
     assert!(
         tree.get("demo").is_some(),
         "the started Project has its dir"
+    );
+}
+
+#[test]
+fn state_dir_names_the_directory_the_launcher_runs_in_without_creating_it() {
+    let mut fx = Fixture::new("state-dir-path");
+    let path = state_dir(&fx.host, "demo");
+    assert!(!path.exists());
+
+    let (record, _) = fx.run_once();
+    let cwd = fs::canonicalize(record["cwd"].as_str().unwrap()).unwrap();
+    assert_eq!(cwd, fs::canonicalize(path).unwrap());
+}
+
+#[test]
+fn each_start_appends_its_pid_to_the_starts_file() {
+    let mut fx = Fixture::new("starts");
+    let starts = fx.root.join("starts.txt");
+    fx.set_var("STAND_IN_STARTS", starts.to_str().unwrap());
+
+    let (first, _) = fx.run_once();
+    let (second, _) = fx.run_once();
+
+    let lines: Vec<String> = fs::read_to_string(&starts)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(lines, [first["pid"].to_string(), second["pid"].to_string()]);
+}
+
+#[test]
+fn a_launcher_told_to_wait_for_a_file_runs_until_it_exists() {
+    let mut fx = Fixture::new("wait-for");
+    let gate = fx.root.join("gate");
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    let record = fx.record_path();
+    fx.set_var("STAND_IN_RECORD", record.to_str().unwrap());
+
+    let (tx, rx) = mpsc::channel();
+    start(
+        &fx.host,
+        &fx.project,
+        Run {
+            args: vec![],
+            time_limit: Duration::from_secs(30),
+            output: None,
+        },
+        tx,
+    )
+    .unwrap();
+    wait_for_record(&record);
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+
+    fs::write(&gate, "").unwrap();
+    assert_eq!(
+        next_report(&rx),
+        Report::Exited {
+            project: "demo".into(),
+            code: Some(0),
+            signal: None
+        }
     );
 }
