@@ -65,10 +65,10 @@ fn main() {
     }
 
     if let Ok(path) = env::var("STAND_IN_REPORT_FILE") {
-        write_report(&fs::read_to_string(path).unwrap());
+        write_report(&fs::read(path).unwrap());
     }
     if let Ok(text) = env::var("STAND_IN_REPORT") {
-        write_report(&text);
+        write_report(text.as_bytes());
     }
 
     if let Ok(path) = env::var("STAND_IN_WAIT_FOR") {
@@ -78,7 +78,7 @@ fn main() {
     }
 
     if let Ok(text) = env::var("STAND_IN_REPORT_AFTER") {
-        write_report(&text);
+        write_report(text.as_bytes());
     }
 
     if env::var("STAND_IN_HANG").as_deref() == Ok("1") {
@@ -155,10 +155,10 @@ fn report_fd_is_pipe() -> bool {
     unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFIFO }
 }
 
-/// Writes `text` verbatim to the report descriptor; nothing when none was given.
-fn write_report(text: &str) {
+/// Writes `bytes` verbatim to the report descriptor; nothing when none was given.
+fn write_report(bytes: &[u8]) {
     let Some(fd) = report_fd() else { return };
     // SAFETY: the descriptor is the launcher's to use; ManuallyDrop keeps it open afterwards.
     let mut file = std::mem::ManuallyDrop::new(unsafe { fs::File::from_raw_fd(fd) });
-    file.write_all(text.as_bytes()).unwrap();
+    file.write_all(bytes).unwrap();
 }

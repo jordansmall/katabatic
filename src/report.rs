@@ -2,10 +2,15 @@
 //!
 //! spindrift's record names stay in this file; the rest of Katabatic sees `Record`.
 
+use std::path::PathBuf;
+
 use serde::Deserialize;
 
 /// The report format version this reader understands.
 const VERSION: u64 = 1;
+
+/// The most a report line may hold, newline included: spindrift's `report.MaxLine`.
+pub const MAX_LINE: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
@@ -13,7 +18,8 @@ pub enum Record {
     BoxStarted {
         issue: String,
         phase: String,
-        pass_log: String,
+        /// Absent for a recovery Box, which has no pass of its own.
+        pass_log: Option<String>,
         record_id: Option<String>,
     },
     /// The launcher's verdict on an issue. `outcome` is `None` for a state this reader does not know.
@@ -23,6 +29,29 @@ pub enum Record {
         pr_url: Option<String>,
         record_id: Option<String>,
     },
+    /// A record that decides nothing, reported as it is read.
+    Event(Event),
+}
+
+/// What a Child reports along the way that decides neither its claim nor its outcome.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// A further Box of the claimed issue: a fix pass, a conflict resolution, a retry.
+    Box {
+        phase: String,
+        /// Absolute.
+        pass_log: Option<PathBuf>,
+    },
+    Model {
+        model: String,
+        role: String,
+    },
+    CiWait {
+        pr_url: String,
+        run_url: Option<String>,
+    },
+    ImageBuildStarted,
+    ImageBuildFinished,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +71,10 @@ struct Line {
     pass_log: Option<String>,
     state: Option<String>,
     pr_url: Option<String>,
+    run_url: Option<String>,
     record_id: Option<String>,
+    model: Option<String>,
+    model_role: Option<String>,
 }
 
 /// `None` for a line this reader does not act on: another version, another
@@ -56,7 +88,7 @@ pub fn decode(line: &str) -> Option<Record> {
         "box" => Some(Record::BoxStarted {
             issue: line.issue?,
             phase: line.phase?,
-            pass_log: line.pass_log?,
+            pass_log: line.pass_log,
             record_id: line.record_id,
         }),
         "settled" => Some(Record::Settled {
@@ -65,6 +97,19 @@ pub fn decode(line: &str) -> Option<Record> {
             pr_url: line.pr_url,
             record_id: line.record_id,
         }),
+        "model" => Some(Record::Event(Event::Model {
+            model: line.model?,
+            role: line.model_role?,
+        })),
+        "ci_wait" => Some(Record::Event(Event::CiWait {
+            pr_url: line.pr_url?,
+            run_url: line.run_url,
+        })),
+        "image_build" => match line.state.as_deref()? {
+            "started" => Some(Record::Event(Event::ImageBuildStarted)),
+            "finished" => Some(Record::Event(Event::ImageBuildFinished)),
+            _ => None,
+        },
         _ => None,
     }
 }

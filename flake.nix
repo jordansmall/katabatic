@@ -61,10 +61,14 @@
 
           devShells.ci = pkgs.mkShell {
             packages = toolchain pkgs;
+            # The producer-written report fixture the tests decode lives in the pinned source.
+            KATABATIC_SPINDRIFT_SRC = "${spindrift}";
           };
 
           devShells.default = pkgs.mkShell {
             inputsFrom = [ config.devShells.ci ];
+            # inputsFrom does not carry plain environment attributes.
+            KATABATIC_SPINDRIFT_SRC = "${spindrift}";
             packages = [
               config.packages.spindrift
               pkgs.rust-analyzer
