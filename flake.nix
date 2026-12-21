@@ -37,6 +37,7 @@
         {
           spindrift = {
             forge.repoSlug = "jordansmall/katabatic";
+            git.merge.policy = "immediate";
             infra.runtime = "bwrap";
             infra.image.packages = toolchain;
             # The Box enters `ci`, not `default`: `default` carries the
