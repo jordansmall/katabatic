@@ -4,7 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use katabatic::child::{
     self, Child, Event, Exit, Kind, Message, NoteClass, Outcome, Reason, Settle, Stop,
@@ -695,6 +696,7 @@ fn a_stand_in_killed_by_a_signal_before_its_claim_is_a_signal_with_no_claim_and_
         }
     );
     assert_eq!(end.reason, None);
+    assert!(!end.stopped_on_request);
 }
 
 #[test]
@@ -710,6 +712,7 @@ fn a_child_that_times_out_before_its_claim_is_timed_out_with_no_reason() {
     assert_eq!(end.exit, Exit::TimedOut { time_limit: limit });
     assert_eq!(end.claim, None);
     assert_eq!(end.reason, None);
+    assert!(!end.stopped_on_request);
 }
 
 fn ended_after_claim(fx: &Fixture) -> child::End {
@@ -748,6 +751,7 @@ fn a_stand_in_killed_by_a_signal_after_its_claim_is_claimed_killed_with_no_settl
         }
     );
     assert_eq!(end.reason, None);
+    assert!(!end.stopped_on_request);
     assert_eq!(end.settle, None);
 }
 
@@ -1035,4 +1039,79 @@ fn one_stop_request_reaches_a_mid_issue_child_once_and_its_end_is_normal() {
         }
     );
     assert_eq!(end.reason, None);
+    assert!(!end.stopped_on_request);
+}
+
+#[test]
+fn a_second_request_after_the_drained_launcher_is_gone_is_not_stopped_on_request() {
+    let mut fx = Fixture::new("stop-late-second");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    fx.set_var("STAND_IN_EXIT_ON_SIGNAL", "1");
+    fx.set_var("STAND_IN_EXIT", "7");
+    // The report pipe stays open after the launcher exits, so the Child is still reading it.
+    fx.set_var("STAND_IN_LINGER", "3");
+    let (stop, rx) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    stop.request();
+    // Well past the exit and the waiter's reap.
+    thread::sleep(Duration::from_millis(800));
+    stop.request();
+    let m = next(&rx);
+    let Message::Ended(end) = m else {
+        panic!("expected Ended, got {m:?}");
+    };
+    assert_eq!(signals_received(&fx), ["TERM"]);
+    assert_eq!(
+        end.exit,
+        Exit::Exited {
+            code: Some(7),
+            signal: None
+        }
+    );
+    assert!(!end.stopped_on_request);
+    assert!(rx.recv_timeout(Duration::from_secs(1)).is_err());
+}
+
+#[test]
+fn a_second_stop_request_asks_the_child_to_abort_and_its_exit_is_stopped_on_request() {
+    let mut fx = Fixture::new("stop-twice");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    fx.set_var("STAND_IN_EXIT_ON_SIGNAL", "2");
+    fx.set_var("STAND_IN_EXIT", "7");
+    let (stop, rx) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    stop.request();
+    // Pending signals are taken lowest number first, so a second sent too soon could be read first.
+    let record = fx.root.join("signals");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fs::read_to_string(&record).map_or(true, |s| s.is_empty()) {
+        assert!(Instant::now() < deadline, "the first request never arrived");
+        thread::sleep(Duration::from_millis(10));
+    }
+    stop.request();
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended after the abort request");
+    };
+    assert_eq!(signals_received(&fx), ["TERM", "INT"]);
+    assert_eq!(
+        end.exit,
+        Exit::Exited {
+            code: Some(7),
+            signal: None
+        }
+    );
+    assert!(end.stopped_on_request);
+    assert_eq!(end.settle, None);
 }
