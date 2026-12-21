@@ -348,6 +348,8 @@ in
       {
         nativeBuildInputs = [ pkgs.jq ];
         inherit configuration;
+        bubblewrap = pkgs.bubblewrap;
+        passt = pkgs.passt;
       }
       ''
         d=$configuration/description.json
@@ -355,15 +357,46 @@ in
         spindriftVersion=$("$configuration/projects/demo/launcher" --version | sed -n 's/^spindrift \([^ ]*\) .*/\1/p')
         [ -n "$spindriftVersion" ] || { echo "the launcher reports no spindrift version" >&2; exit 1; }
         check() { jq -e "$1" "$d" >/dev/null || { echo "description.json: expected $1" >&2; cat "$d" >&2; exit 1; }; }
-        check '.pool.size == 2'
+        check '.host.pool.size == 2'
+        check '.host.runtime == "bwrap"'
+        check 'has("revision") | not'
         check '.spindriftVersion == "'"$spindriftVersion"'"'
         check '.projects | keys == ["demo"]'
         check '.projects.demo.pin == "0123456789abcdef0123456789abcdef01234567"'
         check '.projects.demo.driver == "claude"'
         check '.projects.demo.runtime == "bwrap"'
+        check '.projects.demo.enabled == true'
         check '.projects.demo.spindriftVersion == "'"$spindriftVersion"'"'
+        check '.projects.demo.runtimeProgram == "'"$bubblewrap"'/bin/bwrap"'
+        check '.projects.demo.helperPrograms == ["'"$passt"'/bin/pasta"]'
         launcher=$(jq -r .projects.demo.launcher "$d")
         [ -x "$launcher" ] || { echo "launcher $launcher is not an executable" >&2; exit 1; }
+        touch $out
+      '';
+
+  configuration-revision =
+    let
+      revision = "fedcba9876543210fedcba9876543210fedcba98";
+      withRevision =
+        (fixtures.mkConfigurationFlake {
+          inherit system revision;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "configuration-revision"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit withRevision revision;
+      }
+      ''
+        jq -e --arg r "$revision" '.revision == $r' $withRevision/description.json >/dev/null || {
+          echo "description.json: expected .revision == $revision" >&2
+          cat $withRevision/description.json >&2
+          exit 1
+        }
         touch $out
       '';
 

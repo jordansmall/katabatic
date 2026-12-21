@@ -22,6 +22,15 @@ in
       description = "The Box runtime every Project's harness is built for.";
     };
 
+    revision = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = ''
+        The Configuration flake's own revision. Pass `self.rev or null`: a
+        dirty tree has no revision, and the description then omits it.
+      '';
+    };
+
     projects = lib.mkOption {
       type = lib.types.attrsOf (
         lib.types.submodule {

@@ -33,6 +33,11 @@ let
   spindriftVersion =
     (builtins.fromJSON (builtins.readFile "${spindrift}/.release-please-manifest.json")).".";
 
+  # Must be the programs the launcher puts on PATH (`runtimeInputs` below).
+  # Executables, not directories.
+  runtimeProgram = "${pkgs.bubblewrap}/bin/bwrap";
+  helperPrograms = [ "${pkgs.passt}/bin/pasta" ];
+
   # One sentence for every Project failure, so an operator always gets the
   # same ways through without reading Katabatic's source.
   waysThrough = "Ways through: fix the Consumer flake and move its Pin, put the Pin back, or disable the Project.";
@@ -111,12 +116,19 @@ let
   projects = lib.mapAttrs projectOf config.projects;
 
   description = {
-    pool.size = config.pool.size;
+    host = {
+      pool.size = config.pool.size;
+      inherit (config) runtime;
+    };
     inherit spindriftVersion;
+  }
+  // lib.optionalAttrs (config.revision != null) { inherit (config) revision; }
+  // {
     projects = lib.mapAttrs (_: p: {
+      enabled = true;
       inherit (p) pin driver launcher;
       inherit (config) runtime;
-      inherit spindriftVersion;
+      inherit spindriftVersion runtimeProgram helperPrograms;
     }) projects;
   };
 
