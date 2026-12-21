@@ -37,3 +37,16 @@ jobs:
       - name: Test
         if: hashFiles('Cargo.toml') != ''
         run: nix develop .#ci --command cargo test
+
+  # Builds spindrift's Go launcher and evaluates several harnesses, so it gets
+  # its own timeout and runs beside `check` rather than lengthening it.
+  flake-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v32
+
+      - name: Flake checks
+        run: nix flake check --print-build-logs
