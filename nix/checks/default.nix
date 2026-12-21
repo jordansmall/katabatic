@@ -514,6 +514,7 @@ in
         inherit configuration;
         bubblewrap = pkgs.bubblewrap;
         passt = pkgs.passt;
+        dash = pkgs.dash;
       }
       ''
         d=$configuration/description.json
@@ -533,7 +534,19 @@ in
         check '.projects.demo.enabled == true'
         check '.projects.demo.spindriftVersion == "'"$spindriftVersion"'"'
         check '.projects.demo.runtimeProgram == "'"$bubblewrap"'/bin/bwrap"'
-        check '.projects.demo.helperPrograms == ["'"$passt"'/bin/pasta"]'
+        check '.projects.demo.helperPrograms | length == 2'
+        check '.projects.demo.helperPrograms[0] == "'"$passt"'/bin/pasta"'
+        # The launcher's pasta runs `sh` by bare name, so the shell is a helper
+        # too, alone in its directory so nothing else lands on the search path.
+        sh=$(jq -r '.projects.demo.helperPrograms[] | select(endswith("/bin/sh"))' "$d")
+        [ "$(basename "$sh")" = sh ] && [ "$(ls "$(dirname "$sh")")" = sh ] || {
+          echo "description.json: the shell helper '$sh' is not alone in its directory" >&2
+          exit 1
+        }
+        [ "$(readlink -f "$sh")" = "$dash/bin/dash" ] || {
+          echo "description.json: the shell helper '$sh' is not Katabatic's dash" >&2
+          exit 1
+        }
         # The real program, not the wrapper the result's bin/ holds.
         program=$(grep -o '/nix/store/[^ ]*/bin/katabatic' "$configuration/bin/katabatic")
         check '.katabatic == "'"$program"'"'
@@ -852,20 +865,21 @@ in
         touch $out
       '';
 
-  # The launcher must run bwrap and pasta from Katabatic's nixpkgs even when the
-  # host's PATH offers others. A BASH_ENV `exec` function stands in for the
-  # final exec, so the real wrapper script runs and we see the PATH it would
-  # hand to the launcher.
+  # The launcher must run bwrap, pasta and pasta's shell from Katabatic's
+  # nixpkgs even when the host's PATH offers others. A BASH_ENV `exec` function
+  # stands in for the final exec, so the real wrapper script runs and we see the
+  # PATH it would hand to the launcher.
   runner-programs-come-from-katabatic =
     pkgs.runCommand "runner-programs-come-from-katabatic"
       {
+        nativeBuildInputs = [ pkgs.jq ];
         inherit configuration;
         bubblewrap = pkgs.bubblewrap;
         passt = pkgs.passt;
       }
       ''
-        mkdir hostile
-        for p in bwrap pasta; do
+        mkdir hostile empty
+        for p in bwrap pasta sh; do
           printf '#!/bin/sh\nexit 0\n' > hostile/$p
           chmod +x hostile/$p
         done
@@ -873,6 +887,7 @@ in
         exec() {
           echo "bwrap=$(command -v bwrap)"
           echo "pasta=$(command -v pasta)"
+          echo "sh=$(command -v sh)"
           exit 0
         }
         PROBE
@@ -884,6 +899,56 @@ in
         }
         [ "$(echo "$seen" | sed -n 's/^pasta=//p')" = "$passt/bin/pasta" ] || {
           echo "the launcher would run a pasta that is not Katabatic's" >&2
+          exit 1
+        }
+        sh=$(jq -r '.projects.demo.helperPrograms[] | select(endswith("/bin/sh"))' "$configuration/description.json")
+        [ "$(echo "$seen" | sed -n 's/^sh=//p')" = "$sh" ] || {
+          echo "the launcher's pasta would run a sh that is not Katabatic's" >&2
+          exit 1
+        }
+        # Nothing on the search path but what the launcher adds: no host shell
+        # to fall back on.
+        alone=$(env PATH="$PWD/empty" BASH_ENV="$PWD/probe.sh" "$configuration/projects/demo/launcher")
+        echo "$alone"
+        [ "$(echo "$alone" | sed -n 's/^sh=//p')" = "$sh" ] || {
+          echo "the launcher's own search path has no Katabatic sh" >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  # The pinned launcher starts pasta as `pasta <flags> -- sh -c <trampoline> _
+  # <filter> bwrap <args>`, and pasta execvp's that command with the
+  # launcher's own PATH. pasta cannot run in the Nix sandbox (no /dev/net/tun,
+  # no /proc mount), so `env` makes the same execvp: Katabatic's PATH and
+  # nothing else, so no host `sh` can stand in. The shell step must start and
+  # then find bwrap.
+  pasta-chain-reaches-bwrap =
+    pkgs.runCommand "pasta-chain-reaches-bwrap"
+      {
+        inherit configuration;
+      }
+      ''
+        cat > probe.sh <<'PROBE'
+        exec() {
+          echo "$PATH"
+          exit 0
+        }
+        PROBE
+        mkdir empty
+        launcherPath=$(env PATH="$PWD/empty" BASH_ENV="$PWD/probe.sh" "$configuration/projects/demo/launcher")
+        : > filter
+        # bwrap.go: pastaFilterTrampoline, with seccompFilterFD 3.
+        trampoline='f=$1; shift; exec "$@" 3<"$f"'
+        seen=$(env -i PATH="$launcherPath" \
+          sh -c "$trampoline" _ filter bwrap --version 2>&1) || {
+          echo "$seen" >&2
+          echo "the shell step pasta runs did not reach bwrap" >&2
+          exit 1
+        }
+        echo "$seen"
+        echo "$seen" | grep -q '^bubblewrap ' || {
+          echo "the shell step did not run bwrap" >&2
           exit 1
         }
         touch $out

@@ -43,7 +43,8 @@
       "driver": "claude",
       "enabled": true,
       "helperPrograms": [
-        "/nix/store/00000000000000000000000000000000-passt-2026_07_16.090d739/bin/pasta"
+        "/nix/store/00000000000000000000000000000000-passt-2026_07_16.090d739/bin/pasta",
+        "/nix/store/00000000000000000000000000000000-katabatic-sh/bin/sh"
       ],
       "issueTracker": {
         "name": "github",
