@@ -429,7 +429,8 @@ any, holds the starting turn.
 - A free Slot goes to enabled Projects in name order, with no share across
   Projects (#87) and no damping.
 - A probe that never returns a reading leaves its Project unprobed, since
-  nothing in the core retries it yet (#90).
+  nothing in the core retries it yet (#90). The program's edge asks again
+  after one probe base interval, with no backoff.
 - No failure count is kept from turn expiries yet; the `TurnExpired` record is
   what a later ticket builds it from.
 - Recover Children do not exist yet. When they do, they take the starting turn
@@ -573,7 +574,7 @@ Published surface.
 `katabatic --description <path>` reads the `description.json` at `<path>`. It
 exits 0 when it can read it, printing nothing; it evaluates no Nix and starts
 no process. With no arguments or any other arguments it prints
-`usage: katabatic --description <path>` and exits 2. When it cannot read the
+`usage: katabatic --description <path> [--state-root <dir>]` and exits 2. When it cannot read the
 description it exits 1 with
 
 ```
@@ -589,8 +590,59 @@ refuse later: a Project name that is not a single safe path component, a
 without `:`, a credential name that is empty, malformed or shadows the
 base, and a `host.secretsFile` that is not an absolute path. The reader hands
 out the host Secrets file as a path, the host timings as plain values, the durations as
-`Duration`s and the Backing off threshold as a count, and nothing uses the timings
-yet. The program does nothing else with a description yet.
+`Duration`s and the Backing off threshold as a count. Running a build, below,
+uses the Pool size, the probe interval and time limit, `child.turnBound`,
+`child.abortWait`, `secretsFile` and each Project's enabled flag; the other timings are not
+used yet.
+
+### Running a build
+
+`katabatic --description <path> --state-root <dir>` reads the description as
+above, then runs the build until it is asked to stop. The result's
+`bin/katabatic` forwards its arguments, so `bin/katabatic --state-root <dir>`
+runs it. `src/program.rs` is the edge around the scheduling core.
+
+- The edge builds the core's `Config` from the description: the Pool size, the
+  probe base interval, `child.turnBound` as the turn bound and each Project's
+  enabled flag.
+- It probes with `probe.timeLimit`. It starts research and work Children with
+  no time limit (there is no setting for one yet) and `child.abortWait` as the
+  abort wait.
+- Each event it gives the core carries the time since the program started. It
+  fires the timers the core sets.
+- Each core record and edge report is one stdout line:
+
+| Line | When |
+| ---- | ---- |
+| `child-started child=<id> project=<name> kind=<research\|work> slot=<n>` | a Child is started |
+| `turn-expired child=<id>` | a Child's turn bound expired |
+| `pool-resized from=<a> to=<b>` | the Pool size changed |
+| `held project=<name> cause=credentials` | a Project is Held |
+| `hold-ended project=<name> cause=credentials` | that Hold ended |
+| `stopping` | the first request to stop |
+
+- Failures go to stderr as `katabatic: ...` lines.
+- A Child's `Started`, `Claimed` and `Ended` become the core's `ChildStarted`,
+  `ChildClaimed` and `ChildEnded`. A start refused for credentials becomes
+  `Held`, then `ChildNotStarted`; an io error starting a Child becomes
+  `ChildNotStarted`.
+- A Counts reading becomes `Reading`, preceded by `HoldEnded` when the Project
+  was Held for credentials. A probe refused for credentials Holds the Project.
+  Recover counts are ignored.
+- A probe that yields no reading is asked again after one probe base interval,
+  with no backoff. This stands in for the core's retry until #90.
+
+#### Stopping
+
+SIGTERM or SIGINT stops the program. The first prints `stopping`, starts
+nothing more (the core is no longer consulted) and sends each live Child its
+first stop request, the drain. Each later signal sends the next request; the
+second is the abort, and only then does `abort_wait` bound the wait: after a single
+SIGTERM a draining Child keeps the program running, unbounded, until it ends. The
+program exits 0 once no Child is live and no probe is
+in flight. A Child that reports `DidNotStop` is no longer waited for. The
+signals are caught by a handler, not blocked, because a launcher inherits a
+blocked signal mask.
 
 ### Flake checks
 
