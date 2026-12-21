@@ -721,6 +721,79 @@ in
         touch $out
       '';
 
+  # The fixture Consumer sets no identity, so the launcher's own git-user-name
+  # and git-user-email rows can only pass from the Configuration's gitconfig,
+  # reached through the base environment Katabatic gives a launcher. The HOME
+  # holds no identity, only an address rewrite, which must not apply.
+  launcher-git-identity-from-configuration =
+    pkgs.runCommand "launcher-git-identity-from-configuration"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit configuration;
+      }
+      ''
+        mkdir home tmp
+        printf '%s\n' '[url "ssh://git@github.com/"]' '	insteadOf = https://github.com/' > home/.gitconfig
+        gitConfig=$(jq -r .host.gitConfig "$configuration/description.json")
+        launcher="$configuration/projects/demo/launcher"
+        # Offline, the credential and connectivity rows fail whatever the
+        # identity; only the two git rows are asserted on.
+        doctor() {
+          log=$1
+          home=$2
+          shift 2
+          env -i HOME=$PWD/$home PATH=/nonexistent USER=builder TMPDIR=$PWD/tmp LANG=C.UTF-8 \
+            "$@" ${pkgs.coreutils}/bin/timeout 120 "$launcher" doctor > "$log" 2>&1 || true
+          grep -qF 'GH_TOKEN' "$log" || {
+            echo "doctor did not reach the credential rows" >&2
+            cat "$log" >&2
+            exit 1
+          }
+        }
+
+        # Without the git variables, to show the rows can fail.
+        doctor without.log home
+        for k in name email; do
+          grep -qF "configure git user.$k on the host" without.log || {
+            echo "without the Configuration's gitconfig the git-user-$k row should fail; the check would prove nothing" >&2
+            cat without.log >&2
+            exit 1
+          }
+        done
+
+        doctor with.log home GIT_CONFIG_GLOBAL="$gitConfig" GIT_CONFIG_NOSYSTEM=1
+        # doctor prints failing rows in declaration order and nothing for a
+        # passing one, so the gh-token row, declared after the two git rows,
+        # coming first shows they passed.
+        head -n1 with.log | grep -q '^set GH_TOKEN' || {
+          echo "the git-user-name and git-user-email rows should pass, leaving the gh-token row as the first failure" >&2
+          cat with.log >&2
+          exit 1
+        }
+        for k in name email; do
+          if grep -qF "configure git user.$k on the host" with.log; then
+            echo "the launcher found no git user.$k from the Configuration's gitconfig" >&2
+            cat with.log >&2
+            exit 1
+          fi
+        done
+        # The home directory's address rewrite must not reach the launcher's git.
+        url=https://github.com/example/demo
+        rewritten() {
+          env -i HOME=$PWD/home PATH=/nonexistent "$@" ${pkgs.git}/bin/git ls-remote --get-url $url
+        }
+        [ "$(rewritten)" = ssh://git@github.com/example/demo ] || {
+          echo "without the variables the home rewrite should apply; the check would prove nothing" >&2
+          exit 1
+        }
+        got=$(rewritten GIT_CONFIG_GLOBAL="$gitConfig" GIT_CONFIG_NOSYSTEM=1)
+        [ "$got" = "$url" ] || {
+          echo "with the Configuration's variables the home rewrite applied: $got" >&2
+          exit 1
+        }
+        touch $out
+      '';
+
   # The operator's git identity is written into the result, holding exactly
   # the two values, however awkward they are to quote.
   git-config-in-result =
