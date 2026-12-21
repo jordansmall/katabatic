@@ -137,6 +137,68 @@ let
         "has no value defined"
       ];
     };
+    git-name-missing = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; git.email = "operator@example.invalid"; }'';
+      expect = [
+        "git.name"
+        "has no value defined"
+      ];
+    };
+    git-email-missing = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; git.name = "Test Operator"; }'';
+      expect = [
+        "git.email"
+        "has no value defined"
+      ];
+    };
+    git-name-empty = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; git.name = ""; git.email = "operator@example.invalid"; }'';
+      expect = [
+        "git.name"
+        "non-empty string"
+      ];
+    };
+    git-email-empty = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; git.name = "Test Operator"; git.email = ""; }'';
+      expect = [
+        "git.email"
+        "non-empty string"
+      ];
+    };
+    # The host's git settings are reported even when the Consumer's own flake
+    # would throw first.
+    git-email-missing-before-consumer = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          git.name = "Test Operator";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages = throw "the outputs are broken";
+          };
+        }
+      '';
+      expect = [
+        "git.email"
+        "has no value defined"
+      ];
+    };
+    git-name-missing-before-consumer = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          git.email = "operator@example.invalid";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages = throw "the outputs are broken";
+          };
+        }
+      '';
+      expect = [
+        "git.name"
+        "has no value defined"
+      ];
+    };
     pool-option-misspelled = {
       configuration = ''{ pool = { size = 2; sise = 2; }; runtime = "bwrap"; }'';
       expect = [
@@ -646,7 +708,7 @@ in
         inherit configuration;
       }
       ''
-        jq -e '.host | del(.pool, .runtime) == {
+        jq -e '.host | del(.pool, .runtime, .gitConfig) == {
           probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 120},
           backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
           lateMergeSweep: {interval: 600, timeLimit: 300},
@@ -656,6 +718,54 @@ in
           jq .host $configuration/description.json >&2
           exit 1
         }
+        touch $out
+      '';
+
+  # The operator's git identity is written into the result, holding exactly
+  # the two values, however awkward they are to quote.
+  git-config-in-result =
+    let
+      gitName = ''Ada "The \ Countess" Lovelace'';
+      gitEmail = "ada+ops@example.invalid";
+      awkward =
+        (fixtures.mkConfigurationFlake {
+          inherit system;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+          git = {
+            name = gitName;
+            email = gitEmail;
+          };
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "git-config-in-result"
+      {
+        nativeBuildInputs = [
+          pkgs.jq
+          pkgs.git
+        ];
+        inherit
+          awkward
+          configuration
+          gitName
+          gitEmail
+          ;
+      }
+      ''
+        file=$(jq -r .host.gitConfig "$awkward/description.json")
+        [ "$file" != null ] && [ -f "$file" ] || { echo "description.json: .host.gitConfig names no file: $file" >&2; exit 1; }
+        [ "$(readlink -f "$awkward/gitconfig")" = "$(readlink -f "$file")" ] || {
+          echo "the result's gitconfig is not the file the description names" >&2
+          exit 1
+        }
+        # `--list` shows exactly the entries the file holds (sorted by key in the file).
+        printf '%s\n' "user.email=$gitEmail" "user.name=$gitName" > expected
+        git config --file "$file" --list > actual
+        diff expected actual || { echo "the git configuration holds other than the two values" >&2; cat "$file" >&2; exit 1; }
+        # Same file for the default Configuration, and it is the one the launcher's description names.
+        jq -e '.host.gitConfig | test("^/nix/store/[a-z0-9]{32}-katabatic-gitconfig$")' "$configuration/description.json" >/dev/null
         touch $out
       '';
 
@@ -677,7 +787,7 @@ in
         inherit tuned;
       }
       ''
-        jq -e '.host | del(.pool, .runtime) == {
+        jq -e '.host | del(.pool, .runtime, .gitConfig) == {
           probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 90},
           backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
           lateMergeSweep: {interval: 600, timeLimit: 300},

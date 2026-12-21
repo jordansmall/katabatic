@@ -10,7 +10,9 @@
 }:
 {
   name,
-  # Nix source for the arguments after `system`.
+  # Nix source for the arguments after `system`. A valid `git` is supplied
+  # unless the source sets `git` itself (which replaces it whole), so a case
+  # only has to spell out the setting it breaks.
   configuration,
   # Text the failure message must contain.
   expect,
@@ -30,7 +32,7 @@ let
       };
       stubFlake = { outPath = "/stub"; rev = "0000000000000000000000000000000000000000"; };
     in
-    (import ${../configuration} { inherit nixpkgs spindrift; crate = "${crate}"; }) ({ system = "${system}"; } // (${configuration}))
+    (import ${../configuration} { inherit nixpkgs spindrift; crate = "${crate}"; }) ({ system = "${system}"; git = { name = "Test Operator"; email = "operator@example.invalid"; }; } // (${configuration}))
   '';
 in
 pkgs.runCommand name

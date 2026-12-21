@@ -56,6 +56,10 @@
       pool,
       runtime,
       revision ? null,
+      git ? {
+        name = "Test Operator";
+        email = "operator@example.invalid";
+      },
       # The timing and limit groups (`probe`, `backingOff`, ...) the Configuration
       # sets beyond the required ones; the required ones cannot be replaced.
       hostSettings ? { },
@@ -68,6 +72,7 @@
         "runtime"
         "projects"
         "revision"
+        "git"
       ]
     ) (builtins.attrNames hostSettings);
     {
@@ -78,6 +83,7 @@
             pool
             runtime
             revision
+            git
             ;
           projects = builtins.mapAttrs (_: flake: { inherit flake; }) projects;
         }

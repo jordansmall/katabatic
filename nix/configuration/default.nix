@@ -33,6 +33,7 @@ let
           evaluated.config.backingOff
           evaluated.config.lateMergeSweep
           evaluated.config.child
+          evaluated.config.git
           evaluated.config.secretsFile
         ]
         (
@@ -214,9 +215,18 @@ let
 
   projects = lib.mapAttrs projectOf config.projects;
 
+  # A store path of its own, not a file under the result: the description
+  # names it, and the description cannot name the result it is written into.
+  # `toGitINI` quotes and escapes the values, so a name holding `"` or `\`
+  # reads back unchanged.
+  gitConfig = pkgs.writeText "katabatic-gitconfig" (
+    lib.generators.toGitINI { user = { inherit (config.git) name email; }; }
+  );
+
   description = {
     host = {
       pool.size = config.pool.size;
+      gitConfig = "${gitConfig}";
       inherit (config)
         runtime
         probe
@@ -268,6 +278,7 @@ pkgs.runCommand "katabatic-configuration"
   ''
     mkdir -p $out
     cp $descriptionJsonPath $out/description.json
+    ln -s ${gitConfig} $out/gitconfig
     # Baked in, so this result's program always reads its own build's description.
     mkdir -p $out/bin
     {
