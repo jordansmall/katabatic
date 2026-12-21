@@ -159,6 +159,47 @@ is never refused. A start refused with an error frees it too.
 A probe fills no Slot and takes no starting turn. The in-progress and
 External blocker lists in the record are not read yet.
 
+## A Child
+
+`src/child.rs` runs one Child: one launcher run for one Project and one kind,
+research or work (recover is not built yet). `child::start` is given the Host,
+the Project, a Slot, the kind and a time limit, and reports by sending
+`Message`s, never by returning the outcome.
+
+- The launcher is run, through the launch module, as
+  `<verb> --max-jobs 1 --max-parallel 1 --continuous-dispatch=0 --no-build`,
+  where the verb is `research` for research and `dispatch` for work, with
+  `SPINDRIFT_SKIP_LATE_MERGE_SWEEP=1`, and with a report pipe on
+  descriptor 3 named in `SPINDRIFT_REPORT_FD`.
+- Its stdout and stderr go to the Child log, `katabatic-child-<nanos>-<seq>.log`
+  in the state directory. `Started` carries its absolute path. The output is
+  not copied or teed anywhere.
+- `Started` is sent once the launcher is running. `Held` is sent instead when
+  the Project is Held, and then nothing runs.
+- `Claimed` is sent when the first Box record is read: the issue, the record
+  id and the Pass log. Later Boxes of the claimed issue, and records that
+  decide nothing (model, CI wait, image build), arrive as `Event`.
+- `Ended` is sent once the launcher has exited or timed out and the pipe has
+  closed, so a descendant that left the launcher's process group and still
+  holds descriptor 3 delays it until it closes the descriptor. It carries the
+  issue (if claimed), the start and claim times, the exit, the record id, the
+  pull request URL, the Child log, every Pass log and the outcome. A Child that
+  exits without a claim ends with `Ended` carrying no issue, claim or outcome.
+- The outcome (complete, failed, ambiguous or recoverable) comes only from the
+  settled record for the claimed issue, never from the exit code. A state the
+  reader does not know leaves it empty.
+- A Pass log the launcher reports relative to the state directory, its working
+  directory, is joined to the state directory and republished; an absolute path
+  is kept as it is, and `..` is not confined.
+- `src/report.rs` reads the pipe. Only version 1 records are read; any other
+  version or record type, a line that is not a record and a line that is not
+  UTF-8 are skipped without ending the read, as is a line over 4096 bytes,
+  newline included (spindrift's `report.MaxLine`), which is never held whole.
+  Records for other issues than the claimed one, and for chores, are ignored.
+
+Not built yet (later tickets): every other way a Child ends (#58), stopping a
+Child, recover, and waiting out a limit.
+
 ## The stand-in launcher
 
 `examples/stand_in.rs` is a test fixture, never part of a build an operator
@@ -170,7 +211,17 @@ and directory under it. `STAND_IN_EXIT` sets its exit code, and
 is printed to its stdout and `STAND_IN_STDERR` to its stderr, after the
 record. `STAND_IN_STARTS` names a file it appends its process id to, one line
 per start, and `STAND_IN_WAIT_FOR` a path it waits to exist before exiting.
+`STAND_IN_REPORT_FILE` names a file whose bytes it writes verbatim to the
+report descriptor, and `STAND_IN_REPORT` is text written the same way; both
+come after the output and before the wait. `STAND_IN_REPORT_AFTER` is written
+after `STAND_IN_WAIT_FOR`. Its record has `report_fd_is_pipe`, whether the
+descriptor `SPINDRIFT_REPORT_FD` names is a pipe.
 Tests hand it these variables as host-wide extra variables.
+
+The Child tests decode spindrift's producer-written fixture
+`dashboard/testdata/report-pipe/records.jsonl` from the pinned spindrift
+source, found through `KATABATIC_SPINDRIFT_SRC`, which the `ci` and default
+dev shells set.
 
 `cargo test` builds it. A narrower run needs it built first:
 `cargo build --examples && cargo test --test launch` (or `--test demand`).
