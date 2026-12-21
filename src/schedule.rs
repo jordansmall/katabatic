@@ -1,7 +1,7 @@
 //! The scheduling core: events in, actions out. It never waits and never
 //! reads a clock; time is a `Duration` since an origin the edge chooses.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 pub struct ProjectConfig {
@@ -36,11 +36,15 @@ pub enum Timer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectStatus {
     pub running: usize,
-    /// `None` while a probe is in flight.
+    /// `None` before the first reading, while a probe is in flight, or while the Project is disabled.
     pub next_probe: Option<Duration>,
 }
 
 pub enum Event {
+    Configured {
+        config: Config,
+        at: Duration,
+    },
     Reading {
         project: String,
         at: Duration,
@@ -65,7 +69,22 @@ pub enum Event {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Record {
+    ChildStarted {
+        child: ChildId,
+        project: String,
+        kind: Kind,
+        slot: usize,
+    },
+    PoolResized {
+        from: usize,
+        to: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    WriteEvent(Record),
     StartChild {
         child: ChildId,
         project: String,
@@ -101,54 +120,85 @@ pub struct Core {
     base_interval: Duration,
     pool_size: usize,
     children: Vec<Child>,
-    projects: HashMap<String, ProjectState>,
+    projects: BTreeMap<String, ProjectState>,
     next_child: u64,
 }
 
 impl Core {
-    pub fn new(config: Config, _at: Duration) -> (Core, Vec<Action>) {
-        let probes = config
-            .projects
-            .iter()
-            .filter(|p| p.enabled)
-            .map(|p| Action::Probe {
-                project: p.name.clone(),
-            })
-            .collect();
-        let projects = config
-            .projects
-            .iter()
-            .filter(|p| p.enabled)
-            .map(|p| (p.name.clone(), ProjectState::default()))
-            .collect();
-        let core = Core {
+    pub fn new(config: Config, at: Duration) -> (Core, Vec<Action>) {
+        let mut core = Core {
             base_interval: config.base_interval,
             pool_size: config.pool_size,
             children: Vec::new(),
-            projects,
+            projects: BTreeMap::new(),
             next_child: 0,
         };
+        let probes = core.enable(&config.projects, at);
         (core, probes)
+    }
+
+    /// Probes each enabled Project not yet known, once however often it is listed.
+    fn enable(&mut self, projects: &[ProjectConfig], at: Duration) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for p in projects.iter().filter(|p| p.enabled) {
+            if self.projects.contains_key(&p.name) {
+                continue;
+            }
+            // Readings taken before this enabling are stale.
+            let state = ProjectState {
+                read_at: at,
+                ..ProjectState::default()
+            };
+            self.projects.insert(p.name.clone(), state);
+            actions.push(Action::Probe {
+                project: p.name.clone(),
+            });
+        }
+        actions
     }
 
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
         match event {
+            Event::Configured { config, at } => {
+                let mut actions = Vec::new();
+                if config.pool_size != self.pool_size {
+                    actions.push(Action::WriteEvent(Record::PoolResized {
+                        from: self.pool_size,
+                        to: config.pool_size,
+                    }));
+                    self.pool_size = config.pool_size;
+                }
+                self.base_interval = config.base_interval;
+                self.projects
+                    .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
+                // Running Children of a removed Project still hold their Slots.
+                self.children
+                    .retain(|c| c.ended_at.is_none() || self.projects.contains_key(&c.project));
+                actions.extend(self.enable(&config.projects, at));
+                actions.extend(self.fill_all());
+                actions
+            }
             Event::Reading {
                 project,
                 at,
                 demand,
             } => {
-                let next = at + self.base_interval;
-                let state = self.projects.entry(project.clone()).or_default();
+                let Some(state) = self.projects.get_mut(&project) else {
+                    return Vec::new();
+                };
                 if at < state.read_at {
                     return Vec::new();
                 }
+                let next = at.saturating_add(self.base_interval);
                 state.work = demand.work;
                 state.read_at = at;
                 state.next_probe = Some(next);
-                // An ended Child no reading from here on can count is spent.
+                // An ended Child no reading from here on can count is spent;
+                // other Projects' latest readings may be older than this one.
                 self.children.retain(|c| {
-                    c.ended_at.is_none() || c.claimed_at.or(c.ended_at).is_some_and(|t| t > at)
+                    c.project != project
+                        || c.ended_at.is_none()
+                        || c.claimed_at.or(c.ended_at).is_some_and(|t| t > at)
                 });
                 let mut actions = self.fill(&project);
                 actions.push(Action::SetTimer {
@@ -167,15 +217,18 @@ impl Core {
                         c.claimed_at.get_or_insert(at);
                     }
                 }
-                Vec::new()
+                self.fill_all()
             }
             Event::ChildEnded { child, at } => {
                 let Some(c) = self.children.iter_mut().find(|c| c.id == child) else {
                     return Vec::new();
                 };
                 c.ended_at.get_or_insert(at);
-                let project = c.project.clone();
-                self.fill(&project)
+                // A disabled Project's ended Child can never be counted again.
+                let projects = &self.projects;
+                self.children
+                    .retain(|c| c.ended_at.is_none() || projects.contains_key(&c.project));
+                self.fill_all()
             }
             Event::TimerFired {
                 timer: Timer::Probe(project),
@@ -193,10 +246,14 @@ impl Core {
     }
 
     pub fn status(&self, project: &str) -> Option<ProjectStatus> {
-        let state = self.projects.get(project)?;
+        let state = self.projects.get(project);
+        let running = self.running(project);
+        if state.is_none() && running == 0 {
+            return None;
+        }
         Some(ProjectStatus {
-            running: self.running(project),
-            next_probe: state.next_probe,
+            running,
+            next_probe: state.and_then(|s| s.next_probe),
         })
     }
 
@@ -211,7 +268,10 @@ impl Core {
     /// as claimed. A Child that claimed after the reading still counts once
     /// it has ended, because the reading counted the issue it took.
     fn remaining(&self, project: &str, kind: Kind) -> usize {
-        let state = &self.projects[project];
+        // A disabled Project has no state and so no Demand.
+        let Some(state) = self.projects.get(project) else {
+            return 0;
+        };
         let unseen = self
             .children
             .iter()
@@ -225,17 +285,33 @@ impl Core {
         state.work.saturating_sub(unseen)
     }
 
+    /// A freed Slot may suit any Project with Demand, not only the one whose
+    /// Child ended. Name order is deterministic, not a fairness rule.
+    fn fill_all(&mut self) -> Vec<Action> {
+        let names: Vec<String> = self.projects.keys().cloned().collect();
+        names.iter().flat_map(|name| self.fill(name)).collect()
+    }
+
     fn fill(&mut self, project: &str) -> Vec<Action> {
         let mut actions = Vec::new();
-        while self.remaining(project, Kind::Work) > 0 {
-            let Some(slot) = (0..self.pool_size).find(|s| {
-                !self
-                    .children
-                    .iter()
-                    .any(|c| c.ended_at.is_none() && c.slot == *s)
-            }) else {
-                break;
-            };
+        // A lowered Pool can hold Children in Slots past its new size, so
+        // count them all rather than only looking for a free Slot below it.
+        while self.remaining(project, Kind::Work) > 0
+            && self
+                .children
+                .iter()
+                .filter(|c| c.ended_at.is_none())
+                .count()
+                < self.pool_size
+        {
+            let slot = (0..self.pool_size)
+                .find(|s| {
+                    !self
+                        .children
+                        .iter()
+                        .any(|c| c.ended_at.is_none() && c.slot == *s)
+                })
+                .expect("a free Slot exists while running Children number fewer than the Pool");
             let child = ChildId(self.next_child);
             self.next_child += 1;
             self.children.push(Child {
@@ -252,6 +328,12 @@ impl Core {
                 kind: Kind::Work,
                 slot,
             });
+            actions.push(Action::WriteEvent(Record::ChildStarted {
+                child,
+                project: project.to_string(),
+                kind: Kind::Work,
+                slot,
+            }));
         }
         actions
     }

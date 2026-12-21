@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use katabatic::schedule::{Action, ChildId, Config, Core, Demand, Event, ProjectConfig, Timer};
+use katabatic::schedule::{
+    Action, ChildId, Config, Core, Demand, Event, ProjectConfig, ProjectStatus, Record, Timer,
+};
 
 fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -83,6 +85,18 @@ fn after_a_reading_the_next_probe_is_timed_one_base_interval_on() {
         at: secs(70),
     }));
     assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(70)));
+}
+
+#[test]
+fn a_reading_stamped_near_the_end_of_time_times_the_next_probe_at_the_end_of_time() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(reading("alpha", Duration::MAX - secs(1), 0));
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: Duration::MAX,
+    }));
 }
 
 #[test]
@@ -195,6 +209,7 @@ fn a_child_claimed_after_a_reading_still_counts_once_it_has_ended() {
         at: secs(4),
     });
 
+    // Taken at 2 but delivered after the claim (3) and the end (4).
     let actions = core.handle(reading("alpha", secs(2), 1));
 
     assert_eq!(starts(&actions), vec![]);
@@ -311,4 +326,313 @@ fn a_claim_stamped_after_the_childs_end_is_ignored() {
     let actions = core.handle(reading("alpha", secs(5), 1));
 
     assert_eq!(starts(&actions).len(), 1);
+}
+
+#[test]
+fn a_raised_pool_size_starts_children_into_the_new_slots_when_the_configuration_is_taken_in() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 5));
+
+    let actions = core.handle(Event::Configured {
+        config: config(4, vec![project("alpha")]),
+        at: secs(2),
+    });
+
+    assert_eq!(
+        starts(&actions),
+        vec![("alpha".to_string(), 2), ("alpha".to_string(), 3)]
+    );
+    assert!(actions.contains(&Action::WriteEvent(Record::PoolResized { from: 2, to: 4 })));
+}
+
+#[test]
+fn a_lowered_pool_size_stops_no_child_and_starts_none_until_running_children_are_below_it() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let children = started(&core.handle(reading("alpha", secs(1), 10)));
+    let lowered = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(2),
+    });
+    assert_eq!(starts(&lowered), vec![]);
+    let mut end = |child, at| {
+        starts(&core.handle(Event::ChildEnded {
+            child,
+            at: secs(at),
+        }))
+    };
+
+    assert_eq!(end(children[0], 3), vec![]);
+    assert_eq!(end(children[1], 4), vec![]);
+    assert_eq!(end(children[2], 5).len(), 1);
+}
+
+#[test]
+fn a_disabled_project_is_never_probed_and_never_started_for() {
+    let disabled = ProjectConfig {
+        name: "beta".to_string(),
+        enabled: false,
+    };
+    let (mut core, boot) = Core::new(config(2, vec![disabled]), secs(0));
+    assert_eq!(boot, vec![]);
+
+    let read = core.handle(reading("beta", secs(1), 3));
+    let fired = core.handle(Event::TimerFired {
+        timer: Timer::Probe("beta".to_string()),
+        at: secs(61),
+    });
+
+    assert_eq!(read, vec![]);
+    assert_eq!(fired, vec![]);
+}
+
+#[test]
+fn each_started_child_is_followed_by_its_record() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(reading("alpha", secs(1), 1));
+
+    let Action::StartChild {
+        child,
+        project,
+        kind,
+        slot,
+    } = actions[0].clone()
+    else {
+        panic!("expected a start first, got {actions:?}");
+    };
+    assert_eq!(
+        actions[1],
+        Action::WriteEvent(Record::ChildStarted {
+            child,
+            project,
+            kind,
+            slot
+        })
+    );
+}
+
+#[test]
+fn another_projects_reading_does_not_forget_a_child_its_own_latest_reading_predates() {
+    let two = || config(4, vec![project("alpha"), project("beta")]);
+    let (mut core, _) = Core::new(two(), secs(0));
+    let b = started(&core.handle(reading("beta", secs(3), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        child: b,
+        at: secs(5),
+    });
+    core.handle(Event::ChildEnded {
+        child: b,
+        at: secs(6),
+    });
+    core.handle(reading("alpha", secs(10), 0));
+
+    let actions = core.handle(Event::Configured {
+        config: two(),
+        at: secs(11),
+    });
+
+    assert_eq!(starts(&actions), vec![]);
+}
+
+#[test]
+fn a_project_enabled_by_a_new_configuration_is_probed() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha"), project("beta")]),
+        at: secs(5),
+    });
+
+    assert_eq!(
+        actions,
+        vec![Action::Probe {
+            project: "beta".to_string()
+        }]
+    );
+}
+
+#[test]
+fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for() {
+    let disabled = ProjectConfig {
+        name: "alpha".to_string(),
+        enabled: false,
+    };
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 1));
+    let reconfigured = core.handle(Event::Configured {
+        config: config(4, vec![disabled]),
+        at: secs(2),
+    });
+
+    let read = core.handle(reading("alpha", secs(3), 5));
+    let fired = core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(61),
+    });
+
+    assert_eq!(starts(&reconfigured), vec![]);
+    assert_eq!(read, vec![]);
+    assert_eq!(fired, vec![]);
+}
+
+#[test]
+fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
+    let disabled = ProjectConfig {
+        name: "alpha".to_string(),
+        enabled: false,
+    };
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled]),
+        at: secs(2),
+    });
+
+    let actions = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(3),
+    });
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn a_disabled_project_reports_its_running_children_until_none_run() {
+    let disabled = ProjectConfig {
+        name: "alpha".to_string(),
+        enabled: false,
+    };
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled]),
+        at: secs(2),
+    });
+
+    assert_eq!(
+        core.status("alpha"),
+        Some(ProjectStatus {
+            running: 1,
+            next_probe: None
+        })
+    );
+
+    core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(3),
+    });
+
+    assert_eq!(core.status("alpha"), None);
+}
+
+#[test]
+fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing() {
+    let disabled = ProjectConfig {
+        name: "alpha".to_string(),
+        enabled: false,
+    };
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(3),
+    });
+    core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(4),
+    });
+    core.handle(reading("alpha", secs(10), 0));
+    core.handle(Event::Configured {
+        config: config(4, vec![disabled]),
+        at: secs(11),
+    });
+    core.handle(Event::Configured {
+        config: config(4, vec![project("alpha")]),
+        at: secs(12),
+    });
+
+    let late = core.handle(reading("alpha", secs(2), 1));
+
+    assert_eq!(starts(&late), vec![]);
+}
+
+#[test]
+fn a_reading_taken_before_the_core_started_starts_nothing() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(10));
+
+    let actions = core.handle(reading("alpha", secs(5), 1));
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn a_project_listed_twice_in_one_configuration_is_probed_once() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha"), project("beta"), project("beta")]),
+        at: secs(5),
+    });
+
+    assert_eq!(
+        actions,
+        vec![Action::Probe {
+            project: "beta".to_string()
+        }]
+    );
+}
+
+#[test]
+fn a_project_listed_twice_at_start_is_probed_once() {
+    let (_, actions) = Core::new(config(2, vec![project("alpha"), project("alpha")]), secs(0));
+
+    assert_eq!(
+        actions,
+        vec![Action::Probe {
+            project: "alpha".to_string()
+        }]
+    );
+}
+
+#[test]
+fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(Event::Configured {
+        config: config(
+            1,
+            vec![
+                ProjectConfig {
+                    name: "alpha".to_string(),
+                    enabled: false,
+                },
+                project("beta"),
+            ],
+        ),
+        at: secs(2),
+    });
+    let full = core.handle(reading("beta", secs(3), 3));
+    assert_eq!(starts(&full), vec![]);
+
+    let actions = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(4),
+    });
+
+    assert_eq!(starts(&actions), vec![("beta".to_string(), 0)]);
+}
+
+#[test]
+fn a_claim_delivered_after_a_later_reading_starts_the_child_the_reading_was_waiting_on() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    let waiting = core.handle(reading("alpha", secs(6), 1));
+    assert_eq!(starts(&waiting), vec![]);
+
+    let actions = core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(4),
+    });
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 1)]);
 }
