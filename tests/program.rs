@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -177,6 +177,20 @@ struct Build {
     dispatch: Option<serde_json::Value>,
     /// The Project's name, in place of `demo`.
     project: &'static str,
+    /// The Secrets file's contents and mode, in place of one without `DEMO_TOKEN` at 0600.
+    secrets: Option<(String, u32)>,
+    /// What stands at the Secrets file's path, in place of a file.
+    secrets_path: SecretsPath,
+    /// The rules the Project declares, each a list of alternative names, in place of the one rule
+    /// `DEMO_TOKEN`. Empty declares nothing, so only a bad Secrets file can hold the Project.
+    rules: Option<Vec<Vec<&'static str>>>,
+}
+
+#[derive(Clone, Copy)]
+enum SecretsPath {
+    File,
+    Absent,
+    Directory,
 }
 
 #[derive(Clone, Copy)]
@@ -205,6 +219,9 @@ impl Default for Build {
             probe: None,
             dispatch: None,
             project: "demo",
+            secrets: None,
+            secrets_path: SecretsPath::File,
+            rules: None,
         }
     }
 }
@@ -294,14 +311,29 @@ impl Build {
         .unwrap();
 
         let secrets = root.join("secrets");
-        let needs_credential = self.missing_credential || self.gate_first_probe;
-        if needs_credential {
-            let token = if self.gate_first_probe {
-                format!("DEMO_TOKEN={SECRET}\n")
-            } else {
-                String::new()
-            };
-            write_secrets(&secrets, &format!("OTHER=y\n{token}"));
+        let rules = self
+            .rules
+            .clone()
+            .unwrap_or_else(|| vec![vec!["DEMO_TOKEN"]]);
+        let needs_credential = self.missing_credential
+            || self.gate_first_probe
+            || !matches!(self.secrets_path, SecretsPath::File);
+        match self.secrets_path {
+            _ if !needs_credential => {}
+            SecretsPath::Absent => {}
+            SecretsPath::Directory => fs::create_dir(&secrets).unwrap(),
+            SecretsPath::File => {
+                let token = if self.gate_first_probe {
+                    format!("DEMO_TOKEN={SECRET}\n")
+                } else {
+                    String::new()
+                };
+                write_secrets(&secrets, &format!("OTHER=y\n{token}"));
+                if let Some((contents, mode)) = &self.secrets {
+                    write_secrets(&secrets, contents);
+                    fs::set_permissions(&secrets, fs::Permissions::from_mode(*mode)).unwrap();
+                }
+            }
         }
 
         let program = launcher.to_str().unwrap();
@@ -317,7 +349,7 @@ impl Build {
             },
             "katabatic": program,
             "projects": { self.project: {
-                "credentials": if needs_credential { vec![serde_json::json!({ "anyOf": ["DEMO_TOKEN"] })] } else { vec![] },
+                "credentials": if needs_credential { rules.iter().map(|any_of| json!({ "anyOf": any_of })).collect() } else { vec![] },
                 "driver": "claude",
                 "enabled": true,
                 "helperPrograms": [program],
@@ -564,7 +596,7 @@ fn a_project_with_a_missing_credential_starts_nothing_until_the_secrets_file_is_
     let out = run.stdout();
     assert!(
         out.lines()
-            .any(|l| l == "held project=demo cause=credentials"),
+            .any(|l| l == "held project=demo cause=credentials need=DEMO_TOKEN"),
         "{out:?}"
     );
     assert_eq!(out.matches("held project=demo").count(), 1, "{out:?}");
@@ -579,6 +611,143 @@ fn a_project_with_a_missing_credential_starts_nothing_until_the_secrets_file_is_
             .any(|l| l == "hold-ended project=demo cause=credentials"),
         "{out:?}"
     );
+}
+
+#[test]
+fn a_secrets_file_readable_by_other_is_named_with_that_problem_and_no_value() {
+    let run = Build {
+        work_demand: 1,
+        missing_credential: true,
+        secrets: Some((format!("DEMO_TOKEN={SECRET}\n"), 0o644)),
+        ..Build::default()
+    }
+    .start("readable-by-other");
+
+    let out = run.wait_for_output("held ");
+    let want = format!(
+        "held project=demo cause=credentials need=DEMO_TOKEN file={} problem=readable-by-other",
+        run.root.join("secrets").display()
+    );
+    assert!(out.lines().any(|l| l == want), "{want}\n{out:?}");
+    assert!(!out.contains(SECRET), "{out:?}");
+    assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
+}
+
+#[test]
+fn a_secrets_file_that_was_never_created_is_named_as_absent() {
+    let run = Build {
+        work_demand: 1,
+        missing_credential: true,
+        secrets_path: SecretsPath::Absent,
+        ..Build::default()
+    }
+    .start("absent");
+
+    let out = run.wait_for_output("held ");
+    let want = format!(
+        "held project=demo cause=credentials need=DEMO_TOKEN file={} problem=absent",
+        run.root.join("secrets").display()
+    );
+    assert!(out.lines().any(|l| l == want), "{want}\n{out:?}");
+}
+
+#[test]
+fn a_secrets_path_that_cannot_be_read_as_a_file_is_named_as_unreadable() {
+    let run = Build {
+        work_demand: 1,
+        missing_credential: true,
+        secrets_path: SecretsPath::Directory,
+        ..Build::default()
+    }
+    .start("unreadable");
+
+    let out = run.wait_for_output("held ");
+    let want = format!(
+        "held project=demo cause=credentials need=DEMO_TOKEN file={} problem=unreadable",
+        run.root.join("secrets").display()
+    );
+    assert!(out.lines().any(|l| l == want), "{want}\n{out:?}");
+}
+
+#[test]
+fn an_unmet_rule_is_named_with_its_alternatives_together_and_no_value() {
+    let run = Build {
+        work_demand: 1,
+        missing_credential: true,
+        rules: Some(vec![vec!["DEMO_TOKEN", "DEMO_KEY"]]),
+        secrets: Some((format!("UNRELATED={SECRET}\n"), 0o600)),
+        ..Build::default()
+    }
+    .start("unmet-rule");
+
+    let out = run.wait_for_output("held ");
+    assert!(
+        out.lines()
+            .any(|l| l == "held project=demo cause=credentials need=DEMO_TOKEN|DEMO_KEY"),
+        "{out:?}"
+    );
+    assert!(!out.contains(SECRET), "{out:?}");
+    assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
+}
+
+#[test]
+fn two_unmet_rules_are_two_need_fields_and_no_value() {
+    let run = Build {
+        work_demand: 1,
+        missing_credential: true,
+        rules: Some(vec![vec!["DEMO_TOKEN"], vec!["OTHER_TOKEN"]]),
+        secrets: Some((format!("UNRELATED={SECRET}\n"), 0o600)),
+        ..Build::default()
+    }
+    .start("two-rules");
+
+    let out = run.wait_for_output("held ");
+    assert!(
+        out.lines()
+            .any(|l| l == "held project=demo cause=credentials need=DEMO_TOKEN need=OTHER_TOKEN"),
+        "{out:?}"
+    );
+    assert!(!out.contains(SECRET), "{out:?}");
+    assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
+}
+
+#[test]
+fn a_bad_secrets_file_alone_holds_a_project_that_declares_no_credentials() {
+    let run = Build {
+        work_demand: 1,
+        rules: Some(vec![]),
+        secrets_path: SecretsPath::Absent,
+        ..Build::default()
+    }
+    .start("files-only");
+
+    let out = run.wait_for_output("held ");
+    let want = format!(
+        "held project=demo cause=credentials file={} problem=absent",
+        run.root.join("secrets").display()
+    );
+    assert!(out.lines().any(|l| l == want), "{want}\n{out:?}");
+}
+
+#[test]
+fn a_malformed_secrets_file_is_named_with_its_line_number_and_never_the_line() {
+    let run = Build {
+        work_demand: 1,
+        missing_credential: true,
+        secrets: Some((format!("OTHER=y\nno equals here {SECRET}\n"), 0o600)),
+        ..Build::default()
+    }
+    .start("malformed");
+
+    let out = run.wait_for_output("held ");
+    let want = format!(
+        "held project=demo cause=credentials need=DEMO_TOKEN file={} problem=malformed line=2",
+        run.root.join("secrets").display()
+    );
+    assert!(out.lines().any(|l| l == want), "{want}\n{out:?}");
+    assert!(!out.contains(SECRET), "{out:?}");
+    assert!(!out.contains("no equals here"), "{out:?}");
+    assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
 }
 
 #[test]
@@ -604,7 +773,7 @@ fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts
     let out = run.stdout();
     assert!(
         out.lines()
-            .any(|l| l == "held project=demo cause=credentials"),
+            .any(|l| l == "held project=demo cause=credentials need=DEMO_TOKEN"),
         "{out:?}"
     );
     assert_eq!(out.matches("held project=demo").count(), 1, "{out:?}");
@@ -1022,7 +1191,7 @@ fn a_project_name_that_needs_quoting_is_quoted_on_the_hold_lines() {
     let out = run.wait_for_output("held ");
     assert!(
         out.lines()
-            .any(|l| l == r#"held project="my app" cause=credentials"#),
+            .any(|l| l == r#"held project="my app" cause=credentials need=DEMO_TOKEN"#),
         "{out:?}"
     );
 
