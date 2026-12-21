@@ -11,3 +11,4 @@ harness.env
 
 .direnv/
 target/
+.claude/
