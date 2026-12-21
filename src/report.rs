@@ -26,6 +26,7 @@ pub enum Record {
     Settled {
         issue: String,
         outcome: Option<Outcome>,
+        note: Option<NoteClass>,
         pr_url: Option<String>,
         record_id: Option<String>,
     },
@@ -62,6 +63,13 @@ pub enum Outcome {
     Recoverable,
 }
 
+/// What a settled record's note says about why the issue was given up on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteClass {
+    BudgetExhausted,
+    LimitGiveUp,
+}
+
 #[derive(Deserialize)]
 struct Line {
     v: u64,
@@ -70,6 +78,7 @@ struct Line {
     phase: Option<String>,
     pass_log: Option<String>,
     state: Option<String>,
+    note: Option<String>,
     pr_url: Option<String>,
     run_url: Option<String>,
     record_id: Option<String>,
@@ -94,6 +103,7 @@ pub fn decode(line: &str) -> Option<Record> {
         "settled" => Some(Record::Settled {
             issue: line.issue?,
             outcome: line.state.as_deref().and_then(outcome),
+            note: line.note.as_deref().and_then(note_class),
             pr_url: line.pr_url,
             record_id: line.record_id,
         }),
@@ -121,5 +131,20 @@ fn outcome(state: &str) -> Option<Outcome> {
         "ambiguous" => Some(Outcome::Ambiguous),
         "recoverable" => Some(Outcome::Recoverable),
         _ => None,
+    }
+}
+
+/// By prefix, since the text after it is free-form. Both prefixes are
+/// spindrift's: `budget-exhausted:` from settle/pr_lander.go, and
+/// `limit-exhausted:` from `ErrLimitExhausted` wrapped with `%w: ` in
+/// dispatch/retry.go and carried to the note by `FailureNote`
+/// (dispatch/result.go). A clipped note keeps its start, so the prefix survives.
+fn note_class(note: &str) -> Option<NoteClass> {
+    if note.starts_with("budget-exhausted:") {
+        Some(NoteClass::BudgetExhausted)
+    } else if note.starts_with("limit-exhausted:") {
+        Some(NoteClass::LimitGiveUp)
+    } else {
+        None
     }
 }

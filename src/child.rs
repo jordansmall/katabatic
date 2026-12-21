@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::launch::{self, Host, Project, Report, Run};
 use crate::report::{self, Record};
-pub use crate::report::{Event, Outcome};
+pub use crate::report::{Event, NoteClass, Outcome};
 use crate::secrets::FileProblem;
 
 /// Keeps names unique when the wall clock repeats a stamp (it can step back).
@@ -216,10 +216,12 @@ pub fn start(
                 Some(Record::Settled {
                     issue,
                     outcome,
+                    note,
                     pr_url,
                     record_id,
                 }) if claim.as_ref().is_some_and(|c| c.issue == issue) => {
                     settled = Some(Settled {
+                        note,
                         outcome,
                         pr_url,
                         record_id,
@@ -262,7 +264,10 @@ pub fn start(
             pr_url: settled.as_ref().and_then(|s| s.pr_url.clone()),
             child_log,
             pass_logs,
-            outcome: settled.and_then(|s| s.outcome),
+            settle: settled.map(|s| Settle {
+                outcome: s.outcome,
+                note: s.note,
+            }),
         }));
     });
     Ok(())
@@ -275,6 +280,7 @@ struct Claim {
 }
 
 struct Settled {
+    note: Option<NoteClass>,
     outcome: Option<Outcome>,
     pr_url: Option<String>,
     record_id: Option<String>,
@@ -298,8 +304,16 @@ pub struct End {
     pub child_log: PathBuf,
     /// Every Pass log the Child's Boxes announced, in order, as absolute paths.
     pub pass_logs: Vec<PathBuf>,
-    /// What the Child's own settled record said; never inferred from the exit.
+    /// What the Child's own settled record for the claimed issue said; never
+    /// inferred from the exit. `None` when no such record arrived.
+    pub settle: Option<Settle>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settle {
+    /// `None` for a state this reader does not know.
     pub outcome: Option<Outcome>,
+    pub note: Option<NoteClass>,
 }
 
 /// Why a Child ended without a claim.
