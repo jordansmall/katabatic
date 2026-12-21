@@ -15,6 +15,9 @@ use serde_json::json;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// The value of the credential the fixture puts in its Secrets file.
+const SECRET: &str = "s3cr3t-credential-value";
+
 fn stand_in() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let path = exe
@@ -170,6 +173,8 @@ struct Build {
     gate_first_probe: bool,
     /// Every probe runs the stand-in with this environment, in place of answering with the counts.
     probe: Option<serde_json::Value>,
+    /// Every dispatch Child runs with this environment, in place of claiming and waiting.
+    dispatch: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -196,6 +201,7 @@ impl Default for Build {
             claim_during_probe: false,
             gate_first_probe: false,
             probe: None,
+            dispatch: None,
         }
     }
 }
@@ -241,6 +247,7 @@ impl Build {
         } else {
             json!([child])
         };
+        let dispatch = self.dispatch.as_ref().map_or(dispatch, |env| json!([env]));
         let (demand_runs, dispatch) = if self.claim_during_probe {
             let taken = demand.replace(r#""work":{"ready":1}"#, r#""work":{"ready":0}"#);
             (
@@ -287,9 +294,9 @@ impl Build {
         let needs_credential = self.missing_credential || self.gate_first_probe;
         if needs_credential {
             let token = if self.gate_first_probe {
-                "DEMO_TOKEN=x\n"
+                format!("DEMO_TOKEN={SECRET}\n")
             } else {
-                ""
+                String::new()
             };
             write_secrets(&secrets, &format!("OTHER=y\n{token}"));
         }
@@ -935,4 +942,139 @@ fn a_claim_is_printed_with_its_issue_pass_log_and_time_since_the_start() {
         "{line:?}"
     );
     assert_eq!(out.matches("claimed ").count(), 1, "{out:?}");
+}
+
+#[test]
+fn a_child_that_claims_and_settles_has_an_end_line_with_its_issue_outcome_and_logs() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete","pr_url":"https://example.test/pr/9"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
+        ..Build::default()
+    }
+    .start("end-line");
+
+    let out = run.wait_for_output("child-ended ");
+    let line = out.lines().find(|l| l.starts_with("child-ended ")).unwrap();
+    let words: Vec<&str> = line.split(' ').collect();
+    assert!(words[1].starts_with("child="), "{line:?}");
+    assert_eq!(
+        &words[2..7],
+        [
+            "project=demo",
+            "issue=1",
+            "exit=exited",
+            "code=0",
+            "outcome=complete"
+        ],
+        "{line:?}"
+    );
+    assert_eq!(words[7], "pr=https://example.test/pr/9", "{line:?}");
+    let log = words[8].strip_prefix("log=").unwrap();
+    assert!(
+        Path::new(log).is_absolute() && Path::new(log).is_file(),
+        "{line:?}"
+    );
+    let pass = words[9].strip_prefix("pass-logs=").unwrap();
+    assert!(
+        Path::new(pass).is_absolute() && pass.ends_with("/pass-1.log"),
+        "{line:?}"
+    );
+    assert_eq!(&words[10..], ["stopped-on-request=false"], "{line:?}");
+}
+
+#[test]
+fn a_child_that_exits_without_a_claim_has_an_end_line_with_its_reason_and_no_issue() {
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_EXIT": "2" })),
+        ..Build::default()
+    }
+    .start("end-no-claim");
+
+    let out = run.wait_for_output("child-ended ");
+    let line = out.lines().find(|l| l.starts_with("child-ended ")).unwrap();
+    assert!(
+        line.contains(" exit=exited code=2 reason=nothing-to-do log="),
+        "{line:?}"
+    );
+    for absent in [" issue=", " outcome=", " note=", " pr=", " pass-logs="] {
+        assert!(!line.contains(absent), "{line:?}");
+    }
+}
+
+/// Runs the stop scenario of the tests above, with `requests` signals sent, and returns the
+/// `child-ended` lines printed by the time the program has exited.
+fn end_lines_after_stopping(label: &str, signals: Signals, requests: u32) -> (String, Vec<String>) {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 3,
+        signals: Some(signals),
+        ..Build::default()
+    }
+    .start(label);
+    run.wait_for("the Child's claim", |log| {
+        log.iter()
+            .position(|l| l.starts_with("start dispatch"))
+            .is_some_and(|i| log[i..].iter().any(|l| l.starts_with("report ")))
+    });
+    for sent in 0..requests {
+        run.signal_program("TERM");
+        if sent + 1 < requests {
+            run.wait_for("the drain", |log| {
+                log.iter().any(|l| l.starts_with("signal TERM "))
+            });
+            thread::sleep(Duration::from_millis(300));
+        }
+    }
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    let out = run.stdout();
+    let ends = out
+        .lines()
+        .filter(|l| l.starts_with("child-ended "))
+        .map(String::from)
+        .collect();
+    (out, ends)
+}
+
+#[test]
+fn a_child_that_ends_while_the_program_stops_has_an_end_line_saying_whether_it_was_aborted() {
+    let (out, ends) = end_lines_after_stopping("stop-end-drain", Signals::ExitOn(1), 1);
+    assert_eq!(ends.len(), 1, "{out:?}");
+    assert!(ends[0].ends_with(" stopped-on-request=false"), "{out:?}");
+    let stopping = out.lines().position(|l| l == "stopping").unwrap();
+    let ended = out
+        .lines()
+        .position(|l| l.starts_with("child-ended "))
+        .unwrap();
+    assert!(stopping < ended, "{out:?}");
+
+    let (out, ends) = end_lines_after_stopping("stop-end-abort", Signals::ExitOn(2), 2);
+    assert_eq!(ends.len(), 1, "{out:?}");
+    assert!(ends[0].ends_with(" stopped-on-request=true"), "{out:?}");
+}
+
+#[test]
+fn no_line_printed_while_probing_claiming_and_ending_holds_a_credential_value() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        gate_first_probe: true,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n") })),
+        ..Build::default()
+    }
+    .start("no-credential");
+    run.release_probe();
+
+    let out = run.wait_for_output("child-ended ");
+    for prefix in ["demand ", "child-started ", "claimed "] {
+        assert!(out.lines().any(|l| l.starts_with(prefix)), "{out:?}");
+    }
+    assert!(!out.contains(SECRET), "{out:?}");
+    assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
 }
