@@ -61,7 +61,14 @@ pub struct Project {
     pub helper_programs: Vec<PathBuf>,
     pub settings: BTreeMap<String, String>,
     pub issue_tracker: IssueTracker,
-    pub credential_names: Vec<String>,
+    pub credentials: Vec<CredentialRule>,
+}
+
+/// One credential need; any one of the alternatives meets it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CredentialRule {
+    pub any_of: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -237,9 +244,13 @@ impl Project {
         for helper in &self.helper_programs {
             program("helperPrograms", helper)?;
         }
+        if self.credentials.iter().any(|rule| rule.any_of.is_empty()) {
+            return Err("credential rule with no alternatives can never be met".into());
+        }
         if let Some(bad) = self
-            .credential_names
+            .credentials
             .iter()
+            .flat_map(|rule| &rule.any_of)
             .find(|n| launch::bad_credential_name(n))
         {
             return Err(format!(
@@ -260,11 +271,7 @@ impl Project {
                 .iter()
                 .map(|p| program_dir(p))
                 .collect(),
-            credentials: self
-                .credential_names
-                .iter()
-                .map(|name| vec![name.clone()])
-                .collect(),
+            credentials: self.credentials.iter().map(|r| r.any_of.clone()).collect(),
             secrets_file: None,
         }
     }

@@ -540,9 +540,11 @@ in
         check '.projects.demo.settings.REPO_SLUG == "example/demo"'
         check '.projects.demo.settings.ISSUE_TRACKER == "github"'
         check '.projects.demo.issueTracker == {name: "github", scope: "example/demo", route: ""}'
-        # The default claude Driver's one rule and the first-party backend rows
-        # the module registers; the default Consumer declares no Connector.
-        check '.projects.demo.credentialNames == ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "FORGEJO_TOKEN", "GH_TOKEN"]'
+        # The default claude Driver's one rule, alternatives kept together, then
+        # the backend the harness uses as tracker and forge (GitHub). Forgejo is
+        # registered but unused, so its credential is not needed.
+        check '.projects.demo.credentials == [{anyOf: ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]}, {anyOf: ["GH_TOKEN"]}]'
+        check '.projects.demo | has("credentialNames") | not'
         launcher=$(jq -r .projects.demo.launcher "$d")
         [ -x "$launcher" ] || { echo "launcher $launcher is not an executable" >&2; exit 1; }
         touch $out
@@ -934,6 +936,8 @@ in
             drivers.fixturedriver = { };
             defaultDriver = "fixturedriver";
           };
+          # A backend's credential is needed only when the harness uses it.
+          issues.tracker = "fixturetracker";
         }
       );
     in
@@ -947,10 +951,13 @@ in
         check() { jq -e "$1" "$d" >/dev/null || { echo "description.json: expected $1" >&2; cat "$d" >&2; exit 1; }; }
         check '.projects.demo.driver == "fixturedriver"'
         # The Driver credential the Consumer's own Driver row declares.
-        check '.projects.demo.credentialNames | index("OPENCODE_AUTH_CONTENT") != null'
-        # The Connector row credential the Consumer's own Connector declares.
-        check '.projects.demo.credentialNames | index("FIXTURETRACKER_TOKEN") != null'
-        check '.projects.demo.credentialNames | . == (sort | unique)'
+        check '.projects.demo.credentials | any(. == {anyOf: ["OPENCODE_AUTH_CONTENT"]})'
+        # The Connector row credential the Consumer's own Connector declares,
+        # needed because the Project uses it as its Issue Tracker.
+        check '.projects.demo.credentials | any(. == {anyOf: ["FIXTURETRACKER_TOKEN"]})'
+        check '.projects.demo.credentials | any(. == {anyOf: ["GH_TOKEN"]})'
+        check '[.projects.demo.credentials[].anyOf[]] | index("FORGEJO_TOKEN") == null'
+        check '.projects.demo.credentials | length == (unique | length)'
         touch $out
       '';
 }
