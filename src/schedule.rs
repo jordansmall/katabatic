@@ -19,6 +19,7 @@ pub struct Config {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Research,
     Work,
 }
 
@@ -27,6 +28,7 @@ pub struct ChildId(pub u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Demand {
+    pub research: usize,
     pub work: usize,
 }
 
@@ -113,6 +115,7 @@ pub enum Action {
 
 #[derive(Default)]
 struct ProjectState {
+    research: usize,
     work: usize,
     read_at: Duration,
     next_probe: Option<Duration>,
@@ -207,6 +210,7 @@ impl Core {
                     return Vec::new();
                 }
                 let next = at.saturating_add(self.base_interval);
+                state.research = demand.research;
                 state.work = demand.work;
                 state.read_at = at;
                 state.next_probe = Some(next);
@@ -324,9 +328,10 @@ impl Core {
             .count()
     }
 
-    /// The latest reading's count less the Children it could not have seen
-    /// as claimed. A Child that claimed after the reading still counts once
-    /// it has ended, because the reading counted the issue it took.
+    /// The latest reading's count of `kind` less the Children of that kind it
+    /// could not have seen as claimed. A Child that claimed after the reading
+    /// still counts once it has ended, because the reading counted the issue
+    /// it took.
     fn remaining(&self, project: &str, kind: Kind) -> usize {
         // A disabled Project has no state and so no Demand.
         let Some(state) = self.projects.get(project) else {
@@ -342,7 +347,11 @@ impl Core {
                     .is_none_or(|t| t > state.read_at)
             })
             .count();
-        state.work.saturating_sub(unseen)
+        let count = match kind {
+            Kind::Research => state.research,
+            Kind::Work => state.work,
+        };
+        count.saturating_sub(unseen)
     }
 
     /// A freed Slot may suit any Project with Demand, not only the one whose
@@ -352,12 +361,27 @@ impl Core {
         names.iter().flat_map(|name| self.fill(name, at)).collect()
     }
 
+    /// Research first, but only while no research Child of the Project runs;
+    /// otherwise work. `None` when neither kind has Demand left.
+    fn next_kind(&self, project: &str) -> Option<Kind> {
+        let researching = self
+            .children
+            .iter()
+            .any(|c| c.project == project && c.kind == Kind::Research && c.ended_at.is_none());
+        if !researching && self.remaining(project, Kind::Research) > 0 {
+            Some(Kind::Research)
+        } else if self.remaining(project, Kind::Work) > 0 {
+            Some(Kind::Work)
+        } else {
+            None
+        }
+    }
+
     fn fill(&mut self, project: &str, at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
         // A lowered Pool can hold Children in Slots past its new size, so
         // count them all rather than only looking for a free Slot below it.
         while self.starting.is_none()
-            && self.remaining(project, Kind::Work) > 0
             && self
                 .children
                 .iter()
@@ -365,6 +389,9 @@ impl Core {
                 .count()
                 < self.pool_size
         {
+            let Some(kind) = self.next_kind(project) else {
+                break;
+            };
             let slot = (0..self.pool_size)
                 .find(|s| {
                     !self
@@ -379,7 +406,7 @@ impl Core {
             self.children.push(Child {
                 id: child,
                 project: project.to_string(),
-                kind: Kind::Work,
+                kind,
                 slot,
                 claimed_at: None,
                 ended_at: None,
@@ -387,13 +414,13 @@ impl Core {
             actions.push(Action::StartChild {
                 child,
                 project: project.to_string(),
-                kind: Kind::Work,
+                kind,
                 slot,
             });
             actions.push(Action::WriteEvent(Record::ChildStarted {
                 child,
                 project: project.to_string(),
-                kind: Kind::Work,
+                kind,
                 slot,
             }));
             actions.push(Action::SetTimer {
