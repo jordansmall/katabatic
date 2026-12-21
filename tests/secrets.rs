@@ -108,6 +108,7 @@ impl Fixture {
             Run {
                 args: vec![],
                 time_limit,
+                output: None,
             },
             tx,
         )
@@ -129,6 +130,7 @@ impl Fixture {
             Run {
                 args: vec![],
                 time_limit: Duration::from_secs(30),
+                output: None,
             },
             tx,
         )
@@ -496,6 +498,7 @@ fn a_bad_credential_name_is_refused_and_nothing_starts() {
             Run {
                 args: vec![],
                 time_limit: Duration::from_secs(30),
+                output: None,
             },
             tx,
         )

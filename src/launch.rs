@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -45,6 +46,8 @@ pub struct Run {
     pub args: Vec<String>,
     /// A limit too large for `Instant` to represent (e.g. `Duration::MAX`) means no limit.
     pub time_limit: Duration,
+    /// File name in the state directory that receives the launcher's stdout and stderr; discarded when `None`.
+    pub output: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,7 +71,7 @@ pub enum Report {
 }
 
 pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) -> io::Result<()> {
-    validate(host, project)?;
+    validate(host, project, &run)?;
     let credentials = match credentials(host, project) {
         Ok(credentials) => credentials,
         Err(Hold { missing, files }) => {
@@ -82,19 +85,42 @@ pub fn start(host: &Host, project: &Project, run: Run, reports: Sender<Report>) 
     };
     let env = launcher_env(host, project, credentials)?;
     let state_dir = ensure_state_dir(host, &project.name)?;
+    let output_path = run.output.as_ref().map(|name| state_dir.join(name));
+    let (stdout, stderr) = match &output_path {
+        Some(path) => {
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                // Kept output can hold Issue Tracker error text.
+                .mode(0o600)
+                .open(path)?;
+            // One description for both streams, so their writes share an offset.
+            (Stdio::from(file.try_clone()?), Stdio::from(file))
+        }
+        None => (Stdio::null(), Stdio::null()),
+    };
 
-    let mut child = Command::new(&project.launcher)
+    let spawned = Command::new(&project.launcher)
         .args(&run.args)
         .current_dir(&state_dir)
         .env_clear()
         .envs(&env)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        // Launcher output is deliberately discarded until Child logs exist (a later ticket).
-        .stderr(Stdio::null())
+        // Launcher output is discarded unless the run names a file to capture it in.
+        .stdout(stdout)
+        .stderr(stderr)
         // Own process group, so a timeout can end the launcher's descendants too.
         .process_group(0)
-        .spawn()?;
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            if let Some(path) = &output_path {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
+        }
+    };
 
     let name = project.name.clone();
     let time_limit = run.time_limit;
@@ -152,10 +178,17 @@ fn bad_var_name(name: &str) -> bool {
     name.is_empty() || name.contains(['=', '\0']) || BASE_VARS.contains(&name)
 }
 
-fn validate(host: &Host, project: &Project) -> io::Result<()> {
+fn validate(host: &Host, project: &Project, run: &Run) -> io::Result<()> {
     let name = &project.name;
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
         return Err(invalid("project name must be a single safe path component"));
+    }
+    if let Some(output) = &run.output
+        && (!output.starts_with("katabatic-") || output.contains(['/', '\0']))
+    {
+        return Err(invalid(
+            "output must be a single path component starting katabatic-",
+        ));
     }
     if !project.launcher.is_absolute() {
         return Err(invalid("launcher must be an absolute path"));
@@ -310,13 +343,17 @@ struct Stamp {
     created_at_unix: u64,
 }
 
+/// Where the Project's state directory lives; nothing is created.
+pub fn state_dir(host: &Host, name: &str) -> PathBuf {
+    host.state_root.join("projects").join(name)
+}
+
 /// Creates the state directory on first need and stamps it. A directory that
 /// already exists is left alone, stamp or not: an unstamped existing directory
 /// is how lost history stays distinguishable from a fresh start.
 fn ensure_state_dir(host: &Host, name: &str) -> io::Result<PathBuf> {
-    let projects = host.state_root.join("projects");
-    fs::create_dir_all(&projects)?;
-    let dir = projects.join(name);
+    let dir = state_dir(host, name);
+    fs::create_dir_all(dir.parent().expect("a state directory has a parent"))?;
     match fs::create_dir(&dir) {
         Ok(()) => {
             let stamp = Stamp {

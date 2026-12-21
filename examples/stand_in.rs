@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process;
 use std::time::Duration;
@@ -42,6 +43,30 @@ fn main() {
     let tmp = format!("{record_path}.tmp");
     fs::write(&tmp, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
     fs::rename(&tmp, &record_path).unwrap();
+
+    if let Ok(path) = env::var("STAND_IN_STARTS") {
+        let mut starts = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(starts, "{}", process::id()).unwrap();
+    }
+
+    if let Ok(text) = env::var("STAND_IN_STDOUT") {
+        print!("{text}");
+        io::stdout().flush().unwrap();
+    }
+
+    if let Ok(text) = env::var("STAND_IN_STDERR") {
+        eprint!("{text}");
+    }
+
+    if let Ok(path) = env::var("STAND_IN_WAIT_FOR") {
+        while !Path::new(&path).exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     if env::var("STAND_IN_HANG").as_deref() == Ok("1") {
         loop {
