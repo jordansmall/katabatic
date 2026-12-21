@@ -19,6 +19,7 @@ fn config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
     Config {
         pool_size,
         base_interval: secs(60),
+        turn_bound: secs(120),
         projects,
     }
 }
@@ -147,8 +148,11 @@ fn a_child_started_and_not_yet_claimed_counts_against_the_pool() {
         core.handle(Event::ChildStarted { child, at: secs(3) });
     }
 
-    // Demand beyond the two unclaimed Children remains, so only the full Pool holds it back.
-    let actions = core.handle(reading("alpha", secs(61), 5));
+    // The second Child's turn has expired, so only the full Pool can hold the next start back.
+    core.handle(turn_timer(second, 122));
+
+    // Demand beyond the two started Children remains.
+    let actions = core.handle(reading("alpha", secs(130), 5));
 
     assert_eq!(starts(&actions), vec![]);
     assert_eq!(core.status("alpha").unwrap().running, 2);
@@ -729,4 +733,129 @@ fn a_claimed_child_exiting_while_another_holds_the_turn_starts_nothing() {
 
     assert_eq!(started(&actions), vec![]);
     assert_eq!(core.starting_turn(), Some(second));
+}
+
+#[test]
+fn each_start_sets_a_turn_timer_one_bound_after_its_start() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(reading("alpha", secs(10), 3));
+    let first = started(&actions)[0];
+    let next = core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(20),
+    });
+    let second = started(&next)[0];
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Turn(first),
+        at: secs(130),
+    }));
+    assert!(next.contains(&Action::SetTimer {
+        timer: Timer::Turn(second),
+        at: secs(140),
+    }));
+}
+
+fn turn_timer(child: ChildId, at: u64) -> Event {
+    Event::TimerFired {
+        timer: Timer::Turn(child),
+        at: secs(at),
+    }
+}
+
+#[test]
+fn a_child_that_neither_claims_nor_exits_within_the_bound_loses_the_turn_and_keeps_its_slot() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
+
+    let actions = core.handle(turn_timer(first, 130));
+
+    let next = started(&actions);
+    assert_eq!(next.len(), 1);
+    assert_ne!(next[0], first);
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 1)]);
+    assert_eq!(core.starting_turn(), Some(next[0]));
+    assert_eq!(core.status("alpha").unwrap().running, 2);
+}
+
+#[test]
+fn an_expired_turn_is_recorded_once_for_the_child() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
+
+    let actions = core.handle(turn_timer(first, 130));
+    let refired = core.handle(turn_timer(first, 131));
+
+    assert!(actions.contains(&Action::WriteEvent(Record::TurnExpired { child: first })));
+    assert_eq!(refired, vec![]);
+}
+
+#[test]
+fn a_turn_timer_firing_after_its_child_claimed_does_nothing() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
+    let second = started(&core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(20),
+    }))[0];
+
+    let stale = core.handle(turn_timer(first, 130));
+
+    assert_eq!(stale, vec![]);
+    assert_eq!(core.starting_turn(), Some(second));
+}
+
+#[test]
+fn a_child_whose_turn_expired_and_who_then_claims_or_exits_does_not_end_the_next_turn() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(10), 4)))[0];
+    let second = started(&core.handle(turn_timer(first, 130)))[0];
+
+    let claimed = core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(140),
+    });
+    assert_eq!(started(&claimed), vec![]);
+    assert_eq!(core.starting_turn(), Some(second));
+
+    let ended = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(150),
+    });
+    assert_eq!(started(&ended), vec![]);
+    assert_eq!(core.starting_turn(), Some(second));
+}
+
+#[test]
+fn a_claim_frees_the_turn_with_the_next_start_in_the_same_actions_and_no_timer_needed() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
+
+    let actions = core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(11),
+    });
+
+    assert_eq!(started(&actions).len(), 1);
+}
+
+#[test]
+fn a_turn_bound_taken_in_by_a_new_configuration_times_the_next_start() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::Configured {
+        config: Config {
+            turn_bound: secs(30),
+            ..config(2, vec![project("alpha")])
+        },
+        at: secs(5),
+    });
+
+    let actions = core.handle(reading("alpha", secs(10), 1));
+
+    let child = started(&actions)[0];
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Turn(child),
+        at: secs(40),
+    }));
 }

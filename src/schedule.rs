@@ -12,6 +12,8 @@ pub struct ProjectConfig {
 pub struct Config {
     pub pool_size: usize,
     pub base_interval: Duration,
+    /// How long a Child may hold the starting turn before it passes on.
+    pub turn_bound: Duration,
     pub projects: Vec<ProjectConfig>,
 }
 
@@ -31,6 +33,7 @@ pub struct Demand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Timer {
     Probe(String),
+    Turn(ChildId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +79,9 @@ pub enum Record {
         kind: Kind,
         slot: usize,
     },
+    TurnExpired {
+        child: ChildId,
+    },
     PoolResized {
         from: usize,
         to: usize,
@@ -118,6 +124,7 @@ struct Child {
 
 pub struct Core {
     base_interval: Duration,
+    turn_bound: Duration,
     pool_size: usize,
     children: Vec<Child>,
     projects: BTreeMap<String, ProjectState>,
@@ -130,6 +137,7 @@ impl Core {
     pub fn new(config: Config, at: Duration) -> (Core, Vec<Action>) {
         let mut core = Core {
             base_interval: config.base_interval,
+            turn_bound: config.turn_bound,
             pool_size: config.pool_size,
             children: Vec::new(),
             projects: BTreeMap::new(),
@@ -172,13 +180,14 @@ impl Core {
                     self.pool_size = config.pool_size;
                 }
                 self.base_interval = config.base_interval;
+                self.turn_bound = config.turn_bound;
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 // Running Children of a removed Project still hold their Slots.
                 self.children
                     .retain(|c| c.ended_at.is_none() || self.projects.contains_key(&c.project));
                 actions.extend(self.enable(&config.projects, at));
-                actions.extend(self.fill_all());
+                actions.extend(self.fill_all(at));
                 actions
             }
             Event::Reading {
@@ -203,7 +212,7 @@ impl Core {
                         || c.ended_at.is_none()
                         || c.claimed_at.or(c.ended_at).is_some_and(|t| t > at)
                 });
-                let mut actions = self.fill(&project);
+                let mut actions = self.fill(&project, at);
                 actions.push(Action::SetTimer {
                     timer: Timer::Probe(project),
                     at: next,
@@ -223,7 +232,7 @@ impl Core {
                         c.claimed_at.get_or_insert(at);
                     }
                 }
-                self.fill_all()
+                self.fill_all(at)
             }
             Event::ChildEnded { child, at } => {
                 let Some(c) = self.children.iter_mut().find(|c| c.id == child) else {
@@ -237,7 +246,7 @@ impl Core {
                 let projects = &self.projects;
                 self.children
                     .retain(|c| c.ended_at.is_none() || projects.contains_key(&c.project));
-                self.fill_all()
+                self.fill_all(at)
             }
             Event::TimerFired {
                 timer: Timer::Probe(project),
@@ -251,6 +260,20 @@ impl Core {
                 }
                 _ => Vec::new(),
             },
+            Event::TimerFired {
+                timer: Timer::Turn(child),
+                at,
+            } => {
+                // The core cannot cancel a timer it set, so the holder's timer
+                // still fires after it claimed or exited, or after a later turn began.
+                if self.starting != Some(child) {
+                    return Vec::new();
+                }
+                self.starting = None;
+                let mut actions = vec![Action::WriteEvent(Record::TurnExpired { child })];
+                actions.extend(self.fill_all(at));
+                actions
+            }
         }
     }
 
@@ -301,12 +324,12 @@ impl Core {
 
     /// A freed Slot may suit any Project with Demand, not only the one whose
     /// Child ended. Name order is deterministic, not a fairness rule.
-    fn fill_all(&mut self) -> Vec<Action> {
+    fn fill_all(&mut self, at: Duration) -> Vec<Action> {
         let names: Vec<String> = self.projects.keys().cloned().collect();
-        names.iter().flat_map(|name| self.fill(name)).collect()
+        names.iter().flat_map(|name| self.fill(name, at)).collect()
     }
 
-    fn fill(&mut self, project: &str) -> Vec<Action> {
+    fn fill(&mut self, project: &str, at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
         // A lowered Pool can hold Children in Slots past its new size, so
         // count them all rather than only looking for a free Slot below it.
@@ -350,6 +373,10 @@ impl Core {
                 kind: Kind::Work,
                 slot,
             }));
+            actions.push(Action::SetTimer {
+                timer: Timer::Turn(child),
+                at: at.saturating_add(self.turn_bound),
+            });
         }
         actions
     }
