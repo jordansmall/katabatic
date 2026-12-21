@@ -12,10 +12,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::secrets::{self, Secrets};
+
 /// Katabatic's own state-directory files are named `katabatic-*`, apart from `.spindrift/`.
 const STAMP_FILE: &str = "katabatic-stamp.json";
 
-/// Names launcher_env always sets; an extra variable may not take one.
+/// Names launcher_env always sets; neither an extra variable nor a credential name may take one.
 const BASE_VARS: [&str; 6] = ["PATH", "HOME", "USER", "XDG_RUNTIME_DIR", "TMPDIR", "LANG"];
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -24,6 +26,8 @@ pub struct Host {
     pub state_root: PathBuf,
     pub katabatic_bins: Vec<PathBuf>,
     pub extra_vars: BTreeMap<String, String>,
+    /// Offered to every Project; `None` means none configured.
+    pub secrets_file: Option<PathBuf>,
 }
 
 pub struct Project {
@@ -31,6 +35,10 @@ pub struct Project {
     pub launcher: PathBuf,
     pub runtime_bin: PathBuf,
     pub helper_bins: Vec<PathBuf>,
+    /// Names the Project's harness declares; only these reach the launcher.
+    pub credential_names: Vec<String>,
+    /// Its own Secrets file; its values win over the host-wide file's.
+    pub secrets_file: Option<PathBuf>,
 }
 
 pub struct Run {
@@ -122,6 +130,10 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_string())
 }
 
+fn bad_var_name(name: &str) -> bool {
+    name.is_empty() || name.contains(['=', '\0']) || BASE_VARS.contains(&name)
+}
+
 fn validate(host: &Host, project: &Project) -> io::Result<()> {
     let name = &project.name;
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
@@ -131,7 +143,7 @@ fn validate(host: &Host, project: &Project) -> io::Result<()> {
         return Err(invalid("launcher must be an absolute path"));
     }
     for (name, value) in &host.extra_vars {
-        if name.is_empty() || name.contains(['=', '\0']) || BASE_VARS.contains(&name.as_str()) {
+        if bad_var_name(name) {
             return Err(invalid(
                 "extra variable name is empty, malformed or shadows the base",
             ));
@@ -140,11 +152,17 @@ fn validate(host: &Host, project: &Project) -> io::Result<()> {
             return Err(invalid("extra variable value contains NUL"));
         }
     }
+    for name in &project.credential_names {
+        if bad_var_name(name) || !secrets::is_name(name) {
+            return Err(invalid(
+                "credential name is empty, malformed or shadows the base",
+            ));
+        }
+    }
     Ok(())
 }
 
-/// The whole environment a launcher starts with. Built from nothing; later
-/// additions (Secrets) belong here too.
+/// The whole environment a launcher starts with, built from nothing.
 fn launcher_env(host: &Host, project: &Project) -> io::Result<BTreeMap<String, String>> {
     let dirs = std::iter::once(&project.runtime_bin)
         .chain(&project.helper_bins)
@@ -174,7 +192,33 @@ fn launcher_env(host: &Host, project: &Project) -> io::Result<BTreeMap<String, S
         ("LANG".to_string(), "C.UTF-8".to_string()),
     ]);
     env.extend(host.extra_vars.clone());
+    env.extend(credentials(host, project)?);
     Ok(env)
+}
+
+/// The Project's declared credentials, from Secrets files read afresh now.
+/// Names a file holds that the Project does not declare are dropped.
+fn credentials(host: &Host, project: &Project) -> io::Result<BTreeMap<String, String>> {
+    let mut found = BTreeMap::new();
+    if project.credential_names.is_empty() {
+        return Ok(found);
+    }
+    let load = |path: &Option<PathBuf>| -> io::Result<Secrets> {
+        match path {
+            Some(path) => secrets::read(path).map_err(io::Error::other),
+            None => Ok(Secrets::default()),
+        }
+    };
+    let host_wide = load(&host.secrets_file)?;
+    let own = load(&project.secrets_file)?;
+    for name in &project.credential_names {
+        let value = own.get(name).or_else(|| host_wide.get(name));
+        let value = value.ok_or_else(|| {
+            io::Error::other(format!("no Secrets file supplies credential {name}"))
+        })?;
+        found.insert(name.clone(), value.to_string());
+    }
+    Ok(found)
 }
 
 /// Home directory and login name of whoever Katabatic runs as, from the

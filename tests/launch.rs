@@ -53,12 +53,15 @@ impl Fixture {
             state_root: root.join("state"),
             katabatic_bins: vec![],
             extra_vars: BTreeMap::new(),
+            secrets_file: None,
         };
         let project = Project {
             name: "demo".into(),
             launcher: stand_in(),
             runtime_bin: root.join("runtime-bin"),
             helper_bins: vec![],
+            credential_names: vec![],
+            secrets_file: None,
         };
         Fixture {
             root,
@@ -185,6 +188,8 @@ fn unsafe_project_names_and_relative_launchers_are_rejected() {
             launcher: fx.project.launcher.clone(),
             runtime_bin: fx.project.runtime_bin.clone(),
             helper_bins: vec![],
+            credential_names: vec![],
+            secrets_file: None,
         };
         let (tx, _rx) = mpsc::channel();
         let err = start(&fx.host, &project, run(), tx).unwrap_err();
@@ -195,6 +200,8 @@ fn unsafe_project_names_and_relative_launchers_are_rejected() {
         launcher: PathBuf::from("stand_in"),
         runtime_bin: fx.project.runtime_bin.clone(),
         helper_bins: vec![],
+        credential_names: vec![],
+        secrets_file: None,
     };
     let (tx, _rx) = mpsc::channel();
     let err = start(&fx.host, &project, run(), tx).unwrap_err();
