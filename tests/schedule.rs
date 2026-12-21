@@ -58,6 +58,29 @@ fn reading_of(project: &str, at: Duration, demand: Demand) -> Event {
     }
 }
 
+fn held(project: &str, cause: &str, at: Duration) -> Event {
+    Event::Held {
+        project: project.to_string(),
+        cause: cause.to_string(),
+        at,
+    }
+}
+
+fn hold_ended(project: &str, cause: &str, at: Duration) -> Event {
+    Event::HoldEnded {
+        project: project.to_string(),
+        cause: cause.to_string(),
+        at,
+    }
+}
+
+fn disabled(name: &str) -> ProjectConfig {
+    ProjectConfig {
+        name: name.to_string(),
+        enabled: false,
+    }
+}
+
 /// The kind of each Child the actions start, in order.
 fn kinds(actions: &[Action]) -> Vec<Kind> {
     actions
@@ -1173,4 +1196,165 @@ fn a_project_whose_research_is_running_passes_a_freed_slot_to_the_next_project()
     });
 
     assert_eq!(starts(&after), vec![("beta".to_string(), 1)]);
+}
+
+#[test]
+fn a_held_project_with_demand_and_a_free_slot_starts_nothing() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "quota", secs(1)));
+
+    let actions = core.handle(reading("alpha", secs(2), 3));
+
+    assert_eq!(starts(&actions), vec![]);
+}
+
+#[test]
+fn a_held_project_is_still_probed() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "quota", secs(1)));
+
+    let actions = core.handle(reading("alpha", secs(2), 1));
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(62),
+    }));
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(62),
+    });
+    assert_eq!(
+        actions,
+        vec![Action::Probe {
+            project: "alpha".to_string()
+        }]
+    );
+}
+
+#[test]
+fn a_child_running_when_its_project_is_held_keeps_running_and_its_exit_frees_its_slot() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let first = core.handle(reading("alpha", secs(1), 2));
+    let child = started(&first)[0];
+    core.handle(Event::ChildClaimed { child, at: secs(2) });
+    core.handle(reading("beta", secs(3), 1));
+
+    let on_hold = core.handle(held("alpha", "quota", secs(4)));
+    assert!(on_hold.is_empty());
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+
+    let actions = core.handle(Event::ChildEnded { child, at: secs(5) });
+    assert_eq!(starts(&actions), vec![("beta".to_string(), 0)]);
+}
+
+#[test]
+fn a_project_held_for_two_causes_starts_again_only_when_both_have_ended() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "quota", secs(1)));
+    core.handle(held("alpha", "foreign-claim", secs(1)));
+    core.handle(reading("alpha", secs(2), 1));
+
+    let first = core.handle(hold_ended("alpha", "quota", secs(3)));
+    assert_eq!(starts(&first), vec![]);
+
+    let second = core.handle(hold_ended("alpha", "foreign-claim", secs(4)));
+    assert_eq!(starts(&second), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn the_same_cause_reported_twice_and_ended_once_releases_the_project() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "quota", secs(1)));
+    core.handle(held("alpha", "quota", secs(2)));
+    core.handle(reading("alpha", secs(3), 1));
+
+    let actions = core.handle(hold_ended("alpha", "quota", secs(4)));
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_second_project_with_demand_is_started_for_while_the_first_is_held() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    core.handle(held("alpha", "quota", secs(1)));
+    core.handle(reading("alpha", secs(2), 2));
+
+    let actions = core.handle(reading("beta", secs(3), 1));
+
+    assert_eq!(starts(&actions), vec![("beta".to_string(), 0)]);
+}
+
+#[test]
+fn a_hold_survives_the_project_being_disabled_and_enabled_again() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "credential", secs(1)));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(2),
+    });
+    core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+
+    let read = core.handle(reading("alpha", secs(4), 1));
+    assert_eq!(starts(&read), vec![]);
+
+    let released = core.handle(hold_ended("alpha", "credential", secs(5)));
+    assert_eq!(starts(&released), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_hold_reported_before_the_project_is_enabled_still_holds_it() {
+    let (mut core, _) = Core::new(
+        config(2, vec![project("alpha"), disabled("gamma")]),
+        secs(0),
+    );
+    core.handle(held("gamma", "runtime", secs(1)));
+    core.handle(Event::Configured {
+        config: config(2, vec![project("alpha"), project("gamma")]),
+        at: secs(2),
+    });
+
+    let read = core.handle(reading("gamma", secs(3), 1));
+    assert_eq!(starts(&read), vec![]);
+
+    let released = core.handle(hold_ended("gamma", "runtime", secs(4)));
+    assert_eq!(starts(&released), vec![("gamma".to_string(), 0)]);
+}
+
+#[test]
+fn a_held_project_with_research_demand_starts_no_research_child() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "quota", secs(1)));
+
+    let actions = core.handle(reading_of(
+        "alpha",
+        secs(2),
+        Demand {
+            research: 2,
+            work: 0,
+        },
+    ));
+
+    assert_eq!(kinds(&actions), vec![]);
+    assert_eq!(starts(&actions), vec![]);
+}
+
+#[test]
+fn a_project_released_while_another_holds_the_starting_turn_starts_once_the_turn_frees() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    core.handle(held("beta", "quota", secs(1)));
+    core.handle(reading("beta", secs(2), 1));
+    let holder = started(&core.handle(reading("alpha", secs(3), 1)))[0];
+    assert_eq!(core.starting_turn(), Some(holder));
+
+    let released = core.handle(hold_ended("beta", "quota", secs(4)));
+    assert_eq!(starts(&released), vec![]);
+
+    let freed = core.handle(Event::ChildClaimed {
+        child: holder,
+        at: secs(5),
+    });
+    assert_eq!(starts(&freed), vec![("beta".to_string(), 1)]);
 }
