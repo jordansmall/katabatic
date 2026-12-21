@@ -1,0 +1,239 @@
+//! Supervising one Child: a launcher run for a single issue of a Project.
+
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufReader};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::launch::{self, Host, Project, Report, Run};
+pub use crate::report::Outcome;
+use crate::report::{self, Record};
+use crate::secrets::FileProblem;
+
+/// Keeps names unique when the wall clock repeats a stamp (it can step back).
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Research,
+    Work,
+}
+
+impl Kind {
+    /// The launcher subcommand for the kind: spindrift's verb for work is
+    /// `dispatch`, not the kind's name.
+    fn argument(self) -> &'static str {
+        match self {
+            Kind::Research => "research",
+            Kind::Work => "dispatch",
+        }
+    }
+}
+
+pub struct Child {
+    pub slot: u32,
+    pub kind: Kind,
+    pub time_limit: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    Started {
+        project: String,
+        slot: u32,
+        kind: Kind,
+        start: SystemTime,
+        /// Absolute path of the file that receives the Child's stdout and stderr.
+        child_log: PathBuf,
+    },
+    Ended(End),
+    /// Nothing was started: credentials the Project needs are not usable.
+    /// Names and paths only, never a value.
+    Held {
+        project: String,
+        slot: u32,
+        missing: Vec<String>,
+        files: Vec<(PathBuf, FileProblem)>,
+    },
+    /// The Child's first Box record: it has taken an issue.
+    Claimed {
+        project: String,
+        slot: u32,
+        kind: Kind,
+        issue: String,
+        at: SystemTime,
+        record_id: Option<String>,
+    },
+}
+
+pub fn start(
+    host: &Host,
+    project: &Project,
+    child: Child,
+    messages: Sender<Message>,
+) -> io::Result<()> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let output = format!("katabatic-child-{nanos}-{sequence}.log");
+    // The launcher runs inside the state directory, so a relative path would mislead its reader.
+    let child_log = std::path::absolute(launch::state_dir(host, &project.name))?.join(&output);
+    let (read, write) = launch::report_pipe()?;
+    let (tx, rx) = mpsc::channel();
+    let start = SystemTime::now();
+    launch::start(
+        host,
+        project,
+        Run {
+            args: [
+                child.kind.argument(),
+                "--max-jobs",
+                "1",
+                "--max-parallel",
+                "1",
+                "--continuous-dispatch=0",
+                "--no-build",
+            ]
+            .map(String::from)
+            .to_vec(),
+            time_limit: child.time_limit,
+            output: Some(output),
+            env: BTreeMap::from([("SPINDRIFT_SKIP_LATE_MERGE_SWEEP".into(), "1".into())]),
+            report_pipe: Some(write),
+        },
+        tx,
+    )?;
+    // Held is sent before launch::start returns; a very fast exit may be here too, and is kept.
+    let early = match rx.try_recv() {
+        Ok(Report::Held { missing, files, .. }) => {
+            let _ = messages.send(Message::Held {
+                project: project.name.clone(),
+                slot: child.slot,
+                missing,
+                files,
+            });
+            return Ok(());
+        }
+        Ok(report) => Some(report),
+        Err(_) => None,
+    };
+    let project = project.name.clone();
+    let _ = messages.send(Message::Started {
+        project: project.clone(),
+        slot: child.slot,
+        kind: child.kind,
+        start,
+        child_log: child_log.clone(),
+    });
+    thread::spawn(move || {
+        let mut claim: Option<Claim> = None;
+        let mut settled: Option<Settled> = None;
+        for line in BufReader::new(read).lines() {
+            let Ok(line) = line else { break };
+            match report::decode(&line) {
+                // A later Box is a retry or a fix pass of the same Dispatch, not a second claim.
+                Some(Record::BoxStarted {
+                    issue, record_id, ..
+                }) if claim.is_none() => {
+                    let at = SystemTime::now();
+                    let _ = messages.send(Message::Claimed {
+                        project: project.clone(),
+                        slot: child.slot,
+                        kind: child.kind,
+                        issue: issue.clone(),
+                        at,
+                        record_id: record_id.clone(),
+                    });
+                    claim = Some(Claim {
+                        issue,
+                        at,
+                        record_id,
+                    });
+                }
+                Some(Record::Settled {
+                    issue,
+                    outcome,
+                    pr_url,
+                    record_id,
+                }) if claim.as_ref().is_some_and(|c| c.issue == issue) => {
+                    settled = Some(Settled {
+                        outcome,
+                        pr_url,
+                        record_id,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let Some(report) = early.or_else(|| rx.recv().ok()) else {
+            return;
+        };
+        let exit = match report {
+            Report::Exited { code, signal, .. } => Exit::Exited { code, signal },
+            Report::TimedOut { time_limit, .. } => Exit::TimedOut { time_limit },
+            Report::Held { .. } => return,
+        };
+        let record_id = settled
+            .as_ref()
+            .and_then(|s| s.record_id.clone())
+            .or_else(|| claim.as_ref().and_then(|c| c.record_id.clone()));
+        let _ = messages.send(Message::Ended(End {
+            project,
+            slot: child.slot,
+            kind: child.kind,
+            issue: claim.as_ref().map(|c| c.issue.clone()),
+            start,
+            claim: claim.as_ref().map(|c| c.at),
+            exit,
+            record_id,
+            pr_url: settled.as_ref().and_then(|s| s.pr_url.clone()),
+            child_log,
+            outcome: settled.and_then(|s| s.outcome),
+        }));
+    });
+    Ok(())
+}
+
+struct Claim {
+    issue: String,
+    at: SystemTime,
+    record_id: Option<String>,
+}
+
+struct Settled {
+    outcome: Option<Outcome>,
+    pr_url: Option<String>,
+    record_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct End {
+    pub project: String,
+    pub slot: u32,
+    pub kind: Kind,
+    /// Known only when the Child claimed one.
+    pub issue: Option<String>,
+    pub start: SystemTime,
+    pub claim: Option<SystemTime>,
+    pub exit: Exit,
+    pub record_id: Option<String>,
+    pub pr_url: Option<String>,
+    pub child_log: PathBuf,
+    /// What the Child's own settled record said; never inferred from the exit.
+    pub outcome: Option<Outcome>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Exit {
+    Exited {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    TimedOut {
+        time_limit: Duration,
+    },
+}
