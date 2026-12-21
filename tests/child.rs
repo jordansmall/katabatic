@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::child::{
-    self, Child, Event, Exit, Kind, Message, NoteClass, Outcome, Reason, Settle,
+    self, Child, Event, Exit, Kind, Message, NoteClass, Outcome, Reason, Settle, Stop,
 };
 use katabatic::launch::{Host, Project};
 use serde_json::Value;
@@ -83,8 +83,12 @@ impl Fixture {
     }
 
     fn start_within(&self, kind: Kind, time_limit: Duration) -> Receiver<Message> {
+        self.start_stoppable(kind, time_limit).1
+    }
+
+    fn start_stoppable(&self, kind: Kind, time_limit: Duration) -> (Stop, Receiver<Message>) {
         let (tx, rx) = mpsc::channel();
-        child::start(
+        let stop = child::start(
             &self.host,
             &self.project,
             Child {
@@ -95,7 +99,7 @@ impl Fixture {
             tx,
         )
         .unwrap();
-        rx
+        (stop, rx)
     }
 
     fn record(&self) -> Value {
@@ -986,4 +990,49 @@ fn a_settled_record_with_neither_issue_nor_chore_a_ci_wait_without_pr_url_and_an
         assert_eq!(next(&rx), event(Event::Undecodable { line: line.into() }));
     }
     assert!(matches!(next(&rx), Message::Claimed { .. }));
+}
+
+/// What the stand-in's signal thread recorded, one name per line.
+fn signals_received(fx: &Fixture) -> Vec<String> {
+    fs::read_to_string(fx.root.join("signals"))
+        .expect("the stand-in never opened its signal record")
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn one_stop_request_reaches_a_mid_issue_child_once_and_its_end_is_normal() {
+    let mut fx = Fixture::new("stop-once");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    fx.set_var("STAND_IN_EXIT_ON_SIGNAL", "1");
+    fx.set_var(
+        "STAND_IN_REPORT_ON_STOP",
+        &format!("{}\n", fixture_settled()),
+    );
+    fx.set_var("STAND_IN_EXIT", "7");
+    let (stop, rx) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    stop.request();
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended after the stop request");
+    };
+    assert_eq!(signals_received(&fx), ["TERM"]);
+    assert_eq!(end.issue.as_deref(), Some("4242"));
+    assert!(end.claim.is_some());
+    assert!(end.settle.is_some());
+    assert_eq!(
+        end.exit,
+        Exit::Exited {
+            code: Some(7),
+            signal: None
+        }
+    );
+    assert_eq!(end.reason, None);
 }
