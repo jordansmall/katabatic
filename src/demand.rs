@@ -1,9 +1,12 @@
 //! Asking a Project's launcher how much Demand it has.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -17,8 +20,29 @@ pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(120);
 /// spindrift's `DemandRateLimited` exit code.
 const RATE_LIMITED_EXIT: i32 = 4;
 
+/// At most one probe runs per Project; the in-flight set is keyed by Project name.
 #[derive(Default)]
-pub struct Prober {}
+pub struct Prober {
+    running: Arc<Mutex<BTreeSet<String>>>,
+    /// Keeps names unique when the wall clock repeats a stamp (it can step back) onto a kept file.
+    sequence: AtomicU64,
+}
+
+/// Clears a Project's in-flight entry when dropped, so no path (an `Err` from
+/// `launch::start`, a panicking forwarder) can leave it stuck.
+struct InFlight {
+    running: Arc<Mutex<BTreeSet<String>>>,
+    project: String,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.project);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Probe {
@@ -103,10 +127,23 @@ impl Prober {
         time_limit: Duration,
         readings: Sender<Reading>,
     ) -> io::Result<Probe> {
+        let inserted = self
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(project.name.clone());
+        if !inserted {
+            return Ok(Probe::AlreadyRunning);
+        }
+        let in_flight = InFlight {
+            running: Arc::clone(&self.running),
+            project: project.name.clone(),
+        };
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let output = format!("katabatic-demand-{nanos}.log");
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let output = format!("katabatic-demand-{nanos}-{sequence}.log");
         let path = launch::state_dir(host, &project.name).join(&output);
         let (tx, rx) = mpsc::channel();
         launch::start(
@@ -121,7 +158,10 @@ impl Prober {
         )?;
         thread::spawn(move || {
             if let Ok(report) = rx.recv() {
-                let _ = readings.send(reading_for(report, path));
+                let reading = reading_for(report, path);
+                // Before the send, so a core that re-probes on a reading is never refused.
+                drop(in_flight);
+                let _ = readings.send(reading);
             }
         });
         Ok(Probe::Started)
@@ -229,7 +269,7 @@ fn parse_reset(text: &str) -> Option<SystemTime> {
     let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
     let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
     if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
+        || !(1..=days_in_month(year, month)).contains(&day)
         || hour > 23
         || minute > 59
         || second > 60
@@ -247,4 +287,13 @@ fn parse_reset(text: &str) -> Option<SystemTime> {
     u64::try_from(secs)
         .ok()
         .map(|s| UNIX_EPOCH + Duration::from_secs(s))
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }

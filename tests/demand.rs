@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::demand::{Cause, Prober, Reading};
+use katabatic::demand::{Cause, Probe, Prober, Reading};
 use katabatic::launch::{Host, Project, Run, start, state_dir};
 use serde_json::Value;
 
@@ -385,4 +385,189 @@ fn a_reset_in_january_and_february_is_read_in_its_own_year() {
         reset,
         Some(UNIX_EPOCH + Duration::from_secs((19_723 + 31 + 28) * 86_400))
     );
+}
+
+#[test]
+fn a_reset_on_a_day_the_month_does_not_have_is_not_usable() {
+    for (label, reset) in [
+        ("feb-31", "2026-02-31T00:00:00Z"),
+        ("feb-29-common-year", "2026-02-29T00:00:00Z"),
+        ("feb-29-century", "2100-02-29T00:00:00Z"),
+        ("apr-31", "2026-04-31T00:00:00Z"),
+    ] {
+        let mut fx = Fixture::new(&format!("rl-{label}"));
+        let error = format!(r#"{{"class":"rate_limited","message":"m","reset":"{reset}"}}"#);
+        let reading = rate_limited_with(&mut fx, &error, "4");
+        assert!(
+            matches!(reading, Reading::RateLimited { reset: None, .. }),
+            "{label}: {reading:?}"
+        );
+    }
+}
+
+const COUNTS_ANSWER: &str = r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+
+fn start_lines(path: &Path) -> usize {
+    fs::read_to_string(path).map_or(0, |text| text.lines().count())
+}
+
+fn wait_for_starts(path: &Path, count: usize) {
+    for _ in 0..500 {
+        if start_lines(path) >= count {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the launcher never reached {count} starts");
+}
+
+fn gated(label: &str) -> (Fixture, PathBuf, PathBuf) {
+    let mut fx = Fixture::new(label);
+    let starts = fx.root.join("starts");
+    let gate = fx.root.join("gate");
+    fx.set_var("STAND_IN_STARTS", starts.to_str().unwrap());
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    fx.set_var("STAND_IN_STDOUT", COUNTS_ANSWER);
+    (fx, starts, gate)
+}
+
+#[test]
+fn a_second_probe_while_one_runs_is_refused_and_the_one_reading_answers_both() {
+    let (fx, starts, gate) = gated("single-flight");
+    let prober = Prober::new();
+    let (tx, rx) = mpsc::channel();
+    let limit = Duration::from_secs(20);
+    assert_eq!(
+        prober
+            .probe(&fx.host, &fx.project, limit, tx.clone())
+            .unwrap(),
+        Probe::Started
+    );
+    wait_for_starts(&starts, 1);
+    assert_eq!(
+        prober.probe(&fx.host, &fx.project, limit, tx).unwrap(),
+        Probe::AlreadyRunning
+    );
+    fs::write(&gate, "").unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        counts(1, 0, 0)
+    );
+    assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
+    assert_eq!(start_lines(&starts), 1);
+}
+
+#[test]
+fn a_probe_requested_on_receiving_a_reading_is_never_refused() {
+    let (fx, starts, gate) = gated("reprobe");
+    fs::write(&gate, "").unwrap();
+    let prober = Prober::new();
+    let (tx, rx) = mpsc::channel();
+    let limit = Duration::from_secs(20);
+    for round in 1..=3 {
+        assert_eq!(
+            prober
+                .probe(&fx.host, &fx.project, limit, tx.clone())
+                .unwrap(),
+            Probe::Started,
+            "round {round}"
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            counts(1, 0, 0)
+        );
+    }
+    assert_eq!(start_lines(&starts), 3);
+}
+
+#[test]
+fn a_probe_for_another_project_is_not_refused_by_a_running_one() {
+    let (fx, starts, gate) = gated("two-projects");
+    let prober = Prober::new();
+    let (tx, rx) = mpsc::channel();
+    let limit = Duration::from_secs(20);
+    prober
+        .probe(&fx.host, &fx.project, limit, tx.clone())
+        .unwrap();
+    wait_for_starts(&starts, 1);
+    let other = Project {
+        name: "other".into(),
+        launcher: fx.project.launcher.clone(),
+        runtime_bin: fx.project.runtime_bin.clone(),
+        helper_bins: vec![],
+        credential_names: vec![],
+        secrets_file: None,
+    };
+    assert_eq!(
+        prober.probe(&fx.host, &other, limit, tx).unwrap(),
+        Probe::Started
+    );
+    fs::write(&gate, "").unwrap();
+    for _ in 0..2 {
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    assert_eq!(start_lines(&starts), 2);
+}
+
+#[test]
+fn a_start_that_fails_does_not_leave_the_project_marked_running() {
+    let mut fx = Fixture::new("start-error");
+    fx.set_var("STAND_IN_STDOUT", COUNTS_ANSWER);
+    let launcher = fx.project.launcher.clone();
+    fx.project.launcher = PathBuf::from("stand_in");
+    let prober = Prober::new();
+    let (tx, rx) = mpsc::channel();
+    let limit = Duration::from_secs(5);
+    assert!(
+        prober
+            .probe(&fx.host, &fx.project, limit, tx.clone())
+            .is_err()
+    );
+    fx.project.launcher = launcher;
+    assert_eq!(
+        prober.probe(&fx.host, &fx.project, limit, tx).unwrap(),
+        Probe::Started
+    );
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        counts(1, 0, 0)
+    );
+}
+
+fn demand_outputs(fx: &Fixture) -> Vec<String> {
+    fs::read_dir(state_dir(&fx.host, "demo"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("katabatic-demand"))
+        .collect()
+}
+
+#[test]
+fn a_launcher_that_cannot_spawn_leaves_no_output_file() {
+    let mut fx = Fixture::new("no-launcher");
+    fx.project.launcher = fx.root.join("no-such-launcher");
+    let (tx, _rx) = mpsc::channel();
+    assert!(
+        Prober::new()
+            .probe(&fx.host, &fx.project, Duration::from_secs(5), tx)
+            .is_err()
+    );
+    let leftovers = demand_outputs(&fx);
+    assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
+}
+
+#[test]
+fn a_kept_output_file_is_private_to_its_owner() {
+    let mut fx = Fixture::new("private");
+    fx.set_var("STAND_IN_STDOUT", "not an answer");
+    fx.set_var("STAND_IN_EXIT", "3");
+    let Reading::CouldNotAsk {
+        output: Some(output),
+        ..
+    } = fx.probe()
+    else {
+        panic!("expected CouldNotAsk naming an output file");
+    };
+    let mode = fs::metadata(&output).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
 }
