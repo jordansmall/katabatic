@@ -3,14 +3,17 @@
 //! actions. It decides nothing itself.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::child::{self, Child, Message};
-use crate::demand::{Cause, Prober, Reading};
+use crate::child::{self, Child, Message, Stop};
+use crate::demand::{Cause, Probe, Prober, Reading};
 use crate::description::Description;
 use crate::launch::{Host, Project};
 use crate::schedule::{
@@ -26,6 +29,8 @@ enum Input {
     Reprobe(String),
     /// `child::start` failed outright, so no message will ever come for the Child.
     StartFailed(ChildId),
+    /// The program was asked to stop: one SIGTERM or SIGINT.
+    Stop,
 }
 
 struct Edge {
@@ -40,15 +45,22 @@ struct Edge {
     messages: Sender<Message>,
     readings: Sender<Reading>,
     /// A Child's messages name it by Project and Slot, the core's events by id.
-    live: HashMap<(String, u32), ChildId>,
+    live: HashMap<(String, u32), (ChildId, Stop)>,
     /// The Projects the edge has reported Held for "credentials" and not yet ended.
     held: HashSet<String>,
+    /// Set by the first request to stop; the core is not called again after it.
+    stopping: bool,
+    /// Probes started and not yet read. Each ends within its time limit, and the program
+    /// does not leave while one runs.
+    probes: usize,
 }
 
-/// Runs the program on `description` until the process is stopped.
+/// Runs the program on `description` until it is asked to stop and its Children have ended.
 pub fn run(description: &Description, state_root: PathBuf) {
     let origin = Instant::now();
     let (inputs, receiver) = mpsc::channel();
+    // Before anything starts, so no signal finds the default disposition and kills the program.
+    watch_for_stop(&inputs).expect("cannot watch for SIGTERM and SIGINT");
     let (messages, message_rx) = mpsc::channel();
     let (readings, reading_rx) = mpsc::channel();
     forward(message_rx, &inputs, Input::Child);
@@ -72,6 +84,8 @@ pub fn run(description: &Description, state_root: PathBuf) {
         readings,
         live: HashMap::new(),
         held: HashSet::new(),
+        stopping: false,
+        probes: 0,
     };
     let config = Config {
         pool_size: usize::try_from(description.pool_size).unwrap_or(usize::MAX),
@@ -89,11 +103,85 @@ pub fn run(description: &Description, state_root: PathBuf) {
     let (mut core, first) = Core::new(config, origin.elapsed());
     edge.carry_out(first);
     while let Ok(input) = receiver.recv() {
-        for event in edge.events(input) {
-            let actions = core.handle(event);
-            edge.carry_out(actions);
+        if matches!(input, Input::Reading(_)) {
+            edge.probes = edge.probes.saturating_sub(1);
+        }
+        if matches!(input, Input::Stop) {
+            edge.stop();
+        } else if edge.stopping {
+            edge.follow(input);
+        } else {
+            for event in edge.events(input) {
+                let actions = core.handle(event);
+                edge.carry_out(actions);
+            }
+        }
+        if edge.stopping && edge.live.is_empty() && edge.probes == 0 {
+            break;
         }
     }
+}
+
+/// The write end of the pipe the signal handler pokes; -1 until `watch_for_stop` has set it up.
+static STOP_PIPE: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn on_stop_signal(_: libc::c_int) {
+    // SAFETY: only async-signal-safe calls. errno is put back so the interrupted code never
+    // sees a failure that was the handler's.
+    unsafe {
+        let errno = *libc::__errno_location();
+        let fd = STOP_PIPE.load(Ordering::Relaxed);
+        // A full pipe already holds a request that has not been read, so the failure is dropped.
+        libc::write(fd, [0_u8].as_ptr().cast(), 1);
+        *libc::__errno_location() = errno;
+    }
+}
+
+/// Has SIGTERM and SIGINT each send an `Input::Stop`. A handler, not a blocked signal: a caught
+/// signal goes back to its default in a launcher, where a blocked one stays blocked.
+fn watch_for_stop(inputs: &Sender<Input>) -> io::Result<()> {
+    let mut fds = [0; 2];
+    // SAFETY: fds has room for the two descriptors pipe2 writes.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: both descriptors are open and ours alone.
+    let (mut read, write) = unsafe { (File::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    // Non-blocking, so a handler can never wait on a reader that is behind.
+    // SAFETY: the descriptor is open.
+    unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    STOP_PIPE.store(write.into_raw_fd(), Ordering::Relaxed);
+    // SAFETY: an all-zero sigaction is valid; the handler touches only async-signal-safe state.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_stop_signal as extern "C" fn(libc::c_int) as usize;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    let inputs = inputs.clone();
+    thread::spawn(move || {
+        let mut buf = [0_u8; 16];
+        loop {
+            match read.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    for _ in 0..n {
+                        if inputs.send(Input::Stop).is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(())
 }
 
 fn forward<T: Send + 'static>(
@@ -153,6 +241,44 @@ impl Edge {
                 Vec::new()
             }
             Input::Child(message) => self.child_events(message, at),
+            Input::Stop => Vec::new(),
+        }
+    }
+
+    /// A request to stop. The first has Children finish their issues, the second has them abort;
+    /// `Stop::request` itself sends nothing after that.
+    fn stop(&mut self) {
+        if !self.stopping {
+            self.stopping = true;
+            print_line("stopping");
+        }
+        for (_, stop) in self.live.values() {
+            stop.request();
+        }
+    }
+
+    /// What is heard once stopping: the core is not asked, so nothing starts, and only the ends
+    /// of what is already running are followed.
+    fn follow(&mut self, input: Input) {
+        match input {
+            Input::Child(Message::Ended(end)) => {
+                self.live.remove(&(end.project, end.slot));
+            }
+            Input::Child(Message::Held { project, slot, .. }) => {
+                self.live.remove(&(project, slot));
+            }
+            Input::Child(Message::DidNotStop {
+                project,
+                slot,
+                abort_wait,
+            }) => {
+                eprintln!(
+                    "katabatic: the Child of {project} in Slot {slot} did not stop within {abort_wait:?}; not waiting for it"
+                );
+                self.live.remove(&(project, slot));
+            }
+            Input::StartFailed(child) => self.forget(child),
+            _ => {}
         }
     }
 
@@ -201,7 +327,9 @@ impl Edge {
 
     fn child_events(&mut self, message: Message, at: Duration) -> Vec<Event> {
         let id = |edge: &Edge, project: &str, slot: u32| {
-            edge.live.get(&(project.to_string(), slot)).copied()
+            edge.live
+                .get(&(project.to_string(), slot))
+                .map(|(child, _)| *child)
         };
         match message {
             Message::Started { project, slot, .. } => id(self, &project, slot)
@@ -245,7 +373,7 @@ impl Edge {
     }
 
     fn forget(&mut self, child: ChildId) {
-        self.live.retain(|_, id| *id != child);
+        self.live.retain(|_, (id, _)| *id != child);
     }
 
     fn carry_out(&mut self, actions: Vec<Action>) {
@@ -273,7 +401,6 @@ impl Edge {
             let _ = self.inputs.send(Input::StartFailed(child));
             return;
         };
-        self.live.insert((project.to_string(), slot), child);
         let started = child::start(
             &self.host,
             launch_project,
@@ -289,24 +416,34 @@ impl Edge {
             },
             self.messages.clone(),
         );
-        if let Err(e) = started {
-            eprintln!("katabatic: cannot start a Child of {project}: {e}");
-            let _ = self.inputs.send(Input::StartFailed(child));
+        match started {
+            Ok(stop) => {
+                self.live.insert((project.to_string(), slot), (child, stop));
+            }
+            Err(e) => {
+                // Pacing a repeatedly failing start belongs to #92 / #99, not this edge.
+                eprintln!("katabatic: cannot start a Child of {project}: {e}");
+                let _ = self.inputs.send(Input::StartFailed(child));
+            }
         }
     }
 
-    fn probe(&self, project: &str) {
+    fn probe(&mut self, project: &str) {
         let Some(launch_project) = self.projects.get(project) else {
             return;
         };
-        if let Err(e) = self.prober.probe(
+        match self.prober.probe(
             &self.host,
             launch_project,
             self.probe_time_limit,
             self.readings.clone(),
         ) {
-            eprintln!("katabatic: cannot probe {project}: {e}");
-            self.reprobe_later(project);
+            Ok(Probe::Started) => self.probes += 1,
+            Ok(Probe::AlreadyRunning) => {}
+            Err(e) => {
+                eprintln!("katabatic: cannot probe {project}: {e}");
+                self.reprobe_later(project);
+            }
         }
     }
 
