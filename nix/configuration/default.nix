@@ -27,10 +27,19 @@ let
   ) null projectNames;
   config = builtins.seq evaluated.config.pool.size (
     builtins.seq evaluated.config.runtime (
-      if badName != null then
-        throw "projects.${builtins.toJSON badName} is not a usable Project name: it must not be empty, '.', '..', or contain '/'. Rename the entry."
-      else
-        builtins.deepSeq projectNames evaluated.config
+      builtins.deepSeq
+        [
+          evaluated.config.probe
+          evaluated.config.backingOff
+          evaluated.config.lateMergeSweep
+          evaluated.config.child
+        ]
+        (
+          if badName != null then
+            throw "projects.${builtins.toJSON badName} is not a usable Project name: it must not be empty, '.', '..', or contain '/'. Rename the entry."
+          else
+            builtins.deepSeq projectNames evaluated.config
+        )
     )
   );
 
@@ -186,7 +195,13 @@ let
   description = {
     host = {
       pool.size = config.pool.size;
-      inherit (config) runtime;
+      inherit (config)
+        runtime
+        probe
+        backingOff
+        lateMergeSweep
+        child
+        ;
     };
     inherit spindriftVersion;
     katabatic = "${katabatic}/bin/katabatic";

@@ -50,6 +50,23 @@ let
       projects.demo = mkDemo { };
       pool.size = 2;
       runtime = "bwrap";
+      hostSettings = {
+        probe = {
+          baseInterval = 61;
+          idleCeiling = 601;
+          timeLimit = 121;
+        };
+        backingOff = {
+          threshold = 4;
+          firstWait = 301;
+          ceiling = 3601;
+        };
+        lateMergeSweep = {
+          interval = 602;
+          timeLimit = 302;
+        };
+        child.abortWait = 122;
+      };
     }).packages.${system}.default;
 
   # spindrift's flake module never exports these image keys, so they are added
@@ -150,6 +167,47 @@ let
       expect = [
         "runtime"
         "is not of type"
+      ];
+    };
+    host-setting-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; probe.baseInterval = "soon"; }'';
+      expect = [
+        "probe.baseInterval"
+        "is not of type"
+      ];
+    };
+    host-setting-zero = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; backingOff.firstWait = 0; }'';
+      expect = [
+        "backingOff.firstWait"
+        "is not of type"
+      ];
+    };
+    host-setting-negative = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; lateMergeSweep.interval = -5; }'';
+      expect = [
+        "lateMergeSweep.interval"
+        "is not of type"
+      ];
+    };
+    backing-off-threshold-zero = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; backingOff.threshold = 0; }'';
+      expect = [
+        "backingOff.threshold"
+        "is not of type"
+      ];
+    };
+    host-setting-per-project = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; probe.baseInterval = 30; };
+        }
+      '';
+      expect = [
+        "projects.demo.probe"
+        "does not exist"
       ];
     };
     state-root-absent = {
@@ -375,7 +433,37 @@ let
         "is not of type"
       ];
     };
-  };
+  }
+  # One per group the Configuration forces: a bad host setting must be
+  # reported even when the Consumer's own flake would throw first.
+  // builtins.listToAttrs (
+    map
+      (path: {
+        name = "host-setting-before-consumer-${builtins.replaceStrings [ "." ] [ "-" ] path}";
+        value = {
+          configuration = ''
+            {
+              pool.size = 2;
+              runtime = "bwrap";
+              ${path} = 0;
+              projects.myproj.flake = stubFlake // {
+                legacyPackages = throw "the outputs are broken";
+              };
+            }
+          '';
+          expect = [
+            path
+            "is not of type"
+          ];
+        };
+      })
+      [
+        "probe.baseInterval"
+        "backingOff.firstWait"
+        "lateMergeSweep.interval"
+        "child.abortWait"
+      ]
+  );
 
   # Shell function: prints the launcher's run input file (the --input it
   # passes to spindrift).
@@ -498,6 +586,59 @@ in
         check $routed '.projects.demo.issueTracker == {name: "github", scope: "example/demo", route: "label=orders-api"}'
         check $onJira '.projects.demo.issueTracker == {name: "jira", scope: "ENG", route: "component=billing,label=orders-api"}'
         check $onConnector '.projects.demo.issueTracker == {name: "fixturetracker", scope: "example/demo", route: ""}'
+        touch $out
+      '';
+
+  # Host-wide timing and limit settings: an operator who sets none gets the
+  # defaults, and each setting reaches the description under its own name.
+  host-settings-default =
+    pkgs.runCommand "host-settings-default"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit configuration;
+      }
+      ''
+        jq -e '.host | del(.pool, .runtime) == {
+          probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 120},
+          backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
+          lateMergeSweep: {interval: 600, timeLimit: 300},
+          child: {abortWait: 120}
+        }' $configuration/description.json >/dev/null || {
+          echo "description.json: expected the default host settings" >&2
+          jq .host $configuration/description.json >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  host-setting-changed =
+    let
+      tuned =
+        (fixtures.mkConfigurationFlake {
+          inherit system;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+          hostSettings.probe.timeLimit = 90;
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "host-setting-changed"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit tuned;
+      }
+      ''
+        jq -e '.host | del(.pool, .runtime) == {
+          probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 90},
+          backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
+          lateMergeSweep: {interval: 600, timeLimit: 300},
+          child: {abortWait: 120}
+        }' $tuned/description.json >/dev/null || {
+          echo "description.json: expected only probe.timeLimit changed, to 90" >&2
+          jq .host $tuned/description.json >&2
+          exit 1
+        }
         touch $out
       '';
 
