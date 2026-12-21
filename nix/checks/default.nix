@@ -36,6 +36,30 @@ let
 
   configuration = configurationOf (mkDemo { });
 
+  # spindrift's flake module never exports these image keys, so they are added
+  # by hand over a real module export.
+  imageSettingsConsumer =
+    let
+      consumer = mkDemo { };
+      export = consumer.legacyPackages.${system}.spindriftHarnessArguments;
+    in
+    consumer
+    // {
+      legacyPackages = consumer.legacyPackages // {
+        ${system} = consumer.legacyPackages.${system} // {
+          spindriftHarnessArguments = export // {
+            drivers = export.drivers // {
+              ${export.defaultDriver} = export.drivers.${export.defaultDriver} // {
+                imageAttrName = "consumer-closure";
+                nixBuilderImage = "example.invalid/consumer-builder:latest";
+                builderFallback = true;
+              };
+            };
+          };
+        };
+      };
+    };
+
   # A Project's name is an arbitrary attribute name, so it reaches the build
   # script with a space and shell syntax in it.
   awkwardName = "my app $(touch pwned)";
@@ -308,6 +332,15 @@ let
       ];
     };
   };
+
+  # Shell function: prints the launcher's run input file (the --input it
+  # passes to spindrift).
+  runInputFn = ''
+    input() {
+      sed -n 's|.*--input \([^ ]*\).*|\1|p' \
+        "$(grep -o '/nix/store/[^ ]*/bin/spindrift' "$1/projects/demo/launcher")"
+    }
+  '';
 in
 {
   configuration-builds =
@@ -404,10 +437,7 @@ in
       }
       ''
         recipes() { ls "$1/projects/demo/box-recipes"; }
-        input() {
-          sed -n 's|.*--input \([^ ]*\).*|\1|p' \
-            "$(grep -o '/nix/store/[^ ]*/bin/spindrift' "$1/projects/demo/launcher")"
-        }
+        ${runInputFn}
 
         for c in $consumers; do
           [ "$(jq -r .projects.demo.runtime $c/description.json)" = bwrap ] || {
@@ -422,6 +452,32 @@ in
             echo "$c: the launcher does not run bwrap" >&2
             exit 1
           }
+        done
+        touch $out
+      '';
+
+  # A Consumer's image settings are the Consumer's: the Configuration builds
+  # with none of them in what the launcher runs.
+  consumer-image-settings-are-not-passed =
+    pkgs.runCommand "consumer-image-settings-are-not-passed"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit configuration;
+        withImageSettings = configurationOf imageSettingsConsumer;
+      }
+      ''
+        ${runInputFn}
+
+        [ "$(jq -r .artifacts.FLAKE_IMAGE_ATTR "$(input $withImageSettings)")" \
+          = "$(jq -r .artifacts.FLAKE_IMAGE_ATTR "$(input $configuration)")" ] || {
+          echo "the launcher runs the Consumer's image attribute" >&2
+          exit 1
+        }
+        for leaked in example.invalid consumer-closure; do
+          if grep -F "$leaked" "$(input $withImageSettings)"; then
+            echo "the Consumer's '$leaked' reached the launcher's run input" >&2
+            exit 1
+          fi
         done
         touch $out
       '';
