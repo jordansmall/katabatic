@@ -3,6 +3,10 @@
 //! It records what it was started with (to `STAND_IN_RECORD`) and then
 //! behaves as directed by `STAND_IN_*` variables. Being an example, it is
 //! never part of an operator's build.
+//!
+//! Where it would exit with `STAND_IN_EXIT`, `STAND_IN_KILL=<signal number>`
+//! makes it send that signal to itself instead, after any report lines are
+//! written.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -85,6 +89,18 @@ fn main() {
         loop {
             std::thread::sleep(Duration::from_secs(3600));
         }
+    }
+
+    if let Some(signal) = env::var("STAND_IN_KILL")
+        .ok()
+        .and_then(|s| s.parse::<i32>().ok())
+    {
+        // SAFETY: signalling this very process.
+        unsafe { libc::kill(libc::getpid(), signal) };
+        // A signal this process ignores or handles must not fall through to STAND_IN_EXIT, which
+        // a test could mistake for a real exit; 99 is no code a test asks for.
+        std::thread::sleep(Duration::from_secs(2));
+        process::exit(99);
     }
 
     let code = env::var("STAND_IN_EXIT")
