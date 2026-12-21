@@ -79,6 +79,10 @@ impl Fixture {
     }
 
     fn start(&self, kind: Kind) -> Receiver<Message> {
+        self.start_within(kind, Duration::from_secs(30))
+    }
+
+    fn start_within(&self, kind: Kind, time_limit: Duration) -> Receiver<Message> {
         let (tx, rx) = mpsc::channel();
         child::start(
             &self.host,
@@ -86,7 +90,7 @@ impl Fixture {
             Child {
                 slot: 1,
                 kind,
-                time_limit: Duration::from_secs(30),
+                time_limit,
             },
             tx,
         )
@@ -481,7 +485,7 @@ fn records_that_decide_nothing_are_reported_and_change_neither_claim_nor_outcome
 }
 
 #[test]
-fn a_line_that_is_not_utf8_is_skipped_and_the_claim_still_comes() {
+fn a_line_that_is_not_utf8_is_noted_lossily_and_the_claim_still_comes() {
     let mut fx = Fixture::new("binary");
     let box_line = fixture_box();
     let settled_complete = fixture_settled();
@@ -492,6 +496,12 @@ fn a_line_that_is_not_utf8_is_skipped_and_the_claim_still_comes() {
     fx.set_var("STAND_IN_REPORT_FILE", file.to_str().unwrap());
     let rx = fx.start(Kind::Work);
     assert!(matches!(next(&rx), Message::Started { .. }));
+    assert_eq!(
+        next(&rx),
+        event(Event::Undecodable {
+            line: "\u{fffd}\u{fffd} not text".into()
+        })
+    );
     assert!(matches!(next(&rx), Message::Claimed { .. }));
     let Message::Ended(end) = next(&rx) else {
         panic!("expected Ended");
@@ -584,7 +594,7 @@ fn padded_to(box_line: &str, total: usize) -> String {
 }
 
 #[test]
-fn a_line_over_the_maximum_is_skipped_and_the_next_record_is_still_read() {
+fn a_line_over_the_maximum_is_noted_clipped_and_the_next_record_is_still_read() {
     let mut fx = Fixture::new("overlong");
     let box_line = fixture_box();
     let other = box_line.replace(r#""issue":"4242""#, r#""issue":"9999""#);
@@ -592,6 +602,12 @@ fn a_line_over_the_maximum_is_skipped_and_the_next_record_is_still_read() {
     fx.set_var("STAND_IN_REPORT", &format!("{oversized}\n{box_line}\n"));
     let rx = fx.start(Kind::Work);
     assert!(matches!(next(&rx), Message::Started { .. }));
+    assert_eq!(
+        next(&rx),
+        event(Event::Undecodable {
+            line: oversized[..4096].to_string()
+        })
+    );
     let Message::Claimed { issue, .. } = next(&rx) else {
         panic!("expected Claimed");
     };
@@ -674,6 +690,21 @@ fn a_stand_in_killed_by_a_signal_before_its_claim_is_a_signal_with_no_claim_and_
             signal: Some(9)
         }
     );
+    assert_eq!(end.reason, None);
+}
+
+#[test]
+fn a_child_that_times_out_before_its_claim_is_timed_out_with_no_reason() {
+    let mut fx = Fixture::new("timed-out");
+    fx.set_var("STAND_IN_HANG", "1");
+    let limit = Duration::from_millis(300);
+    let rx = fx.start_within(Kind::Work, limit);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended");
+    };
+    assert_eq!(end.exit, Exit::TimedOut { time_limit: limit });
+    assert_eq!(end.claim, None);
     assert_eq!(end.reason, None);
 }
 
@@ -791,4 +822,168 @@ fn a_plain_failed_settle_and_one_with_another_note_have_no_note_class() {
             "note {note:?}"
         );
     }
+}
+
+#[test]
+fn a_line_that_is_not_json_is_noted_and_the_records_after_it_are_still_read() {
+    let mut fx = Fixture::new("not-json");
+    let report = [fixture_box(), "not json".into(), fixture_settled()].join("\n");
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert_eq!(
+        next(&rx),
+        event(Event::Undecodable {
+            line: "not json".into()
+        })
+    );
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended");
+    };
+    assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Complete));
+}
+
+#[test]
+fn a_record_with_a_marker_newer_than_the_series_is_noted_not_interpreted() {
+    let mut fx = Fixture::new("newer-marker");
+    let newer = fixture_settled().replace(r#""v":1"#, r#""v":2"#);
+    assert_ne!(newer, fixture_settled());
+    let report = [fixture_box(), newer.clone(), fixture_box()].join("\n");
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert_eq!(next(&rx), event(Event::Undecodable { line: newer }));
+    assert!(matches!(
+        next(&rx),
+        Message::Event {
+            event: Event::Box { .. },
+            ..
+        }
+    ));
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended");
+    };
+    assert_eq!(end.settle, None);
+}
+
+#[test]
+fn a_known_record_missing_a_field_the_reader_needs_is_noted() {
+    let mut fx = Fixture::new("missing-field");
+    let no_issue = r#"{"v":1,"event":"box","phase":"initial"}"#;
+    let no_model = r#"{"v":1,"event":"model","issue":"4242"}"#;
+    let report = [no_issue, no_model, &fixture_box()].join("\n");
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    for line in [no_issue, no_model] {
+        assert_eq!(next(&rx), event(Event::Undecodable { line: line.into() }));
+    }
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+}
+
+#[test]
+fn a_report_in_the_oldest_marker_of_the_series_is_read() {
+    let mut fx = Fixture::new("oldest-marker");
+    let report = [
+        r#"{"v":1,"event":"box","issue":"7","phase":"initial","future_field":{"a":1}}"#,
+        r#"{"v":1,"event":"settled","issue":"7","state":"failed","future_field":[1]}"#,
+    ]
+    .join("\n");
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    let Message::Claimed {
+        issue, record_id, ..
+    } = next(&rx)
+    else {
+        panic!("expected Claimed");
+    };
+    assert_eq!((issue.as_str(), record_id), ("7", None));
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended");
+    };
+    assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Failed));
+}
+
+#[test]
+fn records_the_reader_does_not_act_on_are_ignored_without_a_note() {
+    let mut fx = Fixture::new("ignored");
+    let report = [
+        r#"{"v":1,"event":"not_due","chore":"tidy","next_due":"on_tip_move"}"#,
+        r#"{"v":1,"event":"from_the_future","issue":4,"state":{"x":1}}"#,
+        r#"{"v":1,"event":"image_build","state":"retrying"}"#,
+        r#"{"v":1,"event":"box","chore":"tidy","phase":"initial"}"#,
+        r#"{"v":1,"event":"settled","chore":"audit","state":"failed"}"#,
+        &fixture_box(),
+    ]
+    .join("\n");
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert!(matches!(next(&rx), Message::Ended(_)));
+}
+
+#[test]
+fn a_blank_line_and_a_record_without_marker_or_name_are_noted() {
+    let mut fx = Fixture::new("blank");
+    let report = format!(
+        "\n{}\n{}\n{}\n{}\n{}",
+        r#"{"v":1}"#,
+        r#"{"event":"box","issue":"1","phase":"initial"}"#,
+        r#"{"v":0,"event":"box","issue":"1","phase":"initial"}"#,
+        r#"["v",1]"#,
+        fixture_box()
+    );
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    for line in [
+        "",
+        r#"{"v":1}"#,
+        r#"{"event":"box","issue":"1","phase":"initial"}"#,
+        r#"{"v":0,"event":"box","issue":"1","phase":"initial"}"#,
+        r#"["v",1]"#,
+    ] {
+        assert_eq!(next(&rx), event(Event::Undecodable { line: line.into() }));
+    }
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+}
+
+#[test]
+fn a_control_character_in_an_undecodable_line_is_escaped_in_the_note() {
+    let mut fx = Fixture::new("control");
+    let file = fx.root.join("report");
+    let mut bytes = b"\x1b[31mred\x07 \xc2\x9b\n".to_vec();
+    bytes.extend_from_slice(format!("{}\n", fixture_box()).as_bytes());
+    fs::write(&file, bytes).unwrap();
+    fx.set_var("STAND_IN_REPORT_FILE", file.to_str().unwrap());
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert_eq!(
+        next(&rx),
+        event(Event::Undecodable {
+            line: r"\u{1b}[31mred\u{7} \u{9b}".into()
+        })
+    );
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+}
+
+#[test]
+fn a_settled_record_with_neither_issue_nor_chore_a_ci_wait_without_pr_url_and_an_image_build_without_state_are_noted()
+ {
+    let mut fx = Fixture::new("missing-other-fields");
+    let no_subject = r#"{"v":1,"event":"settled","state":"complete"}"#;
+    let no_pr_url = r#"{"v":1,"event":"ci_wait","issue":"4242"}"#;
+    let no_state = r#"{"v":1,"event":"image_build"}"#;
+    let report = [no_subject, no_pr_url, no_state, &fixture_box()].join("\n");
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    for line in [no_subject, no_pr_url, no_state] {
+        assert_eq!(next(&rx), event(Event::Undecodable { line: line.into() }));
+    }
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
 }

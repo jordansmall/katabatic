@@ -2,12 +2,17 @@
 //!
 //! spindrift's record names stay in this file; the rest of Katabatic sees `Record`.
 
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 
-/// The report format version this reader understands.
-const VERSION: u64 = 1;
+/// The version markers of the pinned spindrift's breaking series (0.39.x). A
+/// marker bump is a breaking change, so a minor release before 1.0
+/// (spindrift VERSIONING.md, ADR 0074 section 6): every build in the series
+/// stamps markers from this range, and today that is only v=1 (report.go). A
+/// marker outside it must not be interpreted (ADR 0074 section 4).
+const SERIES: RangeInclusive<u64> = 1..=1;
 
 /// The most a report line may hold, newline included: spindrift's `report.MaxLine`.
 pub const MAX_LINE: usize = 4096;
@@ -53,6 +58,31 @@ pub enum Event {
     },
     ImageBuildStarted,
     ImageBuildFinished,
+    /// A line that could not be decoded; supervision goes on without it.
+    Undecodable {
+        /// Lossy UTF-8 with control characters escaped, without the newline, cut
+        /// from at most `MAX_LINE` bytes of the original.
+        line: String,
+    },
+}
+
+impl Event {
+    pub fn undecodable(raw: &[u8]) -> Event {
+        let raw = &raw[..raw.len().min(MAX_LINE)];
+        let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
+        // The bytes are the launcher's own: escaping keeps a terminal escape sequence from surviving.
+        let line = String::from_utf8_lossy(raw)
+            .chars()
+            .flat_map(|c| {
+                if c.is_control() {
+                    c.escape_default().collect::<Vec<_>>()
+                } else {
+                    vec![c]
+                }
+            })
+            .collect();
+        Event::Undecodable { line }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,11 +100,11 @@ pub enum NoteClass {
     LimitGiveUp,
 }
 
+/// The fields of a record this reader acts on; any other field is ignored.
 #[derive(Deserialize)]
-struct Line {
-    v: u64,
-    event: String,
+struct Fields {
     issue: Option<String>,
+    chore: Option<String>,
     phase: Option<String>,
     pass_log: Option<String>,
     state: Option<String>,
@@ -86,42 +116,72 @@ struct Line {
     model_role: Option<String>,
 }
 
-/// `None` for a line this reader does not act on: another version, another
-/// record type, or text that is not a record.
-pub fn decode(line: &str) -> Option<Record> {
-    let line: Line = serde_json::from_str(line).ok()?;
-    if line.v != VERSION {
-        return None;
+/// A line this reader cannot make sense of, as opposed to one it merely does not act on.
+#[derive(Debug, PartialEq)]
+pub struct Undecodable;
+
+/// `Ok(None)` for a record this reader does not act on. Readers tolerate
+/// additions: an unknown record type is ignored, as is an unknown field
+/// (ADR 0074 section 4).
+pub fn decode(line: &str) -> Result<Option<Record>, Undecodable> {
+    let value: serde_json::Value = serde_json::from_str(line).map_err(|_| Undecodable)?;
+    let marker = value.get("v").and_then(|v| v.as_u64());
+    if !marker.is_some_and(|v| SERIES.contains(&v)) {
+        return Err(Undecodable);
     }
-    match line.event.as_str() {
-        "box" => Some(Record::BoxStarted {
-            issue: line.issue?,
-            phase: line.phase?,
-            pass_log: line.pass_log,
-            record_id: line.record_id,
-        }),
-        "settled" => Some(Record::Settled {
-            issue: line.issue?,
-            outcome: line.state.as_deref().and_then(outcome),
-            note: line.note.as_deref().and_then(note_class),
-            pr_url: line.pr_url,
-            record_id: line.record_id,
-        }),
-        "model" => Some(Record::Event(Event::Model {
-            model: line.model?,
-            role: line.model_role?,
-        })),
-        "ci_wait" => Some(Record::Event(Event::CiWait {
-            pr_url: line.pr_url?,
-            run_url: line.run_url,
-        })),
-        "image_build" => match line.state.as_deref()? {
-            "started" => Some(Record::Event(Event::ImageBuildStarted)),
-            "finished" => Some(Record::Event(Event::ImageBuildFinished)),
-            _ => None,
+    let Some(event) = value
+        .get("event")
+        .and_then(|e| e.as_str())
+        .map(str::to_owned)
+    else {
+        return Err(Undecodable);
+    };
+    if !matches!(
+        event.as_str(),
+        "box" | "settled" | "model" | "ci_wait" | "image_build"
+    ) {
+        return Ok(None);
+    }
+    let fields: Fields = serde_json::from_value(value).map_err(|_| Undecodable)?;
+    interpret(&event, fields)
+}
+
+fn interpret(event: &str, f: Fields) -> Result<Option<Record>, Undecodable> {
+    // A chore's box and settled records name a chore, not an issue; the
+    // writer emits them (the pinned records.jsonl has them) and nothing here acts on them.
+    if matches!(event, "box" | "settled") && f.issue.is_none() && f.chore.is_some() {
+        return Ok(None);
+    }
+    let need = |field: Option<String>| field.ok_or(Undecodable);
+    Ok(Some(match event {
+        "box" => Record::BoxStarted {
+            issue: need(f.issue)?,
+            phase: need(f.phase)?,
+            pass_log: f.pass_log,
+            record_id: f.record_id,
         },
-        _ => None,
-    }
+        "settled" => Record::Settled {
+            issue: need(f.issue)?,
+            outcome: f.state.as_deref().and_then(outcome),
+            note: f.note.as_deref().and_then(note_class),
+            pr_url: f.pr_url,
+            record_id: f.record_id,
+        },
+        "model" => Record::Event(Event::Model {
+            model: need(f.model)?,
+            role: need(f.model_role)?,
+        }),
+        "ci_wait" => Record::Event(Event::CiWait {
+            pr_url: need(f.pr_url)?,
+            run_url: f.run_url,
+        }),
+        "image_build" => match need(f.state)?.as_str() {
+            "started" => Record::Event(Event::ImageBuildStarted),
+            "finished" => Record::Event(Event::ImageBuildFinished),
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    }))
 }
 
 fn outcome(state: &str) -> Option<Outcome> {

@@ -157,15 +157,23 @@ pub fn start(
             }
             if buf.len() == report::MAX_LINE && buf.last() != Some(&b'\n') {
                 // Too long to be a record: drop the rest of the line, as spindrift's reader does.
+                note_undecodable(&messages, &project, child.slot, &buf);
                 match reader.skip_until(b'\n') {
                     Ok(0) | Err(_) => break,
                     Ok(_) => continue,
                 }
             }
-            let Ok(line) = std::str::from_utf8(&buf) else {
-                continue;
+            let decoded = std::str::from_utf8(&buf)
+                .map_err(|_| report::Undecodable)
+                .and_then(report::decode);
+            let record = match decoded {
+                Ok(record) => record,
+                Err(report::Undecodable) => {
+                    note_undecodable(&messages, &project, child.slot, &buf);
+                    continue;
+                }
             };
-            match report::decode(line) {
+            match record {
                 // A later Box is a retry or a fix pass of the same Dispatch, not a second claim.
                 Some(Record::BoxStarted {
                     issue,
@@ -352,4 +360,12 @@ pub enum Exit {
     TimedOut {
         time_limit: Duration,
     },
+}
+
+fn note_undecodable(messages: &Sender<Message>, project: &str, slot: u32, raw: &[u8]) {
+    let _ = messages.send(Message::Event {
+        project: project.to_string(),
+        slot,
+        event: Event::undecodable(raw),
+    });
 }
