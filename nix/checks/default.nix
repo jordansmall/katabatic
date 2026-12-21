@@ -67,6 +67,7 @@ let
         };
         child.abortWait = 122;
         child.turnBound = 123;
+        secretsFile = "/run/secrets/katabatic.env";
       };
     }).packages.${system}.default;
 
@@ -202,6 +203,28 @@ let
       configuration = ''{ pool.size = 2; runtime = "bwrap"; backingOff.threshold = 0; }'';
       expect = [
         "backingOff.threshold"
+        "is not of type"
+      ];
+    };
+    secrets-file-relative = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; secretsFile = "secrets/katabatic.env"; }'';
+      expect = [
+        "secretsFile"
+        "is not of type"
+      ];
+    };
+    # A Nix path literal would be copied into the store.
+    secrets-file-path-literal = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; secretsFile = /run/secrets/katabatic.env; }'';
+      expect = [
+        "secretsFile"
+        "is not of type"
+      ];
+    };
+    secrets-file-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; secretsFile = 7; }'';
+      expect = [
+        "secretsFile"
         "is not of type"
       ];
     };
@@ -501,6 +524,7 @@ in
         check '.host.pool.size == 2'
         check '.host.runtime == "bwrap"'
         check 'has("revision") | not'
+        check '.host | has("secretsFile") | not'
         check '.spindriftVersion == "'"$spindriftVersion"'"'
         check '.projects | keys == ["demo"]'
         check '.projects.demo.pin == "0123456789abcdef0123456789abcdef01234567"'
@@ -664,6 +688,21 @@ in
         jq -e --arg r "$revision" '.revision == $r' $withRevision/description.json >/dev/null || {
           echo "description.json: expected .revision == $revision" >&2
           cat $withRevision/description.json >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  configuration-secrets-file =
+    pkgs.runCommand "configuration-secrets-file"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit revisioned;
+      }
+      ''
+        jq -e '.host.secretsFile == "/run/secrets/katabatic.env"' $revisioned/description.json >/dev/null || {
+          echo "description.json: expected .host.secretsFile == /run/secrets/katabatic.env" >&2
+          jq .host $revisioned/description.json >&2
           exit 1
         }
         touch $out

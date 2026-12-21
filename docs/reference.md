@@ -445,6 +445,7 @@ katabatic.lib.mkConfiguration {
 | ------------------------ | ---------------------------------------------------------- |
 | `pool.size`              | How many Boxes the Pool runs at once. A positive integer, required, no default. |
 | `runtime`                | The Runtime every Project's harness is built for. Required, no default; `bwrap` is the only value accepted. |
+| `secretsFile`            | The host-wide Secrets file, offered to every Project: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path or any other type fails the evaluation as `secretsFile ... is not of type`; a path value would copy the file into the store. The description omits it when `null`. |
 | `revision`               | The Configuration flake's own revision; an operator passes `self.rev or null`. Optional, default `null`. A dirty tree has no `rev`, and the description then omits it. |
 | `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must have a `rev`. `projects` itself defaults to none. |
 | `probe.baseInterval`     | The base interval between probes of a Project's Demand, in seconds. A positive integer, default 60 (1 minute). |
@@ -534,6 +535,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `host.child.*`                       | the `child` options, in whole seconds |
 | `spindriftVersion`                   | the version of Katabatic's pinned spindrift    |
 | `katabatic`                          | the store path of the program itself, not the result's wrapper |
+| `host.secretsFile`                   | the `secretsFile` option; absent when it is `null` |
 | `revision`                           | the `revision` option; absent when it is `null` |
 | `projects.<name>.enabled`            | always `true` for now                          |
 | `projects.<name>.pin`                | the Consumer flake's commit                    |
@@ -575,9 +577,10 @@ and a value of the wrong type. It also refuses what starting a launcher would
 refuse later: a Project name that is not a single safe path component, a
 `launcher` that is not an absolute path, a `katabatic`, `runtimeProgram` or
 `helperPrograms` entry that is not an absolute path to a file in a directory
-without `:`, and a credential name that is empty, malformed or shadows the
-base. The reader hands out the host timings as plain values, the durations as
-`Duration`s and the Backing off threshold as a count, and nothing uses them
+without `:`, a credential name that is empty, malformed or shadows the
+base, and a `host.secretsFile` that is not an absolute path. The reader hands
+out the host Secrets file as a path, the host timings as plain values, the durations as
+`Duration`s and the Backing off threshold as a count, and nothing uses the timings
 yet. The program does nothing else with a description yet.
 
 ### Flake checks
@@ -601,7 +604,9 @@ that `bwrap` and `pasta` still come from Katabatic. It checks that each
 options error above names what to fix, that unusable Project names fail,
 that the host timing and limit settings' defaults reach the description, that
 changing one leaves the others at their defaults, and that a mistyped, zero or
-negative value, or one set on a Project entry, fails naming the setting. It
+negative value, or one set on a Project entry, fails naming the setting, and
+that the host Secrets file reaches the description and a relative, Nix path or
+mistyped one fails naming `secretsFile`. It
 checks that each Consumer failure above (no export, no `defaultDriver`, a
 `defaultDriver` missing from `drivers`, a throwing harness, throwing outputs
 or export, credential names that throw) names the Project and the ways

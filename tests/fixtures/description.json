@@ -21,7 +21,8 @@
       "idleCeiling": 601,
       "timeLimit": 121
     },
-    "runtime": "bwrap"
+    "runtime": "bwrap",
+    "secretsFile": "/run/secrets/katabatic.env"
   },
   "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-0.1.0/bin/katabatic",
   "projects": {
