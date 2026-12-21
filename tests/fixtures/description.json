@@ -9,6 +9,7 @@
       "abortWait": 122,
       "turnBound": 123
     },
+    "gitConfig": "/nix/store/00000000000000000000000000000000-katabatic-gitconfig",
     "lateMergeSweep": {
       "interval": 602,
       "timeLimit": 302

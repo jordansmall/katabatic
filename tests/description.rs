@@ -353,6 +353,16 @@ fn a_description_without_a_revision_hands_out_none() {
 }
 
 #[test]
+fn the_launch_host_carries_the_git_configuration_the_description_names() {
+    let description = description::read(&fixture()).unwrap();
+
+    assert_eq!(
+        description.launch_host(PathBuf::from("/state")).git_config,
+        Path::new("/nix/store/00000000000000000000000000000000-katabatic-gitconfig")
+    );
+}
+
+#[test]
 fn a_description_without_a_secrets_file_hands_out_none() {
     let build = unique_dir("no-secrets-file");
     let path = build.join("description.json");
@@ -430,6 +440,29 @@ fn a_credential_rule_with_no_alternatives_is_refused_naming_it() {
     assert!(message.contains("demo"), "{message}");
     assert!(
         message.contains("credential rule with no alternatives"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_description_without_a_git_config_is_refused_naming_the_build_and_the_key() {
+    let text = fixture_with(|d| {
+        d["host"].as_object_mut().unwrap().remove("gitConfig");
+    });
+    let (build, message) = refused("no-git-config", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("gitConfig"), "{message}");
+}
+
+#[test]
+fn a_relative_git_config_is_refused_naming_the_build_and_the_setting() {
+    let text = fixture_with(|d| d["host"]["gitConfig"] = "gitconfig".into());
+    let (build, message) = refused("relative-git-config", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(
+        message.contains("gitConfig must be an absolute path"),
         "{message}"
     );
 }

@@ -336,11 +336,19 @@ impl Build {
             }
         }
 
+        let git_config = root.join("gitconfig");
+        fs::write(
+            &git_config,
+            "[user]\n\tname = Test Operator\n\temail = operator@example.invalid\n",
+        )
+        .unwrap();
+
         let program = launcher.to_str().unwrap();
         let description = json!({
             "host": {
                 "backingOff": { "ceiling": 3601, "firstWait": 301, "threshold": 4 },
                 "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
+                "gitConfig": git_config,
                 "lateMergeSweep": { "interval": 602, "timeLimit": 302 },
                 "pool": { "size": self.pool },
                 "probe": { "baseInterval": 1, "idleCeiling": 601, "timeLimit": 30 },
