@@ -13,6 +13,8 @@
       rev,
       perSystem,
       outPath ? ./fixtures/consumer,
+      # Connectors registered as data (`spindrift.connectorData`).
+      connectorData ? [ ],
     }:
     let
       # A fixed point: the Consumer's own `self` is the flake it evaluates to,
@@ -32,6 +34,7 @@
             ];
             imports = [ spindrift.flakeModules.default ];
             inherit perSystem;
+            spindrift.connectorData = connectorData;
           }
         )
         // {
