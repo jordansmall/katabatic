@@ -42,8 +42,9 @@ pub struct Project {
     pub launcher: PathBuf,
     pub runtime_bin: PathBuf,
     pub helper_bins: Vec<PathBuf>,
-    /// Names the Project's harness declares; only these reach the launcher.
-    pub credential_names: Vec<String>,
+    /// Credential rules: any one alternative of a rule meets it. Only names
+    /// declared in some rule reach the launcher.
+    pub credentials: Vec<Vec<String>>,
     /// Its own Secrets file; its values win over the host-wide file's.
     pub secrets_file: Option<PathBuf>,
 }
@@ -78,7 +79,7 @@ pub enum Report {
     /// Names and paths only, never a value.
     Held {
         project: String,
-        missing: Vec<String>,
+        missing: Vec<Vec<String>>,
         files: Vec<(PathBuf, FileProblem)>,
     },
 }
@@ -350,7 +351,10 @@ fn validate(host: &Host, project: &Project, run: &Run) -> io::Result<()> {
             return Err(invalid("run variable value contains NUL"));
         }
     }
-    for name in &project.credential_names {
+    if project.credentials.iter().any(|rule| rule.is_empty()) {
+        return Err(invalid("credential rule has no alternatives"));
+    }
+    for name in project.credentials.iter().flatten() {
         if bad_credential_name(name) {
             return Err(invalid(
                 "credential name is empty, malformed or shadows the base",
@@ -407,11 +411,13 @@ fn launcher_env(
 /// Why a Project cannot start: what no usable file supplies, and which
 /// configured files are unusable. Names and paths only, never a value.
 struct Hold {
-    missing: Vec<String>,
+    missing: Vec<Vec<String>>,
     files: Vec<(PathBuf, FileProblem)>,
 }
 
 /// The Project's declared credentials, from Secrets files read afresh now.
+/// Every alternative of a rule that a file supplies is passed on, not only the
+/// first, so a launcher can use whichever it prefers.
 /// Names a file holds that the Project does not declare are dropped. Every
 /// configured file is checked even when nothing is declared, so a bad file
 /// holds the Project before it ever needs a name from it.
@@ -431,14 +437,16 @@ fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String
 
     let mut found = BTreeMap::new();
     let mut missing = BTreeSet::new();
-    for name in &project.credential_names {
-        match own.get(name).or_else(|| host_wide.get(name)) {
-            Some(value) => {
+    for rule in &project.credentials {
+        let mut met = false;
+        for name in rule {
+            if let Some(value) = own.get(name).or_else(|| host_wide.get(name)) {
                 found.insert(name.clone(), value.to_string());
+                met = true;
             }
-            None => {
-                missing.insert(name.clone());
-            }
+        }
+        if !met {
+            missing.insert(rule.clone());
         }
     }
     if missing.is_empty() && files.is_empty() {

@@ -260,7 +260,11 @@ impl Project {
                 .iter()
                 .map(|p| program_dir(p))
                 .collect(),
-            credential_names: self.credential_names.clone(),
+            credentials: self
+                .credential_names
+                .iter()
+                .map(|name| vec![name.clone()])
+                .collect(),
             secrets_file: None,
         }
     }

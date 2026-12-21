@@ -65,7 +65,7 @@ impl Fixture {
             launcher: stand_in(),
             runtime_bin: root.join("runtime-bin"),
             helper_bins: vec![],
-            credential_names: vec![],
+            credentials: vec![],
             secrets_file: None,
         };
         Fixture {
@@ -258,7 +258,7 @@ fn unsafe_project_names_and_relative_launchers_are_rejected() {
             launcher: fx.project.launcher.clone(),
             runtime_bin: fx.project.runtime_bin.clone(),
             helper_bins: vec![],
-            credential_names: vec![],
+            credentials: vec![],
             secrets_file: None,
         };
         let (tx, _rx) = mpsc::channel();
@@ -270,7 +270,7 @@ fn unsafe_project_names_and_relative_launchers_are_rejected() {
         launcher: PathBuf::from("stand_in"),
         runtime_bin: fx.project.runtime_bin.clone(),
         helper_bins: vec![],
-        credential_names: vec![],
+        credentials: vec![],
         secrets_file: None,
     };
     let (tx, _rx) = mpsc::channel();
@@ -691,9 +691,26 @@ fn per_run_variables_that_shadow_the_base_or_are_malformed_are_refused() {
 }
 
 #[test]
+fn a_credential_rule_with_no_alternatives_is_refused() {
+    let mut fx = Fixture::new("empty-credential-rule");
+    fx.project.credentials = vec![vec![]];
+    let (tx, _rx) = mpsc::channel();
+    let run = Run {
+        args: vec![],
+        time_limit: Duration::from_secs(30),
+        output: None,
+        env: fx.env.clone(),
+        report_pipe: None,
+    };
+    let error = start(&fx.host, &fx.project, run, tx).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(!fx.state_dir().exists());
+}
+
+#[test]
 fn a_held_start_drops_the_report_pipe_so_its_reader_sees_eof() {
     let mut fx = Fixture::new("held-report-pipe");
-    fx.project.credential_names = vec!["GH_TOKEN".into()];
+    fx.project.credentials = vec![vec!["GH_TOKEN".into()]];
     let (mut read_end, write_end) = report_pipe().unwrap();
     fx.report_pipe = Some(write_end);
     let (tx, rx) = mpsc::channel();
@@ -725,9 +742,9 @@ fn a_credential_cannot_replace_a_per_run_or_report_variable() {
     .unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     fx.host.secrets_file = Some(file);
-    fx.project.credential_names = vec![
-        "SPINDRIFT_REPORT_FD".into(),
-        "SPINDRIFT_SKIP_LATE_MERGE_SWEEP".into(),
+    fx.project.credentials = vec![
+        vec!["SPINDRIFT_REPORT_FD".into()],
+        vec!["SPINDRIFT_SKIP_LATE_MERGE_SWEEP".into()],
     ];
     fx.env
         .insert("SPINDRIFT_SKIP_LATE_MERGE_SWEEP".into(), "1".into());

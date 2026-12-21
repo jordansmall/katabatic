@@ -70,7 +70,7 @@ pub enum Message {
     Held {
         project: String,
         slot: u32,
-        missing: Vec<String>,
+        missing: Vec<Vec<String>>,
         files: Vec<(PathBuf, FileProblem)>,
     },
     /// The Child's first Box record: it has taken an issue.

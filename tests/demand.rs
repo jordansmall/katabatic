@@ -62,7 +62,7 @@ impl Fixture {
             launcher: stand_in(),
             runtime_bin: root.join("runtime-bin"),
             helper_bins: vec![],
-            credential_names: vec![],
+            credentials: vec![],
             secrets_file: None,
         };
         Fixture {
@@ -337,13 +337,13 @@ fn a_held_project_is_could_not_ask_and_the_launcher_never_starts() {
     fs::write(&secrets, "OTHER=1\n").unwrap();
     fs::set_permissions(&secrets, fs::Permissions::from_mode(0o600)).unwrap();
     fx.host.secrets_file = Some(secrets);
-    fx.project.credential_names = vec!["GH_TOKEN".into()];
+    fx.project.credentials = vec![vec!["GH_TOKEN".into()]];
     assert_eq!(
         fx.probe(),
         Reading::CouldNotAsk {
             project: "demo".into(),
             cause: Cause::Held {
-                missing: vec!["GH_TOKEN".into()],
+                missing: vec![vec!["GH_TOKEN".into()]],
                 files: vec![],
             },
             output: None,
@@ -497,7 +497,7 @@ fn a_probe_for_another_project_is_not_refused_by_a_running_one() {
         launcher: fx.project.launcher.clone(),
         runtime_bin: fx.project.runtime_bin.clone(),
         helper_bins: vec![],
-        credential_names: vec![],
+        credentials: vec![],
         secrets_file: None,
     };
     assert_eq!(

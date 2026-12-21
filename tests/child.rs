@@ -65,7 +65,7 @@ impl Fixture {
             launcher: stand_in(),
             runtime_bin: root.join("runtime-bin"),
             helper_bins: vec![],
-            credential_names: vec![],
+            credentials: vec![],
             secrets_file: None,
         };
         Fixture {
@@ -304,14 +304,14 @@ fn a_held_project_sends_held_and_never_started() {
     fs::write(&secrets, "OTHER=1\n").unwrap();
     fs::set_permissions(&secrets, fs::Permissions::from_mode(0o600)).unwrap();
     fx.host.secrets_file = Some(secrets);
-    fx.project.credential_names = vec!["GH_TOKEN".into()];
+    fx.project.credentials = vec![vec!["GH_TOKEN".into()]];
     let rx = fx.start(Kind::Work);
     assert_eq!(
         next(&rx),
         Message::Held {
             project: "demo".into(),
             slot: 1,
-            missing: vec!["GH_TOKEN".into()],
+            missing: vec![vec!["GH_TOKEN".into()]],
             files: vec![],
         }
     );
