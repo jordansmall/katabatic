@@ -65,6 +65,11 @@ pub enum Event {
         child: ChildId,
         at: Duration,
     },
+    /// The edge could not start the Child at all, so it never ran.
+    ChildNotStarted {
+        child: ChildId,
+        at: Duration,
+    },
     TimerFired {
         timer: Timer,
         at: Duration,
@@ -246,6 +251,24 @@ impl Core {
                 let projects = &self.projects;
                 self.children
                     .retain(|c| c.ended_at.is_none() || projects.contains_key(&c.project));
+                self.fill_all(at)
+            }
+            Event::ChildNotStarted { child, at } => {
+                let Some(index) = self.children.iter().position(|c| c.id == child) else {
+                    return Vec::new();
+                };
+                // A Child that claimed or ended did run, so a late report cannot
+                // give back its Slot or Demand.
+                let c = &self.children[index];
+                if c.claimed_at.is_some() || c.ended_at.is_some() {
+                    return Vec::new();
+                }
+                // It never ran, so it claimed nothing and counts against neither
+                // the Pool nor the Demand its start was spent on.
+                self.children.remove(index);
+                if self.starting == Some(child) {
+                    self.starting = None;
+                }
                 self.fill_all(at)
             }
             Event::TimerFired {
