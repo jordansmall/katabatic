@@ -53,6 +53,9 @@ struct Edge {
     /// Probes started and not yet read. Each ends within its time limit, and the program
     /// does not leave while one runs.
     probes: usize,
+    /// When each running probe began. A reading's `at` is the time the edge handles it; this goes
+    /// only into `seen`, because a claim made while the probe ran is not in what it saw.
+    probe_began: HashMap<String, Duration>,
 }
 
 /// Runs the program on `description` until it is asked to stop and its Children have ended.
@@ -86,6 +89,7 @@ pub fn run(description: &Description, state_root: PathBuf) {
         held: HashSet::new(),
         stopping: false,
         probes: 0,
+        probe_began: HashMap::new(),
     };
     let config = Config {
         pool_size: usize::try_from(description.pool_size).unwrap_or(usize::MAX),
@@ -215,6 +219,7 @@ impl Edge {
                 research,
                 ..
             }) => {
+                let seen = self.probe_began.remove(&project).unwrap_or(at);
                 let mut events = Vec::new();
                 // Before the reading, so the refill it triggers sees no Hold.
                 if self.held.remove(&project) {
@@ -228,6 +233,7 @@ impl Edge {
                 events.push(Event::Reading {
                     project,
                     at,
+                    seen,
                     demand: Demand {
                         research: usize::try_from(research).unwrap_or(usize::MAX),
                         work: usize::try_from(work).unwrap_or(usize::MAX),
@@ -288,6 +294,9 @@ impl Edge {
         | Reading::CouldNotAsk { project, .. }
         | Reading::RateLimited { project, .. }) = &reading;
         let project = project.clone();
+        // A probe whose thread dies sends no reading, so its entry stays until the next probe of
+        // the Project starts and overwrites it; nothing reads it before then.
+        self.probe_began.remove(&project);
         self.reprobe_later(&project);
         match reading {
             Reading::CouldNotAsk {
@@ -432,13 +441,17 @@ impl Edge {
         let Some(launch_project) = self.projects.get(project) else {
             return;
         };
+        let began = self.origin.elapsed();
         match self.prober.probe(
             &self.host,
             launch_project,
             self.probe_time_limit,
             self.readings.clone(),
         ) {
-            Ok(Probe::Started) => self.probes += 1,
+            Ok(Probe::Started) => {
+                self.probes += 1;
+                self.probe_began.insert(project.to_string(), began);
+            }
             Ok(Probe::AlreadyRunning) => {}
             Err(e) => {
                 eprintln!("katabatic: cannot probe {project}: {e}");

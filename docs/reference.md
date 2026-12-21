@@ -627,8 +627,11 @@ runs it. `src/program.rs` is the edge around the scheduling core.
   `Held`, then `ChildNotStarted`; an io error starting a Child becomes
   `ChildNotStarted`.
 - A Counts reading becomes `Reading`, preceded by `HoldEnded` when the Project
-  was Held for credentials. A probe refused for credentials Holds the Project.
-  Recover counts are ignored.
+  was Held for credentials. The `Reading` carries the probe's start as `seen`,
+  so a claim made while the probe ran is not counted as seen by it. It and
+  `HoldEnded` are stamped with the time the edge handles them, so the turn
+  bound and the next probe run from then. A probe refused for credentials
+  Holds the Project. Recover counts are ignored.
 - A probe that yields no reading is asked again after one probe base interval,
   with no backoff. This stands in for the core's retry until #90.
 

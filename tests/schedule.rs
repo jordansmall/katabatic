@@ -51,9 +51,14 @@ fn reading(project: &str, at: Duration, work: usize) -> Event {
 }
 
 fn reading_of(project: &str, at: Duration, demand: Demand) -> Event {
+    reading_seen(project, at, at, demand)
+}
+
+fn reading_seen(project: &str, at: Duration, seen: Duration, demand: Demand) -> Event {
     Event::Reading {
         project: project.to_string(),
         at,
+        seen,
         demand,
     }
 }
@@ -794,6 +799,49 @@ fn each_start_sets_a_turn_timer_one_bound_after_its_start() {
         timer: Timer::Turn(second),
         at: secs(140),
     }));
+}
+
+#[test]
+fn a_slow_probe_does_not_eat_the_turn_bound_of_the_child_it_starts() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(reading_seen(
+        "alpha",
+        secs(50),
+        secs(10),
+        Demand {
+            research: 0,
+            work: 3,
+        },
+    ));
+    let first = started(&actions)[0];
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Turn(first),
+        at: secs(170),
+    }));
+}
+
+#[test]
+fn a_claim_made_while_the_probe_ran_is_not_counted_as_seen_by_its_reading() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(10), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(20),
+    });
+
+    let actions = core.handle(reading_seen(
+        "alpha",
+        secs(30),
+        secs(15),
+        Demand {
+            research: 0,
+            work: 1,
+        },
+    ));
+
+    assert_eq!(started(&actions), vec![]);
 }
 
 fn turn_timer(child: ChildId, at: u64) -> Event {

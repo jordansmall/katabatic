@@ -55,6 +55,8 @@ pub enum Event {
     Reading {
         project: String,
         at: Duration,
+        /// The time up to which this reading has seen claims: when its probe began.
+        seen: Duration,
         demand: Demand,
     },
     ChildStarted {
@@ -217,25 +219,26 @@ impl Core {
             Event::Reading {
                 project,
                 at,
+                seen,
                 demand,
             } => {
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
                 };
-                if at < state.read_at {
+                if seen < state.read_at {
                     return Vec::new();
                 }
                 let next = at.saturating_add(self.base_interval);
                 state.research = demand.research;
                 state.work = demand.work;
-                state.read_at = at;
+                state.read_at = seen;
                 state.next_probe = Some(next);
                 // An ended Child no reading from here on can count is spent;
                 // other Projects' latest readings may be older than this one.
                 self.children.retain(|c| {
                     c.project != project
                         || c.ended_at.is_none()
-                        || c.claimed_at.or(c.ended_at).is_some_and(|t| t > at)
+                        || c.claimed_at.or(c.ended_at).is_some_and(|t| t > seen)
                 });
                 let mut actions = self.fill(&project, at);
                 actions.push(Action::SetTimer {
@@ -371,9 +374,9 @@ impl Core {
     }
 
     /// The latest reading's count of `kind` less the Children of that kind it
-    /// could not have seen as claimed. A Child that claimed after the reading
-    /// still counts once it has ended, because the reading counted the issue
-    /// it took.
+    /// could not have seen as claimed: those claimed after the reading's `seen`
+    /// time, not its `at`. Such a Child still counts once it
+    /// has ended, because the reading counted the issue it took.
     fn remaining(&self, project: &str, kind: Kind) -> usize {
         // A disabled Project has no state and so no Demand.
         let Some(state) = self.projects.get(project) else {
