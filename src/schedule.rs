@@ -122,6 +122,8 @@ pub struct Core {
     children: Vec<Child>,
     projects: BTreeMap<String, ProjectState>,
     next_child: u64,
+    /// The one Child, Pool-wide, between its start and its claim or exit.
+    starting: Option<ChildId>,
 }
 
 impl Core {
@@ -132,6 +134,7 @@ impl Core {
             children: Vec::new(),
             projects: BTreeMap::new(),
             next_child: 0,
+            starting: None,
         };
         let probes = core.enable(&config.projects, at);
         (core, probes)
@@ -211,6 +214,9 @@ impl Core {
             // the edge's start time changes no count.
             Event::ChildStarted { .. } => Vec::new(),
             Event::ChildClaimed { child, at } => {
+                if self.starting == Some(child) {
+                    self.starting = None;
+                }
                 if let Some(c) = self.children.iter_mut().find(|c| c.id == child) {
                     // A claim delivered late may still be stamped before the end.
                     if c.ended_at.is_none_or(|ended| at <= ended) {
@@ -224,6 +230,9 @@ impl Core {
                     return Vec::new();
                 };
                 c.ended_at.get_or_insert(at);
+                if self.starting == Some(child) {
+                    self.starting = None;
+                }
                 // A disabled Project's ended Child can never be counted again.
                 let projects = &self.projects;
                 self.children
@@ -255,6 +264,11 @@ impl Core {
             running,
             next_probe: state.and_then(|s| s.next_probe),
         })
+    }
+
+    /// The Child, if any, that has started and not yet claimed or exited.
+    pub fn starting_turn(&self) -> Option<ChildId> {
+        self.starting
     }
 
     fn running(&self, project: &str) -> usize {
@@ -296,7 +310,8 @@ impl Core {
         let mut actions = Vec::new();
         // A lowered Pool can hold Children in Slots past its new size, so
         // count them all rather than only looking for a free Slot below it.
-        while self.remaining(project, Kind::Work) > 0
+        while self.starting.is_none()
+            && self.remaining(project, Kind::Work) > 0
             && self
                 .children
                 .iter()
@@ -314,6 +329,7 @@ impl Core {
                 .expect("a free Slot exists while running Children number fewer than the Pool");
             let child = ChildId(self.next_child);
             self.next_child += 1;
+            self.starting = Some(child);
             self.children.push(Child {
                 id: child,
                 project: project.to_string(),
