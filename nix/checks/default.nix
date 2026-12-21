@@ -5,6 +5,7 @@
   system,
   fixtures,
   spindrift,
+  crate,
 }:
 let
   # `extra` is merged over the Consumer's spindrift options.
@@ -96,6 +97,7 @@ let
       nixpkgs
       system
       spindrift
+      crate
       ;
   };
 
@@ -411,6 +413,9 @@ in
         check '.projects.demo.spindriftVersion == "'"$spindriftVersion"'"'
         check '.projects.demo.runtimeProgram == "'"$bubblewrap"'/bin/bwrap"'
         check '.projects.demo.helperPrograms == ["'"$passt"'/bin/pasta"]'
+        # The real program, not the wrapper the result's bin/ holds.
+        program=$(grep -o '/nix/store/[^ ]*/bin/katabatic' "$configuration/bin/katabatic")
+        check '.katabatic == "'"$program"'"'
         check '.projects.demo.settings.REPO_SLUG == "example/demo"'
         check '.projects.demo.settings.ISSUE_TRACKER == "github"'
         check '.projects.demo.issueTracker == {name: "github", scope: "example/demo", route: ""}'
@@ -419,6 +424,33 @@ in
         check '.projects.demo.credentialNames == ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "FORGEJO_TOKEN", "GH_TOKEN"]'
         launcher=$(jq -r .projects.demo.launcher "$d")
         [ -x "$launcher" ] || { echo "launcher $launcher is not an executable" >&2; exit 1; }
+        touch $out
+      '';
+
+  # An empty environment has no PATH, so the program can find no `nix` or
+  # other program: it has only its own build's description.
+  result-holds-the-program = pkgs.runCommand "result-holds-the-program" { inherit configuration; } ''
+    p=$configuration/bin/katabatic
+    [ -x "$p" ] || { echo "$p is not an executable" >&2; exit 1; }
+    env -i "$p" || { echo "the program did not read its own build's description" >&2; exit 1; }
+    touch $out
+  '';
+
+  program-refuses-an-unreadable-description =
+    pkgs.runCommand "program-refuses-an-unreadable-description" { inherit configuration; }
+      ''
+        real=$(grep -o '/nix/store/[^ ]*/bin/katabatic' "$configuration/bin/katabatic")
+        mkdir copy
+        head -c 20 "$configuration/description.json" > copy/description.json
+        if "$real" --description copy/description.json 2> err; then
+          echo "the program accepted a truncated description" >&2
+          exit 1
+        fi
+        cat err >&2
+        grep -qF 'cannot read the description of the build at copy: EOF while parsing' err || {
+          echo "the refusal does not name the build and the reason" >&2
+          exit 1
+        }
         touch $out
       '';
 

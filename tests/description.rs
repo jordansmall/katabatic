@@ -63,6 +63,14 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
         ]
     );
     assert_eq!(launch.secrets_file, None);
+
+    let host = description.launch_host(PathBuf::from("/state"));
+    assert_eq!(
+        host.katabatic_bins,
+        [Path::new(
+            "/nix/store/00000000000000000000000000000000-katabatic-0.1.0/bin"
+        )]
+    );
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -156,7 +164,8 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
     assert_eq!(
         path,
         "/nix/store/00000000000000000000000000000000-bubblewrap-0.13.1/bin:\
-         /nix/store/00000000000000000000000000000000-passt-2026_07_16.090d739/bin"
+         /nix/store/00000000000000000000000000000000-passt-2026_07_16.090d739/bin:\
+         /nix/store/00000000000000000000000000000000-katabatic-0.1.0/bin"
     );
 }
 
@@ -316,4 +325,37 @@ fn a_description_without_a_revision_hands_out_none() {
     .unwrap();
 
     assert_eq!(description::read(&path).unwrap().revision, None);
+}
+
+#[test]
+fn a_katabatic_program_launch_could_not_put_on_the_path_is_refused_naming_it() {
+    for bad in ["bin/katabatic", "/", "/opt/a:b/katabatic"] {
+        let text = fixture_with(|d| d["katabatic"] = bad.into());
+        let (build, message) = refused("bad-katabatic", &text);
+
+        let prefix = format!(
+            "cannot read the description of the build at {}: ",
+            build.display()
+        );
+        let reason = message
+            .strip_prefix(&prefix)
+            .unwrap_or_else(|| panic!("{message}"));
+        assert_eq!(
+            reason,
+            format!(
+                "katabatic {bad:?} is not an absolute path to a file in a directory without ':'"
+            ),
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_bare_filename_names_the_current_directory_as_the_build() {
+    let path = unique_dir("bare").file_name().unwrap().to_owned();
+    let message = description::read(Path::new(&path)).unwrap_err().to_string();
+
+    assert!(
+        message.starts_with("cannot read the description of the build at .: "),
+        "{message}"
+    );
 }

@@ -141,5 +141,6 @@
     }
   },
   "revision": "fedcba9876543210fedcba9876543210fedcba98",
+  "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-0.1.0/bin/katabatic",
   "spindriftVersion": "0.40.0"
 }

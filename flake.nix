@@ -15,6 +15,17 @@
       ...
     }:
     let
+      # Only what the crate compiles from, so edits to docs or Nix do not
+      # rebuild the program.
+      crate = inputs.nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = inputs.nixpkgs.lib.fileset.unions [
+          ./Cargo.toml
+          ./Cargo.lock
+          ./src
+        ];
+      };
+
       # One list for both the Box image and the ci shell: a function of pkgs
       # because the image re-instantiates nixpkgs for Linux.
       toolchain = p: [
@@ -27,6 +38,7 @@
     flake-parts.lib.mkFlake { inherit inputs; } {
       flake.lib.mkConfiguration = import ./nix/configuration {
         inherit (inputs) nixpkgs spindrift;
+        inherit crate;
       };
 
       systems = [
@@ -52,6 +64,7 @@
                 pkgs
                 system
                 spindrift
+                crate
                 ;
               inherit (inputs) nixpkgs;
               fixtures = import ./nix/checks/fixtures.nix { inherit (inputs) nixpkgs flake-parts spindrift; };
