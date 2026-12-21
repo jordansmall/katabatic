@@ -52,10 +52,16 @@
       projects,
       pool,
       runtime,
+      revision ? null,
     }:
     {
       packages.${system}.default = katabatic.lib.mkConfiguration {
-        inherit system pool runtime;
+        inherit
+          system
+          pool
+          runtime
+          revision
+          ;
         projects = builtins.mapAttrs (_: flake: { inherit flake; }) projects;
       };
     };
