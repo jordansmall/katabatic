@@ -86,7 +86,17 @@ let
   # Must be the programs the launcher puts on PATH (`runtimeInputs` below).
   # Executables, not directories.
   runtimeProgram = "${pkgs.bubblewrap}/bin/bwrap";
-  helperPrograms = [ "${pkgs.passt}/bin/pasta" ];
+  # The launcher's pasta runs `sh` by bare name, and a Katabatic search path
+  # holds no shell. The directory holds only `sh`, so no other dash tool or
+  # coreutils lands on the launcher's search path.
+  shell = pkgs.runCommand "katabatic-sh" { } ''
+    mkdir -p $out/bin
+    ln -s ${pkgs.dash}/bin/dash $out/bin/sh
+  '';
+  helperPrograms = [
+    "${pkgs.passt}/bin/pasta"
+    "${shell}/bin/sh"
+  ];
 
   # One sentence for every Project failure, so an operator always gets the
   # same ways through without reading Katabatic's source.
@@ -152,6 +162,7 @@ let
         runtimeInputs = [
           pkgs.bubblewrap
           pkgs.passt
+          shell
         ];
         text = ''
           exec ${harness.spindrift}/bin/spindrift "$@"
