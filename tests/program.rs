@@ -168,6 +168,8 @@ struct Build {
     /// The Project's credential is in the Secrets file, and the first probe's answer is held until
     /// `probe-gate`, so a test can change the host while that probe is out.
     gate_first_probe: bool,
+    /// Every probe runs the stand-in with this environment, in place of answering with the counts.
+    probe: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -193,6 +195,7 @@ impl Default for Build {
             abort_wait: 5,
             claim_during_probe: false,
             gate_first_probe: false,
+            probe: None,
         }
     }
 }
@@ -259,6 +262,8 @@ impl Build {
                 ]),
                 dispatch,
             )
+        } else if let Some(probe) = &self.probe {
+            (json!([probe]), dispatch)
         } else {
             (json!([{ "STAND_IN_STDOUT": demand }]), dispatch)
         };
@@ -789,4 +794,95 @@ fn a_launcher_started_by_the_program_can_be_stopped_by_the_signals_it_sends() {
     // The Child dies of the default disposition, so only the program's exit shows it ended.
     let status = run.wait_for_exit(Duration::from_secs(4));
     assert!(status.success(), "{status}");
+}
+
+#[test]
+fn each_demand_reading_is_printed_once_with_its_counts() {
+    let mut run = Build {
+        research_demand: 1,
+        work_demand: 2,
+        ..Build::default()
+    }
+    .start("demand-line");
+
+    run.wait_for_output("demand ");
+    let log = run.wait_for("a second probe", |log| count(log, "start demand") >= 2);
+    let out = run.stdout();
+    let lines: Vec<&str> = out.lines().filter(|l| l.starts_with("demand ")).collect();
+    assert!(
+        lines
+            .iter()
+            .all(|l| *l == "demand project=demo research=1 work=2 recover=0"),
+        "{out:?}"
+    );
+    // A reading is printed once, so never more lines than probes.
+    assert!(
+        lines.len() <= count(&log, "start demand"),
+        "{out:?} {log:?}"
+    );
+}
+
+#[test]
+fn a_probe_that_fails_is_reported_with_its_cause_and_the_output_it_kept() {
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": "no counts here\n", "STAND_IN_EXIT": "3" })),
+        ..Build::default()
+    }
+    .start("probe-failed");
+
+    let out = run.wait_for_output("probe-failed ");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("probe-failed "))
+        .unwrap();
+    let kept = line
+        .strip_prefix("probe-failed project=demo cause=exited code=3 output=")
+        .unwrap_or_else(|| panic!("{line:?}"));
+    assert_eq!(
+        fs::read_to_string(kept).unwrap().trim_end(),
+        "no counts here"
+    );
+    assert!(run.stderr().is_empty(), "{:?}", run.stderr());
+}
+
+#[test]
+fn a_rate_limited_probe_is_reported_with_its_reset_and_the_output_it_kept() {
+    let record =
+        r#"{"v":1,"kinds":null,"error":{"class":"rate_limited","reset":"2026-12-21T10:00:00Z"}}"#;
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n"), "STAND_IN_EXIT": "4" })),
+        ..Build::default()
+    }
+    .start("rate-limited");
+
+    let out = run.wait_for_output("rate-limited ");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("rate-limited "))
+        .unwrap();
+    let kept = line
+        .strip_prefix("rate-limited project=demo reset=2026-12-21T10:00:00Z output=")
+        .unwrap_or_else(|| panic!("{line:?}"));
+    assert!(fs::read_to_string(kept).unwrap().contains("rate_limited"));
+    assert!(!out.contains("probe-failed"), "{out:?}");
+}
+
+#[test]
+fn a_path_with_a_space_in_a_line_is_written_as_a_json_string() {
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": "x\n", "STAND_IN_EXIT": "3" })),
+        ..Build::default()
+    }
+    .start("a path with spaces");
+
+    let out = run.wait_for_output("probe-failed ");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("probe-failed "))
+        .unwrap();
+    let kept = line
+        .strip_prefix("probe-failed project=demo cause=exited code=3 output=")
+        .unwrap();
+    let kept: PathBuf = serde_json::from_str(kept).unwrap_or_else(|_| panic!("{line:?}"));
+    assert!(kept.exists(), "{kept:?}");
 }

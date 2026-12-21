@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::child::{self, Child, Message, Stop};
 use crate::demand::{Cause, Probe, Prober, Reading};
@@ -217,7 +217,7 @@ impl Edge {
                 project,
                 work,
                 research,
-                ..
+                recover,
             }) => {
                 let seen = self.probe_began.remove(&project).unwrap_or(at);
                 let mut events = Vec::new();
@@ -230,6 +230,11 @@ impl Edge {
                         at,
                     });
                 }
+                // Every reading, before the core can drop it as stale.
+                print_line(&format!(
+                    "demand project={} research={research} work={work} recover={recover}",
+                    value(&project)
+                ));
                 events.push(Event::Reading {
                     project,
                     at,
@@ -303,10 +308,43 @@ impl Edge {
                 cause: Cause::Held { .. },
                 ..
             } => self.hold(project, at).into_iter().collect(),
-            other => {
-                eprintln!("katabatic: demand reading failed: {other:?}");
+            Reading::CouldNotAsk { cause, output, .. } => {
+                let mut line = format!("probe-failed project={}", value(&project));
+                match cause {
+                    Cause::Exited { code, signal } => {
+                        line.push_str(" cause=exited");
+                        if let Some(code) = code {
+                            line.push_str(&format!(" code={code}"));
+                        }
+                        if let Some(signal) = signal {
+                            line.push_str(&format!(" signal={signal}"));
+                        }
+                    }
+                    Cause::TimedOut { time_limit } => {
+                        line.push_str(&format!(
+                            " cause=timed-out time-limit={}s",
+                            time_limit.as_secs()
+                        ));
+                    }
+                    Cause::Undecodable => line.push_str(" cause=undecodable"),
+                    Cause::Held { .. } => unreachable!("a Hold is taken by the arm above"),
+                }
+                if let Some(output) = output {
+                    line.push_str(&format!(" output={}", value(&output.to_string_lossy())));
+                }
+                print_line(&line);
                 Vec::new()
             }
+            Reading::RateLimited { reset, output, .. } => {
+                let mut line = format!("rate-limited project={}", value(&project));
+                if let Some(reset) = reset.and_then(rfc3339) {
+                    line.push_str(&format!(" reset={reset}"));
+                }
+                line.push_str(&format!(" output={}", value(&output.to_string_lossy())));
+                print_line(&line);
+                Vec::new()
+            }
+            Reading::Counts { .. } => Vec::new(),
         }
     }
 
@@ -498,4 +536,88 @@ fn print_line(line: &str) {
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
+}
+
+/// A value for a `key=value` line: bare when a reader splitting on whitespace and `=` would get it
+/// back whole, otherwise a JSON string. Launcher and filesystem text can hold anything, and an
+/// unescaped newline would forge a line.
+fn value(text: &str) -> String {
+    let bare = !text.is_empty()
+        && !text
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '=');
+    if bare {
+        text.to_string()
+    } else {
+        serde_json::to_string(text).unwrap_or_else(|_| String::from("\"\""))
+    }
+}
+
+/// `time` as `YYYY-MM-DDTHH:MM:SSZ`, dropping the fraction; `None` before the epoch. Written by
+/// hand because no date crate is a dependency.
+fn rfc3339(time: SystemTime) -> Option<String> {
+    let secs = i64::try_from(time.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from a day count, shifted to start the year on 1 March so a leap day ends it.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_is_bare_unless_it_could_be_misread_in_a_line() {
+        assert_eq!(value("demo"), "demo");
+        assert_eq!(
+            value("/state/demo/katabatic-demand-1-0.log"),
+            "/state/demo/katabatic-demand-1-0.log"
+        );
+        assert_eq!(value(""), r#""""#);
+        assert_eq!(value("a b"), r#""a b""#);
+        assert_eq!(value("a=b"), r#""a=b""#);
+        assert_eq!(value(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(value("a\nb"), r#""a\nb""#);
+        assert!(value("a\u{85}b").starts_with('"'));
+        assert!(value("a\u{a0}b").starts_with('"'));
+    }
+
+    #[test]
+    fn a_time_is_written_as_rfc_3339_in_utc_to_the_whole_second() {
+        let at = |secs, nanos| UNIX_EPOCH + Duration::new(secs, nanos);
+        assert_eq!(rfc3339(at(0, 0)), Some("1970-01-01T00:00:00Z".into()));
+        assert_eq!(
+            rfc3339(at(1_782_036_000, 999_999_999)),
+            Some("2026-06-21T10:00:00Z".into())
+        );
+        // A leap day, and a year boundary.
+        assert_eq!(
+            rfc3339(at(951_782_400, 0)),
+            Some("2000-02-29T00:00:00Z".into())
+        );
+        assert_eq!(
+            rfc3339(at(1_767_225_599, 0)),
+            Some("2025-12-31T23:59:59Z".into())
+        );
+        assert_eq!(rfc3339(UNIX_EPOCH - Duration::from_secs(1)), None);
+    }
 }
