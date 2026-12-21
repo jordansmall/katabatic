@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use katabatic::schedule::{
-    Action, ChildId, Config, Core, Demand, Event, ProjectConfig, ProjectStatus, Record, Timer,
+    Action, ChildId, Config, Core, Demand, Event, Kind, ProjectConfig, ProjectStatus, Record, Timer,
 };
 
 fn secs(n: u64) -> Duration {
@@ -47,11 +47,26 @@ fn starts(actions: &[Action]) -> Vec<(String, usize)> {
 }
 
 fn reading(project: &str, at: Duration, work: usize) -> Event {
+    reading_of(project, at, Demand { research: 0, work })
+}
+
+fn reading_of(project: &str, at: Duration, demand: Demand) -> Event {
     Event::Reading {
         project: project.to_string(),
         at,
-        demand: Demand { work },
+        demand,
     }
+}
+
+/// The kind of each Child the actions start, in order.
+fn kinds(actions: &[Action]) -> Vec<Kind> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::StartChild { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -994,4 +1009,168 @@ fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
     });
 
     assert_eq!(starts(&claimed), vec![("beta".to_string(), 1)]);
+}
+
+#[test]
+fn a_project_with_research_and_work_demand_starts_research_first_then_work() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            research: 1,
+            work: 2,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+
+    assert_eq!(
+        kinds(&actions),
+        vec![Kind::Research, Kind::Work, Kind::Work]
+    );
+}
+
+#[test]
+fn while_a_research_child_runs_further_starts_are_work_whatever_research_remains() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            research: 5,
+            work: 2,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+
+    assert_eq!(
+        kinds(&actions),
+        vec![Kind::Research, Kind::Work, Kind::Work]
+    );
+}
+
+#[test]
+fn when_the_research_child_exits_and_research_demand_remains_the_next_start_is_research() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            research: 2,
+            work: 1,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+    let researcher = started(&actions)[0];
+
+    let after = core.handle(Event::ChildEnded {
+        child: researcher,
+        at: secs(10),
+    });
+
+    assert_eq!(kinds(&after), vec![Kind::Research]);
+}
+
+#[test]
+fn a_project_with_only_research_demand_never_has_two_research_children_running() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            research: 3,
+            work: 0,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+    let later = core.handle(reading_of(
+        "alpha",
+        secs(61),
+        Demand {
+            research: 3,
+            work: 0,
+        },
+    ));
+
+    assert_eq!(kinds(&actions), vec![Kind::Research]);
+    assert_eq!(kinds(&later), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+}
+
+#[test]
+fn a_project_with_no_demand_of_either_kind_starts_nothing() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            research: 0,
+            work: 0,
+        },
+    ));
+
+    assert_eq!(kinds(&actions), vec![]);
+}
+
+#[test]
+fn children_of_one_kind_started_and_unclaimed_do_not_reduce_the_other_kinds_demand() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let work = started(&core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            research: 0,
+            work: 1,
+        },
+    )))[0];
+    core.handle(turn_timer(work, 121));
+
+    let research = core.handle(reading_of(
+        "alpha",
+        secs(130),
+        Demand {
+            research: 1,
+            work: 1,
+        },
+    ));
+    assert_eq!(kinds(&research), vec![Kind::Research]);
+    core.handle(turn_timer(started(&research)[0], 250));
+
+    let more_work = core.handle(reading_of(
+        "alpha",
+        secs(260),
+        Demand {
+            research: 1,
+            work: 2,
+        },
+    ));
+    assert_eq!(kinds(&more_work), vec![Kind::Work]);
+}
+
+#[test]
+fn a_project_whose_research_is_running_passes_a_freed_slot_to_the_next_project() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let alpha = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            research: 3,
+            work: 0,
+        },
+    ));
+    claiming_each(&mut core, alpha, secs(2));
+    let beta = core.handle(reading("beta", secs(3), 2));
+    let worker = started(&beta)[0];
+    claiming_each(&mut core, beta, secs(4));
+
+    let after = core.handle(Event::ChildEnded {
+        child: worker,
+        at: secs(10),
+    });
+
+    assert_eq!(starts(&after), vec![("beta".to_string(), 1)]);
 }
