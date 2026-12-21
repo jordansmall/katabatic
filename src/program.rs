@@ -224,7 +224,10 @@ impl Edge {
                 let mut events = Vec::new();
                 // Before the reading, so the refill it triggers sees no Hold.
                 if self.held.remove(&project) {
-                    print_line(&format!("hold-ended project={project} cause=credentials"));
+                    print_line(&format!(
+                        "hold-ended project={} cause=credentials",
+                        value(&project)
+                    ));
                     events.push(Event::HoldEnded {
                         project: project.clone(),
                         cause: "credentials".into(),
@@ -327,8 +330,9 @@ impl Edge {
             .map(|p| format!(" pass-log={}", value(&p.to_string_lossy())))
             .unwrap_or_default();
         print_line(&format!(
-            "claimed child={} project={project} issue={}{pass_log} after={}.{}s",
+            "claimed child={} project={} issue={}{pass_log} after={}.{}s",
             child.0,
+            value(project),
             value(issue),
             after / 10,
             after % 10
@@ -403,7 +407,10 @@ impl Edge {
         if !self.held.insert(project.clone()) {
             return None;
         }
-        print_line(&format!("held project={project} cause=credentials"));
+        print_line(&format!(
+            "held project={} cause=credentials",
+            value(&project)
+        ));
         Some(Event::Held {
             project,
             cause: "credentials".into(),
@@ -592,8 +599,9 @@ impl Edge {
                     .map(|path| format!(" log={}", value(&path.to_string_lossy())))
                     .unwrap_or_default();
                 format!(
-                    "child-started child={} project={project} kind={} slot={slot}{log}",
+                    "child-started child={} project={} kind={} slot={slot}{log}",
                     child.0,
+                    value(project),
                     kind(k)
                 )
             }
@@ -611,7 +619,7 @@ fn print_line(line: &str) {
 }
 
 fn end_line(child: impl std::fmt::Display, end: &child::End) -> String {
-    let mut line = format!("child-ended child={child} project={}", end.project);
+    let mut line = format!("child-ended child={child} project={}", value(&end.project));
     let mut field = |name: &str, text: &str| {
         line.push_str(&format!(" {name}={text}"));
     };

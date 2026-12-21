@@ -175,6 +175,8 @@ struct Build {
     probe: Option<serde_json::Value>,
     /// Every dispatch Child runs with this environment, in place of claiming and waiting.
     dispatch: Option<serde_json::Value>,
+    /// The Project's name, in place of `demo`.
+    project: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -202,6 +204,7 @@ impl Default for Build {
             gate_first_probe: false,
             probe: None,
             dispatch: None,
+            project: "demo",
         }
     }
 }
@@ -313,7 +316,7 @@ impl Build {
                 "secretsFile": needs_credential.then_some(&secrets),
             },
             "katabatic": program,
-            "projects": { "demo": {
+            "projects": { self.project: {
                 "credentials": if needs_credential { vec![serde_json::json!({ "anyOf": ["DEMO_TOKEN"] })] } else { vec![] },
                 "driver": "claude",
                 "enabled": true,
@@ -983,6 +986,54 @@ fn a_child_that_claims_and_settles_has_an_end_line_with_its_issue_outcome_and_lo
         "{line:?}"
     );
     assert_eq!(&words[10..], ["stopped-on-request=false"], "{line:?}");
+}
+
+#[test]
+fn a_project_name_that_needs_quoting_is_quoted_on_every_line_that_names_it() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete","pr_url":"https://example.test/pr/9"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
+        project: "my app",
+        ..Build::default()
+    }
+    .start("quoted-project");
+
+    let out = run.wait_for_output("child-ended ");
+    for prefix in ["child-started ", "claimed ", "child-ended "] {
+        let line = out.lines().find(|l| l.starts_with(prefix)).unwrap();
+        assert!(line.contains(r#" project="my app" "#), "{line:?}");
+    }
+    assert!(!out.contains("project=my app"), "{out:?}");
+}
+
+#[test]
+fn a_project_name_that_needs_quoting_is_quoted_on_the_hold_lines() {
+    let run = Build {
+        work_demand: 1,
+        missing_credential: true,
+        project: "my app",
+        ..Build::default()
+    }
+    .start("quoted-hold");
+
+    let out = run.wait_for_output("held ");
+    assert!(
+        out.lines()
+            .any(|l| l == r#"held project="my app" cause=credentials"#),
+        "{out:?}"
+    );
+
+    write_secrets(&run.root.join("secrets"), "OTHER=y\nDEMO_TOKEN=x\n");
+    let out = run.wait_for_output("hold-ended ");
+    assert!(
+        out.lines()
+            .any(|l| l == r#"hold-ended project="my app" cause=credentials"#),
+        "{out:?}"
+    );
+    assert!(!out.contains("project=my app"), "{out:?}");
 }
 
 #[test]
