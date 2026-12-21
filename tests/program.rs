@@ -154,6 +154,9 @@ struct Build {
     /// How the dispatch Children take SIGTERM and SIGINT; they hold mid-issue after the claim.
     signals: Option<Signals>,
     abort_wait: u64,
+    /// One work issue; the second probe's answer is held until `probe-gate`, the Child's claim
+    /// until `claim-gate`, and the third probe finds the issue taken.
+    claim_during_probe: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -177,6 +180,7 @@ impl Default for Build {
             missing_credential: false,
             signals: None,
             abort_wait: 5,
+            claim_during_probe: false,
         }
     }
 }
@@ -221,11 +225,28 @@ impl Build {
         } else {
             json!([child])
         };
+        let (demand_runs, dispatch) = if self.claim_during_probe {
+            let taken = demand.replace(r#""work":{"ready":1}"#, r#""work":{"ready":0}"#);
+            (
+                json!([
+                    { "STAND_IN_STDOUT": demand },
+                    { "STAND_IN_STDOUT": demand, "STAND_IN_STDOUT_WAIT_FOR": root.join("probe-gate") },
+                    { "STAND_IN_STDOUT": taken },
+                ]),
+                json!([{
+                    "STAND_IN_WAIT_FOR": root.join("claim-gate"),
+                    "STAND_IN_REPORT_AFTER": format!("{claim}\n"),
+                    "STAND_IN_HANG": "1",
+                }]),
+            )
+        } else {
+            (json!([{ "STAND_IN_STDOUT": demand }]), dispatch)
+        };
         let script = json!({
             "env": { "STAND_IN_RECORD": root.join("record.json") },
             "log": root.join("log"),
             "runs": {
-                "demand": [{ "STAND_IN_STDOUT": demand }],
+                "demand": demand_runs,
                 "research": [child],
                 "dispatch": dispatch,
             },
@@ -410,6 +431,62 @@ fn a_child_that_hangs_before_its_claim_loses_the_turn_and_the_next_child_starts(
 
     let out = run.wait_for_output("turn-expired ");
     assert!(out.lines().any(|l| l == "turn-expired child=0"), "{out:?}");
+}
+
+#[test]
+fn a_probe_slower_than_the_turn_bound_does_not_cost_the_first_child_its_turn() {
+    let bound = Duration::from_secs(1);
+    let mut run = Build {
+        work_demand: 2,
+        turn_bound: bound.as_secs(),
+        hang_first_dispatch: true,
+        gate_first_probe: true,
+        ..Build::default()
+    }
+    .start("slow-probe");
+
+    run.wait_for("the first probe", |log| count(log, "start demand") >= 1);
+    // The probe stays out for longer than the turn bound.
+    thread::sleep(bound + Duration::from_millis(500));
+    run.release_probe();
+
+    run.wait_for("the first Child", |log| count(log, "start dispatch") >= 1);
+    let began = Instant::now();
+    run.wait_for("the second Child", |log| count(log, "start dispatch") >= 2);
+    let waited = began.elapsed();
+
+    // The poll that saw the first start may lag it a little, so allow slack below the bound.
+    assert!(waited >= bound - Duration::from_millis(300), "{waited:?}");
+}
+
+#[test]
+fn a_claim_made_while_a_probe_is_out_is_not_counted_in_that_probes_reading() {
+    let mut run = Build {
+        work_demand: 1,
+        claim_during_probe: true,
+        ..Build::default()
+    }
+    .start("claim-during-probe");
+
+    // The first probe has started the Child; the second is out, its answer held back.
+    let log = run.wait_for("the second probe", |log| {
+        count(log, "start dispatch") >= 1 && count(log, "start demand") >= 2
+    });
+    let child = log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .map(|l| pid(l).to_string())
+        .unwrap();
+    // The claim lands after the second probe began. Nothing the program does shows it has handled
+    // the claim, so it is only likely, not forced, to precede the reading; the rule itself is
+    // pinned by a_claim_made_while_the_probe_ran_is_not_counted_as_seen_by_its_reading.
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    run.wait_for("the claim", |log| log.contains(&format!("report {child}")));
+    fs::write(run.root.join("probe-gate"), "").unwrap();
+
+    // The third probe starts only after the second's answer has been handled.
+    let log = run.wait_for("the third probe", |log| count(log, "start demand") >= 3);
+    assert_eq!(count(&log, "start dispatch"), 1, "{log:?}");
 }
 
 /// Replaces the file whole, so a reader never sees it half written.
