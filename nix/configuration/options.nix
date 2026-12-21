@@ -9,6 +9,17 @@ let
     description = "a flake input (an attribute set with an outPath and a rev, the Pin)";
     check = x: builtins.isAttrs x && x ? outPath;
   };
+
+  # The timing and limit settings are whole positive numbers, so zero,
+  # negatives and the wrong type are refused with the option's path in the
+  # message.
+  seconds =
+    default: description:
+    lib.mkOption {
+      type = lib.types.ints.positive;
+      inherit default;
+      description = "${description}, in seconds.";
+    };
 in
 {
   options = {
@@ -16,6 +27,29 @@ in
       type = lib.types.ints.positive;
       description = "How many Boxes the pool runs at once.";
     };
+
+    probe = {
+      baseInterval = seconds 60 "The base interval between probes of a Project's Demand";
+      idleCeiling = seconds 600 "The ceiling the probe interval grows to while a Project stays idle";
+      timeLimit = seconds 120 "The time limit on a probe made on Demand";
+    };
+
+    backingOff = {
+      threshold = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 3;
+        description = "How many consecutive failures put a Project into Backing off.";
+      };
+      firstWait = seconds 300 "The first wait of a Backing off Project";
+      ceiling = seconds 3600 "The ceiling for Backing off, for failing probes and failing Box builds";
+    };
+
+    lateMergeSweep = {
+      interval = seconds 600 "The interval between late-merge sweeps";
+      timeLimit = seconds 300 "The time limit on a late-merge sweep";
+    };
+
+    child.abortWait = seconds 120 "How long to wait for an aborting Child";
 
     runtime = lib.mkOption {
       type = lib.types.enum [ "bwrap" ];

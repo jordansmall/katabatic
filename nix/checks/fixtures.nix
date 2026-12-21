@@ -56,16 +56,32 @@
       pool,
       runtime,
       revision ? null,
+      # The timing and limit groups (`probe`, `backingOff`, ...) the Configuration
+      # sets beyond the required ones; the required ones cannot be replaced.
+      hostSettings ? { },
     }:
+    assert builtins.all (
+      n:
+      !builtins.elem n [
+        "system"
+        "pool"
+        "runtime"
+        "projects"
+        "revision"
+      ]
+    ) (builtins.attrNames hostSettings);
     {
-      packages.${system}.default = katabatic.lib.mkConfiguration {
-        inherit
-          system
-          pool
-          runtime
-          revision
-          ;
-        projects = builtins.mapAttrs (_: flake: { inherit flake; }) projects;
-      };
+      packages.${system}.default = katabatic.lib.mkConfiguration (
+        {
+          inherit
+            system
+            pool
+            runtime
+            revision
+            ;
+          projects = builtins.mapAttrs (_: flake: { inherit flake; }) projects;
+        }
+        // hostSettings
+      );
     };
 }
