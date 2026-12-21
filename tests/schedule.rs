@@ -572,6 +572,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
         core.status("alpha"),
         Some(ProjectStatus {
             running: 1,
+            held: vec![],
             next_probe: None
         })
     );
@@ -1357,4 +1358,23 @@ fn a_project_released_while_another_holds_the_starting_turn_starts_once_the_turn
         at: secs(5),
     });
     assert_eq!(starts(&freed), vec![("beta".to_string(), 1)]);
+}
+
+#[test]
+fn the_status_lists_each_cause_a_project_is_held_for_until_released() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
+
+    core.handle(held("alpha", "quota", secs(1)));
+    core.handle(held("alpha", "foreign-claim", secs(2)));
+    assert_eq!(
+        core.status("alpha").unwrap().held,
+        vec!["foreign-claim", "quota"]
+    );
+
+    core.handle(hold_ended("alpha", "foreign-claim", secs(3)));
+    assert_eq!(core.status("alpha").unwrap().held, vec!["quota"]);
+
+    core.handle(hold_ended("alpha", "quota", secs(4)));
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
 }

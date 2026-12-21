@@ -41,6 +41,8 @@ pub enum Timer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectStatus {
     pub running: usize,
+    /// The causes the Project is Held for, sorted; empty when it is not Held.
+    pub held: Vec<String>,
     /// `None` before the first reading, while a probe is in flight, or while the Project is disabled.
     pub next_probe: Option<Duration>,
 }
@@ -348,6 +350,10 @@ impl Core {
         }
         Some(ProjectStatus {
             running,
+            held: self
+                .holds
+                .get(project)
+                .map_or_else(Vec::new, |causes| causes.iter().cloned().collect()),
             next_probe: state.and_then(|s| s.next_probe),
         })
     }
