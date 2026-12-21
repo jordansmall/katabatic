@@ -57,7 +57,8 @@ fn reading(project: &str, at: Duration, work: usize) -> Event {
 fn a_reading_with_more_work_than_the_pool_holds_fills_the_pool_and_no_further() {
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
 
-    let actions = core.handle(reading("alpha", secs(1), 5));
+    let first = core.handle(reading("alpha", secs(1), 5));
+    let actions = claiming_each(&mut core, first, secs(2));
 
     assert_eq!(
         starts(&actions),
@@ -104,7 +105,8 @@ fn status_counts_the_children_a_reading_started() {
     let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
     assert_eq!(core.status("alpha").unwrap().running, 0);
 
-    core.handle(reading("alpha", secs(1), 2));
+    let first = core.handle(reading("alpha", secs(1), 2));
+    claiming_each(&mut core, first, secs(2));
 
     assert_eq!(core.status("alpha").unwrap().running, 2);
 }
@@ -119,13 +121,30 @@ fn started(actions: &[Action]) -> Vec<ChildId> {
         .collect()
 }
 
+/// Claims each Child as it starts, so the next may start, until none follows.
+/// Returns every action taken, `actions` included.
+fn claiming_each(core: &mut Core, mut actions: Vec<Action>, from: Duration) -> Vec<Action> {
+    let mut at = from;
+    let mut latest = actions.clone();
+    while let Some(&child) = started(&latest).first() {
+        latest = core.handle(Event::ChildClaimed { child, at });
+        at += secs(1);
+        actions.extend(latest.clone());
+    }
+    actions
+}
+
 #[test]
 fn a_child_started_and_not_yet_claimed_counts_against_the_pool() {
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
-    let children = started(&core.handle(reading("alpha", secs(1), 2)));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
+    let second = started(&core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(2),
+    }))[0];
 
-    for child in children {
-        core.handle(Event::ChildStarted { child, at: secs(2) });
+    for child in [first, second] {
+        core.handle(Event::ChildStarted { child, at: secs(3) });
     }
 
     // Demand beyond the two unclaimed Children remains, so only the full Pool holds it back.
@@ -138,13 +157,8 @@ fn a_child_started_and_not_yet_claimed_counts_against_the_pool() {
 #[test]
 fn a_reading_after_the_started_children_claimed_counts_only_what_is_left() {
     let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
-    let children = started(&core.handle(reading("alpha", secs(1), 2)));
-    for (n, child) in children.into_iter().enumerate() {
-        core.handle(Event::ChildClaimed {
-            child,
-            at: secs(2 + n as u64),
-        });
-    }
+    let first = core.handle(reading("alpha", secs(1), 2));
+    claiming_each(&mut core, first, secs(2));
 
     let actions = core.handle(reading("alpha", secs(5), 1));
 
@@ -331,12 +345,14 @@ fn a_claim_stamped_after_the_childs_end_is_ignored() {
 #[test]
 fn a_raised_pool_size_starts_children_into_the_new_slots_when_the_configuration_is_taken_in() {
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
-    core.handle(reading("alpha", secs(1), 5));
+    let first = core.handle(reading("alpha", secs(1), 5));
+    claiming_each(&mut core, first, secs(2));
 
-    let actions = core.handle(Event::Configured {
+    let raised = core.handle(Event::Configured {
         config: config(4, vec![project("alpha")]),
-        at: secs(2),
+        at: secs(10),
     });
+    let actions = claiming_each(&mut core, raised, secs(11));
 
     assert_eq!(
         starts(&actions),
@@ -348,10 +364,11 @@ fn a_raised_pool_size_starts_children_into_the_new_slots_when_the_configuration_
 #[test]
 fn a_lowered_pool_size_stops_no_child_and_starts_none_until_running_children_are_below_it() {
     let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
-    let children = started(&core.handle(reading("alpha", secs(1), 10)));
+    let first = core.handle(reading("alpha", secs(1), 10));
+    let children = started(&claiming_each(&mut core, first, secs(2)));
     let lowered = core.handle(Event::Configured {
         config: config(2, vec![project("alpha")]),
-        at: secs(2),
+        at: secs(10),
     });
     assert_eq!(starts(&lowered), vec![]);
     let mut end = |child, at| {
@@ -635,4 +652,81 @@ fn a_claim_delivered_after_a_later_reading_starts_the_child_the_reading_was_wait
     });
 
     assert_eq!(starts(&actions), vec![("alpha".to_string(), 1)]);
+}
+
+#[test]
+fn with_several_free_slots_one_child_is_started_and_the_next_only_when_it_claims() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+
+    let first = started(&core.handle(reading("alpha", secs(1), 3)));
+    assert_eq!(first.len(), 1);
+
+    let second = started(&core.handle(Event::ChildClaimed {
+        child: first[0],
+        at: secs(5),
+    }));
+    assert_eq!(second.len(), 1);
+}
+
+#[test]
+fn a_child_that_exits_without_claiming_ends_the_turn_and_the_next_start_follows_at_once() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 3)));
+
+    let actions = core.handle(Event::ChildEnded {
+        child: first[0],
+        at: secs(2),
+    });
+
+    assert_eq!(started(&actions).len(), 1);
+}
+
+#[test]
+fn the_status_reading_names_the_child_in_its_starting_turn_until_it_claims() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    assert_eq!(core.starting_turn(), None);
+
+    let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    assert_eq!(core.starting_turn(), Some(first));
+
+    core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(2),
+    });
+    assert_eq!(core.starting_turn(), None);
+}
+
+#[test]
+fn two_projects_with_demand_never_have_children_between_start_and_claim_together() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)));
+    let beside = core.handle(reading("beta", secs(2), 2));
+    assert_eq!(first.len(), 1);
+    assert_eq!(starts(&beside), vec![]);
+
+    let actions = core.handle(Event::ChildClaimed {
+        child: first[0],
+        at: secs(3),
+    });
+
+    assert_eq!(started(&actions).len(), 1);
+    assert_eq!(core.starting_turn(), Some(started(&actions)[0]));
+}
+
+#[test]
+fn a_claimed_child_exiting_while_another_holds_the_turn_starts_nothing() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 4)))[0];
+    let second = started(&core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(2),
+    }))[0];
+
+    let actions = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(3),
+    });
+
+    assert_eq!(started(&actions), vec![]);
+    assert_eq!(core.starting_turn(), Some(second));
 }
