@@ -16,7 +16,7 @@ use crate::child::{self, Child, Message, Stop};
 use crate::demand::{Cause, Probe, Prober, Reading};
 use crate::description::Description;
 use crate::launch::{Host, Project};
-use crate::report::{NoteClass, Outcome};
+use crate::report::{NoteClass, Outcome, launcher_text};
 use crate::schedule::{
     Action, ChildId, Config, Core, Demand, Event, Kind, ProjectConfig, Record, Timer,
 };
@@ -606,13 +606,22 @@ fn print_line(line: &str) {
 fn probe_failed_line(project: &str, cause: &Cause, output: Option<&Path>) -> String {
     let mut line = format!("probe-failed project={}", value(project));
     match cause {
-        Cause::Exited { code, signal } => {
+        Cause::Exited {
+            code,
+            signal,
+            error,
+        } => {
             line.push_str(" cause=exited");
             if let Some(code) = code {
                 line.push_str(&format!(" code={code}"));
             }
             if let Some(signal) = signal {
                 line.push_str(&format!(" signal={signal}"));
+            }
+            if let Some(error) = error {
+                for (key, text) in [("class", &error.class), ("message", &error.message)] {
+                    line.push_str(&format!(" {key}={}", value(&launcher_text(text))));
+                }
             }
         }
         Cause::TimedOut { time_limit } => {
@@ -850,7 +859,8 @@ mod tests {
                 "demo",
                 &Cause::Exited {
                     code: None,
-                    signal: Some(9)
+                    signal: Some(9),
+                    error: None
                 },
                 Some(Path::new("/state/demo/probe.log"))
             ),

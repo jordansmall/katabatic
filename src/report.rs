@@ -70,19 +70,48 @@ impl Event {
     pub fn undecodable(raw: &[u8]) -> Event {
         let raw = &raw[..raw.len().min(MAX_LINE)];
         let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
-        // The bytes are the launcher's own: escaping keeps a terminal escape sequence from surviving.
-        let line = String::from_utf8_lossy(raw)
-            .chars()
-            .flat_map(|c| {
-                if c.is_control() {
-                    c.escape_default().collect::<Vec<_>>()
-                } else {
-                    vec![c]
-                }
-            })
-            .collect();
+        let line = escape_controls(&String::from_utf8_lossy(raw), false);
         Event::Undecodable { line }
     }
+}
+
+/// Text a launcher wrote, made safe for one line of our output: cut to at most `MAX_LINE` bytes
+/// on a character boundary, then escaped.
+pub(crate) fn launcher_text(text: &str) -> String {
+    let mut end = text.len().min(MAX_LINE);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    escape_controls(&text[..end], true)
+}
+
+/// The text is the launcher's own: escaping keeps a terminal escape sequence from surviving.
+/// A backslash is escaped only where the result is printed as a quoted field, so a literal `\n`
+/// stays distinguishable from an escaped newline.
+fn escape_controls(text: &str, escape_backslash: bool) -> String {
+    text.chars()
+        .flat_map(|c| {
+            if c.is_control() || is_spoofing_format(c) || (escape_backslash && c == '\\') {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
+}
+
+/// Bidi controls and line separators are not `Cc`, yet can still reorder or break a terminal line.
+fn is_spoofing_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,5 +235,37 @@ fn note_class(note: &str) -> Option<NoteClass> {
         Some(NoteClass::LimitGiveUp)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launcher_text_escapes_a_newline_and_a_terminal_escape() {
+        assert_eq!(launcher_text("a\nb\u{1b}[31m"), r"a\nb\u{1b}[31m");
+    }
+
+    #[test]
+    fn launcher_text_escapes_bidi_and_line_separator_characters() {
+        assert_eq!(
+            launcher_text("a\u{202e}b\u{2066}c\u{200f}d\u{2028}e\u{061c}"),
+            r"a\u{202e}b\u{2066}c\u{200f}d\u{2028}e\u{61c}"
+        );
+    }
+
+    #[test]
+    fn launcher_text_keeps_a_literal_backslash_distinct_from_an_escaped_newline() {
+        assert_ne!(launcher_text("a\\nb"), launcher_text("a\nb"));
+        assert_eq!(launcher_text("a\\nb"), r"a\\nb");
+    }
+
+    #[test]
+    fn launcher_text_is_clipped_on_a_character_boundary() {
+        let clipped = launcher_text(&"é".repeat(MAX_LINE));
+        assert_eq!(clipped.len(), MAX_LINE);
+        assert!(clipped.chars().all(|c| c == 'é'));
+        assert_eq!(launcher_text(&"x".repeat(MAX_LINE + 1)).len(), MAX_LINE);
     }
 }

@@ -621,7 +621,7 @@ runs it. `src/program.rs` is the edge around the scheduling core.
 | Line | When |
 | ---- | ---- |
 | `demand project=<name> research=<n> work=<n> recover=<n>` | a probe read the Project's Demand |
-| `probe-failed project=<name> cause=<exited\|timed-out\|undecodable> [code=<n>] [signal=<n>] [time-limit=<secs>s] [output=<path>]` | a probe got no answer; `output` is the file that kept what it printed |
+| `probe-failed project=<name> cause=<exited\|timed-out\|undecodable> [code=<n>] [signal=<n>] [class=<class>] [message=<text>] [time-limit=<secs>s] [output=<path>]` | a probe got no answer; `output` is the file that kept what it printed |
 | `rate-limited project=<name> [reset=<time>] output=<path>` | a probe was refused for the rate limit; `reset` is when it lifts |
 | `child-started child=<id> project=<name> kind=<research\|work> slot=<n> log=<path>` | a Child is started; `log` is the Child log |
 | `claimed child=<id> project=<name> issue=<issue> [pass-log=<path>] after=<secs>s` | a Child claimed an issue, `after` its start |
@@ -640,6 +640,10 @@ runs it. `src/program.rs` is the edge around the scheduling core.
   record, `pr` from it too. `pass-logs` lists every Pass log in order as one
   value; `stopped-on-request` is true when the launcher was still running when
   the abort reached it. No line carries a credential value.
+- On `probe-failed`, `class` and `message` are present only when the probe
+  exited and its output held a record with an `error`; they are the launcher's
+  words, escaped (every control character) and clipped to 4096 bytes so the
+  line stays one line. A probe that left no such record has neither.
 - A value that holds whitespace, `=`, a quote or a control character is written
   as a JSON string.
 - Other failures go to stderr as `katabatic: ...` lines; a failed probe is a
