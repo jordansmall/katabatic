@@ -667,7 +667,7 @@ runs it. `src/program.rs` is the edge around the scheduling core.
 | `rate-limited project=<name> [reset=<time>] output=<path>` | a probe was refused for the rate limit; `reset` is when it lifts |
 | `child-started child=<id> project=<name> kind=<research\|work> slot=<n> log=<path>` | a Child is started; `log` is the Child log |
 | `claimed child=<id> project=<name> issue=<issue> [pass-log=<path>] after=<secs>s` | a Child claimed an issue, `after` its start |
-| `child-ended child=<id> project=<name> [issue=<issue>] exit=<exited\|timed-out> [code=<n>] [reason=<r>] [signal=<n>] [time-limit=<secs>s] [outcome=<o>] [note=<n>] [pr=<url>] log=<path> [pass-logs=<p1>,<p2>,...] stopped-on-request=<true\|false>` | a Child ended, also while the program is stopping |
+| `child-ended child=<id> project=<name> [issue=<issue>] exit=<exited\|timed-out> [code=<n>] [reason=<r>] [signal=<n>] [time-limit=<secs>s] [outcome=<o>] [note=<n>] [why=<text>] [pr=<url>] log=<path> [pass-logs=<p1>,<p2>,...] stopped-on-request=<true\|false>` | a Child ended, also while the program is stopping |
 | `turn-expired child=<id>` | a Child's turn bound expired |
 | `pool-resized from=<a> to=<b>` | the Pool size changed |
 | `held project=<name> cause=credentials [need=<alt>\|<alt>...]... [file=<path> problem=<absent\|unreadable\|readable-by-other\|malformed> [line=<n>]]...` | a Project is Held: one `need=` per unmet rule (its alternatives together), one `file=` group per unusable Secrets file; never a value |
@@ -679,13 +679,17 @@ runs it. `src/program.rs` is the edge around the scheduling core.
   `none-dispatchable`, `box-absent`, `config-invalid`, `stopped-on-request` or
   `failed`). `outcome` (`complete`, `failed`, `ambiguous`, `recoverable`) and
   `note` (`budget-exhausted`, `limit-give-up`) come from the Child's settled
-  record, `pr` from it too. `pass-logs` lists every Pass log in order as one
-  value; `stopped-on-request` is true when the launcher was still running when
-  the abort reached it. No line carries a credential value.
+  record, `pr` from it too. `why` is that record's note text, present when the
+  note is not empty, escaped and clipped like a probe's `message` so the line
+  stays one line; it appears with or without a `note`. `pass-logs` lists every
+  Pass log in order as one value; `stopped-on-request` is true when the
+  launcher was still running when the abort reached it. No line carries a
+  credential value.
 - On `probe-failed`, `class` and `message` are present only when the probe
   exited and its output held a record with an `error`; they are the launcher's
-  words, escaped (every control character) and clipped to 4096 bytes so the
-  line stays one line. A probe that left no such record has neither.
+  words, clipped to 4096 bytes and then escaped (every control, bidi and
+  line-separator character, and backslash) so the line stays one line. A probe
+  that left no such record has neither.
 - A value that holds whitespace, `=`, a quote or a control character is written
   as a JSON string.
 - Other failures go to stderr as `katabatic: ...` lines; a failed probe is a
