@@ -1,7 +1,7 @@
 //! The scheduling core: events in, actions out. It never waits and never
 //! reads a clock; time is a `Duration` since an origin the edge chooses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 pub struct ProjectConfig {
@@ -76,6 +76,16 @@ pub enum Event {
         timer: Timer,
         at: Duration,
     },
+    Held {
+        project: String,
+        cause: String,
+        at: Duration,
+    },
+    HoldEnded {
+        project: String,
+        cause: String,
+        at: Duration,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +146,9 @@ pub struct Core {
     pool_size: usize,
     children: Vec<Child>,
     projects: BTreeMap<String, ProjectState>,
+    /// Kept apart from `projects`: disabling a Project must not release it,
+    /// and a hold may be reported before the Project is enabled.
+    holds: BTreeMap<String, BTreeSet<String>>,
     next_child: u64,
     /// The one Child, Pool-wide, between its start and its claim or exit.
     starting: Option<ChildId>,
@@ -149,6 +162,7 @@ impl Core {
             pool_size: config.pool_size,
             children: Vec::new(),
             projects: BTreeMap::new(),
+            holds: BTreeMap::new(),
             next_child: 0,
             starting: None,
         };
@@ -301,6 +315,28 @@ impl Core {
                 actions.extend(self.fill_all(at));
                 actions
             }
+            // Holding starts nothing, so unlike `HoldEnded` it has no use for `at`.
+            Event::Held { project, cause, .. } => {
+                self.holds.entry(project).or_default().insert(cause);
+                Vec::new()
+            }
+            Event::HoldEnded { project, cause, at } => {
+                let Some(causes) = self.holds.get_mut(&project) else {
+                    return Vec::new();
+                };
+                let removed = causes.remove(&cause);
+                if causes.is_empty() {
+                    self.holds.remove(&project);
+                }
+                if removed
+                    && !self.holds.contains_key(&project)
+                    && self.projects.contains_key(&project)
+                {
+                    self.fill(&project, at)
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 
@@ -379,6 +415,9 @@ impl Core {
 
     fn fill(&mut self, project: &str, at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
+        if self.holds.contains_key(project) {
+            return actions;
+        }
         // A lowered Pool can hold Children in Slots past its new size, so
         // count them all rather than only looking for a free Slot below it.
         while self.starting.is_none()
