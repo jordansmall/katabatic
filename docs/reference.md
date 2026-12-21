@@ -425,3 +425,106 @@ any, holds the starting turn.
   what a later ticket builds it from.
 - Recover Children do not exist yet. When they do, they take the starting turn
   like any other kind.
+
+## The Configuration flake
+
+An operator's Configuration flake builds its Configuration by calling
+`katabatic.lib.mkConfiguration` with the options below. `system` names the
+host's platform and is not an option; everything else is.
+
+```nix
+katabatic.lib.mkConfiguration {
+  system = "x86_64-linux";
+  pool.size = 2;
+  runtime = "bwrap";
+  projects.demo.flake = inputs.demo;
+}
+```
+
+| Option                   | Meaning                                                    |
+| ------------------------ | ---------------------------------------------------------- |
+| `pool.size`              | How many Boxes the Pool runs at once. A positive integer, required, no default. |
+| `runtime`                | The Runtime every Project's harness is built for. Required, no default; `bwrap` is the only value accepted. |
+| `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must have a `rev`. `projects` itself defaults to none. |
+
+The lock file's commit for the input (its `rev`) is the Project's Pin. There
+is no State root setting. An option that is missing, misspelled or of the
+wrong type fails the evaluation; the message is
+the module system's own and names the option, for example `pool.size`,
+`pool.sise ... does not exist` or `runtime ... is not of type`.
+
+A Project name that is not usable fails as
+`projects."<name>" is not a usable Project name ... Rename the entry.` A
+Project whose Consumer flake cannot be built fails as
+`Project '<name>' cannot be built: <what>`, with the context `while reading
+the flake of Project '<name>'. Ways through: fix the Consumer flake and move
+its Pin, put the Pin back, or disable the Project.` printed once.
+The cases are a flake with no `legacyPackages.<system>.spindriftHarnessArguments`
+export, an export with no `defaultDriver` or without that driver in `drivers`,
+and a harness that fails to evaluate; the last carries `while building the
+harness of Project '<name>'` with the same sentence instead. A Consumer flake
+whose outputs or export throw gets the reading context. Name errors come
+before any Consumer is read.
+
+### What building does
+
+For each Project, the builder reads the `spindriftHarnessArguments` export
+under `legacyPackages.<system>` of its Consumer flake and takes the arguments
+of that export's default Driver. It builds the Project's harness with
+spindrift's `mkHarness`:
+
+- Katabatic's own spindrift and nixpkgs build every host program, so a
+  Consumer's overlays and package set never reach one. The Consumer's nixpkgs
+  builds only the Box.
+- The Project's launcher is a wrapper that puts `bwrap` and `pasta` from
+  Katabatic's nixpkgs ahead of the host's `PATH`, so a `bwrap` the host
+  happens to have is not the one that runs. This holds unless a `harness.env`
+  in the launcher's working directory resets `PATH`: spindrift's wrapper
+  sources it with every assignment exported. Do not run the launcher from a
+  directory someone else controls, such as a Consumer checkout.
+- The Runtime is the Configuration's. The Consumer's own choice is ignored.
+- The harness revision is the Consumer's commit, so the launcher reports it
+  from `--version`.
+- The builder-container fallback is off, and the Consumer's builder image and
+  image attribute name are dropped.
+- Box recipes are kept in the result but not built, so a Box that cannot build
+  does not fail building the Configuration.
+
+### The result
+
+```
+description.json
+projects/<name>/launcher
+projects/<name>/box-recipes/<KEY>
+```
+
+`launcher` is a link to the Project's spindrift launcher. Each `<KEY>` is a
+link to the `.drv` of one Box recipe the harness defines, such as
+`AGENT_ENV_DRV`; the result's closure holds the `.drv` but not its output.
+
+`description.json` has these fields:
+
+| Field                                | Value                                          |
+| ------------------------------------ | ---------------------------------------------- |
+| `pool.size`                          | the `pool.size` option                         |
+| `spindriftVersion`                   | the version of Katabatic's pinned spindrift    |
+| `projects.<name>.pin`                | the Consumer flake's commit                    |
+| `projects.<name>.driver`             | the Consumer flake's default Driver            |
+| `projects.<name>.launcher`           | the store path of the launcher                 |
+| `projects.<name>.runtime`            | the `runtime` option                           |
+| `projects.<name>.spindriftVersion`   | the same version as the top-level field        |
+
+### Flake checks
+
+`nix flake check` builds the Configuration from a fixture Consumer on Linux,
+as the `packages.<system>.default` of a fixture Configuration flake. It checks
+the description, that host programs ignore the Consumer's overlay, that the
+Runtime comes from the Configuration, that the revision is the Consumer's
+commit, that no Box is built, and that a Project name with spaces or shell
+syntax reaches the result verbatim. It runs the launcher with a hostile `PATH`
+and checks that `bwrap` and `pasta` still come from Katabatic. It checks that
+each options error above names what to fix, that unusable Project names fail,
+and that each Consumer failure above (no export, no `defaultDriver`, a
+`defaultDriver` missing from `drivers`, a throwing harness, throwing outputs
+or export) names the Project and the ways through. CI runs it on every pull
+request as the `flake-check` job.
