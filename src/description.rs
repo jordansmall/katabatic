@@ -22,6 +22,8 @@ pub struct Description {
     pub katabatic: PathBuf,
     /// Absent when the Configuration flake was built from a dirty tree.
     pub revision: Option<String>,
+    /// The host-wide Secrets file, offered to every Project; absent when the Configuration names none.
+    pub secrets_file: Option<PathBuf>,
     /// In name order.
     pub projects: Vec<Project>,
 }
@@ -90,6 +92,7 @@ struct RawHost {
     pool: RawPool,
     probe: RawProbe,
     runtime: String,
+    secrets_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -184,6 +187,11 @@ pub fn read(path: &Path) -> Result<Description, Error> {
             .map_err(|why| fail(Cause::Invalid(format!("project {name:?}: {why}"))))?;
     }
     program("katabatic", &raw.katabatic).map_err(|why| fail(Cause::Invalid(why)))?;
+    if let Some(file) = raw.host.secrets_file.as_ref().filter(|f| !f.is_absolute()) {
+        return Err(fail(Cause::Invalid(format!(
+            "secretsFile must be an absolute path, not {file:?}"
+        ))));
+    }
     let projects = raw
         .projects
         .into_iter()
@@ -196,6 +204,7 @@ pub fn read(path: &Path) -> Result<Description, Error> {
         spindrift_version: raw.spindrift_version,
         katabatic: raw.katabatic,
         revision: raw.revision,
+        secrets_file: raw.host.secrets_file,
         projects,
     })
 }
@@ -264,7 +273,7 @@ impl Description {
             state_root,
             katabatic_bins: vec![program_dir(&self.katabatic)],
             extra_vars: BTreeMap::new(),
-            secrets_file: None,
+            secrets_file: self.secrets_file.clone(),
         }
     }
 }

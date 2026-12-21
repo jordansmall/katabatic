@@ -26,6 +26,10 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
         Some("fedcba9876543210fedcba9876543210fedcba98")
     );
     assert_eq!(description.spindrift_version, "0.40.0");
+    assert_eq!(
+        description.secrets_file.as_deref(),
+        Some(Path::new("/run/secrets/katabatic.env"))
+    );
 
     let secs = Duration::from_secs;
     let host = &description.host_settings;
@@ -85,6 +89,10 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
         [Path::new(
             "/nix/store/00000000000000000000000000000000-katabatic-VERSION/bin"
         )]
+    );
+    assert_eq!(
+        host.secrets_file.as_deref(),
+        Some(Path::new("/run/secrets/katabatic.env"))
     );
 }
 
@@ -340,6 +348,40 @@ fn a_description_without_a_revision_hands_out_none() {
     .unwrap();
 
     assert_eq!(description::read(&path).unwrap().revision, None);
+}
+
+#[test]
+fn a_description_without_a_secrets_file_hands_out_none() {
+    let build = unique_dir("no-secrets-file");
+    let path = build.join("description.json");
+    fs::write(
+        &path,
+        fixture_with(|d| {
+            d["host"].as_object_mut().unwrap().remove("secretsFile");
+        }),
+    )
+    .unwrap();
+
+    let description = description::read(&path).unwrap();
+    assert_eq!(description.secrets_file, None);
+    assert_eq!(
+        description
+            .launch_host(PathBuf::from("/state"))
+            .secrets_file,
+        None
+    );
+}
+
+#[test]
+fn a_relative_secrets_file_is_refused_naming_the_build_and_the_setting() {
+    let text = fixture_with(|d| d["host"]["secretsFile"] = "secrets/katabatic.env".into());
+    let (build, message) = refused("relative-secrets-file", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(
+        message.contains("secretsFile must be an absolute path"),
+        "{message}"
+    );
 }
 
 #[test]
