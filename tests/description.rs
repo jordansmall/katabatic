@@ -27,6 +27,18 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     );
     assert_eq!(description.spindrift_version, "0.40.0");
 
+    let secs = Duration::from_secs;
+    let host = &description.host_settings;
+    assert_eq!(host.probe_base_interval, secs(61));
+    assert_eq!(host.probe_idle_ceiling, secs(601));
+    assert_eq!(host.probe_time_limit, secs(121));
+    assert_eq!(host.backing_off_threshold, 4);
+    assert_eq!(host.backing_off_first_wait, secs(301));
+    assert_eq!(host.backing_off_ceiling, secs(3601));
+    assert_eq!(host.late_merge_sweep_interval, secs(602));
+    assert_eq!(host.late_merge_sweep_time_limit, secs(302));
+    assert_eq!(host.child_abort_wait, secs(122));
+
     assert_eq!(description.projects.len(), 1);
     let demo = &description.projects[0];
     assert_eq!(demo.name, "demo");

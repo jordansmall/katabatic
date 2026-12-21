@@ -5,6 +5,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -15,6 +16,7 @@ use crate::launch;
 pub struct Description {
     pub pool_size: u64,
     pub runtime: String,
+    pub host_settings: HostSettings,
     pub spindrift_version: String,
     /// The program this description was built beside, not the result's wrapper.
     pub katabatic: PathBuf,
@@ -22,6 +24,21 @@ pub struct Description {
     pub revision: Option<String>,
     /// In name order.
     pub projects: Vec<Project>,
+}
+
+/// Host-wide timing and limit settings, in the form the modules that use them take.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostSettings {
+    pub probe_base_interval: Duration,
+    pub probe_idle_ceiling: Duration,
+    pub probe_time_limit: Duration,
+    /// Consecutive failures before backing off begins.
+    pub backing_off_threshold: u64,
+    pub backing_off_first_wait: Duration,
+    pub backing_off_ceiling: Duration,
+    pub late_merge_sweep_interval: Duration,
+    pub late_merge_sweep_time_limit: Duration,
+    pub child_abort_wait: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -61,11 +78,45 @@ struct Raw {
     projects: BTreeMap<String, Project>,
 }
 
+/// Durations in the description are whole seconds.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawHost {
+    backing_off: RawBackingOff,
+    child: RawChild,
+    late_merge_sweep: RawLateMergeSweep,
     pool: RawPool,
+    probe: RawProbe,
     runtime: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawBackingOff {
+    ceiling: u64,
+    first_wait: u64,
+    threshold: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawChild {
+    abort_wait: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawLateMergeSweep {
+    interval: u64,
+    time_limit: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawProbe {
+    base_interval: u64,
+    idle_ceiling: u64,
+    time_limit: u64,
 }
 
 #[derive(Deserialize)]
@@ -137,12 +188,30 @@ pub fn read(path: &Path) -> Result<Description, Error> {
         .collect();
     Ok(Description {
         pool_size: raw.host.pool.size,
+        host_settings: raw.host.host_settings(),
         runtime: raw.host.runtime,
         spindrift_version: raw.spindrift_version,
         katabatic: raw.katabatic,
         revision: raw.revision,
         projects,
     })
+}
+
+impl RawHost {
+    fn host_settings(&self) -> HostSettings {
+        let secs = Duration::from_secs;
+        HostSettings {
+            probe_base_interval: secs(self.probe.base_interval),
+            probe_idle_ceiling: secs(self.probe.idle_ceiling),
+            probe_time_limit: secs(self.probe.time_limit),
+            backing_off_threshold: self.backing_off.threshold,
+            backing_off_first_wait: secs(self.backing_off.first_wait),
+            backing_off_ceiling: secs(self.backing_off.ceiling),
+            late_merge_sweep_interval: secs(self.late_merge_sweep.interval),
+            late_merge_sweep_time_limit: secs(self.late_merge_sweep.time_limit),
+            child_abort_wait: secs(self.child.abort_wait),
+        }
+    }
 }
 
 impl Project {
