@@ -1,6 +1,7 @@
 //! `katabatic compare`: the real binary run over the builder-produced descriptions committed in
 //! `tests/fixtures/comparison-builds/`. Only its output is asserted on.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -28,11 +29,16 @@ fn scratch() -> PathBuf {
 /// A build directory holding the named fixture as its `description.json`.
 fn build(fixture: &str) -> PathBuf {
     let dir = scratch();
+    build_in(&dir, fixture);
+    dir
+}
+
+/// Puts the named fixture into the existing `dir` as its `description.json`.
+fn build_in(dir: &Path, fixture: &str) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/comparison-builds")
         .join(format!("{fixture}.json"));
     fs::copy(source, dir.join("description.json")).unwrap();
-    dir
 }
 
 fn compare(old: &Path, new: &Path, flags: &[&str]) -> Output {
@@ -54,6 +60,27 @@ fn document(old: &str, new: &str) -> Value {
     let _ = fs::remove_dir_all(&new);
     assert!(output.status.success(), "{output:?}");
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// Asserts that comparing base with `case` lists exactly the `(setting, old, new)` entries under
+/// `host`, none of them under `box`, and nothing Box-only.
+fn assert_host(case: &str, expected: &[(&str, Value, Value)]) {
+    let document = document("base", case);
+    let demo = &document["projects"][0];
+    let host = demo["host"].as_array().unwrap();
+    let boxed = demo["box"].as_array().unwrap();
+    assert_eq!(host.len(), expected.len(), "host: {host:?}");
+    for (setting, old, new) in expected {
+        let found: Vec<_> = host.iter().filter(|d| d["setting"] == *setting).collect();
+        assert_eq!(found.len(), 1, "{setting} in host: {host:?}");
+        assert_eq!(found[0]["old"], *old, "{setting}");
+        assert_eq!(found[0]["new"], *new, "{setting}");
+        assert!(
+            boxed.iter().all(|d| d["setting"] != *setting),
+            "{setting} in box: {boxed:?}"
+        );
+    }
+    assert_eq!(boxed, &Vec::<Value>::new(), "nothing here is Box-only");
 }
 
 #[test]
@@ -147,4 +174,248 @@ fn bad_usage_exits_2() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn a_new_issue_tracker_is_host_affecting() {
+    let anthropic = json!({ "anyOf": ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"] });
+    let github = json!({ "anyOf": ["GH_TOKEN"] });
+    let forgejo = json!({ "anyOf": ["FORGEJO_TOKEN"] });
+    assert_host(
+        "issue-tracker",
+        &[
+            ("issueTracker.name", json!("github"), json!("forgejo")),
+            ("ISSUE_TRACKER", json!("github"), json!("forgejo")),
+            (
+                "credentials",
+                json!([anthropic, github]),
+                json!([anthropic, forgejo, github]),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_new_issue_tracker_scope_is_host_affecting() {
+    assert_host(
+        "scope",
+        &[
+            ("issueTracker.scope", json!("example/demo"), json!("ENG")),
+            ("issueTracker.name", json!("github"), json!("jira")),
+            ("ISSUE_TRACKER", json!("github"), json!("jira")),
+            ("JIRA_BASE_URL", json!(""), json!("https://example.invalid")),
+            ("JIRA_PROJECT_KEY", json!(""), json!("ENG")),
+        ],
+    );
+}
+
+#[test]
+fn a_new_target_repository_is_host_affecting() {
+    assert_host(
+        "target-repo",
+        &[
+            ("REPO_SLUG", json!("example/demo"), json!("example/other")),
+            (
+                "issueTracker.scope",
+                json!("example/demo"),
+                json!("example/other"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_new_landing_mode_is_host_affecting() {
+    assert_host(
+        "landing",
+        &[("MERGE_MODE", json!("immediate"), json!("manual"))],
+    );
+}
+
+#[test]
+fn a_changed_credential_list_is_host_affecting() {
+    let anthropic = json!({ "anyOf": ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"] });
+    let github = json!({ "anyOf": ["GH_TOKEN"] });
+    let forgejo = json!({ "anyOf": ["FORGEJO_TOKEN"] });
+    assert_host(
+        "credentials",
+        &[
+            ("CODE_FORGE", json!("github"), json!("forgejo")),
+            (
+                "credentials",
+                json!([anthropic, github]),
+                json!([anthropic, github, forgejo]),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_new_model_is_host_affecting() {
+    assert_host(
+        "model",
+        &[(
+            "MODEL",
+            json!("claude-sonnet-5-5"),
+            json!("claude-opus-4-5"),
+        )],
+    );
+}
+
+#[test]
+fn continuous_dispatch_is_host_affecting() {
+    assert_host(
+        "dispatch",
+        &[("CONTINUOUS_DISPATCH", json!(""), json!("1"))],
+    );
+}
+
+#[test]
+fn a_new_runtime_is_host_affecting() {
+    assert_host("runtime", &[("runtime", json!("bwrap"), json!("podman"))]);
+}
+
+#[test]
+fn a_new_runtime_program_is_host_affecting() {
+    assert_host(
+        "runtime-program",
+        &[(
+            "runtimeProgram",
+            json!("/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap"),
+            json!("/nix/store/00000000000000000000000000000001-katabatic-program-bwrap/bin/bwrap"),
+        )],
+    );
+}
+
+#[test]
+fn a_new_driver_is_host_affecting() {
+    let anthropic = json!({ "anyOf": ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"] });
+    let github = json!({ "anyOf": ["GH_TOKEN"] });
+    let auth = json!({ "anyOf": ["OPENCODE_AUTH_CONTENT"] });
+    let providers = json!({ "anyOf": ["OPENCODE_PROVIDERS_CONTENT"] });
+    assert_host(
+        "driver",
+        &[
+            ("driver", json!("claude"), json!("opencode")),
+            (
+                "MODEL",
+                json!("claude-sonnet-5-5"),
+                json!("anthropic/claude-sonnet-5-5"),
+            ),
+            (
+                "REVIEW_MODEL",
+                json!("claude-opus-5-5"),
+                json!("anthropic/claude-opus-5-5"),
+            ),
+            (
+                "SCOUT_MODEL",
+                json!("claude-haiku-5-5"),
+                json!("anthropic/claude-haiku-5-5"),
+            ),
+            (
+                "credentials",
+                json!([anthropic, github]),
+                json!([auth, providers, github]),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_new_weight_is_host_affecting() {
+    assert_host("weight", &[("weight", json!(1), json!(3))]);
+}
+
+#[test]
+fn a_new_cap_is_host_affecting() {
+    assert_host("cap", &[("cap", json!(null), json!(2))]);
+}
+
+#[test]
+fn a_new_model_account_is_host_affecting() {
+    assert_host(
+        "model-account",
+        &[("modelAccount", json!(null), json!("team-b"))],
+    );
+}
+
+#[test]
+fn a_new_probe_idle_ceiling_is_host_affecting() {
+    assert_host(
+        "probe-idle-ceiling",
+        &[("probeIdleCeiling", json!(null), json!(1200))],
+    );
+}
+
+#[test]
+fn a_new_awake_window_is_host_affecting() {
+    assert_host(
+        "awake-window",
+        &[(
+            "awakeWindow",
+            json!([]),
+            json!([{ "start": "09:00", "end": "17:00", "days": ["mon", "tue"] }]),
+        )],
+    );
+}
+
+/// Every path under `root` with its length and modification time.
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                pending.push(path.clone());
+            }
+            found.insert(path, (meta.len(), meta.modified().unwrap()));
+        }
+    }
+    found
+}
+
+#[test]
+fn comparing_needs_nothing_and_writes_nothing() {
+    let root = scratch();
+    let (old, new, cwd) = (root.join("old"), root.join("new"), root.join("cwd"));
+    for (dir, fixture) in [(&old, "base"), (&new, "changed")] {
+        fs::create_dir(dir).unwrap();
+        build_in(dir, fixture);
+    }
+    fs::create_dir(&cwd).unwrap();
+    let before = snapshot(&root);
+
+    // No HOME, no credentials, no PATH, no State root, and a working directory of its own.
+    let output = Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .env_clear()
+        .current_dir(&cwd)
+        .arg("compare")
+        .arg(&old)
+        .arg(&new)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(snapshot(&root), before);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_builds_own_program_passes_its_description_first() {
+    let (old, new) = (build("base"), build("changed"));
+    let output = Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .env_clear()
+        .args(["--description", "/nonexistent/description.json", "compare"])
+        .arg(&old)
+        .arg(&new)
+        .arg("--json")
+        .output()
+        .unwrap();
+    let plain = compare(&old, &new, &["--json"]);
+    let _ = fs::remove_dir_all(&old);
+    let _ = fs::remove_dir_all(&new);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, plain.stdout);
 }

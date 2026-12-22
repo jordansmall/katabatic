@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "projects": [
+    {
+      "name": "demo",
+      "change": "changed",
+      "pin": {
+        "old": "0123456789abcdef0123456789abcdef01234567",
+        "new": "89abcdef0123456789abcdef0123456789abcdef"
+      },
+      "host": [
+        {
+          "setting": "MERGE_MODE",
+          "old": "immediate",
+          "new": "manual"
+        }
+      ],
+      "box": [
+        {
+          "setting": "AUTO_LINT",
+          "old": "",
+          "new": "1"
+        }
+      ]
+    }
+  ]
+}

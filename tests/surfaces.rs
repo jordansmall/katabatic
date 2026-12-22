@@ -790,3 +790,40 @@ fn the_disk_command_json_matches_its_fixture() {
         panic!("{message}");
     }
 }
+
+#[test]
+fn the_comparison_command_json_matches_its_fixtures() {
+    let builds = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/comparison-builds");
+    let scratch_root = scratch("comparison-input");
+    let build = |fixture: &str| {
+        let dir = scratch_root.join(fixture);
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(
+            builds.join(format!("{fixture}.json")),
+            dir.join("description.json"),
+        )
+        .unwrap();
+        dir
+    };
+    let (base, changed) = (build("base"), build("changed"));
+
+    let produced = scratch("comparison");
+    for (name, new) in [("changed", &changed), ("identical", &base)] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_katabatic"))
+            .env_clear()
+            .arg("compare")
+            .arg(&base)
+            .arg(new)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        fs::write(produced.join(format!("{name}.json")), &output.stdout).unwrap();
+    }
+    let result = check("comparison", &produced);
+    let _ = fs::remove_dir_all(&scratch_root);
+    let _ = fs::remove_dir_all(&produced);
+    if let Err(message) = result {
+        panic!("{message}");
+    }
+}
