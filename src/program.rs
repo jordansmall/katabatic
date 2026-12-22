@@ -136,9 +136,10 @@ struct Edge {
     /// Box builds started and not yet reported. Each ends within its time limit, and the program
     /// does not leave while one runs: its launcher would outlive the program.
     box_builds_running: usize,
-    /// Leftover Children handed to the core and not yet gone. A replacement skips the settle that
+    /// Leftover Children handed to the core and not yet gone, by the core's id for each: record
+    /// ids restart in every Katabatic, so two can share one. A replacement skips the settle that
     /// finds them again, so the new build would run its Children beside them uncounted.
-    leftovers: usize,
+    leftovers: HashMap<ChildId, status::LeftoverStatus>,
     /// The build of each Child this program holds a record file for, by that file: live Children,
     /// those taken up across a Handoff, leftovers being watched, and a Child that did not stop,
     /// whose record stays. Removed only where the record is.
@@ -386,7 +387,7 @@ pub fn run(
         probes: 0,
         sweeps_running: 0,
         box_builds_running: 0,
-        leftovers: 0,
+        leftovers: HashMap::new(),
         recorded: HashMap::new(),
         rooted: None,
         roots_failed: None,
@@ -492,8 +493,17 @@ pub fn run(
         &edge.inputs,
     );
     let mut handed = handed(&survivors);
-    edge.leftovers = handed.len();
     for (handed, (file, record)) in handed.iter().zip(survivors) {
+        edge.leftovers.insert(
+            handed.child,
+            status::LeftoverStatus {
+                child: record.id,
+                project: record.project.clone(),
+                slot: handed.slot as u64,
+                issue: record.issue.clone(),
+                state: status::LeftoverState::AskedToStop,
+            },
+        );
         watch_a_leftover(
             handed.child,
             file,
@@ -846,7 +856,7 @@ impl Edge {
                 file,
                 record,
             } => {
-                self.leftovers = self.leftovers.saturating_sub(1);
+                self.leftovers.remove(&child);
                 child_record::forget(&file, &record);
                 self.recorded.remove(&file);
                 self.emit(&leftover_event(Leftover::Ended, &record));
@@ -940,7 +950,7 @@ impl Edge {
             && self.probes == 0
             && self.sweeps_running == 0
             && self.box_builds_running == 0
-            && self.leftovers == 0;
+            && self.leftovers.is_empty();
         self.replacing.as_deref().filter(|_| ready)
     }
 
@@ -1432,7 +1442,12 @@ impl Edge {
             }
             // Stopping does not wait for a leftover; one that ends meanwhile is still no longer
             // there for the next start to find, and the core has nothing to start.
-            Input::LeftoverEnded { file, record, .. } => {
+            Input::LeftoverEnded {
+                child,
+                file,
+                record,
+            } => {
+                self.leftovers.remove(&child);
                 child_record::forget(&file, &record);
                 self.recorded.remove(&file);
                 self.emit(&leftover_event(Leftover::Ended, &record));
@@ -2053,7 +2068,12 @@ impl Edge {
                 let busy = self
                     .live
                     .iter()
-                    .find(|((_, held), _)| u64::from(*held) == slot);
+                    .find(|((_, held), _)| u64::from(*held) == slot)
+                    .map(|((project, _), live)| (project, live.child.0))
+                    .or_else(|| {
+                        let left = self.leftovers.values().find(|left| left.slot == slot)?;
+                        Some((&left.project, left.child))
+                    });
                 status::Slot {
                     slot,
                     state: if busy.is_some() {
@@ -2061,8 +2081,8 @@ impl Edge {
                     } else {
                         status::SlotState::Idle
                     },
-                    project: busy.map(|((project, _), _)| project.clone()),
-                    child: busy.map(|(_, live)| live.child.0),
+                    project: busy.map(|(project, _)| project.clone()),
+                    child: busy.map(|(_, child)| child),
                 }
             })
             .collect();
@@ -2118,7 +2138,11 @@ impl Edge {
                     })
                 })
                 .collect(),
-            leftovers: Vec::new(),
+            leftovers: {
+                let mut left: Vec<_> = self.leftovers.values().cloned().collect();
+                left.sort_by_key(|left| (left.slot, left.child));
+                left
+            },
             projects: self
                 .project_names
                 .iter()
