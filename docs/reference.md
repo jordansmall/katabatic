@@ -1907,7 +1907,7 @@ made absolute when the program starts, as for the Events file.
   file's own plain integer marker, currently `1`; bumped only when a field is
   renamed or removed, changes type or changes meaning, never for an addition),
   `at` (RFC 3339 UTC to the second), `katabatic`, `pool`, `children`,
-  `projects`. Field names are camelCase. Unlike the Events file, an absent
+  `leftovers`, `projects`. Field names are camelCase. Unlike the Events file, an absent
   value is `null`, except a Slot's `project` and `child`, which are omitted
   for an idle Slot. A reader ignores fields it does not know.
 - It shows the inputs the scheduling rules read, never an explanation of a
@@ -1918,7 +1918,8 @@ made absolute when the program starts, as for the Events file.
 | `katabatic` | `spindriftVersion`; `configurationRevision`, `null` for a dirty build; `build`, the build this program runs from; `applied`, `{build, at}`, the build the Applied-build link named when the program last read it and when the link first named it (its own modification time, unchanged when Nix re-creates the link with the same target); `replacement`, `null` or `{state}` with `state` `waiting` (waiting to replace itself), `waiting-for-turn` (the same, with a Child holding the starting turn) or `failed` (the build `applied` names could not be started, `why` says why; it stays until the link names another build) |
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`; sorted by `child` |
-| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `sweepFailing`, `running`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
+| `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
+| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `sweepFailing`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
   `enabled: false`, `held: []`, `probeFailed: false`, `sweepFailing: false`, `running: 0`, `demand: {}`
@@ -1929,6 +1930,20 @@ made absolute when the program starts, as for the Events file.
   paths only), `foreign-claim` with `issues`, `history` and `stampedAt`?,
   `box` with no other field.
 - `running` is the number of the Project's live Children.
+- `olderBuildChildren` lists `{child, slot, build}`, by slot, for each of the
+  Project's Children, live (one that crossed a Handoff included) or
+  leftover, whose record names a build other than the Applied build
+  (`katabatic.applied.build`); `build` is the build as the record names it. A
+  Child the Applied build started is never listed. It is `[]` once every such
+  Child has ended, which is when an Apply has fully taken effect for the
+  Project.
+- A leftover stays in `leftovers` until its launcher is gone (see The start
+  without a Handoff). `child` is the id the dead Katabatic's record gave it;
+  those ids restart in every Katabatic, so it can equal a live Child's id, and
+  `slot`, the Slot it holds now, tells them apart. Katabatic has sent it both
+  stop requests and waits for its process to be gone, so `state` has no other
+  value. Its Slot in `pool.slots` is `busy`, with its Project and that id. A
+  Child that exited within the abort wait is never listed.
 - `demand` is `{}` before the Project's first ask. After it, it has `recover`,
   `research` and `work`, each `{count, asked, failed}`. `asked` is when the
   latest probe began. `count` is that kind's count in the last answer, `null`
@@ -2247,6 +2262,8 @@ collected after Apply has moved the link off it.
   earlier Katabatic left that no longer belongs. It does so again whenever the
   set changes: a Child starts or ends, a leftover ends, or the Applied link
   moves. A build's root goes once its last Child, leftovers included, is gone.
+  `katabatic status` names each such Child in its Project's
+  `olderBuildChildren`.
 - A build that is the Applied build is rooted by the Applied link alone. Applying
   back to an older build that has a running Child therefore removes its root,
   and the build it replaced gets one while it has Children.
@@ -2374,6 +2391,8 @@ refuses a build that could not read it):
 - A claim such a Child left stranded is taken up by a recover Child, through
   the ordinary probe (see "Stranded claims"). A leftover is counted until it
   is gone, but not re-adopted: nothing of its output or end is read.
+- `katabatic status` shows each leftover, in the status file's `leftovers` and
+  on its Slot's row, until its launcher is gone.
 
 See [ADR 0007](adr/0007-a-leftover-child-is-counted-until-it-is-gone.md).
 
@@ -2411,7 +2430,9 @@ it only asks who holds it.
   shows whether Katabatic is running (with its process id, or a note that the
   holder is outside this PID namespace), when the status file was written and
   how long ago, the Pool with each Slot and the starting turn, and each
-  Project.
+  Project. A leftover's Slot row reads `Child 3 (leftover, issue 17, asked to
+  stop)`, and each Child of an older build adds a row under its Project,
+  `Older build: Child 3 in Slot 2, <build>`.
 - `--json` is a Published surface: one pretty-printed document,
   `{"schema": 1, "running": bool, "ageSeconds": int, "status": <document>}`.
   `schema` is this form's own integer marker, currently `1`, independent of
