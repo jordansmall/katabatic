@@ -1047,3 +1047,13 @@ repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
 them all. Every Nix file must also be free of statix and deadnix findings
 (`nix-lint`). CI runs the whole flake check on every pull request as the
 `flake-check` job.
+
+The job runs `nix flake check` on x86_64-linux, which builds the checks, and
+then `nix flake check --all-systems --no-build`, which evaluates the outputs
+of every declared system without building them. A change that stops
+aarch64-linux or aarch64-darwin outputs from evaluating therefore fails the
+pull request, though only x86_64-linux is built. The second command also runs
+locally, but only in a store where the x86_64-linux checks have been built,
+since `--no-build` does not put the crate source the Configuration reads into
+the store. On aarch64-darwin a plain `nix flake check` builds no checks, so it
+does not do this.
