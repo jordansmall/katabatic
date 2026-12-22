@@ -47,7 +47,8 @@ let
       ];
     };
 
-  unitOf = extra: (homeFor extra).config.xdg.configFile."systemd/user/katabatic.service".source;
+  unitOf =
+    service: extra: (homeFor extra).config.xdg.configFile."systemd/user/${service}.service".source;
 
   # Each `once` key must appear on exactly one line of its own section, with
   # exactly that value, so a second conflicting line fails too. systemd ignores
@@ -60,7 +61,10 @@ let
       config,
       root,
       unitRoot ? root,
-      unit ? unitOf config,
+      service ? "katabatic",
+      unit ? unitOf service config,
+      expected ? once,
+      forbidden ? forbiddenInUnit,
     }:
     pkgs.runCommand "home-manager-${name}" { } ''
       unit=${unit}
@@ -82,7 +86,7 @@ let
               fi
             '') keys
           )
-        ) (once unitRoot)
+        ) (expected unitRoot)
       )}
       ${pkgs.lib.concatMapStrings (re: ''
         if grep -qE -- ${pkgs.lib.escapeShellArg re} "$unit"; then
@@ -107,7 +111,24 @@ let
     Install.WantedBy = "default.target";
   };
 
-  forbidden = [
+  # The Dashboard holds no Children and has no drain, so it keeps systemd's
+  # stop defaults and the forbidden list adds the two keys Katabatic sets.
+  onceDashboard = root: {
+    Unit.ConditionPathExists = "${root}/applied";
+    Service = {
+      ExecStart = ''"${root}/applied/bin/katabatic-dashboard" --state-root "${root}"'';
+      Restart = "on-failure";
+    };
+    Install.WantedBy = "default.target";
+  };
+
+  forbiddenInDashboard = forbiddenInUnit ++ [
+    "^KillMode="
+    "^TimeoutStopSec="
+    "--listen" # the address comes from the Applied build's description
+  ];
+
+  forbiddenInUnit = [
     "^User="
     "^ExecStop"
     "^TimeoutSec="
@@ -122,12 +143,24 @@ let
   # certificate wrapper for the installed plist, which launchdPlistCheck covers.
   # /bin/sh runs them here although the plist is darwin-only.
   launchdAgentCheck =
-    { name, root }:
+    {
+      name,
+      root,
+      agentName ? "katabatic",
+      extra ? { },
+      program ? "katabatic",
+      want ? [
+        "run"
+        "--state-root"
+        root
+      ],
+    }:
     let
       agent =
         (homeForDarwin {
+          imports = [ extra ];
           services.katabatic.stateRoot = root;
-        }).config.launchd.agents.katabatic;
+        }).config.launchd.agents.${agentName};
       args = map builtins.unsafeDiscardStringContext agent.config.ProgramArguments;
     in
     pkgs.runCommand "home-manager-launchd-agent-${name}" { } ''
@@ -138,11 +171,11 @@ let
         fail "the module's ProgramArguments name a store path"
       ''}
       ${pkgs.lib.optionalString
-        (!pkgs.lib.any (pkgs.lib.hasInfix ''exec "$1/applied/bin/katabatic"'') args)
+        (!pkgs.lib.any (pkgs.lib.hasInfix ''exec "$1/applied/bin/${program}"'') args)
         ''
           # Some shells exec a lone last command on their own, so the pid check
           # below cannot tell; the script itself has to say it.
-          fail "the script must exec Katabatic through the link"
+          fail "the script must exec ${program} through the link"
         ''
       }
 
@@ -150,25 +183,25 @@ let
       build=$(mktemp -d)
       mkdir -p "$root" "$build/bin"
       rm -f "$root/applied"
-      cat > "$build/bin/katabatic" <<'FAKE'
+      cat > "$build/bin/${program}" <<'FAKE'
       #!${pkgs.runtimeShell}
       echo "$$" > "$(dirname "$0")/pid"
       for a in "$@"; do printf '%s\n' "$a"; done > "$(dirname "$0")/argv"
       FAKE
-      chmod +x "$build/bin/katabatic"
+      chmod +x "$build/bin/${program}"
 
       ${pkgs.lib.escapeShellArgs args} && code=0 || code=$?
       [ "$code" -eq 0 ] || fail "without the Applied-build link, the agent must exit 0, not $code"
-      [ ! -e "$build/bin/pid" ] || fail "without the Applied-build link, the agent ran Katabatic"
+      [ ! -e "$build/bin/pid" ] || fail "without the Applied-build link, the agent ran ${program}"
 
       ln -s "$build" "$root/applied"
       ${pkgs.lib.escapeShellArgs args} &
       launched=$!
       wait "$launched" || fail "with the link, the agent exited non-zero"
-      printf '%s\n' run --state-root "$root" > "$build/want"
-      cmp -s "$build/want" "$build/bin/argv" || fail "Katabatic must be run as: run --state-root <root>"
+      printf '%s\n' ${pkgs.lib.escapeShellArgs want} > "$build/want"
+      cmp -s "$build/want" "$build/bin/argv" || fail "${program} must be run as: ${pkgs.lib.escapeShellArgs want}"
       [ "$(cat "$build/bin/pid" 2>/dev/null)" = "$launched" ] \
-        || fail "Katabatic must replace the launched process, so a stop signal reaches it alone"
+        || fail "${program} must replace the launched process, so a stop signal reaches it alone"
 
       [ "$status" -eq 0 ] || exit 1
       touch $out
@@ -178,9 +211,10 @@ let
   # nothing darwin is built, but the .drv files that hold the plist text are
   # readable in the sandbox.
   agentsDrv =
+    extra:
     let
       path = pkgs.lib.findFirst (pkgs.lib.hasSuffix "-home-manager-agents.drv") (throw "no agents drv") (
-        builtins.attrNames (builtins.getContext (homeForDarwin { }).config.home.extraBuilderCommands)
+        builtins.attrNames (builtins.getContext (homeForDarwin extra).config.home.extraBuilderCommands)
       );
     in
     builtins.appendContext path { ${path}.path = true; };
@@ -188,8 +222,8 @@ let
   # Python that reads the plist home-manager renders for the module's agent out
   # of its derivation's text, for the checks that compare against it.
   modulePlistPy = ''
-    def module_plist_drvs(agents):
-        return re.findall(r'"(/nix/store/[^"]*-org\.nix-community\.home\.katabatic\.plist\.drv)"', agents)
+    def module_plist_drvs(agents, name="katabatic"):
+        return re.findall(r'"(/nix/store/[^"]*-org\.nix-community\.home\.' + re.escape(name) + r'\.plist\.drv)"', agents)
 
     def module_plist(drv_path):
         with open(drv_path) as f:
@@ -216,9 +250,14 @@ let
   # Checks the plist home-manager installs, read back from the text it renders,
   # so a wrong, a missing and an extra key all fail.
   launchdPlistCheck =
-    { name, expected }:
+    {
+      name,
+      expected,
+      agentName ? "katabatic",
+      extra ? { },
+    }:
     let
-      agent = (homeForDarwin { }).config.launchd.agents.katabatic;
+      agent = (homeForDarwin extra).config.launchd.agents.${agentName};
       moduleArgs = builtins.toJSON (
         map builtins.unsafeDiscardStringContext agent.config.ProgramArguments
       );
@@ -228,13 +267,13 @@ let
       ${pkgs.lib.optionalString (agent.domain != "gui") ''
         echo "FAIL ${name}: domain must be gui, not ${agent.domain}"; status=1
       ''}
-      python3 -I - ${agentsDrv} ${pkgs.writeText "expected.json" (builtins.toJSON expected)} ${pkgs.writeText "module-args.json" moduleArgs} <<'PY' || status=1
+      python3 -I - ${agentsDrv extra} ${pkgs.writeText "expected.json" (builtins.toJSON expected)} ${pkgs.writeText "module-args.json" moduleArgs} <<'PY' || status=1
       import json, plistlib, re, shlex, sys
       ${modulePlistPy}
 
       with open(sys.argv[1]) as f:
           agents = f.read()
-      plist_drvs = module_plist_drvs(agents)
+      plist_drvs = module_plist_drvs(agents, "${agentName}")
       if len(plist_drvs) != 1:
           sys.exit(f"FAIL ${name}: want one plist derivation, found {plist_drvs}")
       with open(sys.argv[2]) as f:
@@ -305,7 +344,7 @@ in
       }
       ''
         status=0
-        if ! diff -u ${unitOf { }} ${plainUnitAtOperator}; then
+        if ! diff -u ${unitOf "katabatic" { }} ${plainUnitAtOperator}; then
           echo "FAIL plain-systemd-unit: differs from the module's unit (--- module, +++ plain, %h expanded)"
           echo "  if only the formatting differs, update toSystemdIni in nix/plain-units.nix to home-manager's"
           status=1
@@ -325,7 +364,7 @@ in
   plain-launchd-agent =
     pkgs.runCommand "plain-launchd-agent" { nativeBuildInputs = [ pkgs.python3 ]; }
       ''
-        python3 -I - ${agentsDrv} ${plainAgent} <<'PY'
+        python3 -I - ${agentsDrv { }} ${plainAgent} <<'PY'
         import json, os, plistlib, re, shlex, subprocess, sys, tempfile
         ${modulePlistPy}
 
@@ -575,4 +614,116 @@ in
       [ "$status" -eq 0 ] || exit 1
       touch $out
     '';
+
+  home-manager-dashboard-unit = unitCheck {
+    name = "dashboard-unit";
+    service = "katabatic-dashboard";
+    config.services.katabatic.dashboard.enable = true;
+    root = "/home/operator/.local/state/katabatic";
+    expected = onceDashboard;
+    forbidden = forbiddenInDashboard;
+  };
+
+  home-manager-dashboard-unit-state-root-with-percent = unitCheck {
+    name = "dashboard-unit-state-root-with-percent";
+    service = "katabatic-dashboard";
+    config.services.katabatic = {
+      dashboard.enable = true;
+      stateRoot = "/srv/kata%nbatic";
+    };
+    root = "/srv/kata%nbatic";
+    unitRoot = "/srv/kata%%nbatic";
+    expected = onceDashboard;
+    forbidden = forbiddenInDashboard;
+  };
+
+  # The Dashboard is an addition to Katabatic's service: off unless asked for,
+  # and never without the service it belongs to.
+  home-manager-dashboard-off-unless-enabled =
+    let
+      inherit (pkgs) lib;
+      disabled = {
+        services.katabatic.enable = lib.mkForce false;
+      };
+      withDashboard = {
+        services.katabatic.dashboard.enable = true;
+      };
+      present =
+        extra:
+        let
+          linux = (homeFor extra).config;
+          darwin = (homeForDarwin extra).config;
+        in
+        linux.systemd.user.services ? katabatic-dashboard || darwin.launchd.agents ? katabatic-dashboard;
+      linuxWithDashboard = (homeFor withDashboard).config;
+      darwinWithDashboard = (homeForDarwin withDashboard).config;
+    in
+    pkgs.runCommand "home-manager-dashboard-off-unless-enabled" { } ''
+      status=0
+      ${lib.optionalString (present { }) ''
+        echo "FAIL dashboard-off-unless-enabled: a Dashboard is defined without dashboard.enable"; status=1
+      ''}
+      ${lib.optionalString
+        (present {
+          imports = [
+            disabled
+            withDashboard
+          ];
+        })
+        ''
+          echo "FAIL dashboard-off-unless-enabled: a Dashboard is defined without services.katabatic.enable"; status=1
+        ''
+      }
+      ${lib.optionalString (!(linuxWithDashboard.systemd.user.services ? katabatic-dashboard)) ''
+        echo "FAIL dashboard-off-unless-enabled: a Linux home with dashboard.enable has no unit"; status=1
+      ''}
+      ${lib.optionalString (!(darwinWithDashboard.launchd.agents ? katabatic-dashboard)) ''
+        echo "FAIL dashboard-off-unless-enabled: a macOS home with dashboard.enable has no agent"; status=1
+      ''}
+      ${lib.optionalString (linuxWithDashboard.launchd.agents ? katabatic-dashboard) ''
+        echo "FAIL dashboard-off-unless-enabled: a Linux home defines a launchd agent"; status=1
+      ''}
+      ${lib.optionalString (darwinWithDashboard.systemd.user.services ? katabatic-dashboard) ''
+        echo "FAIL dashboard-off-unless-enabled: a macOS home defines a systemd unit"; status=1
+      ''}
+      [ "$status" -eq 0 ] || exit 1
+      touch $out
+    '';
+
+  home-manager-dashboard-launchd-agent-runs-through-link = launchdAgentCheck {
+    name = "dashboard-runs-through-link";
+    root = "/tmp/katabatic-check/dashboard-state";
+    agentName = "katabatic-dashboard";
+    extra.services.katabatic.dashboard.enable = true;
+    program = "katabatic-dashboard";
+    want = [
+      "--state-root"
+      "/tmp/katabatic-check/dashboard-state"
+    ];
+  };
+
+  home-manager-dashboard-launchd-agent-state-root-with-space = launchdAgentCheck {
+    name = "dashboard-state-root-with-space";
+    root = "/tmp/katabatic-check/it's 100% a state root";
+    agentName = "katabatic-dashboard";
+    extra.services.katabatic.dashboard.enable = true;
+    program = "katabatic-dashboard";
+    want = [
+      "--state-root"
+      "/tmp/katabatic-check/it's 100% a state root"
+    ];
+  };
+
+  # No Children and no drain, so none of Katabatic's stop handling.
+  home-manager-dashboard-launchd-agent-plist = launchdPlistCheck {
+    name = "dashboard-plist";
+    agentName = "katabatic-dashboard";
+    extra.services.katabatic.dashboard.enable = true;
+    expected = {
+      Label = "org.nix-community.home.katabatic-dashboard";
+      KeepAlive.SuccessfulExit = false;
+      LimitLoadToSessionType = "Aqua";
+      RunAtLoad = true;
+    };
+  };
 }

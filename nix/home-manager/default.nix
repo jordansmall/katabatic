@@ -2,6 +2,7 @@
 # macOS. Both go through the Applied-build link under the State root, so this
 # module names no Katabatic package and no build of a Configuration flake:
 # switching home-manager never Applies anything.
+# The Dashboard, if asked for, is a second service of its own through the same link.
 {
   config,
   lib,
@@ -36,6 +37,13 @@ in
         `<state root>/applied/bin/katabatic status --state-root <state root>`.
       '';
     };
+
+    dashboard.enable = lib.mkEnableOption ''
+      the Katabatic Dashboard, a read-only web view of the State root, as a
+      service of its own beside Katabatic's. It listens on the Applied build's
+      `dashboard.listenAddress` and replaces itself when a new build is
+      Applied. It does nothing without `services.katabatic.enable`
+    '';
   };
 
   config = lib.mkIf cfg.enable {
@@ -77,6 +85,22 @@ in
       Install.WantedBy = [ "default.target" ];
     };
 
+    systemd.user.services.katabatic-dashboard =
+      lib.mkIf (cfg.dashboard.enable && pkgs.stdenv.hostPlatform.isLinux)
+        {
+          Unit = {
+            Description = "Katabatic Dashboard";
+            # A failed condition skips the start without failing the unit, so no restart loop before the first Apply.
+            ConditionPathExists = escapeSpecifiers "${cfg.stateRoot}/applied";
+          };
+          Service = {
+            # No --listen: the address is the Applied build's `dashboard.listenAddress`.
+            ExecStart = "${quote "${cfg.stateRoot}/applied/bin/katabatic-dashboard"} --state-root ${quote cfg.stateRoot}";
+            Restart = "on-failure";
+          };
+          Install.WantedBy = [ "default.target" ];
+        };
+
     launchd.agents.katabatic = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       enable = true;
       config = {
@@ -101,5 +125,25 @@ in
         ];
       };
     };
+
+    launchd.agents.katabatic-dashboard =
+      lib.mkIf (cfg.dashboard.enable && pkgs.stdenv.hostPlatform.isDarwin)
+        {
+          enable = true;
+          config = {
+            # Restart on failure only: a clean exit without the link stays stopped.
+            KeepAlive.SuccessfulExit = false;
+            LimitLoadToSessionType = "Aqua";
+            RunAtLoad = true;
+            ProgramArguments = [
+              "/bin/sh"
+              "-c"
+              # As Katabatic's, without the link nothing runs and nothing restarts.
+              ''[ -e "$1/applied" ] || exit 0; exec "$1/applied/bin/katabatic-dashboard" --state-root "$1"''
+              "katabatic-dashboard"
+              cfg.stateRoot
+            ];
+          };
+        };
   };
 }
