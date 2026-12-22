@@ -1,9 +1,9 @@
 //! Asking a Project's launcher to run spindrift's late-merge sweep.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -131,7 +131,35 @@ impl Sweeper {
     }
 }
 
+/// Mirrors spindrift's `fmt.Fprintf(warn, "    ?? skipping unreadable log: %s\n", msg)`
+/// (cmd/launcher/internal/settle/latemerge.go at the pinned rev). The message
+/// text is not fixed, so everything after the marker is kept, with control
+/// characters replaced: any line with the marker is carried, whatever wrote it.
+fn skipped_logs(path: &Path) -> Vec<String> {
+    const MARKER: &str = "?? skipping unreadable log: ";
+    let Ok(file) = File::open(path) else {
+        return vec![];
+    };
+    // Lines, not the whole file: a runaway sweep's output is never held in memory at once.
+    BufReader::new(file)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|bytes| {
+            let line = String::from_utf8_lossy(&bytes);
+            let message = line.trim_start().strip_prefix(MARKER)?;
+            Some(
+                message
+                    .trim_end_matches('\r')
+                    .chars()
+                    .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 fn swept_for(report: Report, path: PathBuf) -> Swept {
+    let skipped_logs = skipped_logs(&path);
     match report {
         Report::Exited {
             project,
@@ -141,7 +169,7 @@ fn swept_for(report: Report, path: PathBuf) -> Swept {
             let _ = fs::remove_file(&path);
             Swept::Swept {
                 project,
-                skipped_logs: vec![],
+                skipped_logs,
             }
         }
         Report::Exited {
@@ -152,7 +180,7 @@ fn swept_for(report: Report, path: PathBuf) -> Swept {
             project,
             cause: Cause::Exited { code, signal },
             output: Some(path),
-            skipped_logs: vec![],
+            skipped_logs,
         },
         Report::TimedOut {
             project,
@@ -161,7 +189,7 @@ fn swept_for(report: Report, path: PathBuf) -> Swept {
             project,
             cause: Cause::TimedOut { time_limit },
             output: Some(path),
-            skipped_logs: vec![],
+            skipped_logs,
         },
         Report::Held {
             project,
