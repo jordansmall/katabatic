@@ -94,6 +94,162 @@ fn recent(state_root: &Path) -> Vec<Entry> {
     entries
 }
 
+/// One interpreted event: an object that carries the marker this Dashboard was built for.
+pub type Fields = serde_json::Map<String, Value>;
+
+/// Every interpreted event, in the order written (files by name, lines as appended). Unlike
+/// `recent` it is not capped, so an old Child is still found. Lines that are not interpreted
+/// are skipped here; the Events page is where they are shown raw.
+pub fn interpreted(state_root: &Path) -> Vec<Fields> {
+    let Ok(listing) = fs::read_dir(state_root.join("events")) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = listing
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| is_day_file(path))
+        .collect();
+    files.sort();
+    let mut events = Vec::new();
+    for path in files {
+        let Ok(bytes) = fs::read(path) else { continue };
+        for line in bytes.split(|&byte| byte == b'\n') {
+            if let Some(fields) = std::str::from_utf8(line).ok().and_then(interpret) {
+                events.push(fields);
+            }
+        }
+    }
+    events
+}
+
+fn interpret(line: &str) -> Option<Fields> {
+    match serde_json::from_str::<Value>(line) {
+        Ok(Value::Object(fields))
+            if fields.get("schema").and_then(Value::as_u64) == Some(SCHEMA) =>
+        {
+            Some(fields)
+        }
+        _ => None,
+    }
+}
+
+fn text<'a>(fields: &'a Fields, key: &str) -> Option<&'a str> {
+    fields.get(key).and_then(Value::as_str)
+}
+
+/// The Pass log paths one event names: `passLog` on a started box, `passLogs` on an ended Child.
+fn pass_logs(event: &Fields) -> Vec<&str> {
+    let mut paths: Vec<&str> = text(event, "passLog").into_iter().collect();
+    paths.extend(
+        event
+            .get("passLogs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    paths
+}
+
+/// What the events of one Child say about it.
+#[derive(Default)]
+struct ChildFacts {
+    ended: bool,
+    outcome: Option<String>,
+    note: Option<String>,
+    issue: Option<String>,
+    pr_url: Option<String>,
+    child_log: Option<String>,
+    pass_logs: Vec<String>,
+}
+
+/// The Child `project`/`child` that started at `started`. Child ids restart on a fresh run, so
+/// its events end where the same id starts again.
+fn child_facts(state_root: &Path, project: &str, child: &str, started: &str) -> Option<ChildFacts> {
+    let mut facts = ChildFacts::default();
+    let mut found = false;
+    for event in interpreted(state_root) {
+        let of_child = text(&event, "project") == Some(project)
+            && event.get("child").map(plain).as_deref() == Some(child);
+        if !of_child {
+            continue;
+        }
+        let kind = text(&event, "event").unwrap_or("");
+        if kind == "child-started" {
+            if found {
+                break;
+            }
+            found = text(&event, "at") == Some(started);
+        }
+        if !found {
+            continue;
+        }
+        if matches!(kind, "child-claimed" | "child-ended")
+            && let Some(issue) = event.get("issue")
+        {
+            facts.issue = Some(plain(issue));
+        }
+        if kind == "child-ended" {
+            facts.ended = true;
+            facts.outcome = event.get("outcome").map(plain);
+            facts.note = event.get("note").map(plain);
+            facts.pr_url = text(&event, "prUrl").map(str::to_string);
+        }
+        if matches!(kind, "child-started" | "child-ended") && facts.child_log.is_none() {
+            facts.child_log = text(&event, "childLog").map(str::to_string);
+        }
+        if matches!(kind, "box-started" | "child-ended") {
+            for path in pass_logs(&event) {
+                if !facts.pass_logs.iter().any(|known| known == path) {
+                    facts.pass_logs.push(path.to_string());
+                }
+            }
+        }
+    }
+    found.then_some(facts)
+}
+
+/// The drill-in for one Child, or `None` when no such Child started then.
+pub fn render_child(
+    state_root: &Path,
+    project: &str,
+    child: &str,
+    started: &str,
+) -> Option<String> {
+    let facts = child_facts(state_root, project, child, started)?;
+    let outcome = match (&facts.outcome, facts.ended) {
+        (Some(outcome), _) => escape(outcome),
+        (None, true) => "none recorded".into(),
+        (None, false) => "none yet: this Child is still running".into(),
+    };
+    let pull_request = match facts.pr_url.as_deref() {
+        Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
+            format!("<a href=\"{0}\">{0}</a>", escape(url))
+        }
+        Some(url) => escape(url),
+        None => "none".into(),
+    };
+    let shown = |value: &Option<String>| value.as_deref().map_or("none".into(), escape);
+    let passes = if facts.pass_logs.is_empty() {
+        "none".into()
+    } else {
+        let escaped: Vec<String> = facts.pass_logs.iter().map(|path| escape(path)).collect();
+        escaped.join("<br>")
+    };
+    Some(format!(
+        "<h1>Child {} of {}, started {}</h1>\n<dl>\n<dt>Outcome</dt><dd>{outcome}</dd>\n\
+         <dt>Note</dt><dd>{}</dd>\n<dt>Issue</dt><dd>{}</dd>\n\
+         <dt>Pull request</dt><dd>{pull_request}</dd>\n<dt>Child log</dt><dd>{}</dd>\n\
+         <dt>Pass logs</dt><dd>{passes}</dd>\n</dl>",
+        escape(child),
+        escape(project),
+        escape(started),
+        shown(&facts.note),
+        shown(&facts.issue),
+        shown(&facts.child_log),
+    ))
+}
+
 /// A string as itself, anything else as compact JSON.
 fn plain(value: &Value) -> String {
     match value {
