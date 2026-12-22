@@ -1788,6 +1788,7 @@ forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
 | `probe-recovered` | `project` | a probe answered after a failure, whatever came between |
 | `stopping` | none | the first request to stop |
 | `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
+| `replacement-cancelled` | `running`, `applied` | after `began-waiting-to-replace-itself`, the link names the running build again: the replacement is off and Children start again. `applied` is the build the program had been waiting for |
 | `replaced` | `old`, `new`, `children` | a program started with a Handoff: build `old` replaced itself with `new`, in the same process. `children` is how many Children the new program took up |
 
 - `?` marks an optional field. `slot` and `child` are numbers; `issue` is the
