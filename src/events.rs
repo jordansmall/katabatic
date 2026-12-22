@@ -127,6 +127,30 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         configuration_revision: Option<String>,
     },
+    /// A Child an earlier Katabatic left a record of had already gone when this one started.
+    LeftoverChildGone {
+        project: String,
+        slot: u32,
+        child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue: Option<String>,
+    },
+    /// A Child an earlier Katabatic left running was asked to drain and then abort.
+    LeftoverChildAskedToStop {
+        project: String,
+        slot: u32,
+        child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue: Option<String>,
+    },
+    /// A Child an earlier Katabatic left running exited while this one waited for it.
+    LeftoverChildEnded {
+        project: String,
+        slot: u32,
+        child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue: Option<String>,
+    },
     ChildNotStarted {
         project: String,
         slot: u32,

@@ -4,6 +4,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -145,6 +147,130 @@ pub fn remove(state_root: &Path, record: &Record) -> io::Result<()> {
     }
 }
 
+/// How often the leftover Children are looked at while waiting for them to exit.
+const POLL: Duration = Duration::from_millis(50);
+
+/// How long a launcher has to take the SIGTERM before the SIGINT goes anyway. It must exceed
+/// `MACOS_DRAIN_PAUSE`, or the fallback would fire before that pause could end.
+const TAKE_BOUND: Duration = Duration::from_secs(2);
+
+/// How long after the SIGTERM macOS counts it as taken.
+#[cfg(target_os = "macos")]
+const MACOS_DRAIN_PAUSE: Duration = Duration::from_secs(1);
+#[cfg(target_os = "macos")]
+const _: () = assert!(TAKE_BOUND.as_millis() > MACOS_DRAIN_PAUSE.as_millis());
+
+/// What `settle_leftovers` found out about a Child an earlier Katabatic left a record of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leftover {
+    /// Its launcher was already gone when the record was read; the record is removed.
+    Gone,
+    /// Its launcher is alive and was asked to drain and then abort.
+    Asked,
+    /// Its launcher exited during the wait; the record is removed.
+    Ended,
+}
+
+/// A live launcher that has been sent SIGTERM and not yet SIGINT.
+struct Draining {
+    file: PathBuf,
+    record: Record,
+    termed_at: Instant,
+    aborted: bool,
+}
+
+/// Whether the launcher of `record` has taken the SIGTERM it was sent. Two signals pending at once
+/// are delivered lowest number first, so SIGINT sent before SIGTERM is taken would arrive first.
+#[cfg(target_os = "linux")]
+fn drain_taken(record: &Record, _termed_at: Instant) -> bool {
+    let Ok(status) = fs::read_to_string(format!("/proc/{}/status", record.launcher_pid)) else {
+        return true;
+    };
+    let pending = |key: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+            .unwrap_or(0)
+    };
+    // ShdPnd holds what was sent to the process, SigPnd what was sent to its main thread.
+    (pending("ShdPnd:") | pending("SigPnd:")) & (1 << (libc::SIGTERM - 1)) == 0
+}
+
+/// macOS gives no way to read another process's pending signals, so the SIGTERM counts as taken
+/// after a fixed pause.
+#[cfg(target_os = "macos")]
+fn drain_taken(_record: &Record, termed_at: Instant) -> bool {
+    termed_at.elapsed() >= MACOS_DRAIN_PAUSE
+}
+
+/// Deal with the Children an earlier Katabatic left records of, before this one starts anything.
+/// A launcher that is gone loses its record, never a signal. One still alive gets the two stop
+/// requests a launcher counts, SIGTERM at once and SIGINT once it has taken the SIGTERM or
+/// `TAKE_BOUND` has passed, and is waited for, up to `wait`, with its record kept if it outlasts
+/// that. The wait runs past `wait` only for a SIGINT still to be sent. Reports each step in the
+/// order it happens.
+pub fn settle_leftovers(
+    state_root: &Path,
+    wait: Duration,
+    mut report: impl FnMut(Leftover, &Record),
+) {
+    let mut records = read_all(state_root);
+    records.sort_by_key(|(_, r)| r.id);
+    let mut waiting = Vec::new();
+    for (file, record) in records {
+        if !record.is_alive() {
+            forget(&file, &record);
+            report(Leftover::Gone, &record);
+            continue;
+        }
+        let asked = signal_if_alive(&record, libc::SIGTERM);
+        if asked {
+            report(Leftover::Asked, &record);
+        }
+        waiting.push(Draining {
+            file,
+            record,
+            termed_at: Instant::now(),
+            aborted: !asked,
+        });
+    }
+    let deadline = Instant::now() + wait;
+    loop {
+        waiting.retain_mut(|launcher| {
+            let running = launcher.record.is_alive();
+            if !running {
+                forget(&launcher.file, &launcher.record);
+                report(Leftover::Ended, &launcher.record);
+            } else if !launcher.aborted
+                && (drain_taken(&launcher.record, launcher.termed_at)
+                    || launcher.termed_at.elapsed() >= TAKE_BOUND)
+            {
+                signal_if_alive(&launcher.record, libc::SIGINT);
+                launcher.aborted = true;
+            }
+            running
+        });
+        let left = deadline.saturating_duration_since(Instant::now());
+        if waiting.is_empty() || (left.is_zero() && waiting.iter().all(|l| l.aborted)) {
+            return;
+        }
+        thread::sleep(if left.is_zero() { POLL } else { POLL.min(left) });
+    }
+}
+
+/// Remove the record by the file it was read from, since a file need not carry the name `path`
+/// would give its record.
+fn forget(file: &Path, record: &Record) {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => eprintln!(
+            "katabatic: cannot remove the record of Child {}: {e}",
+            record.id
+        ),
+        _ => {}
+    }
+}
+
 /// Every readable record with the file it came from. A record that cannot be read or parsed is
 /// reported and skipped, so one bad file does not hide the rest.
 pub fn read_all(state_root: &Path) -> Vec<(PathBuf, Record)> {
@@ -171,6 +297,7 @@ pub fn read_all(state_root: &Path) -> Vec<(PathBuf, Record)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufRead;
     use std::os::unix::process::ExitStatusExt;
 
     fn record(id: u64) -> Record {
@@ -331,6 +458,197 @@ mod tests {
         assert!(signal_if_alive(&r, libc::SIGTERM));
         let status = child.wait().unwrap();
         assert_eq!(status.signal(), Some(libc::SIGTERM));
+    }
+
+    fn recorded(id: u64, child: &std::process::Child) -> Record {
+        let mut r = record(id);
+        r.launcher_pid = child.id();
+        r.launcher_token = start_token(child.id()).unwrap();
+        r
+    }
+
+    #[test]
+    fn a_leftover_whose_launcher_is_gone_loses_its_record_and_gets_no_signal() {
+        let root = scratch("settle-gone");
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let mut r = recorded(1, &gone);
+        gone.wait().unwrap();
+        // A process now holds the recorded id, as after the id is reused.
+        let mut other = sleeper();
+        r.launcher_pid = other.id();
+        r.launcher_token = Token(start_token(other.id()).unwrap().0 + 1);
+        r.issue = Some("7".into());
+        write(&root, &r).unwrap();
+        let mut steps = Vec::new();
+        settle_leftovers(&root, Duration::from_secs(5), |step, r| {
+            steps.push((step, r.id, r.issue.clone()))
+        });
+        assert_eq!(steps, vec![(Leftover::Gone, 1, Some("7".to_string()))]);
+        assert!(read_all(&root).is_empty());
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+
+    #[test]
+    fn a_leftover_record_under_an_unexpected_file_name_is_still_removed() {
+        let root = scratch("settle-odd-name");
+        let mut gone = sleeper();
+        let r = recorded(1, &gone);
+        gone.kill().unwrap();
+        gone.wait().unwrap();
+        fs::create_dir_all(directory(&root)).unwrap();
+        let file = directory(&root).join("1.json");
+        fs::write(&file, serde_json::to_string(&r).unwrap()).unwrap();
+        settle_leftovers(&root, Duration::ZERO, |_, _| {});
+        assert!(!file.exists());
+        assert!(read_all(&root).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_leftover_that_outlasts_the_wait_keeps_its_record() {
+        let root = scratch("settle-stubborn");
+        let mut stubborn = std::process::Command::new("sh")
+            .stdout(std::process::Stdio::piped())
+            .args(["-c", "trap '' TERM INT; echo ready; sleep 30 & wait"])
+            .spawn()
+            .unwrap();
+        // The signals are ignored only once the trap is set.
+        let mut line = String::new();
+        std::io::BufReader::new(stubborn.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        write(&root, &recorded(1, &stubborn)).unwrap();
+        let mut steps = Vec::new();
+        settle_leftovers(&root, Duration::from_millis(200), |step, r| {
+            steps.push((step, r.id))
+        });
+        assert_eq!(steps, vec![(Leftover::Asked, 1)]);
+        assert_eq!(read_all(&root).len(), 1);
+        stubborn.kill().unwrap();
+        stubborn.wait().unwrap();
+    }
+
+    const NAP: Duration = Duration::from_millis(300);
+
+    /// Runs `settle_leftovers` with `wait` against a launcher that holds both requests pending
+    /// for `nap`, and returns the signal numbers it took, in order, and how long the settle took.
+    fn signals_a_slow_launcher_takes(wait: Duration, nap: Duration) -> (Vec<u8>, Duration) {
+        static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        // Tests run in parallel in one process, so each run needs a directory of its own.
+        let root = scratch(&format!(
+            "settle-order-{}",
+            RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let (mut ready, mut order) = ([0; 2], [0; 2]);
+        unsafe {
+            assert_eq!(libc::pipe(ready.as_mut_ptr()), 0);
+            assert_eq!(libc::pipe(order.as_mut_ptr()), 0);
+        }
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            // Only async-signal-safe calls: the test process is multithreaded.
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGTERM);
+                libc::sigaddset(&mut set, libc::SIGINT);
+                libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+                libc::write(ready[1], b"r".as_ptr().cast(), 1);
+                let nap = libc::timespec {
+                    tv_sec: nap.as_secs() as libc::time_t,
+                    tv_nsec: nap.subsec_nanos() as _,
+                };
+                libc::nanosleep(&nap, std::ptr::null_mut());
+                for _ in 0..2 {
+                    let mut got: libc::c_int = 0;
+                    libc::sigwait(&set, &mut got);
+                    let byte = got as u8;
+                    libc::write(order[1], (&byte as *const u8).cast(), 1);
+                }
+                libc::_exit(0);
+            }
+        }
+        assert!(pid > 0);
+        // Closed here so that the reads below end if the launcher dies.
+        unsafe {
+            libc::close(ready[1]);
+            libc::close(order[1]);
+        }
+        let mut byte = 0u8;
+        unsafe { libc::read(ready[0], (&mut byte as *mut u8).cast(), 1) };
+        let mut r = record(1);
+        r.launcher_pid = pid as u32;
+        r.launcher_token = start_token(pid as u32).unwrap();
+        write(&root, &r).unwrap();
+        let started = Instant::now();
+        settle_leftovers(&root, wait, |_, _| {});
+        let settled_in = started.elapsed();
+        let mut received = Vec::new();
+        let give_up = Instant::now() + nap + Duration::from_secs(3);
+        while received.len() < 2 {
+            let left = give_up.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let mut fd = libc::pollfd {
+                fd: order[0],
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready_fds = unsafe { libc::poll(&mut fd, 1, left.as_millis() as libc::c_int) };
+            if ready_fds <= 0 {
+                continue;
+            }
+            let mut got = 0u8;
+            if unsafe { libc::read(order[0], (&mut got as *mut u8).cast(), 1) } != 1 {
+                break;
+            }
+            received.push(got);
+        }
+        let mut status = 0;
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, &mut status, 0);
+            libc::close(ready[0]);
+            libc::close(order[0]);
+        }
+        fs::remove_dir_all(&root).ok();
+        (received, settled_in)
+    }
+
+    /// A launcher that holds both requests pending at once is handed the lower-numbered SIGINT
+    /// first, so the abort would overtake the drain unless the second request waits.
+    #[test]
+    fn the_abort_waits_until_the_launcher_has_taken_the_drain() {
+        assert_eq!(
+            signals_a_slow_launcher_takes(Duration::from_secs(5), NAP).0,
+            [libc::SIGTERM as u8, libc::SIGINT as u8]
+        );
+    }
+
+    #[test]
+    fn the_abort_is_sent_even_when_the_wait_ends_before_the_drain_is_taken() {
+        assert_eq!(
+            signals_a_slow_launcher_takes(Duration::ZERO, NAP).0,
+            [libc::SIGTERM as u8, libc::SIGINT as u8]
+        );
+    }
+
+    /// A launcher that never takes the SIGTERM must not hold the SIGINT back past `TAKE_BOUND`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_abort_is_sent_once_take_bound_passes_without_the_drain_being_taken() {
+        let (received, settled_in) =
+            signals_a_slow_launcher_takes(Duration::ZERO, Duration::from_secs(4));
+        // The launcher is still napping when settle returns, so only the bound can have sent it.
+        assert!(
+            (TAKE_BOUND..Duration::from_millis(3500)).contains(&settled_in),
+            "{settled_in:?}"
+        );
+        // Both are pending once it wakes, and the lower-numbered SIGINT is handed back first.
+        assert_eq!(received, [libc::SIGINT as u8, libc::SIGTERM as u8]);
     }
 
     #[test]

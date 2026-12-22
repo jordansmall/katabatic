@@ -177,6 +177,11 @@ impl Stop {
         self.launched.as_ref().map(|l| l.child_log.as_path())
     }
 
+    /// The launcher's process id; `None` for a Stop that holds no launcher.
+    pub fn launcher_pid(&self) -> Option<u32> {
+        self.launcher.id()
+    }
+
     /// The `start` of the Child's `Started` message.
     pub fn start(&self) -> Option<SystemTime> {
         self.launched.as_ref().map(|l| l.start)
