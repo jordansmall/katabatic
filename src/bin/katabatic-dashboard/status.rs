@@ -48,6 +48,14 @@ pub struct Katabatic {
     pub spindrift_version: String,
     #[serde(default)]
     pub build: String,
+    /// `None` when log removal is disabled.
+    #[serde(default)]
+    pub log_removal: Option<LogRemoval>,
+}
+
+#[derive(Deserialize)]
+pub struct LogRemoval {
+    pub days: u64,
 }
 
 #[derive(Deserialize)]

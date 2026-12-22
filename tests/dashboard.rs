@@ -1400,3 +1400,132 @@ fn a_named_path_is_served_by_its_encoded_form() {
         "{page}"
     );
 }
+
+/// The drill-in page of Child 1, whose events at `at` name an absent Child log and an absent
+/// Pass log. `status` is the status file's text, or none for no file.
+fn absent_logs_page(at: &str, status: Option<&str>) -> String {
+    let root = scratch("absent-logs");
+    fs::create_dir_all(root.join("events")).unwrap();
+    let lines = format!(
+        "{}\n{}\n",
+        serde_json::json!({"schema":1,"at":at,"event":"child-started","project":"demo","child":1,"childLog":"/gone/child.log"}),
+        serde_json::json!({"schema":1,"at":at,"event":"box-started","project":"demo","child":1,"passLog":"/gone/pass.log"}),
+    );
+    fs::write(root.join("events/2000-01-01.jsonl"), lines).unwrap();
+    if let Some(status) = status {
+        fs::write(root.join("status.json"), status).unwrap();
+    }
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/child/demo/1/{at}"));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_of(&response).to_string()
+}
+
+fn status_with_removal(removal: &str) -> String {
+    format!(r#"{{"schema":1,"katabatic":{{"logRemoval":{removal}}},"pool":{{"size":1}}}}"#)
+}
+
+#[test]
+fn an_absent_child_log_is_pruned_when_removal_is_enabled_and_the_event_is_old() {
+    let at = "2000-01-01T00:00:00Z";
+    let body = absent_logs_page(at, Some(&status_with_removal(r#"{"days":1}"#)));
+    assert!(
+        body.contains("/gone/child.log <span class=\"pruned\">pruned</span>"),
+        "{body}"
+    );
+    assert!(!body.contains("href=\"/log/gone/child.log\""), "{body}");
+}
+
+#[test]
+fn an_absent_log_is_missing_when_removal_is_disabled() {
+    let body = absent_logs_page("2000-01-01T00:00:00Z", Some(&status_with_removal("null")));
+    assert!(
+        body.contains("/gone/child.log <span class=\"missing\">missing</span>"),
+        "{body}"
+    );
+    assert!(!body.contains("pruned"), "{body}");
+    assert!(!body.contains("href=\"/log/gone/child.log\""), "{body}");
+}
+
+#[test]
+fn an_absent_log_is_missing_when_the_event_is_not_old_enough() {
+    let body = absent_logs_page(
+        "2999-01-01T00:00:00Z",
+        Some(&status_with_removal(r#"{"days":1}"#)),
+    );
+    assert!(
+        body.contains("/gone/child.log <span class=\"missing\">missing</span>"),
+        "{body}"
+    );
+    assert!(!body.contains("pruned"), "{body}");
+}
+
+#[test]
+fn an_absent_pass_log_is_missing_even_when_removal_is_enabled_and_the_event_is_old() {
+    let body = absent_logs_page(
+        "2000-01-01T00:00:00Z",
+        Some(&status_with_removal(r#"{"days":1}"#)),
+    );
+    assert!(
+        body.contains("/gone/pass.log <span class=\"missing\">missing</span>"),
+        "{body}"
+    );
+    assert!(!body.contains("href=\"/log/gone/pass.log\""), "{body}");
+}
+
+#[test]
+fn an_absent_log_is_missing_when_there_is_no_status_file() {
+    let body = absent_logs_page("2000-01-01T00:00:00Z", None);
+    assert!(
+        body.contains("/gone/child.log <span class=\"missing\">missing</span>"),
+        "{body}"
+    );
+    assert!(!body.contains("pruned"), "{body}");
+    assert!(!body.contains("href=\"/log/gone/child.log\""), "{body}");
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` for `seconds` since the Unix epoch.
+fn rfc3339_utc(seconds: u64) -> String {
+    let days = i64::try_from(seconds / 86_400).unwrap();
+    let rest = seconds % 86_400;
+    // Civil date from days since 1970-01-01, counting March as the first month.
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+#[test]
+fn an_absent_log_is_pruned_only_once_the_event_is_older_than_the_removal_days() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let status = status_with_removal(r#"{"days":1}"#);
+    let just_inside = absent_logs_page(&rfc3339_utc(now - 86_400 + 120), Some(&status));
+    assert!(
+        just_inside.contains("/gone/child.log <span class=\"missing\">missing</span>"),
+        "{just_inside}"
+    );
+    let just_outside = absent_logs_page(&rfc3339_utc(now - 86_400 - 120), Some(&status));
+    assert!(
+        just_outside.contains("/gone/child.log <span class=\"pruned\">pruned</span>"),
+        "{just_outside}"
+    );
+}
