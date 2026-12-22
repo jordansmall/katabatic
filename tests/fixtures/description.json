@@ -5,6 +5,11 @@
       "firstWait": 301,
       "threshold": 4
     },
+    "boxBuild": {
+      "concurrency": 3,
+      "timeLimit": 7201
+    },
+    "checkInterval": 303,
     "child": {
       "abortWait": 122,
       "turnBound": 123
@@ -23,6 +28,9 @@
       "timeLimit": 121
     },
     "runtime": "bwrap",
+    "runtimeCheck": {
+      "timeLimit": 124
+    },
     "secretsFile": "/run/secrets/katabatic.env"
   },
   "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-VERSION/bin/katabatic",

@@ -67,6 +67,12 @@ let
         };
         child.abortWait = 122;
         child.turnBound = 123;
+        boxBuild = {
+          concurrency = 3;
+          timeLimit = 7201;
+        };
+        runtimeCheck.timeLimit = 124;
+        checkInterval = 303;
         secretsFile = "/run/secrets/katabatic.env";
       };
     }).packages.${system}.default;
@@ -712,7 +718,10 @@ in
           probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 120},
           backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
           lateMergeSweep: {interval: 600, timeLimit: 300},
-          child: {abortWait: 120, turnBound: 120}
+          child: {abortWait: 120, turnBound: 120},
+          boxBuild: {concurrency: 1, timeLimit: 7200},
+          runtimeCheck: {timeLimit: 120},
+          checkInterval: 300
         }' $configuration/description.json >/dev/null || {
           echo "description.json: expected the default host settings" >&2
           jq .host $configuration/description.json >&2
@@ -851,7 +860,11 @@ in
           projects.demo = mkDemo { };
           pool.size = 2;
           runtime = "bwrap";
-          hostSettings.probe.timeLimit = 90;
+          hostSettings = {
+            probe.timeLimit = 90;
+            checkInterval = 450;
+            boxBuild.concurrency = 3;
+          };
         }).packages.${system}.default;
     in
     pkgs.runCommand "host-setting-changed"
@@ -864,9 +877,12 @@ in
           probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 90},
           backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
           lateMergeSweep: {interval: 600, timeLimit: 300},
-          child: {abortWait: 120, turnBound: 120}
+          child: {abortWait: 120, turnBound: 120},
+          boxBuild: {concurrency: 3, timeLimit: 7200},
+          runtimeCheck: {timeLimit: 120},
+          checkInterval: 450
         }' $tuned/description.json >/dev/null || {
-          echo "description.json: expected only probe.timeLimit changed, to 90" >&2
+          echo "description.json: expected only probe.timeLimit (90), checkInterval (450) and boxBuild.concurrency (3) changed" >&2
           jq .host $tuned/description.json >&2
           exit 1
         }

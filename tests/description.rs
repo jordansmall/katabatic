@@ -43,6 +43,10 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     assert_eq!(host.late_merge_sweep_time_limit, secs(302));
     assert_eq!(host.child_abort_wait, secs(122));
     assert_eq!(host.child_turn_bound, secs(123));
+    assert_eq!(host.box_build_concurrency, 3);
+    assert_eq!(host.box_build_time_limit, secs(7201));
+    assert_eq!(host.runtime_check_time_limit, secs(124));
+    assert_eq!(host.check_interval, secs(303));
 
     assert_eq!(description.projects.len(), 1);
     let demo = &description.projects[0];
