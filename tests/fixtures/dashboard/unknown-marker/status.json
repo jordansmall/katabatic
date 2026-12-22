@@ -1,0 +1,220 @@
+{
+  "schema": 2,
+  "at": "2026-01-02T03:04:05Z",
+  "katabatic": {
+    "spindriftVersion": "1.4.2",
+    "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98",
+    "build": "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-katabatic-1.4.2",
+    "applied": {
+      "build": "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-katabatic-1.4.3",
+      "at": "2026-01-02T03:03:30Z"
+    },
+    "replacement": {
+      "state": "failed",
+      "why": "Permission denied (os error 13)"
+    }
+  },
+  "pool": {
+    "size": 3,
+    "slots": [
+      {
+        "slot": 0,
+        "state": "busy",
+        "project": "marker-two-project-zq",
+        "child": 7
+      },
+      {
+        "slot": 1,
+        "state": "busy",
+        "project": "demo",
+        "child": 8
+      },
+      {
+        "slot": 2,
+        "state": "busy",
+        "project": "demo",
+        "child": 3
+      }
+    ],
+    "startingTurn": {
+      "child": 7,
+      "since": "2026-01-02T03:04:03Z"
+    }
+  },
+  "children": [
+    {
+      "child": 7,
+      "project": "demo",
+      "slot": 0,
+      "kind": "work",
+      "issue": null,
+      "started": "2026-01-02T03:04:03Z",
+      "claimed": null,
+      "pin": "0123456789abcdef0123456789abcdef01234567",
+      "spindriftVersion": "1.4.2",
+      "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98"
+    },
+    {
+      "child": 8,
+      "project": "demo",
+      "slot": 1,
+      "kind": "work",
+      "issue": "42",
+      "started": "2026-01-02T03:00:00Z",
+      "claimed": "2026-01-02T03:01:30Z",
+      "pin": "0123456789abcdef0123456789abcdef01234567",
+      "spindriftVersion": "1.4.2",
+      "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98"
+    }
+  ],
+  "leftovers": [
+    {
+      "child": 3,
+      "project": "demo",
+      "slot": 2,
+      "issue": "17",
+      "state": "asked-to-stop"
+    }
+  ],
+  "projects": [
+    {
+      "name": "demo",
+      "enabled": true,
+      "held": [],
+      "probeFailed": false,
+      "probeIntervalSeconds": 8,
+      "sweepFailing": false,
+      "lastSweep": {
+        "ended": "2026-01-02T03:03:30Z",
+        "succeeded": true,
+        "skippedLogs": []
+      },
+      "backingOff": {
+        "failures": 3,
+        "nextTrial": "2026-01-02T03:04:35Z"
+      },
+      "running": 3,
+      "olderBuildChildren": [
+        {
+          "child": 3,
+          "slot": 2,
+          "build": "/nix/store/cccccccccccccccccccccccccccccccc-katabatic-1.4.1"
+        }
+      ],
+      "demand": {
+        "recover": {
+          "count": 0,
+          "asked": "2026-01-02T03:04:00Z",
+          "failed": false
+        },
+        "research": {
+          "count": 2,
+          "asked": "2026-01-02T03:04:00Z",
+          "failed": false
+        },
+        "work": {
+          "count": 5,
+          "asked": "2026-01-02T03:04:00Z",
+          "failed": false
+        }
+      },
+      "externalBlockers": [
+        {
+          "issue": "152",
+          "blocker": "example/other#5",
+          "project": "other",
+          "state": "open"
+        },
+        {
+          "issue": "153",
+          "blocker": "#9",
+          "state": "open"
+        },
+        {
+          "issue": "154",
+          "blocker": "example/gone#2",
+          "state": "unreadable",
+          "error": "could not read the issue"
+        }
+      ],
+      "heldOnRoute": 3,
+      "pin": "0123456789abcdef0123456789abcdef01234567",
+      "spindriftVersion": "1.4.2"
+    },
+    {
+      "name": "locked",
+      "enabled": true,
+      "held": [
+        {
+          "cause": "credentials",
+          "need": [
+            [
+              "ANTHROPIC_API_KEY"
+            ],
+            [
+              "CLAUDE_CODE_OAUTH_TOKEN"
+            ]
+          ],
+          "files": [
+            {
+              "path": "/etc/katabatic/locked.env",
+              "problem": "absent"
+            }
+          ]
+        }
+      ],
+      "probeFailed": true,
+      "probeIntervalSeconds": 60,
+      "sweepFailing": true,
+      "lastSweep": {
+        "ended": "2026-01-02T03:03:50Z",
+        "succeeded": false,
+        "skippedLogs": [
+          "open /state/logs/run-123.log: permission denied"
+        ]
+      },
+      "backingOff": null,
+      "running": 0,
+      "olderBuildChildren": [],
+      "demand": {
+        "recover": {
+          "count": null,
+          "asked": "2026-01-02T03:04:01Z",
+          "failed": true
+        },
+        "research": {
+          "count": null,
+          "asked": "2026-01-02T03:04:01Z",
+          "failed": true
+        },
+        "work": {
+          "count": null,
+          "asked": "2026-01-02T03:04:01Z",
+          "failed": true
+        }
+      },
+      "externalBlockers": [],
+      "heldOnRoute": 0,
+      "pin": "0123456789abcdef0123456789abcdef01234567",
+      "spindriftVersion": "1.4.2"
+    },
+    {
+      "name": "quiet",
+      "enabled": false,
+      "held": [],
+      "probeFailed": false,
+      "probeIntervalSeconds": null,
+      "sweepFailing": false,
+      "lastSweep": null,
+      "backingOff": null,
+      "running": 0,
+      "olderBuildChildren": [],
+      "demand": {},
+      "externalBlockers": [],
+      "heldOnRoute": 0,
+      "pin": null,
+      "spindriftVersion": null
+    }
+  ],
+  "additionalProperty": "<b>raw & unescaped</b>"
+}

@@ -3,6 +3,7 @@
 
 mod http;
 mod pages;
+mod status;
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
@@ -33,11 +34,7 @@ fn flags(mut args: impl Iterator<Item = String>) -> Option<Flags> {
 }
 
 fn main() -> ExitCode {
-    let Some(Flags {
-        state_root: _state_root,
-        listen,
-    }) = flags(std::env::args().skip(1))
-    else {
+    let Some(Flags { state_root, listen }) = flags(std::env::args().skip(1)) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
@@ -61,6 +58,6 @@ fn main() -> ExitCode {
     // `println!` would panic on a closed stdout; serving does not need anyone to read this.
     let mut stdout = std::io::stdout();
     let _ = writeln!(stdout, "katabatic-dashboard: serving {bound}").and_then(|()| stdout.flush());
-    http::serve(listener);
+    http::serve(listener, state_root.into());
     ExitCode::SUCCESS
 }
