@@ -84,6 +84,16 @@ const PROBE_FD_CAP: libc::rlim_t = 65536;
 /// should not remember `None`. Touches nothing of the State root, and the probe inherits none of
 /// this process's descriptors.
 pub fn takes_up_children(build: &Path) -> Option<bool> {
+    match ask_takes_up_children(build) {
+        Ok(answer) => answer,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// As [`takes_up_children`], but a build whose program cannot be started to ask is an error, a
+/// missing `bin/katabatic` included: it could not be started to replace a program either.
+pub fn ask_takes_up_children(build: &Path) -> io::Result<Option<bool>> {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
 
@@ -123,23 +133,32 @@ pub fn takes_up_children(build: &Path) -> Option<bool> {
     }
     let mut probe = match command.spawn() {
         Ok(probe) => probe,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(false),
-        Err(_) => return None,
+        Err(e) if passing_spawn_error(&e) => return Ok(None),
+        Err(e) => return Err(e),
     };
     let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
     loop {
         match probe.try_wait() {
-            Ok(Some(status)) => return Some(status.success()),
+            Ok(Some(status)) => return Ok(Some(status.success())),
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             _ => {
                 let _ = probe.kill();
                 let _ = probe.wait();
-                return None;
+                return Ok(None);
             }
         }
     }
+}
+
+/// Whether a failed spawn reflects a shortage of the moment (fork or descriptors) rather than a
+/// build that cannot be started, so the probe is asked again at the next input.
+fn passing_spawn_error(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EAGAIN | libc::EMFILE | libc::ENFILE | libc::ENOMEM)
+    )
 }
 
 #[cfg(test)]
@@ -235,6 +254,16 @@ mod tests {
         std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         build
+    }
+
+    #[test]
+    fn a_spawn_that_fails_for_want_of_resources_is_unanswered_not_unstartable() {
+        for errno in [libc::EAGAIN, libc::EMFILE, libc::ENFILE, libc::ENOMEM] {
+            assert!(passing_spawn_error(&io::Error::from_raw_os_error(errno)));
+        }
+        for errno in [libc::ENOENT, libc::EACCES, libc::ENOEXEC] {
+            assert!(!passing_spawn_error(&io::Error::from_raw_os_error(errno)));
+        }
     }
 
     #[test]

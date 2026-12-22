@@ -398,6 +398,9 @@ struct Build {
     /// The build's `bin/katabatic` refuses `takes-up-children` with the usage error, as a build
     /// older than the command does, and otherwise runs the program under test.
     takes_up_no_children: bool,
+    /// The build's `bin/katabatic` answers `takes-up-children` with yes and then makes itself
+    /// unexecutable, so that starting it fails only after the program has released its Children.
+    breaks_after_takes_up: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -466,16 +469,27 @@ impl Default for Build {
             sweep: None,
             probe_time_limit: None,
             takes_up_no_children: false,
+            breaks_after_takes_up: false,
         }
     }
 }
 
 /// Writes the build's `bin/katabatic`, which like the Nix build's runs the program on the build's
 /// own description. Returns its path.
-fn write_wrapper(build: &Path, takes_up_no_children: bool) -> PathBuf {
+fn write_wrapper(build: &Path, takes_up_no_children: bool, breaks_after_takes_up: bool) -> PathBuf {
     let wrapper = build.join("bin").join("katabatic");
     let refusal = if takes_up_no_children {
         "case \"$*\" in *takes-up-children*) echo 'usage: katabatic --description <path>' >&2; exit 2;; esac\n"
+    } else if breaks_after_takes_up {
+        // The program runs the wrapper with an empty environment, so `chmod` is named by its path.
+        let chmod = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("chmod"))
+            .find(|chmod| chmod.is_file())
+            .unwrap();
+        &format!(
+            "case \"$*\" in *takes-up-children*) '{}' 0644 \"$0\"; exit 0;; esac\n",
+            chmod.display()
+        )
     } else {
         ""
     };
@@ -755,7 +769,7 @@ impl Build {
         }
         let description_path = root.join("description.json");
         fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
-        write_wrapper(&root, self.takes_up_no_children);
+        write_wrapper(&root, self.takes_up_no_children, self.breaks_after_takes_up);
         root
     }
 
@@ -4936,6 +4950,7 @@ fn a_second_apply_during_the_wait_ends_on_the_build_it_names() {
     assert_eq!(replaced.len(), 1, "{replaced:?}");
     let third_named = third.canonicalize().unwrap();
     assert_eq!(replaced[0]["new"], json!(third_named.to_str().unwrap()));
+    assert_eq!(run.events_named("began-waiting-to-replace-itself").len(), 1);
     drop(run);
     fs::remove_dir_all(second).unwrap();
     fs::remove_dir_all(third).unwrap();
@@ -4974,6 +4989,248 @@ fn moving_the_link_back_to_the_running_build_cancels_the_replacement_and_childre
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
     fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_link_moved_back_before_the_watcher_looks_cancels_once_at_the_claim() {
+    let mut run = Build {
+        check_interval: Some(3),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("replace-cancelled-at-claim");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let running = run.program.id();
+    let next = Build::default().lay_down("replace-cancelled-at-claim-next");
+    let old = run.root.canonicalize().unwrap();
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+    // The watcher looks only every three seconds: the claim lands, and the program is ready to
+    // cross, with the link already back on the running build and the move unseen.
+    apply(&run.state_root, &old);
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+
+    let cancelled = run.wait_for_event("replacement-cancelled");
+    run.wait_for("more dispatch Children", |log| {
+        count(log, "start dispatch") > 1
+    });
+    // The watcher's look at the link, which names the running build, changes nothing.
+    thread::sleep(Duration::from_millis(3500));
+
+    assert_eq!(cancelled.len(), 1, "{cancelled:?}");
+    assert_eq!(run.events_named("replacement-cancelled").len(), 1);
+    assert!(run.events_named("replaced").is_empty());
+    assert_eq!(run.events_named("began-waiting-to-replace-itself").len(), 1);
+    assert_eq!(run.program.id(), running);
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn applying_again_right_after_a_cancel_at_the_claim_replaces_the_program() {
+    let mut run = Build {
+        check_interval: Some(3),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("replace-applied-again-after-cancel");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let next = Build::default().lay_down("replace-applied-again-after-cancel-next");
+    let old = run.root.canonicalize().unwrap();
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+    apply(&run.state_root, &old);
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    run.wait_for_event("replacement-cancelled");
+    // Inside the same check interval: the watcher has only ever seen the link name `next`.
+    apply(&run.state_root, &next);
+
+    let replaced = run.wait_for_event("replaced");
+    let next_named = next.canonicalize().unwrap();
+    assert_eq!(replaced[0]["new"], json!(next_named.to_str().unwrap()));
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+/// A build laid down whose program cannot be started: execve and spawn both give EACCES.
+fn lay_down_unstartable(label: &str) -> PathBuf {
+    let build = Build::default().lay_down(label);
+    fs::set_permissions(
+        build.join("bin/katabatic"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    build
+}
+
+#[test]
+fn a_build_that_cannot_be_started_leaves_the_old_program_running_with_one_failed_event() {
+    let mut run = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("replace-fails-idle");
+    run.wait_for("a first probe", |log| count(log, "start demand") >= 1);
+    let running = run.program.id();
+    let broken = lay_down_unstartable("replace-fails-idle-next");
+    apply(&run.state_root, &broken);
+
+    let failed = run.wait_for_event("replacement-failed");
+    let probes = count(&run.log(), "start demand");
+    run.wait_for("a probe after the failure", |log| {
+        count(log, "start demand") > probes
+    });
+    // Several check intervals, each a second.
+    thread::sleep(Duration::from_millis(3500));
+
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let old = run.root.canonicalize().unwrap();
+    let broken_named = broken.canonicalize().unwrap();
+    assert_eq!(failed[0]["running"], json!(old.to_str().unwrap()));
+    assert_eq!(failed[0]["applied"], json!(broken_named.to_str().unwrap()));
+    assert!(!failed[0]["why"].as_str().unwrap().is_empty(), "{failed:?}");
+    assert_eq!(run.events_named("replacement-failed").len(), 1);
+    assert!(run.events_named("replaced").is_empty());
+    assert_eq!(run.program.id(), running);
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(broken).unwrap();
+}
+
+#[test]
+fn a_failed_replacement_with_children_running_starts_children_again_and_waits_for_the_link() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("replace-fails-children");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let running = run.program.id();
+    let broken = lay_down_unstartable("replace-fails-children-broken");
+    apply(&run.state_root, &broken);
+    run.wait_for_event("began-waiting-to-replace-itself");
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+
+    let failed = run.wait_for_event("replacement-failed");
+    run.wait_for("more dispatch Children", |log| {
+        count(log, "start dispatch") > 1
+    });
+    // Several check intervals, each a second.
+    thread::sleep(Duration::from_millis(3500));
+
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let broken_named = broken.canonicalize().unwrap();
+    assert_eq!(failed[0]["applied"], json!(broken_named.to_str().unwrap()));
+    assert_eq!(run.events_named("replacement-failed").len(), 1);
+    assert!(run.events_named("replaced").is_empty());
+    assert_eq!(run.program.id(), running);
+    assert!(run.program.try_wait().unwrap().is_none());
+
+    let next = Build::default().lay_down("replace-fails-children-next");
+    apply(&run.state_root, &next);
+    let replaced = run.wait_for_event("replaced");
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    let next_named = next.canonicalize().unwrap();
+    assert_eq!(replaced[0]["new"], json!(next_named.to_str().unwrap()));
+    assert_eq!(run.events_named("replacement-failed").len(), 1);
+    drop(run);
+    fs::remove_dir_all(broken).unwrap();
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_replacement_that_fails_to_start_after_the_children_are_released_leaves_them_supervised() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        signals: Some(Signals::ExitOn(1)),
+        ..Build::default()
+    }
+    .start("replace-fails-after-release");
+    let log = run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.wait_for_event("child-claimed");
+    let running = run.program.id();
+    // Answers the probe with yes, so the Children are released and the exec is what fails.
+    let broken = Build {
+        breaks_after_takes_up: true,
+        ..Build::default()
+    }
+    .lay_down("replace-fails-after-release-next");
+    apply(&run.state_root, &broken);
+
+    let failed = run.wait_for_event("replacement-failed");
+    // Several check intervals, each a second.
+    thread::sleep(Duration::from_millis(3500));
+
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let broken_named = broken.canonicalize().unwrap();
+    assert_eq!(failed[0]["applied"], json!(broken_named.to_str().unwrap()));
+    assert_eq!(run.events_named("replacement-failed").len(), 1);
+    assert!(run.events_named("replaced").is_empty());
+    assert_eq!(run.program.id(), running);
+    assert!(run.program.try_wait().unwrap().is_none());
+    assert!(process_exists(&child));
+    assert!(run.events_named("child-ended").is_empty());
+
+    run.signal_program("TERM");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+
+    assert!(status.success(), "{status}");
+    let ended = run.events_named("child-ended");
+    assert_eq!(ended.len(), 1, "{:?}", run.event_lines());
+    assert_eq!(ended[0]["issue"], "1", "{ended:?}");
+    assert!(run.log().contains(&format!("signal TERM {child}")));
+    assert!(run.events_named("replaced").is_empty());
+    drop(run);
+    fs::remove_dir_all(broken).unwrap();
+}
+
+#[test]
+fn a_replacement_that_cannot_start_is_not_tried_again_when_the_watcher_names_that_build_late() {
+    let mut run = Build {
+        check_interval: Some(2),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("replace-fails-seen-late");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let next = Build::default().lay_down("replace-fails-seen-late-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+    // The link moves again before the watcher's next look, and the replacement meets it first.
+    let broken = lay_down_unstartable("replace-fails-seen-late-broken");
+    apply(&run.state_root, &broken);
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+
+    let failed = run.wait_for_event("replacement-failed");
+    // Several check intervals, each two seconds.
+    thread::sleep(Duration::from_millis(5500));
+
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let broken_named = broken.canonicalize().unwrap();
+    assert_eq!(failed[0]["applied"], json!(broken_named.to_str().unwrap()));
+    assert_eq!(run.events_named("replacement-failed").len(), 1);
+    assert!(run.events_named("replaced").is_empty());
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+    fs::remove_dir_all(broken).unwrap();
 }
 
 #[test]
