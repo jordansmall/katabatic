@@ -2770,7 +2770,7 @@ fn the_status_file_shows_each_kinds_count_and_when_it_was_asked() {
     .start("status-demand");
 
     let status = run.wait_for_status("a demand reading", |s| {
-        s["projects"][0]["demand"] != json!({})
+        s["projects"][0]["demand"]["research"]["count"] != json!(null)
     });
     let demo = &status["projects"][0];
     assert_eq!(demo["probeFailed"], false, "{status}");

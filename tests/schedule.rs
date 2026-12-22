@@ -5478,14 +5478,15 @@ impl Source for Draws {
 #[test]
 fn two_consecutive_waits_of_the_same_kind_draw_separately() {
     let draws = Draws {
-        values: vec![u32::MAX, 0],
+        values: vec![0, u32::MAX, 0],
         next: 0,
     };
     let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), draws);
 
     let gaps = next_probes_after_idle_readings(&mut core, 2);
 
-    // Declared waits are 60s then 120s; the first gets the largest draw, the second none.
+    // The start takes the first draw. Declared waits are 60s then 120s; the first gets the
+    // largest draw, the second none.
     assert_eq!(gaps, [75, 120].map(secs).to_vec());
 }
 
@@ -5554,4 +5555,114 @@ fn over_generated_draws_no_trial_wait_is_shorter_than_declared_or_over_a_quarter
         at = due + secs(5);
         ends(&mut core, trial, Ending::Failed, at);
     }
+}
+
+/// u32::MAX is divisible by 3, so these draws place a 60s base interval at exactly 20s,
+/// 40s and 60s.
+fn thirds() -> Draws {
+    Draws {
+        values: vec![u32::MAX / 3, u32::MAX / 3 * 2, u32::MAX],
+        next: 0,
+    }
+}
+
+fn first_probe_timer(project: &str, at: Duration) -> Action {
+    Action::SetTimer {
+        timer: Timer::Probe(project.to_string()),
+        at,
+    }
+}
+
+#[test]
+fn after_a_start_the_first_probes_fall_at_the_points_the_source_dictates() {
+    let projects = vec![project("alpha"), project("beta"), project("gamma")];
+
+    let (core, actions) = core_drawing(config(2, projects), secs(100), thirds());
+
+    assert_eq!(
+        actions,
+        vec![
+            first_probe_timer("alpha", secs(120)),
+            first_probe_timer("beta", secs(140)),
+            first_probe_timer("gamma", secs(160)),
+        ]
+    );
+    assert_eq!(core.status("beta").unwrap().next_probe, Some(secs(140)));
+}
+
+#[test]
+fn a_first_probe_timer_probes_its_project_when_due_and_not_before() {
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), thirds());
+    let fired = |at| Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at,
+    };
+
+    assert_eq!(core.handle(fired(secs(19))), vec![]);
+    assert_eq!(
+        core.handle(fired(secs(20))),
+        vec![Action::Probe {
+            project: "alpha".to_string()
+        }]
+    );
+}
+
+#[test]
+fn after_a_new_configuration_the_first_probes_of_new_projects_are_spread_the_same_way() {
+    // The start takes the first draw and the already known alpha the second.
+    let draws = Draws {
+        values: vec![0, 0, u32::MAX / 3, u32::MAX / 3 * 2],
+        next: 0,
+    };
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), draws);
+
+    let actions = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha"), project("beta"), project("gamma")]),
+        at: secs(100),
+    });
+
+    let timers: Vec<_> = actions
+        .into_iter()
+        .filter(|a| matches!(a, Action::SetTimer { .. }))
+        .collect();
+    assert_eq!(
+        timers,
+        vec![
+            first_probe_timer("beta", secs(120)),
+            first_probe_timer("gamma", secs(140)),
+        ]
+    );
+    assert_eq!(core.status("gamma").unwrap().next_probe, Some(secs(140)));
+}
+
+#[test]
+fn the_same_events_with_the_same_source_give_the_same_actions() {
+    let story = || {
+        let (mut core, mut actions) = core_drawing(
+            config(2, vec![project("alpha"), project("beta")]),
+            secs(0),
+            Xorshift(0x2545_F491),
+        );
+        for event in [
+            Event::TimerFired {
+                timer: Timer::Probe("alpha".to_string()),
+                at: secs(60),
+            },
+            reading("alpha", secs(61), 2),
+            failed_probe("beta", secs(90)),
+            Event::Configured {
+                config: config(2, vec![project("alpha"), project("beta"), project("gamma")]),
+                at: secs(100),
+            },
+            reading("alpha", secs(200), 0),
+        ] {
+            actions.extend(core.handle(event));
+        }
+        actions
+    };
+
+    let first = story();
+
+    assert!(first.iter().any(|a| matches!(a, Action::SetTimer { .. })));
+    assert_eq!(first, story());
 }
