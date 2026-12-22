@@ -184,18 +184,28 @@ in
     projects = lib.mkOption {
       type = lib.types.attrsOf (
         lib.types.submodule {
-          options.flake = lib.mkOption {
-            type = flakeInput;
-            description = "The Consumer flake input. Its `rev` is the Project's Pin.";
-          };
-          options.enabled = lib.mkOption {
-            type = lib.types.bool;
-            default = true;
-            description = ''
-              Whether the Project is evaluated, built and checked. A disabled
-              Project's Consumer flake is never read; the description lists it
-              by name as disabled.
-            '';
+          options = {
+            flake = lib.mkOption {
+              type = flakeInput;
+              description = "The Consumer flake input. Its `rev` is the Project's Pin.";
+            };
+            driver = lib.mkOption {
+              type = lib.types.nullOr lib.types.nonEmptyStr;
+              default = null;
+              description = ''
+                Which Driver the Project runs: one the Consumer flake declares.
+                Null runs the Consumer flake's default Driver.
+              '';
+            };
+            enabled = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+              description = ''
+                Whether the Project is evaluated, built and checked. A disabled
+                Project's Consumer flake is never read; the description lists it
+                by name as disabled.
+              '';
+            };
           };
         }
       );

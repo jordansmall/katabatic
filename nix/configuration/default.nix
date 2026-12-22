@@ -145,8 +145,11 @@ let
             perSystem.spindriftHarnessArguments
               or (fail "its flake does not export spindriftHarnessArguments (legacyPackages.${system}.spindriftHarnessArguments), so it is not a spindrift Consumer.");
           driver =
-            export.defaultDriver
-              or (fail "its spindriftHarnessArguments export has no defaultDriver, so there is no driver to build the harness from.");
+            if project.driver != null then
+              project.driver
+            else
+              export.defaultDriver
+                or (fail "its spindriftHarnessArguments export has no defaultDriver, so there is no driver to build the harness from.");
           args =
             export.drivers.${driver}
               or (fail "its spindriftHarnessArguments export has no driver '${driver}' in drivers.");
