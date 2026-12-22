@@ -286,7 +286,7 @@ impl Drop for AppliedBuild {
 struct Build {
     pool: u64,
     research_demand: u64,
-    /// How many Stranded claims the probe reports, so the Project wants a recover Child.
+    /// The recover Demand the probe reports, so the Project wants a recover Child.
     recover_demand: u64,
     work_demand: u64,
     turn_bound: u64,
@@ -2566,6 +2566,78 @@ fn a_recover_child_that_settles_has_its_recover_outcome_written() {
     assert_eq!(outcome["project"], "demo", "{outcome:?}");
     assert_eq!(outcome["issue"], "1", "{outcome:?}");
     assert_eq!(outcome["outcome"], "landed", "{outcome:?}");
+}
+
+#[test]
+fn a_stranded_claim_is_taken_up_by_a_recover_child_that_releases_it() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"recover"}"#;
+    let settled =
+        r#"{"v":1,"event":"settled","issue":"1","state":"complete","outcome":"released"}"#;
+    // The claim stays reported while the recover Demand drops after the first
+    // reading, so no second recover Child is wanted however late the program stops.
+    let reading = |recover: u64| {
+        format!(
+            r#"{{"v":1,"kinds":{{"work":{{"ready":0,"in_progress":{{"marked_free":["1"]}}}},"research":{{"ready":0}},"recover":{{"ready":{recover}}}}},"error":null}}"#
+        )
+    };
+    let mut run = Build {
+        pool: 1,
+        probe_runs: Some(json!([
+            { "STAND_IN_STDOUT": format!("{}\n", reading(1)) },
+            { "STAND_IN_STDOUT": format!("{}\n", reading(0)) },
+        ])),
+        recover: Some(json!({
+            "STAND_IN_RECORD": "@ROOT@/recover-record.json",
+            "STAND_IN_REPORT": format!("{claim}\n{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("stranded-recovered");
+
+    let outcome = &run.wait_for_event("recover-outcome")[0];
+    assert_eq!(outcome["project"], "demo", "{outcome:?}");
+    assert_eq!(outcome["issue"], "1", "{outcome:?}");
+    assert_eq!(outcome["outcome"], "released", "{outcome:?}");
+    // The status carries no Stranded claims, so wait until the program has
+    // taken in the reading with the claim but no recover Demand: from then on
+    // the claim alone must not start a second recover Child.
+    run.wait_for_status("no recover Demand", |s| {
+        s["projects"][0]["demand"]["recover"]["count"] == 0
+    });
+    // Stopped first, so a Hold written just after the outcome would be in the file.
+    run.signal_program("TERM");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(run.root.join(name)).unwrap()).unwrap()
+    };
+    let probe = read("record.json");
+    assert_eq!(
+        probe["args"],
+        json!(["demand", "--include-stranded"]),
+        "{probe}"
+    );
+    let recover = read("recover-record.json");
+    // Exact, because spindrift refuses an issue number alongside --include-stranded.
+    assert_eq!(
+        recover["args"],
+        json!([
+            "recover",
+            "--max-jobs",
+            "1",
+            "--max-parallel",
+            "1",
+            "--continuous-dispatch=0",
+            "--no-build",
+            "--include-stranded",
+        ]),
+        "{recover}"
+    );
+    let log = run.log();
+    assert_eq!(count(&log, "start recover"), 1, "{log:?}");
+    let held = run.events_named("held");
+    assert!(held.is_empty(), "{held:?}");
 }
 
 #[test]
