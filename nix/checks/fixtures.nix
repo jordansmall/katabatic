@@ -94,10 +94,14 @@
             ;
           projects =
             builtins.mapAttrs (name: flake: { inherit flake; } // (projectEntries.${name} or { })) projects
-            // builtins.mapAttrs (_: flake: {
-              inherit flake;
-              enabled = false;
-            }) disabledProjects;
+            // builtins.mapAttrs (
+              name: flake:
+              {
+                inherit flake;
+                enabled = false;
+              }
+              // (projectEntries.${name} or { })
+            ) disabledProjects;
         }
         // hostSettings
       );

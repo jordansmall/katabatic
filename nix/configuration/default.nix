@@ -34,6 +34,15 @@ let
   badName = lib.findFirst (
     n: n == "" || n == "." || n == ".." || lib.hasInfix "/" n
   ) null projectNames;
+  # A Project's own idle ceiling only lengthens the host's. A disabled Project
+  # is never built, so is not checked.
+  idleCeilingTooShort = lib.findFirst (
+    n:
+    let
+      own = evaluated.config.projects.${n}.probe.idleCeiling;
+    in
+    evaluated.config.projects.${n}.enabled && own != null && own < evaluated.config.probe.idleCeiling
+  ) null projectNames;
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
   # Katabatic declares Runtime programs only for bwrap (`runtimes.bwrap`), and
   # bubblewrap and passt do not evaluate on Darwin. So on Darwin no enabled
@@ -102,6 +111,7 @@ let
         (map (n: evaluated.config.projects.${n}.weight) projectNames)
         (map (n: evaluated.config.projects.${n}.cap) projectNames)
         (map (n: evaluated.config.projects.${n}.modelAccount) projectNames)
+        (map (n: evaluated.config.projects.${n}.probe.idleCeiling) projectNames)
       ]
       (
         # A Hold changes at most once per check interval; keeping that no
@@ -110,6 +120,10 @@ let
           throw "checkInterval (${toString evaluated.config.checkInterval}s) is shorter than probe.baseInterval (${toString evaluated.config.probe.baseInterval}s). Raise checkInterval to at least probe.baseInterval, or lower probe.baseInterval."
         else if badName != null then
           throw "projects.${builtins.toJSON badName} is not a usable Project name: it must not be empty, '.', '..', or contain '/'. Rename the entry."
+        else if idleCeilingTooShort != null then
+          throw "Project '${idleCeilingTooShort}' cannot be built: projects.${idleCeilingTooShort}.probe.idleCeiling (${
+            toString evaluated.config.projects.${idleCeilingTooShort}.probe.idleCeiling
+          }s) is shorter than the host's probe.idleCeiling (${toString evaluated.config.probe.idleCeiling}s), and a Project's idle ceiling may only lengthen the host's. Ways through: raise projects.${idleCeilingTooShort}.probe.idleCeiling to at least probe.idleCeiling, remove it, or disable the Project."
         else
           builtins.seq darwinCheck (builtins.deepSeq projectNames evaluated.config)
       )
@@ -691,6 +705,7 @@ let
           issueTracker = issueTrackerOf p.settings;
           inherit (p) runtime;
           inherit (config.projects.${name}) weight cap modelAccount;
+          probeIdleCeiling = config.projects.${name}.probe.idleCeiling;
           inherit spindriftVersion runtimeProgram helperPrograms;
         }
         // lib.optionalAttrs (config.projects.${name}.secretsFile != null) {

@@ -784,6 +784,7 @@ impl Build {
                 "issueTracker": { "name": "github", "route": "", "scope": "example/demo" },
                 "launcher": program,
                 "pin": "0123456789abcdef0123456789abcdef01234567",
+                "probeIdleCeiling": null,
                 "runtime": "bwrap",
                 "runtimeProgram": program,
                 "settings": {},

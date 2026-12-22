@@ -81,6 +81,7 @@ let
         weight = 3;
         cap = 2;
         modelAccount = "team-b";
+        probe.idleCeiling = 900;
       };
       pool.size = 2;
       runtime = "bwrap";
@@ -929,6 +930,36 @@ let
       '';
       expect = [
         "projects.demo.cap"
+        "is not of type"
+      ];
+    };
+    project-idle-ceiling-shorter-than-host = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          probe.idleCeiling = 600;
+          projects.demo = { flake = stubFlake; probe.idleCeiling = 300; };
+        }
+      '';
+      expect = [
+        "Project 'demo' cannot be built"
+        "projects.demo.probe.idleCeiling"
+        "shorter than"
+        "may only lengthen"
+        "disable the Project"
+      ];
+    };
+    project-idle-ceiling-zero = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; probe.idleCeiling = 0; };
+        }
+      '';
+      expect = [
+        "projects.demo.probe.idleCeiling"
         "is not of type"
       ];
     };
@@ -2929,6 +2960,42 @@ in
       [
         ''.projects.demo | .weight == 3 and .cap == 2 and .modelAccount == "team-b"''
       ];
+
+  configuration-project-idle-ceiling-default =
+    descriptionHolds "configuration-project-idle-ceiling-default" configuration
+      [
+        ''.projects.demo | has("probeIdleCeiling") and .probeIdleCeiling == null''
+      ];
+
+  # The host's is 600 by default, so both a longer and an equal one are accepted.
+  configuration-project-idle-ceiling-set =
+    let
+      builds =
+        name: ceiling:
+        descriptionHolds name
+          (configurationFlakeWith { demo.probe.idleCeiling = ceiling; } {
+            demo = mkDemo { };
+          }).packages.${system}.default
+          [ ".projects.demo.probeIdleCeiling == ${toString ceiling}" ];
+    in
+    pkgs.linkFarm "configuration-project-idle-ceiling-set" {
+      longer = builds "configuration-project-idle-ceiling-longer" 1200;
+      equal = builds "configuration-project-idle-ceiling-equal" 600;
+    };
+
+  # A disabled Project is never built, so its too-short ceiling fails nothing.
+  configuration-disabled-project-idle-ceiling-not-checked =
+    descriptionHolds "configuration-disabled-project-idle-ceiling-not-checked"
+      (fixtures.mkConfigurationFlake {
+        inherit system;
+        katabatic = self;
+        projects.demo = mkDemo { };
+        disabledProjects.other = brokenConsumer;
+        projectEntries.other.probe.idleCeiling = 30;
+        pool.size = 2;
+        runtime = "bwrap";
+      }).packages.${system}.default
+      [ ".projects.demo.probeIdleCeiling == null" ];
 
   # The Rust reader's tests read tests/fixtures/description.json; this keeps it
   # what the builder writes. Store hashes are zeroed because they change with

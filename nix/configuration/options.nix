@@ -323,6 +323,15 @@ in
                 credential. Null means the host's one Model account.
               '';
             };
+            probe.idleCeiling = lib.mkOption {
+              type = lib.types.nullOr lib.types.ints.positive;
+              default = null;
+              description = ''
+                The ceiling, in seconds, the probe interval grows to while this
+                Project stays idle. It may only lengthen the host's
+                `probe.idleCeiling`; null uses the host's.
+              '';
+            };
             enabled = lib.mkOption {
               type = lib.types.bool;
               default = true;
