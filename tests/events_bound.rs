@@ -47,6 +47,7 @@ fn config() -> Config {
         projects: vec![ProjectConfig {
             name: "alpha".to_string(),
             scope: "alpha".to_string(),
+            tracker: "github".to_string(),
             enabled: true,
             has_pull_requests: true,
             weight: 1,
@@ -278,6 +279,7 @@ fn generated_config(pool_size: usize, projects: &[GeneratedProject]) -> Config {
             .map(|(name, enabled, cap)| ProjectConfig {
                 name: (*name).to_string(),
                 scope: (*name).to_string(),
+                tracker: "github".to_string(),
                 enabled: *enabled,
                 has_pull_requests: true,
                 weight: 1,
