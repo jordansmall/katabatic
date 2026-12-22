@@ -561,7 +561,12 @@ pub struct Core {
     backing_off_first_wait: Duration,
     sweep_interval: Duration,
     check_interval: Duration,
-    /// When each Project's next Box build falls due; an entry only while no build runs.
+    box_builds: usize,
+    /// The configured Projects in configuration order, which `projects` does not keep: the
+    /// order Box builds are handed out in.
+    box_order: Vec<String>,
+    /// When each Project's next Box build falls due; an entry only while no build runs. One
+    /// past due waits here, overdue, for a free build place.
     box_due: BTreeMap<String, Duration>,
     last_box_build: BTreeMap<String, BoxBuild>,
     /// Kept apart from `projects` for the same reason as `holds`.
@@ -575,11 +580,14 @@ pub struct Core {
     /// Projects whose state directory was just created and have had no clean reading since.
     fresh: BTreeSet<String>,
     next_child: u64,
-    /// Projects Held for their Box. Apart from `holds`, which an edge reports and a disable
-    /// leaves alone: a Box Hold is raised again whenever a Project is enabled.
+    /// Projects Held for their Box, kept apart from the `holds` an edge reports. A disable leaves
+    /// a Box Hold in place; enabling a Project raises one only if it is not already Held.
     box_held: BTreeSet<String>,
     /// Projects whose Box build was asked for and has not ended.
     box_building: BTreeSet<String>,
+    /// Running builds asked before their Project was disabled. They still take a build place and
+    /// their Project cannot be built again until they end, but their end changes no Hold.
+    box_stale: BTreeSet<String>,
     /// The one Child, Pool-wide, between its start and its claim or exit.
     starting: Option<ChildId>,
     /// Set by `StopStarting`; nothing clears it.
@@ -612,11 +620,14 @@ impl Core {
             backing_off_first_wait: config.backing_off_first_wait,
             sweep_interval: config.sweep_interval,
             check_interval: config.check_interval,
+            box_builds: config.box_builds,
+            box_order: config.projects.iter().map(|p| p.name.clone()).collect(),
             box_due: BTreeMap::new(),
             last_box_build: BTreeMap::new(),
             foreign: BTreeMap::new(),
             box_held: BTreeSet::new(),
             box_building: BTreeSet::new(),
+            box_stale: BTreeSet::new(),
             foreign_history: BTreeMap::new(),
             stamps: BTreeMap::new(),
             fresh: BTreeSet::new(),
@@ -656,8 +667,9 @@ impl Core {
                 expired: false,
             })
             .collect();
-        let probes = core.enable(&config.projects, at);
-        (core, probes)
+        let mut actions = core.enable(&config.projects, at);
+        actions.extend(core.start_due_builds(at));
+        (core, actions)
     }
 
     /// Probes each enabled Project not yet known, once however often it is listed.
@@ -701,17 +713,42 @@ impl Core {
                 timer: Timer::Sweep(p.name.clone()),
                 at: sweep_due,
             });
-            self.box_held.insert(p.name.clone());
-            self.box_building.insert(p.name.clone());
-            self.box_due.remove(&p.name);
+            self.box_due.insert(p.name.clone(), at);
             self.last_box_build.remove(&p.name);
-            actions.push(Action::WriteEvent(Record::BoxHeld {
-                project: p.name.clone(),
-            }));
-            actions.push(Action::BuildBox {
-                project: p.name.clone(),
-            });
+            // A Hold kept through a disable has already been recorded as begun.
+            if self.box_held.insert(p.name.clone()) {
+                actions.push(Action::WriteEvent(Record::BoxHeld {
+                    project: p.name.clone(),
+                }));
+            }
             self.projects.insert(p.name.clone(), state);
+        }
+        actions
+    }
+
+    /// Asks for each build that is due while a build place is free: the first Project in
+    /// configuration order whose build is due gets the next place, one build per Project. A
+    /// build never takes a Slot or the starting turn, so nothing here looks at either.
+    fn start_due_builds(&mut self, at: Duration) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.stopping {
+            return actions;
+        }
+        for name in &self.box_order {
+            if self.box_building.len() >= self.box_builds.max(1) {
+                break;
+            }
+            if self.box_building.contains(name)
+                || !self.projects.contains_key(name)
+                || !self.box_due.get(name).is_some_and(|due| at >= *due)
+            {
+                continue;
+            }
+            self.box_due.remove(name);
+            self.box_building.insert(name.clone());
+            actions.push(Action::BuildBox {
+                project: name.clone(),
+            });
         }
         actions
     }
@@ -735,8 +772,20 @@ impl Core {
                 self.backing_off_first_wait = config.backing_off_first_wait;
                 self.sweep_interval = config.sweep_interval;
                 self.check_interval = config.check_interval;
+                self.box_builds = config.box_builds;
+                self.box_order = config.projects.iter().map(|p| p.name.clone()).collect();
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
+                self.box_due
+                    .retain(|name, _| self.projects.contains_key(name));
+                self.box_stale = self
+                    .box_building
+                    .iter()
+                    .filter(|name| {
+                        !self.projects.contains_key(*name) || self.box_stale.contains(*name)
+                    })
+                    .cloned()
+                    .collect();
                 for (name, state) in self.projects.iter_mut() {
                     if state.failing {
                         continue;
@@ -753,6 +802,7 @@ impl Core {
                 self.children
                     .retain(|c| c.ended_at.is_none() || self.projects.contains_key(&c.project));
                 actions.extend(self.enable(&config.projects, at));
+                actions.extend(self.start_due_builds(at));
                 self.failures.clear();
                 self.retry_at.clear();
                 actions.extend(
@@ -1091,24 +1141,14 @@ impl Core {
             }
             // Early or stale, the timer is harmless: the start gate compares `at` with the due time.
             Event::TimerFired {
-                timer: Timer::BoxBuild(project),
-                at,
-            } => {
-                // The core cannot cancel a timer it set, so a stale one fires too.
-                if !self.box_due.get(&project).is_some_and(|due| at >= *due)
-                    || !self.box_held.contains(&project)
-                    || !self.projects.contains_key(&project)
-                {
-                    return Vec::new();
-                }
-                self.box_due.remove(&project);
-                self.box_building.insert(project.clone());
-                vec![Action::BuildBox { project }]
-            }
-            Event::TimerFired {
                 timer: Timer::Trial(_) | Timer::Retry(_),
                 at,
             } => self.fill_all(at),
+            // A stale timer is harmless: `start_due_builds` checks each due time.
+            Event::TimerFired {
+                timer: Timer::BoxBuild(_),
+                at,
+            } => self.start_due_builds(at),
             Event::TimerFired {
                 timer: Timer::Turn(child),
                 at,
@@ -1167,9 +1207,12 @@ impl Core {
                 output,
                 at,
             } => {
-                // A build the Project no longer waits on changes no Hold.
                 if !self.box_building.remove(&project) {
                     return Vec::new();
+                }
+                // A build asked before a disable changes no Hold, but frees its place.
+                if self.box_stale.remove(&project) {
+                    return self.start_due_builds(at);
                 }
                 self.last_box_build.insert(
                     project.clone(),
@@ -1183,16 +1226,18 @@ impl Core {
                     // The wait is flat on purpose; #98 makes it lengthen.
                     let due = at.saturating_add(self.check_interval);
                     self.box_due.insert(project.clone(), due);
-                    return vec![Action::SetTimer {
+                    let mut actions = vec![Action::SetTimer {
                         timer: Timer::BoxBuild(project),
                         at: due,
                     }];
+                    actions.extend(self.start_due_builds(at));
+                    return actions;
                 }
-                if !self.box_held.remove(&project) {
-                    return Vec::new();
+                let mut actions = Vec::new();
+                if self.box_held.remove(&project) {
+                    actions.push(Action::WriteEvent(Record::BoxHoldEnded { project, output }));
                 }
-                let mut actions =
-                    vec![Action::WriteEvent(Record::BoxHoldEnded { project, output })];
+                actions.extend(self.start_due_builds(at));
                 actions.extend(self.fill_all(at));
                 actions
             }
@@ -1265,7 +1310,9 @@ impl Core {
                 .filter(|b| b.trial.is_none())
                 .map(|b| b.due),
             last_box_build: state.and_then(|_| self.last_box_build.get(project).cloned()),
-            next_box_build: state.and_then(|_| self.box_due.get(project).copied()),
+            next_box_build: state
+                .filter(|_| !self.box_building.contains(project))
+                .and_then(|_| self.box_due.get(project).copied()),
         })
     }
 
