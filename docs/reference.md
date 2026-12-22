@@ -681,6 +681,7 @@ katabatic.lib.mkConfiguration {
 | `revision`               | The Configuration flake's own revision; an operator passes `self.rev or null`. Optional, default `null`. A dirty tree has no `rev`, and the description then omits it. |
 | `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must have a `rev`. `projects` itself defaults to none. |
 | `projects.<name>.enabled` | Whether the Project is evaluated, built and checked. A bool, default `true`. A disabled Project's Consumer flake is never read, so it has no harness and no `projects/<name>` in the result, and the description lists it by name as disabled. |
+| `projects.<name>.driver` | Which of the Consumer flake's Drivers (the keys of `drivers` in its `spindriftHarnessArguments` export) the Project runs. A non-empty string, optional, default `null`, which runs the export's `defaultDriver`. Only the Driver the Project runs is evaluated; the others are never read, so a broken Driver nobody runs cannot fail the build, and naming one is the first time it is checked. |
 | `probe.baseInterval`     | The base interval between probes of a Project's Demand, in seconds. A positive integer, default 60 (1 minute). |
 | `probe.idleCeiling`      | The ceiling the probe interval grows to while a Project stays idle, in seconds. A positive integer, default 600 (10 minutes). |
 | `probe.timeLimit`        | The time limit on a Demand probe, in seconds. A positive integer, default 120 (2 minutes). |
@@ -729,12 +730,18 @@ Project whose Consumer flake cannot be built fails as
 `Project '<name>' cannot be built: <what>`, with the context `while reading
 the flake of Project '<name>'. Ways through: fix the Consumer flake and move
 its Pin, put the Pin back, or disable the Project.` printed once.
-The cases are a flake with no `legacyPackages.<system>.spindriftHarnessArguments`
-export, an export with no `defaultDriver` or without that driver in `drivers`,
-and a harness that fails to evaluate; the last carries `while building the
-harness of Project '<name>'` with the same sentence instead. A Consumer flake
-whose outputs or export throw gets the reading context. Name errors come
-before any Consumer is read.
+The cases are:
+
+- a flake with no `legacyPackages.<system>.spindriftHarnessArguments` export;
+- an export whose `drivers` is missing or not an attribute set, that has no
+  `defaultDriver`, or that lacks that driver in `drivers`;
+- a `projects.<name>.driver` naming a Driver the export does not declare in
+  `drivers`, where the message lists the declared ones;
+- a harness that fails to evaluate, which carries `while building the harness
+  of Project '<name>'` with the same sentence instead.
+
+A Consumer flake whose outputs or export throw gets the reading context. Name
+errors come before any Consumer is read.
 
 ### Disabled and failing Projects
 
@@ -759,7 +766,8 @@ block an unrelated Project's change until the operator takes one of them. See
 
 For each Project, the builder reads the `spindriftHarnessArguments` export
 under `legacyPackages.<system>` of its Consumer flake and takes the arguments
-of that export's default Driver. It builds the Project's harness with
+of the Driver the Project runs: the one `projects.<name>.driver` names, else
+that export's default Driver. It builds the Project's harness with
 spindrift's `mkHarness`:
 
 - Katabatic's own spindrift and nixpkgs build every host program, so a
@@ -828,7 +836,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `revision`                           | the `revision` option; absent when it is `null` |
 | `projects.<name>.enabled`            | `true`, or `false` for a disabled Project, whose entry holds nothing else |
 | `projects.<name>.pin`                | the Consumer flake's commit                    |
-| `projects.<name>.driver`             | the Consumer flake's default Driver            |
+| `projects.<name>.driver`             | the Driver the Project runs: the one named by the `driver` option, else the Consumer flake's default Driver |
 | `projects.<name>.runtime`            | the `runtime` option                           |
 | `projects.<name>.runtimeProgram`     | the entry of the declared bwrap program's directory, which the launcher puts on `PATH` |
 | `projects.<name>.helperPrograms`     | the entries of the declared helper programs' directories it puts there, in order (`pasta`, `sh` by default) |
@@ -836,7 +844,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.spindriftVersion`   | the same version as the top-level field        |
 | `projects.<name>.settings`           | the harness's resolved settings, read from its own run input rather than derived again; secret-marked settings are withheld |
 | `projects.<name>.issueTracker`       | `name`, the tracker the harness uses; `scope`, its Tracker scope, derived with spindrift's own rule; `route`, the harness's Issue route |
-| `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per credential of the default Driver with its alternatives kept together, one one-name rule for each of its env files and merges, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
+| `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per credential of the Driver the Project runs with its alternatives kept together, one one-name rule for each of its env files and merges, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
 
 `credentials` come from spindrift's `lib.credentialNames` over the exported
 harness arguments, so a Driver or tracker the Consumer's own Connector
@@ -1009,12 +1017,20 @@ first. It starts the fixture Consumer's launcher, which sets no identity, with
 a home directory holding only an address rewrite, and checks that its own
 `doctor` checks for a git name and email pass with the two git variables and
 fail without them. It
-checks that each Consumer failure above (no export, no `defaultDriver`, a
-`defaultDriver` missing from `drivers`, a throwing harness, throwing outputs
-or export, credential names that throw) names the Project and the ways
-through. A disabled Project's Consumer flake is not evaluated and the
-description lists it as disabled (`disabled-project-is-not-evaluated`,
-`disabled-project-in-description`). Two enabled Projects build a harness each
+checks that each Consumer failure above names the Project and the ways
+through. Those failures are no export, `drivers` missing or not an attribute
+set (`driver-named-no-drivers`, `driver-drivers-not-attrs`), no
+`defaultDriver`, a `defaultDriver` missing from `drivers`, a throwing harness,
+throwing outputs or export, credential names that throw, and a named Driver
+that is not declared. The last is checked both in a spindrift-built Consumer
+(`driver-named-undeclared-consumer`) and with Driver values that throw if read
+(`driver-named-undeclared`). A disabled Project's Consumer flake is not
+evaluated and the description lists it as disabled (`disabled-project-is-not-evaluated`,
+`disabled-project-in-description`). A Consumer flake with several Drivers runs its
+default one when `driver` is unset (`driver-default-of-several`), a single
+Driver needs no name (`driver-single-form`), a named Driver is the one built
+(`driver-named`), and a broken Driver nobody runs does not fail the build
+(`driver-unrun-broken-builds`). Two enabled Projects build a harness each
 (`two-projects-build`), one Consumer flake under two names is two Projects
 (`one-consumer-under-two-names`), and one failing Project fails the whole
 build (`one-failing-project-fails-the-build`). Every Nix file in the
