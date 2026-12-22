@@ -37,6 +37,7 @@
   "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-VERSION/bin/katabatic",
   "projects": {
     "demo": {
+      "consumerSpindriftVersion": "0.40.0",
       "credentials": [
         {
           "anyOf": [

@@ -381,6 +381,7 @@ let
         credentials
         ;
       pin = resolved.commit;
+      consumerSpindriftVersion = resolved.consumerVersion;
       launcher = "${launcher}/bin/launcher";
     };
 
@@ -427,6 +428,7 @@ let
           pin
           driver
           launcher
+          consumerSpindriftVersion
           settings
           credentials
           ;

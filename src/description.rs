@@ -68,6 +68,8 @@ pub struct Project {
     pub driver: String,
     pub runtime: String,
     pub spindrift_version: String,
+    /// The spindrift the Project's Consumer flake was written for: in Katabatic's breaking series, but possibly newer.
+    pub consumer_spindrift_version: String,
     pub launcher: PathBuf,
     pub runtime_program: PathBuf,
     pub helper_programs: Vec<PathBuf>,
