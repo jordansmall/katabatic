@@ -339,6 +339,11 @@ struct Build {
     nothing_applied: bool,
     /// The link names this build (laid down by `lay_down`) in place of the one being started.
     applied: Option<PathBuf>,
+    /// Environment variables the program starts with; it otherwise has none.
+    env: Vec<(&'static str, PathBuf)>,
+    /// The program is started without `--state-root`; `state_root` then names where the rule is
+    /// expected to put the root, so the link is made there.
+    no_setting: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -392,6 +397,8 @@ impl Default for Build {
             backing_off_threshold: None,
             nothing_applied: false,
             applied: None,
+            env: Vec::new(),
+            no_setting: false,
         }
     }
 }
@@ -421,18 +428,23 @@ fn apply(state_root: &Path, build: &Path) {
     symlink(build, &link).unwrap();
 }
 
+/// A path in the temp directory no other test uses; nothing is created there yet.
+fn scratch_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "katabatic-program-{label}-{}-{}-{nanos}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
 impl Build {
     /// Lays the build down in a fresh directory, wrapper included, without starting it.
     fn lay_down(&self, label: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "katabatic-program-{label}-{}-{}-{nanos}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = scratch_dir(label);
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let launcher = bin.join("demo");
@@ -665,11 +677,13 @@ impl Build {
             apply(&state_root, self.applied.as_ref().unwrap_or(&root));
         }
         let mut command = Command::new(wrapper);
+        command.arg("run");
+        if !self.no_setting {
+            command.arg("--state-root").arg(&state_root);
+        }
         command
-            .arg("run")
-            .arg("--state-root")
-            .arg(&state_root)
             .env_clear()
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr);
@@ -2022,6 +2036,91 @@ fn with_nothing_applied_it_exits_saying_a_build_must_be_applied_and_starts_no_la
     assert!(stderr.contains("must be Applied first"), "{stderr:?}");
     assert!(run.log().is_empty(), "{:?}", run.log());
     assert!(!run.state_root.join(katabatic::lock::FILE).exists());
+}
+
+#[test]
+fn a_state_root_setting_that_does_not_exist_is_created() {
+    let scratch = scratch_dir("absent-state-root");
+    let state_root = scratch.join("not/yet/there");
+    let mut run = Build {
+        state_root: Some(state_root.clone()),
+        nothing_applied: true,
+        ..Build::default()
+    }
+    .start("absent-state-root");
+
+    let status = run.program.wait().unwrap();
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    let stderr = run.stderr();
+    assert!(stderr.contains("must be Applied first"), "{stderr:?}");
+    assert!(stderr.contains(state_root.to_str().unwrap()), "{stderr:?}");
+    assert!(state_root.is_dir());
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+#[test]
+fn without_a_setting_and_without_xdg_state_home_the_root_is_under_the_home_directory() {
+    let home = scratch_dir("home");
+    fs::create_dir_all(&home).unwrap();
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(home.join(".local/state/katabatic")),
+        no_setting: true,
+        env: vec![("HOME", home.clone())],
+        ..Build::default()
+    }
+    .start("home-root");
+
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let pid = i32::try_from(run.program.id()).unwrap();
+    assert_eq!(katabatic::lock::holder(&run.state_root).unwrap(), Some(pid));
+    drop(run);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn without_a_setting_xdg_state_home_gives_the_root_and_the_home_directory_is_left_alone() {
+    let home = scratch_dir("xdg-home");
+    let xdg = scratch_dir("xdg");
+    fs::create_dir_all(&home).unwrap();
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(xdg.join("katabatic")),
+        no_setting: true,
+        env: vec![("HOME", home.clone()), ("XDG_STATE_HOME", xdg.clone())],
+        ..Build::default()
+    }
+    .start("xdg-root");
+
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let pid = i32::try_from(run.program.id()).unwrap();
+    assert_eq!(katabatic::lock::holder(&run.state_root).unwrap(), Some(pid));
+    assert!(!home.join(".local").exists());
+    drop(run);
+    fs::remove_dir_all(home).unwrap();
+    fs::remove_dir_all(xdg).unwrap();
+}
+
+#[test]
+fn without_a_setting_or_either_variable_it_exits_naming_them() {
+    let mut run = Build {
+        no_setting: true,
+        nothing_applied: true,
+        ..Build::default()
+    }
+    .start("no-root");
+
+    let status = run.program.wait().unwrap();
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    let stderr = run.stderr();
+    assert!(stderr.starts_with("katabatic: "), "{stderr:?}");
+    assert!(
+        stderr.contains("XDG_STATE_HOME") && stderr.contains("HOME"),
+        "{stderr:?}"
+    );
+    assert!(run.log().is_empty(), "{:?}", run.log());
 }
 
 #[test]
