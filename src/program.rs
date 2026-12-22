@@ -28,7 +28,8 @@ use crate::removal::Removal;
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
     self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
-    ForeignClaim, ForeignClaimHistory, Handed, Kind, ProjectConfig, Record, StateDirectory, Timer,
+    ForeignClaim, ForeignClaimHistory, Handed, Kind, MODEL_ACCOUNT_CAUSE, ProjectConfig, Record,
+    StateDirectory, Timer,
 };
 use crate::secrets::FileProblem;
 use crate::status;
@@ -295,10 +296,11 @@ fn owning_project(owners: &[Owner], holder: &str, blocker: &str) -> Option<Strin
     }
 }
 
-/// A Project's pin and the spindrift version it runs.
+/// A Project's pin, the spindrift version it runs and the Model account its Children use.
 struct Build {
     pin: String,
     spindrift_version: String,
+    model_account: Option<String>,
 }
 
 /// What a program that replaced itself passes to its successor, which runs in the same process.
@@ -366,6 +368,7 @@ pub fn run(
                 let build = Build {
                     pin: p.pin.clone(),
                     spindrift_version: p.spindrift_version.clone(),
+                    model_account: p.model_account.clone(),
                 };
                 (p.name.clone(), build)
             })
@@ -474,7 +477,7 @@ pub fn run(
                 weight: 1,
                 cap: None,
                 idle_ceiling: None,
-                model_account: None,
+                model_account: p.model_account.clone(),
             })
             .collect(),
     };
@@ -1391,6 +1394,7 @@ impl Edge {
                 claimed: claim.is_some(),
                 issue,
                 waiting,
+                account: record.model_account.clone(),
             });
             let started = stop
                 .start()
@@ -1853,18 +1857,29 @@ impl Edge {
                 Vec::new()
             }
             Message::Flush => Vec::new(),
-            // Only reported: the core is not told of a wait.
             Message::WaitBegan {
                 project,
                 slot,
                 reset_at,
             } => {
-                self.wait_began(&project, slot, reset_at);
-                Vec::new()
+                // Told to the core even when nothing is claimed yet: a Child that has not claimed
+                // still draws on the Model account.
+                self.wait_began(&project, slot, reset_at.clone());
+                id(self, &project, slot)
+                    .map(|child| Event::WaitingOutALimit {
+                        child,
+                        at,
+                        reset: reset_at,
+                    })
+                    .into_iter()
+                    .collect()
             }
             Message::WaitEnded { project, slot } => {
                 self.wait_ended(&project, slot);
-                Vec::new()
+                id(self, &project, slot)
+                    .map(|child| Event::WaitingOutALimitEnded { child, at })
+                    .into_iter()
+                    .collect()
             }
             Message::Event {
                 project,
@@ -2057,6 +2072,7 @@ impl Edge {
             log: stop.child_log()?.to_path_buf(),
             pin: build.pin.clone(),
             spindrift_version: build.spindrift_version.clone(),
+            model_account: build.model_account.clone(),
             configuration_revision: self.revision.clone(),
             crossing: None,
         };
@@ -2268,6 +2284,10 @@ impl Edge {
                         pin: build.pin.clone(),
                         spindrift_version: build.spindrift_version.clone(),
                         configuration_revision: self.revision.clone(),
+                        waiting: core
+                            .status(project)
+                            .and_then(|s| s.waiting.into_iter().find(|w| w.child == live.child))
+                            .map(|w| status::WaitingStatus { reset: w.reset }),
                     })
                 })
                 .collect(),
@@ -2389,6 +2409,7 @@ impl Edge {
                     status.foreign_claim_hold?,
                 )),
                 BOX_CAUSE => Some(events::HeldCause::Box),
+                MODEL_ACCOUNT_CAUSE => Some(events::HeldCause::ModelAccount),
                 _ => None,
             })
             .collect()
@@ -2520,9 +2541,17 @@ impl Edge {
             | Record::ForeignClaimEnded { .. }
             | Record::BoxHeld { .. }
             | Record::BoxHoldEnded { .. }
-            | Record::ClaimsMatched { .. }
-            | Record::ModelAccountLimited { .. }
-            | Record::ModelAccountReleased { .. } => {}
+            | Record::ClaimsMatched { .. } => {}
+            Record::ModelAccountLimited { account } => {
+                self.emit(&events::Event::ModelAccountLimited {
+                    account: account.clone(),
+                });
+            }
+            Record::ModelAccountReleased { account } => {
+                self.emit(&events::Event::ModelAccountReleased {
+                    account: account.clone(),
+                });
+            }
             Record::BackingOff { project } => self.emit(&events::Event::BackingOff {
                 project: project.clone(),
             }),
@@ -2605,6 +2634,7 @@ fn handed(survivors: &[(PathBuf, child_record::Record)]) -> Vec<Handed> {
                 issue: record.issue.clone(),
                 // A leftover is only asked to stop, never supervised, so no `WaitEnded` would follow.
                 waiting: false,
+                account: record.model_account.clone(),
             }
         })
         .collect()
@@ -3644,6 +3674,7 @@ mod tests {
             log: "/logs/child.log".into(),
             pin: "abc123".into(),
             spindrift_version: "1.2.3".into(),
+            model_account: None,
             configuration_revision: None,
             crossing: None,
         };

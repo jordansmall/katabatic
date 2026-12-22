@@ -189,3 +189,26 @@ fn a_leftover_not_yet_claimed_leaves_its_issue_out() {
     let row = "  Slot 2  busy  demo  Child 3 (leftover, asked to stop)";
     assert!(text.lines().any(|l| l == row), "{text}");
 }
+
+#[test]
+fn a_child_waiting_out_a_limit_says_so_with_the_reset_it_reported() {
+    let mut document = fixture();
+    document["children"][1]["waiting"] = json!({"reset": "2026-03-14T12:30:00Z"});
+    let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
+    let row = "  Slot 1  busy  demo  Child 8 (work, issue 42, waiting out a limit, resets 2026-03-14T12:30:00Z)";
+    assert!(text.lines().any(|l| l == row), "{text}");
+
+    document["children"][1]["waiting"] = json!({"reset": null});
+    let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
+    let row = "  Slot 1  busy  demo  Child 8 (work, issue 42, waiting out a limit)";
+    assert!(text.lines().any(|l| l == row), "{text}");
+}
+
+#[test]
+fn a_waiting_childs_reset_holding_a_newline_stays_on_its_own_row_with_the_newline_escaped() {
+    let mut document = fixture();
+    document["children"][1]["waiting"] = json!({"reset": "soon\nProjects"});
+    let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
+    let row = r"  Slot 1  busy  demo  Child 8 (work, issue 42, waiting out a limit, resets soon\nProjects)";
+    assert!(text.lines().any(|l| l == row), "{text}");
+}

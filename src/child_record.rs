@@ -44,6 +44,10 @@ pub struct Record {
     pub pin: String,
     /// The spindrift version that built the Child's harness.
     pub spindrift_version: String,
+    /// The Model account the Child started under; written as `null` for the host's, which a
+    /// record with no such field (written before it existed) also reads as.
+    #[serde(default)]
+    pub model_account: Option<String>,
     /// Absent when the Configuration was built from a dirty tree.
     #[serde(default)]
     pub configuration_revision: Option<String>,
@@ -616,6 +620,7 @@ mod tests {
             log: "/logs/child.log".into(),
             pin: "abc123".into(),
             spindrift_version: "1.2.3".into(),
+            model_account: None,
             configuration_revision: Some("rev".into()),
             crossing: None,
         }
@@ -638,6 +643,19 @@ mod tests {
             "log":"/l","pin":"p","spindrift_version":"1"}"#;
         let record: Record = serde_json::from_str(old).unwrap();
         assert_eq!(record.crossing, None);
+        assert_eq!(record.model_account, None);
+    }
+
+    #[test]
+    fn a_model_account_survives_the_round_trip() {
+        let state_root = scratch("model-account");
+        let mut written = record(7);
+        written.model_account = Some("team-a".into());
+        write(&state_root, &written).unwrap();
+
+        let read = read_all(&state_root);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].1.model_account, Some("team-a".into()));
     }
 
     fn stamp(secs: u64, nanos: u32) -> SystemTime {

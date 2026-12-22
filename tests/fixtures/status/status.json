@@ -55,7 +55,8 @@
       "claimed": null,
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "spindriftVersion": "1.4.2",
-      "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98"
+      "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98",
+      "waiting": null
     },
     {
       "child": 8,
@@ -67,7 +68,8 @@
       "claimed": "2026-01-02T03:01:30Z",
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "spindriftVersion": "1.4.2",
-      "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98"
+      "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98",
+      "waiting": null
     }
   ],
   "leftovers": [

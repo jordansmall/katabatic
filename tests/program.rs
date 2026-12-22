@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// The fixture build's `probe.baseInterval`; the tests that wait out probes derive their sleeps from it.
+const PROBE_BASE_INTERVAL_SECS: u64 = 1;
+
 /// The value of the credential the fixture puts in its Secrets file.
 const SECRET: &str = "s3cr3t-credential-value";
 
@@ -299,8 +302,10 @@ impl Drop for AppliedBuild {
 /// is removed writes its log back into it.
 fn stop_stand_ins(build: &Path) {
     let _ = fs::write(build.join("release"), "");
-    let log = fs::read_to_string(build.join("log")).unwrap_or_default();
-    kill_unexited(&log.lines().map(String::from).collect::<Vec<_>>());
+    for name in ["log", "other-log"] {
+        let log = fs::read_to_string(build.join(name)).unwrap_or_default();
+        kill_unexited(&log.lines().map(String::from).collect::<Vec<_>>());
+    }
 }
 
 /// Removes a laid-down build once none of its stand-ins runs.
@@ -384,6 +389,17 @@ struct Build {
     second_shares_scope: bool,
     /// The description says the Project is on a Code Forge without pull requests.
     no_pull_requests: bool,
+    /// The Model account the first Project names, in place of the host's.
+    model_account: Option<&'static str>,
+    /// The second Project's Model account, in place of the host's.
+    second_account: Option<&'static str>,
+    /// The second Project's probes answer only once `<root>/other-gate` exists, so a test can
+    /// make its Demand arrive after something else has happened.
+    second_probe_gated: bool,
+    /// A third Project, built like the second with its own launcher, script and log, and on
+    /// `third_account`.
+    third_project: Option<&'static str>,
+    third_account: Option<&'static str>,
     /// The probe's `STAND_IN_STDOUT_SWITCH` is `<root>/issue-gone`, so a test flips it to the
     /// probe's `STAND_IN_STDOUT_THEN` by creating that file.
     switchable_probe: bool,
@@ -485,6 +501,11 @@ impl Default for Build {
             second_dispatch: None,
             second_shares_scope: false,
             no_pull_requests: false,
+            model_account: None,
+            second_account: None,
+            second_probe_gated: false,
+            third_project: None,
+            third_account: None,
             switchable_probe: false,
             backing_off_ceiling: None,
             backing_off_threshold: None,
@@ -693,27 +714,39 @@ impl Build {
         )
         .unwrap();
 
-        if let Some(name) = self.second_project {
+        let extras = [
+            (
+                self.second_project,
+                self.second_work_demand,
+                self.second_dispatch.as_ref(),
+                self.second_probe_gated,
+            ),
+            (self.third_project, 1, None, false),
+        ];
+        for (name, work_demand, dispatch, gated) in extras
+            .into_iter()
+            .filter_map(|(name, work, dispatch, gated)| Some((name?, work, dispatch, gated)))
+        {
             symlink(stand_in(), bin.join(name)).unwrap();
             let second_demand = format!(
                 r#"{{"v":1,"kinds":{{"work":{{"ready":{}}},"research":{{"ready":0}},"recover":{{"ready":0}}}},"error":null}}"#,
-                self.second_work_demand
+                work_demand
             );
-            let second_dispatch = self
-                .second_dispatch
-                .as_ref()
-                .map(at_root)
-                .unwrap_or_else(|| {
-                    json!({
-                        "STAND_IN_REPORT": format!("{claim}\n"),
-                        "STAND_IN_WAIT_FOR": root.join("release"),
-                    })
-                });
+            let mut second_probe = json!({ "STAND_IN_STDOUT": second_demand });
+            if gated {
+                second_probe["STAND_IN_STDOUT_WAIT_FOR"] = json!(root.join("other-gate"));
+            }
+            let second_dispatch = dispatch.map(at_root).unwrap_or_else(|| {
+                json!({
+                    "STAND_IN_REPORT": format!("{claim}\n"),
+                    "STAND_IN_WAIT_FOR": root.join("release"),
+                })
+            });
             let second = json!({
                 "env": { "STAND_IN_RECORD": root.join(format!("{name}-record.json")) },
                 "log": root.join(format!("{name}-log")),
                 "runs": {
-                    "demand": [{ "STAND_IN_STDOUT": second_demand }],
+                    "demand": [second_probe],
                     "dispatch": [second_dispatch],
                 },
             });
@@ -775,7 +808,7 @@ impl Build {
                 "nixProgram": program,
                 "pool": { "size": self.pool },
                 "programLocations": {},
-                "probe": { "baseInterval": 1, "idleCeiling": 601, "timeLimit": self.probe_time_limit.unwrap_or(30) },
+                "probe": { "baseInterval": PROBE_BASE_INTERVAL_SECS, "idleCeiling": 601, "timeLimit": self.probe_time_limit.unwrap_or(30) },
                 "runtime": "bwrap",
                 "runtimeCheck": { "timeLimit": 124 },
                 "secretsFile": needs_credential.then_some(&secrets),
@@ -792,7 +825,7 @@ impl Build {
                 "hasPullRequests": !self.no_pull_requests,
                 "helperPrograms": [program],
                 "ignoredSettings": [],
-                "modelAccount": null,
+                "modelAccount": self.model_account,
                 "issueTracker": { "name": "github", "route": "", "scope": "example/demo" },
                 "launcher": program,
                 "pin": "0123456789abcdef0123456789abcdef01234567",
@@ -807,9 +840,17 @@ impl Build {
             "revision": self.revision,
             "spindriftVersion": "0.40.0",
         });
-        if let Some(name) = self.second_project {
+        for (name, shares_scope, account) in [
+            (
+                self.second_project,
+                self.second_shares_scope,
+                self.second_account,
+            ),
+            (self.third_project, false, self.third_account),
+        ] {
+            let Some(name) = name else { continue };
             let mut second = description["projects"][self.project].clone();
-            if !self.second_shares_scope {
+            if !shares_scope {
                 second["issueTracker"]["scope"] = json!(format!("example/{name}"));
             }
             let launcher = bin.join(name);
@@ -817,6 +858,7 @@ impl Build {
             second["launcher"] = json!(launcher);
             second["helperPrograms"] = json!([launcher]);
             second["runtimeProgram"] = json!(launcher);
+            second["modelAccount"] = json!(account);
             description["projects"][name] = second;
         }
         if self.removed {
@@ -7636,4 +7678,180 @@ fn a_project_whose_code_forge_has_no_pull_requests_starts_no_recover_child_for_i
     // The core picks recover first, so a work Child starting with no recover start before it
     // shows the gate held.
     assert_eq!(count(&log, "start recover"), 0, "{log:?}");
+}
+
+/// Three Projects: `demo` and `other` on one Model account and `third` on another. Only `demo`'s
+/// Child waits out a limit, and only once the file `resume` exists does it run its Box again.
+fn two_projects_on_a_limited_account_and_a_third(label: &str) -> Run {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let limit_wait = r#"{"v":1,"event":"limit_wait","reset_at":"2026-03-14T12:30:00Z"}"#;
+    Build {
+        pool: 8,
+        work_demand: 1,
+        model_account: Some("team-a"),
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n{limit_wait}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/resume",
+            "STAND_IN_REPORT_AFTER": format!("{claim}\n"),
+            "STAND_IN_HANG": "1",
+        })),
+        second_project: Some("other"),
+        second_account: Some("team-a"),
+        second_probe_gated: true,
+        third_project: Some("third"),
+        third_account: Some("team-b"),
+        ..Build::default()
+    }
+    .start(label)
+}
+
+#[test]
+fn nothing_starts_on_a_limited_model_account_while_a_child_waits_and_the_others_carry_on() {
+    let run = two_projects_on_a_limited_account_and_a_third("limited-account");
+    run.wait_for_event("waiting-out-a-limit");
+    // The second Project's Demand arrives only now, so any start of its Children is after the wait.
+    fs::write(run.root.join("other-gate"), "").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log_of("third-log"), "start dispatch") < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the third Project did not keep starting Children: {:?}",
+            run.log_of("third-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Past two probe intervals, so a Project that was not Held would have started a Child by now.
+    thread::sleep(Duration::from_millis(PROBE_BASE_INTERVAL_SECS * 2500));
+    let other = run.log_of("other-log");
+    assert_eq!(count(&other, "start dispatch"), 0, "{other:?}");
+    assert_eq!(count(&run.log(), "start dispatch"), 1, "{:?}", run.log());
+
+    fs::write(run.root.join("resume"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log_of("other-log"), "start dispatch") < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the second Project started nothing after the wait ended: {:?}",
+            run.log_of("other-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_waiting_child_still_holds_its_model_account_across_a_replacement_that_moves_its_project() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let limit_wait = r#"{"v":1,"event":"limit_wait","reset_at":"2026-03-14T12:30:00Z"}"#;
+    let name = "limited-account-replaced";
+    // Laid down first so its guard drops after `run`, which kills the program that writes into it.
+    let next = Build {
+        check_interval: Some(1),
+        pool: 8,
+        work_demand: 1,
+        model_account: Some("team-b"),
+        second_project: Some("other"),
+        second_account: Some("team-a"),
+        second_probe_gated: true,
+        ..Build::default()
+    }
+    .lay_down(&format!("{name}-next"));
+    let _guard = AppliedBuild(next.clone());
+    let run = Build {
+        check_interval: Some(1),
+        pool: 8,
+        work_demand: 1,
+        model_account: Some("team-a"),
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n{limit_wait}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/resume",
+            "STAND_IN_REPORT_AFTER": format!("{claim}\n"),
+            "STAND_IN_HANG": "1",
+        })),
+        second_project: Some("other"),
+        second_account: Some("team-a"),
+        second_probe_gated: true,
+        ..Build::default()
+    }
+    .start(name);
+    run.wait_for_event("waiting-out-a-limit");
+    // Only the Child's record says it waits on `team-a`: its Project is on `team-b` from now on.
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+    // The new build's second Project's Demand arrives only now.
+    fs::write(next.join("other-gate"), "").unwrap();
+
+    // Past two probe intervals, so a Project that was not Held would have started a Child by now.
+    thread::sleep(Duration::from_millis(PROBE_BASE_INTERVAL_SECS * 2500));
+    let other = next.join("other-log");
+    let started = || {
+        fs::read_to_string(&other)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("start dispatch"))
+            .count()
+    };
+    assert_eq!(started(), 0, "{:?}", fs::read_to_string(&other));
+
+    fs::write(run.root.join("resume"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while started() < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the second Project started nothing after the wait ended: {:?}",
+            fs::read_to_string(&other)
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_model_account_limited_and_released_is_one_event_each_naming_the_account() {
+    let run = two_projects_on_a_limited_account_and_a_third("account-events");
+    let limited = run.wait_for_event("model-account-limited");
+    assert_eq!(limited.len(), 1, "{limited:?}");
+    assert_eq!(limited[0]["account"], "team-a", "{limited:?}");
+    assert!(run.events_named("model-account-released").is_empty());
+
+    fs::write(run.root.join("resume"), "").unwrap();
+    let released = run.wait_for_event("model-account-released");
+    assert_eq!(released.len(), 1, "{released:?}");
+    assert_eq!(released[0]["account"], "team-a", "{released:?}");
+    assert_eq!(run.events_named("model-account-limited").len(), 1);
+}
+
+#[test]
+fn the_status_shows_a_waiting_child_with_its_reset_and_every_project_on_its_account_as_held() {
+    let run = two_projects_on_a_limited_account_and_a_third("account-status");
+    let status = run.wait_for_status("a waiting Child", |s| {
+        s["children"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| !c["waiting"].is_null()))
+    });
+
+    let waiting: Vec<&Value> = status["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| !c["waiting"].is_null())
+        .collect();
+    assert_eq!(waiting.len(), 1, "{status:?}");
+    assert_eq!(waiting[0]["project"], "demo", "{status:?}");
+    assert_eq!(
+        waiting[0]["waiting"],
+        json!({ "reset": "2026-03-14T12:30:00Z" }),
+        "{status:?}"
+    );
+    let held = |name: &str| -> Value {
+        status["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap_or_else(|| panic!("no project {name}: {status:?}"))["held"]
+            .clone()
+    };
+    assert_eq!(held("demo"), json!([{ "cause": "model-account" }]));
+    assert_eq!(held("other"), json!([{ "cause": "model-account" }]));
+    assert_eq!(held("third"), json!([]));
 }

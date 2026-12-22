@@ -625,6 +625,8 @@ fn from_nanos(nanos: u128) -> Duration {
 /// A Child already running, handed over by the Katabatic this core replaces.
 /// `child` is the id the old core gave it: the edge reports its claim and end by it.
 /// `waiting` is whether it is Waiting out a limit; its Model account is limited from the start.
+/// `account` is the Model account the Child started under (`None` is the host's), not the one
+/// its Project has in the new description.
 /// The caller gives each Handed Child its own `child` and its own `slot`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handed {
@@ -636,6 +638,7 @@ pub struct Handed {
     /// The Issue the Child claimed; only read when `claimed`.
     pub issue: Option<String>,
     pub waiting: bool,
+    pub account: Option<String>,
 }
 
 pub struct Core {
@@ -787,11 +790,7 @@ impl Core {
                 found_nothing: false,
                 ending: None,
                 expired: false,
-                account: config
-                    .projects
-                    .iter()
-                    .find(|p| p.name == h.project)
-                    .and_then(|p| p.model_account.clone()),
+                account: h.account,
                 waiting: h.waiting,
                 reset: None,
                 project: h.project,

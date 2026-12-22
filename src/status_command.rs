@@ -194,9 +194,14 @@ fn slot_row(slot: &Value, children: &[Value], leftovers: &[Value]) -> String {
                 .iter()
                 .filter(same)
                 .flat_map(|c| {
+                    let waiting = c.get("waiting").filter(|w| w.is_object());
                     [
                         text(c, "kind").map(str::to_string),
                         text(c, "issue").map(|issue| format!("issue {issue}")),
+                        waiting.map(|_| "waiting out a limit".to_string()),
+                        waiting
+                            .and_then(|w| text(w, "reset"))
+                            .map(|reset| format!("resets {reset}")),
                     ]
                 })
                 .flatten()
