@@ -881,7 +881,12 @@ impl Edge {
                     Event::ChildEnded { child, at },
                 ]
             }
-            Input::Swept(Swept::Swept { project, .. }) => {
+            Input::Swept(Swept::Swept {
+                project,
+                late_merges,
+                ..
+            }) => {
+                self.emit_late_merges(&project, late_merges);
                 if self.sweep_failing.remove(&project) {
                     self.emit(&events::Event::SweepRecovered {
                         project: project.clone(),
@@ -890,8 +895,12 @@ impl Edge {
                 vec![Event::Swept { project, at }]
             }
             Input::Swept(Swept::Failed {
-                project, output, ..
+                project,
+                output,
+                late_merges,
+                ..
             }) => {
+                self.emit_late_merges(&project, late_merges);
                 if self.sweep_failing.insert(project.clone()) {
                     self.emit(&sweep_failed_event(&project, output.as_deref()));
                 }
@@ -905,6 +914,17 @@ impl Edge {
             }
             Input::BoxBuilt(built) => vec![self.box_built(built, at)],
             Input::BoxBuildNotStarted(project) => vec![self.box_build_not_started(project, at)],
+        }
+    }
+
+    /// One `late-merge-recorded` per issue, ahead of the sweep's own outcome: each is a new fact,
+    /// so none is held back the way a repeated failure is.
+    fn emit_late_merges(&mut self, project: &str, issues: Vec<String>) {
+        for issue in issues {
+            self.emit(&events::Event::LateMergeRecorded {
+                project: project.to_owned(),
+                issue,
+            });
         }
     }
 

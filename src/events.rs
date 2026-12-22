@@ -312,6 +312,12 @@ pub enum Event {
     SweepRecovered {
         project: String,
     },
+    /// A sweep recorded `issue` as merged after the fact; written each time, before the sweep's
+    /// failed or recovered event.
+    LateMergeRecorded {
+        project: String,
+        issue: String,
+    },
     /// The first request to stop.
     Stopping,
     /// The Applied-build link names a build other than the running one, so the program starts
