@@ -29,14 +29,16 @@ let
 
   # Built the way an operator builds one: as the default package of a
   # Configuration flake that takes its Projects as inputs.
-  configurationFlakeOf =
-    projects:
+  configurationFlakeWith =
+    projectEntries: projects:
     fixtures.mkConfigurationFlake {
-      inherit system projects;
+      inherit system projects projectEntries;
       katabatic = self;
       pool.size = 2;
       runtime = "bwrap";
     };
+
+  configurationFlakeOf = configurationFlakeWith { };
 
   configurationOf = consumer: (configurationFlakeOf { demo = consumer; }).packages.${system}.default;
 
@@ -947,6 +949,41 @@ let
     root = ../..;
     fileset = pkgs.lib.fileset.fileFilter (file: file.hasExt "nix") ../..;
   };
+  # Two Drivers declared by the Consumer flake: `fixturedriver` is its default
+  # and `claude` carries a different credential row.
+  twoDriverConsumer =
+    let
+      connectors =
+        with import ./fixtures/connectors.nix {
+          inherit spindrift;
+          inherit (pkgs) lib;
+        }; [ driver ];
+    in
+    mkDemoWith connectors {
+      agents = {
+        drivers = {
+          fixturedriver = { };
+          claude = { };
+        };
+        defaultDriver = "fixturedriver";
+      };
+    };
+
+  # Runs each jq expression against the built Configuration's description.
+  descriptionHolds =
+    name: built: expressions:
+    pkgs.runCommand name
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit built;
+      }
+      ''
+        d=$built/description.json
+        check() { jq -e "$1" "$d" >/dev/null || { echo "description.json: expected $1" >&2; cat "$d" >&2; exit 1; }; }
+        ${builtins.concatStringsSep "\n" (map (e: "check ${pkgs.lib.escapeShellArg e}") expressions)}
+        touch $out
+      '';
+
 in
 {
   nix-format = pkgs.runCommand "nix-format" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
@@ -1940,5 +1977,33 @@ in
         check '.projects.demo.credentials | length == (unique | length)'
         touch $out
       '';
+
+  # An entry naming no Driver runs the Consumer flake's default Driver.
+  driver-default-of-several =
+    descriptionHolds "driver-default-of-several" (configurationOf twoDriverConsumer)
+      [
+        ''.projects.demo.driver == "fixturedriver"''
+        ''.projects.demo.credentials | any(. == {anyOf: ["OPENCODE_AUTH_CONTENT"]})''
+        ''.projects.demo.settings.DAEMON_APP == ".#"''
+      ];
+
+  # The single-Driver shorthand form needs no Driver named.
+  driver-single-form = descriptionHolds "driver-single-form" configuration [
+    ''.projects.demo.driver == "claude"''
+    ''.projects.demo.credentials | any(. == {anyOf: ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]})''
+  ];
+
+  # An entry names which of the Consumer flake's Drivers its Project runs.
+  driver-named =
+    descriptionHolds "driver-named"
+      (configurationFlakeWith { demo.driver = "claude"; } { demo = twoDriverConsumer; })
+      .packages.${system}.default
+      [
+        ''.projects.demo.driver == "claude"''
+        ''.projects.demo.credentials | any(. == {anyOf: ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]})''
+        ''.projects.demo.credentials | any(. == {anyOf: ["OPENCODE_AUTH_CONTENT"]}) | not''
+        # The launcher app is the one setting that differs between the two Drivers.
+        ''.projects.demo.settings.DAEMON_APP == ".#claude"''
+      ];
 }
 // builtins.mapAttrs (name: case: evalFails ({ inherit name; } // case)) failures
