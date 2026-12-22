@@ -234,16 +234,19 @@ A probe fills no Slot and takes no starting turn.
 ## A Child
 
 `src/child.rs` runs one Child: one launcher run for one Project and one kind,
-research or work (recover is not built yet). `child::start` is given the Host,
+research, work or recover. `child::start` is given the Host,
 the Project, a Slot, the kind and a time limit, and reports by sending
 `Message`s, never by returning the outcome. It returns a `Stop` handle, inert
 when nothing was started (the Project is Held).
 
 - The launcher is run, through the launch module, as
   `<verb> --max-jobs 1 --max-parallel 1 --continuous-dispatch=0 --no-build`,
-  where the verb is `research` for research and `dispatch` for work, with
-  `SPINDRIFT_SKIP_LATE_MERGE_SWEEP=1`, and with a report pipe on
-  descriptor 3 named in `SPINDRIFT_REPORT_FD`.
+  where the verb is `research` for research, `dispatch` for work and `recover`
+  for recover, with `SPINDRIFT_SKIP_LATE_MERGE_SWEEP=1`, and with a report pipe
+  on descriptor 3 named in `SPINDRIFT_REPORT_FD`. A recover Child also gets
+  `--include-stranded` after those flags, because the Demand probe counts
+  Stranded claims in its recover count and the Child must take what the probe
+  counted.
 - Its stdout and stderr go to the Child log, `katabatic-child-<nanos>-<seq>.log`
   in the state directory. `Started` carries its absolute path. The output is
   not copied or teed anywhere.
@@ -251,7 +254,10 @@ when nothing was started (the Project is Held).
   the Project is Held, and then nothing runs.
 - `Claimed` is sent when the first Box record is read: the issue, the record
   id and the Pass log. Later Boxes of the claimed issue, and records that
-  decide nothing (model, CI wait, image build), arrive as `Event`.
+  decide nothing (model, CI wait, image build), arrive as `Event`. A recover
+  Child is claimed instead at its `recover`-phase record, which names no record
+  id or Pass log; a Box of another phase before it is no claim, so a recover
+  Child that exits before that record is an exit without a claim.
 - `Ended` is sent once the launcher has exited or timed out and the pipe has
   closed, so a descendant that left the launcher's process group and still
   holds descriptor 3 delays it until it closes the descriptor. It carries the
@@ -269,9 +275,14 @@ when nothing was started (the Project is Held).
   arrived. A claimed Child that exited, or was killed, without one is reported
   as claimed with no settle. The settle carries the outcome (complete, failed,
   ambiguous or recoverable), which comes only from that record, never from the
-  exit code, and is empty for a state the reader does not know. It also carries
-  the note class: budget exhausted (the note starts `budget-exhausted:`), gave
-  up on a model limit (`limit-exhausted:`), or none.
+  exit code, and is empty for a state the reader does not know. A released
+  issue's state is `dispatchable`, so its state outcome is empty. It also
+  carries the recover outcome (landed, released or parked), read from the
+  settled record's `outcome` field (the pinned spindrift writes it only for a
+  recover settle); it is empty for a value the reader does not
+  know or when the field is absent. Last, the note class: budget
+  exhausted (the note starts `budget-exhausted:`), gave up on a model limit
+  (`limit-exhausted:`), or none.
 - A Pass log the launcher reports relative to the state directory, its working
   directory, is joined to the state directory and republished; an absolute path
   is kept as it is, and `..` is not confined.
@@ -320,7 +331,8 @@ when nothing was started (the Project is Held).
   `DidNotStop`.
 
 Not built yet (later tickets): when Katabatic decides to stop a Child,
-recover, and waiting out a limit.
+the scheduling core starting a recover Child (`child::start` can run one, but
+`schedule.rs` has no recover kind), and waiting out a limit.
 
 ## The stand-in launcher
 
@@ -544,8 +556,9 @@ any, holds the starting turn.
   after one probe base interval, with no backoff.
 - No failure count is kept from turn expiries yet; the `TurnExpired` record is
   what a later ticket builds it from.
-- Recover Children do not exist yet. When they do, they take the starting turn
-  like any other kind.
+- The core never starts a recover Child: `schedule.rs` has no recover kind, so
+  Demand's recover count is read and not acted on. When it does, a recover
+  Child takes the starting turn like any other kind.
 
 ## The Configuration flake
 
@@ -778,7 +791,7 @@ runs it. `src/program.rs` is the edge around the scheduling core.
 | `rate-limited project=<name> [reset=<time>] output=<path>` | a probe was refused for the rate limit; `reset` is when it lifts |
 | `child-started child=<id> project=<name> kind=<research\|work> slot=<n> log=<path>` | a Child is started; `log` is the Child log |
 | `claimed child=<id> project=<name> issue=<issue> [pass-log=<path>] after=<secs>s` | a Child claimed an issue, `after` its start |
-| `child-ended child=<id> project=<name> [issue=<issue>] exit=<exited\|timed-out> [code=<n>] [reason=<r>] [signal=<n>] [time-limit=<secs>s] [outcome=<o>] [note=<n>] [why=<text>] [pr=<url>] log=<path> [pass-logs=<p1>,<p2>,...] stopped-on-request=<true\|false>` | a Child ended, also while the program is stopping |
+| `child-ended child=<id> project=<name> [issue=<issue>] exit=<exited\|timed-out> [code=<n>] [reason=<r>] [signal=<n>] [time-limit=<secs>s] [outcome=<o>] [recover=<landed\|released\|parked>] [note=<n>] [why=<text>] [pr=<url>] log=<path> [pass-logs=<p1>,<p2>,...] stopped-on-request=<true\|false>` | a Child ended, also while the program is stopping |
 | `turn-expired child=<id>` | a Child's turn bound expired |
 | `pool-resized from=<a> to=<b>` | the Pool size changed |
 | `held project=<name> cause=credentials [need=<alt>\|<alt>...]... [file=<path> problem=<absent\|unreadable\|readable-by-other\|malformed> [line=<n>]]...` | a Project is Held: one `need=` per unmet rule (its alternatives together), one `file=` group per unusable Secrets file; never a value |
@@ -790,12 +803,14 @@ runs it. `src/program.rs` is the edge around the scheduling core.
   `none-dispatchable`, `box-absent`, `config-invalid`, `stopped-on-request` or
   `failed`). `outcome` (`complete`, `failed`, `ambiguous`, `recoverable`) and
   `note` (`budget-exhausted`, `limit-give-up`) come from the Child's settled
-  record, `pr` from it too. `why` is that record's note text, present when the
-  note is not empty, escaped and clipped like a probe's `message` so the line
-  stays one line; it appears with or without a `note`. `pass-logs` lists every
-  Pass log in order as one value; `stopped-on-request` is true when the
-  launcher was still running when the abort reached it. No line carries a
-  credential value.
+  record, `pr` from it too. `recover` (`landed`, `released`, `parked`), right
+  after `outcome`, is present when that record carries a recognised recover
+  outcome, which a recover Child's settle does. `why` is that record's note
+  text, present when the note is not empty, escaped and clipped like a probe's
+  `message` so the line stays one line; it appears with or without a `note`.
+  `pass-logs` lists every Pass log in order as one value; `stopped-on-request`
+  is true when the launcher was still running when the abort reached it. No
+  line carries a credential value.
 - On `probe-failed`, `class` and `message` are present only when the probe
   exited and its output held a record with an `error`; they are the launcher's
   words, clipped to 4096 bytes and then escaped (every control, bidi and
