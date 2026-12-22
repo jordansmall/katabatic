@@ -44,6 +44,9 @@ enum Input {
     SweepNotStarted(String),
     /// The program was asked to stop: one SIGTERM or SIGINT.
     Stop,
+    /// The Applied-build link names a build other than the running one: the build it names. Sent
+    /// once, by the link watcher.
+    LinkMoved(PathBuf),
 }
 
 /// The core's source of random amounts. `RandomState` carries per-process random
@@ -132,6 +135,9 @@ struct Edge {
     state_root: PathBuf,
     /// The Applied build this program runs from, which a Child's record names.
     build: PathBuf,
+    /// The build the link named when the program began waiting to replace itself; from then on
+    /// the edge starts no launcher of the running build. Never set back.
+    replacing: Option<PathBuf>,
     spindrift_version: String,
     pool_size: u64,
     /// Every configured Project, enabled or not, in name order.
@@ -302,6 +308,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         held_on_route: HashMap::new(),
         asks: HashMap::new(),
         build: running_build(&state_root),
+        replacing: None,
         state_root,
         spindrift_version: description.spindrift_version.clone(),
         pool_size: description.pool_size,
@@ -341,6 +348,12 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
             .collect(),
     };
     edge.settle_leftovers(settings.child_abort_wait);
+    watch_the_link(
+        &edge.state_root,
+        &edge.build,
+        settings.applied_build_check_interval,
+        &edge.inputs,
+    );
     let (mut core, first) = Core::new(config, origin.elapsed(), Box::new(Drawn::new()), Vec::new());
     edge.carry_out(first);
     edge.write_status(&core);
@@ -354,7 +367,15 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         if matches!(input, Input::Swept(_)) {
             edge.sweeps_running = edge.sweeps_running.saturating_sub(1);
         }
-        if matches!(input, Input::Stop) {
+        if let Input::LinkMoved(applied) = input {
+            if !edge.stopping && edge.replacing.is_none() {
+                edge.begin_replacing(applied);
+                let actions = core.handle(Event::StopStarting {
+                    at: edge.origin.elapsed(),
+                });
+                edge.carry_out(actions);
+            }
+        } else if matches!(input, Input::Stop) {
             edge.stop();
         } else if edge.stopping {
             for event in edge.follow(input) {
@@ -373,6 +394,25 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Looks at the Applied-build link every `interval` and sends `Input::LinkMoved` once, when it
+/// names a build other than `running`. A link that cannot be resolved is not a move.
+fn watch_the_link(state_root: &Path, running: &Path, interval: Duration, inputs: &Sender<Input>) {
+    let link = state_root.join(crate::state_root::APPLIED);
+    let running = running.to_path_buf();
+    let inputs = inputs.clone();
+    thread::spawn(move || {
+        loop {
+            thread::sleep(interval);
+            if let Ok(named) = link.canonicalize()
+                && named != running
+            {
+                let _ = inputs.send(Input::LinkMoved(named));
+                return;
+            }
+        }
+    });
 }
 
 /// The write end of the pipe the signal handler pokes; -1 until `watch_for_stop` has set it up.
@@ -550,12 +590,21 @@ impl Edge {
                 Vec::new()
             }
             Input::Child(message) => self.child_events(message, at),
-            Input::Stop => Vec::new(),
+            Input::Stop | Input::LinkMoved(_) => Vec::new(),
             Input::Swept(Swept::Swept { project, .. }) => vec![Event::Swept { project, at }],
             Input::Swept(Swept::Failed { project, .. }) | Input::SweepNotStarted(project) => {
                 vec![Event::SweepFailed { project, at }]
             }
         }
+    }
+
+    /// The link names `applied`: written, and from then on no launcher of the running build starts.
+    fn begin_replacing(&mut self, applied: PathBuf) {
+        self.emit(&events::Event::BeganWaitingToReplaceItself {
+            running: self.build.to_string_lossy().into_owned(),
+            applied: applied.to_string_lossy().into_owned(),
+        });
+        self.replacing = Some(applied);
     }
 
     /// A request to stop. The first has Children finish their issues, the second has them abort;
@@ -966,6 +1015,9 @@ impl Edge {
     }
 
     fn start_child(&mut self, child: ChildId, project: &str, kind: Kind, slot: usize) {
+        if self.replacing.is_some() {
+            return;
+        }
         let Some(launch_project) = self.projects.get(project) else {
             let _ = self.inputs.send(Input::StartFailed(child));
             return;
@@ -1096,6 +1148,9 @@ impl Edge {
     }
 
     fn probe(&mut self, project: &str) {
+        if self.replacing.is_some() {
+            return;
+        }
         let Some(launch_project) = self.projects.get(project) else {
             return;
         };
@@ -1121,6 +1176,9 @@ impl Edge {
     }
 
     fn sweep(&mut self, project: &str) {
+        if self.replacing.is_some() {
+            return;
+        }
         let Some(launch_project) = self.projects.get(project) else {
             let _ = self
                 .inputs

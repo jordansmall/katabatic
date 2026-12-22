@@ -366,6 +366,8 @@ struct Build {
     /// The host's `lateMergeSweep.interval` in seconds, in place of 602, so no sweep falls due in
     /// a test that does not ask for one.
     sweep_interval: Option<u64>,
+    /// The host's `appliedBuild.checkInterval` in seconds, in place of 3.
+    check_interval: Option<u64>,
     /// The late-merges run's environment, in place of recording to `late-merges-record.json`.
     sweep: Option<serde_json::Value>,
     /// The program is started without `--state-root`; `state_root` then names where the rule is
@@ -431,6 +433,7 @@ impl Default for Build {
             env: Vec::new(),
             no_setting: false,
             sweep_interval: None,
+            check_interval: None,
             sweep: None,
         }
     }
@@ -664,7 +667,7 @@ impl Build {
                 "backingOff": { "ceiling": self.backing_off_ceiling.unwrap_or(3601), "firstWait": self.backing_off_first_wait.unwrap_or(301), "threshold": self.backing_off_threshold.unwrap_or(4) },
                 "boxBuild": { "concurrency": 3, "timeLimit": 7201 },
                 "checkInterval": 303,
-                "appliedBuild": { "checkInterval": 3 },
+                "appliedBuild": { "checkInterval": self.check_interval.unwrap_or(3) },
                 "extraVars": {},
                 "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
                 "gitConfig": git_config,
@@ -3976,6 +3979,62 @@ fn apply_while_a_katabatic_runs_moves_the_link_names_it_and_leaves_it_and_its_lo
     let log = run.log();
     assert_eq!(count(&log, "signal"), 0, "{log:?}");
     assert_eq!(count(&log, &format!("exit {child}")), 0, "{log:?}");
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn moving_the_link_makes_the_program_say_it_began_waiting_to_replace_itself() {
+    let mut run = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("link-moved");
+    run.wait_for("a first probe", |log| count(log, "start demand") >= 1);
+    let next = Build::default().lay_down("link-moved-next");
+    apply(&run.state_root, &next);
+
+    let lines = run.wait_for_event("began-waiting-to-replace-itself");
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0]["running"],
+        json!(run.root.canonicalize().unwrap().to_str().unwrap())
+    );
+    assert_eq!(
+        lines[0]["applied"],
+        json!(next.canonicalize().unwrap().to_str().unwrap())
+    );
+    assert!(
+        run.stdout()
+            .contains("\"event\":\"began-waiting-to-replace-itself\"")
+    );
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_program_waiting_to_replace_itself_starts_no_launcher_of_its_build() {
+    let mut run = Build {
+        check_interval: Some(1),
+        work_demand: 1,
+        ..Build::default()
+    }
+    .start("link-moved-quiet");
+    run.wait_for("a first probe", |log| count(log, "start demand") >= 1);
+    let next = Build::default().lay_down("link-moved-quiet-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+    // What was already started when the event was written may still be recorded.
+    thread::sleep(Duration::from_millis(500));
+    let before = run.log();
+
+    // Several probe intervals (one second each).
+    thread::sleep(Duration::from_millis(3500));
+
+    assert_eq!(run.log(), before);
+    assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
     fs::remove_dir_all(next).unwrap();
 }
