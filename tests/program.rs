@@ -352,6 +352,7 @@ impl Build {
                 "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
                 "gitConfig": git_config,
                 "lateMergeSweep": { "interval": 602, "timeLimit": 302 },
+                "nixProgram": program,
                 "pool": { "size": self.pool },
                 "probe": { "baseInterval": 1, "idleCeiling": 601, "timeLimit": 30 },
                 "runtime": "bwrap",

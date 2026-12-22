@@ -270,6 +270,53 @@ let
         "is not of type"
       ];
     };
+    nix-program-without-main-program = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          nixProgram = derivation { name = "nm"; builder = "/bin/sh"; system = "${system}"; };
+        }
+      '';
+      expect = [
+        "nixProgram"
+        "meta.mainProgram"
+      ];
+    };
+    nix-program-is-a-path = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; nixProgram = /bin/sh; }'';
+      expect = [
+        "nixProgram"
+        "is not of type"
+      ];
+    };
+    nix-program-is-a-relative-path-string = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; nixProgram = "bin/nix"; }'';
+      expect = [
+        "nixProgram"
+        "is not of type"
+      ];
+    };
+    nix-program-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; nixProgram = 3; }'';
+      expect = [
+        "nixProgram"
+        "is not of type"
+      ];
+    };
+    nix-program-set-on-a-project = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; nixProgram = 3; };
+        }
+      '';
+      expect = [
+        "projects.demo.nixProgram"
+        "does not exist"
+      ];
+    };
     bwrap-helper-without-main-program = {
       configuration = ''
         {
@@ -285,6 +332,40 @@ let
     };
     bwrap-helper-mistyped = {
       configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.helperPrograms = [ "passt" ]; }'';
+      expect = [
+        "runtimes.bwrap.helperPrograms"
+        "is not of type"
+      ];
+    };
+    bwrap-helper-main-program-not-a-file-name = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          runtimes.bwrap.helperPrograms = [ ((derivation { name = "nm"; builder = "/bin/sh"; system = "${system}"; }) // { meta.mainProgram = "../x"; }) ];
+        }
+      '';
+      expect = [
+        "runtimes.bwrap.helperPrograms"
+        "plain file name"
+      ];
+    };
+    bwrap-helper-path-value = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.helperPrograms = [ /bin/sh ]; }'';
+      expect = [
+        "runtimes.bwrap.helperPrograms"
+        "is not of type"
+      ];
+    };
+    bwrap-helper-relative-path-string = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.helperPrograms = [ "bin/pasta" ]; }'';
+      expect = [
+        "runtimes.bwrap.helperPrograms"
+        "is not of type"
+      ];
+    };
+    bwrap-helper-not-a-list = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.helperPrograms = 3; }'';
       expect = [
         "runtimes.bwrap.helperPrograms"
         "is not of type"
@@ -745,6 +826,11 @@ let
         "$(grep -o '/nix/store/[^ ]*/bin/spindrift' "$1/projects/demo/launcher")"
     }
   '';
+
+  customBwrap = pkgs.writeShellScriptBin "custom-bwrap" "exit 0";
+  # Written out of alphabetical order: the list keeps the order declared.
+  customHelperB = pkgs.writeShellScriptBin "custom-helper-b" "exit 0";
+  customHelperA = pkgs.writeShellScriptBin "custom-helper-a" "exit 0";
 in
 {
   configuration-builds =
@@ -755,6 +841,7 @@ in
         bubblewrap = pkgs.bubblewrap;
         passt = pkgs.passt;
         dash = pkgs.dash;
+        nix = pkgs.nix;
       }
       ''
         d=$configuration/description.json
@@ -792,6 +879,17 @@ in
           echo "description.json: the first helper '$pasta' is not Katabatic's pasta" >&2
           exit 1
         }
+        # The Nix program is the Box build's, so it is host-wide, alone in its
+        # directory, and Katabatic's own build.
+        nixProgram=$(jq -r .host.nixProgram "$d")
+        [ "$(basename "$nixProgram")" = nix ] && [ "$(ls "$(dirname "$nixProgram")")" = nix ] || {
+          echo "description.json: the Nix program '$nixProgram' is not alone in its directory" >&2
+          exit 1
+        }
+        [ "$(readlink -f "$nixProgram")" = "$(readlink -f "$nix/bin/nix")" ] || {
+          echo "description.json: the Nix program '$nixProgram' is not Katabatic's nix" >&2
+          exit 1
+        }
         # The launcher's pasta runs `sh` by bare name, so the shell is a helper
         # too, alone in its directory so nothing else lands on the search path.
         sh=$(jq -r '.projects.demo.helperPrograms[] | select(endswith("/bin/sh"))' "$d")
@@ -823,8 +921,7 @@ in
   # shell are absent; each program reaches the description under its own name.
   declared-programs-in-description =
     let
-      customBwrap = pkgs.writeShellScriptBin "custom-bwrap" "exit 0";
-      customHelper = pkgs.writeShellScriptBin "custom-helper" "exit 0";
+      customNix = pkgs.writeShellScriptBin "nix-wrapped" "exit 0";
       declared =
         (fixtures.mkConfigurationFlake {
           inherit system;
@@ -832,41 +929,70 @@ in
           projects.demo = mkDemo { };
           pool.size = 2;
           runtime = "bwrap";
+          hostSettings.nixProgram = customNix;
           hostSettings.runtimes.bwrap = {
             program = customBwrap;
-            helperPrograms = [ customHelper ];
+            helperPrograms = [
+              customHelperB
+              customHelperA
+            ];
           };
         }).packages.${system}.default;
     in
     pkgs.runCommand "declared-programs-in-description"
       {
         nativeBuildInputs = [ pkgs.jq ];
-        inherit declared customBwrap customHelper;
+        inherit
+          declared
+          customBwrap
+          customHelperA
+          customHelperB
+          customNix
+          ;
       }
       ''
         d=$declared/description.json
-        jq -e '.projects.demo.helperPrograms | length == 1' "$d" >/dev/null || {
-          echo "description.json: expected exactly the declared helper" >&2
+        jq -e '.projects.demo.helperPrograms | length == 2' "$d" >/dev/null || {
+          echo "description.json: expected exactly the two declared helpers" >&2
           jq .projects.demo.helperPrograms "$d" >&2
           exit 1
         }
         program=$(jq -r .projects.demo.runtimeProgram "$d")
-        helper=$(jq -r '.projects.demo.helperPrograms[0]' "$d")
-        # Each program is alone in its directory, under its own name.
-        [ "$(basename "$program")" = custom-bwrap ] && [ "$(ls "$(dirname "$program")")" = custom-bwrap ] || {
+        helperB=$(jq -r '.projects.demo.helperPrograms[0]' "$d")
+        helperA=$(jq -r '.projects.demo.helperPrograms[1]' "$d")
+        # Each program is alone in its directory. The bwrap and Nix programs
+        # are named `bwrap` and `nix` whatever their package calls them.
+        [ "$(basename "$program")" = bwrap ] && [ "$(ls "$(dirname "$program")")" = bwrap ] || {
           echo "the bwrap program '$program' is not alone in its directory" >&2
           exit 1
         }
-        [ "$(basename "$helper")" = custom-helper ] && [ "$(ls "$(dirname "$helper")")" = custom-helper ] || {
-          echo "the helper '$helper' is not alone in its directory" >&2
+        [ "$(basename "$helperB")" = custom-helper-b ] && [ "$(ls "$(dirname "$helperB")")" = custom-helper-b ] || {
+          echo "the helper '$helperB' is not alone in its directory" >&2
+          exit 1
+        }
+        [ "$(basename "$helperA")" = custom-helper-a ] && [ "$(ls "$(dirname "$helperA")")" = custom-helper-a ] || {
+          echo "the helper '$helperA' is not alone in its directory" >&2
           exit 1
         }
         [ "$(readlink -f "$program")" = "$customBwrap/bin/custom-bwrap" ] || {
           echo "the bwrap program is not the declared one" >&2
           exit 1
         }
-        [ "$(readlink -f "$helper")" = "$customHelper/bin/custom-helper" ] || {
-          echo "the helper is not the declared one" >&2
+        [ "$(readlink -f "$helperB")" = "$customHelperB/bin/custom-helper-b" ] || {
+          echo "the first helper is not the declared one" >&2
+          exit 1
+        }
+        [ "$(readlink -f "$helperA")" = "$customHelperA/bin/custom-helper-a" ] || {
+          echo "the second helper is not the declared one" >&2
+          exit 1
+        }
+        nixProgram=$(jq -r .host.nixProgram "$d")
+        [ "$(basename "$nixProgram")" = nix ] && [ "$(ls "$(dirname "$nixProgram")")" = nix ] || {
+          echo "the Nix program '$nixProgram' is not alone in its directory" >&2
+          exit 1
+        }
+        [ "$(readlink -f "$nixProgram")" = "$customNix/bin/nix-wrapped" ] || {
+          echo "the Nix program is not the declared one" >&2
           exit 1
         }
         touch $out
@@ -955,7 +1081,7 @@ in
         inherit configuration;
       }
       ''
-        jq -e '.host | del(.pool, .runtime, .gitConfig) == {
+        jq -e '.host | del(.pool, .runtime, .gitConfig, .nixProgram) == {
           probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 120},
           backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
           lateMergeSweep: {interval: 600, timeLimit: 300},
@@ -1114,7 +1240,7 @@ in
         inherit tuned;
       }
       ''
-        jq -e '.host | del(.pool, .runtime, .gitConfig) == {
+        jq -e '.host | del(.pool, .runtime, .gitConfig, .nixProgram) == {
           probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 90},
           backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
           lateMergeSweep: {interval: 600, timeLimit: 300},
@@ -1332,16 +1458,40 @@ in
   # stands in for the final exec, so the real wrapper script runs and we see the
   # PATH it would hand to the launcher.
   runner-programs-come-from-katabatic =
+    let
+      declaredPasta = pkgs.writeShellScriptBin "pasta" "exit 0";
+      declared =
+        (fixtures.mkConfigurationFlake {
+          inherit system;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+          hostSettings.runtimes.bwrap = {
+            program = customBwrap;
+            helperPrograms = [
+              declaredPasta
+              customHelperA
+            ];
+          };
+        }).packages.${system}.default;
+    in
     pkgs.runCommand "runner-programs-come-from-katabatic"
       {
         nativeBuildInputs = [ pkgs.jq ];
         inherit configuration;
         bubblewrap = pkgs.bubblewrap;
         passt = pkgs.passt;
+        inherit
+          declared
+          customBwrap
+          customHelperA
+          declaredPasta
+          ;
       }
       ''
         mkdir hostile empty
-        for p in bwrap pasta sh; do
+        for p in bwrap pasta sh custom-helper-a; do
           printf '#!/bin/sh\nexit 0\n' > hostile/$p
           chmod +x hostile/$p
         done
@@ -1350,6 +1500,8 @@ in
           echo "bwrap=$(command -v bwrap)"
           echo "pasta=$(command -v pasta)"
           echo "sh=$(command -v sh)"
+          echo "nix=$(command -v nix)"
+          echo "helper=$(command -v custom-helper-a)"
           exit 0
         }
         PROBE
@@ -1374,6 +1526,28 @@ in
         echo "$alone"
         [ "$(echo "$alone" | sed -n 's/^sh=//p')" = "$sh" ] || {
           echo "the launcher's own search path has no Katabatic sh" >&2
+          exit 1
+        }
+        # The Nix program is the Box build's alone, so no launcher's search path holds a nix.
+        [ -z "$(echo "$alone" | sed -n 's/^nix=//p')" ] || {
+          echo "the launcher's own search path holds a nix" >&2
+          exit 1
+        }
+        # A declared bwrap program and helper list are what the launcher finds
+        # in place of the defaults, whatever the declared packages are called.
+        seen=$(env PATH="$PWD/hostile:$PATH" BASH_ENV="$PWD/probe.sh" "$declared/projects/demo/launcher")
+        echo "$seen"
+        for want in bwrap=$customBwrap/bin/custom-bwrap pasta=$declaredPasta/bin/pasta helper=$customHelperA/bin/custom-helper-a; do
+          [ "$(readlink -f "$(echo "$seen" | sed -n "s/^''${want%%=*}=//p")")" = "$(readlink -f "''${want#*=}")" ] || {
+            echo "the launcher would not run the declared ''${want%%=*}" >&2
+            exit 1
+          }
+        done
+        # The declared list omits the default shell, so none is added.
+        alone=$(env PATH="$PWD/empty" BASH_ENV="$PWD/probe.sh" "$declared/projects/demo/launcher")
+        echo "$alone"
+        [ -z "$(echo "$alone" | sed -n 's/^sh=//p')" ] || {
+          echo "the launcher's own search path holds a sh the declared list omits" >&2
           exit 1
         }
         touch $out

@@ -22,6 +22,8 @@ pub struct Description {
     pub katabatic: PathBuf,
     /// The git configuration file in the build result, which every launcher reads in place of git's own.
     pub git_config: PathBuf,
+    /// The `nix` a Box build runs; never on a launcher's search path.
+    pub nix_program: PathBuf,
     /// Absent when the Configuration flake was built from a dirty tree.
     pub revision: Option<String>,
     /// The host-wide Secrets file, offered to every Project; absent when the Configuration names none.
@@ -107,6 +109,7 @@ struct RawHost {
     child: RawChild,
     git_config: PathBuf,
     late_merge_sweep: RawLateMergeSweep,
+    nix_program: PathBuf,
     pool: RawPool,
     probe: RawProbe,
     runtime: String,
@@ -219,6 +222,7 @@ pub fn read(path: &Path) -> Result<Description, Error> {
             .map_err(|why| fail(Cause::Invalid(format!("project {name:?}: {why}"))))?;
     }
     program("katabatic", &raw.katabatic).map_err(|why| fail(Cause::Invalid(why)))?;
+    program("nixProgram", &raw.host.nix_program).map_err(|why| fail(Cause::Invalid(why)))?;
     if let Some(file) = raw.host.secrets_file.as_ref().filter(|f| !f.is_absolute()) {
         return Err(fail(Cause::Invalid(format!(
             "secretsFile must be an absolute path, not {file:?}"
@@ -242,6 +246,7 @@ pub fn read(path: &Path) -> Result<Description, Error> {
         spindrift_version: raw.spindrift_version,
         katabatic: raw.katabatic,
         git_config: raw.host.git_config,
+        nix_program: raw.host.nix_program,
         revision: raw.revision,
         secrets_file: raw.host.secrets_file,
         projects,

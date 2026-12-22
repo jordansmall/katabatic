@@ -33,7 +33,11 @@ let
           # drvPaths, not the packages: a deep walk of a package is not cheap.
           # Reading them is what runs the options' type checks.
           (map (p: p.drvPath) (
-            [ evaluated.config.runtimes.bwrap.program ] ++ evaluated.config.runtimes.bwrap.helperPrograms
+            [
+              evaluated.config.runtimes.bwrap.program
+              evaluated.config.nixProgram
+            ]
+            ++ evaluated.config.runtimes.bwrap.helperPrograms
           ))
           evaluated.config.probe
           evaluated.config.backingOff
@@ -97,20 +101,23 @@ let
       route = settings.ISSUE_ROUTE;
     };
 
-  # A directory holding only the package's main program, under that name: the
+  # A directory holding one program of a package, linked under `name`: the
   # package's own bin/ would put its other programs (dash's, coreutils') on the
   # launcher's search path. These are what `runtimeInputs` below puts on PATH.
   programDir =
-    pkg:
-    pkgs.runCommand "katabatic-program-${lib.strings.sanitizeDerivationName pkg.meta.mainProgram}" { }
-      ''
-        mkdir -p $out/bin
-        ln -s ${lib.getExe pkg} $out/bin/${lib.escapeShellArg pkg.meta.mainProgram}
-      '';
+    name: pkg:
+    pkgs.runCommand "katabatic-program-${lib.strings.sanitizeDerivationName name}" { } ''
+      mkdir -p $out/bin
+      ln -s ${lib.escapeShellArg (lib.getExe pkg)} $out/bin/${lib.escapeShellArg name}
+    '';
   # Executables, not directories.
-  programPath = pkg: "${programDir pkg}/bin/${pkg.meta.mainProgram}";
-  runtimeProgram = programPath config.runtimes.bwrap.program;
-  helperPrograms = map programPath config.runtimes.bwrap.helperPrograms;
+  programPath = name: pkg: "${programDir name pkg}/bin/${name}";
+  # spindrift runs `bwrap` by bare name and a Box build runs `nix`, whatever
+  # the declared packages call their main programs; a helper is reached by
+  # its own main program's name.
+  runtimeProgram = programPath "bwrap" config.runtimes.bwrap.program;
+  helperPrograms = map (pkg: programPath pkg.meta.mainProgram pkg) config.runtimes.bwrap.helperPrograms;
+  nixProgram = programPath "nix" config.nixProgram;
 
   # One sentence for every Project failure, so an operator always gets the
   # same ways through without reading Katabatic's source.
@@ -173,9 +180,10 @@ let
       # PATH, so a host's own `bwrap` would otherwise run unconfined.
       launcher = pkgs.writeShellApplication {
         name = "launcher";
-        runtimeInputs = map programDir (
-          [ config.runtimes.bwrap.program ] ++ config.runtimes.bwrap.helperPrograms
-        );
+        runtimeInputs = [
+          (programDir "bwrap" config.runtimes.bwrap.program)
+        ]
+        ++ map (pkg: programDir pkg.meta.mainProgram pkg) config.runtimes.bwrap.helperPrograms;
         text = ''
           exec ${harness.spindrift}/bin/spindrift "$@"
         '';
@@ -238,6 +246,7 @@ let
     host = {
       pool.size = config.pool.size;
       gitConfig = "${gitConfig}";
+      inherit nixProgram;
       inherit (config)
         runtime
         probe

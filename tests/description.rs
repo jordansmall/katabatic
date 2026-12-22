@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::{description, launch};
+use katabatic::{demand, description, launch};
 use serde_json::Value;
 
 const FIXTURE: &str = "tests/fixtures/description.json";
@@ -131,17 +131,54 @@ fn stand_in() -> PathBuf {
     path
 }
 
-#[test]
-fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
-    let root = unique_dir("description-start");
+/// The fixture with the stand-in as its launcher, written under `root` and read back.
+fn stand_in_description(root: &Path) -> description::Description {
     let mut text: Value = serde_json::from_slice(&fs::read(fixture()).unwrap()).unwrap();
     text["projects"]["demo"]["launcher"] = stand_in().to_str().unwrap().into();
     let build = root.join("build");
     fs::create_dir_all(&build).unwrap();
     let path = build.join("description.json");
     fs::write(&path, serde_json::to_vec(&text).unwrap()).unwrap();
+    description::read(&path).unwrap()
+}
 
-    let description = description::read(&path).unwrap();
+#[test]
+fn a_probe_from_what_the_reader_hands_out_has_no_nix_program_on_its_search_path() {
+    let root = unique_dir("description-probe");
+    let description = stand_in_description(&root);
+    let mut host = description.launch_host(root.join("state"));
+    let secrets = root.join("secrets");
+    fs::write(&secrets, "ANTHROPIC_API_KEY=a\nGH_TOKEN=d\n").unwrap();
+    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o600)).unwrap();
+    host.secrets_file = Some(secrets);
+    let record = root.join("record.json");
+    host.extra_vars
+        .insert("STAND_IN_RECORD".into(), record.display().to_string());
+    host.extra_vars.insert(
+        "STAND_IN_STDOUT".into(),
+        r#"{"v":1,"kinds":{"work":{"ready":0},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#.into(),
+    );
+    let (tx, rx) = mpsc::channel();
+    demand::Prober::new()
+        .probe(
+            &host,
+            &description.projects[0].launch_project(),
+            Duration::from_secs(30),
+            tx,
+        )
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let record: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+
+    let path = record["env"]["PATH"].as_str().unwrap();
+    let nix_dir = description.nix_program.parent().unwrap();
+    assert!(!path.contains(nix_dir.to_str().unwrap()), "{path}");
+}
+
+#[test]
+fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
+    let root = unique_dir("description-start");
+    let description = stand_in_description(&root);
     let mut host = description.launch_host(root.join("state"));
     let project = description.projects[0].launch_project();
     // Secrets files are the operator's to supply; the Project declares three names in two rules.
@@ -188,6 +225,8 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
     assert_eq!(record["env"]["GH_TOKEN"], "d");
     assert!(record["env"].get("UNDECLARED").is_none());
     assert!(record["env"].get("FORGEJO_TOKEN").is_none());
+    let nix_dir = description.nix_program.parent().unwrap();
+    assert!(!path.contains(nix_dir.to_str().unwrap()), "{path}");
     assert_eq!(
         path,
         "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin:\
@@ -469,4 +508,35 @@ fn a_relative_git_config_is_refused_naming_the_build_and_the_setting() {
         message.contains("gitConfig must be an absolute path"),
         "{message}"
     );
+}
+
+#[test]
+fn reading_the_fixture_hands_out_the_nix_program() {
+    let description = description::read(&fixture()).unwrap();
+
+    assert_eq!(
+        description.nix_program,
+        Path::new("/nix/store/00000000000000000000000000000000-katabatic-program-nix/bin/nix")
+    );
+}
+
+#[test]
+fn a_nix_program_launch_could_not_put_on_the_path_is_refused_naming_it() {
+    for bad in ["bin/nix", "/", "/opt/a:b/nix"] {
+        let text = fixture_with(|d| d["host"]["nixProgram"] = bad.into());
+        let (build, message) = refused("bad-nix-program", &text);
+
+        assert!(message.contains(&build.display().to_string()), "{message}");
+        assert!(message.contains("nixProgram"), "{bad}: {message}");
+    }
+}
+
+#[test]
+fn a_description_without_a_nix_program_is_refused_naming_it() {
+    let text = fixture_with(|d| {
+        d["host"].as_object_mut().unwrap().remove("nixProgram");
+    });
+    let (_, message) = refused("no-nix-program", &text);
+
+    assert!(message.contains("nixProgram"), "{message}");
 }
