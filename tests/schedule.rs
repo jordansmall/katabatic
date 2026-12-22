@@ -713,7 +713,8 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             foreign_claims: vec![],
             foreign_claim_hold: None,
             stranded_claims: vec![],
-            next_probe: None
+            next_probe: None,
+            probe_interval: None
         })
     );
 
@@ -3207,4 +3208,20 @@ fn an_idle_ceiling_shorter_than_the_base_interval_is_taken_as_the_base() {
     let gaps = next_probes_after_idle_readings(&mut core, 4);
 
     assert_eq!(gaps, [60, 60, 60, 60].map(secs).to_vec());
+}
+
+#[test]
+fn the_status_shows_the_probe_interval_in_force() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let interval = |core: &Core| core.status("alpha").unwrap().probe_interval;
+    assert_eq!(interval(&core), Some(secs(60)));
+
+    core.handle(reading("alpha", secs(1), 0));
+    assert_eq!(interval(&core), Some(secs(60)));
+
+    core.handle(reading("alpha", secs(61), 0));
+    assert_eq!(interval(&core), Some(secs(120)));
+
+    core.handle(reading("alpha", secs(181), 1));
+    assert_eq!(interval(&core), Some(secs(60)));
 }

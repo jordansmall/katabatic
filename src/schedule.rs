@@ -122,6 +122,10 @@ pub struct ProjectStatus {
     pub stranded_claims: Vec<StrandedClaim>,
     /// `None` before the first reading, while a probe is in flight, or while the Project is disabled.
     pub next_probe: Option<Duration>,
+    /// The interval in force: the gap the latest reading timed, or the base since a
+    /// reset. A probe already set may stay due on an older, shorter gap. `None`
+    /// while the Project is disabled.
+    pub probe_interval: Option<Duration>,
 }
 
 pub enum Event {
@@ -249,8 +253,14 @@ struct ProjectState {
     work: usize,
     read_at: Duration,
     next_probe: Option<Duration>,
-    /// The gap the next empty reading puts before the next probe.
+    /// The interval in force: the gap the latest reading timed, or the base since a
+    /// reset. A probe already set may stay due on an older, shorter gap.
     interval: Duration,
+    /// The last reading was empty and nothing has reset `interval` since, so the
+    /// next empty reading doubles it.
+    growing: bool,
+    /// `None` means the host's ceiling applies; an own value is taken only when
+    /// longer.
     idle_ceiling: Option<Duration>,
     stranded: BTreeSet<(String, Kind)>,
 }
@@ -316,7 +326,8 @@ impl Core {
     }
 
     /// Probes each enabled Project not yet known, once however often it is listed.
-    /// A known Project only has its Code Forge flag refreshed.
+    /// A known Project only has its Code Forge flag, weight and idle ceiling
+    /// refreshed.
     fn enable(&mut self, projects: &[ProjectConfig], at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
         for p in projects.iter().filter(|p| p.enabled) {
@@ -383,15 +394,16 @@ impl Core {
                     .idle_ceiling
                     .map_or(self.idle_ceiling, |own| own.max(self.idle_ceiling))
                     .max(self.base_interval);
-                let idle = demand.recover + demand.research + demand.work == 0;
-                let next = if idle {
-                    let wait = state.interval;
-                    state.interval = wait.saturating_mul(2).min(ceiling);
-                    at.saturating_add(wait)
+                if demand.recover == 0 && demand.research == 0 && demand.work == 0 {
+                    if state.growing {
+                        state.interval = state.interval.saturating_mul(2).min(ceiling);
+                    }
+                    state.growing = true;
                 } else {
                     state.interval = self.base_interval;
-                    at.saturating_add(self.base_interval)
-                };
+                    state.growing = false;
+                }
+                let next = at.saturating_add(state.interval);
                 state.recover = demand.recover;
                 state.research = demand.research;
                 state.work = demand.work;
@@ -630,6 +642,7 @@ impl Core {
                     .collect()
             }),
             next_probe: state.and_then(|s| s.next_probe),
+            probe_interval: state.map(|s| s.interval),
         })
     }
 
