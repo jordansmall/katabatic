@@ -221,3 +221,80 @@ fn concurrent_applies_to_one_state_root_all_succeed() {
 
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+#[test]
+fn a_builds_own_program_applies_exactly_as_the_bare_program_does() {
+    let build = valid_build("own-program");
+    let bare_root = scratch_dir("own-program-bare").join("state");
+    let own_root = scratch_dir("own-program-own").join("state");
+
+    let bare = apply(&build, &bare_root);
+    let own = Command::new(build.join("bin/katabatic"))
+        .arg("apply")
+        .arg(&build)
+        .arg("--state-root")
+        .arg(&own_root)
+        .output()
+        .unwrap();
+
+    assert_eq!(bare.status.code(), Some(0), "{bare:?}");
+    assert_eq!(own.status.code(), bare.status.code(), "{own:?}");
+    let same_root = |text: String, root: &Path| text.replace(root.to_str().unwrap(), "<root>");
+    assert_eq!(
+        same_root(stdout(&own), &own_root),
+        same_root(stdout(&bare), &bare_root)
+    );
+    assert_eq!(own.stderr, bare.stderr);
+    assert_eq!(link(&own_root), Some(build.canonicalize().unwrap()));
+}
+
+#[test]
+fn a_builds_own_program_fails_exactly_as_the_bare_program_does() {
+    let build = valid_build("own-program-failure");
+    let program = build.join("bin/katabatic");
+    let empty = scratch_dir("own-program-failure-empty");
+    let bare_root = scratch_dir("own-program-failure-bare").join("state");
+    let own_root = scratch_dir("own-program-failure-own").join("state");
+
+    let bare = apply(&empty, &bare_root);
+    let own = Command::new(&program)
+        .arg("apply")
+        .arg(&empty)
+        .arg("--state-root")
+        .arg(&own_root)
+        .output()
+        .unwrap();
+
+    assert_eq!(bare.status.code(), Some(1), "{bare:?}");
+    assert_eq!(own.status.code(), bare.status.code(), "{own:?}");
+    let same_root = |text: String, root: &Path| text.replace(root.to_str().unwrap(), "<root>");
+    assert_eq!(
+        same_root(stdout(&own), &own_root),
+        same_root(stdout(&bare), &bare_root)
+    );
+    let stderr = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(
+        same_root(stderr(&own), &own_root),
+        same_root(stderr(&bare), &bare_root)
+    );
+    assert_eq!(link(&own_root), None);
+    assert_eq!(link(&bare_root), None);
+
+    let bare_usage = Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .arg("apply")
+        .output()
+        .unwrap();
+    let own_usage = Command::new(&program).arg("apply").output().unwrap();
+    assert_eq!(bare_usage.status.code(), Some(2), "{bare_usage:?}");
+    assert_eq!(own_usage.status.code(), Some(2), "{own_usage:?}");
+    assert_eq!(own_usage.stderr, bare_usage.stderr);
+
+    for dir in [
+        build.as_path(),
+        &empty,
+        bare_root.parent().unwrap(),
+        own_root.parent().unwrap(),
+    ] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
