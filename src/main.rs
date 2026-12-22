@@ -116,7 +116,7 @@ fn run(path: &Path, setting: Option<&Path>) -> Result<(), String> {
 /// Makes `build` the Applied build of the State root, once the build has vouched for itself.
 /// Nothing is created or changed before the self-check passes.
 fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
-    let _root = state_root::from_env(setting).map_err(|e| e.to_string())?;
+    let root = state_root::from_env(setting).map_err(|e| e.to_string())?;
     let build = given
         .canonicalize()
         .ok()
@@ -127,7 +127,71 @@ fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
             given.display()
         ));
     };
-    self_check(&build)
+    self_check(&build)?;
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("cannot create the State root {}: {e}", root.display()))?;
+    // Through the link itself: its target may be relative to the State root.
+    if root
+        .join(state_root::APPLIED)
+        .canonicalize()
+        .ok()
+        .as_deref()
+        == Some(build.as_path())
+    {
+        println!(
+            "{} is already the Applied build at {}: nothing changed",
+            build.display(),
+            root.display()
+        );
+        return Ok(());
+    }
+    move_link(&root, &build)?;
+    // Slice 3 registers the link with the garbage collector here, once it has moved.
+
+    // Only asked, never locked: a running Katabatic keeps its lock and is told nothing.
+    let running = lock::holder(&root).map_err(|e| {
+        format!(
+            "cannot tell whether a Katabatic is running at {}: {e}",
+            root.display()
+        )
+    })?;
+    match running {
+        None => println!(
+            "Applied {} at {}; nothing is running: the next start runs it",
+            build.display(),
+            root.display()
+        ),
+        Some(0) => println!(
+            "Applied {} at {}; Katabatic is running in a process outside this PID namespace",
+            build.display(),
+            root.display()
+        ),
+        Some(pid) => println!(
+            "Applied {} at {}; Katabatic is running as process {pid}",
+            build.display(),
+            root.display()
+        ),
+    }
+    Ok(())
+}
+
+/// Points the State root's link at `build`. The new link is made beside the old one and renamed
+/// over it, so a crash leaves the old build Applied or the new one, never neither.
+fn move_link(root: &Path, build: &Path) -> Result<(), String> {
+    let link = root.join(state_root::APPLIED);
+    // Per process, so Applies running at once do not rename each other's new link into place.
+    let beside = root.join(format!(
+        "{}.new.{}",
+        state_root::APPLIED,
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&beside);
+    std::os::unix::fs::symlink(build, &beside)
+        .and_then(|()| std::fs::rename(&beside, &link))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&beside);
+            format!("cannot make {} the Applied build: {e}", build.display())
+        })
 }
 
 /// Runs the build's own program with no arguments, which reads its description and does nothing
