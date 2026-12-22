@@ -185,6 +185,15 @@ in
             type = flakeInput;
             description = "The Consumer flake input. Its `rev` is the Project's Pin.";
           };
+          options.enabled = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = ''
+              Whether the Project is evaluated, built and checked. A disabled
+              Project's Consumer flake is never read; the description lists it
+              by name as disabled.
+            '';
+          };
         }
       );
       default = { };

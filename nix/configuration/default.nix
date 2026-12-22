@@ -232,7 +232,11 @@ let
       launcher = "${launcher}/bin/launcher";
     };
 
-  projects = lib.mapAttrs projectOf config.projects;
+  # A disabled Project is filtered out before `projectOf`, so its Consumer
+  # flake is never forced.
+  enabledProjects = lib.filterAttrs (_: p: p.enabled) config.projects;
+  disabledNames = builtins.attrNames (lib.filterAttrs (_: p: !p.enabled) config.projects);
+  projects = lib.mapAttrs projectOf enabledProjects;
 
   # A store path of its own, not a file under the result: the description
   # names it, and the description cannot name the result it is written into.
@@ -276,7 +280,10 @@ let
       issueTracker = issueTrackerOf p.settings;
       inherit (config) runtime;
       inherit spindriftVersion runtimeProgram helperPrograms;
-    }) projects;
+    }) projects
+    // lib.genAttrs disabledNames (_: {
+      enabled = false;
+    });
   };
 
   # `unsafeDiscardOutputDependency` keeps the .drv alive in the result's
