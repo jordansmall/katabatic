@@ -3230,6 +3230,49 @@ fn starts_on_a_reading_older_than_the_exit(label: &str, code: &str, expected: us
 }
 
 #[test]
+fn a_child_waiting_out_a_limit_has_an_event_when_the_wait_begins_and_one_when_it_ends() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let limit_wait = r#"{"v":1,"event":"limit_wait","reset_at":"2026-03-14T12:30:00Z"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n{limit_wait}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{claim}\n{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("limit-wait-events");
+    let began = &run.wait_for_event("waiting-out-a-limit")[0];
+
+    assert_eq!(began["issue"], "1", "{began:?}");
+    assert_eq!(began["reset"], "2026-03-14T12:30:00Z", "{began:?}");
+    assert!(run.events_named("waiting-out-a-limit-ended").is_empty());
+
+    fs::write(run.root.join("release"), "").unwrap();
+    let ended = &run.wait_for_event("waiting-out-a-limit-ended")[0];
+
+    assert_eq!(ended["issue"], "1", "{ended:?}");
+    assert_eq!(ended["child"], began["child"], "{ended:?}");
+    let names: Vec<String> = run
+        .events()
+        .iter()
+        .map(|e| e["event"].as_str().unwrap().to_string())
+        .filter(|name| name.starts_with("waiting-out") || name == "child-claimed")
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "child-claimed",
+            "waiting-out-a-limit",
+            "waiting-out-a-limit-ended"
+        ]
+    );
+}
+
+#[test]
 fn a_child_that_found_nothing_to_do_is_not_followed_by_another_of_its_kind_on_a_stale_reading() {
     assert_eq!(
         starts_on_a_reading_older_than_the_exit("nothing-to-do", "2", 1),

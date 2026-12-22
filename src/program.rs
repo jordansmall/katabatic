@@ -1594,6 +1594,37 @@ impl Edge {
         });
     }
 
+    fn wait_began(&mut self, project: &str, slot: u32, reset: Option<String>) {
+        let Some((child, issue)) = self.claimed_child(project, slot) else {
+            return;
+        };
+        self.emit(&events::Event::WaitingOutALimit {
+            project: project.to_string(),
+            slot,
+            child,
+            issue,
+            reset,
+        });
+    }
+
+    fn wait_ended(&mut self, project: &str, slot: u32) {
+        let Some((child, issue)) = self.claimed_child(project, slot) else {
+            return;
+        };
+        self.emit(&events::Event::WaitingOutALimitEnded {
+            project: project.to_string(),
+            slot,
+            child,
+            issue,
+        });
+    }
+
+    /// The id and issue of the live Child in `slot`; one that has claimed nothing has no issue.
+    fn claimed_child(&self, project: &str, slot: u32) -> Option<(u64, String)> {
+        let live = self.live.get(&(project.to_string(), slot))?;
+        Some((live.child.0, live.issue.clone()?))
+    }
+
     /// What a Child reported that changes neither its claim nor its outcome.
     fn reported(&mut self, project: &str, slot: u32, event: report::Event) {
         match event {
@@ -1810,8 +1841,19 @@ impl Edge {
                 Vec::new()
             }
             Message::Flush => Vec::new(),
-            // The core does not act on a wait yet.
-            Message::WaitBegan { .. } | Message::WaitEnded { .. } => Vec::new(),
+            // Only reported: the core is not told of a wait.
+            Message::WaitBegan {
+                project,
+                slot,
+                reset_at,
+            } => {
+                self.wait_began(&project, slot, reset_at);
+                Vec::new()
+            }
+            Message::WaitEnded { project, slot } => {
+                self.wait_ended(&project, slot);
+                Vec::new()
+            }
             Message::Event {
                 project,
                 slot,

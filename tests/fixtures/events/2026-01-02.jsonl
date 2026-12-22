@@ -24,4 +24,7 @@
 {"schema":1,"at":"2026-01-02T03:04:28Z","event":"late-merge-recorded","project":"demo","issue":"12"}
 {"schema":1,"at":"2026-01-02T03:04:29Z","event":"sweep-failed","project":"demo","output":"/var/lib/katabatic/projects/demo/katabatic-late-merge-sweep-1-0.log"}
 {"schema":1,"at":"2026-01-02T03:04:30Z","event":"sweep-recovered","project":"demo"}
-{"schema":1,"at":"2026-01-02T03:04:31Z","event":"stopping"}
+{"schema":1,"at":"2026-01-02T03:04:31Z","event":"waiting-out-a-limit","project":"demo","slot":1,"child":7,"issue":"152","reset":"2026-01-02T04:00:00Z"}
+{"schema":1,"at":"2026-01-02T03:04:32Z","event":"waiting-out-a-limit","project":"demo","slot":2,"child":9,"issue":"153"}
+{"schema":1,"at":"2026-01-02T03:04:33Z","event":"waiting-out-a-limit-ended","project":"demo","slot":1,"child":7,"issue":"152"}
+{"schema":1,"at":"2026-01-02T03:04:34Z","event":"stopping"}
