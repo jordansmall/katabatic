@@ -230,7 +230,8 @@ is decoded from the last line of it that parses as a record, so noise beside
 the record is harmless. Only
 record version 1 is read, as pinned against spindrift `dda6afe9`. The file is
 removed after a `Counts` reading. Every other reading with a file names it in
-`output` and leaves it in place; `Held` has no file because nothing started.
+`output` and leaves it in place; a repeated failure or refusal writes no event,
+so its file is named by none. `Held` has no file because nothing started.
 
 A probe is single-flight per Project: while one runs, `probe` returns
 `Probe::AlreadyRunning`, starts no launcher and sends no reading, and the
@@ -953,10 +954,8 @@ runs it. `src/program.rs` is the edge around the scheduling core.
   credential value is written: a Hold names variables, files and line numbers
   only.
 - `katabatic: ...` lines on stderr are not events.
-- Each event is written once, when it happens, with these exceptions:
-  `demand-changed`, `probe-failed` and `probe-rate-limited` are written once
-  per probe that gave that answer, not only when the answer differs from the
-  last.
+- Each event is written once, when it happens. The probe events write a
+  change, per Project, not every probe: see the note on them below.
 
 | Event | Fields | When |
 | ----- | ------ | ---- |
@@ -972,9 +971,10 @@ runs it. `src/program.rs` is the edge around the scheduling core.
 | `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`), `issues`? | a Hold ended; `issues` is sent for a Foreign claim only |
 | `foreign-claims-changed` | `project`, `issues` | the Foreign claims changed while the Project stays Held for them |
 | `pool-resized` | `from`, `to` | the Pool size changed |
-| `demand-changed` | `project`, `research`, `work`, `recover` | a probe read the Project's Demand |
-| `probe-failed` | `project`, `cause` (`exited`, `timed-out`, `undecodable`), `code`?, `signal`?, `class`?, `message`?, `timeLimitSeconds`?, `output`? | a probe got no answer; `output` is the file that kept what it printed |
-| `probe-rate-limited` | `project`, `reset`? (RFC 3339), `output` | a probe was refused for the rate limit; `reset` is when it lifts |
+| `demand-changed` | `project`, `research`, `work`, `recover` | a probe read counts that differ per kind from the last reading's, or the first reading since the program started |
+| `probe-failed` | `project`, `cause` (`exited`, `timed-out`, `undecodable`), `code`?, `signal`?, `class`?, `message`?, `timeLimitSeconds`?, `output`? | a probe got no answer when none failed since the last answer, or as the first probe since the program started; `output` is the file that kept what it printed |
+| `probe-rate-limited` | `project`, `reset`? (RFC 3339), `output` | a probe was refused for the rate limit after something other than a refusal; `reset` is when it lifts |
+| `probe-recovered` | `project` | a probe answered after a failure, whatever came between |
 | `stopping` | none | the first request to stop |
 
 - `?` marks an optional field. `slot` and `child` are numbers; `issue` is the
@@ -1001,10 +1001,24 @@ runs it. `src/program.rs` is the edge around the scheduling core.
 - On `probe-failed`, `class` and `message` are present only when the probe
   exited and its output held a record with an `error`; they are the launcher's
   words, clipped to 4096 bytes. A probe that left no such record has neither.
+- Probe events: per Project the program keeps the last reading's counts,
+  whether a failure has gone unanswered, and whether the last probe was
+  refused. `demand-changed` is written when the counts differ from the last
+  reading's, and for the first reading after the program starts.
+  `probe-failed` is written when a probe fails and no failure has been
+  written since the last answer, or as the first probe; a failure that
+  follows a failure writes nothing, but its `output` file is still kept. A
+  refusal neither starts nor ends a failing period. `probe-rate-limited` is
+  written when a refusal follows anything but a refusal; a repeated refusal
+  writes nothing and keeps its file. The first answer after a `probe-failed`
+  writes `probe-recovered`, whatever came between. That one probe then also
+  writes `demand-changed`, after `probe-recovered`, when its counts differ
+  from the last reading's or it is the first reading since start. A `Held`
+  reading changes none of this.
 - `box-started` is written for each Box: the first at the claim, from the
   Claimed message, and later ones as the Child reports them.
 - Other failures go to stderr as `katabatic: ...` lines; a failed probe is a
-  `probe-failed` event.
+  `probe-failed` event, unless the last probe failed too.
 - A Child's `Started`, `Claimed` and `Ended` become the core's `ChildStarted`,
   `ChildClaimed` and `ChildEnded`. A start refused for credentials becomes
   `Held`, then `ChildNotStarted`; an io error starting a Child becomes
