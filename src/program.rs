@@ -108,6 +108,10 @@ struct Edge {
     base_interval: Duration,
     probe_time_limit: Duration,
     origin: Instant,
+    /// Each Project's `next_trial` as a stamp, with the core time it was made for. The stamp is
+    /// fixed when `next_trial` changes, not recomputed per pass: a stamp from the wall clock
+    /// would differ every pass, and the status file would be rewritten every time.
+    next_trial_stamps: HashMap<String, (Duration, String)>,
     inputs: Sender<Input>,
     messages: Sender<Message>,
     readings: Sender<Reading>,
@@ -367,6 +371,7 @@ pub fn run(
         base_interval: settings.probe_base_interval,
         probe_time_limit: settings.probe_time_limit,
         origin,
+        next_trial_stamps: HashMap::new(),
         inputs,
         messages,
         readings,
@@ -2160,13 +2165,23 @@ impl Edge {
                 .iter()
                 .map(|name| {
                     let build = self.builds.get(name);
+                    let scheduled = core.status(name);
                     let running = self.live.keys().filter(|(p, _)| p == name).count();
                     status::ProjectStatus {
                         name: name.clone(),
                         enabled: build.is_some(),
                         held: self.held_causes(core, name),
                         probe_failed: self.failing.contains(name),
-                        sweep_failing: core.status(name).is_some_and(|s| s.sweep_failing),
+                        sweep_failing: scheduled.as_ref().is_some_and(|s| s.sweep_failing),
+                        backing_off: scheduled.and_then(|s| {
+                            s.backing_off.then(|| status::BackingOffStatus {
+                                failures: s.failures,
+                                next_trial: s
+                                    .next_trial
+                                    .and_then(|_| self.next_trial_stamps.get(name))
+                                    .map(|(_, stamp)| stamp.clone()),
+                            })
+                        }),
                         running: running as u64,
                         older_build_children: self.older_build_children(name, &applied_build),
                         demand: self.demand_readings(name),
@@ -2255,9 +2270,28 @@ impl Edge {
             .collect()
     }
 
+    /// Stamps each `next_trial` once, when it appears or changes, and drops the stamp of a
+    /// Project that has none.
+    fn refresh_next_trial_stamps(&mut self, core: &Core) {
+        let at = self.origin.elapsed();
+        let now = SystemTime::now();
+        let mut old = std::mem::take(&mut self.next_trial_stamps);
+        for name in &self.project_names {
+            let Some(due) = core.status(name).and_then(|s| s.next_trial) else {
+                continue;
+            };
+            let stamp = match old.remove(name) {
+                Some((stamped, stamp)) if stamped == due => stamp,
+                _ => rfc3339(on_wall_clock(due, at, now)).unwrap_or_default(),
+            };
+            self.next_trial_stamps.insert(name.clone(), (due, stamp));
+        }
+    }
+
     /// Replaces the status file if what it shows has changed; a failure is reported and the
     /// program goes on, as for the Events file.
     fn write_status(&mut self, core: &Core) {
+        self.refresh_next_trial_stamps(core);
         let status = self.status(core);
         if self.last_status.as_ref() == Some(&status) {
             return;
@@ -2577,6 +2611,15 @@ fn on_core_clock(reset: SystemTime, at: Duration, now: SystemTime) -> Option<Dur
         .and_then(|ahead| at.checked_add(ahead))
 }
 
+/// `due` on the wall clock, where `at` on the core's clock is `now`; behind `now` when `due` has
+/// passed.
+fn on_wall_clock(due: Duration, at: Duration, now: SystemTime) -> SystemTime {
+    match due.checked_sub(at) {
+        Some(ahead) => now + ahead,
+        None => now - (at - due),
+    }
+}
+
 fn probe_failed_event(project: &str, cause: &Cause, output: Option<&Path>) -> events::Event {
     let (cause, code, signal, class, message, time_limit_seconds) = match cause {
         Cause::Exited {
@@ -2875,6 +2918,24 @@ mod tests {
         assert_eq!(
             on_core_clock(now - Duration::from_secs(1), Duration::from_secs(7), now),
             None
+        );
+    }
+
+    #[test]
+    fn a_due_moment_ahead_is_the_same_distance_ahead_on_the_wall_clock() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        assert_eq!(
+            on_wall_clock(Duration::from_secs(37), Duration::from_secs(7), now),
+            now + Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn a_due_moment_that_has_passed_is_the_same_distance_behind_on_the_wall_clock() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        assert_eq!(
+            on_wall_clock(Duration::from_secs(5), Duration::from_secs(7), now),
+            now - Duration::from_secs(2)
         );
     }
 

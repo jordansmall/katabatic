@@ -140,6 +140,16 @@ pub struct OlderBuildChild {
     pub build: String,
 }
 
+/// A Project that starts only Trial Children until a Child completes its issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackingOffStatus {
+    /// Children that failed in a row.
+    pub failures: u32,
+    /// When the Trial Child may start; `None` while it runs.
+    pub next_trial: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectStatus {
@@ -149,6 +159,8 @@ pub struct ProjectStatus {
     pub probe_failed: bool,
     /// The latest late-merge sweep failed. The Project is not Held for it.
     pub sweep_failing: bool,
+    /// `None` unless the Project is Backing off.
+    pub backing_off: Option<BackingOffStatus>,
     pub running: u64,
     /// Running Children of this Project, live or leftover, whose record names a build other than
     /// the Applied build. Empty once Apply has fully taken effect for the Project.

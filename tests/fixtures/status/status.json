@@ -83,6 +83,10 @@
       "held": [],
       "probeFailed": false,
       "sweepFailing": false,
+      "backingOff": {
+        "failures": 3,
+        "nextTrial": "2026-01-02T03:04:35Z"
+      },
       "running": 3,
       "olderBuildChildren": [
         {
@@ -155,6 +159,7 @@
       ],
       "probeFailed": true,
       "sweepFailing": true,
+      "backingOff": null,
       "running": 0,
       "olderBuildChildren": [],
       "demand": {
@@ -185,6 +190,7 @@
       "held": [],
       "probeFailed": false,
       "sweepFailing": false,
+      "backingOff": null,
       "running": 0,
       "olderBuildChildren": [],
       "demand": {},
