@@ -1314,14 +1314,11 @@ in
       });
       # A Connector's tracker has no first-party row to name its scope knob.
       onConnector = configurationOf (
-        mkDemoWith
-          (
-            with import ./fixtures/connectors.nix {
-              inherit spindrift;
-              inherit (pkgs) lib;
-            }; [ tracker ]
-          )
-          { issues.tracker = "fixturetracker"; }
+        mkDemoWith (
+          with import ./fixtures/connectors.nix {
+            inherit spindrift;
+            inherit (pkgs) lib;
+          }; [ tracker ]) { issues.tracker = "fixturetracker"; }
       );
     in
     pkgs.runCommand "issue-tracker-scope-and-route"

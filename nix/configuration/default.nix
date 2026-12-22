@@ -116,7 +116,9 @@ let
   # the declared packages call their main programs; a helper is reached by
   # its own main program's name.
   runtimeProgram = programPath "bwrap" config.runtimes.bwrap.program;
-  helperPrograms = map (pkg: programPath pkg.meta.mainProgram pkg) config.runtimes.bwrap.helperPrograms;
+  helperPrograms = map (
+    pkg: programPath pkg.meta.mainProgram pkg
+  ) config.runtimes.bwrap.helperPrograms;
   nixProgram = programPath "nix" config.nixProgram;
 
   # One sentence for every Project failure, so an operator always gets the
@@ -171,11 +173,11 @@ let
       # Forced here, not left lazy, so a Consumer whose harness cannot be
       # evaluated fails with the Project named rather than at first use. The
       # read is forced first so a read failure never gets both contexts.
-      harness =
-        builtins.seq resolved
-          (builtins.addErrorContext "while building the harness of Project '${name}'. ${waysThrough}"
-            (builtins.deepSeq (map (d: d.drvPath) ([ built.spindrift ] ++ lib.attrValues built.boxRecipes)) built)
-          );
+      harness = builtins.seq resolved (
+        builtins.addErrorContext "while building the harness of Project '${name}'. ${waysThrough}" (
+          builtins.deepSeq (map (d: d.drvPath) ([ built.spindrift ] ++ lib.attrValues built.boxRecipes)) built
+        )
+      );
       # mkHarness takes no bwrap or pasta path and its launcher finds both on
       # PATH, so a host's own `bwrap` would otherwise run unconfined.
       launcher = pkgs.writeShellApplication {
@@ -268,22 +270,23 @@ let
   }
   // lib.optionalAttrs (config.revision != null) { inherit (config) revision; }
   // {
-    projects = lib.mapAttrs (_: p: {
-      enabled = true;
-      inherit (p)
-        pin
-        driver
-        launcher
-        settings
-        credentials
-        ;
-      issueTracker = issueTrackerOf p.settings;
-      inherit (config) runtime;
-      inherit spindriftVersion runtimeProgram helperPrograms;
-    }) projects
-    // lib.genAttrs disabledNames (_: {
-      enabled = false;
-    });
+    projects =
+      lib.mapAttrs (_: p: {
+        enabled = true;
+        inherit (p)
+          pin
+          driver
+          launcher
+          settings
+          credentials
+          ;
+        issueTracker = issueTrackerOf p.settings;
+        inherit (config) runtime;
+        inherit spindriftVersion runtimeProgram helperPrograms;
+      }) projects
+      // lib.genAttrs disabledNames (_: {
+        enabled = false;
+      });
   };
 
   # `unsafeDiscardOutputDependency` keeps the .drv alive in the result's

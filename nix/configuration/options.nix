@@ -35,10 +35,13 @@ let
       in
       if mainProgram == null then
         throw "The option `${lib.showOption loc}` is the package '${pkg.name}', which has no `meta.mainProgram`, so Katabatic cannot tell which of its programs to run. Set `meta.mainProgram` on it (for example with `lib.addMetaAttrs { mainProgram = \"...\"; }`)."
-      else if mainProgram == "" || mainProgram == "." || mainProgram == ".." || lib.hasInfix "/" mainProgram then
+      else if
+        mainProgram == "" || mainProgram == "." || mainProgram == ".." || lib.hasInfix "/" mainProgram
+      then
         # `lib.getExe` resolves `bin/<mainProgram>` for all three options, and a
         # helper's name also becomes its file on the launcher's PATH.
-        throw "The option `${lib.showOption loc}` is the package '${pkg.name}', whose `meta.mainProgram` is \"${mainProgram}\", which is not a plain file name. Set `meta.mainProgram` on it to the name of the program in its `bin/` (no `/`, not empty)."
+        throw
+          "The option `${lib.showOption loc}` is the package '${pkg.name}', whose `meta.mainProgram` is \"${mainProgram}\", which is not a plain file name. Set `meta.mainProgram` on it to the name of the program in its `bin/` (no `/`, not empty)."
       else
         pkg;
   };
