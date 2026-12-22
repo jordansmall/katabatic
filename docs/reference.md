@@ -2109,8 +2109,9 @@ build of the State root, chosen by the rule in Choosing the State root. It
 evaluates, builds and fetches nothing, needs no credential, and sends a running
 Katabatic no signal and no message. It does not make the running Katabatic
 replace itself: the running Katabatic notices the moved link by itself (see
-The Applied build), and Apply does not wait for it. With any other arguments it
-prints the usage and exits 2. Every refusal below exits 1.
+The Applied build); Apply then waits, reading only the status file, to see that
+it has (see The wait below). With any other arguments it prints the usage and
+exits 2. Every refusal below exits 1.
 
 - A `<build>` that is not a directory holding a `description.json` is refused
   with `katabatic: <build> holds no build description (description.json)`.
@@ -2162,15 +2163,45 @@ prints the usage and exits 2. Every refusal below exits 1.
 
   The link has already moved at that point. When the build was already
   Applied, the line says `already points to` instead of `now points to`.
-- It then looks at the State root lock without taking it, and exits 0 with one
-  of three lines, which say only what is true now:
-  - `Applied <build> at <root>; nothing is running: the next start runs it`
+- It then looks at the State root lock without taking it. With no Katabatic
+  running it exits 0 with
+  `Applied <build> at <root>; nothing is running: the next start runs it` and
+  does not wait. Otherwise it prints one of two lines, which say only what is
+  true now, and waits as below:
   - `Applied <build> at <root>; Katabatic is running as process <pid>`
   - `Applied <build> at <root>; Katabatic is running in a process outside this PID namespace`
 
   If the lock cannot be asked about, it exits 1 with
   `katabatic: cannot tell whether a Katabatic is running at <root>: <why>`,
   with the link already moved.
+
+##### The wait
+
+Apply reads `<root>/status.json` (see The status file) about every 150 ms; a
+file that is missing or does not parse is only not there yet. It counts only a
+status about this move: `katabatic.applied.build` is `<build>` and
+`katabatic.applied.at` is not before the second in which Apply moved the link,
+so a file an earlier program left, or a failure of an earlier Apply of the same
+build, is ignored. Within the status it ends on the first of these:
+
+- `katabatic.build` is `<build>`: it prints
+  `Katabatic is now running <build>: the replacement is confirmed` and exits 0.
+- `katabatic.replacement.state` is `failed`: it exits 1 with
+  `katabatic: the replacement failed (<why>); the Applied link has moved and <build> stays the Applied build`.
+- The bound passes: it exits 1 with
+  `katabatic: the Applied link has moved and <build> stays the Applied build, but the replacement is not yet confirmed after <n> seconds`.
+
+When `katabatic.replacement.state` is `waiting-for-turn` it prints, once,
+`Katabatic is waiting for the starting turn held by Child <n> before it replaces itself`
+(without the holder if the status does not name one), so a slow claim does not
+look like a hang. The bound is the `appliedBuild.applyWait` option of the
+description of the build being Applied, in seconds, default 300, which is also
+the bound for a build from before the option. In every
+ending the link has moved and the build stays Applied; a replacement not yet
+confirmed still happens when the turn is released, except that a build whose
+replacement already failed is not retried if the link left it and came back
+within one look of the link (`appliedBuild.checkInterval`); Apply then waits
+out its bound.
 
 #### Going back
 
