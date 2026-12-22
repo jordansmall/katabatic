@@ -396,13 +396,19 @@ fn sample_status() -> Status {
             configuration_revision: some(revision),
         },
         pool: Pool {
-            size: 2,
+            size: 3,
             slots: vec![
+                Slot {
+                    slot: 0,
+                    state: SlotState::Busy,
+                    project: some("demo"),
+                    child: Some(7),
+                },
                 Slot {
                     slot: 1,
                     state: SlotState::Busy,
                     project: some("demo"),
-                    child: Some(7),
+                    child: Some(8),
                 },
                 Slot {
                     slot: 2,
@@ -413,28 +419,42 @@ fn sample_status() -> Status {
             ],
             starting_turn: Some(StartingTurn {
                 child: 7,
-                since: s("2026-01-02T03:04:05Z"),
+                since: s("2026-01-02T03:04:03Z"),
             }),
         },
-        children: vec![ChildStatus {
-            child: 7,
-            project: s("demo"),
-            slot: 1,
-            kind: s("work"),
-            issue: some("42"),
-            started: s("2026-01-02T03:00:00Z"),
-            claimed: some("2026-01-02T03:01:30Z"),
-            pin: s(pin),
-            spindrift_version: s("1.4.2"),
-            configuration_revision: some(revision),
-        }],
+        children: vec![
+            ChildStatus {
+                child: 7,
+                project: s("demo"),
+                slot: 0,
+                kind: s("work"),
+                issue: None,
+                started: s("2026-01-02T03:04:03Z"),
+                claimed: None,
+                pin: s(pin),
+                spindrift_version: s("1.4.2"),
+                configuration_revision: some(revision),
+            },
+            ChildStatus {
+                child: 8,
+                project: s("demo"),
+                slot: 1,
+                kind: s("work"),
+                issue: some("42"),
+                started: s("2026-01-02T03:00:00Z"),
+                claimed: some("2026-01-02T03:01:30Z"),
+                pin: s(pin),
+                spindrift_version: s("1.4.2"),
+                configuration_revision: some(revision),
+            },
+        ],
         projects: vec![
             ProjectStatus {
                 name: s("demo"),
                 enabled: true,
                 held: Vec::new(),
                 probe_failed: false,
-                running: 1,
+                running: 2,
                 demand: BTreeMap::from([
                     (
                         s("recover"),
@@ -465,7 +485,11 @@ fn sample_status() -> Status {
                 }],
                 probe_failed: true,
                 running: 0,
-                demand: BTreeMap::from([(s("work"), reading(None, "2026-01-02T03:04:01Z", true))]),
+                demand: BTreeMap::from([
+                    (s("recover"), reading(None, "2026-01-02T03:04:01Z", true)),
+                    (s("research"), reading(None, "2026-01-02T03:04:01Z", true)),
+                    (s("work"), reading(None, "2026-01-02T03:04:01Z", true)),
+                ]),
                 pin: some(pin),
                 spindrift_version: some("1.4.2"),
             },
@@ -476,8 +500,8 @@ fn sample_status() -> Status {
                 probe_failed: false,
                 running: 0,
                 demand: BTreeMap::new(),
-                pin: some(pin),
-                spindrift_version: some("1.4.2"),
+                pin: None,
+                spindrift_version: None,
             },
         ],
     }

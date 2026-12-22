@@ -2,7 +2,7 @@
 //! modules report and the timers it sets into the core's events, and carries out the core's
 //! actions. It decides nothing itself.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
@@ -19,8 +19,8 @@ use crate::events::{self, Writer, rfc3339};
 use crate::launch::{Host, Project};
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
-    self, Action, ChildId, Config, Core, Demand, Event, ForeignClaim, ForeignClaimHistory, Kind,
-    ProjectConfig, Record, Timer,
+    self, Action, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE, ForeignClaim,
+    ForeignClaimHistory, Kind, ProjectConfig, Record, Timer,
 };
 use crate::secrets::FileProblem;
 use crate::status;
@@ -60,8 +60,9 @@ struct Edge {
     readings: Sender<Reading>,
     /// A Child's messages name it by Project and Slot, the core's events by id.
     live: HashMap<(String, u32), Live>,
-    /// The Projects the edge has reported Held for "credentials" and not yet ended.
-    held: HashSet<String>,
+    /// The Projects the edge has reported Held for "credentials" and not yet ended, with what
+    /// that Hold said.
+    held: HashMap<String, events::HeldCause>,
     /// Set by the first request to stop; the core is not called again after it.
     stopping: bool,
     /// Probes started and not yet read. Each ends within its time limit, and the program
@@ -78,6 +79,9 @@ struct Edge {
     /// Each Project's latest counts as (research, work, recover), absent before the first reading.
     /// Demand changed is written only when a reading differs from these.
     demand: HashMap<String, (u64, u64, u64)>,
+    /// When each Project's latest probe began, and whether it has since yielded no reading.
+    /// Absent before the Project's first ask.
+    asks: HashMap<String, (SystemTime, bool)>,
     /// Where `status.json` goes: absolute, so a later change of working directory cannot move it.
     state_root: PathBuf,
     spindrift_version: String,
@@ -157,13 +161,14 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         messages,
         readings,
         live: HashMap::new(),
-        held: HashSet::new(),
+        held: HashMap::new(),
         stopping: false,
         probes: 0,
         probe_began: HashMap::new(),
         failing: HashSet::new(),
         refused: HashSet::new(),
         demand: HashMap::new(),
+        asks: HashMap::new(),
         state_root,
         spindrift_version: description.spindrift_version.clone(),
         pool_size: description.pool_size,
@@ -323,6 +328,9 @@ impl Edge {
                 ..
             }) => {
                 let seen = self.probe_began.remove(&project).unwrap_or(at);
+                if let Some(ask) = self.asks.get_mut(&project) {
+                    ask.1 = false;
+                }
                 self.refused.remove(&project);
                 if self.failing.remove(&project) {
                     self.emit(&events::Event::ProbeRecovered {
@@ -331,7 +339,7 @@ impl Edge {
                 }
                 let mut events = Vec::new();
                 // Before the reading, so the refill it triggers sees no Hold.
-                if self.held.remove(&project) {
+                if self.held.remove(&project).is_some() {
                     self.emit(&events::Event::HoldEnded {
                         project: project.clone(),
                         cause: events::HoldEndedCause::Credentials,
@@ -558,6 +566,9 @@ impl Edge {
         // A probe whose thread dies sends no reading, so its entry stays until the next probe of
         // the Project starts and overwrites it; nothing reads it before then.
         self.probe_began.remove(&project);
+        if let Some(ask) = self.asks.get_mut(&project) {
+            ask.1 = true;
+        }
         self.reprobe_later(&project);
         match reading {
             Reading::CouldNotAsk {
@@ -592,10 +603,15 @@ impl Edge {
         files: &[(PathBuf, FileProblem)],
         at: Duration,
     ) -> Option<Event> {
-        if !self.held.insert(project.clone()) {
+        if self.held.contains_key(&project) {
             return None;
         }
-        self.emit(&held_event(&project, missing, files));
+        let cause = credentials_cause(missing, files);
+        self.held.insert(project.clone(), cause.clone());
+        self.emit(&events::Event::Held {
+            project: project.clone(),
+            cause,
+        });
         Some(Event::Held {
             project,
             cause: "credentials".into(),
@@ -796,6 +812,8 @@ impl Edge {
             Ok(Probe::Started) => {
                 self.probes += 1;
                 self.probe_began.insert(project.to_string(), began);
+                self.asks
+                    .insert(project.to_string(), (SystemTime::now(), false));
             }
             Ok(Probe::AlreadyRunning) => {}
             Err(e) => {
@@ -818,7 +836,7 @@ impl Edge {
 }
 
 impl Edge {
-    /// The program as it is now. Held causes, probe failures and demand readings are not in it yet.
+    /// The program as it is now.
     fn status(&self, core: &Core) -> status::Status {
         let mut children: Vec<(&(String, u32), &Live)> = self.live.iter().collect();
         children.sort_by_key(|(_, live)| live.child.0);
@@ -885,16 +903,60 @@ impl Edge {
                     status::ProjectStatus {
                         name: name.clone(),
                         enabled: build.is_some(),
-                        held: Vec::new(),
-                        probe_failed: false,
+                        held: self.held_causes(core, name),
+                        probe_failed: self.failing.contains(name),
                         running: running as u64,
-                        demand: Default::default(),
+                        demand: self.demand_readings(name),
                         pin: build.map(|b| b.pin.clone()),
                         spindrift_version: build.map(|b| b.spindrift_version.clone()),
                     }
                 })
                 .collect(),
         }
+    }
+
+    /// What the Project's latest ask and the counts of its last answer say, per kind; empty
+    /// before the first ask.
+    fn demand_readings(&self, name: &str) -> BTreeMap<String, status::DemandReading> {
+        let Some(&(asked, failed)) = self.asks.get(name) else {
+            return BTreeMap::new();
+        };
+        let counts = self.demand.get(name);
+        let reading = |count: Option<u64>| status::DemandReading {
+            count,
+            asked: rfc3339(asked).unwrap_or_default(),
+            failed,
+        };
+        BTreeMap::from([
+            ("recover".into(), reading(counts.map(|c| c.2))),
+            ("research".into(), reading(counts.map(|c| c.0))),
+            ("work".into(), reading(counts.map(|c| c.1))),
+        ])
+    }
+
+    /// The causes `name` is Held for, in the core's order. The core says which causes there are;
+    /// the edge supplies the credentials detail it reported, if any.
+    fn held_causes(&self, core: &Core, name: &str) -> Vec<events::HeldCause> {
+        let Some(status) = core.status(name) else {
+            return Vec::new();
+        };
+        status
+            .held
+            .iter()
+            .filter_map(|cause| match cause.as_str() {
+                "credentials" => Some(self.held.get(name).cloned().unwrap_or_else(|| {
+                    events::HeldCause::Credentials {
+                        need: Vec::new(),
+                        files: Vec::new(),
+                    }
+                })),
+                FOREIGN_CLAIM_CAUSE => Some(foreign_claim_cause(
+                    &status.foreign_claims,
+                    status.foreign_claim_hold?,
+                )),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Replaces the status file if what it shows has changed; a failure is reported and the
@@ -1032,6 +1094,21 @@ fn claimed_issues(claims: &[ForeignClaim]) -> Vec<events::ClaimedIssue> {
         .collect()
 }
 
+fn foreign_claim_cause(claims: &[ForeignClaim], history: ForeignClaimHistory) -> events::HeldCause {
+    let (history, stamped_at) = match history {
+        ForeignClaimHistory::AlreadyInProgress => ("already-in-progress", None),
+        ForeignClaimHistory::Other { stamped_at_unix } => (
+            "not-katabatic",
+            stamped_at_unix.and_then(|at| rfc3339(UNIX_EPOCH + Duration::from_secs(at))),
+        ),
+    };
+    events::HeldCause::ForeignClaim {
+        issues: claimed_issues(claims),
+        history: history.into(),
+        stamped_at,
+    }
+}
+
 /// The event a foreign-claim record is reported as; `None` for any other record.
 fn foreign_claim_event(record: &Record) -> Option<events::Event> {
     Some(match record {
@@ -1039,23 +1116,10 @@ fn foreign_claim_event(record: &Record) -> Option<events::Event> {
             project,
             claims,
             history,
-        } => {
-            let (history, stamped_at) = match history {
-                ForeignClaimHistory::AlreadyInProgress => ("already-in-progress", None),
-                ForeignClaimHistory::Other { stamped_at_unix } => (
-                    "not-katabatic",
-                    stamped_at_unix.and_then(|at| rfc3339(UNIX_EPOCH + Duration::from_secs(at))),
-                ),
-            };
-            events::Event::Held {
-                project: project.clone(),
-                cause: events::HeldCause::ForeignClaim {
-                    issues: claimed_issues(claims),
-                    history: history.into(),
-                    stamped_at,
-                },
-            }
-        }
+        } => events::Event::Held {
+            project: project.clone(),
+            cause: foreign_claim_cause(claims, *history),
+        },
         Record::ForeignClaimsChanged { project, claims } => events::Event::ForeignClaimsChanged {
             project: project.clone(),
             issues: claimed_issues(claims),
@@ -1128,11 +1192,10 @@ fn probe_rate_limited_event(
 }
 
 /// Names, paths and line numbers only; a credential value never reaches it.
-fn held_event(
-    project: &str,
+fn credentials_cause(
     missing: &[Vec<String>],
     files: &[(PathBuf, FileProblem)],
-) -> events::Event {
+) -> events::HeldCause {
     let files = files
         .iter()
         .map(|(path, problem)| {
@@ -1149,12 +1212,9 @@ fn held_event(
             }
         })
         .collect();
-    events::Event::Held {
-        project: project.into(),
-        cause: events::HeldCause::Credentials {
-            need: missing.to_vec(),
-            files,
-        },
+    events::HeldCause::Credentials {
+        need: missing.to_vec(),
+        files,
     }
 }
 
@@ -1344,17 +1404,19 @@ mod tests {
 
     #[test]
     fn a_credential_hold_names_rules_files_and_a_line_number_only() {
-        let event = held_event(
-            "demo",
-            &[vec!["A".into(), "B".into()], vec!["C".into()]],
-            &[
-                (
-                    PathBuf::from("/s/secrets"),
-                    FileProblem::Malformed { line: 2 },
-                ),
-                (PathBuf::from("/s/other"), FileProblem::Absent),
-            ],
-        );
+        let event = events::Event::Held {
+            project: "demo".into(),
+            cause: credentials_cause(
+                &[vec!["A".into(), "B".into()], vec!["C".into()]],
+                &[
+                    (
+                        PathBuf::from("/s/secrets"),
+                        FileProblem::Malformed { line: 2 },
+                    ),
+                    (PathBuf::from("/s/other"), FileProblem::Absent),
+                ],
+            ),
+        };
         assert_eq!(
             json_of(&event),
             r#"{"event":"held","project":"demo","cause":"credentials","need":[["A","B"],["C"]],"files":[{"path":"/s/secrets","problem":"malformed","line":2},{"path":"/s/other","problem":"absent"}]}"#
