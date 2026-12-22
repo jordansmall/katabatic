@@ -1317,8 +1317,15 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - A handed Child that has not claimed counts as started and unclaimed against
   remaining Demand, but it does not hold the starting turn, and no turn timer
   is set for it. New Children get ids past the highest handed one.
-- Nothing else crosses: failure counts, Backing off and probe intervals all
-  begin fresh, and a Project's first probe is spread as at any start.
+- What crosses is each Child: its id, Project, kind, Slot, claim and whether it
+  is Waiting out a limit. An open wait stays open, and the Child's next
+  Box-started record or its exit ends it as for any Child. The new program
+  writes `waiting-out-a-limit-ended` when a crossed Child's wait ends, and no
+  `waiting-out-a-limit` again for that wait; a leftover after a start without a
+  Handoff is always handed as not waiting. Nothing yet acts on a crossed
+  wait; see Not yet built (#101). Nothing else crosses: failure
+  counts, Backing off, Holds and probe intervals all begin fresh, and a
+  Project's first probe is spread as at any start.
 
 ### Not yet built
 
