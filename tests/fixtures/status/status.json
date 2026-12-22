@@ -82,6 +82,7 @@
       "enabled": true,
       "held": [],
       "probeFailed": false,
+      "probeIntervalSeconds": 8,
       "sweepFailing": false,
       "backingOff": {
         "failures": 3,
@@ -158,6 +159,7 @@
         }
       ],
       "probeFailed": true,
+      "probeIntervalSeconds": 60,
       "sweepFailing": true,
       "backingOff": null,
       "running": 0,
@@ -189,6 +191,7 @@
       "enabled": false,
       "held": [],
       "probeFailed": false,
+      "probeIntervalSeconds": null,
       "sweepFailing": false,
       "backingOff": null,
       "running": 0,

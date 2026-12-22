@@ -134,6 +134,7 @@
         ],
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": false,
+        "probeIntervalSeconds": 8,
         "running": 3,
         "spindriftVersion": "1.4.2",
         "sweepFailing": false
@@ -183,6 +184,7 @@
         "olderBuildChildren": [],
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": true,
+        "probeIntervalSeconds": 60,
         "running": 0,
         "spindriftVersion": "1.4.2",
         "sweepFailing": true
@@ -198,6 +200,7 @@
         "olderBuildChildren": [],
         "pin": null,
         "probeFailed": false,
+        "probeIntervalSeconds": null,
         "running": 0,
         "spindriftVersion": null,
         "sweepFailing": false

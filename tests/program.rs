@@ -1052,6 +1052,22 @@ fn no_demand_is_probed_again_and_nothing_else_is_started() {
 }
 
 #[test]
+fn an_idle_projects_probe_interval_in_the_status_grows_from_the_base() {
+    let run = Build::default().start("idle-interval");
+
+    let base = run.wait_for_status("demo at the base probe interval", |s| {
+        s["projects"][0]["probeIntervalSeconds"] == 1
+    });
+    assert_eq!(base["projects"][0]["name"], "demo", "{base}");
+    let grown = run.wait_for_status("demo's probe interval grown past the base", |s| {
+        s["projects"][0]["probeIntervalSeconds"]
+            .as_u64()
+            .is_some_and(|seconds| seconds > 1)
+    });
+    assert_eq!(grown["projects"][0]["name"], "demo", "{grown}");
+}
+
+#[test]
 fn a_child_that_hangs_before_its_claim_loses_the_turn_and_the_next_child_starts() {
     let bound = Duration::from_secs(1);
     let mut run = Build {

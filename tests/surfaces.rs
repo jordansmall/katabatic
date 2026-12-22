@@ -514,6 +514,7 @@ fn sample_status() -> Status {
                 enabled: true,
                 held: Vec::new(),
                 probe_failed: false,
+                probe_interval_seconds: Some(8),
                 sweep_failing: false,
                 backing_off: Some(BackingOffStatus {
                     failures: 3,
@@ -556,6 +557,7 @@ fn sample_status() -> Status {
                     }],
                 }],
                 probe_failed: true,
+                probe_interval_seconds: Some(60),
                 sweep_failing: true,
                 backing_off: None,
                 running: 0,
@@ -575,6 +577,7 @@ fn sample_status() -> Status {
                 enabled: false,
                 held: Vec::new(),
                 probe_failed: false,
+                probe_interval_seconds: None,
                 sweep_failing: false,
                 backing_off: None,
                 running: 0,
