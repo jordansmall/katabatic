@@ -232,6 +232,26 @@ fn next(rx: &Receiver<Message>) -> Message {
         .expect("no message from the Child")
 }
 
+fn labels_until_ended(rx: &Receiver<Message>) -> Vec<&'static str> {
+    let mut seen = Vec::new();
+    loop {
+        let message = next(rx);
+        let done = matches!(message, Message::Ended(_));
+        seen.push(match message {
+            Message::Started { .. } => "started",
+            Message::Claimed { .. } => "claimed",
+            Message::WaitBegan { .. } => "began",
+            Message::WaitEnded { .. } => "ended",
+            Message::Event { .. } => "box",
+            Message::Ended(_) => "exit",
+            other => panic!("unexpected {other:?}"),
+        });
+        if done {
+            return seen;
+        }
+    }
+}
+
 #[test]
 fn the_claim_is_sent_when_the_box_record_is_read_not_when_the_child_exits() {
     let mut fx = Fixture::new("claim");
@@ -261,48 +281,168 @@ fn the_claim_is_sent_when_the_box_record_is_read_not_when_the_child_exits() {
     fs::write(&gate, "").unwrap();
 }
 
-#[test]
-fn a_limit_wait_record_is_reported_with_its_reset_time() {
-    let mut fx = Fixture::new("wait-reset");
+/// The `WaitBegan` for a Child that claims and then reads a limit-wait record, and the record.
+fn wait_began_for(name: &str, with_reset: bool) -> (Message, Value) {
+    let mut fx = Fixture::new(name);
     let gate = fx.root.join("gate");
-    let line = fixture_limit_wait(true);
-    let record: Value = serde_json::from_str(&line).unwrap();
-    let reset_at = record["reset_at"].as_str().unwrap().to_string();
+    let line = fixture_limit_wait(with_reset);
     fx.set_var("STAND_IN_REPORT", &format!("{}\n{line}\n", fixture_box()));
     fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
     let rx = fx.start(Kind::Work);
     assert!(matches!(next(&rx), Message::Started { .. }));
     assert!(matches!(next(&rx), Message::Claimed { .. }));
+    let began = next(&rx);
+    fs::write(&gate, "").unwrap();
+    (began, serde_json::from_str(&line).unwrap())
+}
+
+#[test]
+fn a_limit_wait_record_is_reported_with_its_reset_time() {
+    let (began, record) = wait_began_for("wait-reset", true);
+    let reset_at = record["reset_at"].as_str().unwrap().to_string();
     assert_eq!(
-        next(&rx),
+        began,
         Message::WaitBegan {
             project: "demo".to_string(),
             slot: 1,
             reset_at: Some(reset_at),
         }
     );
-    fs::write(&gate, "").unwrap();
 }
 
 #[test]
 fn a_limit_wait_record_without_a_reset_time_is_reported_without_one() {
-    let mut fx = Fixture::new("wait-no-reset");
-    let gate = fx.root.join("gate");
-    let line = fixture_limit_wait(false);
-    fx.set_var("STAND_IN_REPORT", &format!("{}\n{line}\n", fixture_box()));
-    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
-    let rx = fx.start(Kind::Work);
-    assert!(matches!(next(&rx), Message::Started { .. }));
-    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    let (began, _) = wait_began_for("wait-no-reset", false);
     assert_eq!(
-        next(&rx),
+        began,
         Message::WaitBegan {
             project: "demo".to_string(),
             slot: 1,
             reset_at: None,
         }
     );
+}
+
+#[test]
+fn a_box_record_after_a_limit_wait_ends_the_wait_and_is_not_a_second_claim() {
+    let mut fx = Fixture::new("wait-resumed");
+    let gate = fx.root.join("gate");
+    let box_line = fixture_box();
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{box_line}\n{}\n", fixture_limit_wait(false)),
+    );
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    fx.set_var("STAND_IN_REPORT_AFTER", &format!("{box_line}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert!(matches!(next(&rx), Message::WaitBegan { .. }));
     fs::write(&gate, "").unwrap();
+    assert_eq!(
+        next(&rx),
+        Message::WaitEnded {
+            project: "demo".to_string(),
+            slot: 1,
+        }
+    );
+    assert!(matches!(
+        next(&rx),
+        Message::Event {
+            event: Event::Box { .. },
+            ..
+        }
+    ));
+    assert!(matches!(next(&rx), Message::Ended(_)));
+}
+
+#[test]
+fn a_box_record_for_another_issue_after_a_limit_wait_ends_the_wait_and_reports_nothing_else() {
+    let mut fx = Fixture::new("wait-other-box");
+    let mut other: Value = serde_json::from_str(&fixture_box()).unwrap();
+    other["issue"] = Value::from("9999");
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!(
+            "{}\n{}\n{other}\n{}\n",
+            fixture_box(),
+            fixture_limit_wait(false),
+            fixture_line(&[("event", "ci_wait")])
+        ),
+    );
+    let rx = fx.start(Kind::Work);
+    assert_eq!(
+        labels_until_ended(&rx),
+        ["started", "claimed", "began", "ended", "box", "exit"]
+    );
+}
+
+#[test]
+fn a_limit_wait_record_while_a_wait_is_open_begins_no_second_wait() {
+    let mut fx = Fixture::new("wait-doubled");
+    let wait = fixture_limit_wait(false);
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{}\n{wait}\n{wait}\n", fixture_box()),
+    );
+    let rx = fx.start(Kind::Work);
+    assert_eq!(
+        labels_until_ended(&rx),
+        ["started", "claimed", "began", "ended", "exit"]
+    );
+}
+
+#[test]
+fn a_limit_wait_record_before_the_first_box_is_ended_by_it_and_the_box_is_the_one_claim() {
+    let mut fx = Fixture::new("wait-before-claim");
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{}\n{}\n", fixture_limit_wait(false), fixture_box()),
+    );
+    let rx = fx.start(Kind::Work);
+    assert_eq!(
+        labels_until_ended(&rx),
+        ["started", "began", "ended", "claimed", "exit"]
+    );
+}
+
+#[test]
+fn a_child_that_exits_while_waiting_ends_the_wait_just_before_it_ends() {
+    let mut fx = Fixture::new("wait-then-exit");
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{}\n{}\n", fixture_box(), fixture_limit_wait(true)),
+    );
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert!(matches!(next(&rx), Message::WaitBegan { .. }));
+    assert_eq!(
+        next(&rx),
+        Message::WaitEnded {
+            project: "demo".to_string(),
+            slot: 1,
+        }
+    );
+    assert!(matches!(next(&rx), Message::Ended(_)));
+}
+
+#[test]
+fn a_child_that_waits_twice_reports_two_waits_and_one_claim() {
+    let mut fx = Fixture::new("wait-twice");
+    let (box_line, wait) = (fixture_box(), fixture_limit_wait(false));
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{box_line}\n{wait}\n{box_line}\n{wait}\n{box_line}\n"),
+    );
+    let rx = fx.start(Kind::Work);
+    let seen = labels_until_ended(&rx);
+    assert_eq!(
+        seen,
+        [
+            "started", "claimed", "began", "ended", "box", "began", "ended", "box", "exit"
+        ]
+    );
 }
 
 #[test]
@@ -394,6 +534,73 @@ fn a_child_released_after_its_claim_and_taken_up_reports_its_settle_and_end_once
             signal: None
         }
     );
+    assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn a_child_released_while_waiting_and_taken_up_reports_the_waits_end() {
+    let mut fx = Fixture::new("take-up-waiting");
+    let gate = fx.root.join("gate");
+    let box_line = fixture_box();
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{box_line}\n{}\n", fixture_limit_wait(false)),
+    );
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    fx.set_var("STAND_IN_REPORT_AFTER", &format!("{box_line}\n"));
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&first), Message::Started { .. }));
+    assert!(matches!(next(&first), Message::Claimed { .. }));
+    assert!(matches!(next(&first), Message::WaitBegan { .. }));
+
+    let second = release_and_take_up(&fx, &stop);
+    fs::write(&gate, "").unwrap();
+
+    assert_eq!(
+        next(&second),
+        Message::WaitEnded {
+            project: "demo".to_string(),
+            slot: 1,
+        }
+    );
+    assert!(matches!(
+        next(&second),
+        Message::Event {
+            event: Event::Box { .. },
+            ..
+        }
+    ));
+    assert!(matches!(next(&second), Message::Ended(_)));
+    assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn a_child_released_while_waiting_that_then_exits_ends_the_wait_just_before_it_ends() {
+    let mut fx = Fixture::new("take-up-waiting-exit");
+    let gate = fx.root.join("gate");
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{}\n{}\n", fixture_box(), fixture_limit_wait(false)),
+    );
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&first), Message::Started { .. }));
+    assert!(matches!(next(&first), Message::Claimed { .. }));
+    assert!(matches!(next(&first), Message::WaitBegan { .. }));
+
+    let second = release_and_take_up(&fx, &stop);
+    fs::write(&gate, "").unwrap();
+
+    assert_eq!(
+        next(&second),
+        Message::WaitEnded {
+            project: "demo".to_string(),
+            slot: 1,
+        }
+    );
+    assert!(matches!(next(&second), Message::Ended(_)));
     assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
     assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
 }
@@ -1939,6 +2146,7 @@ fn take_up_refuses_a_pid_that_would_address_a_group() {
             child_log: PathBuf::new(),
             claim: None,
             settled: None,
+            waiting: false,
             pass_logs: Vec::new(),
             requests: 0,
             aborted: None,
