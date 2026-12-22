@@ -26,6 +26,7 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
         Some("fedcba9876543210fedcba9876543210fedcba98")
     );
     assert_eq!(description.spindrift_version, "0.40.0");
+    assert_eq!(description.dashboard_listen_address, "127.0.0.1:8098");
     assert_eq!(
         description.secrets_file.as_deref(),
         Some(Path::new("/run/secrets/katabatic.env"))

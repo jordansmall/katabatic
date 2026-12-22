@@ -17,6 +17,8 @@ pub struct Description {
     pub pool_size: u64,
     pub runtime: String,
     pub host_settings: HostSettings,
+    /// Where the Dashboard listens unless told otherwise, as written: not yet a parsed address.
+    pub dashboard_listen_address: String,
     pub spindrift_version: String,
     /// The program this description was built beside, not the result's wrapper.
     pub katabatic: PathBuf,
@@ -253,9 +255,7 @@ struct RawHost {
     box_build: RawBoxBuild,
     check_interval: u64,
     child: RawChild,
-    // For the Dashboard's `--listen` once a service runs it; Katabatic never reads it.
-    #[serde(rename = "dashboard")]
-    _dashboard: serde::de::IgnoredAny,
+    dashboard: RawDashboard,
     events_removal: RawRemoval,
     git_config: PathBuf,
     late_merge_sweep: RawLateMergeSweep,
@@ -271,6 +271,12 @@ struct RawHost {
     awake_window: Vec<Span>,
     #[serde(deserialize_with = "present")]
     time_zone: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawDashboard {
+    listen_address: String,
 }
 
 #[derive(Deserialize)]
@@ -436,6 +442,7 @@ pub fn read(path: &Path) -> Result<Description, Error> {
     Ok(Description {
         pool_size: raw.host.pool.size,
         host_settings: raw.host.host_settings(),
+        dashboard_listen_address: raw.host.dashboard.listen_address,
         runtime: raw.host.runtime,
         spindrift_version: raw.spindrift_version,
         katabatic: raw.katabatic,

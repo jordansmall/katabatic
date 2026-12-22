@@ -1706,3 +1706,93 @@ fn leftover_events_of_another_child_log_and_unstarted_children_do_not_end_the_ch
     let body = body_of(&response);
     assert!(body.contains("still running"), "{body}");
 }
+
+/// A description like the fixture's, naming `listen` as the Dashboard's address.
+fn description_listening_on(label: &str, listen: &str) -> PathBuf {
+    let fixture = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/description.json"
+    ))
+    .unwrap();
+    let original = "\"listenAddress\": \"127.0.0.1:8098\"";
+    assert!(fixture.contains(original));
+    let path = scratch(label).join("description.json");
+    fs::write(
+        &path,
+        fixture.replace(original, &format!("\"listenAddress\": \"{listen}\"")),
+    )
+    .unwrap();
+    path
+}
+
+fn free_loopback_address() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().to_string()
+}
+
+#[test]
+fn a_description_supplies_the_listen_address() {
+    let listen = free_loopback_address();
+    let description = description_listening_on("described", &listen);
+    let dashboard = Dashboard::start(
+        &scratch("described-root"),
+        &["--description", description.to_str().unwrap()],
+    );
+    assert_eq!(dashboard.serving, listen);
+    let response = dashboard.get("/");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
+#[test]
+fn an_explicit_listen_beats_the_description() {
+    let described = free_loopback_address();
+    let description = description_listening_on("beaten", &described);
+    let dashboard = Dashboard::start(
+        &scratch("beaten-root"),
+        &[
+            "--listen",
+            "127.0.0.1:0",
+            "--description",
+            description.to_str().unwrap(),
+        ],
+    );
+    assert_ne!(dashboard.serving, described);
+    assert!(dashboard.serving.starts_with("127.0.0.1:"));
+}
+
+fn refused(args: &[&str]) -> (Option<i32>, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_katabatic-dashboard"))
+        .arg("--state-root")
+        .arg(scratch("refused-root"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn an_unreadable_description_exits_1_even_with_a_listen_address() {
+    let missing = scratch("unreadable").join("description.json");
+    for extra in [&[][..], &["--listen", "127.0.0.1:0"][..]] {
+        let mut args = vec!["--description", missing.to_str().unwrap()];
+        args.extend(extra);
+        let (code, stderr) = refused(&args);
+        assert_eq!(code, Some(1), "{stderr}");
+        assert!(stderr.starts_with("katabatic-dashboard: "), "{stderr}");
+        assert!(
+            stderr.contains("description.json") || stderr.contains("unreadable"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_malformed_listen_address_in_the_description_is_refused_naming_the_setting() {
+    let description = description_listening_on("malformed", "nonsense");
+    let (code, stderr) = refused(&["--description", description.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("dashboard.listenAddress"), "{stderr}");
+}
