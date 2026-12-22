@@ -141,22 +141,26 @@ fn strings(value: &Value) -> Vec<String> {
 
 #[test]
 fn a_child_is_invoked_for_one_issue_with_the_box_build_off_and_a_report_pipe() {
-    for (kind, name) in [(Kind::Work, "dispatch"), (Kind::Research, "research")] {
+    // A recover Child also adopts the issues a dead launcher stranded.
+    for (kind, name, extra) in [
+        (Kind::Work, "dispatch", &[][..]),
+        (Kind::Research, "research", &[][..]),
+        (Kind::Recover, "recover", &["--include-stranded"][..]),
+    ] {
         let fx = Fixture::new(name);
         let _rx = fx.start(kind);
         let record = fx.record();
-        assert_eq!(
-            strings(&record["args"]),
-            [
-                name,
-                "--max-jobs",
-                "1",
-                "--max-parallel",
-                "1",
-                "--continuous-dispatch=0",
-                "--no-build"
-            ]
-        );
+        let mut args = vec![
+            name,
+            "--max-jobs",
+            "1",
+            "--max-parallel",
+            "1",
+            "--continuous-dispatch=0",
+            "--no-build",
+        ];
+        args.extend(extra);
+        assert_eq!(strings(&record["args"]), args);
         assert_eq!(record["env"]["SPINDRIFT_SKIP_LATE_MERGE_SWEEP"], "1");
         assert_eq!(record["env"]["SPINDRIFT_REPORT_FD"], "3");
         assert_eq!(
