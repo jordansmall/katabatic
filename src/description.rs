@@ -62,6 +62,8 @@ pub struct HostSettings {
     pub check_interval: Duration,
     /// The interval at which the running Katabatic checks the Applied-build link.
     pub applied_build_check_interval: Duration,
+    /// How long Apply waits for the running Katabatic to become the new build.
+    pub applied_build_apply_wait: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -175,6 +177,7 @@ struct RawHost {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawAppliedBuild {
+    apply_wait: u64,
     check_interval: u64,
 }
 
@@ -354,6 +357,7 @@ impl RawHost {
             runtime_check_time_limit: secs(self.runtime_check.time_limit),
             check_interval: secs(self.check_interval),
             applied_build_check_interval: secs(self.applied_build.check_interval),
+            applied_build_apply_wait: secs(self.applied_build.apply_wait),
         }
     }
 }

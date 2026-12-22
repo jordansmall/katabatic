@@ -49,6 +49,7 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     assert_eq!(host.runtime_check_time_limit, secs(124));
     assert_eq!(host.check_interval, secs(303));
     assert_eq!(host.applied_build_check_interval, secs(3));
+    assert_eq!(host.applied_build_apply_wait, secs(305));
 
     assert_eq!(description.projects.len(), 1);
     let demo = &description.projects[0];

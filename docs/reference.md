@@ -1321,6 +1321,7 @@ katabatic.lib.mkConfiguration {
 | `runtimeCheck.timeLimit` | The time limit on a Runtime check, in seconds. A positive integer, default 120 (2 minutes). |
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
 | `appliedBuild.checkInterval` | The interval at which the running Katabatic checks the Applied-build link (see The Applied build), in seconds. A positive integer, default 2. |
+| `appliedBuild.applyWait` | How long Apply waits for the running Katabatic to become the new build, in seconds. A positive integer, default 300 (5 minutes). |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
 | `child.leftoverCheckInterval` | How often Katabatic checks whether a leftover Child (one a dead Katabatic left running past the abort wait) is gone, in seconds. A positive integer, default 5. |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
@@ -1634,6 +1635,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `host.runtimeCheck.timeLimit`        | the `runtimeCheck.timeLimit` option, in whole seconds |
 | `host.checkInterval`                 | the `checkInterval` option, in whole seconds   |
 | `host.appliedBuild.checkInterval`    | the `appliedBuild.checkInterval` option, in whole seconds |
+| `host.appliedBuild.applyWait`        | the `appliedBuild.applyWait` option, in whole seconds |
 | `host.child.*`                       | the `child` options, in whole seconds |
 | `host.gitConfig`                     | the store path of the git configuration the result's `gitconfig` links to |
 | `host.nixProgram`                    | the `nixProgram` option's entry, in a directory that holds `nix` only |

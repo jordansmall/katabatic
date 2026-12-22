@@ -1,6 +1,7 @@
 {
   "host": {
     "appliedBuild": {
+      "applyWait": 305,
       "checkInterval": 3
     },
     "backingOff": {
