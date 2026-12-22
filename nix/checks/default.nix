@@ -941,21 +941,37 @@ let
       first = consumer;
       second = consumer;
     }).packages.${system}.default;
+
+  # Only Nix files, so edits to anything else do not rerun the Nix checks.
+  nixSrc = pkgs.lib.fileset.toSource {
+    root = ../..;
+    fileset = pkgs.lib.fileset.fileFilter (file: file.hasExt "nix") ../..;
+  };
 in
 {
-  nix-format =
-    let
-      # Only Nix files, so edits to anything else do not rerun the check.
-      nixSrc = pkgs.lib.fileset.toSource {
-        root = ../..;
-        fileset = pkgs.lib.fileset.fileFilter (file: file.hasExt "nix") ../..;
-      };
-    in
-    pkgs.runCommand "nix-format" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
-      cd ${nixSrc}
-      find . -type f -name '*.nix' -print0 | sort -z | xargs -0 nixfmt --check
-      touch $out
-    '';
+  nix-format = pkgs.runCommand "nix-format" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
+    cd ${nixSrc}
+    find . -type f -name '*.nix' -print0 | sort -z | xargs -0 nixfmt --check
+    touch $out
+  '';
+
+  nix-lint =
+    pkgs.runCommand "nix-lint"
+      {
+        nativeBuildInputs = [
+          pkgs.statix
+          pkgs.deadnix
+        ];
+      }
+      ''
+        cd ${nixSrc}
+        # Run both linters so one build reports every finding, then fail if either did.
+        status=0
+        statix check . || status=1
+        deadnix --fail . || status=1
+        [ "$status" -eq 0 ]
+        touch $out
+      '';
 
   rejection-failure-reports-missing-text =
     failureLogHolds "rejection-failure-reports-missing-text"
