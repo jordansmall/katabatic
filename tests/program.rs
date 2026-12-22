@@ -99,6 +99,18 @@ impl Run {
         events
     }
 
+    /// The holds `name` (`held` or `hold-ended`) events report, those for the Box left out: every
+    /// Project is Held for its Box at start, which the tests of other holds are not about.
+    fn holds(&self, name: &str) -> Vec<Value> {
+        let mut holds = self.events_named(name);
+        holds.retain(|e| e["cause"] != "box");
+        holds
+    }
+
+    fn wait_for_hold(&self, name: &str) -> Vec<Value> {
+        self.wait_for_event_where(name, |e| e["cause"] != "box")
+    }
+
     /// Polls the Events files until an event called `name` is there, for a bounded time, and
     /// returns every event of that name.
     fn wait_for_event(&self, name: &str) -> Vec<Value> {
@@ -310,6 +322,12 @@ struct Build {
     probe: Option<serde_json::Value>,
     /// The probes run the stand-in with these environments in turn, the last for every probe after.
     probe_runs: Option<serde_json::Value>,
+    /// The `build` verb's runs, in place of one that passes.
+    build_runs: Option<serde_json::Value>,
+    /// The Project has no launcher at all, so its Box build cannot be started.
+    launcher_missing: bool,
+    /// The check interval in seconds, in place of 303: the wait after a failed Box build.
+    host_check_interval: Option<u64>,
     /// Every dispatch Child runs with this environment, in place of claiming and waiting.
     dispatch: Option<serde_json::Value>,
     /// The dispatch Children run with these environments in turn, the last for every Child after.
@@ -412,6 +430,9 @@ impl Default for Build {
             gate_first_probe: false,
             probe: None,
             probe_runs: None,
+            build_runs: None,
+            launcher_missing: false,
+            host_check_interval: None,
             dispatch: None,
             dispatch_runs: None,
             recover: None,
@@ -488,7 +509,9 @@ impl Build {
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let launcher = bin.join("demo");
-        symlink(stand_in(), &launcher).unwrap();
+        if !self.launcher_missing {
+            symlink(stand_in(), &launcher).unwrap();
+        }
 
         let demand = format!(
             r#"{{"v":1,"kinds":{{"work":{{"ready":{}}},"research":{{"ready":{}}},"recover":{{"ready":{}}}}},"error":null}}"#,
@@ -586,6 +609,7 @@ impl Build {
             "log": root.join("log"),
             "runs": {
                 "demand": demand_runs,
+                "build": self.build_runs.as_ref().map_or_else(|| json!([{}]), at_root),
                 "research": [child],
                 "recover": [recover],
                 "dispatch": dispatch,
@@ -670,7 +694,7 @@ impl Build {
             "host": {
                 "backingOff": { "ceiling": self.backing_off_ceiling.unwrap_or(3601), "firstWait": self.backing_off_first_wait.unwrap_or(301), "threshold": self.backing_off_threshold.unwrap_or(4) },
                 "boxBuild": { "concurrency": 3, "timeLimit": 7201 },
-                "checkInterval": 303,
+                "checkInterval": self.host_check_interval.unwrap_or(303),
                 "appliedBuild": { "checkInterval": self.check_interval.unwrap_or(3) },
                 "extraVars": {},
                 "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
@@ -778,10 +802,14 @@ fn count(log: &[String], prefix: &str) -> usize {
     log.iter().filter(|l| l.starts_with(prefix)).count()
 }
 
-/// The Child starts in the log, in order: every start but the probes.
+/// The Child starts in the log, in order: every start but the probes and the Box builds.
 fn started(log: &[String]) -> impl Iterator<Item = &str> {
     log.iter()
-        .filter(|l| l.starts_with("start ") && !l.starts_with("start demand"))
+        .filter(|l| {
+            l.starts_with("start ")
+                && !l.starts_with("start demand")
+                && !l.starts_with("start build")
+        })
         .map(|l| l.rsplit_once(' ').unwrap().0)
 }
 
@@ -1077,12 +1105,12 @@ fn a_project_with_a_missing_credential_starts_nothing_until_the_secrets_file_is_
     }
     .start("held");
 
-    run.wait_for_event("held");
+    run.wait_for_hold("held");
     // Past two probe intervals, so a program that never asked again would be seen not to start.
     thread::sleep(Duration::from_millis(2500));
     let log = run.log();
-    assert_eq!(count(&log, "start "), 0, "{log:?}");
-    let held = run.events_named("held");
+    assert_eq!(started(&log).count(), 0, "{log:?}");
+    let held = run.holds("held");
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0]["project"], "demo", "{held:?}");
     assert_eq!(held[0]["cause"], "credentials", "{held:?}");
@@ -1093,7 +1121,7 @@ fn a_project_with_a_missing_credential_starts_nothing_until_the_secrets_file_is_
     run.wait_for("a Child after the fix", |log| {
         count(log, "start dispatch") >= 1
     });
-    let ended = run.wait_for_event("hold-ended");
+    let ended = run.wait_for_hold("hold-ended");
     assert_eq!(ended[0]["project"], "demo", "{ended:?}");
     assert_eq!(ended[0]["cause"], "credentials", "{ended:?}");
     assert!(ended[0].get("issues").is_none(), "{ended:?}");
@@ -1109,7 +1137,7 @@ fn a_secrets_file_readable_by_other_is_named_with_that_problem_and_no_value() {
     }
     .start("readable-by-other");
 
-    let held = run.wait_for_event("held");
+    let held = run.wait_for_hold("held");
     assert_eq!(held[0]["cause"], "credentials", "{held:?}");
     assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
     assert_eq!(
@@ -1130,7 +1158,7 @@ fn a_secrets_file_that_was_never_created_is_named_as_absent() {
     }
     .start("absent");
 
-    let held = run.wait_for_event("held");
+    let held = run.wait_for_hold("held");
     assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
     assert_eq!(
         held[0]["files"],
@@ -1149,7 +1177,7 @@ fn a_secrets_path_that_cannot_be_read_as_a_file_is_named_as_unreadable() {
     }
     .start("unreadable");
 
-    let held = run.wait_for_event("held");
+    let held = run.wait_for_hold("held");
     assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
     assert_eq!(
         held[0]["files"],
@@ -1169,7 +1197,7 @@ fn an_unmet_rule_is_named_with_its_alternatives_together_and_no_value() {
     }
     .start("unmet-rule");
 
-    let held = run.wait_for_event("held");
+    let held = run.wait_for_hold("held");
     assert_eq!(
         held[0]["need"],
         json!([["DEMO_TOKEN", "DEMO_KEY"]]),
@@ -1190,7 +1218,7 @@ fn two_unmet_rules_are_two_need_fields_and_no_value() {
     }
     .start("two-rules");
 
-    let held = run.wait_for_event("held");
+    let held = run.wait_for_hold("held");
     assert_eq!(
         held[0]["need"],
         json!([["DEMO_TOKEN"], ["OTHER_TOKEN"]]),
@@ -1209,7 +1237,7 @@ fn a_bad_secrets_file_alone_holds_a_project_that_declares_no_credentials() {
     }
     .start("files-only");
 
-    let held = run.wait_for_event("held");
+    let held = run.wait_for_hold("held");
     assert_eq!(held[0]["need"], json!([]), "{held:?}");
     assert_eq!(
         held[0]["files"],
@@ -1228,7 +1256,7 @@ fn a_malformed_secrets_file_is_named_with_its_line_number_and_never_the_line() {
     }
     .start("malformed");
 
-    let held = run.wait_for_event("held");
+    let held = run.wait_for_hold("held");
     assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
     assert_eq!(
         held[0]["files"],
@@ -1254,12 +1282,12 @@ fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts
     write_secrets(&run.root.join("secrets"), "OTHER=y\n");
     run.release_probe();
 
-    run.wait_for_event("held");
+    run.wait_for_hold("held");
     // Past two probe intervals, so a program that kept refilling or probing would show it.
     thread::sleep(Duration::from_millis(2500));
     let log = run.log();
     assert_eq!(count(&log, "start dispatch"), 0, "{log:?}");
-    let held = run.events_named("held");
+    let held = run.holds("held");
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0]["cause"], "credentials", "{held:?}");
     assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
@@ -1276,7 +1304,7 @@ fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts
     run.wait_for("a Child after the fix", |log| {
         count(log, "start dispatch") >= 1
     });
-    let ended = run.wait_for_event("hold-ended");
+    let ended = run.wait_for_hold("hold-ended");
     assert_eq!(ended[0]["cause"], "credentials", "{ended:?}");
 }
 
@@ -2655,7 +2683,7 @@ fn a_stranded_claim_is_taken_up_by_a_recover_child_that_releases_it() {
     );
     let log = run.log();
     assert_eq!(count(&log, "start recover"), 1, "{log:?}");
-    let held = run.events_named("held");
+    let held = run.holds("held");
     assert!(held.is_empty(), "{held:?}");
 }
 
@@ -2775,11 +2803,11 @@ fn a_project_name_that_needs_quoting_is_the_project_of_the_hold_events() {
     }
     .start("quoted-hold");
 
-    let held = run.wait_for_event("held");
+    let held = run.wait_for_hold("held");
     assert_eq!(held[0]["project"], "my app", "{held:?}");
 
     write_secrets(&run.root.join("secrets"), "OTHER=y\nDEMO_TOKEN=x\n");
-    let ended = run.wait_for_event("hold-ended");
+    let ended = run.wait_for_hold("hold-ended");
     assert_eq!(ended[0]["project"], "my app", "{ended:?}");
 }
 
@@ -2978,7 +3006,7 @@ fn an_untraced_work_issue_in_a_reading_holds_the_project_on_a_foreign_claim() {
     }
     .start("foreign-claim");
 
-    let held = run.wait_for_event("held");
+    let held = run.wait_for_hold("held");
     assert_eq!(held[0]["project"], "demo", "{held:?}");
     assert_eq!(held[0]["cause"], "foreign-claim", "{held:?}");
     assert_eq!(
@@ -3003,7 +3031,7 @@ fn a_project_held_on_a_foreign_claim_starts_no_child_while_the_other_project_car
     }
     .start("one-held");
 
-    let held = run.wait_for_event("held");
+    let held = run.wait_for_hold("held");
     assert_eq!(held[0]["project"], "demo", "{held:?}");
     assert_eq!(held[0]["cause"], "foreign-claim", "{held:?}");
     assert_eq!(
@@ -3045,12 +3073,12 @@ fn a_hold_writes_one_event_at_each_end_and_the_project_starts_a_child_once_it_is
     }
     .start("hold-ends");
 
-    let began = run.wait_for_event("held");
+    let began = run.wait_for_hold("held");
     assert_eq!(began[0]["project"], "demo", "{began:?}");
     assert_eq!(count(&run.log(), "start dispatch"), 0, "{:?}", run.log());
 
     fs::write(run.root.join("issue-gone"), "").unwrap();
-    let ended = run.wait_for_event("hold-ended");
+    let ended = run.wait_for_hold("hold-ended");
     assert_eq!(ended[0]["project"], "demo", "{ended:?}");
     assert_eq!(ended[0]["cause"], "foreign-claim", "{ended:?}");
     assert_eq!(
@@ -3074,7 +3102,7 @@ fn a_hold_writes_one_event_at_each_end_and_the_project_starts_a_child_once_it_is
     for name in ["held", "hold-ended"] {
         let of_demo = events
             .iter()
-            .filter(|e| e["event"] == name && e["project"] == "demo")
+            .filter(|e| e["event"] == name && e["project"] == "demo" && e["cause"] != "box")
             .count();
         assert_eq!(of_demo, 1, "{name}: {events:?}");
     }
@@ -3106,7 +3134,7 @@ fn an_issue_reported_in_a_traced_group_does_not_hold_the_project() {
     assert!(
         events
             .iter()
-            .all(|e| e["event"] != "held" || e["project"] != "demo"),
+            .all(|e| e["event"] != "held" || e["project"] != "demo" || e["cause"] == "box"),
         "{events:?}"
     );
 }
@@ -3120,7 +3148,7 @@ fn a_second_run_on_the_same_state_root_calls_the_hold_not_katabatics_and_gives_t
         ..Build::default()
     };
     let mut first = build(None).start("history-first");
-    first.wait_for_event("held");
+    first.wait_for_hold("held");
     first.signal_program("TERM");
     first.wait_for_exit(Duration::from_secs(10));
 
@@ -3379,9 +3407,9 @@ fn a_project_held_for_a_credential_shows_the_hold_in_the_status_file_and_no_valu
     }
     .start("status-held");
 
-    let status = run.wait_for_status("a hold", |s| s["projects"][0]["held"] != json!([]));
-    let held = &status["projects"][0]["held"];
-    assert_eq!(held.as_array().unwrap().len(), 1, "{status}");
+    let status = run.wait_for_status("a hold", |s| !other_holds(s).is_empty());
+    let held = other_holds(&status);
+    assert_eq!(held.len(), 1, "{status}");
     assert_eq!(held[0]["cause"], "credentials", "{status}");
     assert_eq!(held[0]["need"], json!([["DEMO_TOKEN", "DEMO_KEY"]]));
     assert_eq!(
@@ -3402,9 +3430,9 @@ fn a_project_held_on_a_foreign_claim_shows_its_issues_and_history_in_the_status_
     }
     .start("status-foreign-claim");
 
-    let status = run.wait_for_status("a hold", |s| s["projects"][0]["held"] != json!([]));
+    let status = run.wait_for_status("a hold", |s| !other_holds(s).is_empty());
     assert_eq!(
-        status["projects"][0]["held"],
+        json!(other_holds(&status)),
         json!([{
             "cause": "foreign-claim",
             "issues": [{ "kind": "work", "issue": "8" }],
@@ -4682,4 +4710,192 @@ fn apply_with_katabatic_stopped_and_a_readable_left_record_moves_the_link_and_no
     assert_eq!(after, before);
     drop(first);
     fs::remove_dir_all(next).unwrap();
+}
+
+/// What a status file shows a Project held for, the Box left out.
+fn other_holds(status: &Value) -> Vec<Value> {
+    status["projects"][0]["held"]
+        .as_array()
+        .map(|held| {
+            held.iter()
+                .filter(|c| c["cause"] != "box")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_fresh_project_is_held_for_its_box_and_its_first_child_starts_after_the_build_with_no_build() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_RECORD": "@ROOT@/dispatch-record.json",
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+        })),
+        ..Build::default()
+    }
+    .start("box-first");
+
+    let log = run.wait_for("a Child start", |log| started(log).next().is_some());
+    let build = log
+        .iter()
+        .position(|l| l.starts_with("start build"))
+        .unwrap();
+    let exited = log
+        .iter()
+        .position(|l| *l == format!("exit {}", pid(&log[build])))
+        .unwrap();
+    let child = log
+        .iter()
+        .position(|l| l.starts_with("start dispatch"))
+        .unwrap();
+    assert!(build < exited && exited < child, "{log:?}");
+    assert_eq!(count(&log, "start build"), 1, "{log:?}");
+
+    let dispatch: Value =
+        serde_json::from_slice(&fs::read(run.root.join("dispatch-record.json")).unwrap()).unwrap();
+    assert!(
+        dispatch["args"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--no-build")),
+        "{dispatch}"
+    );
+
+    let order: Vec<(String, String)> = run
+        .events()
+        .iter()
+        .filter(|e| e["project"] == "demo")
+        .map(|e| {
+            let cause = e["cause"].as_str().unwrap_or("").to_string();
+            (e["event"].as_str().unwrap().to_string(), cause)
+        })
+        .filter(|(event, cause)| {
+            matches!(event.as_str(), "child-started" | "box-built")
+                || (matches!(event.as_str(), "held" | "hold-ended") && cause == "box")
+        })
+        .collect();
+    let names: Vec<(&str, &str)> = order
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("held", "box"),
+            ("box-built", ""),
+            ("hold-ended", "box"),
+            ("child-started", ""),
+        ],
+        "{:?}",
+        run.event_lines()
+    );
+    let built = run.events_named("box-built");
+    assert_eq!(built[0]["result"], "passed", "{built:?}");
+    let ended = run.events_named("hold-ended");
+    assert_eq!(ended[0]["output"], built[0]["output"], "{ended:?}");
+
+    run.release();
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+}
+
+#[test]
+fn a_failed_box_build_leaves_the_project_held_with_no_child_until_a_later_build_passes() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        host_check_interval: Some(1),
+        build_runs: Some(json!([{ "STAND_IN_EXIT": "1" }, { "STAND_IN_EXIT": "1" }, {}])),
+        ..Build::default()
+    }
+    .start("box-fails");
+
+    let log = run.wait_for("a Child start", |log| started(log).next().is_some());
+    let first_child = log
+        .iter()
+        .position(|l| l.starts_with("start dispatch"))
+        .unwrap();
+    assert_eq!(count(&log[..first_child], "start build"), 3, "{log:?}");
+
+    let built: Vec<String> = run
+        .events_named("box-built")
+        .iter()
+        .map(|e| e["result"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(built, ["failed", "failed", "passed"]);
+    // One Hold across the failures, ended once by the build that passed.
+    let held = run.events_named("held");
+    assert_eq!(held.len(), 1, "{held:?}");
+    let ended = run.events_named("hold-ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["cause"], "box", "{ended:?}");
+
+    run.release();
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+}
+
+#[test]
+fn a_program_asked_to_stop_waits_for_a_box_build_still_running() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        build_runs: Some(json!([{ "STAND_IN_WAIT_FOR": "@ROOT@/build-gate" }])),
+        ..Build::default()
+    }
+    .start("box-in-flight");
+
+    // The work Demand is read while the build runs, so a pass after TERM must not turn it into a
+    // Child.
+    run.wait_for("the build and a finished probe", |log| {
+        count(log, "start build") >= 1
+            && log
+                .iter()
+                .find(|l| l.starts_with("start demand"))
+                .is_some_and(|probe| log.contains(&format!("exit {}", pid(probe))))
+    });
+    // The probe's exit is logged just before the program hears its reading.
+    thread::sleep(Duration::from_millis(300));
+    run.signal_program("TERM");
+    thread::sleep(Duration::from_millis(1500));
+    assert!(run.program.try_wait().unwrap().is_none(), "{:?}", run.log());
+
+    fs::write(run.root.join("build-gate"), "").unwrap();
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    let log = run.log();
+    assert_eq!(started(&log).count(), 0, "{log:?}");
+    let built = run.events_named("box-built");
+    assert_eq!(built.len(), 1, "{:?}", run.event_lines());
+    assert_eq!(built[0]["project"], "demo", "{built:?}");
+}
+
+#[test]
+fn a_box_build_that_cannot_be_started_is_reported_failed_and_starts_no_child() {
+    let mut run = Build {
+        work_demand: 1,
+        launcher_missing: true,
+        host_check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("box-not-started");
+
+    let built = run.wait_for_event("box-built");
+    assert_eq!(built[0]["project"], "demo", "{built:?}");
+    assert_eq!(built[0]["result"], "failed", "{built:?}");
+    let stderr = run.stderr();
+    assert!(
+        stderr
+            .lines()
+            .any(|l| l.starts_with("katabatic: cannot build the Box of demo: ")),
+        "{stderr:?}"
+    );
+    assert!(run.events_named("child-started").is_empty());
+    assert!(run.events_named("hold-ended").is_empty());
+
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
 }

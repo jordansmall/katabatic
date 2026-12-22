@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::launch::{self, Host, Project, Report, Run};
+use crate::schedule::StateDirectory;
 
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -39,12 +40,15 @@ pub enum Outcome {
 /// Asks the Project's launcher to `build` its Box image, with `nix_dir` last on its `PATH`.
 /// The launcher gets no credentials and no Secrets file is read, so a Project whose Secrets file
 /// is missing still builds. The outcome arrives as one message on `reports`.
+/// What the launch found or made of the state directory goes at once to `directories`: a build
+/// that makes it first is the start that tells the core it is fresh.
 pub fn build(
     host: &Host,
     project: &Project,
     nix_dir: &Path,
     time_limit: Duration,
     reports: Sender<BoxBuilt>,
+    directories: Sender<(String, StateDirectory)>,
 ) -> io::Result<()> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -53,7 +57,7 @@ pub fn build(
     let output = format!("katabatic-box-build-{nanos}-{sequence}.log");
     let path = launch::state_dir(host, &project.name).join(&output);
     let (tx, rx) = mpsc::channel();
-    launch::start_uncredentialed(
+    let started = launch::start_uncredentialed(
         host,
         project,
         Run {
@@ -65,9 +69,22 @@ pub fn build(
         },
         &[nix_dir.to_path_buf()],
         tx,
-    )?;
+    );
+    if let Err(error) = started {
+        // The state directory is reported before the spawn, so a failed spawn can leave it behind.
+        for report in rx.try_iter() {
+            if let Report::StateDirectory { project, directory } = report {
+                let _ = directories.send((project, directory));
+            }
+        }
+        return Err(error);
+    }
     thread::spawn(move || {
         for report in rx {
+            if let Report::StateDirectory { project, directory } = report {
+                let _ = directories.send((project, directory));
+                continue;
+            }
             if let Some(built) = built_for(report, &path) {
                 let _ = reports.send(built);
                 return;

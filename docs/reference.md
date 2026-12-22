@@ -512,8 +512,10 @@ waiting out a limit.
 
 `src/box_build.rs` makes a Project's Box ready by running its launcher's
 `build` verb, outside any Slot. `box_build::build` takes the Host, the
-Project, the directory of the Nix program, a time limit and a
-`Sender<BoxBuilt>`, and returns once the launcher has started. It is not a
+Project, the directory of the Nix program, a time limit, a
+`Sender<BoxBuilt>` and a `Sender` for what the launch found or made of the
+state directory (the build may be the start that creates it), and returns once
+the launcher has started. It is not a
 Child and takes no Slot. When to build is the scheduling core's decision, and
 reading these facts from a built configuration is not wired yet; the module
 builds once when asked. `DEFAULT_TIME_LIMIT` is 2 hours, passed in as a value.
