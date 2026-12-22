@@ -66,13 +66,13 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     );
     assert_eq!(
         launch.runtime_bin,
-        Path::new("/nix/store/00000000000000000000000000000000-bubblewrap-0.13.1/bin")
+        Path::new("/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin")
     );
     assert_eq!(
         launch.helper_bins,
         [
-            Path::new("/nix/store/00000000000000000000000000000000-passt-2026_07_16.090d739/bin"),
-            Path::new("/nix/store/00000000000000000000000000000000-katabatic-sh/bin")
+            Path::new("/nix/store/00000000000000000000000000000000-katabatic-program-pasta/bin"),
+            Path::new("/nix/store/00000000000000000000000000000000-katabatic-program-sh/bin")
         ]
     );
     assert_eq!(
@@ -190,9 +190,9 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
     assert!(record["env"].get("FORGEJO_TOKEN").is_none());
     assert_eq!(
         path,
-        "/nix/store/00000000000000000000000000000000-bubblewrap-0.13.1/bin:\
-         /nix/store/00000000000000000000000000000000-passt-2026_07_16.090d739/bin:\
-         /nix/store/00000000000000000000000000000000-katabatic-sh/bin:\
+        "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin:\
+         /nix/store/00000000000000000000000000000000-katabatic-program-pasta/bin:\
+         /nix/store/00000000000000000000000000000000-katabatic-program-sh/bin:\
          /nix/store/00000000000000000000000000000000-katabatic-VERSION/bin"
     );
 }
