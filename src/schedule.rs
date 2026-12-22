@@ -12,11 +12,16 @@ pub struct ProjectConfig {
     /// Its share of the Pool: a free Slot goes to the lowest running Children
     /// divided by this. A Weight of 0 is taken as 1.
     pub weight: usize,
+    /// A longer idle ceiling of the Project's own; the host's applies when it is
+    /// absent or shorter.
+    pub idle_ceiling: Option<Duration>,
 }
 
 pub struct Config {
     pub pool_size: usize,
     pub base_interval: Duration,
+    /// The longest an idle Project's probe interval grows to.
+    pub idle_ceiling: Duration,
     /// How long a Child may hold the starting turn before it passes on.
     pub turn_bound: Duration,
     pub projects: Vec<ProjectConfig>,
@@ -244,6 +249,9 @@ struct ProjectState {
     work: usize,
     read_at: Duration,
     next_probe: Option<Duration>,
+    /// The gap the next empty reading puts before the next probe.
+    interval: Duration,
+    idle_ceiling: Option<Duration>,
     stranded: BTreeSet<(String, Kind)>,
 }
 
@@ -259,6 +267,7 @@ struct Child {
 
 pub struct Core {
     base_interval: Duration,
+    idle_ceiling: Duration,
     turn_bound: Duration,
     pool_size: usize,
     children: Vec<Child>,
@@ -288,6 +297,7 @@ impl Core {
     pub fn new(config: Config, at: Duration) -> (Core, Vec<Action>) {
         let mut core = Core {
             base_interval: config.base_interval,
+            idle_ceiling: config.idle_ceiling,
             turn_bound: config.turn_bound,
             pool_size: config.pool_size,
             children: Vec::new(),
@@ -313,6 +323,7 @@ impl Core {
             if let Some(known) = self.projects.get_mut(&p.name) {
                 known.has_pull_requests = p.has_pull_requests;
                 known.weight = p.weight.max(1);
+                known.idle_ceiling = p.idle_ceiling;
                 continue;
             }
             // Readings taken before this enabling are stale.
@@ -320,6 +331,8 @@ impl Core {
                 has_pull_requests: p.has_pull_requests,
                 weight: p.weight.max(1),
                 read_at: at,
+                interval: self.base_interval,
+                idle_ceiling: p.idle_ceiling,
                 ..ProjectState::default()
             };
             self.projects.insert(p.name.clone(), state);
@@ -342,6 +355,7 @@ impl Core {
                     self.pool_size = config.pool_size;
                 }
                 self.base_interval = config.base_interval;
+                self.idle_ceiling = config.idle_ceiling;
                 self.turn_bound = config.turn_bound;
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
@@ -365,7 +379,19 @@ impl Core {
                 if seen < state.read_at {
                     return Vec::new();
                 }
-                let next = at.saturating_add(self.base_interval);
+                let ceiling = state
+                    .idle_ceiling
+                    .map_or(self.idle_ceiling, |own| own.max(self.idle_ceiling))
+                    .max(self.base_interval);
+                let idle = demand.recover + demand.research + demand.work == 0;
+                let next = if idle {
+                    let wait = state.interval;
+                    state.interval = wait.saturating_mul(2).min(ceiling);
+                    at.saturating_add(wait)
+                } else {
+                    state.interval = self.base_interval;
+                    at.saturating_add(self.base_interval)
+                };
                 state.recover = demand.recover;
                 state.research = demand.research;
                 state.work = demand.work;

@@ -153,6 +153,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
     let config = Config {
         pool_size: usize::try_from(description.pool_size).unwrap_or(usize::MAX),
         base_interval: settings.probe_base_interval,
+        idle_ceiling: settings.probe_idle_ceiling,
         turn_bound: settings.child_turn_bound,
         projects: description
             .projects
@@ -163,6 +164,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
                 // The default Code Forge has pull requests; #149 reads this from the build.
                 has_pull_requests: true,
                 weight: 1,
+                idle_ceiling: None,
             })
             .collect(),
     };
