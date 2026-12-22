@@ -1474,6 +1474,7 @@ fn a_restart_drains_then_aborts_a_child_left_running_and_starts_nothing_until_it
         ..Build::default()
     }
     .start("left-running-restart");
+    let began = Instant::now();
 
     second.wait_for("a probe", |log| count(log, "start demand") > 0);
     // No probe is started before the wait ends, so the Child had exited by the first one.
@@ -1495,7 +1496,16 @@ fn a_restart_drains_then_aborts_a_child_left_running_and_starts_nothing_until_it
     assert_eq!(asked.len(), 1, "{:?}", second.event_lines());
     assert_eq!(asked[0]["project"], "demo");
     assert_eq!(asked[0]["issue"], "1");
-    assert_eq!(second.events_named("leftover-child-ended").len(), 1);
+    let ended = second.events_named("leftover-child-ended");
+    assert_eq!(ended.len(), 1, "{:?}", second.event_lines());
+    assert_eq!(ended[0]["project"], "demo");
+    assert_eq!(ended[0]["issue"], "1");
+    // The abort wait is 5s: starting follows the Child's exit, not the end of the wait.
+    assert!(
+        began.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        began.elapsed()
+    );
 }
 
 #[test]
@@ -3626,4 +3636,149 @@ fn two_projects_with_deep_queues_share_a_pool_and_their_starts_alternate() {
         assert!(slots.iter().all(|s| *s == slots[0]), "{freed:?}");
     }
     assert_ne!(freed[0]["slot"], freed[1]["slot"], "{freed:?}");
+}
+
+/// A program that has a claimed Child running, as `leave_a_child_behind` but still running.
+fn run_a_child(label: &str, signals: Signals, abort_wait: u64) -> (Run, String) {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 3,
+        signals: Some(signals),
+        abort_wait,
+        ..Build::default()
+    }
+    .start(label);
+    let log = run.wait_for("the Child's claim", |log| {
+        log.iter()
+            .position(|l| l.starts_with("start dispatch"))
+            .is_some_and(|i| log[i..].iter().any(|l| l.starts_with("report ")))
+    });
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    (run, child)
+}
+
+fn leftover_events(run: &Run) -> Vec<String> {
+    run.event_lines()
+        .into_iter()
+        .filter(|l| l.contains("\"event\":\"leftover-child-"))
+        .collect()
+}
+
+#[test]
+fn after_a_drain_that_completed_the_next_start_finds_no_child_to_abort() {
+    let (mut first, child) = run_a_child("drained", Signals::ExitOn(1), 5);
+    first.signal_program("TERM");
+    let status = first.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    assert!(first.log().contains(&format!("exit {child}")));
+    let signals_before = count(&first.log(), "signal ");
+
+    let mut second = Build {
+        pool: 1,
+        work_demand: 3,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("drained-restart");
+    let began = Instant::now();
+    second.wait_for("a probe", |log| count(log, "start demand") > 0);
+
+    assert!(began.elapsed() < Duration::from_secs(3));
+    assert_eq!(leftover_events(&second), Vec::<String>::new());
+    assert_eq!(count(&first.log(), "signal "), signals_before);
+}
+
+#[test]
+fn after_a_child_did_not_stop_within_the_abort_wait_the_next_start_finds_it_and_asks_it_to_abort() {
+    let (mut first, child) = run_a_child("did-not-stop-kept", Signals::Ignored, 1);
+    first.signal_program("TERM");
+    first.wait_for("the drain", |log| {
+        log.contains(&format!("signal TERM {child}"))
+    });
+    first.signal_program("TERM");
+    let status = first.wait_for_exit(Duration::from_secs(5));
+    assert!(status.success(), "{status}");
+    let log = first.log();
+    assert!(!log.contains(&format!("exit {child}")), "{log:?}");
+    assert_eq!(count(&log, "signal "), 2, "{log:?}");
+
+    let mut second = Build {
+        pool: 1,
+        work_demand: 3,
+        abort_wait: 1,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("did-not-stop-kept-restart");
+    second.wait_for("a probe", |log| count(log, "start demand") > 0);
+
+    let log = first.log();
+    assert_eq!(
+        log.iter()
+            .filter(|l| l.starts_with("signal ") && l.ends_with(&child))
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["TERM", "INT", "TERM", "INT"].map(|s| format!("signal {s} {child}")),
+        "{log:?}"
+    );
+    let asked = second.events_named("leftover-child-asked-to-stop");
+    assert_eq!(asked.len(), 1, "{:?}", second.event_lines());
+    assert_eq!(asked[0]["project"], "demo");
+    assert_eq!(asked[0]["issue"], "1");
+}
+
+/// Polls until `pid` is gone or a zombie nobody reaps, which is as gone as the program sees it.
+fn wait_until_gone(pid: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| stat[stat.rfind(')')? + 2..].chars().next());
+        if matches!(state, None | Some('Z')) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "process {pid} did not go");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_recorded_child_whose_process_is_gone_is_removed_with_an_event_naming_it_and_the_start_probes_at_once()
+ {
+    let (first, child) = leave_a_child_behind("gone", Signals::Ignored, 30);
+    let status = Command::new("kill").args(["-9", &child]).status().unwrap();
+    assert!(status.success());
+    wait_until_gone(&child);
+
+    let mut second = Build {
+        pool: 1,
+        work_demand: 3,
+        abort_wait: 30,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("gone-restart");
+    let began = Instant::now();
+    second.wait_for("a probe", |log| count(log, "start demand") > 0);
+
+    assert!(
+        began.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        began.elapsed()
+    );
+    let gone = second.events_named("leftover-child-gone");
+    assert_eq!(gone.len(), 1, "{:?}", second.event_lines());
+    assert_eq!(gone[0]["project"], "demo");
+    assert_eq!(gone[0]["issue"], "1");
+    assert!(
+        second
+            .events_named("leftover-child-asked-to-stop")
+            .is_empty()
+    );
+    let log = first.log();
+    assert_eq!(count(&log, "signal "), 0, "{log:?}");
 }

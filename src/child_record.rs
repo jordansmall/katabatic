@@ -50,9 +50,14 @@ pub fn directory(state_root: &Path) -> PathBuf {
     state_root.join(DIR)
 }
 
-/// The file a Child's record lives in; the Child id is unique for the life of a Katabatic.
+/// The file a Child's record lives in. Child ids restart at 1 in every Katabatic, so the launcher
+/// (which the record names anyway) is part of the name: a record kept for a later start to find
+/// is never overwritten by a new Katabatic's Child of the same id.
 pub fn path(state_root: &Path, record: &Record) -> PathBuf {
-    directory(state_root).join(format!("{}.json", record.id))
+    directory(state_root).join(format!(
+        "{}-{}-{}.json",
+        record.launcher_pid, record.launcher_token.0, record.id
+    ))
 }
 
 /// Replace the Child's record. It is written beside the target and renamed into place, so a
@@ -343,6 +348,20 @@ mod tests {
     }
 
     #[test]
+    fn children_of_different_launchers_with_one_id_both_keep_their_records() {
+        let root = scratch("same-id");
+        let first = record(1);
+        let mut second = record(1);
+        second.launcher_pid += 1;
+        write(&root, &first).unwrap();
+        write(&root, &second).unwrap();
+        assert_eq!(read_all(&root).len(), 2);
+        remove(&root, &second).unwrap();
+        let left: Vec<Record> = read_all(&root).into_iter().map(|(_, r)| r).collect();
+        assert_eq!(left, vec![first]);
+    }
+
+    #[test]
     fn writing_leaves_no_temporary_file() {
         let root = scratch("atomic");
         write(&root, &record(1)).unwrap();
@@ -351,7 +370,7 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("1.json")]);
+        assert_eq!(names, vec![std::ffi::OsString::from("4242-99-1.json")]);
     }
 
     #[test]
