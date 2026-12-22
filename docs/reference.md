@@ -677,10 +677,10 @@ any, holds the starting turn.
 ### Events and actions
 
 - Events in: `Configured`, `Reading` (a Project's Demand and, per kind, its
-  in-progress issues), `BoxBuilt`, `ChildStarted`, `ChildClaimed`, `ChildNotStarted`,
-  `ChildFoundNothing`, `ChildEnding`, `ChildEnded`, `RecoverSettled`,
-  `TimerFired`, `Held`, `HoldEnded`, `Swept`, `SweepFailed` and `StopStarting`
-  (see A Handoff).
+  in-progress issues), `BoxBuilt`, `ChildStarted`, `ChildClaimed`,
+  `ChildNotStarted`, `ChildFoundNothing`, `ChildBoxAbsent`, `ChildEnding`,
+  `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held`, `HoldEnded`, `Swept`,
+  `SweepFailed` and `StopStarting` (see A Handoff).
 - Actions out: `Probe`, `Sweep`, `BuildBox`, `SetTimer` (for a probe, a sweep,
   a turn, a Trial Child or a Box build),
   `StartChild` (with its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
@@ -1029,12 +1029,13 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   is due at once. Nothing about readiness is persisted: every start, the one
   after each Apply included, Holds every enabled Project again.
 - At most `box_builds` builds run at once (0 is taken as 1), one per Project,
-  and a free place goes to the first due Project in this order: a Box not
-  ready whose last build did not fail, or not built since this start; then a
+  and a free place goes to the first due Project in this order: a Project
+  whose Child found its Box absent (below); then a Box not ready whose last
+  build did not fail, or not built since this start; then a
   Project whose last build failed, once its retry wait is over; then a ready
   Box whose routine rebuild is due. Within each group a Project with Demand
-  goes first, then configuration order. A build takes no Slot and not the
-  starting turn.
+  goes first, then configuration order, not the order the builds fell due. A
+  build takes no Slot and not the starting turn.
 - A build that passes ends the Hold, and the Demand the Project has is acted
   on at once, as when any Hold ends.
 - A build that fails or times out keeps the Hold and falls due one check
@@ -1048,6 +1049,16 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   program's `box-built` line is written for it as for any build); one that
   fails Holds the Project for its Box and writes `BoxHeld` once, and is
   retried as any failed build is.
+- A Child that ends with its Box absent (spindrift's `box-absent-exit` code,
+  reason `box-absent`) has claimed nothing. The edge sends `ChildBoxAbsent` just before `ChildEnded`,
+  and the core Holds the Project for its Box at once (writing `BoxHeld` if it
+  was not Held) with its build due at once, in the first group. The starting
+  turn ends at the exit, as for any exit without a claim, and the end counts
+  as neither a failure nor a completion. While a build of the Project runs,
+  no second one is asked for: that build's result decides the Hold. The
+  Project leaves the first group when any build of it ends, or when a
+  configuration disables or removes it, so a failed rebuild is retried as any
+  failed build is.
 - A Project a new configuration disables is not built and loses its last
   build, but keeps its Box Hold, as any Hold is kept. Enabled again, it is
   built afresh and writes no second `BoxHeld`. A build still running for it
