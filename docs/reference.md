@@ -520,7 +520,12 @@ every event carries its own time, a `Duration` since an origin the edge
 chooses. `Core::status(project)` reports a Project's running Children, the
 causes it is Held for (`held`, sorted; empty when it is not Held), when its
 next probe is due, the probe interval in force (`probe_interval`) and whether
-its latest probe failed (`probe_failing`).
+its latest probe failed (`probe_failing`), and how many found-nothing exits
+came in a row with no claim by the Project's Children between
+(`empty_exits`; recover Children are left out: their exits are not counted
+and their claims do not reset it, and neither does a claim the core ignores as
+stamped after its Child's end. A claim drops only the exits stamped at or
+before it, and an exit stamped before a claim already seen is not counted).
 `Core::starting_turn()` reports which Child, if
 any, holds the starting turn.
 
@@ -528,7 +533,8 @@ any, holds the starting turn.
 
 - Events in: `Configured`, `Reading` (a Project's Demand and, per kind, its
   in-progress issues), `ChildStarted`, `ChildClaimed`, `ChildNotStarted`,
-  `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held` and `HoldEnded`.
+  `ChildFoundNothing`, `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held` and
+  `HoldEnded`.
 - Actions out: `Probe`, `SetTimer` (for a probe or a turn), `StartChild` (with
   its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
   `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
@@ -585,6 +591,16 @@ any, holds the starting turn.
   Project's share. There is no setting for the split between kinds, nor one
   that turns recover on or off: recover Demand only arrives in readings, and a
   Project whose Code Forge cannot relay bundles never reports any.
+- A Child that exits with no claim, having found nothing to do (exit code 2)
+  or issues open but none dispatchable (exit code 3), spends its kind for the
+  Project. The edge says so with `ChildFoundNothing`, sent just before
+  `ChildEnded`; any other exit, or a claim, sends it nothing. No Child of a
+  spent kind starts until a probe begun after the exit (its reading's `seen`
+  strictly after it) is read, whatever Demand it shows. A reading begun at or
+  before the exit never lifts it, however much Demand it shows. The Project's
+  other kinds carry on, and a new configuration does not lift it. A
+  `ChildFoundNothing` for a Child that already claimed or ended is ignored,
+  and a claim that follows one cancels it.
 - A Child is dropped from the core's records once no reading of its Project
   can count it, or at its end when its Project is disabled.
 
@@ -627,10 +643,19 @@ any, holds the starting turn.
   `None` for every Project for now.
 - A reading with Demand times the next probe one base interval on and returns
   the interval to the base.
-- A Child of the Project exiting returns its interval to the base, and so does
-  a Child being started for it, unless the Project's probe is failing (see
-  A failing probe). A repeated `ChildEnded` for a Child already ended resets
-  nothing. `ChildNotStarted` is not an exit and resets nothing.
+- A Child of the Project exiting, other than a found-nothing exit (next
+  bullet), returns its interval to the base, and so does a Child being started
+  for it, unless the Project's probe is failing (see A failing probe). A
+  repeated `ChildEnded` for a Child already ended resets nothing.
+  `ChildNotStarted` is not an exit and resets nothing.
+- A found-nothing exit (see Starting Children) counts as an empty reading,
+  doubling the interval up to the ceiling and setting it growing, so the next
+  empty reading doubles again, instead of returning it to the base. Unlike an
+  empty reading, it doubles even when it is the first empty reading after
+  Demand. A Child started in the same step (say another kind's Child for the
+  remaining Demand) returns the interval to the base, as any start does. It
+  leaves a probe already set due where it was, pulls none in, and leaves the
+  interval alone while the probe is failing.
 - A reset at time `t` also pulls in a next probe due later than `t` plus one
   base interval: it is set again for `t` plus the base, with a new `SetTimer`.
   The older timer still fires and does nothing. A probe already due sooner, or
