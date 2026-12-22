@@ -390,9 +390,8 @@ when nothing was started (the Project is Held).
   follows when the launcher exits or reaches its time limit, never before
   `DidNotStop`.
 
-Not built yet (later tickets): when Katabatic decides to stop a Child,
-the scheduling core starting a recover Child (`child::start` can run one, but
-`schedule.rs` has no recover kind), and waiting out a limit.
+Not built yet (later tickets): when Katabatic decides to stop a Child, and
+waiting out a limit.
 
 ## The stand-in launcher
 
@@ -472,9 +471,9 @@ any, holds the starting turn.
   ends its turn at once, so the next start follows at once. Until then that
   Child holds its Slot. A `ChildNotStarted` for a Child that already claimed
   or exited is ignored.
-- Remaining Demand is kept per kind, research and work. For each kind it is
-  the latest reading's count of that kind less the Children of that kind the
-  reading could not have seen: those that neither claimed nor ended at or
+- Remaining Demand is kept per kind: recover, research and work. For each kind
+  it is the latest reading's count of that kind less the Children of that kind
+  the reading could not have seen: those that neither claimed nor ended at or
   before it. A Child that claimed after the reading still counts once it has
   ended, because the reading counted the issue it took. A Child of one kind
   never reduces the other kind's remaining Demand.
@@ -496,11 +495,17 @@ any, holds the starting turn.
   free Slot; nothing is reserved for it and no running Child is stopped. A
   Project with no Demand takes no share, so the others use the whole Pool. The
   choice ignores issue priority, kind and External blockers.
-- In the Project being filled, the next Child is research when research Demand
-  remains and no research Child of the Project is running, otherwise work when
-  work Demand remains, otherwise none. Research thus runs one Child at a time
-  per Project: a Project with only research Demand uses one Slot however deep
-  its queue. There is no setting for the split between kinds.
+- In the Project being filled, the next Child is recover when recover Demand
+  remains and no recover Child of the Project is running, otherwise research
+  when research Demand remains and no research Child of the Project is running,
+  otherwise work when work Demand remains, otherwise none. Recover and research
+  thus each run one Child at a time per Project: a Project with only research
+  Demand uses one Slot however deep its queue, and recover Demand is never
+  served by more than one Child at a time. A recover Child takes the starting
+  turn like any other and counts as a running Child for the Pool and for its
+  Project's share. There is no setting for the split between kinds, nor one
+  that turns recover on or off: recover Demand only arrives in readings, and a
+  Project whose Code Forge cannot relay bundles never reports any.
 - A Child is dropped from the core's records once no reading of its Project
   can count it, or at its end when its Project is disabled.
 
@@ -646,8 +651,6 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   to the operator to relabel. The program sets it to true for now; reading it
   from the build is #149's. A new configuration refreshes it for a Project
   already known.
-- The core does not start recover Children, and nothing here counts recover
-  Demand.
 
 ### Not yet built
 
@@ -659,9 +662,6 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   after one probe base interval, with no backoff.
 - No failure count is kept from turn expiries yet; the `TurnExpired` record is
   what a later ticket builds it from.
-- The core never starts a recover Child: `schedule.rs` has no recover kind, so
-  Demand's recover count is read and not acted on. When it does, a recover
-  Child takes the starting turn like any other kind.
 
 ## The Configuration flake
 
@@ -954,7 +954,7 @@ runs it. `src/program.rs` is the edge around the scheduling core.
   so a claim made while the probe ran is not counted as seen by it. It and
   `HoldEnded` are stamped with the time the edge handles them, so the turn
   bound and the next probe run from then. A probe refused for credentials
-  Holds the Project. Recover counts are ignored.
+  Holds the Project. The recover count goes to the core with the others.
 - A probe that yields no reading is asked again after one probe base interval,
   with no backoff. This stands in for the core's retry until #90.
 
