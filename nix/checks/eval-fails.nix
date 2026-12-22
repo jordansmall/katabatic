@@ -31,7 +31,7 @@ let
         legacyPackages.${system} = import ${nixpkgs} { system = "${system}"; };
       };
       spindrift = {
-        outPath = ${spindrift};
+        outPath = "${spindrift}";
         lib = (import ${spindrift}/core).lib;
       };
       stubFlake = { outPath = "/stub"; rev = "0000000000000000000000000000000000000000"; };
