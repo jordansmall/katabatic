@@ -181,9 +181,27 @@ The time limit is passed as a value; `DEFAULT_TIME_LIMIT` is 2 minutes.
 `probe` returns once the launcher has started (`Probe::Started`), and the
 answer arrives later as one `Reading` per probe on the readings channel:
 
-- `Counts { work, research, recover }` carries each kind's `ready` count.
-  An issue waiting on a blocker is not counted: spindrift leaves it out of
-  `ready` and the reader adds nothing back. A count of zero is an answer.
+- `Counts { work, research, recover, in_progress, held, held_on_route }`
+  carries each kind's `ready` count and the lists beside it, unchanged in
+  meaning from spindrift's record:
+  - `in_progress` has one `schedule::InProgress` for research and one for
+    work, each a list of issue ids: `untraced` (spindrift's `unmarked`, no
+    Local trace), `live` (`marked_locked`, a Local trace and a live
+    launcher) and `stranded` (`marked_free`, a Local trace and no launcher:
+    the Stranded claims).
+  - `held` lists the work issues waiting on an External blocker, each a
+    `Held { issue, blocker, state, error }`: the blocker's reference,
+    `BlockerState::Open` or `BlockerState::Unreadable`, and `error`, the lookup
+    error spindrift reported, sent only for an unreadable blocker.
+  - `held_on_route` counts the work issues waiting on a blocker on the
+    Project's own route.
+
+  An issue waiting on a blocker is not counted in `ready`: spindrift leaves
+  it out and the reader adds nothing back. A count of zero is an answer. A
+  record without the lists decodes with them empty and the count zero; a
+  `state` other than `open` or `unreadable` makes it `Undecodable`. The
+  reading carries no mark for a starting turn: the probe sees neither a
+  sibling's Child nor one whose starting turn expired.
 - `RateLimited { reset, output }` is a launcher that exited 4 with a record
   whose error class is `rate_limited`. `reset` is read from spindrift's
   `YYYY-MM-DDTHH:MM:SSZ` and is `None` when absent or unreadable. The class
@@ -198,7 +216,7 @@ The launcher's stdout and stderr go to one file in the state directory,
 `katabatic-demand-<nanos>-<seq>.log`, readable by its owner only. The answer
 is decoded from the last line of it that parses as a record, so noise beside
 the record is harmless. Only
-record version 1 is read, as pinned against spindrift `eced6598`. The file is
+record version 1 is read, as pinned against spindrift `dda6afe9`. The file is
 removed after a `Counts` reading. Every other reading with a file names it in
 `output` and leaves it in place; `Held` has no file because nothing started.
 
@@ -208,8 +226,7 @@ running probe's one reading answers both requests. The Project is free again
 before that reading is sent, so a caller that probes on receiving a reading
 is never refused. A start refused with an error frees it too.
 
-A probe fills no Slot and takes no starting turn. The in-progress and
-External blocker lists in the record are not read yet.
+A probe fills no Slot and takes no starting turn.
 
 ## A Child
 
