@@ -2557,6 +2557,54 @@ in
       || throw "a Configuration naming the undeclared Driver '${undeclared}' evaluated";
     pkgs.linkFarm "driver-named-undeclared-consumer" { inherit messaged; };
 
+  # A Consumer flake that names spindrift's local backend as its Issue Tracker
+  # fails: Katabatic runs no local backend. The failure is tried on the real
+  # Consumer; the message is matched in an eval-fails build, where there is no
+  # flake to import, so the export's defaults are spliced in as text.
+  consumer-local-issue-tracker =
+    let
+      consumer = mkDemo { issues.tracker = "local"; };
+      export = consumer.legacyPackages.${system}.spindriftHarnessArguments;
+      published = export.drivers.${export.defaultDriver}.defaults.issueTracker;
+      evaluated =
+        builtins.tryEval
+          (configurationFlakeOf { demo = consumer; }).packages.${system}.default.drvPath;
+      messaged = evalFails {
+        name = "consumer-local-issue-tracker-message";
+        configuration = ''
+          {
+            pool.size = 2;
+            runtime = "bwrap";
+            projects.myproj.flake = stubFlake // {
+              legacyPackages.${system}.spindriftHarnessArguments = {
+                spindriftVersion = "${pinnedVersion}";
+                defaultDriver = "${export.defaultDriver}";
+                drivers.${export.defaultDriver} = {
+                  nixpkgs = nixpkgs;
+                  system = "${system}";
+                  driver = "${export.defaultDriver}";
+                  defaults.issueTracker = "${published}";
+                };
+              };
+            };
+          }
+        '';
+        expect = [
+          "myproj"
+          "Issue Tracker"
+          "run spindrift from a checkout"
+          "fix the Consumer flake and move its Pin"
+          "put the Pin back"
+          "disable the Project"
+        ];
+        once = [ "Ways through" ];
+      };
+    in
+    assert
+      !evaluated.success
+      || throw "a Configuration whose Consumer names the local Issue Tracker evaluated";
+    pkgs.linkFarm "consumer-local-issue-tracker" { inherit messaged; };
+
   # A setting the Project's Runtime would silently ignore fails the build.
   # The real Consumer is tried for the failure, and the message is matched in
   # an eval-fails build, where there is no flake to import.
