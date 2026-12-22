@@ -1150,24 +1150,52 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   each a plain list of issue ids. The program's edge passes each probe's
   lists unchanged. The core does not use #62's starting-turn mark, judging
   overlap from its own record of Children.
-- A Foreign claim is an untraced issue of any kind. The core Holds the Project
-  for the cause `foreign-claim` itself, with no `Held` event: a reading with
-  at least one untraced issue makes it, a reading with none ends it. It
-  counts with other causes, so the Project stays Held until all have ended.
-- A reading older than the latest one changes nothing here. Live groups
-  change nothing yet.
+- Each `ProjectConfig` names its Issue Tracker's `tracker` name and `scope`.
+  A sibling of a Project is another enabled Project on the same tracker and
+  scope, the scope compared without letter case. The program passes the
+  tracker and scope the build's description names.
+- A sibling has traced an issue when its latest clean reading lists it `live`
+  or `stranded`, whatever that reading's age, or when one of its running
+  Children has claimed it: `ChildClaimed` carries the claimed `issue`, and a
+  `Handed` Child carries the `issue` it claimed before the handover. A
+  disabled Project has no reading, so an issue only it has traced can be a
+  Foreign claim for an enabled sibling.
+- A Foreign claim is an untraced issue of any kind that no sibling has
+  traced. Projects on different trackers or scopes never subtract. The core
+  Holds the Project for the cause `foreign-claim` itself, with no `Held`
+  event: a reading with at least one Foreign claim makes it, a reading with
+  none ends it. A sibling's later reading or claim changes the Hold only at
+  the Project's own next clean reading. It counts with other causes, so the
+  Project stays Held until all have ended.
+- A reading older than the latest one changes nothing here. The `live` and
+  `stranded` groups are used only to subtract from a sibling's Foreign claims.
 - A reading's in-progress lists are discarded when a Child of the same Project
-  was open at some moment between the reading's `seen` and its answer time,
-  because that Child may have claimed an issue the probe then listed as
-  untraced. A Child is open from its start until it claims or exits; one that
-  claimed or exited at or before `seen` does not count, and one started at the
-  answer instant does. A Child whose starting turn expired without a claim
-  stays open until it claims or exits. The core judges this from its own record
-  of Children; Children of other Projects are not considered.
+  or of a sibling was open at some moment between the reading's `seen` and its
+  answer time, because that Child may have claimed an issue the probe then
+  listed as untraced. A Child is open from its start until it claims or
+  exits; one that claimed or exited at or before `seen` does not count, and
+  one started at the answer instant does. A Child whose starting turn expired
+  without a claim stays open until it claims or exits. The core judges this
+  from its own record of Children, and keeps an ended Child until no
+  sibling's latest reading is older than its claim or exit.
 - A discarded reading leaves the Foreign claims and the Foreign claim Hold as
   they were and writes no record. Its counts are still used, so this never
   delays a start. There is no wait for two clean readings: the next reading
   that is not discarded Holds or releases as its lists say.
+- An issue in a Project's lists, in any group, that a sibling has traced is
+  matched by both. The core keeps the pairs currently matched; each clean
+  reading recomputes its own Project's pairs from both sides' latest clean
+  lists and traces, whichever side lists the issue. It writes at most one
+  `ClaimsMatched` record, naming the reading Project and each newly matched
+  issue with the sibling. A match is not written again while it stays
+  matched, and is written again once it stops and starts being matched.
+  Neither Project is Held for it, and whichever claimed it finishes it. The
+  program writes no event for it yet: the Published surfaces spec shapes it.
+  Nothing is persisted, so a new core writes each match again.
+- `tests/claims_generated.rs` drives seeded sequences of readings and Child
+  starts, claims and ends across shared and separate scopes, and checks that
+  no Child starts for a Project whose latest clean reading named a Foreign
+  claim and that no discarded reading changes a Hold.
 - No command releases or ignores a Foreign claim. Nothing is persisted; a new
   core has none.
 - The status lists the Foreign claims in `foreign_claims` (issue and kind,
