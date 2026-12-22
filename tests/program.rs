@@ -4094,6 +4094,64 @@ fn a_program_with_no_child_replaces_itself_with_the_applied_build_in_the_same_pr
     fs::remove_dir_all(next).unwrap();
 }
 
+#[test]
+fn a_program_with_a_child_running_replaces_nothing_and_starts_nothing_until_it_has_exited() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("replace-waits-for-child");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let next = Build::default().lay_down("replace-waits-for-child-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+    thread::sleep(Duration::from_millis(500));
+    let before = run.log();
+
+    // Several check intervals (one second each) with the Child still running.
+    thread::sleep(Duration::from_millis(3500));
+
+    assert_eq!(run.log(), before);
+    assert!(run.events_named("replaced").is_empty());
+    assert!(
+        fs::read_to_string(next.join("log"))
+            .unwrap_or_default()
+            .is_empty()
+    );
+    assert!(run.program.try_wait().unwrap().is_none());
+
+    fs::write(run.root.join("release"), "").unwrap();
+    let replaced = run.wait_for_event("replaced");
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(replaced[0]["children"], json!(0));
+    assert_eq!(count(&run.log(), "start dispatch"), 1, "{:?}", run.log());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(next.join("log"))
+        .unwrap_or_default()
+        .contains("start demand")
+    {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(run.program.try_wait().unwrap().is_none());
+    assert_eq!(
+        katabatic::lock::holder(&run.state_root).unwrap(),
+        Some(i32::try_from(run.program.id()).unwrap())
+    );
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
 /// Whether a process of that id exists. The program reaps what it ends, so a gone launcher is gone.
 fn process_exists(pid: &str) -> bool {
     Path::new("/proc").join(pid).exists()
