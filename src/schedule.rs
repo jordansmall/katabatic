@@ -125,8 +125,9 @@ pub struct ProjectStatus {
     /// `None` before the first reading, while a probe is in flight, or while the Project is disabled.
     pub next_probe: Option<Duration>,
     /// The interval in force: the gap the latest reading timed, or the base since a
-    /// reset. A probe already set may stay due on an older, shorter gap. `None`
-    /// while the Project is disabled.
+    /// reset. A probe already set may stay due on an older, shorter gap, or, after a
+    /// rate-limit refusal, at its reset, past this interval. `None` while the Project
+    /// is disabled.
     pub probe_interval: Option<Duration>,
     /// The latest probe failed. The Project is not Held for it.
     pub probe_failing: bool,
@@ -152,6 +153,9 @@ pub enum Event {
         at: Duration,
         /// As `Reading`'s `seen`, so a late failure is dropped the same way.
         seen: Duration,
+        /// When the Issue Tracker said its rate limit resets, on the same clock as `at`; `None`
+        /// for a plain failure or a refusal that carried no time.
+        reset: Option<Duration>,
     },
     ChildStarted {
         child: ChildId,
@@ -535,7 +539,12 @@ impl Core {
                 });
                 actions
             }
-            Event::ProbeFailed { project, at, seen } => {
+            Event::ProbeFailed {
+                project,
+                at,
+                seen,
+                reset,
+            } => {
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
                 };
@@ -559,7 +568,10 @@ impl Core {
                 state.research = 0;
                 state.work = 0;
                 state.read_at = seen;
-                let next = at.saturating_add(state.interval);
+                // A reset not after `at` is no use as a wait: the tracker would be asked again at once.
+                let next = reset
+                    .filter(|reset| *reset > at)
+                    .unwrap_or_else(|| at.saturating_add(state.interval));
                 state.next_probe = Some(next);
                 vec![Action::SetTimer {
                     timer: Timer::Probe(project),
