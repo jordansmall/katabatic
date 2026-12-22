@@ -975,6 +975,13 @@ build for a Linux system instead. One Project's unsupported setting can therefor
 block an unrelated Project's change until the operator takes one of them. See
 [ADR 0004](adr/0004-one-failing-project-fails-the-whole-build.md).
 
+A Project whose Consumer flake names spindrift's local backend as its Issue
+Tracker (`issues.tracker = "local"`) or its Code Forge (`forge.backend =
+"local"`) fails the build too. Katabatic runs no local backend, so Projects on
+it are not supported. The message names the Project, says which of the two it
+is, and says to run spindrift from a checkout instead, with the same three
+ways through. A disabled Project is not checked.
+
 ### What building does
 
 For each Project, the builder reads the `spindriftHarnessArguments` export
@@ -1397,9 +1404,13 @@ that is not declared. The last is checked both in a spindrift-built Consumer
 (`driver-named-undeclared-consumer`) and with Driver values that throw if read
 (`driver-named-undeclared`). A disabled Project's Consumer flake is not
 evaluated and the description lists it as disabled (`disabled-project-is-not-evaluated`,
-`disabled-project-in-description`). A Consumer flake with several Drivers runs its
-default one when `driver` is unset (`driver-default-of-several`), a single
-Driver needs no name (`driver-single-form`), a named Driver is the one built
+`disabled-project-in-description`). A Consumer flake that names spindrift's local
+backend as its Issue Tracker or its Code Forge fails the build
+(`consumer-local-issue-tracker`, `consumer-local-code-forge`), and the same
+Projects build once disabled (`local-backend-disabled-builds`). A Consumer
+flake with several Drivers runs its default one when `driver` is unset
+(`driver-default-of-several`), a single Driver needs no name
+(`driver-single-form`), a named Driver is the one built
 (`driver-named`), and a broken Driver nobody runs does not fail the build
 (`driver-unrun-broken-builds`). A Project that names its own Runtime builds on
 it while the host's stays in `host.runtime` (`runtime-named`), and an unknown
