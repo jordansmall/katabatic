@@ -1107,11 +1107,13 @@ katabatic.lib.mkConfiguration {
 | `runtime`                | The host's Runtime, which is the Runtime of every Project that names none. Required, no default. The accepted values are the Runtimes of Katabatic's pinned spindrift (`bwrap`, `podman`, `docker` and `rancher`), read from its runner rows; any other value fails as `runtime ... is not of type`. |
 | `git.name`               | The git `user.name` every launcher gets when its Consumer flake sets none. A string, required, no default. |
 | `git.email`              | The git `user.email` every launcher gets when its Consumer flake sets none. A string, required, no default. |
-| `secretsFile`            | The host-wide Secrets file, offered to every Project: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path or any other type fails the evaluation as `secretsFile ... is not of type`; a path value would copy the file into the store. The description omits it when `null`. |
+| `secretsFile`            | The host-wide Secrets file, offered to every Project: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path, any other type, a path under the Nix store and a string that interpolates a store path (which carries store context) all fail the evaluation as `secretsFile ... is not of type`, the type being an absolute path outside the Nix store. The refusal stops the build, but the interpolation has already put the file in the store, so name the file by its location on the host as a plain string. The description omits it when `null`. |
+| `extraVars`              | Extra non-secret variables every launcher receives, as plain data. An attribute set of strings, default `{}`. A name that is a spindrift setting (taken from spindrift's env-schema registry) fails the build as `extraVars.<name>: a spindrift setting`, with the ways through, so a Project is configured through its Consumer flake and never the environment. So does a name the launcher always sets itself (`PATH`, `HOME`, `USER`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, the same list as `BASE_VARS` in `src/launch.rs`), and an empty name or one containing `=`; the launcher would refuse each at every start. One message names every refused name, with the ways through (rename or remove it from `extraVars`). A Connector's own settings, which are registered per Consumer, are not seen by this refusal. The description always carries it, as `{}` when none. |
 | `revision`               | The Configuration flake's own revision; an operator passes `self.rev or null`. Optional, default `null`. A dirty tree has no `rev`, and the description then omits it. |
 | `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must resolve to a commit, as set out below. `projects` itself defaults to none. |
 | `projects.<name>.enabled` | Whether the Project is evaluated, built and checked. A bool, default `true`. A disabled Project's Consumer flake is never read, so it has no harness and no `projects/<name>` in the result, and the description lists it by name as disabled. |
 | `projects.<name>.driver` | Which of the Consumer flake's Drivers (the keys of `drivers` in its `spindriftHarnessArguments` export) the Project runs. A non-empty string, optional, default `null`, which runs the export's `defaultDriver`. Only the Driver the Project runs is evaluated; the others are never read, so a broken Driver nobody runs cannot fail the build, and naming one is the first time it is checked. |
+| `projects.<name>.secretsFile` | The Project's own Secrets file, offered to this Project only: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path, any other type, a path under the Nix store and a string that interpolates a store path (which carries store context) fail the evaluation as `projects.<name>.secretsFile ... is not of type`, the type being an absolute path outside the Nix store. The refusal stops the build, but the interpolation has already put the file in the store, so name the file by its location on the host as a plain string. The build never reads it, so the file need not exist when the Configuration is built, and the description omits it when `null`. |
 | `projects.<name>.runtime` | The Runtime this Project's harness is built for, replacing the host's `runtime` for this Project only. One of the values `runtime` accepts, optional, default `null`, which uses the host's. The Consumer flake's own Runtime is still not read. |
 | `probe.baseInterval`     | The base interval between probes of a Project's Demand, in seconds. A positive integer, default 60 (1 minute). |
 | `probe.idleCeiling`      | The ceiling the probe interval grows to while a Project stays idle, in seconds. A positive integer, default 600 (10 minutes). |
@@ -1132,9 +1134,10 @@ katabatic.lib.mkConfiguration {
 | `nixProgram`             | The package whose main program is the `nix` a Box build runs. Default: Katabatic's nixpkgs `nix`. |
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
-`checkInterval`, `child`, `runtimes.bwrap` and `nixProgram` options are
-host-wide: they are set once at the top level, and a Project entry has no such
-option.
+`checkInterval`, `child`, `runtimes.bwrap`, `nixProgram` and `extraVars`
+options are host-wide: they are set once at the top level, and a Project entry
+has no such option. There are no per-Project variables: `projects.<name>.extraVars`
+fails as an unknown option, `projects.demo.extraVars ... does not exist`.
 
 Each of the three program options holds a package. The launcher's search path
 links the bwrap program as `bwrap` and the Nix program as `nix`, whatever the
@@ -1412,6 +1415,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `spindriftVersion`                   | the version of Katabatic's pinned spindrift    |
 | `katabatic`                          | the store path of the program itself, not the result's wrapper |
 | `host.secretsFile`                   | the `secretsFile` option; absent when it is `null` |
+| `host.extraVars`                     | the `extraVars` option, a map of name to value; always present, `{}` when none |
 | `revision`                           | the `revision` option; absent when it is `null` |
 | `projects.<name>.enabled`            | `true`, or `false` for a disabled Project, whose entry holds nothing else |
 | `projects.<name>.pin`                | the Consumer flake's commit                    |
@@ -1419,6 +1423,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.runtime`            | the Project's own `runtime` option, else the host's |
 | `projects.<name>.runtimeProgram`     | the entry of the declared bwrap program's directory, which the launcher puts on `PATH` |
 | `projects.<name>.helperPrograms`     | the entries of the declared helper programs' directories it puts there, in order (`pasta`, `sh` by default) |
+| `projects.<name>.secretsFile`        | the Project's `secretsFile` option, as its location only, never its contents; absent when it is `null` |
 | `projects.<name>.launcher`           | the store path of the launcher                 |
 | `projects.<name>.spindriftVersion`   | the same version as the top-level field: the spindrift that built the Project's harness, which is Katabatic's |
 | `projects.<name>.consumerSpindriftVersion` | the `spindriftVersion` of the Consumer flake's export, which is in Katabatic's series and may be newer than the field above |
@@ -1467,14 +1472,19 @@ component, a `launcher` that is not an absolute path, a `katabatic`,
 `runtimeProgram` or `helperPrograms` entry that is not an absolute path to a
 file in a directory without `:`, a `host.nixProgram` that is not an absolute
 path (the same rule as the Runtime program), a credential name that is empty,
-malformed or shadows the base, and a `host.secretsFile` or `host.gitConfig`
-that is not an absolute path. The reader hands out the host Secrets file and the Nix program
-(`nix_program`) as paths, the host timings as plain values, the durations as
-`Duration`s and the Backing off threshold and Box build concurrency as counts.
+malformed or shadows the base, a `host.extraVars` name that is empty,
+malformed or shadows the base, a `host.extraVars` value containing NUL, and a
+`host.secretsFile`, Project `secretsFile` or `host.gitConfig` that is not an
+absolute path. The reader hands out the host Secrets file and the Nix program
+(`nix_program`) as paths, the host's extra variables, which every launcher
+start is given, each Project's own Secrets file location, which that
+Project's launcher start is given, the host timings as plain values, the
+durations as `Duration`s and the Backing off threshold and Box build
+concurrency as counts.
 Running a build, below, uses the Pool size, the probe interval and time limit,
-`child.turnBound`, `child.abortWait`, `secretsFile` and each Project's enabled
-flag; the other timings, the Box build settings, the Runtime check time limit
-and `checkInterval` are not used yet.
+`child.turnBound`, `child.abortWait`, `secretsFile`, `extraVars` and each
+Project's enabled flag and `secretsFile`; the other timings, the Box build
+settings, the Runtime check time limit and `checkInterval` are not used yet.
 
 ### Running a build
 
@@ -1807,8 +1817,20 @@ changing one leaves the others at their defaults, and that a mistyped, zero or
 negative value, or one set on a Project entry, fails naming the setting, that a
 `checkInterval` below `probe.baseInterval` fails naming both and an equal one
 builds, and
-that the host Secrets file reaches the description and a relative, Nix path or
-mistyped one fails naming `secretsFile`. It checks that the result holds a
+that the host Secrets file reaches the description and a relative, Nix path,
+Nix store or mistyped one fails naming `secretsFile`
+(`secrets-file-store-path` for the store). It checks that the extra variables
+reach the description, `{}` when none (`configuration-extra-vars`), that a
+name that is a spindrift setting fails naming it and the ways through
+(`extra-var-spindrift-setting`), and that names the launcher always sets, or
+that are not valid variable names, fail naming every one of them
+(`extra-var-base-name`). It checks that a Project's own Secrets file
+reaches the description as its location only, for a file that does not exist,
+and is absent when unset (`configuration-project-secrets-file`), that a Nix
+path value for it fails naming `projects.demo.secretsFile`
+(`project-secrets-file-path-literal`), that so does a path under the Nix
+store (`project-secrets-file-store-path`), and that `extraVars` set on a Project
+entry fails as an unknown option (`extra-vars-per-project`). It checks that the result holds a
 git configuration with exactly the declared name and email, even ones that
 need quoting, that the description names it, and that a missing `git.name` or
 `git.email` fails naming the setting, also when a Consumer's flake would throw
