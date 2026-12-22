@@ -317,6 +317,8 @@ struct Build {
     /// The host's `backingOff.ceiling` in seconds, in place of 3601. The base interval is 1, so a
     /// ceiling of 1 means a failing probe is never backed off.
     backing_off_ceiling: Option<u64>,
+    /// The host's `backingOff.threshold`, in place of 4.
+    backing_off_threshold: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -367,6 +369,7 @@ impl Default for Build {
             second_project: None,
             switchable_probe: false,
             backing_off_ceiling: None,
+            backing_off_threshold: None,
         }
     }
 }
@@ -542,7 +545,7 @@ impl Build {
         let program = launcher.to_str().unwrap();
         let mut description = json!({
             "host": {
-                "backingOff": { "ceiling": self.backing_off_ceiling.unwrap_or(3601), "firstWait": 301, "threshold": 4 },
+                "backingOff": { "ceiling": self.backing_off_ceiling.unwrap_or(3601), "firstWait": 301, "threshold": self.backing_off_threshold.unwrap_or(4) },
                 "boxBuild": { "concurrency": 3, "timeLimit": 7201 },
                 "checkInterval": 303,
                 "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
@@ -1079,6 +1082,9 @@ fn a_child_that_cannot_be_launched_is_reported_and_started_once_the_launcher_is_
     let mut run = Build {
         work_demand: 1,
         gate_first_probe: true,
+        // Failed starts are retried at once and each counts, so keep the Project from backing off
+        // before the launcher is put back.
+        backing_off_threshold: Some(1_000),
         ..Build::default()
     }
     .start("launcher-gone");
@@ -2892,4 +2898,19 @@ fn a_child_that_exited_with_issues_open_but_none_dispatchable_is_treated_the_sam
 #[test]
 fn a_child_that_exited_for_another_reason_leaves_its_kind_startable_on_a_stale_reading() {
     assert_eq!(starts_on_a_reading_older_than_the_exit("failed", "1"), 2);
+}
+
+#[test]
+fn a_project_whose_children_keep_failing_starts_no_more_at_the_threshold() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 20,
+        dispatch: Some(json!({ "STAND_IN_EXIT": "1" })),
+        ..Build::default()
+    }
+    .start("backing-off");
+
+    run.wait_for("four Children started", |log| started(log).count() >= 4);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(started(&run.log()).count(), 4);
 }
