@@ -31,9 +31,14 @@ let
       loc: defs:
       let
         pkg = lib.mergeOneOption loc defs;
+        mainProgram = pkg.meta.mainProgram or null;
       in
-      if pkg.meta.mainProgram or null == null then
+      if mainProgram == null then
         throw "The option `${lib.showOption loc}` is the package '${pkg.name}', which has no `meta.mainProgram`, so Katabatic cannot tell which of its programs to run. Set `meta.mainProgram` on it (for example with `lib.addMetaAttrs { mainProgram = \"...\"; }`)."
+      else if mainProgram == "" || mainProgram == "." || mainProgram == ".." || lib.hasInfix "/" mainProgram then
+        # `lib.getExe` resolves `bin/<mainProgram>` for all three options, and a
+        # helper's name also becomes its file on the launcher's PATH.
+        throw "The option `${lib.showOption loc}` is the package '${pkg.name}', whose `meta.mainProgram` is \"${mainProgram}\", which is not a plain file name. Set `meta.mainProgram` on it to the name of the program in its `bin/` (no `/`, not empty)."
       else
         pkg;
   };
@@ -127,6 +132,13 @@ in
           name, in search-path order. A declared list replaces the default.
         '';
       };
+    };
+
+    nixProgram = lib.mkOption {
+      type = program;
+      default = katabaticPkgs.nix;
+      defaultText = lib.literalExpression "pkgs.nix";
+      description = "The package whose main program is the `nix` a Box build runs.";
     };
 
     # Required: with the host's own git configuration hidden from launchers,

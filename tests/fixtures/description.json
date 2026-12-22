@@ -19,6 +19,7 @@
       "interval": 602,
       "timeLimit": 302
     },
+    "nixProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-nix/bin/nix",
     "pool": {
       "size": 2
     },
