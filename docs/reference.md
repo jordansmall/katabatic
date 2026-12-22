@@ -686,7 +686,11 @@ same way; `tests/fixtures/status-command/` holds the `status.json` that
 `katabatic status --json` prints, produced by the real writer and the real
 command, and `tests/fixtures/disk/` holds the `disk.json` that
 `katabatic disk --json` prints, produced by the real command against a
-State root built for the purpose. A test in `tests/surfaces.rs` drives the
+State root built for the purpose, and `tests/fixtures/comparison/` holds the
+`changed.json` and `identical.json` that `katabatic compare --json` prints over
+the builder's descriptions in `tests/fixtures/comparison-builds/`, which the
+`comparison-builds-in-step` flake check keeps in step with what the builder
+writes. A test in `tests/surfaces.rs` drives the
 real writer into a scratch directory and compares every file with the fixture
 directory, both ways. A difference fails the test and prints the file to
 replace the fixture with, or says to delete a fixture the writer no longer
@@ -1895,8 +1899,10 @@ a third for `katabatic --description <path> check --state-root <dir>` (see The
 check command), a fourth for `katabatic --description <path> disk [--json]
 --state-root <dir>` (see The disk command), a fifth for `katabatic status
 [--json] --state-root <dir>` (see The status command), a sixth for `katabatic
-stats <project> --state-root <dir>` (see The stats command) and a seventh for
-`katabatic apply <build> [--state-root <dir>]` (see Apply), and exits 2;
+stats <project> --state-root <dir>` (see The stats command), a seventh for
+`katabatic compare <old-build> <new-build> [--json]` (see The comparison
+command) and an eighth for `katabatic apply <build> [--state-root <dir>]` (see
+Apply), and exits 2;
 `--state-root` with no command is such a usage error. When it cannot read the
 description it exits 1 with
 
@@ -2755,6 +2761,57 @@ Projects, so it comes first, as with `check`.
   both forms print `katabatic: no State root at <dir>` on stderr and exit 1; a
   failed read prints `katabatic: cannot measure <path>: <reason>` and exits 1.
   Otherwise both exit 0.
+
+#### The comparison command
+
+`katabatic compare <old-build> <new-build> [--json]` (a build's own program may
+pass `--description <path>` first; it is not read) says what changes for each
+Project between two builds before one is Applied. Each argument is a build
+result directory, the directory holding the build's `description.json`, and
+only that file is read. It is read-only: it fetches nothing, evaluates no Nix,
+takes no State root lock, asks no Issue Tracker, reads no credential and writes
+nothing. It works when no Katabatic is running, and needs no State root.
+Comparing is not accepting: Apply is the only acceptance step, and `compare`
+never changes what is Applied.
+
+- It lists each Project enabled in both builds, in name order. A Project
+  enabled in only one of them, or in neither, is left out.
+- For each Project it gives the pin of each build and the differences in what
+  the Project runs with, in two groups. Box-only settings change only what runs
+  inside a Box; the Box-only keys are `AUTO_FORMAT`, `AUTO_LINT`,
+  `DRIVER_BASH_TIMEOUT_MS`, `SPINDRIFT_PROMPT_DIR`, `SPINDRIFT_SKILLS_DIR`,
+  `DEV_SHELL_NAME` and `DEV_SHELL_PROBE_TIMEOUT`. Every other settings key is
+  host-affecting, and so is every Katabatic fact, so a key a newer spindrift
+  adds can never read as Box-only. The facts are `driver`, `runtime`,
+  `runtimeProgram`, `helperPrograms`, `issueTracker.name`,
+  `issueTracker.scope`, `issueTracker.route`, `credentials`, `secretsFile`,
+  `weight`, `cap`, `modelAccount`, `probeIdleCeiling` and `awakeWindow`. A
+  Project is `changed` when its pin or any setting or fact differs, and
+  `unchanged` otherwise.
+- The description's `launcher`, `spindriftVersion`, `consumerSpindriftVersion`
+  and `ignoredSettings` are not compared.
+- A value is shown as each build has it. A credential is only ever a variable
+  name in the list of a Project's credentials and a Secrets file only its
+  location, and the builder withholds secret-marked settings from the
+  description, so no credential value appears.
+- The human form is rendered for a person and is internal: it is not a
+  Published surface.
+- `--json` is a Published surface: one pretty-printed document ending in a
+  newline,
+  `{"schema": 1, "projects": [{"name": str, "change": "changed" | "unchanged",
+  "pin": {"old": str, "new": str}, "host": [<difference>], "box":
+  [<difference>]}]}`, where a difference is `{"setting": str, "old": value,
+  "new": value}`. `schema` is this form's own integer marker, currently `1`,
+  independent of the other Published surfaces'. An addition leaves it at `1`,
+  so a reader ignores fields it does not know. A side without the setting reads
+  `null`. `host` and `box` are each in setting order and both are
+  empty when nothing differs. Its fixtures are
+  `tests/fixtures/comparison/changed.json` and
+  `tests/fixtures/comparison/identical.json`.
+- A build with no readable `description.json` prints `katabatic: the old build:
+  <reason>` (or `the new build`) on stderr, naming the directory, and exits 1.
+  Otherwise both forms exit 0, whatever differs. Any other arguments print the
+  usage and exit 2.
 
 #### The stats command
 
