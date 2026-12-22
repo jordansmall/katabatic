@@ -484,9 +484,18 @@ any, holds the starting turn.
   running, across the whole Pool, than its size. It is never filled for its own
   sake. It fills one Child at a time, as each starting turn ends (see below).
   A Child's exit frees its Slot and fills it the same way, and so does a
-  claim. The free Slot goes to any enabled Project with remaining Demand, in
-  name order, not only to the Project of the Child that ended; sharing Slots
-  between Projects by any other rule is a later ticket.
+  claim. A Project may start a Child when it is enabled, not Held, its latest
+  probe gave a reading, and Demand remains for a kind it may start now (see
+  below). A free Slot, with the starting turn free, goes to the Project that
+  may start a Child and has the lowest running Children divided by its Weight,
+  not only to the Project of the Child that ended. Every Project's Weight is 1
+  for now (declaring others is #100), so that is the fewest running Children.
+  Ties go to the oldest last start, a Project never started being oldest of
+  all, then to name order; a Project disabled and enabled again keeps its
+  last start. A Project that gains Demand is first for the next
+  free Slot; nothing is reserved for it and no running Child is stopped. A
+  Project with no Demand takes no share, so the others use the whole Pool. The
+  choice ignores issue priority, kind and External blockers.
 - In the Project being filled, the next Child is research when research Demand
   remains and no research Child of the Project is running, otherwise work when
   work Demand remains, otherwise none. Research thus runs one Child at a time
@@ -643,8 +652,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 ### Not yet built
 
 - Nothing is persisted; the core's state is rebuilt at every start.
-- A free Slot goes to enabled Projects in name order, with no share across
-  Projects (#87) and no damping.
+- Nothing damps the share across Projects: it follows running Children at
+  once.
 - A probe that never returns a reading leaves its Project unprobed, since
   nothing in the core retries it yet (#90). The program's edge asks again
   after one probe base interval, with no backoff.
