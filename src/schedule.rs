@@ -283,6 +283,10 @@ pub enum Record {
     BackingOff {
         project: String,
     },
+    /// The Project stopped Backing off: a Child completed.
+    BackingOffEnded {
+        project: String,
+    },
     /// `claims` are the issues the Hold was naming when it ended.
     ForeignClaimEnded {
         project: String,
@@ -362,7 +366,6 @@ impl ProjectState {
 /// A Project that is Backing off: it waits `wait` between a failure and its next
 /// Trial Child, which may start from `due`.
 struct BackOff {
-    #[expect(dead_code, reason = "doubled when a Trial Child fails")]
     wait: Duration,
     due: Duration,
     /// The Trial Child while it runs; nothing else starts for the Project meanwhile.
@@ -788,6 +791,9 @@ impl Core {
                 self.children
                     .retain(|c| c.ended_at.is_none() || projects.contains_key(&c.project));
                 actions.extend(entered);
+                if first_end {
+                    actions.extend(self.end_trial(&project, child, at));
+                }
                 actions.extend(self.fill_all(at));
                 actions
             }
@@ -811,6 +817,7 @@ impl Core {
                 if self.starting == Some(child) {
                     self.starting = None;
                 }
+                actions.extend(self.end_trial(&project, child, at));
                 actions.extend(self.fill_all(at));
                 actions
             }
@@ -1093,8 +1100,15 @@ impl Core {
             }
             Ending::Complete => {
                 self.failures.remove(project);
-                self.backing_off.remove(project);
-                Vec::new()
+                self.backing_off
+                    .remove(project)
+                    .map(|_| {
+                        Action::WriteEvent(Record::BackingOffEnded {
+                            project: project.to_string(),
+                        })
+                    })
+                    .into_iter()
+                    .collect()
             }
             Ending::SettledFailing | Ending::Failed => self.count_failure(project, at),
             Ending::SettledSpent | Ending::Excused => Vec::new(),
@@ -1104,8 +1118,24 @@ impl Core {
     fn count_failure(&mut self, project: &str, at: Duration) -> Vec<Action> {
         let count = self.failures.entry(project.to_string()).or_default();
         *count = count.saturating_add(1);
-        if *count < self.backing_off_threshold || self.backing_off.contains_key(project) {
+        if *count < self.backing_off_threshold {
             return Vec::new();
+        }
+        if let Some(back_off) = self.backing_off.get_mut(project) {
+            back_off.wait = back_off
+                .wait
+                .saturating_mul(2)
+                .min(self.backing_off_ceiling)
+                .max(back_off.wait);
+            if back_off.trial.is_some() {
+                // The Trial Child's end starts the wait, from the doubled length.
+                return Vec::new();
+            }
+            back_off.due = at.saturating_add(back_off.wait);
+            return vec![Action::SetTimer {
+                timer: Timer::Trial(project.to_string()),
+                at: back_off.due,
+            }];
         }
         let wait = self.backing_off_first_wait;
         let due = at.saturating_add(wait);
@@ -1126,6 +1156,24 @@ impl Core {
                 at: due,
             },
         ]
+    }
+
+    /// A Trial Child that ended without leaving Backing off starts the next wait. Run it
+    /// after every failure that end counts, so a doubled wait is the one used.
+    fn end_trial(&mut self, project: &str, child: ChildId, at: Duration) -> Vec<Action> {
+        let Some(back_off) = self
+            .backing_off
+            .get_mut(project)
+            .filter(|b| b.trial == Some(child))
+        else {
+            return Vec::new();
+        };
+        back_off.trial = None;
+        back_off.due = at.saturating_add(back_off.wait);
+        vec![Action::SetTimer {
+            timer: Timer::Trial(project.to_string()),
+            at: back_off.due,
+        }]
     }
 
     fn is_held(&self, project: &str) -> bool {
