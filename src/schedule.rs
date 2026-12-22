@@ -347,13 +347,12 @@ impl ProjectState {
             .max(base)
     }
 
-    /// Returns the new due time when a probe set further off than `at + base`
-    /// is pulled in; the core cannot cancel the older timer, which then fires
-    /// to no effect.
-    fn reset_interval(&mut self, base: Duration, at: Duration) -> Option<Duration> {
+    /// Returns the new due time when a probe set further off than `soon`
+    /// (the lengthened `at + base`) is pulled in; the core cannot cancel the
+    /// older timer, which then fires to no effect.
+    fn reset_interval(&mut self, base: Duration, soon: Duration) -> Option<Duration> {
         self.interval = base;
         self.growing = false;
-        let soon = at.saturating_add(base);
         match self.next_probe {
             Some(due) if soon < due => {
                 self.next_probe = Some(soon);
@@ -410,6 +409,12 @@ struct EmptyRuns {
 /// `u32::MAX`: 0 is the smallest, `u32::MAX` the largest.
 pub trait Source {
     fn draw(&mut self) -> u32;
+}
+
+/// When a repeated wait begun at `at` falls due. Every repeated wait goes
+/// through here so none skips the draw.
+fn due_after(source: &mut dyn Source, at: Duration, wait: Duration) -> Duration {
+    at.saturating_add(lengthened(source, wait))
 }
 
 /// A wait made up to a quarter longer by a draw. Done in u128 nanoseconds so
@@ -546,7 +551,8 @@ impl Core {
                     if state.failing {
                         continue;
                     }
-                    if let Some(due) = state.reset_interval(self.base_interval, at) {
+                    let soon = due_after(&mut *self.source, at, self.base_interval);
+                    if let Some(due) = state.reset_interval(self.base_interval, soon) {
                         actions.push(Action::SetTimer {
                             timer: Timer::Probe(name.clone()),
                             at: due,
@@ -594,7 +600,7 @@ impl Core {
                     state.interval = self.base_interval;
                     state.growing = false;
                 }
-                let next = at.saturating_add(lengthened(&mut *self.source, state.interval));
+                let next = due_after(&mut *self.source, at, state.interval);
                 state.recover = demand.recover;
                 state.research = demand.research;
                 state.work = demand.work;
@@ -706,9 +712,12 @@ impl Core {
                 state.work = 0;
                 state.read_at = seen;
                 // A reset not after `at` is no use as a wait: the tracker would be asked again at once.
-                let next = reset
-                    .filter(|reset| *reset > at)
-                    .unwrap_or_else(|| at.saturating_add(state.interval));
+                // A wait to a reset is lengthened too, so Projects sharing one do not all ask at the same moment.
+                let wait = match reset.filter(|reset| *reset > at) {
+                    Some(reset) => reset - at,
+                    None => state.interval,
+                };
+                let next = due_after(&mut *self.source, at, wait);
                 state.next_probe = Some(next);
                 vec![Action::SetTimer {
                     timer: Timer::Probe(project),
@@ -1095,11 +1104,16 @@ impl Core {
 
     /// Not a success, so it leaves a failing Project's interval alone.
     fn reset_interval(&mut self, project: &str, at: Duration) -> Vec<Action> {
+        let source = &mut *self.source;
+        let base = self.base_interval;
         let due = self
             .projects
             .get_mut(project)
             .filter(|state| !state.failing)
-            .and_then(|state| state.reset_interval(self.base_interval, at));
+            .and_then(|state| {
+                let soon = due_after(source, at, base);
+                state.reset_interval(base, soon)
+            });
         due.map(|at| Action::SetTimer {
             timer: Timer::Probe(project.to_string()),
             at,
@@ -1161,14 +1175,14 @@ impl Core {
                 // The Trial Child's end starts the wait, from the doubled length.
                 return Vec::new();
             }
-            back_off.due = at.saturating_add(back_off.wait);
+            back_off.due = due_after(&mut *self.source, at, back_off.wait);
             return vec![Action::SetTimer {
                 timer: Timer::Trial(project.to_string()),
                 at: back_off.due,
             }];
         }
         let wait = self.backing_off_first_wait;
-        let due = at.saturating_add(wait);
+        let due = due_after(&mut *self.source, at, wait);
         self.backing_off.insert(
             project.to_string(),
             BackOff {
@@ -1199,7 +1213,7 @@ impl Core {
             return Vec::new();
         };
         back_off.trial = None;
-        back_off.due = at.saturating_add(back_off.wait);
+        back_off.due = due_after(&mut *self.source, at, back_off.wait);
         vec![Action::SetTimer {
             timer: Timer::Trial(project.to_string()),
             at: back_off.due,

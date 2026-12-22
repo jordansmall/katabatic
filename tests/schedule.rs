@@ -3327,6 +3327,26 @@ fn a_child_of_the_project_exiting_pulls_a_far_off_probe_in_to_one_base_interval(
 }
 
 #[test]
+fn a_probe_pulled_in_by_a_child_exiting_waits_a_quarter_longer_at_the_largest_draw() {
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(u32::MAX));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(reading("alpha", secs(61), 0));
+    core.handle(reading("alpha", secs(121), 0));
+    core.handle(reading("alpha", secs(241), 0));
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(250),
+    });
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(325),
+    }));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(325)));
+}
+
+#[test]
 fn a_repeated_end_of_a_child_leaves_the_probe_interval_alone() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -3689,6 +3709,27 @@ fn a_new_configuration_leaves_a_failing_project_failing_and_without_demand() {
     assert_eq!(status.probe_interval, before.probe_interval);
     assert_eq!(status.next_probe, before.next_probe);
     assert_eq!(starts(&actions), vec![]);
+}
+
+#[test]
+fn a_probe_pulled_in_by_a_new_configuration_waits_a_quarter_longer_at_the_largest_draw() {
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(u32::MAX));
+    core.handle(reading("alpha", secs(1), 0));
+    core.handle(reading("alpha", secs(61), 0));
+
+    let actions = core.handle(Event::Configured {
+        config: Config {
+            base_interval: secs(40),
+            ..config(2, vec![project("alpha")])
+        },
+        at: secs(100),
+    });
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(150),
+    }));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(150)));
 }
 
 #[test]
@@ -5289,4 +5330,228 @@ fn a_new_configuration_during_a_trial_child_leaves_it_running_as_an_ordinary_chi
     assert_eq!(backing_off_ended_records(&done), vec![]);
     assert_eq!(trial_timers(&done), vec![]);
     assert_eq!(started(&done).len(), 1);
+}
+
+#[test]
+fn a_probe_after_a_failure_waits_a_quarter_longer_at_the_largest_draw() {
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(u32::MAX));
+
+    let actions = core.handle(failed_probe("alpha", secs(10)));
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(85),
+    }));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(85)));
+    assert_eq!(core.status("alpha").unwrap().probe_interval, Some(secs(60)));
+}
+
+#[test]
+fn a_probe_after_a_rate_limit_waits_a_quarter_longer_than_the_time_to_the_reset() {
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(u32::MAX));
+
+    let actions = core.handle(refused_probe("alpha", secs(0), Some(secs(40))));
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(50),
+    }));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(50)));
+}
+
+#[test]
+fn a_probe_after_a_rate_limit_is_never_set_before_the_reset() {
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(0));
+
+    core.handle(refused_probe("alpha", secs(0), Some(secs(40))));
+
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(40)));
+}
+
+#[test]
+fn the_first_trial_wait_is_a_quarter_longer_at_the_largest_draw() {
+    let (mut core, _) = core_drawing(config(3, vec![project("alpha")]), secs(0), Fixed(u32::MAX));
+
+    let third = backing_off_alpha(&mut core, work_demand(10));
+
+    assert_eq!(trial_timers(&third), vec![("alpha".to_string(), secs(405))]);
+    assert_eq!(core.status("alpha").unwrap().next_trial, Some(secs(405)));
+    assert_eq!(started(&core.handle(trial_fired(secs(404)))), vec![]);
+    assert_eq!(started(&core.handle(trial_fired(secs(405)))).len(), 1);
+}
+
+#[test]
+fn the_first_trial_wait_is_as_declared_at_the_smallest_draw() {
+    let (mut core, _) = core_drawing(config(3, vec![project("alpha")]), secs(0), Fixed(0));
+
+    backing_off_alpha(&mut core, work_demand(10));
+
+    assert_eq!(core.status("alpha").unwrap().next_trial, Some(secs(330)));
+}
+
+fn quick_first_wait(pool_size: usize) -> Config {
+    Config {
+        backing_off_first_wait: secs(60),
+        ..config(pool_size, vec![project("alpha")])
+    }
+}
+
+#[test]
+fn the_wait_after_a_failed_trial_child_is_a_quarter_longer_at_the_largest_draw() {
+    let (mut core, _) = core_drawing(quick_first_wait(3), secs(0), Fixed(u32::MAX));
+    backing_off_alpha(&mut core, work_demand(10));
+    let trial = started(&core.handle(trial_fired(secs(105))))[0];
+
+    let failed = ends(&mut core, trial, Ending::Failed, secs(110));
+
+    assert_eq!(
+        trial_timers(&failed),
+        vec![("alpha".to_string(), secs(260))]
+    );
+    assert_eq!(core.status("alpha").unwrap().next_trial, Some(secs(260)));
+}
+
+#[test]
+fn the_idle_ceiling_bounds_the_wait_before_the_largest_draw_is_added() {
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(u32::MAX));
+
+    let gaps = next_probes_after_idle_readings(&mut core, 8);
+
+    assert_eq!(
+        gaps,
+        [75, 150, 300, 600, 750, 750, 750, 750].map(secs).to_vec()
+    );
+}
+
+#[test]
+fn the_backing_off_ceiling_bounds_a_failing_probes_wait_before_the_largest_draw_is_added() {
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(u32::MAX));
+    let mut at = secs(0);
+
+    let gaps: Vec<_> = (0..6)
+        .map(|_| {
+            core.handle(failed_probe("alpha", at));
+            let next = core.status("alpha").unwrap().next_probe.unwrap();
+            let gap = next - at;
+            at = next;
+            gap
+        })
+        .collect();
+
+    assert_eq!(gaps, [75, 150, 300, 375, 375, 375].map(secs).to_vec());
+}
+
+#[test]
+fn the_backing_off_ceiling_bounds_the_trial_wait_before_the_largest_draw_is_added() {
+    let (mut core, _) = core_drawing(quick_first_wait(3), secs(0), Fixed(u32::MAX));
+    backing_off_alpha(&mut core, work_demand(50));
+    let mut at = secs(30);
+
+    let gaps: Vec<_> = (0..6)
+        .map(|_| {
+            let due = core.status("alpha").unwrap().next_trial.unwrap();
+            let gap = due - at;
+            let trial = started(&core.handle(trial_fired(due)))[0];
+            at = due + secs(5);
+            ends(&mut core, trial, Ending::Failed, at);
+            gap
+        })
+        .collect();
+
+    assert_eq!(gaps, [75, 150, 300, 375, 375, 375].map(secs).to_vec());
+}
+
+/// Gives its draws in turn, then starts over.
+struct Draws {
+    values: Vec<u32>,
+    next: usize,
+}
+
+impl Source for Draws {
+    fn draw(&mut self) -> u32 {
+        let value = self.values[self.next % self.values.len()];
+        self.next += 1;
+        value
+    }
+}
+
+#[test]
+fn two_consecutive_waits_of_the_same_kind_draw_separately() {
+    let draws = Draws {
+        values: vec![u32::MAX, 0],
+        next: 0,
+    };
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), draws);
+
+    let gaps = next_probes_after_idle_readings(&mut core, 2);
+
+    // Declared waits are 60s then 120s; the first gets the largest draw, the second none.
+    assert_eq!(gaps, [75, 120].map(secs).to_vec());
+}
+
+/// A xorshift32 generator: arbitrary-looking draws that are the same every run.
+struct Xorshift(u32);
+
+impl Source for Xorshift {
+    fn draw(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0
+    }
+}
+
+#[test]
+fn over_generated_draws_no_wait_is_shorter_than_declared_or_over_a_quarter_longer() {
+    let (mut core, _) = core_drawing(quick_first_wait(3), secs(0), Xorshift(0x2545_F491));
+    let within = |gap: Duration, declared: u64| {
+        let declared = secs(declared);
+        assert!(
+            declared <= gap && gap <= declared + declared / 4,
+            "{gap:?} is not within a quarter above {declared:?}"
+        );
+    };
+
+    // Idle readings: declared waits 60, 120, 240, 480, then the 600 ceiling.
+    let mut at = secs(0);
+    for declared in [60, 120, 240, 480, 600, 600] {
+        core.handle(reading("alpha", at, 0));
+        let next = core.status("alpha").unwrap().next_probe.unwrap();
+        within(next - at, declared);
+        at = next;
+    }
+
+    // Failed probes: declared waits 60, 120, 240, then the 300 ceiling.
+    for declared in [60, 120, 240, 300, 300] {
+        core.handle(failed_probe("alpha", at));
+        let next = core.status("alpha").unwrap().next_probe.unwrap();
+        within(next - at, declared);
+        at = next;
+    }
+
+    // A rate limit's wait runs to its reset.
+    core.handle(refused_probe("alpha", at, Some(at + secs(40))));
+    let next = core.status("alpha").unwrap().next_probe.unwrap();
+    within(next - at, 40);
+}
+
+#[test]
+fn over_generated_draws_no_trial_wait_is_shorter_than_declared_or_over_a_quarter_longer() {
+    let (mut core, _) = core_drawing(quick_first_wait(3), secs(0), Xorshift(0x2545_F491));
+    backing_off_alpha(&mut core, work_demand(50));
+    let mut at = secs(30);
+
+    // Declared waits double from 60 to the 300 ceiling.
+    for declared in [60, 120, 240, 300, 300, 300] {
+        let declared = secs(declared);
+        let due = core.status("alpha").unwrap().next_trial.unwrap();
+        assert!(
+            declared <= due - at && due - at <= declared + declared / 4,
+            "{:?} is not within a quarter above {declared:?}",
+            due - at
+        );
+        let trial = started(&core.handle(trial_fired(due)))[0];
+        at = due + secs(5);
+        ends(&mut core, trial, Ending::Failed, at);
+    }
 }
