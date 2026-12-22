@@ -4320,7 +4320,7 @@ fn a_program_with_no_child_replaces_itself_with_the_applied_build_in_the_same_pr
 }
 
 #[test]
-fn a_program_with_a_child_running_replaces_nothing_and_starts_nothing_until_it_has_exited() {
+fn a_program_replaces_itself_mid_issue_and_the_new_program_ends_the_child_that_crossed() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
     let mut run = Build {
@@ -4329,51 +4329,85 @@ fn a_program_with_a_child_running_replaces_nothing_and_starts_nothing_until_it_h
         work_demand: 1,
         dispatch: Some(json!({
             "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_SIGNALS": "@ROOT@/signals",
             "STAND_IN_WAIT_FOR": "@ROOT@/release",
             "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
         })),
         ..Build::default()
     }
-    .start("replace-waits-for-child");
-    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
-    let next = Build::default().lay_down("replace-waits-for-child-next");
+    .start("replace-mid-issue");
+    let log = run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.wait_for_event("child-claimed");
+    let next = Build::default().lay_down("replace-mid-issue-next");
     apply(&run.state_root, &next);
-    run.wait_for_event("began-waiting-to-replace-itself");
-    thread::sleep(Duration::from_millis(500));
-    let before = run.log();
 
-    // Several check intervals (one second each) with the Child still running.
-    thread::sleep(Duration::from_millis(3500));
-
-    assert_eq!(run.log(), before);
-    assert!(run.events_named("replaced").is_empty());
-    assert!(
-        fs::read_to_string(next.join("log"))
-            .unwrap_or_default()
-            .is_empty()
-    );
-    assert!(run.program.try_wait().unwrap().is_none());
-
-    fs::write(run.root.join("release"), "").unwrap();
     let replaced = run.wait_for_event("replaced");
 
     assert_eq!(replaced.len(), 1, "{replaced:?}");
-    assert_eq!(replaced[0]["children"], json!(0));
-    assert_eq!(count(&run.log(), "start dispatch"), 1, "{:?}", run.log());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !fs::read_to_string(next.join("log"))
-        .unwrap_or_default()
-        .contains("start demand")
-    {
-        assert!(Instant::now() < deadline, "{:?}", run.stderr());
-        thread::sleep(Duration::from_millis(20));
-    }
+    assert_eq!(replaced[0]["children"], json!(1));
     assert!(run.program.try_wait().unwrap().is_none());
     assert_eq!(
         katabatic::lock::holder(&run.state_root).unwrap(),
         Some(i32::try_from(run.program.id()).unwrap())
     );
+    assert!(process_exists(&child));
+    assert!(run.events_named("child-ended").is_empty());
+
+    fs::write(run.root.join("release"), "").unwrap();
+    let ended = &run.wait_for_event("child-ended")[0];
+
+    assert_eq!(ended["issue"], "1", "{ended:?}");
+    assert_eq!(ended["exit"], "exited", "{ended:?}");
+    assert_eq!(ended["outcome"], "complete", "{ended:?}");
+    assert_eq!(ended["stoppedOnRequest"], false, "{ended:?}");
+    assert!(run.stdout().contains("\"event\":\"child-ended\""));
+    assert_eq!(count(&run.log(), "start dispatch"), 1, "{:?}", run.log());
+    let signals = fs::read_to_string(run.root.join("signals")).unwrap();
+    assert_eq!(signals, "", "the Child was asked to stop");
+    assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_stop_request_after_a_replacement_reaches_the_child_that_crossed() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        signals: Some(Signals::ExitOn(1)),
+        ..Build::default()
+    }
+    .start("stop-after-replace");
+    let log = run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.wait_for_event("child-claimed");
+    let next = Build::default().lay_down("stop-after-replace-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    run.signal_program("TERM");
+
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    let log = run.log();
+    assert!(
+        log.contains(&format!("signal TERM {child}")) && log.contains(&format!("exit {child}")),
+        "{log:?}"
+    );
+    let ended = &run.wait_for_event("child-ended")[0];
+    // The program's stop is a drain (SIGTERM only); `stoppedOnRequest` is true only once the
+    // abort (SIGINT) reaches a running launcher.
+    assert_eq!(ended["stoppedOnRequest"], false, "{ended:?}");
     fs::remove_dir_all(next).unwrap();
 }
 

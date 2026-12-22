@@ -131,6 +131,10 @@ struct Edge {
     /// Leftover Children handed to the core and not yet gone. A replacement skips the settle that
     /// finds them again, so the new build would run its Children beside them uncounted.
     leftovers: usize,
+    /// Whether each build a replacement was aimed at takes up Children, asked once per build. A
+    /// build that does not is waited out instead: it would treat a Handoff as one without Children
+    /// and lose the ones that crossed.
+    takes_up: HashMap<PathBuf, bool>,
     /// When each running probe began. A reading's `at` is the time the edge handles it; this goes
     /// only into `seen`, because a claim made while the probe ran is not in what it saw.
     probe_began: HashMap<String, Duration>,
@@ -260,6 +264,9 @@ pub struct Handoff {
     pub lock: RawFd,
     /// The build that handed over.
     pub old: PathBuf,
+    /// The Children the old program left running, already taken up from their records: `main`
+    /// does that before anything that can fail, so none is left holding a pipe nobody reads.
+    pub children: Vec<(child_record::Record, child::Released)>,
 }
 
 /// Runs the program on `description` until it is asked to stop and its Children have ended. A
@@ -349,6 +356,7 @@ pub fn run(
         sweeps_running: 0,
         box_builds_running: 0,
         leftovers: 0,
+        takes_up: HashMap::new(),
         probe_began: HashMap::new(),
         failing: HashSet::new(),
         refused: HashSet::new(),
@@ -408,26 +416,35 @@ pub fn run(
             })
             .collect(),
     };
-    let survivors = match handoff {
+    let (survivors, crossed) = match handoff {
         Some(handoff) => {
-            let (old, new) = (&handoff.old, &edge.build);
+            let crossed = edge.take_up_crossed(handoff.children)?;
             edge.emit(&events::Event::Replaced {
-                old: old.to_string_lossy().into_owned(),
-                new: new.to_string_lossy().into_owned(),
-                // Until a program may replace itself with Children running, none cross.
-                children: 0,
+                old: handoff.old.to_string_lossy().into_owned(),
+                new: edge.build.to_string_lossy().into_owned(),
+                children: crossed.len() as u64,
             });
-            Vec::new()
+            (Vec::new(), crossed)
         }
-        None => edge.settle_leftovers(settings.child_abort_wait),
+        None => (edge.settle_leftovers(settings.child_abort_wait), Vec::new()),
     };
+    // The link may have moved on since this build was chosen. Waiting for the watcher's first look
+    // would let this build start probes, box builds and Children of its own meanwhile.
+    if let Ok(named) = edge
+        .state_root
+        .join(crate::state_root::APPLIED)
+        .canonicalize()
+        && named != edge.build
+    {
+        edge.begin_replacing(named);
+    }
     watch_the_link(
         &edge.state_root,
         &edge.build,
         settings.applied_build_check_interval,
         &edge.inputs,
     );
-    let handed = handed(&survivors);
+    let mut handed = handed(&survivors);
     edge.leftovers = handed.len();
     for (handed, (file, record)) in handed.iter().zip(survivors) {
         watch_a_leftover(
@@ -438,57 +455,22 @@ pub fn run(
             &edge.inputs,
         );
     }
+    handed.extend(crossed);
     let (mut core, first) = Core::new(config, origin.elapsed(), Box::new(Drawn::new()), handed);
     edge.carry_out(first);
+    if edge.replacing.is_some() {
+        let actions = core.handle(Event::StopStarting {
+            at: edge.origin.elapsed(),
+        });
+        edge.carry_out(actions);
+    }
     edge.write_status(&core);
-    while let Ok(input) = receiver.recv() {
-        let discard = edge.replacing.is_some() && Edge::of_the_old_build(&input);
-        // The state directory report is not the probe's answer; the probe still runs after it.
-        if let Input::Reading(reading) = &input
-            && !matches!(reading, Reading::StateDirectory { .. })
+    loop {
+        // Before the first input too: a program with nothing live need not wait for one.
+        if let Some(named) = edge.ready_to_replace(&core).map(Path::to_path_buf)
+            && let Some(failure) = edge.replace(&mut core, &receiver, &lock, &named)
         {
-            edge.probes = edge.probes.saturating_sub(1);
-        }
-        if matches!(input, Input::Swept(_)) {
-            edge.sweeps_running = edge.sweeps_running.saturating_sub(1);
-        }
-        if matches!(input, Input::BoxBuilt(_) | Input::BoxBuildNotStarted(_)) {
-            edge.box_builds_running = edge.box_builds_running.saturating_sub(1);
-        }
-        if discard {
-            // Heard of only to count it out: the build that asked is going.
-        } else if let Input::LinkMoved(applied) = input {
-            if !edge.stopping && edge.replacing.is_none() {
-                edge.begin_replacing(applied);
-                let actions = core.handle(Event::StopStarting {
-                    at: edge.origin.elapsed(),
-                });
-                edge.carry_out(actions);
-            }
-        } else if matches!(input, Input::Stop) {
-            let first = !edge.stopping;
-            edge.stop();
-            if first {
-                // Without this the core would start what a passing Box build frees.
-                let actions = core.handle(Event::StopStarting {
-                    at: edge.origin.elapsed(),
-                });
-                edge.carry_out(actions);
-            }
-        } else if edge.stopping {
-            for event in edge.follow(input) {
-                let actions = core.handle(event);
-                edge.carry_out(actions);
-            }
-        } else {
-            for event in edge.events(input) {
-                let actions = core.handle(event);
-                edge.carry_out(actions);
-            }
-        }
-        edge.write_status(&core);
-        if let Some(named) = edge.ready_to_replace(&core) {
-            return Err(edge.replace_itself(&lock, named));
+            return Err(failure);
         }
         if edge.stopping
             && edge.live.is_empty()
@@ -498,6 +480,10 @@ pub fn run(
         {
             break;
         }
+        let Ok(input) = receiver.recv() else {
+            break;
+        };
+        edge.step(&mut core, input);
     }
     Ok(())
 }
@@ -783,14 +769,14 @@ impl Edge {
         self.replacing = Some(applied);
     }
 
-    /// Whether nothing of this build is left to wait for: no Child holds the starting turn or
-    /// lives, no leftover is held, and no probe or sweep runs. Until Children may cross a
-    /// replacement, all must end.
+    /// Whether nothing of this build is left to wait for: no Child holds the starting turn, no
+    /// leftover is held, and no probe or sweep runs. Running Children cross the replacement.
     /// Gives the build the link named when waiting began.
     fn ready_to_replace(&self, core: &Core) -> Option<&Path> {
         let ready = !self.stopping
             && core.starting_turn().is_none()
-            && self.live.is_empty()
+            // A Child with no record has nothing for the new program to take it up from.
+            && self.live.values().all(|live| live.record.is_some())
             && self.probes == 0
             && self.sweeps_running == 0
             && self.box_builds_running == 0
@@ -798,12 +784,260 @@ impl Edge {
         self.replacing.as_deref().filter(|_| ready)
     }
 
-    /// Replaces this program, in the same process, with the one of the build the link names now
-    /// (`named`, the one it named when waiting began, if it cannot be read), the lock held
+    /// One input, as the loop hears it.
+    fn step(&mut self, core: &mut Core, input: Input) {
+        let discard = self.replacing.is_some() && Edge::of_the_old_build(&input);
+        // The state directory report is not the probe's answer; the probe still runs after it.
+        if let Input::Reading(reading) = &input
+            && !matches!(reading, Reading::StateDirectory { .. })
+        {
+            self.probes = self.probes.saturating_sub(1);
+        }
+        if matches!(input, Input::Swept(_)) {
+            self.sweeps_running = self.sweeps_running.saturating_sub(1);
+        }
+        if matches!(input, Input::BoxBuilt(_) | Input::BoxBuildNotStarted(_)) {
+            self.box_builds_running = self.box_builds_running.saturating_sub(1);
+        }
+        if discard {
+            // Heard of only to count it out: the build that asked is going.
+        } else if let Input::LinkMoved(applied) = input {
+            if !self.stopping && self.replacing.is_none() {
+                self.begin_replacing(applied);
+                let actions = core.handle(Event::StopStarting {
+                    at: self.origin.elapsed(),
+                });
+                self.carry_out(actions);
+            }
+        } else if matches!(input, Input::Stop) {
+            let first = !self.stopping;
+            self.stop();
+            if first {
+                // Without this the core would start what a passing Box build frees.
+                let actions = core.handle(Event::StopStarting {
+                    at: self.origin.elapsed(),
+                });
+                self.carry_out(actions);
+            }
+        } else if self.stopping {
+            for event in self.follow(input) {
+                let actions = core.handle(event);
+                self.carry_out(actions);
+            }
+        } else {
+            for event in self.events(input) {
+                let actions = core.handle(event);
+                self.carry_out(actions);
+            }
+        }
+        self.write_status(core);
+    }
+
+    /// Takes every Child's record up to date with what releasing it gives back, keeps each report
+    /// pipe open, and replaces this program with the build the link names (see `replace_itself`).
+    /// Comes back, having replaced nothing, when it must wait: a Child had ended, a stop request
+    /// came, its records could not be written, or the build takes up no Children and one still
+    /// runs. The Children are then supervised here again, and the next input tries once more.
+    /// Otherwise comes back only with the failure to replace, or to supervise a Child again, which
+    /// ends the program.
+    fn replace(
+        &mut self,
+        core: &mut Core,
+        receiver: &mpsc::Receiver<Input>,
+        lock: &lock::Lock,
+        named: &Path,
+    ) -> Option<io::Error> {
+        // Resolved once: the build probed below is the build executed, whatever the link does next.
+        let build = self
+            .state_root
+            .join(crate::state_root::APPLIED)
+            .canonicalize()
+            .unwrap_or_else(|_| named.to_path_buf());
+        if !self.live.is_empty() && !self.takes_up_children(&build) {
+            return None;
+        }
+        let keys: Vec<_> = self.live.keys().cloned().collect();
+        let mut released = Vec::new();
+        let mut ended = false;
+        for key in keys {
+            match self.live.get(&key).and_then(|live| live.stop.release()) {
+                Some(child) => released.push((key, child)),
+                // Its `Ended` is on the way; handled, it leaves nothing to release.
+                None => ended = true,
+            }
+        }
+        if ended {
+            return self.take_back(released).err();
+        }
+        if !released.is_empty() {
+            // Every watcher has stopped, so what they sent is all ahead of this. An exec would
+            // lose it, and `Claimed` is sent before the watcher's claim is set.
+            let _ = self.messages.send(Message::Flush);
+            let mut stops = 0;
+            while let Ok(input) = receiver.recv() {
+                match input {
+                    Input::Child(Message::Flush) => break,
+                    // Its requests would reach no launcher, the Children being released.
+                    Input::Stop => stops += 1,
+                    input => self.step(core, input),
+                }
+            }
+            if stops > 0 || self.ready_to_replace(core).is_none() {
+                if let Err(e) = self.take_back(released) {
+                    return Some(e);
+                }
+                for _ in 0..stops {
+                    let _ = self.inputs.send(Input::Stop);
+                }
+                return None;
+            }
+            if let Err(e) = self.write_crossings(&released) {
+                eprintln!("katabatic: cannot hand the Children over, not replacing yet: {e}");
+                return self.take_back(released).err();
+            }
+        }
+        // `released` stays open past the exec: its pipes are what the new program takes up.
+        let failure = self.replace_itself(lock, &build);
+        drop(released);
+        Some(failure)
+    }
+
+    /// Whether `build` takes up Children, asked of it once. Says once, when it does not, that the
+    /// replacement waits for the Children to end instead. An unanswered probe counts as no for this
+    /// call only, so a later input asks again.
+    fn takes_up_children(&mut self, build: &Path) -> bool {
+        if let Some(&answer) = self.takes_up.get(build) {
+            return answer;
+        }
+        let Some(answer) = crate::state_root::takes_up_children(build) else {
+            return false;
+        };
+        if !answer {
+            eprintln!(
+                "katabatic: the build at {} takes up no Children, so the replacement waits for \
+                 them to end",
+                build.display()
+            );
+        }
+        self.takes_up.insert(build.to_path_buf(), answer);
+        answer
+    }
+
+    /// Writes each Child's record with its crossing, then lets the pipes through an exec.
+    fn write_crossings(&self, released: &[((String, u32), child::Released)]) -> io::Result<()> {
+        let pid = std::process::id();
+        let token = child_record::own_token()
+            .ok_or_else(|| io::Error::other("cannot read this process's start time"))?;
+        for (key, child) in released {
+            let mut record = self
+                .live
+                .get(key)
+                .and_then(|live| live.record.clone())
+                .ok_or_else(|| io::Error::other("a Child has no record"))?;
+            if let Some(claim) = &child.claim {
+                record.claimed = true;
+                record.issue = Some(claim.issue.clone());
+            }
+            record.crossing = Some(Box::new(child_record::Crossing::of(child, pid, token)));
+            child_record::write(&self.state_root, &record)?;
+        }
+        for (_, child) in released {
+            child_record::close_on_exec(child.report_pipe.as_raw_fd(), false)?;
+        }
+        Ok(())
+    }
+
+    /// Supervises Children released for a replacement that did not happen, as before. Fails on the
+    /// first Child it cannot supervise again: that Child's old `Stop` is spent and its pipe has
+    /// gone with the `Released`, so nothing here could end it or report it. The program then
+    /// exits, and the next start finds its record as a leftover and asks it to abort.
+    fn take_back(&mut self, released: Vec<((String, u32), child::Released)>) -> io::Result<()> {
+        for (key, child) in released {
+            child_record::close_on_exec(child.report_pipe.as_raw_fd(), true).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "cannot take the report pipe of a Child of {} back: {e}",
+                        key.0
+                    ),
+                )
+            })?;
+            let Some(live) = self.live.get_mut(&key) else {
+                continue;
+            };
+            let launch = Child {
+                slot: key.1,
+                kind: launch_kind(live.kind),
+                time_limit: Duration::MAX,
+                abort_wait: self.abort_wait,
+            };
+            live.stop =
+                child::take_up(&key.0, launch, child, self.messages.clone()).map_err(|e| {
+                    io::Error::new(
+                        e.kind(),
+                        format!("cannot supervise a Child of {} again: {e}", key.0),
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Supervises the Children a Handoff carried over, and gives the core what it holds of each.
+    /// Fails on the first it cannot supervise: its record no longer has the crossing, so it would
+    /// run unsupervised while the core thought its Slot free. The next start without a Handoff
+    /// finds it as a leftover and asks it to abort.
+    fn take_up_crossed(
+        &mut self,
+        crossed: Vec<(child_record::Record, child::Released)>,
+    ) -> io::Result<Vec<Handed>> {
+        let mut handed = Vec::new();
+        for (record, released) in crossed {
+            let kind = kind_from_name(&record.kind);
+            let claim = released.claim.as_ref().map(|c| c.at);
+            let launch = Child {
+                slot: record.slot,
+                kind: launch_kind(kind),
+                time_limit: Duration::MAX,
+                abort_wait: self.abort_wait,
+            };
+            let stop = child::take_up(&record.project, launch, released, self.messages.clone())
+                .map_err(|e| {
+                    io::Error::new(
+                        e.kind(),
+                        format!("cannot supervise the handed Child {} again: {e}", record.id),
+                    )
+                })?;
+            let child = ChildId(record.id);
+            handed.push(Handed {
+                child,
+                project: record.project.clone(),
+                kind,
+                slot: record.slot as usize,
+                claimed: claim.is_some(),
+                waiting: false,
+            });
+            let started = stop
+                .start()
+                .unwrap_or(UNIX_EPOCH + Duration::from_secs(record.started_at));
+            self.live.insert(
+                (record.project.clone(), record.slot),
+                Live {
+                    child,
+                    stop,
+                    kind,
+                    issue: record.issue.clone(),
+                    started,
+                    claimed: claim,
+                    record: Some(record),
+                },
+            );
+        }
+        Ok(handed)
+    }
+
+    /// Replaces this program, in the same process, with the one of `build`, the lock held
     /// throughout. Returns only the failure to do so.
-    fn replace_itself(&self, lock: &lock::Lock, named: &Path) -> io::Error {
-        let link = self.state_root.join(crate::state_root::APPLIED);
-        let build = link.canonicalize().unwrap_or_else(|_| named.to_path_buf());
+    fn replace_itself(&self, lock: &lock::Lock, build: &Path) -> io::Error {
         let failed = |e: io::Error| {
             io::Error::new(
                 e.kind(),
@@ -1196,6 +1430,7 @@ impl Edge {
                 );
                 Vec::new()
             }
+            Message::Flush => Vec::new(),
             Message::Event {
                 project,
                 slot,
@@ -1271,11 +1506,7 @@ impl Edge {
             launch_project,
             Child {
                 slot,
-                kind: match kind {
-                    Kind::Recover => child::Kind::Recover,
-                    Kind::Research => child::Kind::Research,
-                    Kind::Work => child::Kind::Work,
-                },
+                kind: launch_kind(kind),
                 // No setting bounds a Child's whole run.
                 time_limit: Duration::MAX,
                 abort_wait: self.abort_wait,
@@ -1313,8 +1544,10 @@ impl Edge {
         }
     }
 
-    /// The record of a Child just started, written at once. `None` when its launcher has already
-    /// gone (nothing for a later Katabatic to find) or the record could not be written.
+    /// The record of a Child just started, written at once (a failed write is reported and the
+    /// record still returned). `None` when its launcher has already gone, its start token cannot
+    /// be read, it has no Child log, or the Project has no build: nothing a later Katabatic could
+    /// find or take up.
     fn child_record(
         &self,
         stop: &Stop,
@@ -1420,6 +1653,9 @@ impl Edge {
     }
 
     fn build_box(&mut self, project: &str) {
+        if self.replacing.is_some() {
+            return;
+        }
         // Counted either way, so the decrement on the fed-back input balances.
         self.box_builds_running += 1;
         let started =
@@ -1801,6 +2037,14 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Recover => "recover",
         Kind::Research => "research",
         Kind::Work => "work",
+    }
+}
+
+fn launch_kind(kind: Kind) -> child::Kind {
+    match kind {
+        Kind::Recover => child::Kind::Recover,
+        Kind::Research => child::Kind::Research,
+        Kind::Work => child::Kind::Work,
     }
 }
 

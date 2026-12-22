@@ -71,6 +71,77 @@ pub fn applied(root: &Path) -> io::Result<Option<PathBuf>> {
     }
 }
 
+/// How long a build gets to answer [`takes_up_children`] before it counts as unanswered.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The most descriptors the probe's child marks close-on-exec, however high the limit is set.
+const PROBE_FD_CAP: libc::rlim_t = 65536;
+
+/// Whether `build` takes up Children handed across a Handoff. `Some(true)` when it says so,
+/// `Some(false)` when it refuses (a build that predates the Handoff of Children answers with its
+/// usage error) or has no `bin/katabatic` to ask. `None` when no answer could be had this time: the
+/// build could not be started, or did not exit within [`PROBE_TIMEOUT`] and was killed. A caller
+/// should not remember `None`. Touches nothing of the State root, and the probe inherits none of
+/// this process's descriptors.
+pub fn takes_up_children(build: &Path) -> Option<bool> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    // Read here: pre_exec runs between fork and exec, where only async-signal-safe calls are fine.
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid out-pointer for the call.
+    let known = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0;
+    let highest = if known {
+        limit.rlim_cur.min(PROBE_FD_CAP)
+    } else {
+        PROBE_FD_CAP
+    } as libc::c_int;
+
+    let mut command = std::process::Command::new(build.join("bin").join("katabatic"));
+    command
+        .arg("takes-up-children")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // The State root lock and the crossed report pipes are open, and must stay so here for the
+    // exec that forwards them; the probe must not keep them alive. Marked, not closed: std reports
+    // an exec failure to the parent through a close-on-exec pipe of its own.
+    // SAFETY: only `fcntl` runs in the hook, which is async-signal-safe and allocates nothing.
+    unsafe {
+        command.pre_exec(move || {
+            for fd in 3..highest {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut probe = match command.spawn() {
+        Ok(probe) => probe,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
+    loop {
+        match probe.try_wait() {
+            Ok(Some(status)) => return Some(status.success()),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = probe.kill();
+                let _ = probe.wait();
+                return None;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +223,42 @@ mod tests {
         std::os::unix::fs::symlink("/some/build", root.join(APPLIED)).unwrap();
         assert_eq!(applied(&root).unwrap(), Some(PathBuf::from("/some/build")));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A build directory whose `bin/katabatic` is the given shell script.
+    fn build_with(name: &str, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let build = std::env::temp_dir().join(format!("katabatic-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&build);
+        std::fs::create_dir_all(build.join("bin")).unwrap();
+        let program = build.join("bin").join("katabatic");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        build
+    }
+
+    #[test]
+    fn a_build_that_does_not_answer_in_time_is_neither_yes_nor_no() {
+        let build = build_with("probe-hangs", "exec sleep 60");
+        let started = std::time::Instant::now();
+        assert_eq!(takes_up_children(&build), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        std::fs::remove_dir_all(&build).unwrap();
+    }
+
+    #[test]
+    fn the_probe_does_not_inherit_descriptors_that_cross_an_exec() {
+        use std::os::fd::AsRawFd;
+        let held = std::fs::File::open("/dev/null").unwrap();
+        let fd = held.as_raw_fd();
+        // SAFETY: `fd` is open for as long as `held` is.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+        // Exits 0 only when the descriptor is not there.
+        let build = build_with("probe-inherits", &format!("! [ -e /dev/fd/{fd} ]"));
+        assert_eq!(takes_up_children(&build), Some(true));
+        // Still open here, as the exec that forwards it needs.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_eq!(flags & libc::FD_CLOEXEC, 0);
+        std::fs::remove_dir_all(&build).unwrap();
     }
 }

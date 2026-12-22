@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -210,25 +210,24 @@ impl Record {
         alive_as(self.launcher_pid, self.launcher_token)
     }
 
-    /// The Child as it was released, with `pipe` as its report pipe. `None` when the record holds
-    /// no crossing. The caller makes `pipe` from `Crossing::pipe_fd` with `OwnedFd::from_raw_fd`,
+    /// The Child as it was released, with `pipe` as its report pipe, from the `crossing` taken out
+    /// of this record. The caller makes `pipe` from `Crossing::pipe_fd` with `OwnedFd::from_raw_fd`,
     /// which is sound only once `Crossing::owned_by` this process and the descriptor was
     /// inherited across its own exec; nothing here checks that.
-    pub fn released(&self, pipe: OwnedFd) -> Option<child::Released> {
-        let crossing = self.crossing.as_ref()?;
-        Some(child::Released {
+    pub fn released(&self, crossing: Crossing, pipe: OwnedFd) -> child::Released {
+        child::Released {
             pid: self.launcher_pid,
             report_pipe: pipe,
-            unread: crossing.unread.clone(),
+            unread: crossing.unread,
             skipping: crossing.skipping,
             start: crossing.start,
             child_log: self.log.clone(),
-            claim: crossing.claim.clone().map(|c| child::Claim {
+            claim: crossing.claim.map(|c| child::Claim {
                 issue: c.issue,
                 at: c.at,
                 record_id: c.record_id,
             }),
-            settled: crossing.settled.clone().map(|s| child::Settled {
+            settled: crossing.settled.map(|s| child::Settled {
                 note: s.note,
                 why: s.why,
                 outcome: s.outcome,
@@ -236,14 +235,14 @@ impl Record {
                 record_id: s.record_id,
                 recover: s.recover,
             }),
-            pass_logs: crossing.pass_logs.clone(),
+            pass_logs: crossing.pass_logs,
             requests: crossing.requests,
             aborted: crossing.aborted,
-            exit: crossing.exit.clone().map(|e| match e {
+            exit: crossing.exit.map(|e| match e {
                 ExitRecord::Exited { code, signal } => child::Exit::Exited { code, signal },
                 ExitRecord::TimedOut { time_limit } => child::Exit::TimedOut { time_limit },
             }),
-        })
+        }
     }
 }
 
@@ -294,6 +293,85 @@ pub fn remove(state_root: &Path, record: &Record) -> io::Result<()> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
+}
+
+/// Sets or clears close-on-exec on the open descriptor `fd`. A Child's report pipe is cleared to
+/// cross a Handoff and set again as soon as the new program owns it, so no later launcher
+/// inherits it.
+pub fn close_on_exec(fd: RawFd, on: bool) -> io::Result<()> {
+    // SAFETY: a descriptor that is not open only makes the call fail.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let flags = if on {
+        flags | libc::FD_CLOEXEC
+    } else {
+        flags & !libc::FD_CLOEXEC
+    };
+    // SAFETY: as above.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, flags) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Whether `fd` is an open pipe other than stdin, stdout or stderr.
+fn is_inherited_pipe(fd: RawFd) -> bool {
+    // SAFETY: `stat` is plain data, and all zeros is a valid value of every field.
+    let mut info: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a valid `stat`; a descriptor that is not open only makes this fail.
+    fd > 2
+        && unsafe { libc::fstat(fd, &mut info) } == 0
+        && info.st_mode & libc::S_IFMT == libc::S_IFIFO
+}
+
+/// The Children the program this one replaced, in this same process, handed over: every record
+/// whose crossing this process wrote, in id order, each with its report pipe made close-on-exec
+/// again. Each record is rewritten without its crossing, so the descriptor number it held is
+/// never taken for a pipe again. Fails on the first record it cannot supervise (its descriptor
+/// is not an inherited pipe, is another Child's, or cannot be made close-on-exec): that Child
+/// would run on unsupervised and uncounted. Its record keeps the crossing, so the next start
+/// without a Handoff finds it as a leftover.
+pub fn take_crossed(state_root: &Path) -> io::Result<Vec<(Record, child::Released)>> {
+    let Some(token) = own_token() else {
+        return Ok(Vec::new());
+    };
+    let pid = std::process::id();
+    let mut taken: Vec<(Record, child::Released)> = Vec::new();
+    for (_, mut record) in read_all(state_root) {
+        // Taking it out of the in-memory record loses nothing: a record that fails below is never
+        // written back.
+        let Some(crossing) = record.crossing.take_if(|c| c.owned_by(pid, token)) else {
+            continue;
+        };
+        let fd = crossing.pipe_fd;
+        if !is_inherited_pipe(fd) || taken.iter().any(|(_, r)| r.report_pipe.as_raw_fd() == fd) {
+            return Err(io::Error::other(format!(
+                "Child {} crossed with descriptor {fd}, which is no pipe of ours",
+                record.id
+            )));
+        }
+        // SAFETY: `fd` is an open pipe, no other taken Child holds it, and the record names this
+        // process as the one that left it open across its own exec.
+        let pipe = unsafe { OwnedFd::from_raw_fd(fd) };
+        if let Err(e) = close_on_exec(fd, true) {
+            return Err(io::Error::other(format!(
+                "cannot take up Child {}'s pipe: {e}",
+                record.id
+            )));
+        }
+        let released = record.released(*crossing, pipe);
+        if let Err(e) = write(state_root, &record) {
+            eprintln!(
+                "katabatic: cannot rewrite the record of Child {}: {e}",
+                record.id
+            );
+        }
+        taken.push((record, released));
+    }
+    taken.sort_by_key(|(record, _)| record.id);
+    Ok(taken)
 }
 
 /// How often the leftover Children are looked at while waiting for them to exit.
@@ -628,10 +706,11 @@ mod tests {
         let mut r = record(1);
         r.crossing = Some(Box::new(Crossing::of(&before, 1234, Token(5678))));
         let json = serde_json::to_string(&r).unwrap();
-        let r: Record = serde_json::from_str(&json).unwrap();
+        let mut r: Record = serde_json::from_str(&json).unwrap();
         let fd = std::fs::File::open("/dev/null").unwrap().into();
-        let after = r.released(fd).unwrap();
-        assert_eq!(r.crossing.unwrap().pipe_fd, before.report_pipe.as_raw_fd());
+        let crossing = *r.crossing.take().unwrap();
+        assert_eq!(crossing.pipe_fd, before.report_pipe.as_raw_fd());
+        let after = r.released(crossing, fd);
         assert_eq!(after.pid, before.pid);
         assert_eq!(after.unread, before.unread);
         assert_eq!(after.skipping, before.skipping);

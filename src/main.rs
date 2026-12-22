@@ -9,6 +9,7 @@ use katabatic::{child_record, description, gc_root, lock, program, state_root, s
 const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> run [--state-root <dir>]\n       \
                      katabatic --description <path> check --state-root <dir>\n       \
+                     katabatic --description <path> takes-up-children\n       \
                      katabatic status [--json] --state-root <dir>\n       \
                      katabatic apply <build> [--state-root <dir>]";
 
@@ -39,6 +40,11 @@ fn main() -> ExitCode {
         },
         // Only reads the description: never touches the State root or what is Applied.
         [flag, path] if flag == "--description" => return read_only(Path::new(path)),
+        // Answers before anything is read: an older build refuses it, and that refusal is the
+        // answer "no".
+        [flag, _, command] if flag == "--description" && command == "takes-up-children" => {
+            return ExitCode::SUCCESS;
+        }
         [flag, path, command, root_flag, root]
             if flag == "--description" && command == "check" && root_flag == "--state-root" =>
         {
@@ -60,6 +66,7 @@ fn main() -> ExitCode {
                     let handoff = program::Handoff {
                         lock,
                         old: PathBuf::from(old),
+                        children: Vec::new(),
                     };
                     (
                         PathBuf::from(path),
@@ -136,7 +143,8 @@ fn run(
         ));
     };
     // Before this program's own description is read: the Applied build must run even when this
-    // one's description is unreadable, and nothing is locked or started yet to undo.
+    // one's description is unreadable, and nothing is locked or started yet to undo. The exception
+    // is a Handoff to a build that takes up no Children.
     // Through the link itself, so a relative target is taken from the State root, not the cwd.
     let applied_build = root.join(state_root::APPLIED).canonicalize().map_err(|e| {
         format!(
@@ -144,7 +152,13 @@ fn run(
             applied.display()
         )
     })?;
-    if !belongs_to(path, &applied_build) {
+    // A build that takes up no Children would lose the ones this Handoff carries, so it is not
+    // handed to: this build runs instead, and its link watcher waits the Children out before
+    // replacing it.
+    let ours = belongs_to(path, &applied_build);
+    let forward =
+        !ours && (handoff.is_none() || state_root::takes_up_children(&applied_build) == Some(true));
+    if forward {
         let mut command = std::process::Command::new(applied_build.join("bin").join("katabatic"));
         command.arg("run").arg("--state-root").arg(&root);
         // The lock is still open in this process, so the Applied build must receive the Handoff.
@@ -160,8 +174,26 @@ fn run(
             applied_build.display()
         ));
     }
+    // Before the description is read, or anything else that can fail: a failure after this leaves
+    // each Child's record a plain leftover for the next start, not a crossing whose pipe is gone.
+    let handoff = handoff
+        .map(|handoff| {
+            Ok::<_, String>(program::Handoff {
+                children: child_record::take_crossed(&root)
+                    .map_err(|e| format!("cannot take up the Children handed over: {e}"))?,
+                ..handoff
+            })
+        })
+        .transpose()?;
     let description = description::read(path).map_err(|e| e.to_string())?;
-    program::run(&description, root, applied_build, handoff).map_err(|e| e.to_string())
+    // What the link watcher compares the link with: not the Applied build when a Handoff was not
+    // forwarded to it.
+    let running = if ours {
+        applied_build
+    } else {
+        build_of(path).unwrap_or(applied_build)
+    };
+    program::run(&description, root, running, handoff).map_err(|e| e.to_string())
 }
 
 /// Makes `build` the Applied build of the State root, once the build has vouched for itself.
@@ -312,11 +344,13 @@ fn apply_flags(args: &[OsString]) -> Option<Option<PathBuf>> {
 /// Whether the description at `path` is in `build`'s directory. The program's own executable is
 /// no use for this: under Nix it is the shared store binary, not the build's result.
 fn belongs_to(path: &Path, build: &Path) -> bool {
+    build_of(path).is_some_and(|dir| dir == build)
+}
+
+/// The directory of the build whose description is at `path`.
+fn build_of(path: &Path) -> Option<PathBuf> {
     let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-    dir.unwrap_or(Path::new("."))
-        .canonicalize()
-        .ok()
-        .is_some_and(|dir| dir == build)
+    dir.unwrap_or(Path::new(".")).canonicalize().ok()
 }
 
 /// Reports the status file; never takes the State root lock, only looks at who holds it.
