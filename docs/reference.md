@@ -2963,6 +2963,44 @@ launchd. The operator tries logout and a crash on a real Mac.
   and home-manager sleeps a second and bootstraps; whether that bootstrap
   succeeds is untested.
 
+#### Plain unit files
+
+For an operator without home-manager, the flake exports
+`packages.<system>.katabatic-systemd-unit` (the file `katabatic.service`) and
+`packages.<system>.katabatic-launchd-agent` (the file
+`org.nix-community.home.katabatic.plist`), on every system. Both are rendered
+from the home-manager module, with a placeholder State root, so they carry the
+module's properties: its start gate, its stop rules and its restart rules.
+
+Both name the XDG default State root, `$HOME/.local/state/katabatic`. In the
+unit it is written `%h/.local/state/katabatic` (systemd's home specifier), in
+the `ConditionPathExists` and twice in `ExecStart`. In the plist it is the last
+quoted argument of the one `/bin/sh -c` script, written
+`"$HOME/.local/state/katabatic"`; launchd expands no `$HOME`, the shell does,
+and the root still reaches Katabatic as `--state-root`.
+
+An operator whose State root is another (for example when `XDG_STATE_HOME` is
+set, or a root of their choosing) changes it in every one of those places. The
+rules of the module's option apply: the root is absolute and holds no `"`, `\`,
+`$` or line break, and in the unit a literal `%` is written `%%`.
+
+The unit goes to `~/.config/systemd/user/katabatic.service`, then
+`systemctl --user daemon-reload` and `systemctl --user enable katabatic`. The
+agent goes to `~/Library/LaunchAgents/org.nix-community.home.katabatic.plist`
+and loads at the next login, or with
+`launchctl bootstrap gui/$(id -u) <file>`. The file is copied, not linked to
+its store path.
+
+The plist differs from the one the module installs in one respect: it has
+home-manager's `/bin/wait4path /nix/store && exec` prefix but not its
+certificate wrapper (see "The home-manager module"). Katabatic and its Children
+get no `NIX_SSL_CERT_FILE` from it, as under nix-darwin with none set. An
+operator whose Children need it adds an `EnvironmentVariables` key to the plist
+that sets `NIX_SSL_CERT_FILE` to a CA bundle. The plist keeps the module's Label, so it is the same launchd job and the
+`launchctl kickstart` above applies to it. The unit has the module's name,
+`katabatic.service`. Installing a plain file together with the module is not
+supported, as they would be one job.
+
 ### Flake checks
 
 `nix flake check` builds the Configuration from a fixture Consumer on Linux,
@@ -3166,6 +3204,15 @@ configuration defines no systemd unit and the Linux one no agent
 (`home-manager-launchd-agent-only-on-darwin`). The flake exports nothing that
 defines a launch daemon, and the darwin configuration writes nothing under
 `LaunchDaemons` (`home-manager-no-launch-daemon`).
+The plain systemd unit, with `%h` expanded to the check home, must be
+byte-identical to the module's unit and pass the same property assertions
+(`plain-systemd-unit`). Every key of the plain plist must equal
+the module's installed plist, and its arguments must be the module's installed
+arguments less the certificate wrapper, with `$HOME` expanded. Its script is
+also run under `/bin/sh`, once for a plain home and once for a home with a
+space and a quote. Without the Applied-build link it exits 0. With the link,
+it execs Katabatic in place of the launched process, with the arguments
+`run --state-root $HOME/.local/state/katabatic` (`plain-launchd-agent`). Neither check runs a supervisor.
 The starter template is checked: filled in, it builds
 (`template-filled-in-builds`); unfilled, it fails naming `pool.size`
 (`template-unfilled-names-pool-size`); and it carries exactly one comment
