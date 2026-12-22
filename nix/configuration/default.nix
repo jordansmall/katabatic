@@ -204,12 +204,18 @@ let
               perSystem.spindriftHarnessArguments
                 or (tooOld "its flake does not export spindriftHarnessArguments (legacyPackages.${system}.spindriftHarnessArguments)");
             # Forced with the export: the series check needs it, and spindrift's
-            # flake module always publishes it.
+            # flake module always publishes it. The shape is checked first:
+            # seriesOf throws an opaque list-index error on a malformed string.
             consumerVersion =
-              if builtins.isString (export.spindriftVersion or null) then
-                export.spindriftVersion
+              let
+                v = export.spindriftVersion or null;
+              in
+              if !builtins.isString v then
+                tooOld "its spindriftHarnessArguments export has no spindriftVersion"
+              else if builtins.match "[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.+-]*)?" v == null then
+                fail "its spindriftHarnessArguments export's spindriftVersion is '${v}', which is not a spindrift version (major.minor.patch)."
               else
-                tooOld "its spindriftHarnessArguments export has no spindriftVersion";
+                v;
             # spindrift's breaking series: the same minor before 1.0, the same
             # major after (its VERSIONING.md).
             seriesOf =

@@ -802,6 +802,8 @@ The cases are:
   old to be managed (<what>); update its spindrift.` A flake with no
   `legacyPackages` output at all says it is not a spindrift Consumer or does
   not export `spindriftHarnessArguments`;
+- an export whose `spindriftVersion` is not `major.minor.patch` (with an
+  optional `-` or `+` suffix), which names the setting and the value;
 - an export whose `spindriftVersion` is outside Katabatic's spindrift's
   breaking series, which is the same minor before 1.0 and the same major after.
   Both versions are named. An older one says the Consumer side has to move
