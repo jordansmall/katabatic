@@ -170,6 +170,19 @@ let
   failureLogHolds = name: case: logHolds name (evalFails (case // { name = "${name}-subject"; }));
   rejectedConfiguration = ''{ runtime = "bwrap"; }'';
 
+  # What every refusal of a Consumer reference that is not a commit says.
+  notACommit = {
+    expect = [
+      "myproj"
+      "projects.myproj.flake"
+      "not a commit"
+      "fix the Consumer flake and move its Pin"
+      "put the Pin back"
+      "disable the Project"
+    ];
+    once = [ "Ways through" ];
+  };
+
   # Each failure names what the operator must fix; the module system's own
   # messages are what carry the names.
   failures = {
@@ -717,6 +730,43 @@ let
         "disable the Project"
       ];
       once = [ "Ways through" ];
+    };
+    # A `path:` input is a folder of uncommitted work: it has an outPath and no
+    # rev. The stub has no export, so the commit check must come first.
+    consumer-not-a-commit-path = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = removeAttrs stubFlake [ "rev" ];
+        }
+      '';
+      inherit (notACommit) expect once;
+    };
+    # A dirty git tree answers `dirtyRev` and no `rev`.
+    consumer-not-a-commit-dirty-git = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = removeAttrs stubFlake [ "rev" ] // {
+            dirtyRev = "0000000000000000000000000000000000000000-dirty";
+            dirtyShortRev = "0000000-dirty";
+          };
+        }
+      '';
+      inherit (notACommit) expect once;
+    };
+    # A `rev` that is present but not a string is not a commit either.
+    consumer-not-a-commit-null-rev = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // { rev = null; };
+        }
+      '';
+      inherit (notACommit) expect once;
     };
     # Hand-written, since spindrift's own module would refuse to produce an
     # export whose driver cannot be built.
