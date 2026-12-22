@@ -28,6 +28,11 @@ in
         link. It is always passed to the program explicitly. It must be an
         absolute path without `"`, `\`, `$` or a line break, which systemd
         would read in `ExecStart`.
+
+        The module puts no program on the search path. Apply a build with
+        `<build>/bin/katabatic apply <build> --state-root <state root>`, and
+        ask for status with
+        `<state root>/applied/bin/katabatic status --state-root <state root>`.
       '';
     };
   };

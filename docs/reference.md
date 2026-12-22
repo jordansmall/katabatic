@@ -1742,6 +1742,11 @@ timings and the Runtime check time limit are not used yet.
 root, finds what is Applied there (see below), reads the description as above,
 then runs the build until it is asked to stop. The result's `bin/katabatic`
 forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
+Its `apply` and `status` forms work as the bare program's do and do not read
+the build's description: `<build>/bin/katabatic apply <build> [--state-root
+<dir>]`, `<build>/bin/katabatic status [--json] --state-root <dir>`, and
+`<state root>/applied/bin/katabatic status --state-root <state root>`. The
+program skips a leading `--description <path>` before these two forms.
 `src/program.rs` is the edge around the scheduling core.
 
 - Before it writes anything, it takes the State root lock (see below). A
@@ -2127,7 +2132,9 @@ Katabatic no signal and no message. It does not make the running Katabatic
 replace itself: the running Katabatic notices the moved link by itself (see
 The Applied build); Apply then waits, reading only the status file, to see that
 it has (see The wait below). With any other arguments it prints the usage and
-exits 2. Every refusal below exits 1.
+exits 2. Every refusal below exits 1. A build's own
+`<build>/bin/katabatic apply <build>` runs it the same way (see Running a
+build).
 
 - A `<build>` that is not a directory holding a `description.json` is refused
   with `katabatic: <build> holds no build description (description.json)`.
@@ -2484,7 +2491,12 @@ On Linux, enabled, it sets up the systemd user unit `katabatic.service`,
 
 The module names no Katabatic package and no build of the Configuration
 flake, so switching the home-manager configuration never Applies anything. The
-program comes only from the Applied build.
+program comes only from the Applied build, and the module puts no program on
+the search path. The operator Applies a build with
+`<build>/bin/katabatic apply <build> --state-root <state root>` and asks for
+status with
+`<state root>/applied/bin/katabatic status --state-root <state root>`; the
+option description says the same.
 
 The unit starts at boot only when lingering is enabled for the user
 (`loginctl enable-linger <user>`). That is the operator's act; the module does
