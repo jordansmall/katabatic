@@ -184,6 +184,15 @@ with its exit code or signal. A run still going at its time limit has its
 whole process group killed and is reported as `TimedOut` instead. A time limit
 too large to represent (such as `Duration::MAX`) never times out.
 
+The launcher is this process's child, and its waiter reaps it by pid with
+`waitpid`, holding no handle to it. `Signaller::release` makes the waiter stand
+down without reaping and without a report, so another supervisor can wait for
+the same pid with `launch::resume`, which reports as `start` does. `release`
+returns `false` when the launcher was already reaped or the time limit already
+took it, and then the report is sent. `resume` counts the time limit from the
+instant the launcher began, not from the call; a `TimedOut` report still
+carries the whole limit.
+
 ## The Demand probe
 
 `src/demand.rs` asks a Project's launcher for its Demand. `Prober::probe`
@@ -449,6 +458,45 @@ when nothing was started (the Project is Held).
   follows when the launcher exits or reaches its time limit, never before
   `DidNotStop`.
 
+### Releasing a Child and taking it up
+
+`Stop::release` takes a running Child away from its supervisor, and
+`child::take_up` supervises it from what that gave back. Nothing is detached
+and nothing is written to disk: the launcher stays this process's child
+throughout, and what crosses a Handoff is outside this module.
+
+- `release` returns `Option<Released>`, and blocks while the supervisor
+  finishes the record it is handling. It returns `None` for a Stop that holds
+  no launcher (a Held Child), for a Child that has ended, and for one already
+  released, by this Stop or a clone of it.
+- `Released` carries the launcher's pid; the read end of the report pipe, left
+  open (`report_pipe`); the bytes read from it and not yet handled as a record
+  (`unread`), with `skipping` set when they begin inside a line over
+  `report::MAX_LINE` whose rest is being dropped; the start time; the claim, if
+  any; the settled record, if one was read; the Child log; the Pass logs so
+  far; the count of stop requests; when the abort reached the launcher, if it
+  did (`aborted`); and the exit (`exit`), set only when the launcher was reaped
+  before the release.
+- After a release the old Stop is inert and its supervisor sends nothing more:
+  no `Ended`, no `DidNotStop`. The launcher is left unreaped unless `exit` is
+  set; a `Released` dropped without being taken up leaves it a zombie.
+- `take_up` refuses a pid outside `1..=i32::MAX` with an `InvalidInput` error,
+  since such a pid would make `waitpid` and `kill` address a process group.
+- `take_up(project, child, released, messages)` returns a new `Stop`. It sends
+  no `Started`, since the first supervisor's recipient has heard it. Later
+  records arrive as the same messages, and nothing is read twice or lost.
+- Stop requests count on from `requests`: a drain before the release is
+  followed by an abort, and a Child already aborted signals nothing for a later
+  request. For an abort that came before the release, the taken-up Child sends
+  `DidNotStop` on the new channel if the launcher is still unreaped once
+  `abort_wait` has passed since the abort was sent: the bound counts on from
+  then, not from the take-up. When the old supervisor had already sent
+  `DidNotStop`, the new channel gets one too, at once. The bound is counted on
+  the wall clock, so a clock step across the release moves it.
+- The exit is collected by pid, or taken from `exit` when the launcher was
+  already reaped. `Ended` is sent once, after the pipe has closed. The time
+  limit counts from the original `start`.
+
 Not built yet (later tickets): when Katabatic decides to stop a Child, and
 waiting out a limit.
 
@@ -531,10 +579,13 @@ named by `STAND_IN_STDOUT_SWITCH` exists once any `STAND_IN_STDOUT_WAIT_FOR`
 wait is over; a switched run with no `STAND_IN_STDOUT_THEN` prints nothing.
 `STAND_IN_REPORT_FILE` names a file whose bytes it writes verbatim to the
 report descriptor, and `STAND_IN_REPORT` is text written the same way; both
-come after the output and before the wait. `STAND_IN_REPORT_AFTER` is written
-after `STAND_IN_WAIT_FOR`. `STAND_IN_SIGNALS` names a file it creates at once;
-it blocks SIGTERM and SIGINT and appends a `TERM` or `INT` line for each one
-received, and alone it ignores both and keeps running.
+come after the output and before the wait. `STAND_IN_AT_GATE` names a file it
+creates once the report is written, just before the `STAND_IN_WAIT_FOR` gate,
+so a test knows how far it has got. `STAND_IN_STDOUT_AFTER` is printed once
+that gate opens, and `STAND_IN_REPORT_AFTER` is written after it.
+`STAND_IN_SIGNALS` names a file it creates at once; it blocks SIGTERM and
+SIGINT and appends a `TERM` or `INT` line for each one received, and alone it
+ignores both and keeps running.
 `STAND_IN_EXIT_ON_SIGNAL`, a count `n`, makes the nth signal write
 `STAND_IN_REPORT_ON_STOP` to the report descriptor and exit with
 `STAND_IN_EXIT`. `STAND_IN_LINGER=<seconds>` makes that exit leave a copy of
