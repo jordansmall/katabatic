@@ -4411,6 +4411,139 @@ fn a_stop_request_after_a_replacement_reaches_the_child_that_crossed() {
     fs::remove_dir_all(next).unwrap();
 }
 
+#[test]
+fn a_claim_written_just_before_a_replacement_and_a_settle_just_after_are_each_printed_once() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    // Written in the same breath as the claim, so it is queued behind it while the claim, which
+    // ends the starting turn, is what lets the program replace itself.
+    let fix = r#"{"v":1,"event":"box","issue":"1","phase":"fix","pass_log":"pass-2.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_STDOUT_WAIT_FOR": "@ROOT@/go",
+            "STAND_IN_REPORT": format!("{claim}\n{fix}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("replace-around-claim");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let next = Build::default().lay_down("replace-around-claim-next");
+    apply(&run.state_root, &next);
+    // The Child holds the starting turn until its claim, so the program is already waiting to
+    // replace itself when the claim lands, and replaces itself the moment it is handled.
+    run.wait_for_event("began-waiting-to-replace-itself");
+    fs::write(run.root.join("go"), "").unwrap();
+    run.wait_for_event("replaced");
+
+    fs::write(run.root.join("release"), "").unwrap();
+    run.wait_for_event("child-ended");
+
+    let ended = run.events_named("child-ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["outcome"], "complete", "{ended:?}");
+    let stdout = run.stdout();
+    for event in ["child-claimed", "child-ended"] {
+        let line = format!("\"event\":\"{event}\"");
+        assert_eq!(stdout.matches(&line).count(), 1, "{event}: {stdout}");
+    }
+    let fixes: Vec<Value> = run
+        .events_named("box-started")
+        .into_iter()
+        .filter(|e| e["phase"] == "fix")
+        .collect();
+    assert_eq!(fixes.len(), 1, "{:?}", run.event_lines());
+    assert_eq!(stdout.matches("\"phase\":\"fix\"").count(), 1, "{stdout}");
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_record_half_written_at_a_replacement_is_printed_once_whole_and_never_undecodable() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let (first, rest) = (r#"{"v":1,"event":"box","issue":"1","ph"#, r#"ase":"fix"}"#);
+    let run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n{first}"),
+            "STAND_IN_AT_GATE": "@ROOT@/at-gate",
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{rest}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("replace-half-record");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !run.root.join("at-gate").exists() {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(5));
+    }
+    run.wait_for_event("child-claimed");
+    let next = Build::default().lay_down("replace-half-record-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    fs::write(run.root.join("release"), "").unwrap();
+    run.wait_for_event("child-ended");
+
+    let fixes: Vec<Value> = run
+        .events_named("box-started")
+        .into_iter()
+        .filter(|e| e["phase"] == "fix")
+        .collect();
+    assert_eq!(fixes.len(), 1, "{:?}", run.event_lines());
+    let stdout = run.stdout();
+    assert_eq!(stdout.matches("\"phase\":\"fix\"").count(), 1, "{stdout}");
+    assert!(
+        run.events_named("report-line-undecodable").is_empty(),
+        "{:?}",
+        run.event_lines()
+    );
+    assert!(!stdout.contains("report-line-undecodable"), "{stdout}");
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn the_child_log_holds_every_line_the_child_wrote_across_a_replacement_in_order() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_STDOUT": "out before\n",
+            "STAND_IN_STDERR": "err before\n",
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_STDOUT_AFTER": "out after\n",
+        })),
+        ..Build::default()
+    }
+    .start("replace-child-log");
+    let started = run.wait_for_event("child-started");
+    let child_log = PathBuf::from(started[0]["childLog"].as_str().unwrap());
+    run.wait_for_event("child-claimed");
+    let next = Build::default().lay_down("replace-child-log-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    fs::write(run.root.join("release"), "").unwrap();
+    run.wait_for_event("child-ended");
+
+    let text = fs::read_to_string(&child_log).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines, ["out before", "err before", "out after"], "{text:?}");
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
 /// Whether a process of that id exists. The program reaps what it ends, so a gone launcher is gone.
 fn process_exists(pid: &str) -> bool {
     Path::new("/proc").join(pid).exists()
