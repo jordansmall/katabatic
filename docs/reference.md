@@ -1465,9 +1465,10 @@ Published surface.
 starts no process and never touches the State root or what is Applied. With no
 arguments or any other arguments it prints
 `usage: katabatic --description <path>`, with a second line for
-`katabatic --description <path> run [--state-root <dir>]` (see Running a build)
-and a third for `katabatic status [--json] --state-root <dir>` (see The status
-command), and exits 2; `--state-root` without `run` is such a usage error. When
+`katabatic --description <path> run [--state-root <dir>]` (see Running a build),
+a third for `katabatic status [--json] --state-root <dir>` (see The status
+command) and a fourth for `katabatic apply <build> [--state-root <dir>]` (see
+Apply), and exits 2; `--state-root` without `run` is such a usage error. When
 it cannot read the description it exits 1 with
 
 ```
@@ -1722,8 +1723,8 @@ macOS ([ADR 0006](adr/0006-the-state-root-follows-xdg-on-macos-too.md)).
 #### The Applied build
 
 `<state root>/applied` is a symbolic link to the Applied build: the directory
-holding its `description.json` and `bin/katabatic`. Katabatic only reads it;
-Apply, not built yet, is what moves it. The Configuration flake and the Secrets
+holding its `description.json` and `bin/katabatic`. The run form only reads it;
+Apply moves it. The Configuration flake and the Secrets
 files stay where the operator keeps them, and nothing under the State root is a
 copy of them.
 
@@ -1741,6 +1742,78 @@ the State root lock or starts anything:
   `<that build>/bin/katabatic run --state-root <root>`. A build that is gone or
   an exec that fails exits 1 with a message naming the build.
 - With a link to its own build, it runs as described above.
+
+#### Apply
+
+`katabatic apply <build> [--state-root <dir>]` makes `<build>` the Applied
+build of the State root, chosen by the rule in Choosing the State root. It
+evaluates, builds and fetches nothing, needs no credential, and sends a running
+Katabatic no signal and no message. It does not make the running Katabatic
+replace itself; the run form does that only when it starts (see The Applied
+build), and Apply does not wait for a replacement. With any other arguments it
+prints the usage and exits 2. Every refusal below exits 1.
+
+- A `<build>` that is not a directory holding a `description.json` is refused
+  with `katabatic: <build> holds no build description (description.json)`.
+- The self-check runs `<build>/bin/katabatic` with no arguments, the read-only
+  form of the description reader: it reads the description, takes no lock,
+  starts no launcher, touches no Issue Tracker and writes nothing. A failure
+  exits 1 with
+
+  ```
+  katabatic: <build> failed its self-check (<exit status>): <reason>
+  ```
+
+  where `<reason>` is what the build printed, less its own `katabatic: `
+  prefix. Nothing is created or changed, and a running Katabatic carries on.
+  A missing Secrets file does not fail it, since the description only names
+  the file. Reading Child records is not part of it yet.
+- With the build already Applied, it prints
+  `<build> is already the Applied build at <root>: nothing changed` and exits
+  0. Apply leaves the link alone, but a build in the store is still registered
+  as below, so a registration that failed earlier can be retried by Applying
+  again; Nix may re-create the link in place with the same target as it does.
+- Otherwise it creates the State root if need be and moves the link: the new
+  link `applied.new.<pid>` (the Apply's own process ID, so Applies at once do
+  not share it) is made beside `applied` and renamed over it, so a crash
+  leaves the old build Applied or the new one, never neither. Such a crash can
+  leave `applied.new.<pid>` behind; nothing reads it, and it is safe to remove.
+  A failure exits
+  1 with `katabatic: cannot make <build> the Applied build: <why>`.
+- A build in the Nix store is then registered as a garbage-collector root, so
+  Nix does not collect the Applied build. Katabatic runs the build's own
+  `nixProgram` (the Nix program its description names, never one found on the
+  host's search path) under the name `nix-store`, which `nix` serves by the
+  name it is invoked as:
+  `nix-store --add-root <root>/applied --indirect --realise <build>`. The root
+  is indirect and names the link's location, not its target, so it follows the
+  link when it moves. Realising a path that is already valid builds and
+  fetches nothing. A build outside the store is not registered. When
+  registration fails, it exits 1 with
+
+  ```
+  katabatic: the Applied link at <link> now points to <build>, but could not be registered as a garbage-collector root: <why>
+  ```
+
+  The link has already moved at that point. When the build was already
+  Applied, the line says `already points to` instead of `now points to`.
+- It then looks at the State root lock without taking it, and exits 0 with one
+  of three lines, which say only what is true now:
+  - `Applied <build> at <root>; nothing is running: the next start runs it`
+  - `Applied <build> at <root>; Katabatic is running as process <pid>`
+  - `Applied <build> at <root>; Katabatic is running in a process outside this PID namespace`
+
+  If the lock cannot be asked about, it exits 1 with
+  `katabatic: cannot tell whether a Katabatic is running at <root>: <why>`,
+  with the link already moved.
+
+#### Going back
+
+Going back is Applying an earlier build: `katabatic apply <earlier build>`.
+Katabatic keeps no list of earlier builds, and the garbage-collector root
+covers only the Applied build, so Nix may collect the others. An earlier build
+that Nix has collected is built again from the Configuration flake's history
+first; Apply then takes the new path like any other.
 
 #### The State root lock
 
