@@ -1286,6 +1286,51 @@ fn a_probe_that_keeps_failing_is_reported_once_until_it_recovers() {
 }
 
 #[test]
+fn an_answer_after_a_refusal_in_a_failing_period_still_reports_the_recovery() {
+    let failing = json!({ "STAND_IN_STDOUT": "no counts here\n", "STAND_IN_EXIT": "3" });
+    // The reset is deliberately in the past, so the program re-probes after the base interval;
+    // a future reset would defer the next probe and the wait for more probes would hang.
+    let refusal =
+        r#"{"v":1,"kinds":null,"error":{"class":"rate_limited","reset":"2026-12-21T10:00:00Z"}}"#;
+    let refused = json!({ "STAND_IN_STDOUT": format!("{refusal}\n"), "STAND_IN_EXIT": "4" });
+    let answer = r#"{"v":1,"kinds":{"work":{"ready":0},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let mut run = Build {
+        probe_runs: Some(json!([
+            failing,
+            refused,
+            failing,
+            refused,
+            { "STAND_IN_STDOUT": format!("{answer}\n") },
+            refused,
+            failing,
+        ])),
+        ..Build::default()
+    }
+    .start("probe-failed-refused-answered");
+
+    // Past another probe interval, so a late extra line would be seen.
+    run.wait_for("a ninth probe", |log| count(log, "start demand") >= 9);
+    let names: Vec<String> = run
+        .events()
+        .iter()
+        .map(|e| e["event"].as_str().unwrap().to_owned())
+        .filter(|n| n.starts_with("probe-"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "probe-failed",
+            "probe-rate-limited",
+            "probe-rate-limited",
+            "probe-recovered",
+            "probe-rate-limited",
+            "probe-failed"
+        ],
+        "{names:?}"
+    );
+}
+
+#[test]
 fn a_probe_that_exits_with_an_error_record_is_reported_with_its_class_and_message() {
     let record = r#"{"v":1,"kinds":null,"error":{"class":"git-identity","message":"no git name","reset":null}}"#;
     let run = Build {
@@ -1346,6 +1391,26 @@ fn a_rate_limited_probe_is_reported_with_its_reset_and_the_output_it_kept() {
     let kept = limited[0]["output"].as_str().unwrap();
     assert!(fs::read_to_string(kept).unwrap().contains("rate_limited"));
     assert!(run.events_named("probe-failed").is_empty());
+}
+
+#[test]
+fn a_probe_that_keeps_being_refused_is_reported_once_with_its_reset() {
+    // The reset is deliberately in the past, so the program re-probes after the base interval;
+    // a future reset would defer the next probe and the wait for more probes would hang.
+    let record =
+        r#"{"v":1,"kinds":null,"error":{"class":"rate_limited","reset":"2026-12-21T10:00:00Z"}}"#;
+    let mut run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n"), "STAND_IN_EXIT": "4" })),
+        ..Build::default()
+    }
+    .start("rate-limited-repeatedly");
+
+    run.wait_for("a fourth probe", |log| count(log, "start demand") >= 4);
+    let limited = run.events_named("probe-rate-limited");
+    assert_eq!(limited.len(), 1, "{limited:?}");
+    assert_eq!(limited[0]["reset"], "2026-12-21T10:00:00Z", "{limited:?}");
+    let kept = limited[0]["output"].as_str().unwrap();
+    assert!(Path::new(kept).exists(), "{kept}");
 }
 
 #[test]
