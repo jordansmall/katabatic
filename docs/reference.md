@@ -440,9 +440,10 @@ dev shells set.
 
 Each Published surface has a directory of committed fixtures under
 `tests/fixtures/`; `tests/fixtures/events/` holds the Events file of one
-UTC day, `2026-01-02.jsonl`, with one line of every shape. A test in
-`tests/surfaces.rs` drives the real writer into a scratch directory and
-compares every file with the fixture directory, both ways. A difference fails
+UTC day, `2026-01-02.jsonl`, with one line of every shape, and
+`tests/fixtures/status/` holds the status file, `status.json`, produced the
+same way. A test in `tests/surfaces.rs` drives the real writer into a scratch
+directory and compares every file with the fixture directory, both ways. A difference fails
 the test and prints the file to replace the fixture with, or says to delete a
 fixture the writer no longer produces. Katabatic's own version is masked as
 `VERSION` before comparing. A later surface adds a fixture directory and one
@@ -898,7 +899,8 @@ where `<dir>` is the directory holding the file. The reader refuses a file
 that is missing or not valid JSON, a missing or unknown field at any level,
 and a value of the wrong type. A Project entry of `{ "enabled": false }` is
 accepted, and any other field on a disabled entry is refused; the Project is
-left out of what the program schedules. It also refuses what starting a
+left out of what the program schedules, but its name is kept, in name order, in
+the Description's `disabled`, for the status file. It also refuses what starting a
 launcher would refuse later: a Project name that is not a single safe path
 component, a `launcher` that is not an absolute path, a `katabatic`,
 `runtimeProgram` or `helperPrograms` entry that is not an absolute path to a
@@ -1035,6 +1037,56 @@ runs it. `src/program.rs` is the edge around the scheduling core.
   Holds the Project. The recover count goes to the core with the others.
 - A probe that yields no reading is asked again after one probe base interval,
   with no backoff. This stands in for the core's retry until #90.
+
+#### The status file
+
+`<state root>/status.json` is one JSON document of the program as it is now.
+Its location is fixed and part of the Published surface; the state root is
+made absolute when the program starts, as for the Events file.
+
+- It is replaced whole: written as `status.json.tmp` beside it, then renamed
+  into place, so a reader never sees a partial document. It is written before
+  the loop and after each pass whose content, ignoring `at`, differs from the
+  last write. It also exists after the program exits, showing the final state
+  (no busy Slot, no Child). A failed write is reported on stderr as
+  `katabatic: cannot write the status file: ...`, once until a write next
+  succeeds, and the program goes on.
+- The document is pretty-printed, with keys in this order: `schema` (the status
+  file's own plain integer marker, currently `1`; bumped only when a field is
+  renamed or removed, changes type or changes meaning, never for an addition),
+  `at` (RFC 3339 UTC to the second), `katabatic`, `pool`, `children`,
+  `projects`. Field names are camelCase. Unlike the Events file, an absent
+  value is `null`, except a Slot's `project` and `child`, which are omitted
+  for an idle Slot. A reader ignores fields it does not know.
+- It shows the inputs the scheduling rules read, never an explanation of a
+  choice. No credential value is written.
+
+| Object | Fields |
+| ------ | ------ |
+| `katabatic` | `spindriftVersion`; `configurationRevision`, `null` for a dirty build |
+| `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
+| `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`; sorted by `child` |
+| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `running`, `demand`, `pin`, `spindriftVersion`; in name order |
+
+- Every Project of the configuration is listed. A disabled one has
+  `enabled: false`, `held: []`, `probeFailed: false`, `running: 0`, `demand: {}`
+  and a `null` `pin` and `spindriftVersion`. A directory under
+  `<state root>/projects/` that matches no Project is not listed.
+- `held` lists the Holds in the core's order, each in the shape of the `held`
+  event's cause and fields: `credentials` with `need` and `files` (names and
+  paths only), `foreign-claim` with `issues`, `history` and `stampedAt`?.
+- `running` is the number of the Project's live Children.
+- `demand` is `{}` before the Project's first ask. After it, it has `recover`,
+  `research` and `work`, each `{count, asked, failed}`. `asked` is when the
+  latest probe began. `count` is that kind's count in the last answer, `null`
+  while none has come. `failed` is whether the latest ask yielded no reading:
+  it is set when the probe fails, is refused for the rate limit or is refused
+  for credentials (which also Holds the Project); it is `false` while the
+  ask is in flight and after an answer. So `count` can be older than `asked`.
+- `probeFailed` is narrower: true from a probe failure (exit, time out,
+  undecodable) until the next answer, the same period as `probe-failed` to
+  `probe-recovered`. A rate-limit refusal or a credentials Hold neither sets
+  nor clears it.
 
 #### Stopping
 
