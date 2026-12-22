@@ -1057,8 +1057,8 @@ value, a string (relative or absolute) or any other type fails the build
 naming the option.
 
 The lock file's commit for the input (its `rev`) is the Project's Pin. There
-is no State root setting. An option that is missing, misspelled or of the
-wrong type fails the evaluation; the message is
+is no State root setting (see Choosing the State root). An option that is
+missing, misspelled or of the wrong type fails the evaluation; the message is
 the module system's own and names the option, for example `pool.size`,
 `pool.sise ... does not exist` or `runtime ... is not of type`. A timing or
 limit option that is zero, negative or of the wrong type fails the same way,
@@ -1328,13 +1328,15 @@ Published surface.
 
 ### The description reader
 
-`katabatic --description <path>` reads the `description.json` at `<path>`. It
-exits 0 when it can read it, printing nothing; it evaluates no Nix and starts
-no process. With no arguments or any other arguments it prints
-`usage: katabatic --description <path> [--state-root <dir>]`, with a second
-line for `katabatic status [--json] --state-root <dir>` (see The status
-command), and exits 2. When it cannot read the
-description it exits 1 with
+`katabatic --description <path>` on its own reads the `description.json` at
+`<path>`. It exits 0 when it can read it, printing nothing; it evaluates no Nix,
+starts no process and never touches the State root or what is Applied. With no
+arguments or any other arguments it prints
+`usage: katabatic --description <path>`, with a second line for
+`katabatic --description <path> run [--state-root <dir>]` (see Running a build)
+and a third for `katabatic status [--json] --state-root <dir>` (see The status
+command), and exits 2; `--state-root` without `run` is such a usage error. When
+it cannot read the description it exits 1 with
 
 ```
 katabatic: cannot read the description of the build at <dir>: <why>
@@ -1362,10 +1364,11 @@ and `checkInterval` are not used yet.
 
 ### Running a build
 
-`katabatic --description <path> --state-root <dir>` reads the description as
-above, then runs the build until it is asked to stop. The result's
-`bin/katabatic` forwards its arguments, so `bin/katabatic --state-root <dir>`
-runs it. `src/program.rs` is the edge around the scheduling core.
+`katabatic --description <path> run [--state-root <dir>]` chooses the State
+root, finds what is Applied there (see below), reads the description as above,
+then runs the build until it is asked to stop. The result's `bin/katabatic`
+forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
+`src/program.rs` is the edge around the scheduling core.
 
 - Before it writes anything, it takes the State root lock (see below). A
   second Katabatic on the same State root exits 1 and writes nothing.
@@ -1384,9 +1387,8 @@ runs it. `src/program.rs` is the edge around the scheduling core.
   new file, old files are kept, and the `events` directory is created at the
   first write. Each line is written to the file, then to stdout. The state
   root is made absolute when the program starts, so the location does not
-  depend on the working directory. A state root that cannot be made absolute,
-  such as an empty one, stops the program with a `katabatic: ...` line and
-  exit code 1.
+  depend on the working directory. A state root that cannot be made absolute
+  stops the program with a `katabatic: ...` line and exit code 1.
 - A failed write is reported on stderr as `katabatic: cannot write the Events
   file: ...` or `katabatic: cannot write to stdout: ...`, once until that
   target next takes a line, and the program goes on. A line the file took only
@@ -1558,6 +1560,45 @@ made absolute when the program starts, as for the Events file.
   and for a disabled Project. `heldOnRoute` is the count of work issues
   waiting on a blocker on the Project's own route, `0` likewise. It is only
   counted, never listed, and no event reports it.
+
+#### Choosing the State root
+
+`src/state_root.rs` holds the one rule, and every command that needs the State
+root uses it. It is applied before any configuration is read, so the
+Configuration flake cannot name the State root. It is the same on Linux and
+macOS ([ADR 0006](adr/0006-the-state-root-follows-xdg-on-macos-too.md)).
+
+- The `--state-root` setting, as given. An empty setting is refused with
+  `katabatic: the State root setting is empty` and exit 1.
+- Otherwise `$XDG_STATE_HOME/katabatic`, when `XDG_STATE_HOME` is set to an
+  absolute path. An empty or relative value counts as unset, as the XDG Base
+  Directory specification says.
+- Otherwise `$HOME/.local/state/katabatic`. An empty `HOME` counts as unset.
+- With none of these, exit 1 with
+  `katabatic: cannot choose the State root: neither XDG_STATE_HOME nor HOME is set`.
+
+#### The Applied build
+
+`<state root>/applied` is a symbolic link to the Applied build: the directory
+holding its `description.json` and `bin/katabatic`. Katabatic only reads it;
+Apply, not built yet, is what moves it. The Configuration flake and the Secrets
+files stay where the operator keeps them, and nothing under the State root is a
+copy of them.
+
+The run form starts in this order, before it reads its own description, takes
+the State root lock or starts anything:
+
+- It resolves the State root and creates it, so a first run needs no
+  preparation.
+- With no link, it exits 1 with
+  `katabatic: nothing is Applied at <root>: a build must be Applied first`. No
+  lock is taken and no launcher is started.
+- With a link to a build other than the one this program belongs to (the
+  directory holding its description, compared after resolving symbolic links),
+  it replaces itself in the same process, with the same process id, with
+  `<that build>/bin/katabatic run --state-root <root>`. A build that is gone or
+  an exec that fails exits 1 with a message naming the build.
+- With a link to its own build, it runs as described above.
 
 #### The State root lock
 
