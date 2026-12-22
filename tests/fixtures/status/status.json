@@ -80,8 +80,26 @@
           "failed": false
         }
       },
-      "externalBlockers": [],
-      "heldOnRoute": 0,
+      "externalBlockers": [
+        {
+          "issue": "152",
+          "blocker": "example/other#5",
+          "project": "other",
+          "state": "open"
+        },
+        {
+          "issue": "153",
+          "blocker": "#9",
+          "state": "open"
+        },
+        {
+          "issue": "154",
+          "blocker": "example/gone#2",
+          "state": "unreadable",
+          "error": "could not read the issue"
+        }
+      ],
+      "heldOnRoute": 3,
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "spindriftVersion": "1.4.2"
     },

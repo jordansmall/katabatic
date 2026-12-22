@@ -79,9 +79,27 @@
           }
         },
         "enabled": true,
-        "externalBlockers": [],
+        "externalBlockers": [
+          {
+            "blocker": "example/other#5",
+            "issue": "152",
+            "project": "other",
+            "state": "open"
+          },
+          {
+            "blocker": "#9",
+            "issue": "153",
+            "state": "open"
+          },
+          {
+            "blocker": "example/gone#2",
+            "error": "could not read the issue",
+            "issue": "154",
+            "state": "unreadable"
+          }
+        ],
         "held": [],
-        "heldOnRoute": 0,
+        "heldOnRoute": 3,
         "name": "demo",
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": false,
