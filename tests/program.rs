@@ -405,6 +405,8 @@ struct Build {
     apply_wait: Option<u64>,
     /// The late-merges run's environment, in place of recording to `late-merges-record.json`.
     sweep: Option<serde_json::Value>,
+    /// The late-merges runs in turn, the last for every sweep after; in place of `sweep`.
+    sweep_runs: Option<serde_json::Value>,
     /// The host's `probe.timeLimit` in seconds, in place of 30.
     probe_time_limit: Option<u64>,
     /// The program is started without `--state-root`; `state_root` then names where the rule is
@@ -486,6 +488,7 @@ impl Default for Build {
             check_interval: None,
             apply_wait: None,
             sweep: None,
+            sweep_runs: None,
             probe_time_limit: None,
             takes_up_no_children: false,
             breaks_after_takes_up: false,
@@ -665,10 +668,13 @@ impl Build {
                 "research": [child],
                 "recover": [recover],
                 "dispatch": dispatch,
-                "late-merges": [self.sweep.as_ref().map_or_else(
-                    || json!({ "STAND_IN_RECORD": root.join("late-merges-record.json") }),
+                "late-merges": self.sweep_runs.as_ref().map_or_else(
+                    || json!([self.sweep.as_ref().map_or_else(
+                        || json!({ "STAND_IN_RECORD": root.join("late-merges-record.json") }),
+                        at_root,
+                    )]),
                     at_root,
-                )],
+                ),
             },
         });
         fs::write(
@@ -7160,4 +7166,51 @@ fn a_replacement_that_failed_stays_in_the_status_file_until_the_link_moves_back(
     assert_eq!(back["katabatic"]["applied"]["build"], running);
     drop(run);
     fs::remove_dir_all(broken).unwrap();
+}
+
+#[test]
+fn a_sweep_that_keeps_failing_is_reported_once_until_it_recovers() {
+    let failing = json!({ "STAND_IN_STDERR": "forge unreachable\n", "STAND_IN_EXIT": "1" });
+    let mut run = Build {
+        sweep_interval: Some(1),
+        sweep_runs: Some(json!([failing, failing, failing, {}])),
+        ..Build::default()
+    }
+    .start("sweep-recovers");
+
+    let recovered = run.wait_for_event("sweep-recovered");
+    assert_eq!(recovered[0]["project"], "demo", "{recovered:?}");
+    // A sixth run means the fifth sweep, which did as the fourth did, has been decided.
+    run.wait_for("a sixth sweep", |log| count(log, "start late-merges ") >= 6);
+    let names: Vec<String> = run
+        .events()
+        .iter()
+        .map(|e| e["event"].as_str().unwrap().to_owned())
+        .filter(|n| n.starts_with("sweep-"))
+        .collect();
+    assert_eq!(names, ["sweep-failed", "sweep-recovered"], "{names:?}");
+    let failed = run.events_named("sweep-failed");
+    assert_eq!(failed[0]["project"], "demo", "{failed:?}");
+    let kept = failed[0]["output"].as_str().unwrap();
+    assert!(
+        fs::read_to_string(kept)
+            .unwrap()
+            .contains("forge unreachable"),
+        "{kept}"
+    );
+}
+
+#[test]
+fn a_sweep_that_never_ran_for_a_missing_credential_reports_a_failure_with_no_output() {
+    let run = Build {
+        sweep_interval: Some(1),
+        missing_credential: true,
+        ..Build::default()
+    }
+    .start("sweep-no-output");
+
+    let failed = run.wait_for_event("sweep-failed");
+    assert_eq!(failed[0]["project"], "demo", "{failed:?}");
+    // Absent, not null: the reference's `output` is optional.
+    assert!(failed[0].get("output").is_none(), "{failed:?}");
 }
