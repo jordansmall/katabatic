@@ -1613,6 +1613,44 @@ fn a_recover_child_that_settles_has_its_recover_outcome_written() {
     assert_eq!(outcome["outcome"], "landed", "{outcome:?}");
 }
 
+#[test]
+fn a_recover_child_that_settles_while_the_program_stops_has_its_recover_outcome_written() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"recover"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete","outcome":"landed"}"#;
+    let mut run = Build {
+        pool: 1,
+        recover_demand: 1,
+        recover: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_SIGNALS": "signals",
+            "STAND_IN_HANG": "1",
+            "STAND_IN_EXIT_ON_SIGNAL": "1",
+            "STAND_IN_REPORT_ON_STOP": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("recover-outcome-stopping");
+    run.wait_for_event("child-claimed");
+    run.signal_program("TERM");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+
+    let events = run.events();
+    let position = |name: &str| events.iter().position(|e| e["event"] == name);
+    let outcomes: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["event"] == "recover-outcome")
+        .collect();
+    assert_eq!(outcomes.len(), 1, "{events:?}");
+    assert_eq!(outcomes[0]["project"], "demo", "{events:?}");
+    assert_eq!(outcomes[0]["issue"], "1", "{events:?}");
+    assert_eq!(outcomes[0]["outcome"], "landed", "{events:?}");
+    assert!(
+        position("stopping") < position("recover-outcome"),
+        "{events:?}"
+    );
+}
+
 fn end_after_settle_note(name: &str, note: &str) -> Value {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let settled =
