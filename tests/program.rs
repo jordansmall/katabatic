@@ -7214,3 +7214,54 @@ fn a_sweep_that_never_ran_for_a_missing_credential_reports_a_failure_with_no_out
     // Absent, not null: the reference's `output` is optional.
     assert!(failed[0].get("output").is_none(), "{failed:?}");
 }
+
+#[test]
+fn a_sweep_that_records_late_merges_writes_one_event_for_each_issue() {
+    let swept = json!({
+        "STAND_IN_STDOUT":
+            "reconcile: recorded 2 late merge(s): box:12@2026-05-01T10:20:30.000Z, box:7@2026-05-02T00:00:01.123Z\n",
+    });
+    let mut run = Build {
+        sweep_interval: Some(1),
+        sweep_runs: Some(json!([swept, {}])),
+        ..Build::default()
+    }
+    .start("sweep-late-merges");
+
+    // The second run starts only after the first was heard, so both issues are written by then.
+    run.wait_for("a second sweep", |log| {
+        count(log, "start late-merges ") >= 2
+    });
+    let recorded = run.wait_for_event("late-merge-recorded");
+    let issues: Vec<(&str, &str)> = recorded
+        .iter()
+        .map(|e| (e["project"].as_str().unwrap(), e["issue"].as_str().unwrap()))
+        .collect();
+    assert_eq!(issues, [("demo", "12"), ("demo", "7")], "{recorded:?}");
+}
+
+#[test]
+fn a_failed_sweep_writes_its_late_merges_before_its_sweep_failed_event() {
+    let failing = json!({
+        "STAND_IN_STDOUT":
+            "reconcile: recorded 1 late merge(s): box:12@2026-05-01T10:20:30.000Z\n",
+        "STAND_IN_EXIT": "1",
+    });
+    let run = Build {
+        sweep_interval: Some(1),
+        sweep_runs: Some(json!([failing, {}])),
+        ..Build::default()
+    }
+    .start("sweep-failed-late-merges");
+
+    run.wait_for_event("sweep-failed");
+    let names: Vec<String> = run
+        .events()
+        .iter()
+        .map(|e| e["event"].as_str().unwrap().to_owned())
+        .filter(|n| n == "late-merge-recorded" || n == "sweep-failed")
+        .collect();
+    assert_eq!(names, ["late-merge-recorded", "sweep-failed"], "{names:?}");
+    let recorded = run.events_named("late-merge-recorded");
+    assert_eq!(recorded[0]["issue"], "12", "{recorded:?}");
+}
