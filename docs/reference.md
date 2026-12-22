@@ -1085,7 +1085,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 
 ### Not yet built
 
-- Nothing is persisted; the core's state is rebuilt at every start.
+- The core's state is rebuilt at every start; nothing of it is persisted. The
+  edge's Child records (see "Child records") are the only state read back.
 - A handed Child's `waiting` is taken in but nothing acts on it until the
   limited Model account Hold is built.
 - Nothing damps the share across Projects: it follows running Children at
@@ -1558,6 +1559,9 @@ forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
 | `child-ended` | `project`, `slot`, `child`, `issue`?, `exit` (`exited`, `timed-out`), `code`?, `signal`?, `reason`?, `timeLimitSeconds`?, `outcome`?, `recover`?, `note`?, `why`?, `prUrl`?, `childLog`, `passLogs`, `stoppedOnRequest` | a Child ended, also while the program is stopping |
 | `report-line-undecodable` | `project`, `slot`, `child`, `line` | a Child's report line could not be decoded; `line` is clipped |
 | `turn-expired` | `project`, `slot`, `child` | a Child's turn bound expired |
+| `leftover-child-gone` | `project`, `slot`, `child`, `issue`? | at start, a Child an earlier Katabatic left a record of had already gone; its record is removed |
+| `leftover-child-asked-to-stop` | `project`, `slot`, `child`, `issue`? | at start, a Child an earlier Katabatic left running was asked to drain and then abort; nothing is started until it exits or the abort wait passes |
+| `leftover-child-ended` | `project`, `slot`, `child`, `issue`? | such a Child exited during the wait; its record is removed |
 | `held` | `project`, `cause` (`credentials`), `need`, `files` | a Project is Held for credentials |
 | `held` | `project`, `cause` (`foreign-claim`), `issues`, `history`, `stampedAt`? | a Project is Held for a Foreign claim |
 | `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`), `issues`? | a Hold ended; `issues` is sent for a Foreign claim only |
@@ -1756,6 +1760,52 @@ the State root lock or starts anything:
   descriptor to it would drop the lock. Children do not inherit it.
 - Keeping the lock across a Handoff is not built yet (Lifecycle).
 
+#### Child records
+
+`src/child_record.rs`. Internal, not a Published surface: the edge's own note
+of each running Child, for a later Katabatic to find.
+
+- One file per running Child under `<state root>/children/`, named
+  `<launcher pid>-<launcher start time>-<Child id>.json`, since Child ids
+  restart at 1 in every Katabatic. It is written beside the target and renamed
+  into place, so a reader sees the old record or the new one, never a part. A
+  file that cannot be read is reported on stderr and skipped.
+- It is written when the Child starts (none is written if its launcher is
+  already gone) and written again at the claim, with `claimed` and `issue`
+  set. A write that fails is reported on stderr and the Child goes on.
+- It holds the Child id, the Project, the kind (`recover`, `research` or
+  `work`), the Slot, the Applied build, the launcher's process id and the
+  start time the operating system reports for it, the start time (seconds
+  since the Unix epoch), whether the claim is made and the issue, the Child
+  log, the Pin, the spindrift version and the Configuration revision (absent
+  for a dirty tree).
+- It is removed once the Child's end is handled, a Held end included. A Child
+  that did not stop within the abort wait keeps its record, since it may still
+  be running.
+
+#### The start without a Handoff
+
+After the lock is taken and before the scheduling core is built (so before
+anything is started, a probe included), the edge reads every Child record and
+deals with each:
+
+- A launcher that is gone, a zombie, or a process id since taken by another
+  process (its start time differs): the record is removed, with
+  `leftover-child-gone`. It is never signalled.
+- A launcher that is alive is sent the two stop requests a launcher counts,
+  SIGTERM (drain) then SIGINT (abort), and `leftover-child-asked-to-stop` is
+  written. The SIGINT goes once the launcher has taken the SIGTERM (on macOS,
+  after a fixed one-second pause), or after two seconds regardless; the start
+  waits for that even past `child.abortWait`.
+- It then waits up to `child.abortWait`, starting nothing, and ends early once
+  every such launcher has exited. A launcher that exits in the wait has its
+  record removed, with `leftover-child-ended`.
+- One still alive at the end keeps its record and the start goes on. What is
+  done with it next is not built (#184).
+- A stop signal that arrives during the wait is handled once the wait ends.
+- A claim such a Child left stranded is taken up by a recover Child, through
+  the ordinary probe (see "Stranded claims"). A Child is not re-adopted.
+
 #### The status command
 
 `katabatic status [--json] --state-root <dir>` (`--json` may also follow the
@@ -1788,7 +1838,7 @@ first stop request, the drain. Each later signal sends the next request; the
 second is the abort, and only then does `abort_wait` bound the wait: after a single
 SIGTERM a draining Child keeps the program running, unbounded, until it ends. The
 program exits 0 once no Child is live and no probe is
-in flight. A Child that reports `DidNotStop` is no longer waited for. While
+in flight. A Child that reports `DidNotStop` is no longer waited for, and keeps its record. While
 stopping, claims, Boxes, reports and ends are still written as events, but a
 probe's reading heard then writes none. The
 signals are caught by a handler, not blocked, because a launcher inherits a
