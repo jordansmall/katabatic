@@ -446,8 +446,8 @@ fn sample_status() -> Status {
                     ),
                     (s("work"), reading(Some(5), "2026-01-02T03:04:00Z", false)),
                 ]),
-                pin: s(pin),
-                spindrift_version: s("1.4.2"),
+                pin: some(pin),
+                spindrift_version: some("1.4.2"),
             },
             ProjectStatus {
                 name: s("locked"),
@@ -466,8 +466,8 @@ fn sample_status() -> Status {
                 probe_failed: true,
                 running: 0,
                 demand: BTreeMap::from([(s("work"), reading(None, "2026-01-02T03:04:01Z", true))]),
-                pin: s(pin),
-                spindrift_version: s("1.4.2"),
+                pin: some(pin),
+                spindrift_version: some("1.4.2"),
             },
             ProjectStatus {
                 name: s("quiet"),
@@ -476,8 +476,8 @@ fn sample_status() -> Status {
                 probe_failed: false,
                 running: 0,
                 demand: BTreeMap::new(),
-                pin: s(pin),
-                spindrift_version: s("1.4.2"),
+                pin: some(pin),
+                spindrift_version: some("1.4.2"),
             },
         ],
     }

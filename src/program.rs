@@ -23,6 +23,7 @@ use crate::schedule::{
     ProjectConfig, Record, Timer,
 };
 use crate::secrets::FileProblem;
+use crate::status;
 
 /// What wakes the loop: everything arrives on one channel so the core sees one event at a time.
 enum Input {
@@ -77,6 +78,17 @@ struct Edge {
     /// Each Project's latest counts as (research, work, recover), absent before the first reading.
     /// Demand changed is written only when a reading differs from these.
     demand: HashMap<String, (u64, u64, u64)>,
+    /// Where `status.json` goes: absolute, so a later change of working directory cannot move it.
+    state_root: PathBuf,
+    spindrift_version: String,
+    pool_size: u64,
+    /// Every configured Project, enabled or not, in name order.
+    project_names: Vec<String>,
+    /// The status last written, or tried: the file is rewritten only when this changes.
+    last_status: Option<status::Status>,
+    /// Whether the last write of the status file failed: a file that keeps failing is reported
+    /// once, not once per pass.
+    status_unwritable: bool,
 }
 
 /// A Child the edge still holds.
@@ -86,6 +98,8 @@ struct Live {
     kind: Kind,
     /// The issue it claimed, which a later Box event does not repeat.
     issue: Option<String>,
+    started: SystemTime,
+    claimed: Option<SystemTime>,
 }
 
 /// A Project's pin and the spindrift version it runs.
@@ -96,12 +110,13 @@ struct Build {
 
 /// Runs the program on `description` until it is asked to stop and its Children have ended.
 pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
-    let writer = Writer::new(&state_root, io::stdout()).map_err(|e| {
+    let state_root = std::path::absolute(&state_root).map_err(|e| {
         io::Error::new(
             e.kind(),
             format!("cannot make the state root {state_root:?} absolute: {e}"),
         )
     })?;
+    let writer = Writer::new(&state_root, io::stdout())?;
     let origin = Instant::now();
     let (inputs, receiver) = mpsc::channel();
     // Before anything starts, so no signal finds the default disposition and kills the program.
@@ -113,7 +128,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
 
     let settings = &description.host_settings;
     let mut edge = Edge {
-        host: description.launch_host(state_root),
+        host: description.launch_host(state_root.clone()),
         projects: description
             .projects
             .iter()
@@ -149,6 +164,21 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         failing: HashSet::new(),
         refused: HashSet::new(),
         demand: HashMap::new(),
+        state_root,
+        spindrift_version: description.spindrift_version.clone(),
+        pool_size: description.pool_size,
+        project_names: {
+            let mut names: Vec<String> = description
+                .projects
+                .iter()
+                .map(|p| p.name.clone())
+                .collect();
+            names.extend(description.disabled.iter().cloned());
+            names.sort();
+            names
+        },
+        last_status: None,
+        status_unwritable: false,
     };
     let config = Config {
         pool_size: usize::try_from(description.pool_size).unwrap_or(usize::MAX),
@@ -168,6 +198,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
     };
     let (mut core, first) = Core::new(config, origin.elapsed());
     edge.carry_out(first);
+    edge.write_status(&core);
     while let Ok(input) = receiver.recv() {
         // The state directory report is not the probe's answer; the probe still runs after it.
         if let Input::Reading(reading) = &input
@@ -188,6 +219,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
                 edge.carry_out(actions);
             }
         }
+        edge.write_status(&core);
         if edge.stopping && edge.live.is_empty() && edge.probes == 0 {
             break;
         }
@@ -399,17 +431,21 @@ impl Edge {
                 slot,
                 issue,
                 phase,
+                at,
                 record_id,
                 pass_log,
                 ..
-            }) => self.claimed(
-                &project,
-                slot,
-                &issue,
-                phase,
-                record_id,
-                pass_log.as_deref(),
-            ),
+            }) => {
+                self.claim_made(&project, slot, at);
+                self.claimed(
+                    &project,
+                    slot,
+                    &issue,
+                    phase,
+                    record_id,
+                    pass_log.as_deref(),
+                );
+            }
             Input::Child(Message::Event {
                 project,
                 slot,
@@ -419,6 +455,13 @@ impl Edge {
             _ => {}
         }
         told
+    }
+
+    /// When a Child the edge still holds made its claim.
+    fn claim_made(&mut self, project: &str, slot: u32, at: SystemTime) {
+        if let Some(live) = self.live.get_mut(&(project.to_string(), slot)) {
+            live.claimed = Some(at);
+        }
     }
 
     /// A claim by a Child the edge still holds: the claim, then the Box it started with.
@@ -587,10 +630,12 @@ impl Edge {
                 slot,
                 issue,
                 phase,
+                at: claimed_at,
                 record_id,
                 pass_log,
                 ..
             } => {
+                self.claim_made(&project, slot, claimed_at);
                 self.claimed(
                     &project,
                     slot,
@@ -716,6 +761,8 @@ impl Edge {
                     stop,
                     kind,
                     issue: None,
+                    started: SystemTime::now(),
+                    claimed: None,
                 };
                 self.live.insert((project.to_string(), slot), live);
             }
@@ -771,6 +818,106 @@ impl Edge {
 }
 
 impl Edge {
+    /// The program as it is now. Held causes, probe failures and demand readings are not in it yet.
+    fn status(&self, core: &Core) -> status::Status {
+        let mut children: Vec<(&(String, u32), &Live)> = self.live.iter().collect();
+        children.sort_by_key(|(_, live)| live.child.0);
+        let rfc = |at| rfc3339(at).unwrap_or_default();
+        let starting_turn = core.starting_turn().and_then(|id| {
+            let live = self.live.values().find(|live| live.child == id)?;
+            Some(status::StartingTurn {
+                child: id.0,
+                since: rfc(live.started),
+            })
+        });
+        let slots = (0..self.pool_size)
+            .map(|slot| {
+                let busy = self
+                    .live
+                    .iter()
+                    .find(|((_, held), _)| u64::from(*held) == slot);
+                status::Slot {
+                    slot,
+                    state: if busy.is_some() {
+                        status::SlotState::Busy
+                    } else {
+                        status::SlotState::Idle
+                    },
+                    project: busy.map(|((project, _), _)| project.clone()),
+                    child: busy.map(|(_, live)| live.child.0),
+                }
+            })
+            .collect();
+        status::Status {
+            katabatic: status::Katabatic {
+                spindrift_version: self.spindrift_version.clone(),
+                configuration_revision: self.revision.clone(),
+            },
+            pool: status::Pool {
+                size: self.pool_size,
+                slots,
+                starting_turn,
+            },
+            children: children
+                .into_iter()
+                .filter_map(|((project, slot), live)| {
+                    let build = self.builds.get(project)?;
+                    Some(status::ChildStatus {
+                        child: live.child.0,
+                        project: project.clone(),
+                        slot: u64::from(*slot),
+                        kind: kind_name(&live.kind).into(),
+                        issue: live.issue.clone(),
+                        started: rfc(live.started),
+                        claimed: live.claimed.map(rfc),
+                        pin: build.pin.clone(),
+                        spindrift_version: build.spindrift_version.clone(),
+                        configuration_revision: self.revision.clone(),
+                    })
+                })
+                .collect(),
+            projects: self
+                .project_names
+                .iter()
+                .map(|name| {
+                    let build = self.builds.get(name);
+                    let running = self.live.keys().filter(|(p, _)| p == name).count();
+                    status::ProjectStatus {
+                        name: name.clone(),
+                        enabled: build.is_some(),
+                        held: Vec::new(),
+                        probe_failed: false,
+                        running: running as u64,
+                        demand: Default::default(),
+                        pin: build.map(|b| b.pin.clone()),
+                        spindrift_version: build.map(|b| b.spindrift_version.clone()),
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// Replaces the status file if what it shows has changed; a failure is reported and the
+    /// program goes on, as for the Events file.
+    fn write_status(&mut self, core: &Core) {
+        let status = self.status(core);
+        if self.last_status.as_ref() == Some(&status) {
+            return;
+        }
+        match status::write(&self.state_root, SystemTime::now(), &status) {
+            Ok(()) => {
+                self.status_unwritable = false;
+                self.last_status = Some(status);
+            }
+            Err(e) => {
+                if !self.status_unwritable {
+                    eprintln!("katabatic: cannot write the status file: {e}");
+                }
+                self.status_unwritable = true;
+            }
+        }
+    }
+
     /// Writes `event` as of now. A failure is reported and the program goes on: the Events file
     /// is a record of what happened, not a condition of it.
     fn emit(&mut self, event: &events::Event) {
