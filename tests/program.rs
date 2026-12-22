@@ -1569,7 +1569,7 @@ fn a_restart_drains_then_aborts_a_child_left_running_and_starts_nothing_until_it
 }
 
 #[test]
-fn a_restart_goes_on_once_the_abort_wait_has_passed_on_a_child_that_did_not_stop() {
+fn a_child_that_outlasts_the_abort_wait_keeps_its_slot_untouched_until_it_is_gone() {
     let (first, child) = leave_a_child_behind("left-stubborn", Signals::Ignored, 1);
     let mut second = Build {
         pool: 1,
@@ -1587,10 +1587,68 @@ fn a_restart_goes_on_once_the_abort_wait_has_passed_on_a_child_that_did_not_stop
         "went on before the abort wait: {:?}",
         began.elapsed()
     );
-    let left = first.log();
-    assert!(left.contains(&format!("signal TERM {child}")), "{left:?}");
-    assert!(left.contains(&format!("signal INT {child}")), "{left:?}");
-    assert!(!left.contains(&format!("exit {child}")), "{left:?}");
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        count(&second.log(), "start dispatch"),
+        0,
+        "{:?}",
+        second.log()
+    );
+    assert!(second.events_named("leftover-child-ended").is_empty());
+
+    // One check interval (1s) plus the time to start a Child.
+    let bound = Duration::from_secs(1) + Duration::from_secs(1);
+    assert_eq!(
+        unsafe { libc::kill(child.parse().unwrap(), libc::SIGKILL) },
+        0
+    );
+    second.wait_for_within("the next Child", bound, |log| {
+        count(log, "start dispatch") > 0
+    });
+    let ended = second.events_named("leftover-child-ended");
+    assert_eq!(ended.len(), 1, "{:?}", second.event_lines());
+    assert_eq!(ended[0]["project"], "demo");
+    assert_eq!(ended[0]["issue"], "1");
+
+    let signals: Vec<String> = first
+        .log()
+        .into_iter()
+        .filter(|l| l.starts_with("signal ") && l.ends_with(&format!(" {child}")))
+        .collect();
+    assert_eq!(
+        signals,
+        [
+            format!("signal TERM {child}"),
+            format!("signal INT {child}")
+        ]
+    );
+}
+
+#[test]
+fn a_child_that_outlasts_the_abort_wait_takes_one_of_two_slots() {
+    let (first, child) = leave_a_child_behind("left-one-of-two", Signals::Ignored, 1);
+    let mut second = Build {
+        pool: 2,
+        work_demand: 3,
+        abort_wait: 1,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("left-one-of-two-restart");
+
+    second.wait_for("the one new Child", |log| count(log, "start dispatch") > 0);
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        count(&second.log(), "start dispatch"),
+        1,
+        "{:?}",
+        second.log()
+    );
+    assert!(second.events_named("leftover-child-ended").is_empty());
+    assert_eq!(
+        unsafe { libc::kill(child.parse().unwrap(), libc::SIGKILL) },
+        0
+    );
 }
 
 #[test]

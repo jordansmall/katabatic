@@ -143,7 +143,8 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
     },
-    /// A Child an earlier Katabatic left running exited while this one waited for it.
+    /// A Child an earlier Katabatic left running is gone: it exited while this one waited for it,
+    /// or, after the wait, a later check found its process gone.
     LeftoverChildEnded {
         project: String,
         slot: u32,
