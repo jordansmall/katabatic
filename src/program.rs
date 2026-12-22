@@ -19,7 +19,7 @@ use crate::events::{self, Writer, rfc3339};
 use crate::launch::{Host, Project};
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
-    Action, ChildId, Config, Core, Demand, Event, ForeignClaim, ForeignClaimHistory, Kind,
+    self, Action, ChildId, Config, Core, Demand, Event, ForeignClaim, ForeignClaimHistory, Kind,
     ProjectConfig, Record, Timer,
 };
 use crate::secrets::FileProblem;
@@ -570,7 +570,22 @@ impl Edge {
                     return Vec::new();
                 };
                 self.forget(child);
-                vec![Event::ChildEnded { child, at }]
+                // Any kind's settle is sent; the core's own kind decides whether it is a recover.
+                let settled = end
+                    .settle
+                    .as_ref()
+                    .and_then(|s| s.recover)
+                    .zip(end.issue.clone())
+                    .map(|(outcome, issue)| Event::RecoverSettled {
+                        child,
+                        issue,
+                        outcome: core_recover(outcome),
+                        at,
+                    });
+                settled
+                    .into_iter()
+                    .chain([Event::ChildEnded { child, at }])
+                    .collect()
             }
             // Held first, so the core's refill after the Child is given back sees the hold.
             Message::Held {
@@ -810,8 +825,16 @@ impl Edge {
             }
             Record::ForeignClaimHeld { .. }
             | Record::ForeignClaimsChanged { .. }
-            | Record::ForeignClaimEnded { .. }
-            | Record::RecoverOutcome { .. } => {}
+            | Record::ForeignClaimEnded { .. } => {}
+            Record::RecoverOutcome {
+                project,
+                issue,
+                outcome,
+            } => self.emit(&events::Event::RecoverOutcome {
+                project: project.clone(),
+                issue: issue.clone(),
+                outcome: core_recover_name(*outcome).into(),
+            }),
         }
     }
 }
@@ -989,7 +1012,7 @@ fn end_event(child: u64, end: &child::End) -> events::Event {
             .map(|o| outcome_name(o).into()),
         recover: settle
             .and_then(|s| s.recover)
-            .map(|r| recover_name(r).into()),
+            .map(|r| core_recover_name(core_recover(r)).into()),
         note: settle.and_then(|s| s.note).map(|n| note_name(n).into()),
         why: settle.and_then(|s| s.why.as_deref()).map(launcher_text),
         pr_url: end.pr_url.clone(),
@@ -1014,11 +1037,19 @@ fn reason_name(reason: child::Reason) -> &'static str {
     }
 }
 
-fn recover_name(recover: RecoverOutcome) -> &'static str {
+fn core_recover(recover: RecoverOutcome) -> schedule::RecoverOutcome {
     match recover {
-        RecoverOutcome::Landed => "landed",
-        RecoverOutcome::Released => "released",
-        RecoverOutcome::Parked => "parked",
+        RecoverOutcome::Landed => schedule::RecoverOutcome::Landed,
+        RecoverOutcome::Released => schedule::RecoverOutcome::Released,
+        RecoverOutcome::Parked => schedule::RecoverOutcome::Parked,
+    }
+}
+
+fn core_recover_name(recover: schedule::RecoverOutcome) -> &'static str {
+    match recover {
+        schedule::RecoverOutcome::Landed => "landed",
+        schedule::RecoverOutcome::Released => "released",
+        schedule::RecoverOutcome::Parked => "parked",
     }
 }
 

@@ -103,6 +103,13 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         pass_log: Option<String>,
     },
+    /// A recover Child settled `issue`; written right after that Child's `child-ended`.
+    RecoverOutcome {
+        project: String,
+        issue: String,
+        /// `landed`, `released` or `parked`.
+        outcome: String,
+    },
     ChildEnded {
         project: String,
         slot: u32,
