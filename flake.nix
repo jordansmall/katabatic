@@ -40,11 +40,18 @@
       ];
     in
     flake-parts.lib.mkFlake { inherit inputs; } {
-      flake.homeModules.default = ./nix/home-manager;
+      flake = {
+        homeModules.default = ./nix/home-manager;
 
-      flake.lib.mkConfiguration = import ./nix/configuration {
-        inherit (inputs) nixpkgs spindrift;
-        inherit crate;
+        templates.default = {
+          path = ./nix/template;
+          description = "A Configuration flake: the Projects Katabatic runs, and the Pool that runs them";
+        };
+
+        lib.mkConfiguration = import ./nix/configuration {
+          inherit (inputs) nixpkgs spindrift;
+          inherit crate;
+        };
       };
 
       systems = [
