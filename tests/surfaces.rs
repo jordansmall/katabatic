@@ -276,6 +276,9 @@ fn produce_events() -> PathBuf {
             reset: some("2026-01-02T04:00:00Z"),
             output: s("/var/lib/katabatic/projects/demo/katabatic-probe-2.log"),
         },
+        Event::ProbeRecovered {
+            project: s(project),
+        },
         Event::Stopping,
     ];
     // 2026-01-02T03:04:05Z, then a second per event.

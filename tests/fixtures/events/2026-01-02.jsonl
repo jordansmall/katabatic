@@ -17,4 +17,5 @@
 {"schema":1,"at":"2026-01-02T03:04:21Z","event":"demand-changed","project":"demo","research":1,"work":2,"recover":0}
 {"schema":1,"at":"2026-01-02T03:04:22Z","event":"probe-failed","project":"demo","cause":"exited","code":1,"class":"auth","message":"token expired","output":"/var/lib/katabatic/projects/demo/katabatic-probe-1.log"}
 {"schema":1,"at":"2026-01-02T03:04:23Z","event":"probe-rate-limited","project":"demo","reset":"2026-01-02T04:00:00Z","output":"/var/lib/katabatic/projects/demo/katabatic-probe-2.log"}
-{"schema":1,"at":"2026-01-02T03:04:24Z","event":"stopping"}
+{"schema":1,"at":"2026-01-02T03:04:24Z","event":"probe-recovered","project":"demo"}
+{"schema":1,"at":"2026-01-02T03:04:25Z","event":"stopping"}
