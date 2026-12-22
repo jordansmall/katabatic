@@ -680,7 +680,7 @@ any, holds the starting turn.
   in-progress issues), `BoxBuilt`, `ChildStarted`, `ChildClaimed`,
   `ChildNotStarted`, `ChildFoundNothing`, `ChildBoxAbsent`, `ChildEnding`,
   `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held`, `HoldEnded`, `Swept`,
-  `SweepFailed` and `StopStarting` (see A Handoff).
+  `SweepFailed`, `StopStarting` and `ResumeStarting` (see A Handoff).
 - Actions out: `Probe`, `Sweep`, `BuildBox`, `SetTimer` (for a probe, a sweep,
   a turn, a Trial Child or a Box build),
   `StartChild` (with its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
@@ -878,7 +878,7 @@ any, holds the starting turn.
 - A failed sweep (`SweepFailed`) only sets `sweep_failing`, until a sweep
   succeeds (`Swept`). The Project is not Held, its starts and failure count are
   unchanged, and the next sweep falls due on the interval.
-- Once `StopStarting` has arrived, no sweep is asked for. A sweep timer firing
+- From `StopStarting` until `ResumeStarting`, no sweep is asked for. A sweep timer firing
   before the next sweep is due does nothing, as does a stale one.
 - A new configuration's interval applies from the next due; it does not move
   one already set. A Project disabled meanwhile drops its result.
@@ -1054,8 +1054,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   `Timer::RuntimeCheck` the core sets; the wait is flat, undrawn. A check takes
   no Slot and not the starting turn. Only the asking exists: the edge runs
   nothing for it and no result reaches the core yet, so no Project is Held
-  for its Runtime. No check is asked once `Event::StopStarting` has arrived
-  (see A Handoff). A new configuration keeps a check already set, so a
+  for its Runtime. No check is asked from `Event::StopStarting` until
+  `Event::ResumeStarting` (see A Handoff). A new configuration keeps a check already set, so a
   changed check interval applies from the check after it.
 - A ready Box is built again each check interval after its last build ended,
   so an image lost from the runtime or store paths collected are noticed
@@ -1230,11 +1230,20 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 
 - `Event::StopStarting` tells the core to start nothing new. From then no
   Child starts, however many Slots are free and however much Demand remains,
-  and nothing clears it. The Child holding the starting turn still keeps it
+  until `Event::ResumeStarting`. The Child holding the starting turn still keeps it
   until it claims, exits or its bound expires, and `Core::starting_turn()`
   reads `None` once no Child holds it. Probes go on as before. When the event
   is sent, and what follows it, is the Lifecycle spec's. The program sends it
   when it begins waiting to replace itself (see The Applied build).
+- `Event::ResumeStarting` is sent only after `StopStarting`, when the program
+  gives up the replacement (the link names the running build again, or the new
+  build cannot be started). The program ended every probe and sweep the core had
+  asked for, and dropped every non-Turn timer that fired and every reading
+  and sweep result, so the core treats those probes and sweeps as gone: it
+  probes every Project afresh, sets a timer for each due time it holds, then
+  starts whatever is due. Failure counts, Holds and Backing off are kept. The
+  program sends it once no probe or sweep the wait ended is still out. After a
+  stop request the core is never told to start again.
 - `Core::new(config, at, source, handed)` takes the Children a Handoff passes
   over, each a `Handed`: its `ChildId`, Project, kind, Slot, whether it has
   `claimed`, and whether it is `waiting` (Waiting out a limit). A start with a
@@ -1788,7 +1797,7 @@ forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
 | `probe-recovered` | `project` | a probe answered after a failure, whatever came between |
 | `stopping` | none | the first request to stop |
 | `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
-| `replacement-cancelled` | `running`, `applied` | after `began-waiting-to-replace-itself`, the link names the running build again: the replacement is off and Children start again. `applied` is the build the program had been waiting for |
+| `replacement-cancelled` | `running`, `applied` | after `began-waiting-to-replace-itself`, the replacement is off: the link names the running build again, and Children start again; or a stop request came, and `stopping` follows. `applied` is the build the program had been waiting for |
 | `replacement-failed` | `running`, `applied`, `why` | the program of the build the link names could not be started: the program carries on as itself and Children start again. Written once; it tries again only when the link next moves, never on an interval. `why` is the error |
 | `replaced` | `old`, `new`, `children` | a program started with a Handoff: build `old` replaced itself with `new`, in the same process. `children` is how many Children the new program took up |
 
@@ -1978,8 +1987,16 @@ older than that refuses it with its usage line, which means no.
 
 While it runs, a link watcher thread looks at the link every
 `appliedBuild.checkInterval`, resolving it as the start does. A link that
-cannot be resolved is not a move. When the link names a build other than the
-running one, once:
+cannot be resolved is not a move. The watcher reports each change of the
+link's resolved target, the first against the build the link named when the
+program began, so a move back to the running build is reported too. It
+compares against whichever look at the link was latest, its own or the one a
+replacement makes once its wait ends: so after a replacement is cancelled
+because the link was found back on the running build, Applying another build
+within the same check interval is still reported, and after a replacement
+fails on a build, a move elsewhere is reported too. A report made before the
+replacement's own look at the link is ignored. When it
+reports a build other than the running one and no wait is under way, once:
 
 - The program writes `began-waiting-to-replace-itself` and tells the core to
   start nothing new (`StopStarting`; see A Handoff). A Child that holds the
@@ -1995,18 +2012,22 @@ running one, once:
   start without a Handoff), nothing of the old build is in flight and every
   running Child has a record, it replaces itself in the same process, with the
   same process id, with the `bin/katabatic` of the build the link names at that
-  moment (not the one it named when the wait began), as the `--handoff` form
-  above. Running Children do not hold it up, unless that build takes up no
-  Children (below). A Child with no record (its launcher was already gone or
-  could not be named when it started, or it has no Child log or build) does:
-  the new program could not take it up. If the link cannot be read then, the
-  build named when the wait began is used. An exec that fails (a build whose
-  `bin/katabatic` cannot be started, or that cannot be asked whether it takes up
-  Children, counts the same) leaves this program running as itself: running
-  Children are supervised again with their records brought back, the core is told
-  it may start again, and `replacement-failed` is written once and
-  `katabatic: cannot replace the program with the build at <build>: <why>` goes to
-  stderr. It tries again only when the link next moves, never on an interval.
+  moment (not the one it named when the wait began; see the cases below), as
+  the `--handoff` form above. Running Children do not hold it up, unless that
+  build takes up no Children (below). A Child with no record (its launcher was
+  already gone or could not be named when it started, or it has no Child log or
+  build) does: the new program could not take it up. If the link cannot be read
+  then, the build last named is used. An exec that fails (a build whose
+  `bin/katabatic` cannot be started, or that cannot be spawned to be asked
+  whether it takes up Children, a missing `bin/katabatic` included, counts the
+  same) leaves this program running as itself: the lock is taken back, running
+  Children are supervised again with their records and report pipes brought
+  back, `replacement-failed` (`running`, `applied`, `why`) is written once, and
+  `katabatic: cannot replace the program with the build at <build>: <why>` goes
+  to stderr. The wait is then over as for a cancel (below): the core is told it
+  may start again. It tries again only when the link next moves, never on an
+  interval. A watcher that reports the same build late, after the replacement
+  already tried it, is not a move.
 - Before the exec each running Child is released (see Releasing a Child and
   taking it up) and its record brought up to date with what the release gave
   back: the report pipe's descriptor, the unread part of a report record, the
@@ -2018,13 +2039,18 @@ running one, once:
   once per build. One that does not would lose them, so nothing is released:
   the program writes `katabatic: the build at <build> takes up no Children, so
   the replacement waits for them to end` once, and replaces itself only when no
-  Child runs. A build that cannot be started for a passing reason, or does not
-  answer within 5 seconds, is asked again at the next input; the start counts
-  it as no. The build asked inherits no descriptor beyond its standard ones.
-- A Child that ends, or a stop request that arrives, while the Children are
-  released means the program takes them back, supervises them as before and
-  tries again at the next input. So does a record that cannot be written. The
-  program then waits as before.
+  Child runs. A build that does not answer within 5 seconds is asked again at
+  the next input, and counts as no until it answers; the start counts a build
+  it cannot start as no. A build whose program cannot be spawned to be asked
+  is a replacement that cannot start (above), unless the spawn failed for want
+  of a resource at the moment (EAGAIN, EMFILE, ENFILE, ENOMEM): that counts as
+  unanswered, and is asked again at the next input. The build asked inherits no
+  descriptor beyond its standard ones.
+- A Child that ends while the Children are released means the program takes
+  them back, supervises them as before and tries again at the next input. So
+  does a record that cannot be written. A stop request that arrives then also
+  has the Children taken back, and is sent again once they are: it is handled
+  as in Stopping, not lost. The program then waits as before.
 - The new program takes over the lock (see The State root lock). Once it has
   found the State root and the Applied build, and before it reads its
   description, it takes up the Children whose records the old program wrote for
@@ -2045,9 +2071,32 @@ running one, once:
   own build started. The probes, sweeps and new Children come from the Applied
   build only.
 
-A link moved again during the wait, a stop request during the wait, a stop
-request that arrives after the wait ends but before the exec (it is lost across
-the exec) and a replacement that cannot start are not handled yet (#188).
+The wait ends in one of these ways, besides the exec:
+
+- The link moves again to another build before the replacement: the program
+  replaces itself with whatever the link names at that moment, as above. No
+  new `began-waiting-to-replace-itself` is written and nothing is started.
+- The link names the running build again before the replacement (the watcher
+  reports it, or the link is read so at the replacement): `replacement-cancelled`
+  (`running`, `applied`) is written at once, `applied` being the build waited
+  for. The core is told it may start again (`ResumeStarting`) once no probe or
+  sweep that the wait ended is still out, and the program goes on as the same
+  process, as if it had not waited. A move to another build in between starts a
+  new wait.
+- A stop request during the wait: `replacement-cancelled` is written, then
+  `stopping`, and the drain proceeds as in Stopping. The core is not told to
+  start again, and the next start runs the build the link names, the Applied
+  build.
+- The build cannot be started: `replacement-failed`, as above.
+
+A stop request that arrives while the Children are released is handled as
+above. A stop signal that has come but not yet been heard when the program is
+about to exec stops the exec: the lock is taken back, the Children's records
+lose their crossing, the Children are supervised again, and the stop is handled
+as a stop request during the wait (`replacement-cancelled`, then `stopping`,
+the drain). Only a signal that lands in the exec itself, after that last look,
+is not handled as a stop request: the new program does not see it, and it is
+not sent again.
 
 #### Apply
 
@@ -2285,7 +2334,9 @@ it only asks who holds it.
 
 #### Stopping
 
-SIGTERM or SIGINT stops the program. The first writes the `stopping` event, starts
+SIGTERM or SIGINT stops the program. The first writes the `stopping` event (after
+`replacement-cancelled`, when it comes during the wait to replace the program, so
+the next start runs the Applied build), starts
 nothing more (the core is no longer consulted) and sends each live Child its
 first stop request, the drain. Each later signal sends the next request; the
 second is the abort, and only then does `abort_wait` bound the wait: after a single
