@@ -84,6 +84,11 @@
       "probeFailed": false,
       "probeIntervalSeconds": 8,
       "sweepFailing": false,
+      "lastSweep": {
+        "ended": "2026-01-02T03:03:30Z",
+        "succeeded": true,
+        "skippedLogs": []
+      },
       "backingOff": {
         "failures": 3,
         "nextTrial": "2026-01-02T03:04:35Z"
@@ -161,6 +166,13 @@
       "probeFailed": true,
       "probeIntervalSeconds": 60,
       "sweepFailing": true,
+      "lastSweep": {
+        "ended": "2026-01-02T03:03:50Z",
+        "succeeded": false,
+        "skippedLogs": [
+          "open /state/logs/run-123.log: permission denied"
+        ]
+      },
       "backingOff": null,
       "running": 0,
       "olderBuildChildren": [],
@@ -193,6 +205,7 @@
       "probeFailed": false,
       "probeIntervalSeconds": null,
       "sweepFailing": false,
+      "lastSweep": null,
       "backingOff": null,
       "running": 0,
       "olderBuildChildren": [],
