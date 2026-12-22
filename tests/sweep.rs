@@ -137,6 +137,7 @@ fn a_launcher_that_exits_zero_has_swept_the_project_and_leaves_no_output_file() 
         Swept::Swept {
             project: "demo".into(),
             skipped_logs: vec![],
+            late_merges: vec![],
         }
     );
     let leftovers: Vec<_> = fs::read_dir(state_dir(&fx.host, "demo"))
@@ -216,6 +217,7 @@ fn a_project_missing_credentials_is_a_failed_sweep_with_no_output_and_the_launch
             },
             output: None,
             skipped_logs: vec![],
+            late_merges: vec![],
         }
     );
     assert!(!fx.root.join("record.json").exists());
@@ -238,7 +240,59 @@ fn a_skipped_log_warning_is_carried_with_the_project_it_was_swept_for() {
         fx.sweep(),
         Swept::Swept {
             project: "demo".into(),
+            late_merges: vec![],
             skipped_logs: vec!["open /state/logs/run-123.log: permission denied".into()],
+        }
+    );
+}
+
+#[test]
+fn the_issues_of_a_late_merge_line_are_carried_in_the_order_it_lists_them() {
+    let mut fx = Fixture::new("late-merges");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        "reconcile: recorded 2 late merge(s): box:12@2026-05-01T10:20:30.000Z, box:7@2026-05-02T00:00:01.123Z\n",
+    );
+    assert_eq!(
+        fx.sweep(),
+        Swept::Swept {
+            project: "demo".into(),
+            skipped_logs: vec![],
+            late_merges: vec!["12".into(), "7".into()],
+        }
+    );
+}
+
+#[test]
+fn a_late_merge_with_no_issue_is_dropped_from_among_the_others() {
+    let mut fx = Fixture::new("late-merge-empty");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        "reconcile: recorded 3 late merge(s): box:12@2026-05-01T10:20:30.000Z, box:@2026-05-01T10:20:30.000Z, box:7@2026-05-02T00:00:01.123Z\n",
+    );
+    assert_eq!(
+        fx.sweep(),
+        Swept::Swept {
+            project: "demo".into(),
+            skipped_logs: vec![],
+            late_merges: vec!["12".into(), "7".into()],
+        }
+    );
+}
+
+#[test]
+fn control_characters_in_a_carried_issue_are_replaced() {
+    let mut fx = Fixture::new("late-merge-control");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        "reconcile: recorded 1 late merge(s): box:1\x1b[31m@2026-05-01T10:20:30.000Z\n",
+    );
+    assert_eq!(
+        fx.sweep(),
+        Swept::Swept {
+            project: "demo".into(),
+            skipped_logs: vec![],
+            late_merges: vec!["1\u{FFFD}[31m".into()],
         }
     );
 }
@@ -261,6 +315,7 @@ fn several_skipped_log_warnings_are_carried_in_the_order_they_were_written() {
                 "open /state/logs/run-123.log: permission denied".into(),
                 "parse /state/logs/run-9.log: unexpected end of file".into(),
             ],
+            late_merges: vec![],
         }
     );
 }
@@ -300,6 +355,20 @@ fn a_failed_sweep_still_carries_the_skipped_log_warnings_written_before_it_faile
 }
 
 #[test]
+fn a_failed_sweep_still_carries_the_late_merges_it_recorded_before_it_failed() {
+    let mut fx = Fixture::new("late-merges-failed");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        "reconcile: recorded 1 late merge(s): box:12@2026-05-01T10:20:30.000Z\n",
+    );
+    fx.set_var("STAND_IN_EXIT", "1");
+    let Swept::Failed { late_merges, .. } = fx.sweep() else {
+        panic!("expected a failed sweep");
+    };
+    assert_eq!(late_merges, vec!["12".to_string()]);
+}
+
+#[test]
 fn control_characters_in_a_carried_skipped_log_message_are_replaced() {
     let mut fx = Fixture::new("skipped-control");
     fx.set_var(
@@ -311,6 +380,7 @@ fn control_characters_in_a_carried_skipped_log_message_are_replaced() {
         Swept::Swept {
             project: "demo".into(),
             skipped_logs: vec!["bad\u{FFFD}[31m.log".into()],
+            late_merges: vec![],
         }
     );
 }
@@ -364,6 +434,7 @@ fn a_second_sweep_while_one_runs_is_refused_and_the_launcher_starts_once() {
         Swept::Swept {
             project: "demo".into(),
             skipped_logs: vec![],
+            late_merges: vec![],
         }
     );
     assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
@@ -458,6 +529,7 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
         Swept::Swept {
             project: "demo".into(),
             skipped_logs: vec![],
+            late_merges: vec![],
         }
     );
 }
