@@ -191,15 +191,25 @@ let
                 project.flake.rev
               else
                 fail "projects.${name}.flake is not a commit: the input is not locked to a commit of the Consumer flake's repository, because it has no rev (for example a path: input, a tarball, or a git tree with uncommitted changes). Commit any work and refer to the repository, for example git+file: for one on the same disk.";
+            # A Consumer whose spindrift predates the export is the common way
+            # to land here, so every unreadable export says to update it.
+            tooOld = what: fail "its spindrift is too old to be managed (${what}); update its spindrift.";
             outputs =
               project.flake.legacyPackages
-                or (fail "its flake has no legacyPackages output, so it does not export spindriftHarnessArguments and is not a spindrift Consumer.");
+                or (tooOld "its flake has no legacyPackages output, so it is not a spindrift Consumer or does not export spindriftHarnessArguments");
             perSystem =
               outputs.${system}
-                or (fail "its flake has no legacyPackages.${system} output, so it does not export spindriftHarnessArguments for ${system}.");
+                or (tooOld "its flake has no legacyPackages.${system} output, so it does not export spindriftHarnessArguments for ${system}");
             export =
               perSystem.spindriftHarnessArguments
-                or (fail "its flake does not export spindriftHarnessArguments (legacyPackages.${system}.spindriftHarnessArguments), so it is not a spindrift Consumer.");
+                or (tooOld "its flake does not export spindriftHarnessArguments (legacyPackages.${system}.spindriftHarnessArguments)");
+            # Forced with the export: the series check needs it, and spindrift's
+            # flake module always publishes it.
+            consumerVersion =
+              if builtins.isString (export.spindriftVersion or null) then
+                export.spindriftVersion
+              else
+                tooOld "its spindriftHarnessArguments export has no spindriftVersion";
             drivers =
               let
                 d =
@@ -230,20 +240,22 @@ let
             mode = args.defaults.networkMode or envSchema.networkMode.default;
           in
           builtins.seq commit (
-            if !builtins.isString mode then
-              fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
-            else
-              builtins.seq args (
-                builtins.deepSeq rows {
-                  inherit
-                    commit
-                    driver
-                    args
-                    rows
-                    mode
-                    ;
-                }
-              )
+            builtins.seq consumerVersion (
+              if !builtins.isString mode then
+                fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
+              else
+                builtins.seq args (
+                  builtins.deepSeq rows {
+                    inherit
+                      commit
+                      driver
+                      args
+                      rows
+                      mode
+                      ;
+                  }
+                )
+            )
           )
         )
       );

@@ -779,6 +779,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "0.40.0";
               defaultDriver = "claude";
               drivers.claude = throw "the driver is broken";
             };
@@ -805,6 +806,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "0.40.0";
               defaultDriver = "claude";
               drivers.claude = { nixpkgs = nixpkgs.legacyPackages.${system}; driver = "nope"; };
             };
@@ -850,6 +852,7 @@ let
           runtime = "bwrap";
           projects.good.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "0.40.0";
               defaultDriver = "claude";
               drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; };
             };
@@ -894,7 +897,7 @@ let
           pool.size = 2;
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
-            legacyPackages.${system}.spindriftHarnessArguments = { drivers = { }; };
+            legacyPackages.${system}.spindriftHarnessArguments = { spindriftVersion = "0.40.0"; drivers = { }; };
           };
         }
       '';
@@ -913,6 +916,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "0.40.0";
               defaultDriver = "claude";
               drivers = { };
             };
@@ -939,6 +943,7 @@ let
           projects.myproj = {
             flake = stubFlake // {
               legacyPackages.${system}.spindriftHarnessArguments = {
+                spindriftVersion = "0.40.0";
                 defaultDriver = "claude";
                 drivers = {
                   claude = throw "claude must not be read";
@@ -970,6 +975,7 @@ let
           projects.myproj = {
             flake = stubFlake // {
               legacyPackages.${system}.spindriftHarnessArguments = {
+                spindriftVersion = "0.40.0";
                 defaultDriver = "claude";
               };
             };
@@ -994,6 +1000,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "0.40.0";
               defaultDriver = "claude";
               drivers = [ ];
             };
@@ -2313,6 +2320,7 @@ in
             projects.myproj = {
               flake = stubFlake // {
                 legacyPackages.${system}.spindriftHarnessArguments = {
+                  spindriftVersion = "0.40.0";
                   defaultDriver = "${export.defaultDriver}";
                   drivers = {
                     ${pkgs.lib.concatMapStringsSep "\n" (
@@ -2359,6 +2367,7 @@ in
             runtime = "bwrap";
             projects.myproj.flake = stubFlake // {
               legacyPackages.${system}.spindriftHarnessArguments = {
+                spindriftVersion = "0.40.0";
                 defaultDriver = "claude";
                 drivers.claude = {
                   inherit nixpkgs;
@@ -2403,6 +2412,7 @@ in
               runtime = "podman";
               flake = stubFlake // {
                 legacyPackages.${system}.spindriftHarnessArguments = {
+                  spindriftVersion = "0.40.0";
                   defaultDriver = "claude";
                   drivers.claude = {
                     inherit nixpkgs;
@@ -2461,6 +2471,7 @@ in
             runtime = "bwrap";
             projects.myproj.flake = stubFlake // {
               legacyPackages.${system}.spindriftHarnessArguments = {
+                spindriftVersion = "0.40.0";
                 defaultDriver = "claude";
                 drivers.claude = {
                   inherit nixpkgs;
@@ -2502,6 +2513,7 @@ in
             runtime = "bwrap";
             projects.myproj.flake = stubFlake // {
               legacyPackages.${system}.spindriftHarnessArguments = {
+                spindriftVersion = "0.40.0";
                 defaultDriver = "claude";
                 drivers.claude = {
                   inherit nixpkgs;
