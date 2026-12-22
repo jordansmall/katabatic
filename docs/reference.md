@@ -359,14 +359,15 @@ any, holds the starting turn.
 
 ### Events and actions
 
-- Events in: `Configured`, `Reading` (a Project's Demand), `ChildStarted`,
-  `ChildClaimed`, `ChildNotStarted`, `ChildEnded`, `TimerFired`, `Held` and
-  `HoldEnded`.
+- Events in: `Configured`, `Reading` (a Project's Demand and, per kind, its
+  in-progress issues), `ChildStarted`, `ChildClaimed`, `ChildNotStarted`,
+  `ChildEnded`, `TimerFired`, `Held` and `HoldEnded`.
 - Actions out: `Probe`, `SetTimer` (for a probe or a turn), `StartChild` (with
   its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
   `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
   emitted when a new configuration changes the Pool size, so the log shows
-  each Pool size change, or `TurnExpired`.
+  each Pool size change, `TurnExpired`, or one of the three Foreign claim
+  records (see Foreign claims).
 - The Pool size and the turn bound (`Config.turn_bound`) are required in the
   configuration; there is no default in the core.
 
@@ -467,13 +468,37 @@ any, holds the starting turn.
 - When the last cause ends, the Demand the Project has is acted on at once,
   with no trial step first.
 - Other Projects are unaffected and are started for as usual.
-- The status lists each cause in `held`, and none once all have ended.
+- The status lists each cause in `held` (the Foreign claim as `foreign-claim`),
+  and none once all have ended.
 - No command releases a Project from Held; only `HoldEnded` does.
 - Holds are not persisted: they start empty at every start of Katabatic. A
   hold is kept while its Project is disabled and applies again once it is
   enabled; a `Held` for a Project not yet enabled holds it once it is.
   While such a Project has no running Children, `status` returns `None`, so
   its causes are not listed until it is enabled.
+
+#### Foreign claims
+
+- A `Reading` carries `in_progress`, one `InProgress` per issue-backed kind
+  (a missing kind has none): `untraced` (no Local trace), `live` (a Local
+  trace and a live launcher) and `stranded` (a Local trace and no launcher),
+  each a plain list of issue ids. The program's edge passes none until #62.
+- A Foreign claim is an untraced issue of any kind. The core Holds the Project
+  for the cause `foreign-claim` itself, with no `Held` event: a reading with
+  at least one untraced issue makes it, a reading with none ends it. It
+  counts with other causes, so the Project stays Held until all have ended.
+- A reading older than the latest one changes nothing here. Live and stranded
+  groups change nothing yet.
+- No command releases or ignores a Foreign claim. Nothing is persisted; a new
+  core has none.
+- The status lists the Foreign claims in `foreign_claims` (issue and kind,
+  sorted), empty when there are none.
+- Each reading writes at most one record, none when the set is unchanged:
+  `held project=… cause=foreign-claim issues=kind:issue,…` when the first
+  appears, `foreign-claims-changed project=… issues=…` when the set changes
+  while Held, and `hold-ended project=… cause=foreign-claim issues=…` (the
+  issues that ended) when none remain. In the core these are
+  `ForeignClaimHeld`, `ForeignClaimsChanged` and `ForeignClaimEnded`.
 
 ### Not yet built
 
