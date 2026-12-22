@@ -744,20 +744,26 @@ impl Core {
         (core, actions)
     }
 
+    /// The other enabled Projects sharing this Project's scope.
+    fn sibling_names(&self, project: &str) -> BTreeSet<String> {
+        let Some(own) = self.projects.get(project) else {
+            return BTreeSet::new();
+        };
+        self.projects
+            .iter()
+            .filter(|(name, other)| {
+                name.as_str() != project && other.scope.eq_ignore_ascii_case(&own.scope)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// What the enabled Projects sharing this Project's scope trace, whatever the kind: their
     /// latest reading's issues and what their running Children have claimed since, each
     /// with the sibling that traced it.
     fn siblings_traced(&self, project: &str) -> BTreeSet<Matched> {
-        let Some(own) = self.projects.get(project) else {
-            return BTreeSet::new();
-        };
-        let sibling = |name: &str| {
-            name != project
-                && self
-                    .projects
-                    .get(name)
-                    .is_some_and(|other| other.scope.eq_ignore_ascii_case(&own.scope))
-        };
+        let names = self.sibling_names(project);
+        let sibling = |name: &str| names.contains(name);
         let read = self
             .projects
             .iter()
@@ -1061,6 +1067,13 @@ impl Core {
                 in_progress,
             } => {
                 let siblings_traced = self.siblings_traced(&project);
+                let sibling_names = self.sibling_names(&project);
+                // The oldest reading a Child of this Project may still be counted by.
+                let oldest_read = sibling_names
+                    .iter()
+                    .filter_map(|name| self.projects.get(name))
+                    .map(|other| other.read_at)
+                    .fold(seen, Duration::min);
                 // Pairs a sibling's own latest reading already wrote, so a match is
                 // written once whichever side sees it first.
                 let written_by_sibling: BTreeSet<Matched> = siblings_traced
@@ -1103,18 +1116,19 @@ impl Core {
                 state.read_at = seen;
                 state.spent.retain(|_, exit| seen <= *exit);
                 state.next_probe = Some(next);
-                // An ended Child no reading from here on can count is spent;
-                // other Projects' latest readings may be older than this one.
+                // An ended Child no reading from here on can count is spent; a
+                // sibling's latest reading may be older than this one and still
+                // overlap it.
                 self.children.retain(|c| {
                     c.project != project
                         || c.ended_at.is_none()
-                        || c.claimed_at.or(c.ended_at).is_some_and(|t| t > seen)
+                        || c.claimed_at.or(c.ended_at).is_some_and(|t| t > oldest_read)
                 });
-                // A Child between its start and its claim or exit may hold an issue
-                // the lists do not yet show. Judged before this reading's own `fill`,
-                // which may start one.
+                // A Child of this Project or a sibling between its start and its claim
+                // or exit may hold an issue the lists do not yet show. Judged before this
+                // reading's own `fill`, which may start one.
                 let overlapped = self.children.iter().any(|c| {
-                    c.project == project
+                    (c.project == project || sibling_names.contains(&c.project))
                         && c.started_at <= at
                         && c.claimed_at.or(c.ended_at).is_none_or(|t| t > seen)
                 });
