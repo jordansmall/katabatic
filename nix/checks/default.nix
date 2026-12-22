@@ -225,6 +225,97 @@ let
         "does not exist"
       ];
     };
+    # A package whose programs cannot be told apart: no `meta`, so nothing
+    # names the one to run.
+    bwrap-program-without-main-program = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          runtimes.bwrap.program = derivation { name = "nm"; builder = "/bin/sh"; system = "${system}"; };
+        }
+      '';
+      expect = [
+        "runtimes.bwrap.program"
+        "meta.mainProgram"
+      ];
+    };
+    # A Nix path value is not a package, even one that names an executable.
+    bwrap-program-is-a-path = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.program = /bin/sh; }'';
+      expect = [
+        "runtimes.bwrap.program"
+        "is not of type"
+      ];
+    };
+    bwrap-program-is-a-relative-path-string = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.program = "bin/bwrap"; }'';
+      expect = [
+        "runtimes.bwrap.program"
+        "is not of type"
+      ];
+    };
+    # Host locations are not accepted yet, so even an absolute string is a type error.
+    bwrap-program-is-an-absolute-path-string = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.program = "/usr/bin/bwrap"; }'';
+      expect = [
+        "runtimes.bwrap.program"
+        "is not of type"
+      ];
+    };
+    bwrap-program-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.program = 3; }'';
+      expect = [
+        "runtimes.bwrap.program"
+        "is not of type"
+      ];
+    };
+    bwrap-helper-without-main-program = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          runtimes.bwrap.helperPrograms = [ (derivation { name = "nm"; builder = "/bin/sh"; system = "${system}"; }) ];
+        }
+      '';
+      expect = [
+        "runtimes.bwrap.helperPrograms"
+        "meta.mainProgram"
+      ];
+    };
+    bwrap-helper-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.helperPrograms = [ "passt" ]; }'';
+      expect = [
+        "runtimes.bwrap.helperPrograms"
+        "is not of type"
+      ];
+    };
+    bwrap-program-set-on-a-project = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; runtimes.bwrap.program = 3; };
+        }
+      '';
+      expect = [
+        "projects.demo.runtimes"
+        "does not exist"
+      ];
+    };
+    bwrap-helpers-set-on-a-project = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; runtimes.bwrap.helperPrograms = [ ]; };
+        }
+      '';
+      expect = [
+        "projects.demo.runtimes"
+        "does not exist"
+      ];
+    };
     pool-size-mistyped = {
       configuration = ''{ pool.size = "four"; runtime = "bwrap"; }'';
       expect = [
