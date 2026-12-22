@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
 
-use katabatic::{description, gc_root, lock, program, state_root, status_command};
+use katabatic::{child_record, description, gc_root, lock, program, state_root, status_command};
 
 const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> run [--state-root <dir>]\n       \
+                     katabatic --description <path> check --state-root <dir>\n       \
                      katabatic status [--json] --state-root <dir>\n       \
                      katabatic apply <build> [--state-root <dir>]";
 
@@ -38,6 +39,11 @@ fn main() -> ExitCode {
         },
         // Only reads the description: never touches the State root or what is Applied.
         [flag, path] if flag == "--description" => return read_only(Path::new(path)),
+        [flag, path, command, root_flag, root]
+            if flag == "--description" && command == "check" && root_flag == "--state-root" =>
+        {
+            return check(Path::new(path), Path::new(root));
+        }
         [flag, path, command, rest @ ..] if flag == "--description" && command == "run" => {
             match rest {
                 [] => (PathBuf::from(path), None),
@@ -71,6 +77,25 @@ fn read_only(path: &Path) -> ExitCode {
             eprintln!("katabatic: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// What Apply asks of the build it is about to make Applied: its description reads, and so does
+/// every Child record under the State root. Read-only: no lock, no launcher, nothing created or
+/// written, so it is safe beside a running Katabatic. One line per problem.
+fn check(path: &Path, state_root: &Path) -> ExitCode {
+    let mut problems = Vec::new();
+    if let Err(e) = description::read(path) {
+        problems.push(e.to_string());
+    }
+    problems.extend(child_record::check(state_root));
+    for problem in &problems {
+        eprintln!("katabatic: {problem}");
+    }
+    if problems.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
     }
 }
 
@@ -127,7 +152,7 @@ fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
             given.display()
         ));
     };
-    self_check(&build)?;
+    self_check(&build, &root)?;
     std::fs::create_dir_all(&root)
         .map_err(|e| format!("cannot create the State root {}: {e}", root.display()))?;
     // Through the link itself: its target may be relative to the State root.
@@ -213,11 +238,13 @@ fn move_link(root: &Path, build: &Path) -> Result<(), String> {
         })
 }
 
-/// Runs the build's own program with no arguments, which reads its description and does nothing
-/// else.
-fn self_check(build: &Path) -> Result<(), String> {
+/// Runs the build's own `check` against the State root: the build must read its description and
+/// every Child record there. Each line it reports is one problem and one line of the error.
+fn self_check(build: &Path, root: &Path) -> Result<(), String> {
     let program = build.join("bin").join("katabatic");
     let output = std::process::Command::new(&program)
+        .args(["check", "--state-root"])
+        .arg(root)
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("cannot run the build's {}: {e}", program.display()))?;
@@ -225,13 +252,26 @@ fn self_check(build: &Path) -> Result<(), String> {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let reason = stderr.trim();
-    let reason = reason.strip_prefix("katabatic: ").unwrap_or(reason);
-    Err(format!(
-        "{} failed its self-check ({}): {reason}",
-        build.display(),
-        output.status
-    ))
+    let mut problems: Vec<&str> = stderr
+        .lines()
+        .map(|line| line.strip_prefix("katabatic: ").unwrap_or(line))
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if problems.is_empty() {
+        problems.push("");
+    }
+    // The caller puts `katabatic: ` before the first line only.
+    let lines: Vec<String> = problems
+        .iter()
+        .map(|problem| {
+            format!(
+                "{} failed its self-check ({}): {problem}",
+                build.display(),
+                output.status
+            )
+        })
+        .collect();
+    Err(lines.join("\nkatabatic: "))
 }
 
 /// The State root setting from `apply`'s arguments after the build: none, or `--state-root <dir>`.
