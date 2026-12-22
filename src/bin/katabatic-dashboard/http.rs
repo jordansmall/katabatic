@@ -21,7 +21,18 @@ const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
 
 pub struct Response {
     pub status: u16,
-    pub body: String,
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn html(status: u16, body: String) -> Response {
+        Response {
+            status,
+            content_type: "text/html; charset=utf-8",
+            body: body.into_bytes(),
+        }
+    }
 }
 
 pub fn serve(listener: TcpListener, state_root: Arc<Path>) {
@@ -111,14 +122,16 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
         ""
     };
     let mut out = format!(
-        "HTTP/1.1 {} {reason}\r\n{allow}Content-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\n{allow}Content-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         response.status,
+        response.content_type,
         response.body.len()
-    );
+    )
+    .into_bytes();
     if !head_only {
-        out.push_str(&response.body);
+        out.extend_from_slice(&response.body);
     }
-    let _ = stream.write_all(out.as_bytes());
+    let _ = stream.write_all(&out);
 }
 
 /// The request line, once the whole head has arrived; `None` for a head that is too large,

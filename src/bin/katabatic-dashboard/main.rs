@@ -3,6 +3,7 @@
 
 mod events;
 mod http;
+mod logs;
 mod pages;
 mod status;
 

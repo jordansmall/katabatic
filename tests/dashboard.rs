@@ -1214,3 +1214,189 @@ fn a_pull_request_that_is_not_http_is_not_a_link() {
         "{body}"
     );
 }
+
+/// A State root whose events name a Child log and a Pass log that exist, next to a file they do
+/// not name. Returns the root and the three paths.
+fn root_with_logs() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let root = scratch("logs");
+    let dir = root.join("projects/demo");
+    fs::create_dir_all(&dir).unwrap();
+    let (child_log, pass_log, secret) = (
+        dir.join("katabatic-child-1-0.log"),
+        dir.join("katabatic-pass-1.log"),
+        dir.join("secret.log"),
+    );
+    fs::write(&child_log, "child log text\n").unwrap();
+    fs::write(&pass_log, "pass log text\n").unwrap();
+    fs::write(&secret, "secret text\n").unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    let lines = format!(
+        "{}\n{}\n{}\n",
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":1,"childLog":child_log}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:00:05Z","event":"box-started","project":"demo","child":1,"passLog":pass_log}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:01:00Z","event":"child-ended","project":"demo","child":1,"outcome":"complete","childLog":child_log,"passLogs":[pass_log]}),
+    );
+    fs::write(root.join("events/2026-01-02.jsonl"), lines).unwrap();
+    (root, child_log, pass_log, secret)
+}
+
+#[test]
+fn a_child_log_an_event_names_is_served_as_plain_text() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/log{}", child_log.display()));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains("Content-Type: text/plain; charset=utf-8"),
+        "{response}"
+    );
+    assert_eq!(body_of(&response), "child log text\n");
+}
+
+#[test]
+fn a_pass_log_an_event_names_is_served() {
+    let (root, _, pass_log, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/log{}", pass_log.display()));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(body_of(&response), "pass log text\n");
+}
+
+#[test]
+fn a_file_no_event_names_is_refused() {
+    let (root, child_log, _, secret) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/log{}", secret.display()));
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+    assert!(!response.contains("secret text"), "{response}");
+    let named = format!("/log{}", child_log.display());
+    for prefix in [&named[..named.len() - 1], "/log", "/log/"] {
+        let response = dashboard.get(prefix);
+        assert!(response.starts_with("HTTP/1.1 404"), "{prefix}: {response}");
+    }
+}
+
+#[test]
+fn a_traversal_from_a_named_path_is_refused() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let named = format!("/log{}", child_log.display());
+    for path in [
+        format!("{named}/../secret.log"),
+        format!("{named}/%2e%2e/secret.log"),
+        format!("{named}/..%2fsecret.log"),
+        format!("{}/../secret.log", named.rsplit_once('/').unwrap().0),
+        format!(
+            "{}/%2e%2e/demo/secret.log",
+            named.rsplit_once('/').unwrap().0
+        ),
+        format!(
+            "{}/./katabatic-child-1-0.log",
+            named.rsplit_once('/').unwrap().0
+        ),
+        format!("{named}/"),
+        format!("{named}%00"),
+        format!("{named}%2F"),
+        named.replace("katabatic-child", "katabatic%2Dchild"),
+        named.replacen("/log/", "/log//", 1),
+    ] {
+        let response = dashboard.get(&path);
+        assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+        assert!(!response.contains("secret text"), "{path}: {response}");
+        assert!(!response.contains("child log text"), "{path}: {response}");
+    }
+}
+
+/// The raw bytes `raw` is answered with.
+fn raw_bytes(dashboard: &Dashboard, raw: &str) -> Vec<u8> {
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream.write_all(raw.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    response
+}
+
+#[test]
+fn a_log_is_served_byte_for_byte_and_head_sends_no_body() {
+    let (root, child_log, _, _) = root_with_logs();
+    let bytes: &[u8] = b"caf\xe9 \xff\xfe\nnext\n";
+    fs::write(&child_log, bytes).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let target = format!("/log{}", child_log.display());
+    let get = raw_bytes(
+        &dashboard,
+        &format!("GET {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
+    );
+    let split = get.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    assert_eq!(&get[split..], bytes);
+    let head = String::from_utf8_lossy(&get[..split]).into_owned();
+    assert!(
+        head.contains(&format!("Content-Length: {}", bytes.len())),
+        "{head}"
+    );
+    assert!(head.contains("X-Content-Type-Options: nosniff"), "{head}");
+    let head_only = raw_bytes(
+        &dashboard,
+        &format!("HEAD {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(head_only.starts_with(b"HTTP/1.1 200"));
+    assert!(head_only.ends_with(b"\r\n\r\n"), "{head_only:?}");
+    assert!(
+        String::from_utf8_lossy(&head_only).contains(&format!("Content-Length: {}", bytes.len()))
+    );
+}
+
+#[test]
+fn a_named_path_that_is_not_a_regular_file_is_refused() {
+    let (root, child_log, _, _) = root_with_logs();
+    fs::remove_file(&child_log).unwrap();
+    fs::create_dir(&child_log).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/log{}", child_log.display()));
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+    fs::remove_dir(&child_log).unwrap();
+    let response = dashboard.get(&format!("/log{}", child_log.display()));
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+}
+
+#[test]
+fn a_named_fifo_is_refused_rather_than_blocking_the_connection() {
+    let (root, child_log, _, _) = root_with_logs();
+    fs::remove_file(&child_log).unwrap();
+    let made = Command::new("mkfifo").arg(&child_log).status().unwrap();
+    assert!(made.success());
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let raw = format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    );
+    stream.write_all(raw.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+}
+
+#[test]
+fn a_named_path_is_served_by_its_encoded_form() {
+    let root = scratch("logs-encoded");
+    let dir = root.join("odd dir");
+    fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("a&b%c.log");
+    fs::write(&log, "odd name\n").unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    let event = serde_json::json!({"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":1,"childLog":log});
+    fs::write(root.join("events/2026-01-02.jsonl"), format!("{event}\n")).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let encoded = format!("/log{}/odd%20dir/a%26b%25c.log", root.display());
+    let response = dashboard.get(&encoded);
+    assert_eq!(body_of(&response), "odd name\n", "{response}");
+    let page = dashboard.get("/child/demo/1/2026-01-02T03:00:00Z");
+    assert!(
+        body_of(&page).contains(&format!("<a href=\"{encoded}\">")),
+        "{page}"
+    );
+}

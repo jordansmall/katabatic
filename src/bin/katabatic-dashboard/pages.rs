@@ -2,29 +2,31 @@ use std::path::Path;
 
 use crate::events;
 use crate::http::Response;
+use crate::logs;
 use crate::status::{self, Project, Reading, Status};
 
 pub fn route(state_root: &Path, path: &str) -> Response {
     match path {
-        "/" => Response {
-            status: 200,
-            body: page("Katabatic", &from_status(state_root, render_status)),
-        },
-        "/projects" => Response {
-            status: 200,
-            body: page("Projects", &from_status(state_root, render_projects)),
-        },
-        "/events" => Response {
-            status: 200,
-            body: page("Events", &events::render(state_root)),
-        },
-        _ => child_page(state_root, path).unwrap_or_else(|| Response {
-            status: 404,
-            body: page(
-                "Not found",
-                &format!("<p>No such page: {}</p>", escape(path)),
-            ),
-        }),
+        "/" => Response::html(
+            200,
+            page("Katabatic", &from_status(state_root, render_status)),
+        ),
+        "/projects" => Response::html(
+            200,
+            page("Projects", &from_status(state_root, render_projects)),
+        ),
+        "/events" => Response::html(200, page("Events", &events::render(state_root))),
+        _ => child_page(state_root, path)
+            .or_else(|| logs::serve(state_root, path))
+            .unwrap_or_else(|| {
+                Response::html(
+                    404,
+                    page(
+                        "Not found",
+                        &format!("<p>No such page: {}</p>", escape(path)),
+                    ),
+                )
+            }),
     }
 }
 
@@ -36,10 +38,7 @@ fn child_page(state_root: &Path, path: &str) -> Option<Response> {
         return None;
     }
     let body = events::render_child(state_root, project, child, started)?;
-    Some(Response {
-        status: 200,
-        body: page("Child", &body),
-    })
+    Some(Response::html(200, page("Child", &body)))
 }
 
 /// A page body for the status file: `render` when it decodes, else why it cannot be shown.
@@ -98,10 +97,10 @@ fn render_status(status: &Status) -> String {
 }
 
 pub fn method_not_allowed() -> Response {
-    Response {
-        status: 405,
-        body: page("Method not allowed", "<p>This view only answers GET.</p>"),
-    }
+    Response::html(
+        405,
+        page("Method not allowed", "<p>This view only answers GET.</p>"),
+    )
 }
 
 fn page(title: &str, body: &str) -> String {
