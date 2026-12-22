@@ -13,6 +13,7 @@ use katabatic::status::{
     self, ChildStatus, DemandReading, Katabatic, Pool, ProjectStatus, Slot, SlotState,
     StartingTurn, Status,
 };
+use katabatic::status_command;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -604,4 +605,21 @@ fn a_status_before_the_epoch_is_refused() {
     let _ = fs::remove_dir_all(&root);
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(found.is_empty());
+}
+
+#[test]
+fn the_status_command_json_matches_its_fixture() {
+    let root = produce_status();
+    let document = status_command::read(&root).unwrap();
+    // One hour, two minutes and three seconds after the status was written.
+    let now = UNIX_EPOCH + Duration::from_secs(1_767_323_045 + 3_723);
+    let text = status_command::machine(&document, now, false).unwrap();
+    let produced = scratch("status-command");
+    fs::write(produced.join("status.json"), text).unwrap();
+    let result = check("status-command", &produced);
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&produced);
+    if let Err(message) = result {
+        panic!("{message}");
+    }
 }
