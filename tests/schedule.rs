@@ -678,6 +678,100 @@ fn a_lowered_pool_size_stops_no_child_and_starts_none_until_running_children_are
 }
 
 #[test]
+fn a_project_with_a_cap_runs_no_more_children_than_it_however_free_the_pool_is() {
+    let capped = ProjectConfig {
+        cap: Some(2),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(6, vec![capped]), secs(0));
+
+    let first = core.handle(reading("alpha", secs(1), 10));
+    let actions = claiming_each(&mut core, first, secs(2));
+
+    assert_eq!(
+        starts(&actions),
+        vec![("alpha".to_string(), 0), ("alpha".to_string(), 1)]
+    );
+    assert_eq!(core.status("alpha").unwrap().running, 2);
+}
+
+#[test]
+fn a_child_started_and_not_yet_claimed_counts_against_its_projects_cap() {
+    let capped = ProjectConfig {
+        cap: Some(1),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(4, vec![capped]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
+
+    // The turn passes on and a Slot is free, but the unclaimed Child still counts.
+    let actions = expires(&mut core, first, 130);
+
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+}
+
+#[test]
+fn a_lowered_cap_stops_no_child_and_starts_none_until_running_children_are_below_it() {
+    let capped = |cap| ProjectConfig {
+        cap: Some(cap),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(6, vec![capped(3)]), secs(0));
+    let first = core.handle(reading("alpha", secs(1), 10));
+    let children = started(&claiming_each(&mut core, first, secs(2)));
+    assert_eq!(children.len(), 3);
+    let lowered = core.handle(Event::Configured {
+        config: config(6, vec![capped(1)]),
+        at: secs(10),
+    });
+    assert_eq!(starts(&lowered), vec![]);
+    let mut end = |child, at| {
+        starts(&core.handle(Event::ChildEnded {
+            child,
+            at: secs(at),
+        }))
+    };
+
+    assert_eq!(end(children[0], 11), vec![]);
+    assert_eq!(end(children[1], 12), vec![]);
+    assert_eq!(end(children[2], 13).len(), 1);
+}
+
+#[test]
+fn a_project_with_a_cap_of_one_runs_recover_research_and_work_one_at_a_time_in_that_order() {
+    let capped = ProjectConfig {
+        cap: Some(1),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(4, vec![capped]), secs(0));
+    let demand = Demand {
+        recover: 1,
+        research: 1,
+        work: 1,
+    };
+    let first = core.handle(reading_of("alpha", secs(1), demand));
+    let mut kinds = Vec::new();
+    let mut latest = first;
+    let mut at = 2;
+    while let [Action::StartChild { child, kind, .. }, ..] = latest[..] {
+        kinds.push(kind);
+        let claimed = core.handle(Event::ChildClaimed {
+            child,
+            at: secs(at),
+        });
+        assert_eq!(starts(&claimed), vec![]);
+        latest = core.handle(Event::ChildEnded {
+            child,
+            at: secs(at + 1),
+        });
+        at += 2;
+    }
+
+    assert_eq!(kinds, vec![Kind::Recover, Kind::Research, Kind::Work]);
+}
+
+#[test]
 fn a_disabled_project_is_never_probed_and_never_started_for() {
     let disabled = ProjectConfig {
         name: "beta".to_string(),
