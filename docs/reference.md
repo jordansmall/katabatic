@@ -2782,10 +2782,48 @@ home-manager module does not start it.
   blockers, `heldOnRoute`, `pin` and `spindriftVersion`. `/events` shows the recent
   history, newest first, at most 200 lines, from
   `<state root>/events/YYYY-MM-DD.jsonl`.
-- It reads only the status file and the Events files, afresh on every request.
-  It holds no state and writes nothing, never starts, stops or schedules
-  anything, never calls the stats passthrough, and shows no cost. It serves no
-  log file yet.
+- It reads only the status file, the Events files and the log files they name,
+  afresh on every request. It holds no state and writes nothing, never starts,
+  stops or schedules anything, never calls the stats passthrough, and shows no
+  cost.
+- On `/events`, the Child cell of an event that belongs to a Child links to
+  that Child's drill-in. The Child is the latest `child-started` of the same
+  Project and Child id at or before the event, since ids restart on a fresh
+  run. A `leftover-child-gone`, `leftover-child-asked-to-stop` or
+  `leftover-child-ended` event is written by a later run, so it links to the
+  `child-started` of the same Project and Child id whose `childLog` it repeats,
+  and is plain text when it has no `childLog`. A `child-not-started` event is
+  never linked, as that Child has no start. With no such `child-started` known
+  (it was in a removed Events file, or the Child was never started), the cell
+  is plain text.
+- `/child/<project>/<child>/<started at>`, with `<started at>` the `at` of the
+  Child's `child-started` event, shows one Child: outcome and note, issue, the
+  pull request (a link only for an `http` or `https` URL), the Child log and
+  the Pass logs. Its events end where the same Child id starts again. A key no
+  `child-started` matches is `404`. A Child an earlier Katabatic left behind is
+  shown ended by the `leftover-child-gone` or `leftover-child-ended` of the same
+  Project and Child id that repeats its `childLog`, wherever that event sits in
+  the history; an older such event with no `childLog` ends no Child, so that
+  Child is still shown running. The segments are compared as received,
+  never decoded, so a Project name, Child id or start time holding a
+  character outside `A-Za-z0-9-._~:` has no reachable drill-in and is not
+  linked.
+- `/log<path>` serves a log file only when an event names it: `childLog`,
+  `passLog` or `passLogs`. The request is compared as received against the
+  percent-encoded form of each path an event gives; it is never decoded,
+  joined or normalised, so no request, a traversal included, reaches a file no
+  event named. Anything else is `404`. A file is served as
+  `text/plain; charset=utf-8`; one that is not a regular file is `404`. A Pass
+  log is served at the path the launcher reported, absolute or with `..`
+  included, so the launcher's report decides which Pass log files are served.
+- A log that is absent is shown as `pruned` or `missing`. A Child log is
+  `pruned` when `katabatic.logRemoval` is set in the status file and the
+  newest event naming it is older than `logRemoval.days`; any other absent
+  Child log is `missing`. A Pass log absent is always `missing`: Katabatic
+  never removes Pass logs. `pruned` says only that removal could have taken
+  the log by its age: one deleted by hand once that old, before removal next
+  runs at the start of a UTC day's Events file, or one removal never looks at
+  (a Project no longer in the description), is shown `pruned` as well.
 - It reads the files by their Published surfaces and ignores a field it does
   not know. A status file or an Events line whose `schema` is not the marker
   it was built for (`1`), or that does not parse, is shown as written with
