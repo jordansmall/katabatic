@@ -455,6 +455,64 @@ let
         "is not of type"
       ];
     };
+    bwrap-runtime-on-darwin = {
+      configuration = ''{ system = "aarch64-darwin"; pool.size = 2; runtime = "bwrap"; }'';
+      expect = [
+        "runtime"
+        "bwrap runs only on Linux"
+        "aarch64-darwin"
+        "build this Configuration for a Linux system"
+        "podman"
+      ];
+    };
+    project-bwrap-runtime-on-darwin = {
+      configuration = ''
+        {
+          system = "aarch64-darwin";
+          pool.size = 2;
+          runtime = "podman";
+          projects.demo = { flake = stubFlake; runtime = "bwrap"; };
+        }
+      '';
+      expect = [
+        "Project 'demo'"
+        "projects.demo.runtime"
+        "bwrap runs only on Linux"
+        "aarch64-darwin"
+        "disable the Project"
+      ];
+    };
+    project-podman-runtime-on-darwin = {
+      configuration = ''
+        {
+          system = "aarch64-darwin";
+          pool.size = 2;
+          runtime = "podman";
+          projects.demo = { flake = stubFlake; };
+        }
+      '';
+      expect = [
+        "Project 'demo'"
+        "podman"
+        "aarch64-darwin"
+        "Linux"
+        "disable the Project"
+      ];
+    };
+    bad-project-name-before-darwin-check = {
+      configuration = ''
+        {
+          system = "aarch64-darwin";
+          pool.size = 2;
+          runtime = "podman";
+          projects."a/b" = { flake = stubFlake; };
+        }
+      '';
+      expect = [
+        "not a usable Project name"
+        "a/b"
+      ];
+    };
     project-runtime-mistyped = {
       configuration = ''
         {
@@ -465,6 +523,13 @@ let
       '';
       expect = [
         "projects.demo.runtime"
+        "is not of type"
+      ];
+    };
+    bwrap-program-mistyped-on-darwin = {
+      configuration = ''{ system = "aarch64-darwin"; pool.size = 2; runtime = "podman"; runtimes.bwrap.program = 3; }'';
+      expect = [
+        "runtimes.bwrap.program"
         "is not of type"
       ];
     };
@@ -2384,5 +2449,23 @@ in
         demo.driver = "claude";
       } "fixturedriver" "claude";
     };
+
+  # The way through the bwrap-on-Darwin error must evaluate. eval-fails.nix
+  # runs on a dummy store, so only a check of its own can express this.
+  podman-runtime-on-darwin-evaluates =
+    let
+      darwin = self.lib.mkConfiguration {
+        system = "aarch64-darwin";
+        pool.size = 2;
+        runtime = "podman";
+        git = {
+          name = "Test Operator";
+          email = "operator@example.invalid";
+        };
+      };
+    in
+    pkgs.writeText "podman-runtime-on-darwin-evaluates" (
+      builtins.unsafeDiscardStringContext darwin.drvPath
+    );
 }
 // builtins.mapAttrs (name: case: evalFails ({ inherit name; } // case)) failures

@@ -29,6 +29,8 @@ let
         outPath = ${nixpkgs};
         lib = import ${nixpkgs}/lib;
         legacyPackages.${system} = import ${nixpkgs} { system = "${system}"; };
+        # Lazy, so only a case that sets this system pays to evaluate it.
+        legacyPackages.aarch64-darwin = import ${nixpkgs} { system = "aarch64-darwin"; };
       };
       spindrift = {
         outPath = "${spindrift}";
