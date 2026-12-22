@@ -144,6 +144,48 @@ let
       route = settings.ISSUE_ROUTE;
     };
 
+  # The instance a scope is read on (a Jira site, a Forgejo host), from
+  # whichever of the row's knobs name a base URL, as written (`raw`) and as
+  # compared (`key`). A key is only unique per instance, and github has no such
+  # knob.
+  trackerInstanceOf =
+    settings:
+    let
+      row = lib.findFirst (r: r.name == settings.ISSUE_TRACKER) { } backends;
+      urls = lib.mapAttrsToList (_: k: settings.${k.env} or k.default or "") (
+        lib.filterAttrs (n: _: lib.hasSuffix "BaseURL" n) (row.knobs or { })
+      );
+      trimSlashes =
+        s:
+        let
+          m = builtins.match "(.*[^/])?/*" s;
+        in
+        lib.optionalString (m != null && m != [ null ]) (lib.head m);
+      # Scheme and host fold, the path does not (a Forgejo can sit under
+      # `/Git` and `/git`), and a port that is the scheme's default drops.
+      normalised =
+        url:
+        let
+          parts = builtins.match "([^:/]*)://([^/]*)(.*)" url;
+          scheme = lib.toLower (builtins.elemAt parts 0);
+          defaultPort =
+            {
+              https = ":443";
+              http = ":80";
+            }
+            .${scheme} or "";
+          authority = lib.removeSuffix defaultPort (lib.toLower (builtins.elemAt parts 1));
+        in
+        if parts == null then
+          trimSlashes (lib.toLower url)
+        else
+          "${scheme}://${authority}${trimSlashes (builtins.elemAt parts 2)}";
+    in
+    {
+      raw = lib.concatStringsSep " " urls;
+      key = lib.concatStringsSep " " (map normalised urls);
+    };
+
   # A directory holding one program of a package, linked under `name`: the
   # package's own bin/ would put its other programs (dash's, coreutils') on the
   # launcher's search path. These are what `runtimeInputs` below puts on PATH.
@@ -469,6 +511,86 @@ let
   disabledNames = builtins.attrNames (lib.filterAttrs (_: p: !p.enabled) config.projects);
   projects = lib.mapAttrs projectOf enabledProjects;
 
+  # Two enabled Projects on one Issue Tracker scope take Issues from the same
+  # queue when one's Issue route contains the other's: a route is selectors that
+  # must all match, so the one with fewer selectors (none: the whole scope)
+  # contains the other. The scope compares without letter case, as GitHub and
+  # Jira compare it, and on the tracker's instance (a Jira site, a Forgejo
+  # host), since a project key or slug is only unique within one.
+  issueRouteCheck =
+    let
+      issueRoute = import "${spindrift}/lib/issue-route.nix" { inherit lib; };
+      tracked = lib.mapAttrs (
+        _: p:
+        let
+          t = issueTrackerOf p.settings;
+          instance = trackerInstanceOf p.settings;
+        in
+        t
+        // {
+          instance = instance.raw;
+          key = "${t.name}\n${instance.key}\n${lib.toLower t.scope}";
+          selectors = map (s: "${s.kind}=${s.value}") (issueRoute.pairs t.route);
+        }
+      ) projects;
+      names = builtins.attrNames tracked;
+      # Selectors compare exactly, as spindrift's MatchesLabels does
+      # (cmd/launcher/internal/forge/route.go): do not fold their case.
+      contains = a: b: lib.subtractLists tracked.${b}.selectors tracked.${a}.selectors == [ ];
+      describe =
+        n:
+        let
+          r = tracked.${n}.route;
+        in
+        if r == "" then "no Issue route (the whole scope)" else "Issue route '${r}'";
+      clashes = lib.filter (pair: pair != null) (
+        lib.concatLists (
+          lib.imap0 (
+            i: a:
+            map (
+              b:
+              if tracked.${a}.key == tracked.${b}.key && (contains a b || contains b a) then
+                {
+                  inherit a b;
+                  wider = if contains a b then a else b;
+                }
+              else
+                null
+            ) (lib.drop (i + 1) names)
+          ) names
+        )
+      );
+      sentence =
+        {
+          a,
+          b,
+          wider,
+        }:
+        let
+          t = tracked.${a};
+          u = tracked.${b};
+          scopes = if t.scope == u.scope then "'${t.scope}'" else "'${t.scope}' ('${u.scope}' for '${b}')";
+          site = lib.optionalString (t.instance != "") (
+            if t.instance == u.instance then
+              " at ${t.instance}"
+            else
+              " at ${t.instance} ('${u.instance}' for '${b}')"
+          );
+        in
+        "Projects '${a}' and '${b}' would take Issues from the same queue: both use Issue Tracker scope ${scopes} on ${t.name}${site}, '${a}' with ${describe a} and '${b}' with ${describe b}, and ${
+          if contains a b && contains b a then
+            "each route contains the other's"
+          else
+            "the route of '${wider}' contains the other's"
+        }.";
+    in
+    if clashes == [ ] then
+      null
+    else
+      throw "${
+        lib.concatMapStringsSep " " sentence clashes
+      } Give each Project an Issue route (issues.route in its Consumer flake) that the other's does not contain, or a different Issue Tracker scope. ${waysThrough}";
+
   # A store path of its own, not a file under the result: the description
   # names it, and the description cannot name the result it is written into.
   # `toGitINI` quotes and escapes the values, so a name holding `"` or `\`
@@ -535,7 +657,7 @@ let
 in
 pkgs.runCommand "katabatic-configuration"
   {
-    descriptionJson = builtins.toJSON description;
+    descriptionJson = builtins.toJSON (builtins.seq issueRouteCheck description);
     passAsFile = [ "descriptionJson" ];
   }
   ''
