@@ -119,7 +119,7 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
-        /// `research` or `work`.
+        /// `research`, `work` or `recover`.
         kind: String,
         child_log: String,
         pin: String,
@@ -228,6 +228,12 @@ pub enum Event {
     PoolResized {
         from: u64,
         to: u64,
+    },
+    BackingOff {
+        project: String,
+    },
+    BackingOffEnded {
+        project: String,
     },
     DemandChanged {
         project: String,

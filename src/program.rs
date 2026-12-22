@@ -1217,9 +1217,13 @@ impl Edge {
             }
             Record::ForeignClaimHeld { .. }
             | Record::ForeignClaimsChanged { .. }
-            | Record::ForeignClaimEnded { .. }
-            | Record::BackingOff { .. }
-            | Record::BackingOffEnded { .. } => {}
+            | Record::ForeignClaimEnded { .. } => {}
+            Record::BackingOff { project } => self.emit(&events::Event::BackingOff {
+                project: project.clone(),
+            }),
+            Record::BackingOffEnded { project } => self.emit(&events::Event::BackingOffEnded {
+                project: project.clone(),
+            }),
             Record::RecoverOutcome {
                 project,
                 issue,
