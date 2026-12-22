@@ -74,7 +74,7 @@ Pool: 3 Slots
 Projects
   demo  enabled  2 running
     Demand: recover 0, research 2, work 5
-  locked  enabled  0 running  probe failed
+  locked  enabled  0 running  probe failed  failing to sweep
     Demand: recover unknown, research unknown, work unknown
     Held: credentials, need ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN; /etc/katabatic/locked.env: absent
   quiet  disabled  0 running
@@ -144,4 +144,21 @@ fn a_pool_without_a_size_says_so() {
     document["pool"].as_object_mut().unwrap().remove("size");
     let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
     assert!(text.lines().any(|l| l == "Pool: size unknown"), "{text}");
+}
+
+#[test]
+fn a_project_failing_to_sweep_says_so() {
+    let mut document = fixture();
+    document["projects"] = json!([{
+        "name": "stale",
+        "enabled": true,
+        "running": 0,
+        "sweepFailing": true,
+    }]);
+    let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
+    assert!(
+        text.lines()
+            .any(|l| l == "  stale  enabled  0 running  failing to sweep"),
+        "{text}"
+    );
 }

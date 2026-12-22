@@ -90,6 +90,8 @@ pub struct ProjectStatus {
     pub enabled: bool,
     pub held: Vec<HeldCause>,
     pub probe_failed: bool,
+    /// The latest late-merge sweep failed. The Project is not Held for it.
+    pub sweep_failing: bool,
     pub running: u64,
     /// Keyed by kind name: `recover`, `research` or `work`.
     pub demand: BTreeMap<String, DemandReading>,

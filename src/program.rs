@@ -27,6 +27,7 @@ use crate::schedule::{
 };
 use crate::secrets::FileProblem;
 use crate::status;
+use crate::sweep::{Sweep, Sweeper, Swept};
 
 /// What wakes the loop: everything arrives on one channel so the core sees one event at a time.
 enum Input {
@@ -37,6 +38,10 @@ enum Input {
     Reprobe(String),
     /// `child::start` failed outright, so no message will ever come for the Child.
     StartFailed(ChildId),
+    /// A sweep ended.
+    Swept(Swept),
+    /// `Sweeper::sweep` failed outright, so no `Swept` will ever come for it.
+    SweepNotStarted(String),
     /// The program was asked to stop: one SIGTERM or SIGINT.
     Stop,
 }
@@ -84,6 +89,9 @@ struct Edge {
     inputs: Sender<Input>,
     messages: Sender<Message>,
     readings: Sender<Reading>,
+    sweeper: Sweeper,
+    sweep_time_limit: Duration,
+    sweeps: Sender<Swept>,
     /// A Child's messages name it by Project and Slot, the core's events by id.
     live: HashMap<(String, u32), Live>,
     /// The Projects the edge has reported Held for "credentials" and not yet ended, with what
@@ -94,6 +102,9 @@ struct Edge {
     /// Probes started and not yet read. Each ends within its time limit, and the program
     /// does not leave while one runs.
     probes: usize,
+    /// Sweeps started and not yet reported. Each ends within its time limit, and the program
+    /// does not leave while one runs: its launcher would outlive the program.
+    sweeps_running: usize,
     /// When each running probe began. A reading's `at` is the time the edge handles it; this goes
     /// only into `seen`, because a claim made while the probe ran is not in what it saw.
     probe_began: HashMap<String, Duration>,
@@ -230,8 +241,10 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
     watch_for_stop(&inputs).expect("cannot watch for SIGTERM and SIGINT");
     let (messages, message_rx) = mpsc::channel();
     let (readings, reading_rx) = mpsc::channel();
+    let (sweeps, sweep_rx) = mpsc::channel();
     forward(message_rx, &inputs, Input::Child);
     forward(reading_rx, &inputs, Input::Reading);
+    forward(sweep_rx, &inputs, Input::Swept);
 
     let settings = &description.host_settings;
     let mut edge = Edge {
@@ -263,10 +276,14 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         inputs,
         messages,
         readings,
+        sweeper: Sweeper::new(),
+        sweep_time_limit: settings.late_merge_sweep_time_limit,
+        sweeps,
         live: HashMap::new(),
         held: HashMap::new(),
         stopping: false,
         probes: 0,
+        sweeps_running: 0,
         probe_began: HashMap::new(),
         failing: HashSet::new(),
         refused: HashSet::new(),
@@ -334,6 +351,9 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         {
             edge.probes = edge.probes.saturating_sub(1);
         }
+        if matches!(input, Input::Swept(_)) {
+            edge.sweeps_running = edge.sweeps_running.saturating_sub(1);
+        }
         if matches!(input, Input::Stop) {
             edge.stop();
         } else if edge.stopping {
@@ -348,7 +368,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
             }
         }
         edge.write_status(&core);
-        if edge.stopping && edge.live.is_empty() && edge.probes == 0 {
+        if edge.stopping && edge.live.is_empty() && edge.probes == 0 && edge.sweeps_running == 0 {
             break;
         }
     }
@@ -531,6 +551,10 @@ impl Edge {
             }
             Input::Child(message) => self.child_events(message, at),
             Input::Stop => Vec::new(),
+            Input::Swept(Swept::Swept { project, .. }) => vec![Event::Swept { project, at }],
+            Input::Swept(Swept::Failed { project, .. }) | Input::SweepNotStarted(project) => {
+                vec![Event::SweepFailed { project, at }]
+            }
         }
     }
 
@@ -935,8 +959,7 @@ impl Edge {
                     slot,
                 } => self.start_child(child, &project, kind, slot),
                 Action::Probe { project } => self.probe(&project),
-                // The edge runs no sweep yet; a later slice does.
-                Action::Sweep { .. } => {}
+                Action::Sweep { project } => self.sweep(&project),
                 Action::SetTimer { timer, at } => self.set_timer(timer, at),
             }
         }
@@ -1097,6 +1120,31 @@ impl Edge {
         }
     }
 
+    fn sweep(&mut self, project: &str) {
+        let Some(launch_project) = self.projects.get(project) else {
+            let _ = self
+                .inputs
+                .send(Input::SweepNotStarted(project.to_string()));
+            return;
+        };
+        match self.sweeper.sweep(
+            &self.host,
+            launch_project,
+            self.sweep_time_limit,
+            self.sweeps.clone(),
+        ) {
+            Ok(Sweep::Started) => self.sweeps_running += 1,
+            // The sweep already running reports for itself.
+            Ok(Sweep::AlreadyRunning) => {}
+            Err(e) => {
+                eprintln!("katabatic: cannot sweep {project}: {e}");
+                let _ = self
+                    .inputs
+                    .send(Input::SweepNotStarted(project.to_string()));
+            }
+        }
+    }
+
     fn set_timer(&self, timer: Timer, at: Duration) {
         let Some(due) = self.origin.checked_add(at) else {
             return;
@@ -1179,6 +1227,7 @@ impl Edge {
                         enabled: build.is_some(),
                         held: self.held_causes(core, name),
                         probe_failed: self.failing.contains(name),
+                        sweep_failing: core.status(name).is_some_and(|s| s.sweep_failing),
                         running: running as u64,
                         demand: self.demand_readings(name),
                         external_blockers: self.blockers.get(name).cloned().unwrap_or_default(),
