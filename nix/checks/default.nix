@@ -80,7 +80,8 @@ let
     }).packages.${system}.default;
 
   # spindrift's flake module never exports these image keys, so they are added
-  # by hand over a real module export.
+  # by hand over a real module export. `nixBuilderImage` is not among them: bwrap
+  # declares it unhonoured, so a Consumer setting it fails the build instead.
   imageSettingsConsumer =
     let
       consumer = mkDemo { };
@@ -94,7 +95,6 @@ let
             drivers = export.drivers // {
               ${export.defaultDriver} = export.drivers.${export.defaultDriver} // {
                 imageAttrName = "consumer-closure";
-                nixBuilderImage = "example.invalid/consumer-builder:latest";
                 builderFallback = true;
               };
             };
@@ -1869,7 +1869,7 @@ in
           echo "the launcher runs the Consumer's image attribute" >&2
           exit 1
         }
-        for leaked in example.invalid consumer-closure; do
+        for leaked in consumer-closure; do
           if grep -F "$leaked" "$(input $withImageSettings)"; then
             echo "the Consumer's '$leaked' reached the launcher's run input" >&2
             exit 1
@@ -2176,6 +2176,103 @@ in
       !evaluated.success
       || throw "a Configuration naming the undeclared Driver '${undeclared}' evaluated";
     pkgs.linkFarm "driver-named-undeclared-consumer" { inherit messaged; };
+
+  # A setting the Project's Runtime would silently ignore fails the build.
+  # The real Consumer is tried for the failure, and the message is matched in
+  # an eval-fails build, where there is no flake to import.
+  unhonoured-setting-consumer =
+    let
+      closuresConsumer = mkDemoWith [ ] { infra.image.extraClosures = _: [ ]; };
+      evaluated =
+        builtins.tryEval
+          (configurationFlakeOf { demo = closuresConsumer; }).packages.${system}.default.drvPath;
+      messaged = evalFails {
+        name = "unhonoured-setting-consumer-message";
+        configuration = ''
+          {
+            pool.size = 2;
+            runtime = "bwrap";
+            projects.myproj.flake = stubFlake // {
+              legacyPackages.${system}.spindriftHarnessArguments = {
+                defaultDriver = "claude";
+                drivers.claude = {
+                  inherit nixpkgs;
+                  extraClosures = _: [ ];
+                };
+              };
+            };
+          }
+        '';
+        expect = [
+          "myproj"
+          "extraClosures"
+          "bwrap"
+          "give the Project its own Runtime"
+          "change the Consumer flake and move its Pin"
+          "disable the Project"
+        ];
+        once = [ "Ways through" ];
+      };
+    in
+    assert !evaluated.success || throw "a bwrap Project whose Consumer sets extraClosures evaluated";
+    pkgs.linkFarm "unhonoured-setting-consumer" { inherit messaged; };
+
+  # A network mode the Runtime accepts but renders without effect fails the
+  # same way, named as NETWORK_MODE=<mode>.
+  unhonoured-network-mode-consumer =
+    let
+      hostConsumer = mkDemoWith [ ] { infra.network.mode = "host"; };
+      evaluated =
+        builtins.tryEval
+          (configurationFlakeWith { demo.runtime = "podman"; } { demo = hostConsumer; })
+          .packages.${system}.default.drvPath;
+      # bwrap honours `host`, so the option is real and only podman refuses it.
+      onBwrap = builtins.tryEval (configurationOf hostConsumer).drvPath;
+      messaged = evalFails {
+        name = "unhonoured-network-mode-consumer-message";
+        configuration = ''
+          {
+            pool.size = 2;
+            runtime = "bwrap";
+            projects.myproj = {
+              runtime = "podman";
+              flake = stubFlake // {
+                legacyPackages.${system}.spindriftHarnessArguments = {
+                  defaultDriver = "claude";
+                  drivers.claude = {
+                    inherit nixpkgs;
+                    defaults.networkMode = "host";
+                  };
+                };
+              };
+            };
+          }
+        '';
+        expect = [
+          "myproj"
+          "NETWORK_MODE=host"
+          "podman"
+          "give the Project its own Runtime"
+          "change the Consumer flake and move its Pin"
+          "disable the Project"
+        ];
+        once = [ "Ways through" ];
+      };
+    in
+    assert
+      onBwrap.success || throw "a bwrap Project whose Consumer sets NETWORK_MODE=host did not evaluate";
+    assert
+      !evaluated.success || throw "a podman Project whose Consumer sets NETWORK_MODE=host evaluated";
+    pkgs.linkFarm "unhonoured-network-mode-consumer" { inherit messaged; };
+
+  # The failing Consumer above builds once its Project is given a Runtime that
+  # honours the setting.
+  unhonoured-setting-own-runtime =
+    descriptionHolds "unhonoured-setting-own-runtime"
+      (configurationFlakeWith { demo.runtime = "podman"; } {
+        demo = mkDemoWith [ ] { infra.image.extraClosures = _: [ ]; };
+      }).packages.${system}.default
+      [ ''.projects.demo.runtime == "podman"'' ];
 
   # A Driver the Project does not run is never forced: its broken arguments
   # fail nothing, whether it is the one left unnamed or the default.
