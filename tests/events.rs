@@ -1,9 +1,10 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{Event, Writer};
+use katabatic::removal::Removal;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -115,4 +116,181 @@ fn text_that_is_not_a_written_time_does_not_parse() {
     ] {
         assert_eq!(katabatic::events::parse_rfc3339(text), None, "{text}");
     }
+}
+
+#[test]
+fn removal_runs_when_the_file_rolls_over_to_a_new_day_and_at_no_other_time() {
+    const DAY: u64 = 86_400;
+    let root = scratch("removal");
+    // 2026-01-02T23:59:59Z, then one second later.
+    let before = UNIX_EPOCH + Duration::from_secs(1_767_398_399);
+    let after = before + Duration::from_secs(1);
+    let aged = |path: PathBuf, days: u64| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "x").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(after - Duration::from_secs(days * DAY))
+            .unwrap();
+        path
+    };
+    let project = root.join("projects").join("alpha");
+    let old_log = aged(project.join("katabatic-child-1-0.log"), 100);
+    let young_log = aged(project.join("katabatic-child-2-0.log"), 1);
+    let old_events = aged(root.join("events").join("2025-01-01.jsonl"), 100);
+    let young_events = aged(root.join("events").join("2025-12-31.jsonl"), 1);
+    // The first day's file exists already, as after a same-day restart.
+    aged(root.join("events").join("2026-01-02.jsonl"), 0);
+    let mut writer = Writer::new(&root, Vec::new()).unwrap().removing(Removal {
+        logs: Some(Duration::from_secs(60 * DAY)),
+        events: Some(Duration::from_secs(30 * DAY)),
+        projects: vec!["alpha".into()],
+    });
+
+    writer.write(before, &Event::Stopping).unwrap();
+    writer.write(before, &Event::Stopping).unwrap();
+    assert!(old_log.exists() && old_events.exists());
+
+    writer.write(after, &Event::Stopping).unwrap();
+    assert!(!old_log.exists());
+    assert!(!old_events.exists());
+    assert!(young_log.exists());
+    assert!(young_events.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_writer_that_opens_an_existing_days_file_removes_nothing() {
+    let root = scratch("removal-existing");
+    let log = root.join("projects/alpha/katabatic-child-1-0.log");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "x").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&log)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    fs::write(root.join("events/2026-01-02.jsonl"), "x").unwrap();
+    let mut writer = Writer::new(&root, Vec::new()).unwrap().removing(Removal {
+        logs: Some(Duration::from_secs(86_400)),
+        events: None,
+        projects: vec!["alpha".into()],
+    });
+
+    writer.write(jan_2(), &Event::Stopping).unwrap();
+
+    assert!(log.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_writer_whose_first_write_starts_the_days_file_removes_old_files() {
+    let root = scratch("removal-restart");
+    let log = root.join("projects/alpha/katabatic-child-1-0.log");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "x").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&log)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    // The program stopped after the previous day's last event.
+    fs::create_dir_all(root.join("events")).unwrap();
+    fs::write(root.join("events/2026-01-01.jsonl"), "x").unwrap();
+    let mut writer = Writer::new(&root, Vec::new()).unwrap().removing(Removal {
+        logs: Some(Duration::from_secs(86_400)),
+        events: None,
+        projects: vec!["alpha".into()],
+    });
+
+    writer.write(jan_2(), &Event::Stopping).unwrap();
+
+    assert!(!log.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_step_back_to_a_day_whose_file_exists_removes_nothing() {
+    let root = scratch("removal-back");
+    // 2026-01-02T23:59:59Z, then one second later.
+    let before = UNIX_EPOCH + Duration::from_secs(1_767_398_399);
+    let after = before + Duration::from_secs(1);
+    let mut writer = Writer::new(&root, Vec::new()).unwrap().removing(Removal {
+        logs: Some(Duration::from_secs(86_400)),
+        events: None,
+        projects: vec!["alpha".into()],
+    });
+    writer.write(before, &Event::Stopping).unwrap();
+    writer.write(after, &Event::Stopping).unwrap();
+    let log = root.join("projects/alpha/katabatic-child-1-0.log");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "x").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&log)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+
+    writer.write(before, &Event::Stopping).unwrap();
+
+    assert!(log.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A Writer whose events path is a regular file, so no day's file can be made, and an old log
+/// that removal would take.
+fn writer_with_unmakeable_events_dir(root: &Path) -> (Writer<Vec<u8>>, PathBuf) {
+    fs::write(root.join("events"), "x").unwrap();
+    let writer = Writer::new(root, Vec::new()).unwrap().removing(Removal {
+        logs: Some(Duration::from_secs(86_400)),
+        events: None,
+        projects: vec!["alpha".into()],
+    });
+    (writer, root.join("projects/alpha/katabatic-child-1-0.log"))
+}
+
+fn write_old_log(log: &Path) {
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(log, "x").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(log)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+}
+
+#[test]
+fn a_days_file_that_cannot_be_made_still_removes_old_files() {
+    let root = scratch("removal-unmakeable");
+    let (mut writer, log) = writer_with_unmakeable_events_dir(&root);
+    write_old_log(&log);
+
+    let written = writer.write(jan_2(), &Event::Stopping);
+
+    assert!(written.is_err());
+    assert!(!log.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_days_file_that_keeps_failing_removes_once_that_day() {
+    let root = scratch("removal-unmakeable-twice");
+    let (mut writer, log) = writer_with_unmakeable_events_dir(&root);
+    write_old_log(&log);
+    assert!(writer.write(jan_2(), &Event::Stopping).is_err());
+    assert!(!log.exists());
+    write_old_log(&log);
+
+    let written = writer.write(jan_2() + Duration::from_secs(1), &Event::Stopping);
+
+    assert!(written.is_err());
+    assert!(log.exists());
+    let _ = fs::remove_dir_all(&root);
 }

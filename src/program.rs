@@ -24,6 +24,7 @@ use crate::events::{self, Writer, rfc3339};
 use crate::launch::{Host, Project};
 use crate::lock;
 use crate::old_roots;
+use crate::removal::Removal;
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
     self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
@@ -330,7 +331,7 @@ pub fn run(
         Some(handoff) => lock::Lock::adopt(&state_root, handoff.lock)?,
         None => lock::acquire(&state_root)?,
     };
-    let writer = Writer::new(&state_root, io::stdout())?;
+    let writer = Writer::new(&state_root, io::stdout())?.removing(Removal::of(description));
     let origin = Instant::now();
     let (inputs, receiver) = mpsc::channel();
     // Before anything starts, so no signal finds the default disposition and kills the program.

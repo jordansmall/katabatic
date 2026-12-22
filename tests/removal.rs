@@ -215,3 +215,29 @@ fn a_file_modified_in_the_future_is_not_old() {
     assert!(log.exists());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_removal_of_a_description_covers_its_disabled_projects() {
+    let root = scratch("disabled");
+    let path = root.join("description.json");
+    let mut text: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string("tests/fixtures/description.json").unwrap())
+            .unwrap();
+    text["projects"]["off"] = serde_json::json!({ "enabled": false });
+    fs::write(&path, text.to_string()).unwrap();
+    let description = katabatic::description::read(&path).unwrap();
+    let off = project_dir(&root, "off").join("katabatic-child-1-1.log");
+    let demo = project_dir(&root, "demo").join("katabatic-child-1-1.log");
+    let young = project_dir(&root, "off").join("katabatic-child-2-1.log");
+    file(&off, 1000);
+    file(&demo, 1000);
+    file(&young, 1);
+
+    let failed = removal::run(&root, now(), &Removal::of(&description));
+
+    assert!(failed.is_empty());
+    assert!(!off.exists());
+    assert!(!demo.exists());
+    assert!(young.exists());
+    let _ = fs::remove_dir_all(&root);
+}
