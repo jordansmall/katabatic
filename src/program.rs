@@ -556,8 +556,8 @@ impl Edge {
         self.emit(&event);
     }
 
-    /// A probe that yielded no reading: a Hold, a failure or a rate limit is printed, and the
-    /// probe is asked again either way.
+    /// A probe that yielded no counts: a Hold, a failure or a rate limit is printed. A failure or
+    /// a rate limit goes to the core, which times the next probe; a Hold is asked again at the base.
     fn no_reading(&mut self, reading: Reading, at: Duration) -> Vec<Event> {
         let (Reading::Counts { project, .. }
         | Reading::CouldNotAsk { project, .. }
@@ -568,31 +568,43 @@ impl Edge {
         let project = project.clone();
         // A probe whose thread dies sends no reading, so its entry stays until the next probe of
         // the Project starts and overwrites it; nothing reads it before then.
-        self.probe_began.remove(&project);
+        let seen = self.probe_began.remove(&project).unwrap_or(at);
         if let Some(ask) = self.asks.get_mut(&project) {
             ask.1 = true;
         }
-        self.reprobe_later(&project);
         match reading {
             Reading::CouldNotAsk {
                 cause: Cause::Held { missing, files },
                 ..
-            } => self
-                .hold(project, &missing, &files, at)
-                .into_iter()
-                .collect(),
+            } => {
+                // A Held Project is not failing, so the core is not told and cannot retry it.
+                self.reprobe_later(&project);
+                self.hold(project, &missing, &files, at)
+                    .into_iter()
+                    .collect()
+            }
             Reading::CouldNotAsk { cause, output, .. } => {
                 self.refused.remove(&project);
                 if self.failing.insert(project.clone()) {
                     self.emit(&probe_failed_event(&project, &cause, output.as_deref()));
                 }
-                Vec::new()
+                vec![Event::ProbeFailed {
+                    project,
+                    at,
+                    seen,
+                    reset: None,
+                }]
             }
             Reading::RateLimited { reset, output, .. } => {
                 if self.refused.insert(project.clone()) {
                     self.emit(&probe_rate_limited_event(&project, reset, &output));
                 }
-                Vec::new()
+                vec![Event::ProbeFailed {
+                    project,
+                    at,
+                    seen,
+                    reset: reset.and_then(|reset| on_core_clock(reset, at, SystemTime::now())),
+                }]
             }
             Reading::Counts { .. } | Reading::StateDirectory { .. } => Vec::new(),
         }
@@ -622,7 +634,8 @@ impl Edge {
         })
     }
 
-    /// Stands in for the core retrying a probe that never returned a reading (#90); no backoff.
+    /// Asks again after one base interval, for a probe the core cannot retry: a Held Project,
+    /// which is not failing, and a probe that would not spawn, which sends no reading.
     fn reprobe_later(&self, project: &str) {
         let inputs = self.inputs.clone();
         let project = project.to_string();
@@ -1145,6 +1158,15 @@ fn absolute_text(path: &Path) -> String {
         .into_owned()
 }
 
+/// `reset` on the core's clock, where `at` is `now`; `None` once it has passed, as a past reset
+/// is no wait at all.
+fn on_core_clock(reset: SystemTime, at: Duration, now: SystemTime) -> Option<Duration> {
+    reset
+        .duration_since(now)
+        .ok()
+        .and_then(|ahead| at.checked_add(ahead))
+}
+
 fn probe_failed_event(project: &str, cause: &Cause, output: Option<&Path>) -> events::Event {
     let (cause, code, signal, class, message, time_limit_seconds) = match cause {
         Cause::Exited {
@@ -1321,6 +1343,25 @@ fn note_name(note: NoteClass) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reset_ahead_is_the_same_distance_ahead_on_the_core_clock() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let at = Duration::from_secs(7);
+        assert_eq!(
+            on_core_clock(now + Duration::from_secs(30), at, now),
+            Some(Duration::from_secs(37))
+        );
+    }
+
+    #[test]
+    fn a_reset_that_has_passed_is_no_time_on_the_core_clock() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        assert_eq!(
+            on_core_clock(now - Duration::from_secs(1), Duration::from_secs(7), now),
+            None
+        );
+    }
 
     fn json_of(event: &events::Event) -> String {
         serde_json::to_string(event).unwrap()
