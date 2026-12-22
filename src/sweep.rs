@@ -120,11 +120,13 @@ impl Sweeper {
             tx,
         )?;
         thread::spawn(move || {
-            if let Ok(report) = rx.recv() {
-                let swept = swept_for(report, path);
-                // Before the send, so a core that sweeps again on a message is never refused.
-                drop(in_flight);
-                let _ = reports.send(swept);
+            for report in rx {
+                if let Some(swept) = swept_for(report, path.clone()) {
+                    // Before the send, so a core that sweeps again on a message is never refused.
+                    drop(in_flight);
+                    let _ = reports.send(swept);
+                    return;
+                }
             }
         });
         Ok(Sweep::Started)
@@ -158,9 +160,10 @@ fn skipped_logs(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn swept_for(report: Report, path: PathBuf) -> Swept {
+/// `None` for a report that is not the sweep's answer.
+fn swept_for(report: Report, path: PathBuf) -> Option<Swept> {
     let skipped_logs = skipped_logs(&path);
-    match report {
+    Some(match report {
         Report::Exited {
             project,
             code: Some(0),
@@ -201,5 +204,6 @@ fn swept_for(report: Report, path: PathBuf) -> Swept {
             output: None,
             skipped_logs: vec![],
         },
-    }
+        Report::StateDirectory { .. } => return None,
+    })
 }
