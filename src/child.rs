@@ -108,6 +108,9 @@ pub enum Message {
         slot: u32,
         event: Event,
     },
+    /// Sent by the edge to itself, never by a Child: heard after every message sent before it,
+    /// which is how the edge knows it has handled all a released Child's watcher queued.
+    Flush,
 }
 
 /// Asks a started Child to stop. Inert when nothing was started.
