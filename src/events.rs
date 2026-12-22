@@ -253,6 +253,18 @@ struct Line<'a> {
     event: &'a Event,
 }
 
+/// Why `Writer::write` did not leave the line everywhere it goes.
+#[derive(Debug)]
+pub enum WriteError {
+    /// The line could not be made, so it went nowhere.
+    Unwritable(io::Error),
+    /// The line was made; each target that refused it is `Some`.
+    Output {
+        file: Option<io::Error>,
+        stdout: Option<io::Error>,
+    },
+}
+
 /// Appends each event to the day's file under `<state root>/events/` and to `out`.
 pub struct Writer<W: Write> {
     events_dir: PathBuf,
@@ -273,26 +285,32 @@ impl<W: Write> Writer<W> {
 
     /// Writes `event` as of `at`: the line goes to the file named for `at`'s UTC date first, then
     /// to the sink; both are flushed.
-    pub fn write(&mut self, at: SystemTime, event: &Event) -> io::Result<()> {
+    pub fn write(&mut self, at: SystemTime, event: &Event) -> Result<(), WriteError> {
         let (Some(stamp), Some(date)) = (rfc3339(at), date(at)) else {
-            return Err(io::Error::new(
+            return Err(WriteError::Unwritable(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "event time is before the Unix epoch",
-            ));
+            )));
         };
         let mut line = serde_json::to_vec(&Line {
             schema: SCHEMA,
             at: stamp,
             event,
         })
-        .map_err(io::Error::other)?;
+        .map_err(|e| WriteError::Unwritable(io::Error::other(e)))?;
         line.push(b'\n');
 
         // A file that cannot be written still leaves the line on stdout.
-        let filed = self.file_line(date, &line);
-        self.out.write_all(&line)?;
-        self.out.flush()?;
-        filed
+        let file = self.file_line(date, &line).err();
+        let stdout = self
+            .out
+            .write_all(&line)
+            .and_then(|()| self.out.flush())
+            .err();
+        match (file, stdout) {
+            (None, None) => Ok(()),
+            (file, stdout) => Err(WriteError::Output { file, stdout }),
+        }
     }
 
     fn file_line(&mut self, date: String, line: &[u8]) -> io::Result<()> {

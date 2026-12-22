@@ -4,13 +4,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::child::{self, Child, Message, Stop};
 use crate::demand::{Cause, Probe, Prober, Reading};
@@ -19,8 +19,8 @@ use crate::events::{self, Writer, rfc3339};
 use crate::launch::{Host, Project};
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
-    Action, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE, ForeignClaim,
-    ForeignClaimHistory, Kind, ProjectConfig, Record, Timer,
+    Action, ChildId, Config, Core, Demand, Event, ForeignClaim, ForeignClaimHistory, Kind,
+    ProjectConfig, Record, Timer,
 };
 use crate::secrets::FileProblem;
 
@@ -46,6 +46,9 @@ struct Edge {
     revision: Option<String>,
     /// Every event goes through it, to the Events file and to stdout.
     writer: Writer<io::Stdout>,
+    /// Whether the last write to the Events file, and to stdout, failed: a target that keeps
+    /// failing is reported once, not once per event.
+    unwritable: (bool, bool),
     prober: Prober,
     abort_wait: Duration,
     base_interval: Duration,
@@ -84,7 +87,13 @@ struct Build {
 }
 
 /// Runs the program on `description` until it is asked to stop and its Children have ended.
-pub fn run(description: &Description, state_root: PathBuf) {
+pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
+    let writer = Writer::new(&state_root, io::stdout()).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("cannot make the state root {state_root:?} absolute: {e}"),
+        )
+    })?;
     let origin = Instant::now();
     let (inputs, receiver) = mpsc::channel();
     // Before anything starts, so no signal finds the default disposition and kills the program.
@@ -95,8 +104,6 @@ pub fn run(description: &Description, state_root: PathBuf) {
     forward(reading_rx, &inputs, Input::Reading);
 
     let settings = &description.host_settings;
-    let writer =
-        Writer::new(&state_root, io::stdout()).expect("cannot make the state root absolute");
     let mut edge = Edge {
         host: description.launch_host(state_root),
         projects: description
@@ -117,6 +124,7 @@ pub fn run(description: &Description, state_root: PathBuf) {
             .collect(),
         revision: description.revision.clone(),
         writer,
+        unwritable: (false, false),
         prober: Prober::new(),
         abort_wait: settings.child_abort_wait,
         base_interval: settings.probe_base_interval,
@@ -170,6 +178,7 @@ pub fn run(description: &Description, state_root: PathBuf) {
             break;
         }
     }
+    Ok(())
 }
 
 /// The write end of the pipe the signal handler pokes; -1 until `watch_for_stop` has set it up.
@@ -271,10 +280,10 @@ impl Edge {
                 let mut events = Vec::new();
                 // Before the reading, so the refill it triggers sees no Hold.
                 if self.held.remove(&project) {
-                    print_line(&format!(
-                        "hold-ended project={} cause=credentials",
-                        value(&project)
-                    ));
+                    self.emit(&events::Event::HoldEnded {
+                        project: project.clone(),
+                        cause: events::HoldEndedCause::Credentials,
+                    });
                     events.push(Event::HoldEnded {
                         project: project.clone(),
                         cause: "credentials".into(),
@@ -282,10 +291,12 @@ impl Edge {
                     });
                 }
                 // Every reading, before the core can drop it as stale.
-                print_line(&format!(
-                    "demand project={} research={research} work={work} recover={recover}",
-                    value(&project)
-                ));
+                self.emit(&events::Event::DemandChanged {
+                    project: project.clone(),
+                    research,
+                    work,
+                    recover,
+                });
                 events.push(Event::Reading {
                     project,
                     at,
@@ -352,10 +363,18 @@ impl Edge {
                 project,
                 slot,
                 issue,
+                phase,
                 record_id,
                 pass_log,
                 ..
-            }) => self.claimed(&project, slot, &issue, record_id, pass_log.as_deref()),
+            }) => self.claimed(
+                &project,
+                slot,
+                &issue,
+                phase,
+                record_id,
+                pass_log.as_deref(),
+            ),
             Input::Child(Message::Event {
                 project,
                 slot,
@@ -372,6 +391,7 @@ impl Edge {
         project: &str,
         slot: u32,
         issue: &str,
+        phase: String,
         record_id: Option<String>,
         pass_log: Option<&Path>,
     ) {
@@ -387,7 +407,7 @@ impl Edge {
             issue: issue.to_string(),
             record_id,
         });
-        self.box_started(project, slot, None, pass_log);
+        self.box_started(project, slot, Some(phase), pass_log);
     }
 
     /// A Box of the claimed issue; a Child that has claimed nothing has no issue to name.
@@ -469,11 +489,11 @@ impl Edge {
                 .into_iter()
                 .collect(),
             Reading::CouldNotAsk { cause, output, .. } => {
-                print_line(&probe_failed_line(&project, &cause, output.as_deref()));
+                self.emit(&probe_failed_event(&project, &cause, output.as_deref()));
                 Vec::new()
             }
             Reading::RateLimited { reset, output, .. } => {
-                print_line(&rate_limited_line(&project, reset, &output));
+                self.emit(&probe_rate_limited_event(&project, reset, &output));
                 Vec::new()
             }
             Reading::Counts { .. } | Reading::StateDirectory { .. } => Vec::new(),
@@ -491,7 +511,7 @@ impl Edge {
         if !self.held.insert(project.clone()) {
             return None;
         }
-        print_line(&held_line(&project, missing, files));
+        self.emit(&held_event(&project, missing, files));
         Some(Event::Held {
             project,
             cause: "credentials".into(),
@@ -525,11 +545,19 @@ impl Edge {
                 project,
                 slot,
                 issue,
+                phase,
                 record_id,
                 pass_log,
                 ..
             } => {
-                self.claimed(&project, slot, &issue, record_id, pass_log.as_deref());
+                self.claimed(
+                    &project,
+                    slot,
+                    &issue,
+                    phase,
+                    record_id,
+                    pass_log.as_deref(),
+                );
                 id(self, &project, slot)
                     .map(|child| Event::ChildClaimed { child, at })
                     .into_iter()
@@ -701,14 +729,27 @@ impl Edge {
     /// Writes `event` as of now. A failure is reported and the program goes on: the Events file
     /// is a record of what happened, not a condition of it.
     fn emit(&mut self, event: &events::Event) {
-        if let Err(e) = self.writer.write(SystemTime::now(), event) {
+        let (file, stdout) = match self.writer.write(SystemTime::now(), event) {
+            Ok(()) => (None, None),
+            Err(events::WriteError::Unwritable(e)) => {
+                eprintln!("katabatic: cannot make an event line: {e}");
+                return;
+            }
+            Err(events::WriteError::Output { file, stdout }) => (file, stdout),
+        };
+        let (was_file, was_stdout) = self.unwritable;
+        self.unwritable = (file.is_some(), stdout.is_some());
+        if let Some(e) = file.filter(|_| !was_file) {
             eprintln!("katabatic: cannot write the Events file: {e}");
+        }
+        if let Some(e) = stdout.filter(|_| !was_stdout) {
+            eprintln!("katabatic: cannot write to stdout: {e}");
         }
     }
 
     fn write_record(&mut self, record: &Record) {
-        if let Some(line) = foreign_claim_line(record) {
-            print_line(&line);
+        if let Some(event) = foreign_claim_event(record) {
+            self.emit(&event);
             return;
         }
         match record {
@@ -779,100 +820,140 @@ fn kind_name(kind: &Kind) -> &'static str {
     }
 }
 
-fn history_words(history: &ForeignClaimHistory) -> String {
-    match history {
-        ForeignClaimHistory::AlreadyInProgress => "already-in-progress".into(),
-        ForeignClaimHistory::Other {
-            stamped_at_unix: None,
-        } => "not-katabatic".into(),
-        ForeignClaimHistory::Other {
-            stamped_at_unix: Some(at),
-        } => format!("not-katabatic stamped-at={at}"),
-    }
+fn claimed_issues(claims: &[ForeignClaim]) -> Vec<events::ClaimedIssue> {
+    claims
+        .iter()
+        .map(|c| events::ClaimedIssue {
+            kind: kind_name(&c.kind).into(),
+            issue: c.issue.clone(),
+        })
+        .collect()
 }
 
-fn foreign_claim_line(record: &Record) -> Option<String> {
-    let issues = |claims: &[ForeignClaim]| {
-        let list: Vec<String> = claims
-            .iter()
-            .map(|c| format!("{}:{}", kind_name(&c.kind), c.issue))
-            .collect();
-        value(&list.join(","))
-    };
+/// The event a foreign-claim record is reported as; `None` for any other record.
+fn foreign_claim_event(record: &Record) -> Option<events::Event> {
     Some(match record {
         Record::ForeignClaimHeld {
             project,
             claims,
             history,
-        } => format!(
-            "held project={} cause={FOREIGN_CLAIM_CAUSE} issues={} history={}",
-            value(project),
-            issues(claims),
-            history_words(history)
-        ),
-        Record::ForeignClaimsChanged { project, claims } => format!(
-            "foreign-claims-changed project={} issues={}",
-            value(project),
-            issues(claims)
-        ),
-        Record::ForeignClaimEnded { project, claims } => format!(
-            "hold-ended project={} cause={FOREIGN_CLAIM_CAUSE} issues={}",
-            value(project),
-            issues(claims)
-        ),
+        } => {
+            let (history, stamped_at) = match history {
+                ForeignClaimHistory::AlreadyInProgress => ("already-in-progress", None),
+                ForeignClaimHistory::Other { stamped_at_unix } => (
+                    "not-katabatic",
+                    stamped_at_unix.and_then(|at| rfc3339(UNIX_EPOCH + Duration::from_secs(at))),
+                ),
+            };
+            events::Event::Held {
+                project: project.clone(),
+                cause: events::HeldCause::ForeignClaim {
+                    issues: claimed_issues(claims),
+                    history: history.into(),
+                    stamped_at,
+                },
+            }
+        }
+        Record::ForeignClaimsChanged { project, claims } => events::Event::ForeignClaimsChanged {
+            project: project.clone(),
+            issues: claimed_issues(claims),
+        },
+        Record::ForeignClaimEnded { project, claims } => events::Event::HoldEnded {
+            project: project.clone(),
+            cause: events::HoldEndedCause::ForeignClaim {
+                issues: claimed_issues(claims),
+            },
+        },
         _ => return None,
     })
 }
 
-fn print_line(line: &str) {
-    let mut out = io::stdout().lock();
-    let _ = writeln!(out, "{line}");
-    let _ = out.flush();
+/// A path as the Events file names it: absolute, so it still leads somewhere from any directory.
+fn absolute_text(path: &Path) -> String {
+    std::path::absolute(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
-fn probe_failed_line(project: &str, cause: &Cause, output: Option<&Path>) -> String {
-    let mut line = format!("probe-failed project={}", value(project));
-    match cause {
+fn probe_failed_event(project: &str, cause: &Cause, output: Option<&Path>) -> events::Event {
+    let (cause, code, signal, class, message, time_limit_seconds) = match cause {
         Cause::Exited {
             code,
             signal,
             error,
-        } => {
-            line.push_str(" cause=exited");
-            if let Some(code) = code {
-                line.push_str(&format!(" code={code}"));
-            }
-            if let Some(signal) = signal {
-                line.push_str(&format!(" signal={signal}"));
-            }
-            if let Some(error) = error {
-                for (key, text) in [("class", &error.class), ("message", &error.message)] {
-                    line.push_str(&format!(" {key}={}", value(&launcher_text(text))));
-                }
-            }
-        }
-        Cause::TimedOut { time_limit } => {
-            line.push_str(&format!(
-                " cause=timed-out time-limit={}s",
-                time_limit.as_secs()
-            ));
-        }
-        Cause::Undecodable => line.push_str(" cause=undecodable"),
+        } => (
+            "exited",
+            *code,
+            *signal,
+            error.as_ref().map(|e| launcher_text(&e.class)),
+            error.as_ref().map(|e| launcher_text(&e.message)),
+            None,
+        ),
+        Cause::TimedOut { time_limit } => (
+            "timed-out",
+            None,
+            None,
+            None,
+            None,
+            Some(time_limit.as_secs()),
+        ),
+        Cause::Undecodable => ("undecodable", None, None, None, None, None),
         Cause::Held { .. } => unreachable!("a Hold is taken before a failed probe is reported"),
+    };
+    events::Event::ProbeFailed {
+        project: project.into(),
+        cause: cause.into(),
+        code,
+        signal,
+        class,
+        message,
+        time_limit_seconds,
+        output: output.map(absolute_text),
     }
-    if let Some(output) = output {
-        line.push_str(&format!(" output={}", value(&output.to_string_lossy())));
-    }
-    line
 }
 
-fn rate_limited_line(project: &str, reset: Option<SystemTime>, output: &Path) -> String {
-    let mut line = format!("rate-limited project={}", value(project));
-    if let Some(reset) = reset.and_then(rfc3339) {
-        line.push_str(&format!(" reset={reset}"));
+fn probe_rate_limited_event(
+    project: &str,
+    reset: Option<SystemTime>,
+    output: &Path,
+) -> events::Event {
+    events::Event::ProbeRateLimited {
+        project: project.into(),
+        reset: reset.and_then(rfc3339),
+        output: absolute_text(output),
     }
-    line.push_str(&format!(" output={}", value(&output.to_string_lossy())));
-    line
+}
+
+/// Names, paths and line numbers only; a credential value never reaches it.
+fn held_event(
+    project: &str,
+    missing: &[Vec<String>],
+    files: &[(PathBuf, FileProblem)],
+) -> events::Event {
+    let files = files
+        .iter()
+        .map(|(path, problem)| {
+            let (problem, line) = match problem {
+                FileProblem::Absent => ("absent", None),
+                FileProblem::Unreadable => ("unreadable", None),
+                FileProblem::ReadableByOther => ("readable-by-other", None),
+                FileProblem::Malformed { line } => ("malformed", u64::try_from(*line).ok()),
+            };
+            events::CredentialFile {
+                path: absolute_text(path),
+                problem: problem.into(),
+                line,
+            }
+        })
+        .collect();
+    events::Event::Held {
+        project: project.into(),
+        cause: events::HeldCause::Credentials {
+            need: missing.to_vec(),
+            files,
+        },
+    }
 }
 
 fn end_event(child: u64, end: &child::End) -> events::Event {
@@ -946,31 +1027,6 @@ fn outcome_name(outcome: Outcome) -> &'static str {
     }
 }
 
-/// The `held` line: each unmet rule as one `need=` with its alternatives joined by `|`, then each
-/// unusable file with its problem. Names, paths and line numbers only; a value never reaches it.
-fn held_line(project: &str, missing: &[Vec<String>], files: &[(PathBuf, FileProblem)]) -> String {
-    let mut line = format!("held project={} cause=credentials", value(project));
-    for rule in missing {
-        let names: Vec<String> = rule.iter().map(|name| value(name)).collect();
-        line.push_str(&format!(" need={}", names.join("|")));
-    }
-    for (path, problem) in files {
-        line.push_str(&format!(
-            " file={} problem=",
-            value(&path.to_string_lossy())
-        ));
-        match problem {
-            FileProblem::Absent => line.push_str("absent"),
-            FileProblem::Unreadable => line.push_str("unreadable"),
-            FileProblem::ReadableByOther => line.push_str("readable-by-other"),
-            FileProblem::Malformed { line: number } => {
-                line.push_str(&format!("malformed line={number}"));
-            }
-        }
-    }
-    line
-}
-
 fn note_name(note: NoteClass) -> &'static str {
     match note {
         NoteClass::BudgetExhausted => "budget-exhausted",
@@ -978,28 +1034,16 @@ fn note_name(note: NoteClass) -> &'static str {
     }
 }
 
-/// A value for a `key=value` line: bare when a reader splitting on whitespace and `=` would get it
-/// back whole, otherwise a JSON string. Launcher and filesystem text can hold anything, and an
-/// unescaped newline would forge a line.
-fn value(text: &str) -> String {
-    let bare = !text.is_empty()
-        && !text
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '=');
-    if bare {
-        text.to_string()
-    } else {
-        serde_json::to_string(text).unwrap_or_else(|_| String::from("\"\""))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::UNIX_EPOCH;
 
-    fn held_with(history: ForeignClaimHistory) -> Option<String> {
-        foreign_claim_line(&Record::ForeignClaimHeld {
+    fn json_of(event: &events::Event) -> String {
+        serde_json::to_string(event).unwrap()
+    }
+
+    fn held_with(history: ForeignClaimHistory) -> Option<events::Event> {
+        foreign_claim_event(&Record::ForeignClaimHeld {
             project: "demo".into(),
             claims: vec![ForeignClaim {
                 issue: "8".into(),
@@ -1012,38 +1056,39 @@ mod tests {
     #[test]
     fn a_hold_with_another_history_and_no_stamp_has_no_stamp_time() {
         assert_eq!(
-            held_with(ForeignClaimHistory::Other {
-                stamped_at_unix: None
-            }),
-            Some(
-                "held project=demo cause=foreign-claim issues=work:8 history=not-katabatic".into()
-            )
+            json_of(
+                &held_with(ForeignClaimHistory::Other {
+                    stamped_at_unix: None
+                })
+                .unwrap()
+            ),
+            r#"{"event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"not-katabatic"}"#
         );
     }
 
     #[test]
     fn a_hold_with_another_history_gives_the_stamp_time_when_there_is_one() {
         assert_eq!(
-            held_with(ForeignClaimHistory::Other {
-                stamped_at_unix: Some(1_700_000_000)
-            }),
-            Some("held project=demo cause=foreign-claim issues=work:8 history=not-katabatic stamped-at=1700000000".into())
+            json_of(
+                &held_with(ForeignClaimHistory::Other {
+                    stamped_at_unix: Some(1_700_000_000)
+                })
+                .unwrap()
+            ),
+            r#"{"event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"not-katabatic","stampedAt":"2023-11-14T22:13:20Z"}"#
         );
     }
 
     #[test]
     fn a_hold_begun_in_a_fresh_state_directory_says_it_was_already_in_progress() {
         assert_eq!(
-            held_with(ForeignClaimHistory::AlreadyInProgress),
-            Some(
-                "held project=demo cause=foreign-claim issues=work:8 history=already-in-progress"
-                    .into()
-            )
+            json_of(&held_with(ForeignClaimHistory::AlreadyInProgress).unwrap()),
+            r#"{"event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"already-in-progress"}"#
         );
     }
 
     #[test]
-    fn a_foreign_claim_record_is_written_as_a_hold_a_change_or_a_hold_ended() {
+    fn a_foreign_claim_change_and_end_name_every_issue_with_its_kind() {
         let claims = vec![
             ForeignClaim {
                 issue: "7".into(),
@@ -1054,111 +1099,104 @@ mod tests {
                 kind: Kind::Work,
             },
         ];
-        let line = |record| foreign_claim_line(&record);
-        let project = || "demo".to_string();
-        let issues = "issues=research:7,work:9";
-        let held = Record::ForeignClaimHeld {
-            project: project(),
-            claims: claims.clone(),
-            history: ForeignClaimHistory::Other {
-                stamped_at_unix: None,
-            },
-        };
         let changed = Record::ForeignClaimsChanged {
-            project: project(),
+            project: "demo".into(),
             claims: claims.clone(),
         };
         let ended = Record::ForeignClaimEnded {
-            project: project(),
+            project: "demo".into(),
             claims,
         };
         assert_eq!(
-            line(held),
-            Some(format!(
-                "held project=demo cause=foreign-claim {issues} history=not-katabatic"
-            ))
+            json_of(&foreign_claim_event(&changed).unwrap()),
+            r#"{"event":"foreign-claims-changed","project":"demo","issues":[{"kind":"research","issue":"7"},{"kind":"work","issue":"9"}]}"#
         );
         assert_eq!(
-            line(changed),
-            Some(format!("foreign-claims-changed project=demo {issues}"))
+            json_of(&foreign_claim_event(&ended).unwrap()),
+            r#"{"event":"hold-ended","project":"demo","cause":"foreign-claim","issues":[{"kind":"research","issue":"7"},{"kind":"work","issue":"9"}]}"#
         );
         assert_eq!(
-            line(ended),
-            Some(format!(
-                "hold-ended project=demo cause=foreign-claim {issues}"
-            ))
+            foreign_claim_event(&Record::TurnExpired { child: ChildId(1) }),
+            None
         );
-        assert_eq!(line(Record::TurnExpired { child: ChildId(1) }), None);
     }
 
     #[test]
-    fn a_value_is_bare_unless_it_could_be_misread_in_a_line() {
-        assert_eq!(value("demo"), "demo");
-        assert_eq!(
-            value("/state/demo/katabatic-demand-1-0.log"),
-            "/state/demo/katabatic-demand-1-0.log"
+    fn a_credential_hold_names_rules_files_and_a_line_number_only() {
+        let event = held_event(
+            "demo",
+            &[vec!["A".into(), "B".into()], vec!["C".into()]],
+            &[
+                (
+                    PathBuf::from("/s/secrets"),
+                    FileProblem::Malformed { line: 2 },
+                ),
+                (PathBuf::from("/s/other"), FileProblem::Absent),
+            ],
         );
-        assert_eq!(value(""), r#""""#);
-        assert_eq!(value("a b"), r#""a b""#);
-        assert_eq!(value("a=b"), r#""a=b""#);
-        assert_eq!(value(r#"a"b"#), r#""a\"b""#);
-        assert_eq!(value("a\nb"), r#""a\nb""#);
-        assert!(value("a\u{85}b").starts_with('"'));
-        assert!(value("a\u{a0}b").starts_with('"'));
+        assert_eq!(
+            json_of(&event),
+            r#"{"event":"held","project":"demo","cause":"credentials","need":[["A","B"],["C"]],"files":[{"path":"/s/secrets","problem":"malformed","line":2},{"path":"/s/other","problem":"absent"}]}"#
+        );
     }
 
     #[test]
     fn a_probe_that_timed_out_names_its_time_limit() {
+        let event = probe_failed_event(
+            "demo",
+            &Cause::TimedOut {
+                time_limit: Duration::from_secs(90),
+            },
+            None,
+        );
         assert_eq!(
-            probe_failed_line(
-                "demo",
-                &Cause::TimedOut {
-                    time_limit: Duration::from_secs(90)
-                },
-                None
-            ),
-            "probe-failed project=demo cause=timed-out time-limit=90s"
+            json_of(&event),
+            r#"{"event":"probe-failed","project":"demo","cause":"timed-out","timeLimitSeconds":90}"#
         );
     }
 
     #[test]
     fn a_probe_with_an_undecodable_answer_names_no_code_or_limit() {
         assert_eq!(
-            probe_failed_line("demo", &Cause::Undecodable, None),
-            "probe-failed project=demo cause=undecodable"
+            json_of(&probe_failed_event("demo", &Cause::Undecodable, None)),
+            r#"{"event":"probe-failed","project":"demo","cause":"undecodable"}"#
         );
     }
 
     #[test]
-    fn a_probe_killed_by_a_signal_names_the_signal_before_the_output() {
+    fn a_probe_killed_by_a_signal_names_the_signal_and_the_output() {
+        let event = probe_failed_event(
+            "demo",
+            &Cause::Exited {
+                code: None,
+                signal: Some(9),
+                error: None,
+            },
+            Some(Path::new("/state/demo/probe.log")),
+        );
         assert_eq!(
-            probe_failed_line(
-                "demo",
-                &Cause::Exited {
-                    code: None,
-                    signal: Some(9),
-                    error: None
-                },
-                Some(Path::new("/state/demo/probe.log"))
-            ),
-            "probe-failed project=demo cause=exited signal=9 output=/state/demo/probe.log"
+            json_of(&event),
+            r#"{"event":"probe-failed","project":"demo","cause":"exited","signal":9,"output":"/state/demo/probe.log"}"#
         );
     }
 
     #[test]
     fn a_rate_limit_without_a_reset_names_only_the_output() {
+        let event = probe_rate_limited_event("demo", None, Path::new("/state/demo/probe.log"));
         assert_eq!(
-            rate_limited_line("demo", None, Path::new("/state/demo/probe.log")),
-            "rate-limited project=demo output=/state/demo/probe.log"
+            json_of(&event),
+            r#"{"event":"probe-rate-limited","project":"demo","output":"/state/demo/probe.log"}"#
         );
     }
 
     #[test]
     fn a_rate_limit_with_a_reset_names_it_before_the_output() {
         let reset = UNIX_EPOCH + Duration::from_secs(1_782_036_000);
+        let event =
+            probe_rate_limited_event("demo", Some(reset), Path::new("/state/demo/probe.log"));
         assert_eq!(
-            rate_limited_line("demo", Some(reset), Path::new("/state/demo/probe.log")),
-            "rate-limited project=demo reset=2026-06-21T10:00:00Z output=/state/demo/probe.log"
+            json_of(&event),
+            r#"{"event":"probe-rate-limited","project":"demo","reset":"2026-06-21T10:00:00Z","output":"/state/demo/probe.log"}"#
         );
     }
 
