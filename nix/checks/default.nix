@@ -4017,6 +4017,50 @@ in
     pkgs.writeText "podman-runtime-on-darwin-evaluates" (
       builtins.unsafeDiscardStringContext darwin.drvPath
     );
+
+  # The same Configuration flake, evaluated for each host with a Runtime that
+  # host can run. Katabatic has no Runtime program for Darwin yet, so the
+  # Project stays listed but disabled there.
+  configuration-evaluates-for-linux-and-macos =
+    let
+      flake = {
+        packages = builtins.listToAttrs (
+          map
+            (host: {
+              name = host.system;
+              value.default = self.lib.mkConfiguration {
+                inherit (host) system runtime;
+                pool.size = 2;
+                git = {
+                  name = "Test Operator";
+                  email = "operator@example.invalid";
+                };
+                projects.demo = {
+                  flake = mkDemo { };
+                  inherit (host) enabled;
+                };
+              };
+            })
+            [
+              {
+                inherit system;
+                runtime = "bwrap";
+                enabled = true;
+              }
+              {
+                system = "aarch64-darwin";
+                runtime = "podman";
+                enabled = false;
+              }
+            ]
+        );
+      };
+    in
+    pkgs.writeText "configuration-evaluates-for-linux-and-macos" (
+      builtins.unsafeDiscardStringContext (
+        flake.packages.${system}.default.drvPath + "\n" + flake.packages.aarch64-darwin.default.drvPath
+      )
+    );
 }
 // import ./home-manager.nix { inherit self pkgs home-manager; }
 // builtins.mapAttrs (name: case: evalFails ({ inherit name; } // case)) failures
