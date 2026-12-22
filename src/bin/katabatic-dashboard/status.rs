@@ -2,6 +2,7 @@
 //! ignores the rest, so a writer that adds a field does not break it; it does not use the
 //! writer's types, so the file stays the only contract between them.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -36,6 +37,8 @@ pub struct Status {
     pub pool: Pool,
     #[serde(default)]
     pub children: Vec<Child>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
 }
 
 #[derive(Deserialize, Default)]
@@ -82,6 +85,89 @@ pub struct Child {
     pub kind: String,
     #[serde(default)]
     pub issue: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub name: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// Kept as written: a cause added later is shown by its name, not refused.
+    #[serde(default)]
+    pub held: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub probe_failed: bool,
+    #[serde(default)]
+    pub probe_interval_seconds: Option<u64>,
+    #[serde(default)]
+    pub sweep_failing: bool,
+    #[serde(default)]
+    pub last_sweep: Option<LastSweep>,
+    #[serde(default)]
+    pub backing_off: Option<BackingOff>,
+    #[serde(default)]
+    pub running: u64,
+    #[serde(default)]
+    pub older_build_children: Vec<OlderBuildChild>,
+    #[serde(default)]
+    pub demand: BTreeMap<String, Demand>,
+    #[serde(default)]
+    pub external_blockers: Vec<ExternalBlocker>,
+    #[serde(default)]
+    pub held_on_route: u64,
+    #[serde(default)]
+    pub pin: Option<String>,
+    #[serde(default)]
+    pub spindrift_version: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct LastSweep {
+    #[serde(default)]
+    pub ended: String,
+    #[serde(default)]
+    pub succeeded: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackingOff {
+    #[serde(default)]
+    pub failures: u64,
+    #[serde(default)]
+    pub next_trial: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct OlderBuildChild {
+    pub child: u64,
+    #[serde(default)]
+    pub build: String,
+}
+
+#[derive(Deserialize)]
+pub struct Demand {
+    #[serde(default)]
+    pub count: Option<u64>,
+    #[serde(default)]
+    pub asked: String,
+    #[serde(default)]
+    pub failed: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ExternalBlocker {
+    #[serde(default)]
+    pub issue: String,
+    #[serde(default)]
+    pub blocker: String,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 pub fn read(state_root: &Path) -> Reading {

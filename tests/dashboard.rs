@@ -349,14 +349,18 @@ fn body_of(response: &str) -> &str {
     response.split_once("\r\n\r\n").unwrap().1
 }
 
-/// Serves `status` as the State root's status file and returns the page at `/`.
-fn root_page_for(status: &std::path::Path) -> String {
+/// Serves `status` as the State root's status file and returns the page at `path`.
+fn page_for(status: &std::path::Path, path: &str) -> String {
     let root = scratch("status");
     fs::copy(status, root.join("status.json")).unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/");
+    let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
+}
+
+fn root_page_for(status: &std::path::Path) -> String {
+    page_for(status, "/")
 }
 
 fn assert_renders_pool_and_slots(status: &std::path::Path) {
@@ -368,6 +372,22 @@ fn assert_renders_pool_and_slots(status: &std::path::Path) {
         page.contains(&format!("Pool size: {}", pool["size"])),
         "{status:?}: {page}"
     );
+    let spindrift = document["katabatic"]["spindriftVersion"].as_str().unwrap();
+    assert!(
+        page.contains(&format!("Spindrift {spindrift}.")),
+        "{status:?}: {page}"
+    );
+    match pool["startingTurn"].as_object() {
+        Some(turn) => assert!(
+            page.contains(&format!(
+                "Starting a turn: Child {} since {}",
+                turn["child"],
+                turn["since"].as_str().unwrap()
+            )),
+            "{status:?}: {page}"
+        ),
+        None => assert!(!page.contains("Starting a turn"), "{status:?}: {page}"),
+    }
     for slot in pool["slots"].as_array().unwrap() {
         if let Some(project) = slot["project"].as_str() {
             assert!(
@@ -381,6 +401,27 @@ fn assert_renders_pool_and_slots(status: &std::path::Path) {
                 "{status:?}: {page}"
             );
         }
+        // The Kind and Issue cells come from the Child occupying the Slot.
+        let child = document["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|child| !slot["child"].is_null() && child["child"] == slot["child"]);
+        let row = format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            slot["slot"],
+            slot["state"].as_str().unwrap(),
+            slot["project"].as_str().unwrap_or(""),
+            slot["child"]
+                .as_u64()
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+            child.and_then(|child| child["kind"].as_str()).unwrap_or(""),
+            child
+                .and_then(|child| child["issue"].as_str())
+                .unwrap_or(""),
+        );
+        assert!(page.contains(&row), "{status:?}: {row}: {page}");
     }
     assert!(!page.contains(NOT_BUILT_FOR), "{status:?}: {page}");
 }
@@ -403,6 +444,24 @@ fn a_missing_status_file_is_said_so_with_a_200() {
     let response = dashboard.get("/");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.contains("No status file"), "{response}");
+}
+
+#[test]
+fn every_committed_status_command_fixture_decodes_and_renders() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/status-command");
+    let mut seen = 0;
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let document: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(document["schema"], 1, "{path:?}");
+        let member = scratch("status-command").join("member.json");
+        fs::write(&member, serde_json::to_string(&document["status"]).unwrap()).unwrap();
+        assert_renders_pool_and_slots(&member);
+        assert_renders_a_row_per_project(&member);
+        seen += 1;
+    }
+    assert!(seen > 0);
 }
 
 #[test]
@@ -449,4 +508,339 @@ fn malformed_json_is_shown_raw_and_escaped() {
         "{response}"
     );
     assert!(!response.contains("<script>"), "{response}");
+}
+
+/// The cells of a rendered Project row, in column order.
+fn cells_of(row: &str) -> Vec<&str> {
+    row.split("<td>")
+        .skip(1)
+        .map(|cell| cell.strip_suffix("</td>").unwrap_or(cell))
+        .collect()
+}
+
+fn strings_of(value: &serde_json::Value) -> Vec<&str> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| item.as_str().unwrap())
+        .collect()
+}
+
+/// The Held cell the status document's own causes call for.
+fn expected_held(held: &serde_json::Value) -> String {
+    let mut causes = Vec::new();
+    for cause in held.as_array().into_iter().flatten() {
+        let name = cause["cause"].as_str().unwrap();
+        let mut text = name.to_string();
+        match name {
+            "credentials" => {
+                let need: Vec<String> = cause["need"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|alternative| strings_of(alternative).join(" + "))
+                    .collect();
+                text.push_str(&format!(": needs {}", need.join(" or ")));
+                for file in cause["files"].as_array().into_iter().flatten() {
+                    text.push_str(&format!(
+                        "; {} {}",
+                        file["path"].as_str().unwrap(),
+                        file["problem"].as_str().unwrap()
+                    ));
+                    if let Some(line) = file["line"].as_u64() {
+                        text.push_str(&format!(" at line {line}"));
+                    }
+                }
+            }
+            "foreign-claim" => {
+                let issues: Vec<String> = cause["issues"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|claimed| {
+                        format!(
+                            "{} {}",
+                            claimed["kind"].as_str().unwrap(),
+                            claimed["issue"].as_str().unwrap()
+                        )
+                    })
+                    .collect();
+                text.push_str(&format!(": {}", issues.join(", ")));
+                if let Some(history) = cause["history"].as_str() {
+                    text.push_str(&format!(" ({history})"));
+                }
+                if let Some(at) = cause["stampedAt"].as_str() {
+                    text.push_str(&format!(", stamped {at}"));
+                }
+            }
+            _ => {}
+        }
+        causes.push(text);
+    }
+    causes.join("<br>")
+}
+
+/// Every column of a Project's row, worked out from the status document's own values.
+fn expected_cells(project: &serde_json::Value) -> Vec<String> {
+    let state = |failing: &serde_json::Value| if failing == true { "failing" } else { "ok" };
+    let probe = format!(
+        "{}{}",
+        state(&project["probeFailed"]),
+        project["probeIntervalSeconds"]
+            .as_u64()
+            .map_or(String::new(), |seconds| format!(", every {seconds}s"))
+    );
+    let sweep = match project["lastSweep"].as_object() {
+        Some(last) => format!(
+            "{}; last ended {}, {}",
+            state(&project["sweepFailing"]),
+            last["ended"].as_str().unwrap(),
+            if last["succeeded"] == true {
+                "succeeded"
+            } else {
+                "failed"
+            }
+        ),
+        None => format!("{}; none yet", state(&project["sweepFailing"])),
+    };
+    let backing = match project["backingOff"].as_object() {
+        Some(backing) => format!(
+            "{} failures; {}",
+            backing["failures"],
+            backing["nextTrial"].as_str().map_or_else(
+                || "a Trial Child is running".to_string(),
+                |at| format!("next trial {at}")
+            )
+        ),
+        None => String::new(),
+    };
+    let older: Vec<String> = project["olderBuildChildren"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| {
+            format!(
+                "Child {}: {}",
+                child["child"],
+                child["build"].as_str().unwrap()
+            )
+        })
+        .collect();
+    let demand: Vec<String> = project["demand"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(kind, demand)| {
+            let count = if demand["failed"] == true {
+                "failed".to_string()
+            } else if let Some(count) = demand["count"].as_u64() {
+                count.to_string()
+            } else {
+                "unknown".to_string()
+            };
+            format!(
+                "{kind}: {count}, asked {}",
+                demand["asked"].as_str().unwrap()
+            )
+        })
+        .collect();
+    let blockers: Vec<String> = project["externalBlockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|blocker| {
+            let mut text = format!(
+                "{} -> {}",
+                blocker["issue"].as_str().unwrap(),
+                blocker["blocker"].as_str().unwrap()
+            );
+            if let Some(owner) = blocker["project"].as_str() {
+                text.push_str(&format!(" ({owner})"));
+            }
+            text.push_str(&format!(", {}", blocker["state"].as_str().unwrap()));
+            if let Some(error) = blocker["error"].as_str() {
+                text.push_str(&format!(": {error}"));
+            }
+            text
+        })
+        .collect();
+    vec![
+        project["name"].as_str().unwrap().to_string(),
+        match project["enabled"].as_bool() {
+            Some(true) => "enabled".to_string(),
+            Some(false) => "disabled".to_string(),
+            None => String::new(),
+        },
+        expected_held(&project["held"]),
+        probe,
+        sweep,
+        backing,
+        project["running"].to_string(),
+        older.join("<br>"),
+        demand.join("<br>"),
+        blockers.join("<br>"),
+        project["heldOnRoute"].to_string(),
+        project["pin"].as_str().unwrap_or("").to_string(),
+        project["spindriftVersion"]
+            .as_str()
+            .unwrap_or("")
+            .to_string(),
+    ]
+}
+
+fn assert_renders_a_row_per_project(status: &std::path::Path) {
+    const ROW: &str = "<tr class=\"project\">";
+    let page = page_for(status, "/projects");
+    let document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(status).unwrap()).unwrap();
+    let projects = document["projects"].as_array().unwrap();
+    assert_eq!(
+        page.matches(ROW).count(),
+        projects.len(),
+        "{status:?}: {page}"
+    );
+    for project in projects {
+        let name = project["name"].as_str().unwrap();
+        let row = page
+            .split(ROW)
+            .skip(1)
+            .find(|row| row.contains(&format!("<td>{name}</td>")))
+            .unwrap_or_else(|| panic!("{status:?}: no row for {name}: {page}"));
+        let row = row.split("</tr>").next().unwrap();
+        assert_eq!(
+            cells_of(row),
+            expected_cells(project),
+            "{status:?}: {name}: {row}"
+        );
+    }
+    assert!(!page.contains(NOT_BUILT_FOR), "{status:?}: {page}");
+}
+
+#[test]
+fn every_committed_status_fixture_renders_a_row_per_project() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/status");
+    let mut seen = 0;
+    for entry in fs::read_dir(dir).unwrap() {
+        assert_renders_a_row_per_project(&entry.unwrap().path());
+        seen += 1;
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn project_rows_show_the_branches_the_committed_fixtures_do_not_reach() {
+    let document = serde_json::json!({
+        "schema": 1,
+        "at": "2026-01-02T03:04:05Z",
+        "katabatic": {"spindriftVersion": "1.4.2"},
+        "pool": {"size": 1, "slots": []},
+        "children": [],
+        "leftovers": [],
+        "projects": [
+            {
+                "name": "claimed",
+                "held": [
+                    {
+                        "cause": "foreign-claim",
+                        "issues": [
+                            {"kind": "work", "issue": "7"},
+                            {"kind": "research", "issue": "9"}
+                        ],
+                        "history": "relabelled twice",
+                        "stampedAt": "2026-01-02T03:00:00Z"
+                    },
+                    {
+                        "cause": "credentials",
+                        "need": [["A_KEY", "B_KEY"], ["C_TOKEN"]],
+                        "files": [
+                            {"path": "/etc/a.env", "problem": "unparsable", "line": 12},
+                            {"path": "/etc/b.env", "problem": "absent"}
+                        ]
+                    }
+                ],
+                "probeFailed": true,
+                "sweepFailing": false,
+                "lastSweep": {"ended": "2026-01-02T03:03:30Z", "succeeded": false},
+                "backingOff": {"failures": 1, "nextTrial": null},
+                "running": 1,
+                "olderBuildChildren": [{"child": 4, "slot": 0, "build": "/nix/store/x-1.0"}],
+                "demand": {
+                    "recover": {"count": null, "asked": "2026-01-02T03:04:00Z", "failed": false},
+                    "work": {"count": 4, "asked": "2026-01-02T03:04:00Z", "failed": true}
+                },
+                "externalBlockers": [],
+                "heldOnRoute": 2,
+                "pin": "abc123",
+                "spindriftVersion": "9.9.9"
+            }
+        ]
+    });
+    let root = scratch("project-branches");
+    let status = root.join("input.json");
+    fs::write(&status, document.to_string()).unwrap();
+    assert_renders_a_row_per_project(&status);
+    let page = page_for(&status, "/projects");
+    for fragment in [
+        "<td>foreign-claim: work 7, research 9 (relabelled twice), stamped 2026-01-02T03:00:00Z\
+         <br>credentials: needs A_KEY + B_KEY or C_TOKEN; /etc/a.env unparsable at line 12; \
+         /etc/b.env absent</td>",
+        "<td>failing</td><td>ok; last ended 2026-01-02T03:03:30Z, failed</td>",
+        "<td>1 failures; a Trial Child is running</td>",
+        "<td>Child 4: /nix/store/x-1.0</td>",
+        "<td>recover: unknown, asked 2026-01-02T03:04:00Z<br>work: failed, asked 2026-01-02T03:04:00Z</td>",
+        "<td>2</td><td>abc123</td><td>9.9.9</td>",
+    ] {
+        assert!(page.contains(fragment), "{fragment}: {page}");
+    }
+}
+
+#[test]
+fn unknown_fields_and_held_causes_do_not_stop_the_project_rows() {
+    let fixture = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/dashboard/unknown-field/status.json"
+    ));
+    let text = fs::read_to_string(fixture).unwrap();
+    assert!(text.contains("futureProjectField"));
+    assert!(text.contains("sleeping-on-it"));
+    assert_renders_a_row_per_project(fixture);
+    let page = page_for(fixture, "/projects");
+    assert!(page.contains("sleeping-on-it"), "{page}");
+}
+
+#[test]
+fn a_status_file_with_another_marker_is_shown_raw_on_projects_too() {
+    let fixture = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/dashboard/unknown-marker/status.json"
+    ));
+    let page = page_for(fixture, "/projects");
+    assert!(page.contains(NOT_BUILT_FOR), "{page}");
+    assert!(
+        page.contains("&lt;b&gt;raw &amp; unescaped&lt;/b&gt;"),
+        "{page}"
+    );
+    assert!(!page.contains("<b>raw"), "{page}");
+    assert!(!page.contains("<table>"), "{page}");
+}
+
+#[test]
+fn project_names_and_blocker_errors_are_escaped() {
+    let root = scratch("escape");
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/status/status.json"
+    );
+    let text = fs::read_to_string(fixture)
+        .unwrap()
+        .replace("\"name\": \"quiet\"", "\"name\": \"<i>quiet</i>\"")
+        .replace("could not read the issue", "<script>x</script>");
+    fs::write(root.join("status.json"), text).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = dashboard.get("/projects");
+    assert!(page.contains("&lt;i&gt;quiet&lt;/i&gt;"), "{page}");
+    assert!(page.contains("&lt;script&gt;x&lt;/script&gt;"), "{page}");
+    assert!(!page.contains("<script>"), "{page}");
+    assert!(!page.contains("<i>"), "{page}");
 }
