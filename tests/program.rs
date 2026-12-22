@@ -1626,6 +1626,7 @@ fn a_restart_drains_then_aborts_a_child_left_running_and_starts_nothing_until_it
 #[test]
 fn a_child_that_outlasts_the_abort_wait_keeps_its_slot_untouched_until_it_is_gone() {
     let (first, child) = leave_a_child_behind("left-stubborn", Signals::Ignored, 1);
+    let left_by = first.root.canonicalize().unwrap();
     let mut second = Build {
         pool: 1,
         work_demand: 3,
@@ -1663,6 +1664,20 @@ fn a_child_that_outlasts_the_abort_wait_keeps_its_slot_untouched_until_it_is_gon
     assert_eq!(held["state"], "busy", "{status}");
     assert_eq!(held["project"], "demo", "{status}");
     assert_eq!(held["child"], leftover["child"], "{status}");
+    assert_eq!(
+        status["projects"][0]["olderBuildChildren"],
+        json!([{
+            "child": leftover["child"],
+            "slot": leftover["slot"],
+            "build": left_by.to_str().unwrap(),
+        }]),
+        "{status}"
+    );
+    assert_ne!(
+        status["katabatic"]["build"],
+        json!(left_by.to_str().unwrap()),
+        "{status}"
+    );
 
     // One check interval (1s) plus the time to start a Child.
     let bound = Duration::from_secs(1) + Duration::from_secs(1);
@@ -1677,7 +1692,12 @@ fn a_child_that_outlasts_the_abort_wait_keeps_its_slot_untouched_until_it_is_gon
     assert_eq!(ended.len(), 1, "{:?}", second.event_lines());
     assert_eq!(ended[0]["project"], "demo");
     assert_eq!(ended[0]["issue"], "1");
-    second.wait_for_status("the leftover gone", |s| s["leftovers"] == json!([]));
+    let gone = second.wait_for_status("the leftover gone", |s| s["leftovers"] == json!([]));
+    assert_eq!(
+        gone["projects"][0]["olderBuildChildren"],
+        json!([]),
+        "{gone}"
+    );
 
     let signals: Vec<String> = first
         .log()
@@ -4749,6 +4769,67 @@ fn a_program_replaces_itself_mid_issue_and_the_new_program_ends_the_child_that_c
     let signals = fs::read_to_string(run.root.join("signals")).unwrap();
     assert_eq!(signals, "", "the Child was asked to stop");
     assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn the_status_file_names_the_older_build_of_a_child_that_crossed_until_it_ends() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("status-older-build");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    run.wait_for_event("child-claimed");
+    let before = run.wait_for_status("the first Child", |s| {
+        s["children"].as_array().is_some_and(|c| c.len() == 1)
+    });
+    let old = before["katabatic"]["build"].clone();
+    let first = before["children"][0].clone();
+    assert_eq!(
+        before["projects"][0]["olderBuildChildren"],
+        json!([]),
+        "{before}"
+    );
+    let next = Build {
+        pool: 2,
+        work_demand: 2,
+        dispatch: Some(json!({ "STAND_IN_WAIT_FOR": "@ROOT@/release" })),
+        ..Build::default()
+    }
+    .lay_down("status-older-build-next");
+    apply(&run.state_root, &next);
+
+    run.wait_for_event("replaced");
+    let status = run.wait_for_status("both Children", |s| {
+        s["children"].as_array().is_some_and(|c| c.len() == 2)
+    });
+
+    let project = &status["projects"][0];
+    assert_eq!(project["running"], json!(2), "{status}");
+    assert_eq!(
+        project["olderBuildChildren"],
+        json!([{ "child": first["child"], "slot": first["slot"], "build": old }]),
+        "{status}"
+    );
+    assert_ne!(status["katabatic"]["build"], old, "{status}");
+
+    fs::write(run.root.join("release"), "").unwrap();
+    run.wait_for_event("child-ended");
+    let status = run.wait_for_status("no older Child", |s| {
+        s["projects"][0]["olderBuildChildren"] == json!([])
+    });
+    assert_eq!(status["projects"][0]["running"], json!(1), "{status}");
     drop(run);
     fs::remove_dir_all(next).unwrap();
 }

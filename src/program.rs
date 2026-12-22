@@ -138,8 +138,9 @@ struct Edge {
     box_builds_running: usize,
     /// Leftover Children handed to the core and not yet gone, by the core's id for each: record
     /// ids restart in every Katabatic, so two can share one. A replacement skips the settle that
-    /// finds them again, so the new build would run its Children beside them uncounted.
-    leftovers: HashMap<ChildId, status::LeftoverStatus>,
+    /// finds them again, so the new build would run its Children beside them uncounted. Each comes
+    /// with the build its record names.
+    leftovers: HashMap<ChildId, (status::LeftoverStatus, PathBuf)>,
     /// The build of each Child this program holds a record file for, by that file: live Children,
     /// those taken up across a Handoff, leftovers being watched, and a Child that did not stop,
     /// whose record stays. Removed only where the record is.
@@ -496,13 +497,16 @@ pub fn run(
     for (handed, (file, record)) in handed.iter().zip(survivors) {
         edge.leftovers.insert(
             handed.child,
-            status::LeftoverStatus {
-                child: record.id,
-                project: record.project.clone(),
-                slot: handed.slot as u64,
-                issue: record.issue.clone(),
-                state: status::LeftoverState::AskedToStop,
-            },
+            (
+                status::LeftoverStatus {
+                    child: record.id,
+                    project: record.project.clone(),
+                    slot: handed.slot as u64,
+                    issue: record.issue.clone(),
+                    state: status::LeftoverState::AskedToStop,
+                },
+                record.build.clone(),
+            ),
         );
         watch_a_leftover(
             handed.child,
@@ -2071,7 +2075,10 @@ impl Edge {
                     .find(|((_, held), _)| u64::from(*held) == slot)
                     .map(|((project, _), live)| (project, live.child.0))
                     .or_else(|| {
-                        let left = self.leftovers.values().find(|left| left.slot == slot)?;
+                        let (left, _) = self
+                            .leftovers
+                            .values()
+                            .find(|(left, _)| left.slot == slot)?;
                         Some((&left.project, left.child))
                     });
                 status::Slot {
@@ -2107,6 +2114,7 @@ impl Edge {
             };
             (applied, replacement)
         };
+        let applied_build = PathBuf::from(&applied.build);
         status::Status {
             katabatic: status::Katabatic {
                 spindrift_version: self.spindrift_version.clone(),
@@ -2139,7 +2147,11 @@ impl Edge {
                 })
                 .collect(),
             leftovers: {
-                let mut left: Vec<_> = self.leftovers.values().cloned().collect();
+                let mut left: Vec<_> = self
+                    .leftovers
+                    .values()
+                    .map(|(left, _)| left.clone())
+                    .collect();
                 left.sort_by_key(|left| (left.slot, left.child));
                 left
             },
@@ -2156,7 +2168,7 @@ impl Edge {
                         probe_failed: self.failing.contains(name),
                         sweep_failing: core.status(name).is_some_and(|s| s.sweep_failing),
                         running: running as u64,
-                        older_build_children: Vec::new(),
+                        older_build_children: self.older_build_children(name, &applied_build),
                         demand: self.demand_readings(name),
                         external_blockers: self.blockers.get(name).cloned().unwrap_or_default(),
                         held_on_route: self.held_on_route.get(name).copied().unwrap_or(0),
@@ -2166,6 +2178,36 @@ impl Edge {
                 })
                 .collect(),
         }
+    }
+
+    /// The Project's Children, live or leftover, whose record names a build other than
+    /// `applied`, by Slot and then id. Both are in the form `main` gives `Record.build`.
+    fn older_build_children(&self, name: &str, applied: &Path) -> Vec<status::OlderBuildChild> {
+        let live = self
+            .live
+            .iter()
+            .filter(|((project, _), _)| project == name)
+            .map(|((_, slot), live)| {
+                // Without a record the Child was started by this build.
+                let build = live.record.as_ref().map_or(&self.build, |r| &r.build);
+                (live.child.0, u64::from(*slot), build)
+            });
+        let left = self
+            .leftovers
+            .values()
+            .filter(|(left, _)| left.project == name)
+            .map(|(left, build)| (left.child, left.slot, build));
+        let mut older: Vec<_> = live
+            .chain(left)
+            .filter(|(_, _, build)| build.as_path() != applied)
+            .map(|(child, slot, build)| status::OlderBuildChild {
+                child,
+                slot,
+                build: build.to_string_lossy().into_owned(),
+            })
+            .collect();
+        older.sort_by_key(|older| (older.slot, older.child));
+        older
     }
 
     /// What the Project's latest ask and the counts of its last answer say, per kind; empty
