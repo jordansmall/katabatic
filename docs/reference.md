@@ -589,7 +589,8 @@ and their claims do not reset it, and neither does a claim the core ignores as
 stamped after its Child's end. A claim drops only the exits stamped at or
 before it, and an exit stamped before a claim already seen is not counted).
 It also reports `failures`, the Project's count of consecutive failed Children,
-and `backing_off` (see Backing off).
+`backing_off` and `next_trial`, when the next Trial Child may start (empty
+while one runs or when it is not Backing off; see Backing off).
 `Core::starting_turn()` reports which Child, if
 any, holds the starting turn.
 
@@ -599,16 +600,15 @@ any, holds the starting turn.
   in-progress issues), `ChildStarted`, `ChildClaimed`, `ChildNotStarted`,
   `ChildFoundNothing`, `ChildEnding`, `ChildEnded`, `RecoverSettled`,
   `TimerFired`, `Held` and `HoldEnded`.
-- Actions out: `Probe`, `SetTimer` (for a probe or a turn), `StartChild` (with
-  its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
+- Actions out: `Probe`, `SetTimer` (for a probe, a turn or a Trial Child),
+  `StartChild` (with its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
   `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
   emitted when a new configuration changes the Pool size, so the log shows
   each Pool size change, `TurnExpired`, `RecoverOutcome` (a recover Child's
   settle, answering `RecoverSettled`, which the edge sends just before
   `ChildEnded`, or on its own while the program is stopping; any other
-  kind's settle writes nothing), `BackingOff` (see Backing off), or one of
-  the three
-  Foreign claim records (see Foreign claims).
+  kind's settle writes nothing), `BackingOff` and `BackingOffEnded` (see
+  Backing off), or one of the three Foreign claim records (see Foreign claims).
 - The Pool size and the turn bound (`Config.turn_bound`) are required in the
   configuration; there is no default in the core.
 
@@ -796,13 +796,45 @@ any, holds the starting turn.
   `backingOff.threshold`, a count, default 3; 0 is taken as 1), the Project is
   Backing off (`backing_off` in the status) and the core writes one
   `BackingOff { project }` record, not again while it stays so.
-- A Project that is Backing off starts no Child of any kind. Running
-  Children are left alone. Probes continue, so a reading still shows its Demand,
-  but none is acted on until it ends.
-- It ends only when a Child completes (a non-recover `Complete` ending), which
-  clears the count; that can be a Child that was already running. Excused or
-  spent endings neither end it nor count. A new configuration changes the
-  threshold for later counts and does not end it.
+- A Project that is Backing off starts no Child of any kind, except a Trial
+  Child (below). Running Children are left alone. Probes continue, so a
+  reading still shows its Demand, but none is acted on until the Project
+  leaves Backing off or a Trial Child starts.
+- The wait: the first wait is `backingOff.firstWait` (default 300 seconds, 5
+  minutes), counted from the failure that put the Project into Backing off.
+  Each further failure counted while it is Backing off doubles the wait, up to
+  the Backing off ceiling (`backingOff.ceiling`, default 3600 seconds, 1 hour).
+  The wait is never shorter than the first wait, even when the first wait is
+  above the ceiling. A failure from a Child that was already running restarts
+  the wait from that failure, at the doubled length. The core sets a
+  `SetTimer` for `Timer::Trial(project)` at the end of the wait, and the
+  status's `next_trial` shows when the next Trial Child may start.
+- The Trial Child: when the wait is over, the core starts exactly one Child
+  for the Project, research or work by the usual kind order, and never
+  recover. It takes a Slot by the ordinary sharing rule, with no priority.
+  Nothing else is started for the Project until it ends, and `next_trial` is
+  empty while it runs. How it ends sets the next wait:
+  - it fails (`Failed` or `SettledFailing`, or it could not be started): the
+    wait doubles, and counts from the Child's end;
+  - it counts neither way (`Excused`, `SettledSpent`, or a found-nothing
+    exit that is not a second in a row): the same wait, from its end;
+  - its starting turn expired: the one failure is counted then, doubling the
+    wait once, and its own ending adds nothing.
+  When the Trial Child completes, the Project leaves Backing off (below).
+- Held wins: a Held Project starts no Trial Child. The wait keeps running; once
+  the Project is released a Trial Child starts at once if the wait is over,
+  with no further wait.
+- Leaving: a non-recover `Complete` ending from any Child, a Trial Child or
+  one that was already running, clears the count and ends Backing off at once;
+  the core writes one `BackingOffEnded { project }` record, whenever a Project
+  stops Backing off, and the Project fills Slots by the ordinary rule. Excused
+  or spent endings neither end it nor count.
+- A new configuration ends every Backing off, including that of Projects it
+  did not change, and returns every Project's failure count to zero. The core
+  writes one `BackingOffEnded` record for each Project that was Backing off,
+  and the freed Projects fill Slots at once. It changes the threshold, the first
+  wait and the ceiling for later counts. The found-nothing run (`empty_exits`) is
+  left alone. Every start of Katabatic does the same, since nothing is kept.
 - The program maps a Child's end to an ending (`ending` in `src/program.rs`),
   the same for every kind; the core applies the recover rule from its own
   record of the kind:
@@ -940,10 +972,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - A credentials-Held Project and a probe that would not spawn are asked again
   by the program's edge after one probe base interval, with no backoff; the
   core retries neither.
-- No Trial Child: a Project stays Backing off until a Child already running
-  completes (#93).
-- The `BackingOff` record writes no operator event yet; its shape is the
-  Published surfaces spec's.
+- The `BackingOff` and `BackingOffEnded` records write no operator event yet;
+  their shape is the Published surfaces spec's.
 
 ## The Configuration flake
 
@@ -978,7 +1008,7 @@ katabatic.lib.mkConfiguration {
 | `probe.idleCeiling`      | The ceiling the probe interval grows to while a Project stays idle, in seconds. A positive integer, default 600 (10 minutes). |
 | `probe.timeLimit`        | The time limit on a Demand probe, in seconds. A positive integer, default 120 (2 minutes). |
 | `backingOff.threshold`   | How many consecutive failures put a Project into Backing off. A positive integer, a count rather than seconds, default 3. |
-| `backingOff.firstWait`   | The first Backing off wait, in seconds. A positive integer, default 300 (5 minutes). |
+| `backingOff.firstWait`   | The first Backing off wait before a Project's first Trial Child, in seconds. A positive integer, default 300 (5 minutes). |
 | `backingOff.ceiling`     | The ceiling for Backing off, for failing probes and failing Box builds alike, in seconds. A positive integer, default 3600 (1 hour). |
 | `lateMergeSweep.interval` | The interval between late-merge sweeps, in seconds. A positive integer, default 600 (10 minutes). |
 | `lateMergeSweep.timeLimit` | The time limit on a late-merge sweep, in seconds. A positive integer, default 300 (5 minutes). |
