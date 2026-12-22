@@ -15,9 +15,9 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::child::{self, Child, Message, Stop};
 use crate::demand::{Cause, Probe, Prober, Reading};
 use crate::description::Description;
-use crate::events::rfc3339;
+use crate::events::{self, Writer, rfc3339};
 use crate::launch::{Host, Project};
-use crate::report::{NoteClass, Outcome, RecoverOutcome, launcher_text};
+use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
     Action, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE, ForeignClaim,
     ForeignClaimHistory, Kind, ProjectConfig, Record, Timer,
@@ -40,6 +40,12 @@ enum Input {
 struct Edge {
     host: Host,
     projects: HashMap<String, Project>,
+    /// What each Project's `child-started` says of the build it runs.
+    builds: HashMap<String, Build>,
+    /// The Configuration's revision; absent for a dirty build.
+    revision: Option<String>,
+    /// Every event goes through it, to the Events file and to stdout.
+    writer: Writer<io::Stdout>,
     prober: Prober,
     abort_wait: Duration,
     base_interval: Duration,
@@ -49,7 +55,7 @@ struct Edge {
     messages: Sender<Message>,
     readings: Sender<Reading>,
     /// A Child's messages name it by Project and Slot, the core's events by id.
-    live: HashMap<(String, u32), (ChildId, Stop)>,
+    live: HashMap<(String, u32), Live>,
     /// The Projects the edge has reported Held for "credentials" and not yet ended.
     held: HashSet<String>,
     /// Set by the first request to stop; the core is not called again after it.
@@ -60,6 +66,21 @@ struct Edge {
     /// When each running probe began. A reading's `at` is the time the edge handles it; this goes
     /// only into `seen`, because a claim made while the probe ran is not in what it saw.
     probe_began: HashMap<String, Duration>,
+}
+
+/// A Child the edge still holds.
+struct Live {
+    child: ChildId,
+    stop: Stop,
+    kind: Kind,
+    /// The issue it claimed, which a later Box event does not repeat.
+    issue: Option<String>,
+}
+
+/// A Project's pin and the spindrift version it runs.
+struct Build {
+    pin: String,
+    spindrift_version: String,
 }
 
 /// Runs the program on `description` until it is asked to stop and its Children have ended.
@@ -74,6 +95,8 @@ pub fn run(description: &Description, state_root: PathBuf) {
     forward(reading_rx, &inputs, Input::Reading);
 
     let settings = &description.host_settings;
+    let writer =
+        Writer::new(&state_root, io::stdout()).expect("cannot make the state root absolute");
     let mut edge = Edge {
         host: description.launch_host(state_root),
         projects: description
@@ -81,6 +104,19 @@ pub fn run(description: &Description, state_root: PathBuf) {
             .iter()
             .map(|p| (p.name.clone(), p.launch_project()))
             .collect(),
+        builds: description
+            .projects
+            .iter()
+            .map(|p| {
+                let build = Build {
+                    pin: p.pin.clone(),
+                    spindrift_version: p.spindrift_version.clone(),
+                };
+                (p.name.clone(), build)
+            })
+            .collect(),
+        revision: description.revision.clone(),
+        writer,
         prober: Prober::new(),
         abort_wait: settings.child_abort_wait,
         base_interval: settings.probe_base_interval,
@@ -284,10 +320,10 @@ impl Edge {
     fn stop(&mut self) {
         if !self.stopping {
             self.stopping = true;
-            print_line("stopping");
+            self.emit(&events::Event::Stopping);
         }
-        for (_, stop) in self.live.values() {
-            stop.request();
+        for live in self.live.values() {
+            live.stop.request();
         }
     }
 
@@ -296,7 +332,7 @@ impl Edge {
     fn follow(&mut self, input: Input) {
         match input {
             Input::Child(Message::Ended(end)) => {
-                self.print_end(&end);
+                self.ended(&end);
                 self.live.remove(&(end.project, end.slot));
             }
             Input::Child(Message::Held { project, slot, .. }) => {
@@ -316,54 +352,98 @@ impl Edge {
                 project,
                 slot,
                 issue,
-                at,
+                record_id,
                 pass_log,
                 ..
-            }) => self.print_claim(&project, slot, &issue, at, pass_log.as_deref()),
+            }) => self.claimed(&project, slot, &issue, record_id, pass_log.as_deref()),
+            Input::Child(Message::Event {
+                project,
+                slot,
+                event,
+            }) => self.reported(&project, slot, event),
             Input::StartFailed(child) => self.forget(child),
             _ => {}
         }
     }
 
-    /// A claim by a Child the edge still holds. `after` is from the Child's start, one decimal
-    /// place, and never negative when the clock stepped back.
-    fn print_claim(
-        &self,
+    /// A claim by a Child the edge still holds: the claim, then the Box it started with.
+    fn claimed(
+        &mut self,
         project: &str,
         slot: u32,
         issue: &str,
-        at: SystemTime,
+        record_id: Option<String>,
         pass_log: Option<&Path>,
     ) {
-        let Some((child, stop)) = self.live.get(&(project.to_string(), slot)) else {
+        let Some(live) = self.live.get_mut(&(project.to_string(), slot)) else {
             return;
         };
-        let after = stop
-            .start()
-            .map_or(Duration::ZERO, |start| {
-                at.duration_since(start).unwrap_or_default()
-            })
-            .as_millis()
-            / 100;
-        let pass_log = pass_log
-            .map(|p| format!(" pass-log={}", value(&p.to_string_lossy())))
-            .unwrap_or_default();
-        print_line(&format!(
-            "claimed child={} project={} issue={}{pass_log} after={}.{}s",
-            child.0,
-            value(project),
-            value(issue),
-            after / 10,
-            after % 10
-        ));
+        live.issue = Some(issue.to_string());
+        let child = live.child.0;
+        self.emit(&events::Event::ChildClaimed {
+            project: project.to_string(),
+            slot,
+            child,
+            issue: issue.to_string(),
+            record_id,
+        });
+        self.box_started(project, slot, None, pass_log);
+    }
+
+    /// A Box of the claimed issue; a Child that has claimed nothing has no issue to name.
+    fn box_started(
+        &mut self,
+        project: &str,
+        slot: u32,
+        phase: Option<String>,
+        pass_log: Option<&Path>,
+    ) {
+        let Some(live) = self.live.get(&(project.to_string(), slot)) else {
+            return;
+        };
+        let Some(issue) = live.issue.clone() else {
+            return;
+        };
+        let child = live.child.0;
+        self.emit(&events::Event::BoxStarted {
+            project: project.to_string(),
+            slot,
+            child,
+            issue,
+            phase,
+            pass_log: pass_log.map(|p| p.to_string_lossy().into_owned()),
+        });
+    }
+
+    /// What a Child reported that changes neither its claim nor its outcome.
+    fn reported(&mut self, project: &str, slot: u32, event: report::Event) {
+        match event {
+            report::Event::Box { phase, pass_log } => {
+                self.box_started(project, slot, Some(phase), pass_log.as_deref());
+            }
+            report::Event::Undecodable { line } => {
+                let Some(live) = self.live.get(&(project.to_string(), slot)) else {
+                    return;
+                };
+                let child = live.child.0;
+                self.emit(&events::Event::ReportLineUndecodable {
+                    project: project.to_string(),
+                    slot,
+                    child,
+                    line,
+                });
+            }
+            _ => {}
+        }
     }
 
     /// The end of a Child the edge still holds; one without an id has nothing to name it by.
-    fn print_end(&self, end: &child::End) {
-        let Some((child, _)) = self.live.get(&(end.project.clone(), end.slot)) else {
+    fn ended(&mut self, end: &child::End) {
+        let Some(live) = self.live.get(&(end.project.clone(), end.slot)) else {
             return;
         };
-        print_line(&end_line(child.0, end));
+        let event = end_event(live.child.0, end);
+        self.emit(&event);
     }
 
     /// A probe that yielded no reading: a Hold, a failure or a rate limit is printed, and the
@@ -434,7 +514,7 @@ impl Edge {
         let id = |edge: &Edge, project: &str, slot: u32| {
             edge.live
                 .get(&(project.to_string(), slot))
-                .map(|(child, _)| *child)
+                .map(|live| live.child)
         };
         match message {
             Message::Started { project, slot, .. } => id(self, &project, slot)
@@ -445,18 +525,18 @@ impl Edge {
                 project,
                 slot,
                 issue,
-                at: claimed,
+                record_id,
                 pass_log,
                 ..
             } => {
-                self.print_claim(&project, slot, &issue, claimed, pass_log.as_deref());
+                self.claimed(&project, slot, &issue, record_id, pass_log.as_deref());
                 id(self, &project, slot)
                     .map(|child| Event::ChildClaimed { child, at })
                     .into_iter()
                     .collect()
             }
             Message::Ended(end) => {
-                self.print_end(&end);
+                self.ended(&end);
                 let Some(child) = id(self, &end.project, end.slot) else {
                     return Vec::new();
                 };
@@ -470,12 +550,24 @@ impl Edge {
                 missing,
                 files,
             } => {
-                let Some(child) = id(self, &project, slot) else {
+                let Some((child, kind)) = self
+                    .live
+                    .get(&(project.clone(), slot))
+                    .map(|live| (live.child, live.kind))
+                else {
                     return Vec::new();
                 };
                 self.forget(child);
-                self.hold(project, &missing, &files, at)
-                    .into_iter()
+                let held = self.hold(project.clone(), &missing, &files, at);
+                self.emit(&events::Event::ChildNotStarted {
+                    project,
+                    slot,
+                    child: child.0,
+                    kind: kind_name(&kind).into(),
+                    why: "held".into(),
+                    error: None,
+                });
+                held.into_iter()
                     .chain([Event::ChildNotStarted { child, at }])
                     .collect()
             }
@@ -489,12 +581,19 @@ impl Edge {
                 );
                 Vec::new()
             }
-            Message::Event { .. } => Vec::new(),
+            Message::Event {
+                project,
+                slot,
+                event,
+            } => {
+                self.reported(&project, slot, event);
+                Vec::new()
+            }
         }
     }
 
     fn forget(&mut self, child: ChildId) {
-        self.live.retain(|_, (id, _)| *id != child);
+        self.live.retain(|_, live| live.child != child);
     }
 
     fn carry_out(&mut self, actions: Vec<Action>) {
@@ -539,11 +638,25 @@ impl Edge {
         );
         match started {
             Ok(stop) => {
-                self.live.insert((project.to_string(), slot), (child, stop));
+                let live = Live {
+                    child,
+                    stop,
+                    kind,
+                    issue: None,
+                };
+                self.live.insert((project.to_string(), slot), live);
             }
             Err(e) => {
                 // Pacing a repeatedly failing start belongs to #92 / #99, not this edge.
                 eprintln!("katabatic: cannot start a Child of {project}: {e}");
+                self.emit(&events::Event::ChildNotStarted {
+                    project: project.to_string(),
+                    slot,
+                    child: child.0,
+                    kind: kind_name(&kind).into(),
+                    why: "launch-failed".into(),
+                    error: Some(launcher_text(&e.to_string())),
+                });
                 let _ = self.inputs.send(Input::StartFailed(child));
             }
         }
@@ -585,39 +698,77 @@ impl Edge {
 }
 
 impl Edge {
-    fn write_record(&self, record: &Record) {
+    /// Writes `event` as of now. A failure is reported and the program goes on: the Events file
+    /// is a record of what happened, not a condition of it.
+    fn emit(&mut self, event: &events::Event) {
+        if let Err(e) = self.writer.write(SystemTime::now(), event) {
+            eprintln!("katabatic: cannot write the Events file: {e}");
+        }
+    }
+
+    fn write_record(&mut self, record: &Record) {
         if let Some(line) = foreign_claim_line(record) {
             print_line(&line);
             return;
         }
-        let line = match record {
+        match record {
             Record::ChildStarted {
                 child,
                 project,
                 kind: k,
                 slot,
             } => {
-                // The core records a start right after asking for it, so `live` holds the Child.
-                let log = u32::try_from(*slot)
-                    .ok()
-                    .and_then(|slot| self.live.get(&(project.clone(), slot)))
-                    .and_then(|(_, stop)| stop.child_log())
-                    .map(|path| format!(" log={}", value(&path.to_string_lossy())))
-                    .unwrap_or_default();
-                format!(
-                    "child-started child={} project={} kind={} slot={slot}{log}",
-                    child.0,
-                    value(project),
-                    kind_name(k)
-                )
+                // The core records a start right after asking for it, so `live` holds the Child,
+                // unless the launcher could not be started: then nothing started.
+                let Ok(slot) = u32::try_from(*slot) else {
+                    return;
+                };
+                let Some(child_log) = self
+                    .live
+                    .get(&(project.clone(), slot))
+                    .and_then(|live| live.stop.child_log())
+                    .map(|path| path.to_string_lossy().into_owned())
+                else {
+                    return;
+                };
+                let Some(build) = self.builds.get(project) else {
+                    return;
+                };
+                let event = events::Event::ChildStarted {
+                    project: project.clone(),
+                    slot,
+                    child: child.0,
+                    kind: kind_name(k).into(),
+                    child_log,
+                    pin: build.pin.clone(),
+                    spindrift_version: build.spindrift_version.clone(),
+                    configuration_revision: self.revision.clone(),
+                };
+                self.emit(&event);
             }
-            Record::TurnExpired { child } => format!("turn-expired child={}", child.0),
-            Record::PoolResized { from, to } => format!("pool-resized from={from} to={to}"),
+            Record::TurnExpired { child } => {
+                let Some(((project, slot), _)) =
+                    self.live.iter().find(|(_, live)| live.child == *child)
+                else {
+                    return;
+                };
+                let event = events::Event::TurnExpired {
+                    project: project.clone(),
+                    slot: *slot,
+                    child: child.0,
+                };
+                self.emit(&event);
+            }
+            Record::PoolResized { from, to } => {
+                self.emit(&events::Event::PoolResized {
+                    from: u64::try_from(*from).unwrap_or(u64::MAX),
+                    to: u64::try_from(*to).unwrap_or(u64::MAX),
+                });
+            }
             Record::ForeignClaimHeld { .. }
             | Record::ForeignClaimsChanged { .. }
-            | Record::ForeignClaimEnded { .. } => return,
-        };
-        print_line(&line);
+            | Record::ForeignClaimEnded { .. } => {}
+        }
     }
 }
 
@@ -724,57 +875,47 @@ fn rate_limited_line(project: &str, reset: Option<SystemTime>, output: &Path) ->
     line
 }
 
-fn end_line(child: impl std::fmt::Display, end: &child::End) -> String {
-    let mut line = format!("child-ended child={child} project={}", value(&end.project));
-    let mut field = |name: &str, text: &str| {
-        line.push_str(&format!(" {name}={text}"));
-    };
-    if let Some(issue) = &end.issue {
-        field("issue", &value(issue));
-    }
-    match end.exit {
-        child::Exit::Exited { code, signal } => {
-            field("exit", "exited");
-            if let Some(code) = code {
-                field("code", &code.to_string());
-            }
-            if let Some(reason) = end.reason {
-                field("reason", reason_name(reason));
-            }
-            if let Some(signal) = signal {
-                field("signal", &signal.to_string());
-            }
-        }
+fn end_event(child: u64, end: &child::End) -> events::Event {
+    let (exit, code, signal, reason, time_limit_seconds) = match end.exit {
+        child::Exit::Exited { code, signal } => (
+            "exited",
+            code,
+            signal,
+            end.reason.map(|r| reason_name(r).to_string()),
+            None,
+        ),
         child::Exit::TimedOut { time_limit } => {
-            field("exit", "timed-out");
-            field("time-limit", &format!("{}s", time_limit.as_secs()));
+            ("timed-out", None, None, None, Some(time_limit.as_secs()))
         }
+    };
+    let settle = end.settle.as_ref();
+    events::Event::ChildEnded {
+        project: end.project.clone(),
+        slot: end.slot,
+        child,
+        issue: end.issue.clone(),
+        exit: exit.into(),
+        code,
+        signal,
+        reason,
+        time_limit_seconds,
+        outcome: settle
+            .and_then(|s| s.outcome)
+            .map(|o| outcome_name(o).into()),
+        recover: settle
+            .and_then(|s| s.recover)
+            .map(|r| recover_name(r).into()),
+        note: settle.and_then(|s| s.note).map(|n| note_name(n).into()),
+        why: settle.and_then(|s| s.why.as_deref()).map(launcher_text),
+        pr_url: end.pr_url.clone(),
+        child_log: end.child_log.to_string_lossy().into_owned(),
+        pass_logs: end
+            .pass_logs
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        stopped_on_request: end.stopped_on_request,
     }
-    if let Some(settle) = &end.settle {
-        if let Some(outcome) = settle.outcome {
-            field("outcome", outcome_name(outcome));
-        }
-        if let Some(recover) = settle.recover {
-            field("recover", recover_name(recover));
-        }
-        if let Some(note) = settle.note {
-            field("note", note_name(note));
-        }
-        if let Some(why) = &settle.why {
-            field("why", &value(&launcher_text(why)));
-        }
-    }
-    if let Some(pr) = &end.pr_url {
-        field("pr", &value(pr));
-    }
-    field("log", &value(&end.child_log.to_string_lossy()));
-    if !end.pass_logs.is_empty() {
-        // One value for the list, so a comma or space in a path cannot pass for a separator.
-        let joined: Vec<_> = end.pass_logs.iter().map(|p| p.to_string_lossy()).collect();
-        field("pass-logs", &value(&joined.join(",")));
-    }
-    field("stopped-on-request", &end.stopped_on_request.to_string());
-    line
 }
 
 fn reason_name(reason: child::Reason) -> &'static str {
@@ -1040,31 +1181,35 @@ mod tests {
         }
     }
 
+    fn ended_as_json(end: &child::End) -> String {
+        serde_json::to_string(&end_event(7, end)).unwrap()
+    }
+
     #[test]
-    fn a_child_that_timed_out_names_its_time_limit_after_the_exit() {
+    fn a_child_that_timed_out_names_its_time_limit_and_no_code() {
         let end = an_end(child::Exit::TimedOut {
             time_limit: Duration::from_secs(3600),
         });
         assert_eq!(
-            end_line(7, &end),
-            "child-ended child=7 project=demo exit=timed-out time-limit=3600s log=/state/demo/child.log stopped-on-request=false"
+            ended_as_json(&end),
+            r#"{"event":"child-ended","project":"demo","slot":0,"child":7,"exit":"timed-out","timeLimitSeconds":3600,"childLog":"/state/demo/child.log","passLogs":[],"stoppedOnRequest":false}"#
         );
     }
 
     #[test]
-    fn a_child_killed_by_a_signal_names_the_signal_after_the_exit() {
+    fn a_child_killed_by_a_signal_names_the_signal_and_no_code() {
         let end = an_end(child::Exit::Exited {
             code: None,
             signal: Some(15),
         });
         assert_eq!(
-            end_line(7, &end),
-            "child-ended child=7 project=demo exit=exited signal=15 log=/state/demo/child.log stopped-on-request=false"
+            ended_as_json(&end),
+            r#"{"event":"child-ended","project":"demo","slot":0,"child":7,"exit":"exited","signal":15,"childLog":"/state/demo/child.log","passLogs":[],"stoppedOnRequest":false}"#
         );
     }
 
     #[test]
-    fn a_settled_child_names_outcome_note_and_pr_before_the_logs() {
+    fn a_settled_child_names_issue_outcome_note_why_pr_and_every_pass_log() {
         let mut end = an_end(child::Exit::Exited {
             code: Some(0),
             signal: None,
@@ -1073,8 +1218,8 @@ mod tests {
         end.settle = Some(child::Settle {
             outcome: Some(Outcome::Failed),
             note: Some(NoteClass::BudgetExhausted),
-            why: Some("spent 12 of 10 passes".into()),
-            recover: None,
+            why: Some("spent 12 of 10\npasses".into()),
+            recover: Some(RecoverOutcome::Landed),
         });
         end.pr_url = Some("https://example.test/pr/9".into());
         end.pass_logs = vec![
@@ -1082,26 +1227,21 @@ mod tests {
             PathBuf::from("/state/demo/pass-2.log"),
         ];
         assert_eq!(
-            end_line(7, &end),
-            "child-ended child=7 project=demo issue=42 exit=exited code=0 outcome=failed note=budget-exhausted why=\"spent 12 of 10 passes\" pr=https://example.test/pr/9 log=/state/demo/child.log pass-logs=/state/demo/pass-1.log,/state/demo/pass-2.log stopped-on-request=false"
+            ended_as_json(&end),
+            r#"{"event":"child-ended","project":"demo","slot":0,"child":7,"issue":"42","exit":"exited","code":0,"outcome":"failed","recover":"landed","note":"budget-exhausted","why":"spent 12 of 10\\npasses","prUrl":"https://example.test/pr/9","childLog":"/state/demo/child.log","passLogs":["/state/demo/pass-1.log","/state/demo/pass-2.log"],"stoppedOnRequest":false}"#
         );
     }
 
     #[test]
-    fn a_recover_settle_names_the_recover_outcome_after_the_outcome() {
+    fn a_child_that_exited_without_a_claim_names_its_reason() {
         let mut end = an_end(child::Exit::Exited {
-            code: Some(0),
+            code: Some(2),
             signal: None,
         });
-        end.settle = Some(child::Settle {
-            outcome: Some(Outcome::Complete),
-            note: None,
-            why: None,
-            recover: Some(RecoverOutcome::Landed),
-        });
+        end.reason = Some(child::Reason::NothingToDo);
         assert_eq!(
-            end_line(7, &end),
-            "child-ended child=7 project=demo exit=exited code=0 outcome=complete recover=landed log=/state/demo/child.log stopped-on-request=false"
+            ended_as_json(&end),
+            r#"{"event":"child-ended","project":"demo","slot":0,"child":7,"exit":"exited","code":2,"reason":"nothing-to-do","childLog":"/state/demo/child.log","passLogs":[],"stoppedOnRequest":false}"#
         );
     }
 }

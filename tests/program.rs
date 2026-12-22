@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -38,6 +38,7 @@ fn stand_in() -> PathBuf {
 /// running it. Dropping it stops the program and releases every stand-in still waiting.
 struct Run {
     root: PathBuf,
+    state_root: PathBuf,
     program: Child,
 }
 
@@ -64,6 +65,54 @@ impl Run {
 
     fn stderr(&self) -> String {
         fs::read_to_string(self.root.join("stderr")).unwrap_or_default()
+    }
+
+    /// Every line of every Events file under the state root, oldest file first.
+    fn event_lines(&self) -> Vec<String> {
+        let mut files: Vec<PathBuf> = fs::read_dir(self.state_root.join("events"))
+            .map(|entries| entries.map(|e| e.unwrap().path()).collect())
+            .unwrap_or_default();
+        files.sort();
+        files
+            .iter()
+            .flat_map(|file| {
+                let text = fs::read_to_string(file).unwrap_or_default();
+                text.lines().map(String::from).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// The Events files' lines, parsed.
+    fn events(&self) -> Vec<Value> {
+        self.event_lines()
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l:?}: {e}")))
+            .collect()
+    }
+
+    /// The events called `name`, in order.
+    fn events_named(&self, name: &str) -> Vec<Value> {
+        let mut events = self.events();
+        events.retain(|e| e["event"] == name);
+        events
+    }
+
+    /// Polls the Events files until an event called `name` is there, for a bounded time, and
+    /// returns every event of that name.
+    fn wait_for_event(&self, name: &str) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let found = self.events_named(name);
+            if !found.is_empty() {
+                return found;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "gave up waiting for the {name:?} event: {:?}",
+                self.event_lines()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn release_probe(&self) {
@@ -218,6 +267,8 @@ struct Build {
     disabled: bool,
     /// The configuration names no Project at all.
     removed: bool,
+    /// The Configuration's revision, in place of none (a dirty build).
+    revision: Option<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -259,6 +310,7 @@ impl Default for Build {
             state_root: None,
             disabled: false,
             removed: false,
+            revision: None,
         }
     }
 }
@@ -410,7 +462,7 @@ impl Build {
                 "settings": {},
                 "spindriftVersion": "0.40.0",
             }},
-            "revision": null,
+            "revision": self.revision,
             "spindriftVersion": "0.40.0",
         });
         if self.removed {
@@ -422,24 +474,28 @@ impl Build {
         let description_path = root.join("description.json");
         fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
 
+        let state_root = self
+            .state_root
+            .clone()
+            .unwrap_or_else(|| root.join("state"));
         let stdout = fs::File::create(root.join("stdout")).unwrap();
         let stderr = fs::File::create(root.join("stderr")).unwrap();
         let program = Command::new(env!("CARGO_BIN_EXE_katabatic"))
             .arg("--description")
             .arg(&description_path)
             .arg("--state-root")
-            .arg(
-                self.state_root
-                    .clone()
-                    .unwrap_or_else(|| root.join("state")),
-            )
+            .arg(&state_root)
             .env_clear()
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr)
             .spawn()
             .unwrap();
-        Run { root, program }
+        Run {
+            root,
+            state_root,
+            program,
+        }
     }
 }
 
@@ -503,10 +559,10 @@ fn the_pool_fills_to_its_size_and_a_released_slot_is_refilled() {
         }
     }
 
-    let out = run.stdout();
     assert!(
-        out.lines().any(|l| l.starts_with("child-started ")),
-        "{out:?}"
+        !run.events_named("child-started").is_empty(),
+        "{:?}",
+        run.event_lines()
     );
 }
 
@@ -529,8 +585,8 @@ fn no_demand_is_probed_again_and_nothing_else_is_started() {
 
     let log = run.wait_for("a second probe", |log| count(log, "start demand") >= 2);
     assert_eq!(started(&log).next(), None, "{log:?}");
-    let out = run.stdout();
-    assert!(!out.contains("child-started"), "{out:?}");
+    let started = run.events_named("child-started");
+    assert!(started.is_empty(), "{started:?}");
 }
 
 #[test]
@@ -564,8 +620,11 @@ fn a_child_that_hangs_before_its_claim_loses_the_turn_and_the_next_child_starts(
     // The poll that saw the first start may lag it a little, so allow slack below the bound.
     assert!(waited >= bound - Duration::from_millis(300), "{waited:?}");
 
-    let out = run.wait_for_output("turn-expired ");
-    assert!(out.lines().any(|l| l == "turn-expired child=0"), "{out:?}");
+    let expired = run.wait_for_event("turn-expired");
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["project"], "demo", "{expired:?}");
+    assert_eq!(expired[0]["slot"], 0, "{expired:?}");
+    assert_eq!(expired[0]["child"], 0, "{expired:?}");
 }
 
 #[test]
@@ -836,8 +895,14 @@ fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts
         "{out:?}"
     );
     assert_eq!(out.matches("held project=demo").count(), 1, "{out:?}");
-    // The refused start is the only one: the hold is known before the Slot is given back.
-    assert_eq!(out.matches("child-started ").count(), 1, "{out:?}");
+    // The refused start is the only one: the hold is known before the Slot is given back. A
+    // Child held before it starts has no log to name, so it is never reported as started.
+    let started = run.events_named("child-started");
+    assert!(started.is_empty(), "{started:?}");
+    let not_started = run.events_named("child-not-started");
+    assert_eq!(not_started.len(), 1, "{not_started:?}");
+    assert_eq!(not_started[0]["why"], "held", "{not_started:?}");
+    assert_eq!(not_started[0]["kind"], "work", "{not_started:?}");
 
     write_secrets(&run.root.join("secrets"), "OTHER=y\nDEMO_TOKEN=x\n");
     run.wait_for("a Child after the fix", |log| {
@@ -887,6 +952,22 @@ fn a_child_that_cannot_be_launched_is_reported_and_started_once_the_launcher_is_
         count(log, "start dispatch") >= 1
     });
     assert_eq!(count(&log, "start dispatch"), 1, "{log:?}");
+
+    // The Child that could not be launched was never started, so only the later one has a start.
+    let failed = run.wait_for_event("child-not-started");
+    let failed = &failed[0];
+    assert_eq!(failed["why"], "launch-failed", "{failed:?}");
+    assert_eq!(failed["project"], "demo", "{failed:?}");
+    assert_eq!(failed["kind"], "work", "{failed:?}");
+    assert!(
+        failed["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "{failed:?}"
+    );
+    let started = run.wait_for_event("child-started");
+    assert!(
+        started.iter().all(|s| s["child"] != failed["child"]),
+        "{failed:?} {started:?}"
+    );
 }
 
 #[test]
@@ -921,8 +1002,12 @@ fn asked_to_stop_the_program_starts_nothing_and_exits_once_its_child_has() {
         [&format!("signal TERM {child}"), &format!("exit {child}")],
         "{log:?}"
     );
-    let out = run.stdout();
-    assert!(out.lines().any(|l| l == "stopping"), "{out:?}");
+    assert_eq!(
+        run.events_named("stopping").len(),
+        1,
+        "{:?}",
+        run.event_lines()
+    );
 }
 
 #[test]
@@ -1182,49 +1267,183 @@ fn child_started_names_the_child_log_and_the_file_exists_by_then() {
     }
     .start("child-log");
 
-    let out = run.wait_for_output("child-started ");
-    let line = out
-        .lines()
-        .find(|l| l.starts_with("child-started "))
-        .unwrap();
-    let log = line.split_once(" log=").unwrap().1;
-    assert!(!log.contains(' '), "{line:?}");
-    let log = Path::new(log);
-    assert!(log.is_absolute(), "{line:?}");
-    assert!(log.is_file(), "{line:?}");
+    let started = run.wait_for_event("child-started");
+    let log = started[0]["childLog"].as_str().unwrap();
+    assert!(Path::new(log).is_absolute(), "{started:?}");
+    assert!(Path::new(log).is_file(), "{started:?}");
 }
 
 #[test]
-fn a_claim_is_printed_with_its_issue_pass_log_and_time_since_the_start() {
+fn child_started_carries_the_projects_pin_and_version_and_the_configurations_revision() {
+    let revision = "fedcba9876543210fedcba9876543210fedcba98";
+    let run = Build {
+        work_demand: 1,
+        revision: Some(revision),
+        ..Build::default()
+    }
+    .start("child-provenance");
+
+    let started = &run.wait_for_event("child-started")[0];
+    assert_eq!(started["project"], "demo", "{started:?}");
+    assert_eq!(started["kind"], "work", "{started:?}");
+    assert_eq!(
+        started["pin"], "0123456789abcdef0123456789abcdef01234567",
+        "{started:?}"
+    );
+    assert_eq!(started["spindriftVersion"], "0.40.0", "{started:?}");
+    assert_eq!(started["configurationRevision"], revision, "{started:?}");
+    assert!(
+        started["slot"].is_u64() && started["child"].is_u64(),
+        "{started:?}"
+    );
+}
+
+#[test]
+fn child_started_leaves_out_the_revision_of_a_dirty_build() {
     let run = Build {
         work_demand: 1,
         ..Build::default()
     }
-    .start("claim-line");
+    .start("child-dirty");
 
-    let out = run.wait_for_output("claimed ");
-    let line = out.lines().find(|l| l.starts_with("claimed ")).unwrap();
-    let rest = line
-        .strip_prefix("claimed child=")
-        .and_then(|r| r.split_once(" project=demo issue=1 pass-log="))
-        .unwrap_or_else(|| panic!("{line:?}"))
-        .1;
-    let (pass_log, after) = rest.split_once(" after=").unwrap();
+    let started = &run.wait_for_event("child-started")[0];
     assert!(
-        Path::new(pass_log).is_absolute() && pass_log.ends_with("/pass-1.log"),
-        "{line:?}"
+        started.get("configurationRevision").is_none(),
+        "{started:?}"
     );
-    let secs = after.strip_suffix('s').unwrap();
-    let (whole, tenth) = secs.split_once('.').unwrap();
-    assert!(
-        whole.parse::<u32>().is_ok() && tenth.len() == 1 && tenth.parse::<u32>().is_ok(),
-        "{line:?}"
-    );
-    assert_eq!(out.matches("claimed ").count(), 1, "{out:?}");
 }
 
 #[test]
-fn a_child_that_claims_and_settles_has_an_end_line_with_its_issue_outcome_and_logs() {
+fn the_events_file_holds_exactly_the_json_lines_the_program_printed() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
+        ..Build::default()
+    }
+    .start("events-file");
+
+    run.wait_for_event("child-started");
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+
+    let filed = run.event_lines();
+    assert!(!filed.is_empty());
+    // Until every report is an event, the key=value lines share stdout; slice 3b makes this
+    // `run.stdout().lines()` with no filter.
+    let printed: Vec<String> = run
+        .stdout()
+        .lines()
+        .filter(|l| l.starts_with('{'))
+        .map(String::from)
+        .collect();
+    assert_eq!(filed, printed);
+    for event in run.events() {
+        assert_eq!(event["schema"], 1, "{event:?}");
+        assert!(event["at"].is_string(), "{event:?}");
+    }
+}
+
+#[test]
+fn a_claim_is_an_event_with_its_issue_and_record_id() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log","record_id":"rec-1"}"#;
+    let run = Build {
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n") })),
+        ..Build::default()
+    }
+    .start("claim-event");
+
+    let claimed = run.wait_for_event("child-claimed");
+    assert_eq!(claimed.len(), 1, "{claimed:?}");
+    let claimed = &claimed[0];
+    assert_eq!(claimed["project"], "demo", "{claimed:?}");
+    assert_eq!(claimed["issue"], "1", "{claimed:?}");
+    assert_eq!(claimed["recordId"], "rec-1", "{claimed:?}");
+    let started = &run.events_named("child-started")[0];
+    assert_eq!(claimed["child"], started["child"], "{claimed:?}");
+    assert_eq!(claimed["slot"], started["slot"], "{claimed:?}");
+}
+
+#[test]
+fn a_claim_is_followed_by_its_first_box_with_the_pass_log_and_no_phase() {
+    let run = Build {
+        work_demand: 1,
+        ..Build::default()
+    }
+    .start("first-box");
+
+    let boxes = run.wait_for_event("box-started");
+    assert_eq!(boxes.len(), 1, "{boxes:?}");
+    let first = &boxes[0];
+    assert_eq!(first["issue"], "1", "{first:?}");
+    assert!(first.get("phase").is_none(), "{first:?}");
+    let pass_log = first["passLog"].as_str().unwrap();
+    assert!(
+        Path::new(pass_log).is_absolute() && pass_log.ends_with("/pass-1.log"),
+        "{first:?}"
+    );
+    let events = run.events();
+    let position = |name: &str| events.iter().position(|e| e["event"] == name).unwrap();
+    assert!(
+        position("child-claimed") < position("box-started"),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_further_box_the_child_reports_is_a_second_box_started() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let again = r#"{"v":1,"event":"box","issue":"1","phase":"fix","pass_log":"pass-2.log"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{again}\n") })),
+        ..Build::default()
+    }
+    .start("second-box");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let boxes = loop {
+        let boxes = run.events_named("box-started");
+        if boxes.len() >= 2 {
+            break boxes;
+        }
+        assert!(Instant::now() < deadline, "{:?}", run.event_lines());
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(boxes[1]["issue"], "1", "{boxes:?}");
+    assert_eq!(boxes[1]["phase"], "fix", "{boxes:?}");
+    let pass_log = boxes[1]["passLog"].as_str().unwrap();
+    assert!(
+        Path::new(pass_log).is_absolute() && pass_log.ends_with("/pass-2.log"),
+        "{boxes:?}"
+    );
+    assert_eq!(boxes[1]["child"], boxes[0]["child"], "{boxes:?}");
+}
+
+#[test]
+fn a_report_line_that_cannot_be_decoded_is_an_event_with_the_line() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{{\"series\":\n") })),
+        ..Build::default()
+    }
+    .start("undecodable");
+
+    let undecodable = &run.wait_for_event("report-line-undecodable")[0];
+    assert_eq!(undecodable["project"], "demo", "{undecodable:?}");
+    assert_eq!(undecodable["line"], r#"{"series":"#, "{undecodable:?}");
+    let started = &run.events_named("child-started")[0];
+    assert_eq!(undecodable["child"], started["child"], "{undecodable:?}");
+}
+
+#[test]
+fn a_child_that_claims_and_settles_has_an_end_event_with_its_issue_outcome_and_logs() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete","pr_url":"https://example.test/pr/9"}"#;
     let run = Build {
@@ -1233,38 +1452,55 @@ fn a_child_that_claims_and_settles_has_an_end_line_with_its_issue_outcome_and_lo
         dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
         ..Build::default()
     }
-    .start("end-line");
+    .start("end-event");
 
-    let out = run.wait_for_output("child-ended ");
-    let line = out.lines().find(|l| l.starts_with("child-ended ")).unwrap();
-    let words: Vec<&str> = line.split(' ').collect();
-    assert!(words[1].starts_with("child="), "{line:?}");
-    assert_eq!(
-        &words[2..7],
-        [
-            "project=demo",
-            "issue=1",
-            "exit=exited",
-            "code=0",
-            "outcome=complete"
-        ],
-        "{line:?}"
-    );
-    assert_eq!(words[7], "pr=https://example.test/pr/9", "{line:?}");
-    let log = words[8].strip_prefix("log=").unwrap();
+    let ended = &run.wait_for_event("child-ended")[0];
+    assert_eq!(ended["project"], "demo", "{ended:?}");
+    assert_eq!(ended["issue"], "1", "{ended:?}");
+    assert_eq!(ended["exit"], "exited", "{ended:?}");
+    assert_eq!(ended["code"], 0, "{ended:?}");
+    assert_eq!(ended["outcome"], "complete", "{ended:?}");
+    assert_eq!(ended["prUrl"], "https://example.test/pr/9", "{ended:?}");
+    assert_eq!(ended["stoppedOnRequest"], false, "{ended:?}");
+    let started = &run.events_named("child-started")[0];
+    assert_eq!(ended["child"], started["child"], "{ended:?}");
+    assert_eq!(ended["slot"], started["slot"], "{ended:?}");
+    assert_eq!(ended["childLog"], started["childLog"], "{ended:?}");
+
+    let log = ended["childLog"].as_str().unwrap();
     assert!(
         Path::new(log).is_absolute() && Path::new(log).is_file(),
-        "{line:?}"
+        "{ended:?}"
     );
-    let pass = words[9].strip_prefix("pass-logs=").unwrap();
+    let passes = ended["passLogs"].as_array().unwrap();
+    assert_eq!(passes.len(), 1, "{ended:?}");
+    let pass = passes[0].as_str().unwrap();
     assert!(
         Path::new(pass).is_absolute() && pass.ends_with("/pass-1.log"),
-        "{line:?}"
+        "{ended:?}"
     );
-    assert_eq!(&words[10..], ["stopped-on-request=false"], "{line:?}");
+    let first_box = &run.events_named("box-started")[0];
+    assert_eq!(first_box["passLog"], passes[0], "{first_box:?}");
 }
 
-fn end_line_after_settle_note(name: &str, note: &str) -> String {
+#[test]
+fn a_recover_settle_names_the_recover_outcome() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete","outcome":"landed"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
+        ..Build::default()
+    }
+    .start("end-recover");
+
+    let ended = &run.wait_for_event("child-ended")[0];
+    assert_eq!(ended["recover"], "landed", "{ended:?}");
+    assert_eq!(ended["outcome"], "complete", "{ended:?}");
+}
+
+fn end_after_settle_note(name: &str, note: &str) -> Value {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let settled =
         json!({"v": 1, "event": "settled", "issue": "1", "state": "failed", "note": note});
@@ -1275,41 +1511,39 @@ fn end_line_after_settle_note(name: &str, note: &str) -> String {
         ..Build::default()
     }
     .start(name);
-    let out = run.wait_for_output("child-ended ");
-    out.lines()
-        .find(|l| l.starts_with("child-ended "))
-        .unwrap()
-        .to_string()
+    let ended = run.wait_for_event("child-ended").remove(0);
+    // One event per line, whatever the note held.
+    assert!(
+        run.event_lines().iter().all(|l| !l.contains('\u{1b}')),
+        "{:?}",
+        run.event_lines()
+    );
+    ended
 }
 
 #[test]
 fn a_settled_failure_with_an_unclassified_note_shows_the_note_text_as_why() {
-    let line = end_line_after_settle_note("end-why", "box failed: image missing");
-    assert!(
-        line.contains(r#" outcome=failed why="box failed: image missing" "#),
-        "{line:?}"
-    );
-    assert!(!line.contains(" note="), "{line:?}");
+    let ended = end_after_settle_note("end-why", "box failed: image missing");
+    assert_eq!(ended["outcome"], "failed", "{ended:?}");
+    assert_eq!(ended["why"], "box failed: image missing", "{ended:?}");
+    assert!(ended.get("note").is_none(), "{ended:?}");
 }
 
 #[test]
 fn a_classified_note_shows_both_its_class_and_its_text() {
-    let line = end_line_after_settle_note("end-why-class", "budget-exhausted: 3 passes");
-    assert!(
-        line.contains(r#" note=budget-exhausted why="budget-exhausted: 3 passes" "#),
-        "{line:?}"
-    );
+    let ended = end_after_settle_note("end-why-class", "budget-exhausted: 3 passes");
+    assert_eq!(ended["note"], "budget-exhausted", "{ended:?}");
+    assert_eq!(ended["why"], "budget-exhausted: 3 passes", "{ended:?}");
 }
 
 #[test]
-fn a_settle_note_with_control_characters_stays_on_one_line() {
-    let line = end_line_after_settle_note("end-why-controls", "a\nb\u{1b}[31mc");
-    assert!(line.contains(r" why=a\nb\u{1b}[31mc "), "{line:?}");
-    assert!(!line.contains('\u{1b}'), "{line:?}");
+fn a_settle_note_with_control_characters_is_escaped() {
+    let ended = end_after_settle_note("end-why-controls", "a\nb\u{1b}[31mc");
+    assert_eq!(ended["why"], r"a\nb\u{1b}[31mc", "{ended:?}");
 }
 
 #[test]
-fn a_project_name_that_needs_quoting_is_quoted_on_every_line_that_names_it() {
+fn a_project_name_that_needs_quoting_is_the_project_of_every_event_that_names_it() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete","pr_url":"https://example.test/pr/9"}"#;
     let run = Build {
@@ -1321,12 +1555,17 @@ fn a_project_name_that_needs_quoting_is_quoted_on_every_line_that_names_it() {
     }
     .start("quoted-project");
 
-    let out = run.wait_for_output("child-ended ");
-    for prefix in ["child-started ", "claimed ", "child-ended "] {
-        let line = out.lines().find(|l| l.starts_with(prefix)).unwrap();
-        assert!(line.contains(r#" project="my app" "#), "{line:?}");
+    run.wait_for_event("child-ended");
+    for name in [
+        "child-started",
+        "child-claimed",
+        "box-started",
+        "child-ended",
+    ] {
+        let events = run.events_named(name);
+        assert!(!events.is_empty(), "{name}");
+        assert_eq!(events[0]["project"], "my app", "{events:?}");
     }
-    assert!(!out.contains("project=my app"), "{out:?}");
 }
 
 #[test]
@@ -1357,7 +1596,7 @@ fn a_project_name_that_needs_quoting_is_quoted_on_the_hold_lines() {
 }
 
 #[test]
-fn a_child_that_exits_without_a_claim_has_an_end_line_with_its_reason_and_no_issue() {
+fn a_child_that_exits_without_a_claim_has_an_end_event_with_its_reason_and_no_issue() {
     let run = Build {
         pool: 1,
         work_demand: 1,
@@ -1366,20 +1605,19 @@ fn a_child_that_exits_without_a_claim_has_an_end_line_with_its_reason_and_no_iss
     }
     .start("end-no-claim");
 
-    let out = run.wait_for_output("child-ended ");
-    let line = out.lines().find(|l| l.starts_with("child-ended ")).unwrap();
-    assert!(
-        line.contains(" exit=exited code=2 reason=nothing-to-do log="),
-        "{line:?}"
-    );
-    for absent in [" issue=", " outcome=", " note=", " pr=", " pass-logs="] {
-        assert!(!line.contains(absent), "{line:?}");
+    let ended = &run.wait_for_event("child-ended")[0];
+    assert_eq!(ended["exit"], "exited", "{ended:?}");
+    assert_eq!(ended["code"], 2, "{ended:?}");
+    assert_eq!(ended["reason"], "nothing-to-do", "{ended:?}");
+    for absent in ["issue", "outcome", "note", "why", "prUrl", "signal"] {
+        assert!(ended.get(absent).is_none(), "{absent}: {ended:?}");
     }
+    assert_eq!(ended["passLogs"], json!([]), "{ended:?}");
 }
 
 /// Runs the stop scenario of the tests above, with `requests` signals sent, and returns the
-/// `child-ended` lines printed by the time the program has exited.
-fn end_lines_after_stopping(label: &str, signals: Signals, requests: u32) -> (String, Vec<String>) {
+/// events written by the time the program has exited.
+fn events_after_stopping(label: &str, signals: Signals, requests: u32) -> Vec<Value> {
     let mut run = Build {
         pool: 1,
         work_demand: 3,
@@ -1403,34 +1641,65 @@ fn end_lines_after_stopping(label: &str, signals: Signals, requests: u32) -> (St
     }
     let status = run.wait_for_exit(Duration::from_secs(10));
     assert!(status.success(), "{status}");
-    let out = run.stdout();
-    let ends = out
-        .lines()
-        .filter(|l| l.starts_with("child-ended "))
-        .map(String::from)
+    run.events()
+}
+
+#[test]
+fn a_child_that_ends_while_the_program_stops_has_an_end_event_saying_whether_it_was_aborted() {
+    let events = events_after_stopping("stop-end-drain", Signals::ExitOn(1), 1);
+    let ends: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["event"] == "child-ended")
         .collect();
-    (out, ends)
+    assert_eq!(ends.len(), 1, "{events:?}");
+    assert_eq!(ends[0]["stoppedOnRequest"], false, "{events:?}");
+    let position = |name: &str| events.iter().position(|e| e["event"] == name).unwrap();
+    assert!(position("stopping") < position("child-ended"), "{events:?}");
+    assert_eq!(
+        events.iter().filter(|e| e["event"] == "stopping").count(),
+        1,
+        "{events:?}"
+    );
+
+    let events = events_after_stopping("stop-end-abort", Signals::ExitOn(2), 2);
+    let ends: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["event"] == "child-ended")
+        .collect();
+    assert_eq!(ends.len(), 1, "{events:?}");
+    assert_eq!(ends[0]["stoppedOnRequest"], true, "{events:?}");
 }
 
 #[test]
-fn a_child_that_ends_while_the_program_stops_has_an_end_line_saying_whether_it_was_aborted() {
-    let (out, ends) = end_lines_after_stopping("stop-end-drain", Signals::ExitOn(1), 1);
-    assert_eq!(ends.len(), 1, "{out:?}");
-    assert!(ends[0].ends_with(" stopped-on-request=false"), "{out:?}");
-    let stopping = out.lines().position(|l| l == "stopping").unwrap();
-    let ended = out
-        .lines()
-        .position(|l| l.starts_with("child-ended "))
-        .unwrap();
-    assert!(stopping < ended, "{out:?}");
+fn a_box_and_an_undecodable_line_reported_while_the_program_stops_are_still_events() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let later = r#"{"v":1,"event":"box","issue":"1","phase":"fix","pass_log":"pass-2.log"}"#;
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_SIGNALS": "signals",
+            "STAND_IN_HANG": "1",
+            "STAND_IN_EXIT_ON_SIGNAL": "1",
+            "STAND_IN_REPORT_ON_STOP": format!("{later}\n{{\"series\":\n"),
+        })),
+        ..Build::default()
+    }
+    .start("stop-reports");
+    run.wait_for_event("child-claimed");
+    run.signal_program("TERM");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
 
-    let (out, ends) = end_lines_after_stopping("stop-end-abort", Signals::ExitOn(2), 2);
-    assert_eq!(ends.len(), 1, "{out:?}");
-    assert!(ends[0].ends_with(" stopped-on-request=true"), "{out:?}");
+    let events = run.events();
+    let named = |name: &str| events.iter().filter(|e| e["event"] == name).count();
+    assert_eq!(named("box-started"), 2, "{events:?}");
+    assert_eq!(named("report-line-undecodable"), 1, "{events:?}");
 }
 
 #[test]
-fn no_line_printed_while_probing_claiming_and_ending_holds_a_credential_value() {
+fn nothing_the_program_reports_holds_a_credential_value() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let run = Build {
         pool: 1,
@@ -1442,11 +1711,13 @@ fn no_line_printed_while_probing_claiming_and_ending_holds_a_credential_value() 
     .start("no-credential");
     run.release_probe();
 
-    let out = run.wait_for_output("child-ended ");
-    for prefix in ["demand ", "child-started ", "claimed "] {
-        assert!(out.lines().any(|l| l.starts_with(prefix)), "{out:?}");
+    run.wait_for_event("child-ended");
+    for name in ["child-started", "child-claimed", "box-started"] {
+        assert!(!run.events_named(name).is_empty(), "{name}");
     }
+    let out = run.wait_for_output("demand ");
     assert!(!out.contains(SECRET), "{out:?}");
+    assert!(!run.event_lines().join("\n").contains(SECRET));
     assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
 }
 
