@@ -12,8 +12,9 @@ use katabatic::events::{
     BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, Writer,
 };
 use katabatic::status::{
-    self, Applied, ChildStatus, DemandReading, Katabatic, LeftoverState, LeftoverStatus,
-    OlderBuildChild, Pool, ProjectStatus, Replacement, Slot, SlotState, StartingTurn, Status,
+    self, Applied, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LeftoverState,
+    LeftoverStatus, OlderBuildChild, Pool, ProjectStatus, Replacement, Slot, SlotState,
+    StartingTurn, Status,
 };
 use katabatic::status_command;
 
@@ -514,6 +515,10 @@ fn sample_status() -> Status {
                 held: Vec::new(),
                 probe_failed: false,
                 sweep_failing: false,
+                backing_off: Some(BackingOffStatus {
+                    failures: 3,
+                    next_trial: some("2026-01-02T03:04:35Z"),
+                }),
                 running: 3,
                 older_build_children: vec![OlderBuildChild {
                     child: 3,
@@ -552,6 +557,7 @@ fn sample_status() -> Status {
                 }],
                 probe_failed: true,
                 sweep_failing: true,
+                backing_off: None,
                 running: 0,
                 older_build_children: Vec::new(),
                 demand: BTreeMap::from([
@@ -570,6 +576,7 @@ fn sample_status() -> Status {
                 held: Vec::new(),
                 probe_failed: false,
                 sweep_failing: false,
+                backing_off: None,
                 running: 0,
                 older_build_children: Vec::new(),
                 demand: BTreeMap::new(),

@@ -3992,6 +3992,63 @@ fn a_failing_project_backs_off_gets_one_trial_child_and_shares_again_once_it_com
 }
 
 #[test]
+fn the_status_shows_a_backing_off_project_with_its_failures_and_next_trial_until_it_recovers() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let run = Build {
+        work_demand: 1,
+        backing_off_threshold: Some(2),
+        backing_off_first_wait: Some(3),
+        dispatch_runs: Some(json!([
+            { "STAND_IN_EXIT": "1" },
+            { "STAND_IN_EXIT": "1" },
+            {
+                "STAND_IN_REPORT": format!("{claim}\n"),
+                "STAND_IN_HOLD_MS": "1500",
+                "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+            },
+        ])),
+        ..Build::default()
+    }
+    .start("backing-off-status");
+
+    let began = run.wait_for_event("backing-off");
+    let began = began[0]["at"]
+        .as_str()
+        .and_then(katabatic::events::parse_rfc3339)
+        .expect("the backing-off event carries an RFC 3339 stamp");
+    let backing_off = |s: &Value| s["projects"][0]["backingOff"]["failures"] == 2;
+    let status = run.wait_for_status("demo Backing off after two failures", backing_off);
+    let next_trial = status["projects"][0]["backingOff"]["nextTrial"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no nextTrial while waiting: {status}"));
+    let next_trial = katabatic::events::parse_rfc3339(next_trial)
+        .unwrap_or_else(|| panic!("nextTrial is not RFC 3339: {next_trial}"));
+    // The first wait is 3 seconds plus a draw of up to a quarter; both stamps are truncated to
+    // whole seconds, so allow a second either way. It excludes the start of the Backing off.
+    let earliest = began + Duration::from_secs(2);
+    let latest = began + Duration::from_secs(5);
+    assert!(
+        (earliest..=latest).contains(&next_trial),
+        "nextTrial {next_trial:?} outside {earliest:?}..{latest:?}"
+    );
+
+    let status = run.wait_for_status("demo's Trial Child running", |s| {
+        s["projects"][0]["running"] == 1 && !s["projects"][0]["backingOff"].is_null()
+    });
+    assert!(
+        status["projects"][0]["backingOff"]["nextTrial"].is_null(),
+        "{status}"
+    );
+
+    run.wait_for_event("backing-off-ended");
+    let status = run.wait_for_status("demo no longer Backing off", |s| {
+        s["projects"][0]["backingOff"].is_null()
+    });
+    assert_eq!(status["projects"][0]["name"], "demo", "{status}");
+}
+
+#[test]
 fn two_projects_with_deep_queues_share_a_pool_and_their_starts_alternate() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;

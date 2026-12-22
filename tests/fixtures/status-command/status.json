@@ -81,6 +81,10 @@
     },
     "projects": [
       {
+        "backingOff": {
+          "failures": 3,
+          "nextTrial": "2026-01-02T03:04:35Z"
+        },
         "demand": {
           "recover": {
             "asked": "2026-01-02T03:04:00Z",
@@ -135,6 +139,7 @@
         "sweepFailing": false
       },
       {
+        "backingOff": null,
         "demand": {
           "recover": {
             "asked": "2026-01-02T03:04:01Z",
@@ -183,6 +188,7 @@
         "sweepFailing": true
       },
       {
+        "backingOff": null,
         "demand": {},
         "enabled": false,
         "externalBlockers": [],
