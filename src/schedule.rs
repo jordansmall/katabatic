@@ -17,7 +17,7 @@ pub struct Config {
     pub projects: Vec<ProjectConfig>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Research,
     Work,
@@ -32,6 +32,26 @@ pub struct Demand {
     pub work: usize,
 }
 
+/// One kind's in-progress issues as a reading found them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InProgress {
+    /// No Local trace.
+    pub untraced: Vec<String>,
+    /// A Local trace and a live launcher.
+    pub live: Vec<String>,
+    /// A Local trace and no launcher.
+    pub stranded: Vec<String>,
+}
+
+/// The hold cause the core raises itself; an edge never reports it.
+pub const FOREIGN_CLAIM_CAUSE: &str = "foreign-claim";
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ForeignClaim {
+    pub issue: String,
+    pub kind: Kind,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Timer {
     Probe(String),
@@ -43,6 +63,8 @@ pub struct ProjectStatus {
     pub running: usize,
     /// The causes the Project is Held for, sorted; empty when it is not Held.
     pub held: Vec<String>,
+    /// The Project's Foreign claims, sorted; empty when it has none.
+    pub foreign_claims: Vec<ForeignClaim>,
     /// `None` before the first reading, while a probe is in flight, or while the Project is disabled.
     pub next_probe: Option<Duration>,
 }
@@ -58,6 +80,8 @@ pub enum Event {
         /// The time up to which this reading has seen claims: when its probe began.
         seen: Duration,
         demand: Demand,
+        /// One entry per issue-backed kind; a missing kind has none in progress.
+        in_progress: BTreeMap<Kind, InProgress>,
     },
     ChildStarted {
         child: ChildId,
@@ -107,6 +131,19 @@ pub enum Record {
         from: usize,
         to: usize,
     },
+    ForeignClaimHeld {
+        project: String,
+        claims: Vec<ForeignClaim>,
+    },
+    ForeignClaimsChanged {
+        project: String,
+        claims: Vec<ForeignClaim>,
+    },
+    /// `claims` are the issues the Hold was naming when it ended.
+    ForeignClaimEnded {
+        project: String,
+        claims: Vec<ForeignClaim>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +190,8 @@ pub struct Core {
     /// Kept apart from `projects`: disabling a Project must not release it,
     /// and a hold may be reported before the Project is enabled.
     holds: BTreeMap<String, BTreeSet<String>>,
+    /// Kept apart from `projects` for the same reason as `holds`.
+    foreign: BTreeMap<String, BTreeSet<ForeignClaim>>,
     next_child: u64,
     /// The one Child, Pool-wide, between its start and its claim or exit.
     starting: Option<ChildId>,
@@ -167,6 +206,7 @@ impl Core {
             children: Vec::new(),
             projects: BTreeMap::new(),
             holds: BTreeMap::new(),
+            foreign: BTreeMap::new(),
             next_child: 0,
             starting: None,
         };
@@ -221,6 +261,7 @@ impl Core {
                 at,
                 seen,
                 demand,
+                in_progress,
             } => {
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
@@ -240,7 +281,38 @@ impl Core {
                         || c.ended_at.is_none()
                         || c.claimed_at.or(c.ended_at).is_some_and(|t| t > seen)
                 });
-                let mut actions = self.fill(&project, at);
+                let claims: BTreeSet<ForeignClaim> = in_progress
+                    .iter()
+                    .flat_map(|(kind, groups)| {
+                        groups.untraced.iter().map(|issue| ForeignClaim {
+                            issue: issue.clone(),
+                            kind: *kind,
+                        })
+                    })
+                    .collect();
+                let mut actions = Vec::new();
+                let record = match self.foreign.get(&project) {
+                    None if !claims.is_empty() => Some(Record::ForeignClaimHeld {
+                        project: project.clone(),
+                        claims: claims.iter().cloned().collect(),
+                    }),
+                    Some(old) if claims.is_empty() => Some(Record::ForeignClaimEnded {
+                        project: project.clone(),
+                        claims: old.iter().cloned().collect(),
+                    }),
+                    Some(old) if *old != claims => Some(Record::ForeignClaimsChanged {
+                        project: project.clone(),
+                        claims: claims.iter().cloned().collect(),
+                    }),
+                    _ => None,
+                };
+                if claims.is_empty() {
+                    self.foreign.remove(&project);
+                } else {
+                    self.foreign.insert(project.clone(), claims);
+                }
+                actions.extend(record.map(Action::WriteEvent));
+                actions.extend(self.fill(&project, at));
                 actions.push(Action::SetTimer {
                     timer: Timer::Probe(project),
                     at: next,
@@ -333,10 +405,7 @@ impl Core {
                 if causes.is_empty() {
                     self.holds.remove(&project);
                 }
-                if removed
-                    && !self.holds.contains_key(&project)
-                    && self.projects.contains_key(&project)
-                {
+                if removed && !self.is_held(&project) && self.projects.contains_key(&project) {
                     self.fill(&project, at)
                 } else {
                     Vec::new()
@@ -353,10 +422,17 @@ impl Core {
         }
         Some(ProjectStatus {
             running,
-            held: self
-                .holds
+            held: {
+                let mut causes = self.holds.get(project).cloned().unwrap_or_default();
+                if self.foreign.contains_key(project) {
+                    causes.insert(FOREIGN_CLAIM_CAUSE.into());
+                }
+                causes.into_iter().collect()
+            },
+            foreign_claims: self
+                .foreign
                 .get(project)
-                .map_or_else(Vec::new, |causes| causes.iter().cloned().collect()),
+                .map_or_else(Vec::new, |claims| claims.iter().cloned().collect()),
             next_probe: state.and_then(|s| s.next_probe),
         })
     }
@@ -422,9 +498,13 @@ impl Core {
         }
     }
 
+    fn is_held(&self, project: &str) -> bool {
+        self.holds.contains_key(project) || self.foreign.contains_key(project)
+    }
+
     fn fill(&mut self, project: &str, at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
-        if self.holds.contains_key(project) {
+        if self.is_held(project) {
             return actions;
         }
         // A lowered Pool can hold Children in Slots past its new size, so
