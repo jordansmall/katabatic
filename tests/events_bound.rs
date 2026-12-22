@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use katabatic::schedule::{
-    Action, ChildId, Config, Core, Demand, Ending, Event, ProjectConfig, Record, Source, Timer,
+    Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, ProjectConfig, Record, Source,
+    Timer,
 };
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -41,6 +42,8 @@ fn config() -> Config {
         backing_off_threshold: THRESHOLD,
         backing_off_first_wait: FIRST_WAIT,
         sweep_interval: secs(600),
+        check_interval: secs(900),
+        box_builds: 1,
         projects: vec![ProjectConfig {
             name: "alpha".to_string(),
             enabled: true,
@@ -83,6 +86,8 @@ fn kind_name(record: &Record) -> &'static str {
         Record::BackingOff { .. } => "BackingOff",
         Record::BackingOffEnded { .. } => "BackingOffEnded",
         Record::ForeignClaimEnded { .. } => "ForeignClaimEnded",
+        Record::BoxHeld { .. } => "BoxHeld",
+        Record::BoxHoldEnded { .. } => "BoxHoldEnded",
     }
 }
 
@@ -158,6 +163,12 @@ impl Driver {
                 }
             }
             Action::Sweep { project } => self.core.handle(Event::Swept { project, at }),
+            Action::BuildBox { project } => self.core.handle(Event::BoxBuilt {
+                project,
+                result: BoxResult::Passed,
+                output: String::new(),
+                at,
+            }),
             Action::StartChild { child, project, .. } => {
                 self.tally.children += 1;
                 let trial = self
@@ -302,6 +313,8 @@ struct Edge {
     live: BTreeMap<ChildId, Live>,
     holder: Option<ChildId>,
     coverage: Coverage,
+    /// Boxes the core asked to build; each passes as soon as the actions that asked are taken in.
+    builds: Vec<String>,
 }
 
 impl Edge {
@@ -333,6 +346,7 @@ impl Edge {
             live: BTreeMap::new(),
             holder: None,
             coverage: Coverage::default(),
+            builds: Vec::new(),
         };
         edge.take_in(actions);
         edge
@@ -444,6 +458,7 @@ impl Edge {
                     self.timers.insert((at, self.seq), timer);
                 }
                 Action::Probe { project } => self.asked.push(project),
+                Action::BuildBox { project } => self.builds.push(project),
                 Action::StartChild {
                     child,
                     project,
@@ -451,6 +466,15 @@ impl Edge {
                     ..
                 } => self.check_start(child, project, slot),
             }
+        }
+        while let Some(project) = self.builds.pop() {
+            let released = self.core.handle(Event::BoxBuilt {
+                project,
+                result: BoxResult::Passed,
+                output: String::new(),
+                at: self.now,
+            });
+            self.take_in(released);
         }
     }
 
