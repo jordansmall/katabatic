@@ -325,11 +325,11 @@ looks is spindrift's: the module sets no bound.
 `sweep` returns once the launcher has started (`Sweep::Started`), and one
 `Swept` per sweep arrives later on the channel:
 
-- `Swept { project, skipped_logs }` is a launcher that exited 0. spindrift
+- `Swept { project, skipped_logs, late_merges }` is a launcher that exited 0. spindrift
   throttles the sweep to one per 15 minutes across processes sharing the
   directory, and a throttled run also exits 0 having done nothing, so this
   means the verb succeeded, not that it swept.
-- `Failed { project, cause, output, skipped_logs }` is a failed sweep. The
+- `Failed { project, cause, output, skipped_logs, late_merges }` is a failed sweep. The
   cause is `Exited` (a non-zero exit, or a signal), `TimedOut` (the time limit
   passed and the process group was killed) or `MissingCredentials` (the
   Project's credentials could not be read, so nothing started). A failed
@@ -343,10 +343,18 @@ not read, so the operator knows which record was left behind. It is carried
 on a success and on a failure alike. Control characters in a message are
 replaced with U+FFFD.
 
+`late_merges` carries the issue of each entry of the
+`reconcile: recorded N late merge(s): kind:issue@time, ...` line the verb
+wrote, in order, on a success and on a failure alike. The issue is the text
+between the entry's first `:` and its last `@`, with control characters
+replaced by U+FFFD; an entry of any other shape is left out.
+
 The launcher's stdout and stderr go to one file in the state directory,
 `katabatic-late-merge-sweep-<nanos>-<seq>.log`, readable by its owner only.
 The file is removed after a `Swept`. A `Failed` with a file names it in
-`output` and leaves it in place; `MissingCredentials` has no file.
+`output` and leaves it in place, so every failed sweep's file is kept;
+`MissingCredentials` has no file. Only the first failed sweep of a failing run
+is named by an event (`sweep-failed`).
 
 A sweep is single-flight per Project, in a set of its own: while one runs,
 `sweep` returns `Sweep::AlreadyRunning` and starts no launcher, but a probe
@@ -365,8 +373,9 @@ The program asks for a sweep when the scheduling core does and turns each result
 the module sends into the core's `Swept` (a success) or `SweepFailed` event; a `sweep` that returns an error
 is a failed sweep at once, and `Sweep::AlreadyRunning` asks nothing more. The
 program does not exit while a sweep it started still runs (at most the sweep time
-limit), so the launcher is never left behind. A failed sweep's cause and output
-file are not reported; the status reading shows only that it failed.
+limit), so the launcher is never left behind. It writes the sweep events and the
+status's `lastSweep` from each result (see the Events file and The status
+file). A failed sweep's cause is not reported.
 
 ## A Child
 
@@ -1817,6 +1826,9 @@ program skips a leading `--description <path>` before these two forms.
 | `probe-failed` | `project`, `cause` (`exited`, `timed-out`, `undecodable`), `code`?, `signal`?, `class`?, `message`?, `timeLimitSeconds`?, `output`? | a probe got no answer when none failed since the last answer, or as the first probe since the program started; `output` is the file that kept what it printed |
 | `probe-rate-limited` | `project`, `reset`? (RFC 3339), `output` | a probe was refused for the rate limit after something other than a refusal; `reset` is when it lifts |
 | `probe-recovered` | `project` | a probe answered after a failure, whatever came between |
+| `sweep-failed` | `project`, `output`? | a sweep failed when none failed since the last success, or as the first sweep since the program started; `output` is the file that kept what it printed, omitted when nothing ran (missing credentials, or a launcher that would not start) |
+| `sweep-recovered` | `project` | a sweep succeeded after a failure |
+| `late-merge-recorded` | `project`, `issue` | a sweep reported a late merge of `issue`; one for each issue, every time a sweep reports them, on a success or a failure |
 | `stopping` | none | the first request to stop |
 | `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
 | `replacement-cancelled` | `running`, `applied` | after `began-waiting-to-replace-itself`, the replacement is off: the link names the running build again, and Children start again; or a stop request came, and `stopping` follows. `applied` is the build the program had been waiting for |
@@ -1877,6 +1889,13 @@ program skips a leading `--description <path>` before these two forms.
   writes `demand-changed`, after `probe-recovered`, when its counts differ
   from the last reading's or it is the first reading since start. A `Held`
   reading changes none of this.
+- Sweep events: per Project the program keeps whether the last sweep failed.
+  `sweep-failed` is written when a sweep fails and the last one did not, or as
+  the first sweep; a failure that follows a failure writes nothing, but its
+  `output` file is still kept. The first success after a failure writes
+  `sweep-recovered`. A sweep that went as the last one did writes neither.
+  `late-merge-recorded` is written for each issue a sweep reported, before
+  that sweep's `sweep-failed` or `sweep-recovered`.
 - `box-started` is written for each Box: the first at the claim, from the
   Claimed message, and later ones as the Child reports them.
 - Other failures go to stderr as `katabatic: ...` lines; a failed probe is a
@@ -1923,10 +1942,10 @@ made absolute when the program starts, as for the Events file.
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`; sorted by `child` |
 | `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
-| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
+| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
-  `enabled: false`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `backingOff: null`, `running: 0`,
+  `enabled: false`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `lastSweep: null`, `backingOff: null`, `running: 0`,
   `demand: {}` and a `null` `pin` and `spindriftVersion`. A directory under
   `<state root>/projects/` that matches no Project is not listed.
 - `held` lists the Holds in the core's order, each in the shape of the `held`
@@ -1966,6 +1985,15 @@ made absolute when the program starts, as for the Events file.
 - `sweepFailing` is true from a failed late-merge sweep (a non-zero exit, a time out,
   missing credentials, or a launcher that would not start) until the next sweep
   succeeds. It is never a Hold. `katabatic status` shows it as `failing to sweep`.
+- `lastSweep` is `null` until the Project's first sweep ends, else
+  `{ended, succeeded, skippedLogs}`: `ended` is when the program heard the
+  result (RFC 3339 UTC to the second), `succeeded` is whether the sweep
+  succeeded, and `skippedLogs` lists the Pass logs the sweep's warnings said
+  it skipped as unreadable. A failed sweep's output is kept in the Project's
+  state directory, and the `sweep-failed` event names it.
+  A replacement does not carry `lastSweep` or the failing state across: the new
+  build starts with `lastSweep` `null`, and its first failed sweep writes
+  `sweep-failed` again.
 - `backingOff` is `null` unless the Project is Backing off (see Backing off),
   else `{failures, nextTrial}`: `failures` is the count of consecutive failed
   Children, and `nextTrial` is when the next Trial Child may start (RFC 3339
