@@ -49,7 +49,11 @@ jobs:
         run: nix flake check --print-build-logs
 
       # Runners can only build x86_64-linux, so the other declared systems are
-      # evaluated, not built. This runs after the build above because
-      # `--no-build` cannot realise the crate source the Configuration reads.
-      - name: Evaluate every declared system
-        run: nix flake check --all-systems --no-build --print-build-logs
+      # evaluated, not built. Only aarch64-linux has checks; they are left out
+      # since they repeat the x86_64-linux checks built above, so a check broken
+      # only on aarch64-linux does not fail here.
+      - name: Evaluate the other declared systems
+        run: >-
+          nix eval --json --impure --expr
+          'import ./nix/eval-other-systems.nix (builtins.getFlake (toString ./.))'
+          > /dev/null
