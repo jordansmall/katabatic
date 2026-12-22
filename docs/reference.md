@@ -947,5 +947,7 @@ description lists it as disabled (`disabled-project-is-not-evaluated`,
 `disabled-project-in-description`). Two enabled Projects build a harness each
 (`two-projects-build`), one Consumer flake under two names is two Projects
 (`one-consumer-under-two-names`), and one failing Project fails the whole
-build (`one-failing-project-fails-the-build`). CI runs it on every pull
-request as the `flake-check` job.
+build (`one-failing-project-fails-the-build`). Every Nix file in the
+repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
+them all. CI runs the whole flake check on every pull request as the
+`flake-check` job.
