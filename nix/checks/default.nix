@@ -73,7 +73,7 @@ let
     (fixtures.mkConfigurationFlake {
       inherit system revision;
       katabatic = self;
-      projects.demo = mkDemo { };
+      projects.demo = mkDemo { dispatch.butler.chores = "bugs"; };
       # Named by location only: the file does not exist, so a build that read it would fail.
       projectEntries.demo.secretsFile = "/srv/secrets/demo.env";
       pool.size = 2;
@@ -1471,6 +1471,22 @@ let
   # Two Drivers declared by the Consumer flake: `fixturedriver` is its default
   # and `claude` carries a different credential row.
   twoDriverConsumer = twoDriverConsumerWith { };
+
+  # One setting of each kind Katabatic ignores. Its Runtime and Pool size
+  # differ from the host's (bwrap, 2), so a build that honoured them shows.
+  ignoringConsumer = mkDemo {
+    infra.runtime = "podman";
+    dispatch = {
+      maxParallel = 5;
+      maxJobs = 4;
+      researchReservation = 1;
+      daemonAwakeWindow = "22:00-06:00 Europe/London";
+      daemonIdleFloor = "10m";
+      continuous.enable = true;
+      butler.chores = "bugs";
+      security.sources = "dependency";
+    };
+  };
 
   # `twoDriverConsumer` with one Driver whose model setting throws. The
   # throw sits in that Driver's own arguments, which only a Project running
@@ -2883,7 +2899,54 @@ in
         ''.projects.demo.credentials | any(. == {anyOf: ["OPENCODE_AUTH_CONTENT"]}) | not''
         # The launcher app is the one setting that differs between the two Drivers.
         ''.projects.demo.settings.DAEMON_APP == ".#claude"''
+        # spindrift wrote that app, and its self app, for this Driver; the
+        # Consumer did not, so only the Consumer's own Runtime is recorded.
+        ''.projects.demo.ignoredSettings | map(.setting) == ["runtime"]''
       ];
+
+  # Every Consumer setting Katabatic ignores is recorded for its Project, named
+  # by its path in the Consumer's export; the butler and Security ones are
+  # not run at all.
+  ignored-settings-recorded =
+    descriptionHolds "ignored-settings-recorded" (configurationOf ignoringConsumer)
+      [
+        ''
+          .projects.demo.ignoredSettings == [
+            {setting: "defaults.butlerChores", notRun: true},
+            {setting: "defaults.continuousDispatch", notRun: false},
+            {setting: "defaults.daemonAwakeWindow", notRun: false},
+            {setting: "defaults.daemonIdleFloor", notRun: false},
+            {setting: "defaults.maxJobs", notRun: false},
+            {setting: "defaults.maxParallel", notRun: false},
+            {setting: "defaults.researchReservation", notRun: false},
+            {setting: "defaults.securitySources", notRun: true},
+            {setting: "runtime", notRun: false}
+          ]''
+      ];
+
+  # Recording a setting does not honour it: the Project runs the host's
+  # Runtime and the host's Pool size, not the Consumer's.
+  ignored-settings-not-honoured =
+    descriptionHolds "ignored-settings-not-honoured" (configurationOf ignoringConsumer)
+      [
+        ''.projects.demo.runtime == "bwrap"''
+        ".host.pool.size == 2"
+      ];
+
+  # A Consumer that sets none of them has nothing recorded.
+  ignored-settings-none = descriptionHolds "ignored-settings-none" (configurationOf (mkDemo {
+    infra.runtime = null;
+  })) [ ".projects.demo.ignoredSettings == []" ];
+
+  # On its default Driver, a Consumer's own Daemon app is its setting, and
+  # recorded; only a non-default Driver's, written by spindrift, is not.
+  ignored-settings-default-driver-daemon-app =
+    descriptionHolds "ignored-settings-default-driver-daemon-app"
+      (configurationOf (mkDemo {
+        infra.runtime = null;
+        dispatch.daemonApp = ".#custom";
+      }))
+      [ ''.projects.demo.ignoredSettings == [{setting: "defaults.daemonApp", notRun: false}]'' ];
 
   # An entry naming a Runtime replaces the host's for that Project alone.
   runtime-named =

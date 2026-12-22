@@ -78,8 +78,20 @@ pub struct Project {
     pub settings: BTreeMap<String, String>,
     pub issue_tracker: IssueTracker,
     pub credentials: Vec<CredentialRule>,
+    /// The Consumer settings Katabatic ignores, sorted by `setting`.
+    pub ignored_settings: Vec<IgnoredSetting>,
     /// Where the Project's own Secrets file is, never its content.
     pub secrets_file: Option<PathBuf>,
+}
+
+/// A Consumer setting Katabatic does not honour.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IgnoredSetting {
+    /// The setting's path in the Consumer's exported harness arguments, e.g. `defaults.maxParallel`.
+    pub setting: String,
+    /// Whether what it configures is not run at all, rather than run on the host's own settings.
+    pub not_run: bool,
 }
 
 /// One credential need; any one of the alternatives meets it.

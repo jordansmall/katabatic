@@ -626,6 +626,7 @@ impl Build {
                 "driver": "claude",
                 "enabled": !self.disabled,
                 "helperPrograms": [program],
+                "ignoredSettings": [],
                 "issueTracker": { "name": "github", "route": "", "scope": "example/demo" },
                 "launcher": program,
                 "pin": "0123456789abcdef0123456789abcdef01234567",
