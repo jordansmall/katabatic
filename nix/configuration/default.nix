@@ -275,8 +275,16 @@ let
                 fail "its Consumer flake names spindrift's local backend as its ${role} (${setting} = \"local\"), which Katabatic does not run; run spindrift from a checkout instead."
               else
                 null;
+            # A host file cannot be read in pure evaluation, so any path is
+            # refused: its routes may carry an `exec` credential, which
+            # the launcher runs on the host.
+            routesCheck =
+              if ((args.defaults or { }).registryProxyRoutesFile or "") != "" then
+                fail "its Consumer flake sets infra.registryProxyRoutesFile, whose routes file can name a credential helper the host would run, and Katabatic runs only its own programs on the host."
+              else
+                null;
             localCheck = builtins.seq (refuseLocal "Issue Tracker" "issueTracker" "issues.tracker") (
-              refuseLocal "Code Forge" "codeForge" "forge.backend"
+              builtins.seq (refuseLocal "Code Forge" "codeForge" "forge.backend") routesCheck
             );
           in
           builtins.seq commit (
