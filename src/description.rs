@@ -28,8 +28,10 @@ pub struct Description {
     pub revision: Option<String>,
     /// The host-wide Secrets file, offered to every Project; absent when the Configuration names none.
     pub secrets_file: Option<PathBuf>,
-    /// In name order.
+    /// The enabled Projects, in name order.
     pub projects: Vec<Project>,
+    /// The names of the disabled Projects, in name order: all the description says of them.
+    pub disabled: Vec<String>,
 }
 
 /// Host-wide timing and limit settings, in the form the modules that use them take.
@@ -264,14 +266,14 @@ pub fn read(path: &Path) -> Result<Description, Error> {
             raw.host.git_config
         ))));
     }
-    let projects = raw
-        .projects
-        .into_iter()
-        .filter_map(|(name, project)| match project {
-            RawProject::Enabled(project) => Some(Project { name, ..*project }),
-            RawProject::Disabled => None,
-        })
-        .collect();
+    let mut projects = Vec::new();
+    let mut disabled = Vec::new();
+    for (name, project) in raw.projects {
+        match project {
+            RawProject::Enabled(project) => projects.push(Project { name, ..*project }),
+            RawProject::Disabled => disabled.push(name),
+        }
+    }
     Ok(Description {
         pool_size: raw.host.pool.size,
         host_settings: raw.host.host_settings(),
@@ -283,6 +285,7 @@ pub fn read(path: &Path) -> Result<Description, Error> {
         revision: raw.revision,
         secrets_file: raw.host.secrets_file,
         projects,
+        disabled,
     })
 }
 
