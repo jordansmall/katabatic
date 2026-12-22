@@ -65,7 +65,7 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     assert_eq!(launch.name, "demo");
     assert_eq!(
         launch.launcher,
-        Path::new("/nix/store/00000000000000000000000000000000-launcher/bin/launcher")
+        Path::new("/nix/store/00000000000000000000000000000000-spindrift/bin/spindrift")
     );
     assert_eq!(
         launch.runtime_bin,

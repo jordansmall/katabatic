@@ -81,7 +81,7 @@
         "route": "",
         "scope": "example/demo"
       },
-      "launcher": "/nix/store/00000000000000000000000000000000-launcher/bin/launcher",
+      "launcher": "/nix/store/00000000000000000000000000000000-spindrift/bin/spindrift",
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "runtime": "bwrap",
       "runtimeProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap",

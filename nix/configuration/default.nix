@@ -181,7 +181,7 @@ let
 
   # A directory holding one program of a package, linked under `name`: the
   # package's own bin/ would put its other programs (dash's, coreutils') on the
-  # launcher's search path. These are what `runtimeInputs` below puts on PATH.
+  # launcher's search path, as the program builds it from the description.
   programDir =
     name: pkg:
     pkgs.runCommand "katabatic-program-${lib.strings.sanitizeDerivationName name}" { } ''
@@ -442,18 +442,6 @@ let
           )
         )
       );
-      # mkHarness takes no bwrap or pasta path and its launcher finds both on
-      # PATH, so a host's own `bwrap` would otherwise run unconfined.
-      launcher = pkgs.writeShellApplication {
-        name = "launcher";
-        runtimeInputs = [
-          (programDir "bwrap" config.runtimes.bwrap.program)
-        ]
-        ++ map (pkg: programDir pkg.meta.mainProgram pkg) config.runtimes.bwrap.helperPrograms;
-        text = ''
-          exec ${harness.spindrift}/bin/spindrift "$@"
-        '';
-      };
       # The harness's own resolved run input, so nothing here re-derives a
       # setting. Secret-marked knobs are withheld: description.json is world-readable.
       # The document's context is discarded: it names the Box recipes' store
@@ -558,7 +546,7 @@ let
         ;
       pin = resolved.commit;
       consumerSpindriftVersion = resolved.consumerVersion;
-      launcher = "${launcher}/bin/launcher";
+      launcher = "${harness.spindrift}/bin/spindrift";
     };
 
   # A disabled Project is filtered out before `projectOf`, so its Consumer
