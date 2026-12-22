@@ -1110,3 +1110,107 @@ fn event_fields_are_escaped() {
         assert!(!page.contains(tag), "{tag}: {page}");
     }
 }
+
+/// The page at `path` of a Dashboard serving a State root whose only Events file is `lines`.
+fn drill_in_page(lines: &str, path: &str) -> String {
+    let root = scratch("drill-in");
+    fs::create_dir_all(root.join("events")).unwrap();
+    fs::write(root.join("events/2026-01-02.jsonl"), lines).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    dashboard.get(path)
+}
+
+fn fixture_events_text() -> String {
+    fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/events/2026-01-02.jsonl"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_childs_drill_in_shows_its_outcome_issue_pull_request_and_logs() {
+    let response = drill_in_page(&fixture_events_text(), "/child/demo/7/2026-01-02T03:04:05Z");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let body = body_of(&response);
+    assert!(body.contains("complete"), "{body}");
+    assert!(body.contains("budget-exhausted"), "{body}");
+    assert!(body.contains("152"), "{body}");
+    assert!(
+        body.contains("<a href=\"https://github.com/example/demo/pull/153\">"),
+        "{body}"
+    );
+    assert!(
+        body.contains("/var/lib/katabatic/projects/demo/logs/child-7.log"),
+        "{body}"
+    );
+    assert!(
+        body.contains("/var/lib/katabatic/projects/demo/logs/pass-1.log"),
+        "{body}"
+    );
+}
+
+#[test]
+fn an_unknown_child_key_is_not_found() {
+    for path in [
+        "/child/demo/7/2026-01-02T03:04:06Z",
+        "/child/demo/8/2026-01-02T03:04:05Z",
+        "/child/other/7/2026-01-02T03:04:05Z",
+        "/child/demo/7",
+        "/child/demo/7/2026-01-02T03:04:05Z/more",
+    ] {
+        let response = drill_in_page(&fixture_events_text(), path);
+        assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+    }
+}
+
+#[test]
+fn a_running_child_has_no_outcome_yet_and_shows_its_pass_log() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:04:05Z","event":"child-started","project":"demo","slot":1,"child":3,"kind":"work","childLog":"/logs/child-3.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T03:04:09Z","event":"box-started","project":"demo","slot":1,"child":3,"issue":"9","phase":"implement","passLog":"/logs/pass-1.log"}"#,
+        "\n",
+    );
+    let response = drill_in_page(lines, "/child/demo/3/2026-01-02T03:04:05Z");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let body = body_of(&response);
+    assert!(body.contains("still running"), "{body}");
+    assert!(body.contains("/logs/child-3.log"), "{body}");
+    assert!(body.contains("/logs/pass-1.log"), "{body}");
+}
+
+#[test]
+fn a_drill_in_stops_where_the_same_child_id_starts_again() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":0,"childLog":"/logs/old.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T03:01:00Z","event":"child-ended","project":"demo","child":0,"outcome":"complete","childLog":"/logs/old.log","passLogs":["/logs/old-pass.log"]}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T04:00:00Z","event":"child-started","project":"demo","child":0,"childLog":"/logs/new.log"}"#,
+        "\n",
+    );
+    let old = drill_in_page(lines, "/child/demo/0/2026-01-02T03:00:00Z");
+    assert!(body_of(&old).contains("/logs/old-pass.log"), "{old}");
+    assert!(!body_of(&old).contains("/logs/new.log"), "{old}");
+    let new = drill_in_page(lines, "/child/demo/0/2026-01-02T04:00:00Z");
+    assert!(body_of(&new).contains("still running"), "{new}");
+    assert!(!body_of(&new).contains("/logs/old"), "{new}");
+}
+
+#[test]
+fn a_pull_request_that_is_not_http_is_not_a_link() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":1}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T03:01:00Z","event":"child-ended","project":"demo","child":1,"outcome":"complete","prUrl":"javascript:alert(\"<b>\")","childLog":"/l","passLogs":[]}"#,
+        "\n",
+    );
+    let response = drill_in_page(lines, "/child/demo/1/2026-01-02T03:00:00Z");
+    let body = body_of(&response);
+    assert!(!body.contains("href=\"javascript"), "{body}");
+    assert!(
+        body.contains("javascript:alert(&quot;&lt;b&gt;&quot;)"),
+        "{body}"
+    );
+}

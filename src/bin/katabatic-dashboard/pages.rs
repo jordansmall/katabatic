@@ -18,14 +18,28 @@ pub fn route(state_root: &Path, path: &str) -> Response {
             status: 200,
             body: page("Events", &events::render(state_root)),
         },
-        _ => Response {
+        _ => child_page(state_root, path).unwrap_or_else(|| Response {
             status: 404,
             body: page(
                 "Not found",
                 &format!("<p>No such page: {}</p>", escape(path)),
             ),
-        },
+        }),
     }
+}
+
+/// `/child/<project>/<child id>/<at of its child-started event>`.
+fn child_page(state_root: &Path, path: &str) -> Option<Response> {
+    let mut parts = path.strip_prefix("/child/")?.split('/');
+    let (project, child, started) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let body = events::render_child(state_root, project, child, started)?;
+    Some(Response {
+        status: 200,
+        body: page("Child", &body),
+    })
 }
 
 /// A page body for the status file: `render` when it decodes, else why it cannot be shown.
