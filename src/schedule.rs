@@ -26,6 +26,8 @@ pub struct Config {
     pub backing_off_ceiling: Duration,
     /// How long a Child may hold the starting turn before it passes on.
     pub turn_bound: Duration,
+    /// Consecutive failed Children that put a Project into Backing off; 0 is taken as 1.
+    pub backing_off_threshold: u32,
     pub projects: Vec<ProjectConfig>,
 }
 
@@ -46,6 +48,24 @@ pub enum RecoverOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChildId(pub u64);
+
+/// How a Child's end reads for its Project's failure count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// Settled `complete`.
+    Complete,
+    /// Settled `failed`, `ambiguous` or `recoverable` with no note class.
+    SettledFailing,
+    /// Settled with a budget exhausted, or gave up on a model limit.
+    SettledSpent,
+    /// Ended with no settle: a claimed Child that exited unsettled, or one with no claim that
+    /// failed, had its configuration invalid, exited with an unknown code, was killed by a
+    /// signal, or could not be started.
+    Failed,
+    /// Exited 0 with no claim (lost or already in flight), was asked to stop, or found its Box
+    /// absent.
+    Excused,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Demand {
@@ -134,6 +154,10 @@ pub struct ProjectStatus {
     /// Found-nothing exits in a row with no claim by the Project's Children
     /// between, leaving recover Children out.
     pub empty_exits: u32,
+    /// Consecutive failed Children, counted in the order their endings arrived.
+    pub failures: u32,
+    /// The Project starts no Child until one completes.
+    pub backing_off: bool,
 }
 
 pub enum Event {
@@ -180,6 +204,13 @@ pub enum Event {
     /// edge sends it just before `ChildEnded`.
     ChildFoundNothing {
         child: ChildId,
+        at: Duration,
+    },
+    /// How a Child's end reads for its Project's failure count. The edge sends it just before
+    /// `ChildEnded`, or before `ChildNotStarted` for a Child it could not start.
+    ChildEnding {
+        child: ChildId,
+        ending: Ending,
         at: Duration,
     },
     ChildEnded {
@@ -242,6 +273,10 @@ pub enum Record {
         project: String,
         issue: String,
         outcome: RecoverOutcome,
+    },
+    /// The Project reached its failure threshold and starts no more Children.
+    BackingOff {
+        project: String,
     },
     /// `claims` are the issues the Hold was naming when it ended.
     ForeignClaimEnded {
@@ -329,6 +364,8 @@ struct Child {
     ended_at: Option<Duration>,
     /// Set by `ChildFoundNothing`, consumed by the first `ChildEnded`.
     found_nothing: bool,
+    /// Set by `ChildEnding`, consumed by the first `ChildEnded`.
+    ending: Option<Ending>,
 }
 
 /// See `Core::empty_exits`.
@@ -357,6 +394,11 @@ pub struct Core {
     /// exits stamped at or before it, and an exit stamped at or before a seen claim is
     /// not counted. Survives disabling, like `last_starts`.
     empty_exits: BTreeMap<String, EmptyRuns>,
+    /// Per Project, consecutive failed Children. Survives disabling, like `empty_exits`.
+    failures: BTreeMap<String, u32>,
+    /// Projects that start no Child until one completes.
+    backing_off: BTreeSet<String>,
+    backing_off_threshold: u32,
     /// Kept apart from `projects` for the same reason as `holds`.
     foreign: BTreeMap<String, BTreeSet<ForeignClaim>>,
     /// How each current Foreign claim Hold began; has an entry exactly when `foreign` does.
@@ -385,6 +427,9 @@ impl Core {
             holds: BTreeMap::new(),
             last_starts: BTreeMap::new(),
             empty_exits: BTreeMap::new(),
+            failures: BTreeMap::new(),
+            backing_off: BTreeSet::new(),
+            backing_off_threshold: config.backing_off_threshold.max(1),
             foreign: BTreeMap::new(),
             foreign_history: BTreeMap::new(),
             stamps: BTreeMap::new(),
@@ -440,6 +485,7 @@ impl Core {
                 self.idle_ceiling = config.idle_ceiling;
                 self.backing_off_ceiling = config.backing_off_ceiling;
                 self.turn_bound = config.turn_bound;
+                self.backing_off_threshold = config.backing_off_threshold.max(1);
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 for (name, state) in self.projects.iter_mut() {
@@ -654,6 +700,12 @@ impl Core {
                 }
                 Vec::new()
             }
+            Event::ChildEnding { child, ending, .. } => {
+                if let Some(c) = self.children.iter_mut().find(|c| c.id == child) {
+                    c.ending = Some(ending);
+                }
+                Vec::new()
+            }
             Event::ChildEnded { child, at } => {
                 let Some(c) = self.children.iter_mut().find(|c| c.id == child) else {
                     return Vec::new();
@@ -662,8 +714,10 @@ impl Core {
                 let first_end = c.ended_at.is_none();
                 c.ended_at.get_or_insert(at);
                 let project = c.project.clone();
+                let ending = if first_end { c.ending.take() } else { None };
                 let spent_kind =
                     (first_end && std::mem::take(&mut c.found_nothing)).then_some(c.kind);
+                let entered = self.count_ending(&project, ending);
                 if spent_kind.is_some_and(|kind| kind != Kind::Recover) {
                     let runs = self.empty_exits.entry(project.clone()).or_default();
                     if runs.latest_claim.is_none_or(|claim| at > claim) {
@@ -696,6 +750,7 @@ impl Core {
                 let projects = &self.projects;
                 self.children
                     .retain(|c| c.ended_at.is_none() || projects.contains_key(&c.project));
+                actions.extend(entered);
                 actions.extend(self.fill_all(at));
                 actions
             }
@@ -815,6 +870,8 @@ impl Core {
             empty_exits: self.empty_exits.get(project).map_or(0, |runs| {
                 u32::try_from(runs.exits.len()).unwrap_or(u32::MAX)
             }),
+            failures: self.failures.get(project).copied().unwrap_or(0),
+            backing_off: self.backing_off.contains(project),
         })
     }
 
@@ -901,7 +958,7 @@ impl Core {
     /// Demand is only ever above zero after a reading, so that covers a Project
     /// whose latest probe gave one: a failed probe clears Demand.
     fn may_start(&self, project: &str) -> Option<Kind> {
-        if self.is_held(project) {
+        if self.is_held(project) || self.backing_off.contains(project) {
             return None;
         }
         self.next_kind(project)
@@ -952,6 +1009,30 @@ impl Core {
         .collect()
     }
 
+    /// Folds a Child's ending into its Project's failure count; the record when the count
+    /// newly reaches the threshold.
+    fn count_ending(&mut self, project: &str, ending: Option<Ending>) -> Option<Action> {
+        match ending? {
+            Ending::Complete => {
+                self.failures.remove(project);
+                self.backing_off.remove(project);
+                None
+            }
+            Ending::SettledFailing | Ending::Failed => {
+                let count = self.failures.entry(project.to_string()).or_default();
+                *count = count.saturating_add(1);
+                (*count >= self.backing_off_threshold
+                    && self.backing_off.insert(project.to_string()))
+                .then(|| {
+                    Action::WriteEvent(Record::BackingOff {
+                        project: project.to_string(),
+                    })
+                })
+            }
+            Ending::SettledSpent | Ending::Excused => None,
+        }
+    }
+
     fn is_held(&self, project: &str) -> bool {
         self.holds.contains_key(project) || self.foreign.contains_key(project)
     }
@@ -978,6 +1059,7 @@ impl Core {
             claimed_at: None,
             ended_at: None,
             found_nothing: false,
+            ending: None,
         });
         let mut actions = vec![
             Action::StartChild {
