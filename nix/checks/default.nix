@@ -74,6 +74,8 @@ let
       inherit system revision;
       katabatic = self;
       projects.demo = mkDemo { };
+      # Named by location only: the file does not exist, so a build that read it would fail.
+      projectEntries.demo.secretsFile = "/srv/secrets/demo.env";
       pool.size = 2;
       runtime = "bwrap";
       hostSettings = {
@@ -733,6 +735,13 @@ let
         "is not of type"
       ];
     };
+    secrets-file-store-path = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; secretsFile = "/nix/store/0000000000000000000000000000000a-katabatic.env"; }'';
+      expect = [
+        "secretsFile"
+        "outside the Nix store"
+      ];
+    };
     secrets-file-mistyped = {
       configuration = ''{ pool.size = 2; runtime = "bwrap"; secretsFile = 7; }'';
       expect = [
@@ -751,6 +760,45 @@ let
       expect = [
         "projects.demo.probe"
         "does not exist"
+      ];
+    };
+    extra-vars-per-project = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; extraVars.TZ = "UTC"; };
+        }
+      '';
+      expect = [
+        "projects.demo.extraVars"
+        "does not exist"
+      ];
+    };
+    project-secrets-file-path-literal = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; secretsFile = /run/secrets/demo.env; };
+        }
+      '';
+      expect = [
+        "projects.demo.secretsFile"
+        "is not of type"
+      ];
+    };
+    project-secrets-file-store-path = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; secretsFile = "/nix/store/0000000000000000000000000000000a-demo.env"; };
+        }
+      '';
+      expect = [
+        "projects.demo.secretsFile"
+        "outside the Nix store"
       ];
     };
     extra-var-spindrift-setting = {
@@ -2380,6 +2428,37 @@ in
         jq -e '.host.secretsFile == "/run/secrets/katabatic.env"' $revisioned/description.json >/dev/null || {
           echo "description.json: expected .host.secretsFile == /run/secrets/katabatic.env" >&2
           jq .host $revisioned/description.json >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  configuration-project-secrets-file =
+    pkgs.runCommand "configuration-project-secrets-file"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit revisioned configuration;
+      }
+      ''
+        d=$revisioned/description.json
+        jq -e '.host.secretsFile == "/run/secrets/katabatic.env"
+          and .host.extraVars.TZ == "UTC"
+          and .projects.demo.secretsFile == "/srv/secrets/demo.env"' $d >/dev/null || {
+          echo "description.json: expected the host and the Project's Secrets files and the extra variables" >&2
+          jq . $d >&2
+          exit 1
+        }
+        # Only the location is carried, never a copy or the contents.
+        jq -e '[.. | strings | select(test("demo[.]env"))] == ["/srv/secrets/demo.env"]' $d >/dev/null || {
+          echo "description.json: expected the Project's Secrets file only as its location" >&2
+          exit 1
+        }
+        [ -z "$(find $revisioned -name '*.env')" ] || {
+          echo "the result holds a Secrets file" >&2
+          exit 1
+        }
+        jq -e '.projects.demo | has("secretsFile") | not' $configuration/description.json >/dev/null || {
+          echo "description.json: expected no .projects.demo.secretsFile when none is set" >&2
           exit 1
         }
         touch $out

@@ -95,6 +95,7 @@ let
         evaluated.config.extraVars
         # Only the option, not the entry: a disabled Project's Consumer is never read.
         (map (n: evaluated.config.projects.${n}.runtime) projectNames)
+        (map (n: evaluated.config.projects.${n}.secretsFile) projectNames)
       ]
       (
         # A Hold changes at most once per check interval; keeping that no
@@ -625,20 +626,26 @@ let
   // lib.optionalAttrs (config.revision != null) { inherit (config) revision; }
   // {
     projects =
-      lib.mapAttrs (_: p: {
-        enabled = true;
-        inherit (p)
-          pin
-          driver
-          launcher
-          consumerSpindriftVersion
-          settings
-          credentials
-          ;
-        issueTracker = issueTrackerOf p.settings;
-        inherit (p) runtime;
-        inherit spindriftVersion runtimeProgram helperPrograms;
-      }) projects
+      lib.mapAttrs (
+        name: p:
+        {
+          enabled = true;
+          inherit (p)
+            pin
+            driver
+            launcher
+            consumerSpindriftVersion
+            settings
+            credentials
+            ;
+          issueTracker = issueTrackerOf p.settings;
+          inherit (p) runtime;
+          inherit spindriftVersion runtimeProgram helperPrograms;
+        }
+        // lib.optionalAttrs (config.projects.${name}.secretsFile != null) {
+          inherit (config.projects.${name}) secretsFile;
+        }
+      ) projects
       // lib.genAttrs disabledNames (_: {
         enabled = false;
       });
