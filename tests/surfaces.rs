@@ -328,6 +328,10 @@ fn produce_events() -> PathBuf {
         Event::ProbeRecovered {
             project: s(project),
         },
+        Event::LateMergeRecorded {
+            project: s(project),
+            issue: s("12"),
+        },
         Event::SweepFailed {
             project: s(project),
             output: some("/var/lib/katabatic/projects/demo/katabatic-late-merge-sweep-1-0.log"),
