@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use katabatic::box_build::{self, BoxBuilt};
 use katabatic::launch::{Host, Project, state_dir};
@@ -172,4 +172,124 @@ fn a_build_that_exits_zero_passes_and_names_a_kept_file_holding_its_output() {
     let text = fs::read_to_string(&built.output).unwrap();
     assert!(text.contains("built the box"), "{text:?}");
     assert!(text.contains("nix: copying paths"), "{text:?}");
+}
+
+#[test]
+fn a_build_that_exits_nonzero_fails_with_its_code_and_names_a_kept_file_holding_its_output() {
+    let mut fx = Fixture::new("failed");
+    fx.set_var("STAND_IN_EXIT", "3");
+    fx.set_var("STAND_IN_STDOUT", "building\n");
+    fx.set_var("STAND_IN_STDERR", "error: out of disk\n");
+    let built = fx.build();
+
+    assert_eq!(built.project, "demo");
+    assert_eq!(
+        built.result,
+        box_build::Outcome::Failed {
+            code: Some(3),
+            signal: None
+        }
+    );
+    assert_eq!(built.output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert!(
+        built
+            .output
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("katabatic-")
+    );
+    let text = fs::read_to_string(&built.output).unwrap();
+    assert!(text.contains("building"), "{text:?}");
+    assert!(text.contains("error: out of disk"), "{text:?}");
+}
+
+#[test]
+fn a_build_killed_by_a_signal_fails_with_the_signal_and_names_its_output() {
+    let mut fx = Fixture::new("signalled");
+    fx.set_var("STAND_IN_KILL", &libc::SIGKILL.to_string());
+    fx.set_var("STAND_IN_STDERR", "nix: building\n");
+    let built = fx.build();
+
+    assert_eq!(
+        built.result,
+        box_build::Outcome::Failed {
+            code: None,
+            signal: Some(libc::SIGKILL)
+        }
+    );
+    assert_eq!(built.output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    let text = fs::read_to_string(&built.output).unwrap();
+    assert!(text.contains("nix: building"), "{text:?}");
+}
+
+#[test]
+fn a_build_past_its_time_limit_is_reported_timed_out_and_leaves_no_process_of_its_group() {
+    let mut fx = Fixture::new("timed-out");
+    let descendant = fx.root.join("descendant.pid");
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var("STAND_IN_DESCENDANT", descendant.to_str().unwrap());
+    fx.set_var("STAND_IN_STDERR", "nix: still building\n");
+    let time_limit = Duration::from_secs(2);
+    let built = fx.build_within(time_limit);
+
+    assert_eq!(built.result, box_build::Outcome::TimedOut { time_limit });
+    assert_eq!(built.output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    let text = fs::read_to_string(&built.output).unwrap();
+    assert!(text.contains("nix: still building"), "{text:?}");
+
+    let launcher = read_record(&fx)["pid"].as_i64().unwrap() as libc::pid_t;
+    let descendant: libc::pid_t = fs::read_to_string(&descendant)
+        .expect("the stand-in never started a descendant")
+        .trim()
+        .parse()
+        .unwrap();
+    for pid in [launcher, descendant] {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process_exists(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "process {pid} outlived the build"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A zombie counts as gone: an orphaned descendant waits on whatever reaps for the test's
+/// namespace, which may never do so.
+fn process_exists(pid: libc::pid_t) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .is_none_or(|(_, rest)| !rest.trim_start().starts_with('Z')),
+        Err(_) => false,
+    }
+}
+
+#[test]
+fn a_nix_dir_that_is_not_a_plain_absolute_path_is_refused_before_anything_starts() {
+    let mut fx = Fixture::new("bad-nix-dir");
+    let starts = fx.root.join("starts");
+    fx.set_var("STAND_IN_STARTS", starts.to_str().unwrap());
+    let bad = ["nix-bin", "/nix/a:/nix/b"];
+    for nix_dir in bad {
+        let (tx, rx) = mpsc::channel();
+        let result = box_build::build(
+            &fx.host,
+            &fx.project,
+            Path::new(nix_dir),
+            Duration::from_secs(5),
+            tx,
+        );
+
+        assert!(result.is_err(), "{nix_dir:?} was accepted");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "{nix_dir:?} sent a message"
+        );
+    }
+    assert!(!starts.exists(), "the launcher was started");
+    assert!(!fx.root.join("record.json").exists());
 }
