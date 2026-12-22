@@ -1875,6 +1875,64 @@ probe's reading heard then writes none. The
 signals are caught by a handler, not blocked, because a launcher inherits a
 blocked signal mask.
 
+#### The home-manager module
+
+The flake exports `homeModules.default`
+(`nix/home-manager/default.nix`). It has two options:
+
+- `services.katabatic.enable`.
+- `services.katabatic.stateRoot`, which defaults to
+  `${config.xdg.stateHome}/katabatic`: the XDG rule of "Choosing the State
+  root" for the home-manager user. It must be an absolute path; a relative one
+  fails the configuration. It is always passed to the program as
+  `--state-root`, so the service and the operator's commands agree when given
+  the same root. The default is worked out from `xdg.stateHome` when the
+  configuration is built, not from the shell's `XDG_STATE_HOME` at run time; if
+  the two differ (for example `XDG_STATE_HOME` set outside home-manager), the
+  operator's commands choose another State root unless given the same
+  `--state-root`.
+
+On Linux, enabled, it sets up the systemd user unit `katabatic.service`,
+`WantedBy=default.target`, with these properties:
+
+- `ExecStart` runs `<state root>/applied/bin/katabatic run --state-root
+  <state root>` through the Applied-build link, so a restart always runs the
+  Applied build.
+- `Restart=on-failure`: a clean exit 0, as after a stop, is not restarted.
+  systemd's default start rate limit (5 starts within 10 seconds) still
+  applies, so an Applied build that keeps crashing at once leaves the unit
+  failed until the operator runs `systemctl --user reset-failed katabatic` and
+  starts it again.
+- `KillMode=process`: a stop sends SIGTERM to the Katabatic process alone,
+  so it is a drain. A launcher runs in its own process group (see "Ending a
+  run"), and a control-group stop would reach it.
+- `TimeoutStopSec=infinity`: systemd's default is 90 seconds, then SIGKILL.
+- `ConditionPathExists=<state root>/applied`: with no Applied-build link the
+  start is skipped without the unit failing, so installing the module before
+  the first Apply is harmless. A skipped start is not retried: after the first
+  Apply the operator starts the unit with `systemctl --user start katabatic`
+  (otherwise it starts at the next login, or at boot with lingering).
+- No `User=`: nothing runs as root and no account is created.
+- The paths in `ExecStart` are quoted and `%` is escaped (also in the
+  condition). A State root containing `"`, `\`, `$` or a line break fails the
+  configuration rather than reach systemd altered.
+
+The module names no Katabatic package and no build of the Configuration
+flake, so switching the home-manager configuration never Applies anything. The
+program comes only from the Applied build.
+
+The unit starts at boot only when lingering is enabled for the user
+(`loginctl enable-linger <user>`). That is the operator's act; the module does
+not enable it. On macOS the module sets up nothing yet (a launchd user agent
+is a later ticket).
+
+Not verified (#183): what systemd does with a crashed unit's Children. Under
+`KillMode=process` it sends the stop signal only to the main process and
+leaves the rest of the control group alone. When the main process dies, the
+remaining processes stay in the unit's cgroup. Whether the next start of the
+unit then finds and ends them as "The start without a Handoff" describes has
+not been tested: no check runs systemd.
+
 ### Flake checks
 
 `nix flake check` builds the Configuration from a fixture Consumer on Linux,
@@ -2019,7 +2077,18 @@ older (`consumer-spindrift-older-series`) or newer
 with its version in `consumerSpindriftVersion`
 (`newer-spindrift-in-series-builds`). A driver argument or a `defaults` key
 that Katabatic's spindrift does not take fails (`consumer-unknown-setting`,
-`consumer-unknown-default-setting`). Every Nix file in
+`consumer-unknown-default-setting`). The home-manager module's unit is built
+from real home-manager configurations with no Configuration flake build and no
+Katabatic package in reach. Each check asserts every property above exactly
+once, for the default State root, one following `xdg.stateHome` and one set
+with a space (`home-manager-default-state-root`, `home-manager-xdg-state-home`,
+`home-manager-state-root-with-space`); a stop that would signal anything but
+Katabatic's own process, a stop time limit or a stop command fails them. A
+root containing `%` must reach the unit as `%%`
+(`home-manager-state-root-with-percent`), and one containing `"`, `\`, `$` or
+a line break must fail the configuration
+(`home-manager-state-root-rejects-systemd-syntax`).
+Every Nix file in
 the repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
 them all. Every Nix file must also be free of statix and deadnix findings
 (`nix-lint`). CI runs the whole flake check on every pull request as the
