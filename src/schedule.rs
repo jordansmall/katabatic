@@ -23,6 +23,9 @@ pub struct ProjectConfig {
     /// A longer idle ceiling of the Project's own; the host's applies when it is
     /// absent or shorter.
     pub idle_ceiling: Option<Duration>,
+    /// The name of the Model account its Children use; the host's when absent. Only a label:
+    /// Projects naming the same one, or none, share one limit.
+    pub model_account: Option<String>,
 }
 
 pub struct Config {
@@ -253,6 +256,18 @@ pub enum Event {
         child: ChildId,
         at: Duration,
     },
+    /// A Child began waiting out a limit of its Model account. `reset` is the time it reported,
+    /// kept for display only: the core never compares it with anything.
+    WaitingOutALimit {
+        child: ChildId,
+        at: Duration,
+        reset: Option<String>,
+    },
+    /// A Child stopped waiting: it runs its Box again.
+    WaitingOutALimitEnded {
+        child: ChildId,
+        at: Duration,
+    },
     ChildClaimed {
         child: ChildId,
         at: Duration,
@@ -463,6 +478,7 @@ struct ProjectState {
     /// `None` means the host's ceiling applies; an own value is taken only when
     /// longer.
     idle_ceiling: Option<Duration>,
+    model_account: Option<String>,
     stranded: BTreeSet<(String, Kind)>,
     scope: String,
     tracker: String,
@@ -524,6 +540,13 @@ struct Child {
     ending: Option<Ending>,
     /// Its starting turn expired, which already counted as its failure.
     expired: bool,
+    /// Its Project's Model account when it started: the Project may be reconfigured or
+    /// disabled while the Child runs, and the limit is the account's.
+    account: Option<String>,
+    /// It is waiting out a limit of `account`, whatever model it was using.
+    waiting: bool,
+    /// The reset time it reported, for display only.
+    reset: Option<String>,
 }
 
 impl Child {
@@ -733,7 +756,6 @@ impl Core {
             .into_iter()
             .map(|h| Child {
                 id: h.child,
-                project: h.project,
                 kind: h.kind,
                 slot: h.slot,
                 started_at: at,
@@ -743,6 +765,14 @@ impl Core {
                 found_nothing: false,
                 ending: None,
                 expired: false,
+                account: config
+                    .projects
+                    .iter()
+                    .find(|p| p.name == h.project)
+                    .and_then(|p| p.model_account.clone()),
+                waiting: false,
+                reset: None,
+                project: h.project,
             })
             .collect();
         let mut actions = core.enable(&config.projects, at);
@@ -839,6 +869,7 @@ impl Core {
                 known.weight = p.weight.max(1);
                 known.cap = p.cap;
                 known.idle_ceiling = p.idle_ceiling;
+                known.model_account = p.model_account.clone();
                 continue;
             }
             // Readings taken before this enabling are stale.
@@ -852,6 +883,7 @@ impl Core {
                 read_at: at,
                 interval: self.base_interval,
                 idle_ceiling: p.idle_ceiling,
+                model_account: p.model_account.clone(),
                 ..ProjectState::default()
             };
             // A zero draw probes at once.
@@ -1436,6 +1468,29 @@ impl Core {
                 actions.extend(self.fill_all(at));
                 actions
             }
+            Event::WaitingOutALimit { child, reset, .. } => {
+                if let Some(c) = self
+                    .children
+                    .iter_mut()
+                    .find(|c| c.id == child && c.ended_at.is_none() && !c.waiting)
+                {
+                    c.waiting = true;
+                    c.reset = reset;
+                }
+                Vec::new()
+            }
+            Event::WaitingOutALimitEnded { child, at } => {
+                let Some(c) = self
+                    .children
+                    .iter_mut()
+                    .find(|c| c.id == child && c.ended_at.is_none() && c.waiting)
+                else {
+                    return Vec::new();
+                };
+                c.waiting = false;
+                c.reset = None;
+                self.fill_all(at)
+            }
             Event::ChildNotStarted { child, at } => {
                 let Some(index) = self.children.iter().position(|c| c.id == child) else {
                     return Vec::new();
@@ -1993,8 +2048,19 @@ impl Core {
         }]
     }
 
+    /// Whether a running Child of the Project's Model account is waiting out a limit.
+    fn account_limited(&self, project: &str) -> bool {
+        let Some(state) = self.projects.get(project) else {
+            return false;
+        };
+        self.children
+            .iter()
+            .any(|c| c.ended_at.is_none() && c.waiting && c.account == state.model_account)
+    }
+
     fn is_held(&self, project: &str) -> bool {
-        self.holds.contains_key(project)
+        self.account_limited(project)
+            || self.holds.contains_key(project)
             || self.foreign.contains_key(project)
             || self.box_held.contains(project)
     }
@@ -2027,6 +2093,12 @@ impl Core {
             found_nothing: false,
             ending: None,
             expired: false,
+            account: self
+                .projects
+                .get(project)
+                .and_then(|p| p.model_account.clone()),
+            waiting: false,
+            reset: None,
         });
         let mut actions = vec![
             Action::StartChild {
