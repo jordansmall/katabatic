@@ -1364,6 +1364,12 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   edge's Child records (see "Child records") are the only state read back.
 - A handed Child's `waiting` is taken in but nothing acts on it until the
   limited Model account Hold is built.
+- A Project's declared Weight, Cap, Model account, Awake windows (the host's
+  or a Project's) and idle ceiling are checked at build and carried in the
+  description and the reader, and nothing more. The core honours a Weight, a
+  Cap and an idle ceiling, but the edge still gives every Project a Weight of
+  1, no Cap and no idle ceiling of its own, and has no Model account or Awake
+  window to give.
 - Nothing damps the share across Projects: it follows running Children at
   once.
 - A credentials-Held Project and a probe that would not spawn are asked again
@@ -1401,6 +1407,12 @@ katabatic.lib.mkConfiguration {
 | `projects.<name>.driver` | Which of the Consumer flake's Drivers (the keys of `drivers` in its `spindriftHarnessArguments` export) the Project runs. A non-empty string, optional, default `null`, which runs the export's `defaultDriver`. Only the Driver the Project runs is evaluated; the others are never read, so a broken Driver nobody runs cannot fail the build, and naming one is the first time it is checked. |
 | `projects.<name>.secretsFile` | The Project's own Secrets file, offered to this Project only: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path, any other type, a path under the Nix store and a string that interpolates a store path (which carries store context) fail the evaluation as `projects.<name>.secretsFile ... is not of type`, the type being an absolute path outside the Nix store. The refusal stops the build, but the interpolation has already put the file in the store, so name the file by its location on the host as a plain string. The build never reads it, so the file need not exist when the Configuration is built, and the description omits it when `null`. |
 | `projects.<name>.runtime` | The Runtime this Project's harness is built for, replacing the host's `runtime` for this Project only. One of the values `runtime` accepts, optional, default `null`, which uses the host's. The Consumer flake's own Runtime is still not read. |
+| `projects.<name>.weight` | The Project's relative claim on the Pool: a Project with twice the Weight is owed twice the share of Slots. A positive integer, default 1. Declared and carried only; see Not yet built. |
+| `projects.<name>.cap`    | The most Children the Project may have running at once, however free the Pool is. A positive integer, optional, default `null`, which is no Cap. Declared and carried only. |
+| `projects.<name>.modelAccount` | A label naming the Model account the Project draws on; it is not a credential and holds none. A non-empty string, optional, default `null`, which is the host's one Model account. Declared and carried only. |
+| `projects.<name>.probe.idleCeiling` | A ceiling for this Project's probe interval while it stays idle, in seconds, replacing the host's `probe.idleCeiling` for this Project. A positive integer, optional, default `null`, which uses the host's. It may only lengthen the host's: a shorter one fails the build (see below). It is the only `probe` option a Project entry has. A disabled Project's is not checked. Declared and carried only. |
+| `projects.<name>.awakeWindow` | The spans of the week in which Katabatic acts for this Project, inside the host's `awakeWindow`: a Project is awake only inside both. A list of spans (see `awakeWindow`), default `[]`, which narrows nothing. Needs the host's `timeZone`. Declared and carried only. |
+
 | `probe.baseInterval`     | The base interval between probes of a Project's Demand, in seconds. A positive integer, default 60 (1 minute). |
 | `probe.idleCeiling`      | The ceiling the probe interval grows to while a Project stays idle, in seconds. A positive integer, default 600 (10 minutes). |
 | `probe.timeLimit`        | The time limit on a Demand probe, in seconds. A positive integer, default 120 (2 minutes). |
@@ -1417,6 +1429,8 @@ katabatic.lib.mkConfiguration {
 | `eventsRemoval.enable`   | Whether Katabatic removes old Events files. A bool, default `false`. |
 | `eventsRemoval.days`     | How old an Events file must be before it is removed, in days. A positive integer, default 120. |
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
+| `awakeWindow`            | The spans of the week in which Katabatic acts for any Project; it is awake only inside them. A list of spans, default `[]`, which is always awake. A span is `{ start, end, days }`. `start` and `end` are a time of day as `HH:MM`, `00:00` to `23:59` with two digits for each part, in the host's `timeZone`; an `end` earlier than `start` means the span crosses midnight into the next day, and an `end` equal to `start` means it lasts a whole 24 hours. `days` is a non-empty list drawn from `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`, the days the span starts on (a span that crosses midnight ends on the day after; a day listed twice counts once), and defaults to `null`, which is every day. A malformed time of day, a day that is not one of those, or an empty `days` fails the evaluation naming the option. Declared and carried only. |
+| `timeZone`               | The one time zone, as an IANA name such as `Europe/London`, in which every Awake window is read. Optional, default `null`, and shaped like an IANA name: letters, digits, `_`, `+` and `-`, with components separated by `/`, so a path such as `../x` fails naming `timeZone`. Required once `awakeWindow` is declared on the host or on an enabled Project; the name is not checked against the time zone database. |
 | `appliedBuild.checkInterval` | The interval at which the running Katabatic checks the Applied-build link (see The Applied build), in seconds. A positive integer, default 2. |
 | `appliedBuild.applyWait` | How long Apply waits for the running Katabatic to become the new build, in seconds. A positive integer, default 300 (5 minutes). |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
@@ -1428,8 +1442,10 @@ katabatic.lib.mkConfiguration {
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
 `logRemoval`, `eventsRemoval`, `checkInterval`, `appliedBuild`, `child`,
-`runtimes.bwrap`, `nixProgram` and `extraVars` options are host-wide: they are set once at the top level, and a Project entry
-has no such option. There are no per-Project variables: `projects.<name>.extraVars`
+`runtimes.bwrap`, `nixProgram`, `timeZone` and `extraVars` options are
+host-wide: they are set once at the top level, and a Project entry has no such
+option, except that it may set its own `probe.idleCeiling` (and `awakeWindow`
+is set on both). There are no per-Project variables: `projects.<name>.extraVars`
 fails as an unknown option, `projects.demo.extraVars ... does not exist`.
 
 Each of the three program options holds a package. The launcher's search path
@@ -1447,9 +1463,25 @@ the module system's own and names the option, for example `pool.size`,
 `pool.sise ... does not exist` or `runtime ... is not of type`. A timing or
 limit option that is zero, negative or of the wrong type fails the same way,
 as `probe.baseInterval ... is not of type`, and one set on a Project entry
-fails as, for example, `projects.demo.probe ... does not exist`. A
+fails as, for example, `projects.demo.probe.baseInterval ... does not exist`. A
 `checkInterval` shorter than `probe.baseInterval` fails the build with a
 message naming both settings; an equal one builds.
+
+A Project's `probe.idleCeiling` shorter than the host's fails the build as
+`Project '<name>' cannot be built: projects.<name>.probe.idleCeiling (<n>s) is
+shorter than the host's probe.idleCeiling (<n>s), and a Project's idle ceiling
+may only lengthen the host's`, with the ways through: raise it, remove it or
+disable the Project. An equal or longer one builds, and a disabled Project is
+not checked. A host `awakeWindow` with no `timeZone` fails naming both
+(`awakeWindow is declared but timeZone is not`), with the ways through: set
+`timeZone` or remove `awakeWindow`. So does an enabled Project's
+`awakeWindow`, as `Project '<name>' cannot be built:
+projects.<name>.awakeWindow is declared but timeZone is not`, with the ways
+through: set `timeZone`, remove the Project's `awakeWindow` or disable the
+Project. A disabled Project's window is never read, so it needs no `timeZone`.
+There is no default zone, because one the operator did not choose would shift
+the window silently. A `weight` or `cap` that is zero, negative or of the wrong
+type fails as `projects.<name>.weight ... is not of type`.
 
 Each Project's Pin is its own input's `rev`, so moving one is one lock update
 (`nix flake update <input>`) and leaves every other Project's Pin where it
@@ -1774,6 +1806,8 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `host.logRemoval.*`                  | the `logRemoval` options: `enable` is a bool, `days` is a count of days |
 | `host.eventsRemoval.*`               | the `eventsRemoval` options, as for `logRemoval` |
 | `host.checkInterval`                 | the `checkInterval` option, in whole seconds   |
+| `host.awakeWindow`                   | the `awakeWindow` option, a list of `{ start, end, days }` with `start` and `end` as `HH:MM` strings and `days` a list of weekday names or `null`; always present, `[]` when none |
+| `host.timeZone`                      | the `timeZone` option; always present, `null` when unset |
 | `host.appliedBuild.checkInterval`    | the `appliedBuild.checkInterval` option, in whole seconds |
 | `host.appliedBuild.applyWait`        | the `appliedBuild.applyWait` option, in whole seconds |
 | `host.child.*`                       | the `child` options, in whole seconds |
@@ -1791,6 +1825,11 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.runtimeProgram`     | the entry of the declared bwrap program's directory, which Katabatic's program puts on a launcher's `PATH` |
 | `projects.<name>.helperPrograms`     | the entries of the declared helper programs' directories it puts there, in order (`pasta`, `sh` by default) |
 | `projects.<name>.secretsFile`        | the Project's `secretsFile` option, as its location only, never its contents; absent when it is `null` |
+| `projects.<name>.weight`             | the Project's `weight` option, a positive integer |
+| `projects.<name>.cap`                | the Project's `cap` option; always present on an enabled Project, `null` for no Cap |
+| `projects.<name>.modelAccount`       | the Project's `modelAccount` label; always present on an enabled Project, `null` for the host's one Model account |
+| `projects.<name>.probeIdleCeiling`   | the Project's `probe.idleCeiling` option, in whole seconds; always present on an enabled Project, `null` when it uses the host's |
+| `projects.<name>.awakeWindow`        | the Project's `awakeWindow` option, in the same shape as `host.awakeWindow`; `[]` when none |
 | `projects.<name>.launcher`           | the store path of spindrift's own launcher program, `<harness spindrift>/bin/spindrift`; only Katabatic's program sets its search path |
 | `projects.<name>.spindriftVersion`   | the same version as the top-level field: the spindrift that built the Project's harness, which is Katabatic's |
 | `projects.<name>.consumerSpindriftVersion` | the `spindriftVersion` of the Consumer flake's export, which is in Katabatic's series and may be newer than the field above |
@@ -1854,7 +1893,17 @@ start is given, each Project's own Secrets file location, which that Project's
 launcher start is given, each Project's ignored settings (`ignored_settings`, a
 list of `IgnoredSetting { setting, not_run }`), the host timings as plain
 values, the durations as `Duration`s and the Backing off threshold and Box
-build concurrency as counts.
+build concurrency as counts. It also hands out the host's Awake window
+(`awake_window`, a list of `Span { start, end, days }`) and time zone
+(`time_zone`, an optional string, not checked against any database), and each
+Project's `weight`, `cap` (`None` for no Cap), `model_account` (`None` for the
+host's one Model account), `probe_idle_ceiling` (an optional `Duration`) and
+`awake_window`. A `Span`'s `start` and `end` are a `TimeOfDay { hour, minute }`
+and its `days` an optional list of `Weekday`s, `None` for every day. The reader
+refuses a time of day that is not `HH:MM` with two digits each, `00:00` to
+`23:59`, and a day that is not `mon` to `sun`. It does not check that a window
+has a `time_zone` or that a Project's idle ceiling is no shorter than the
+host's; the builder has done both.
 Running a build, below, uses the Pool size, the probe interval and time limit,
 `child.turnBound`, `child.abortWait`, `appliedBuild.checkInterval`,
 `secretsFile`, `extraVars` and each
@@ -2923,7 +2972,30 @@ and is absent when unset (`configuration-project-secrets-file`), that a Nix
 path value for it fails naming `projects.demo.secretsFile`
 (`project-secrets-file-path-literal`), that so does a path under the Nix
 store (`project-secrets-file-store-path`), and that `extraVars` set on a Project
-entry fails as an unknown option (`extra-vars-per-project`). It checks that the result holds a
+entry fails as an unknown option (`extra-vars-per-project`). It checks that a
+Project's `weight`, `cap`, `modelAccount`, `probe.idleCeiling` and
+`awakeWindow`, and the host's `awakeWindow` and `timeZone`, reach the
+description as set and with their defaults (`configuration-project-claims-default`,
+`configuration-project-claims-set`, `configuration-project-idle-ceiling-default`,
+`configuration-project-idle-ceiling-set`, `configuration-awake-window-default`,
+`configuration-awake-window-set`, which has a span crossing midnight and one
+with no `days`). A zero or negative `weight` or `cap`
+(`project-weight-zero`, `project-weight-negative`, `project-cap-zero`,
+`project-cap-negative`), a zero `probe.idleCeiling` (`project-idle-ceiling-zero`),
+an empty `timeZone` (`time-zone-empty`), a `timeZone` that is not shaped like a name (`time-zone-not-a-name`) and an `awakeWindow` with a time of day
+that is not `HH:MM` (`project-awake-window-start-past-the-day`,
+`host-awake-window-end-without-leading-zero`,
+`host-awake-window-start-not-a-time`), a day that is not a weekday
+(`host-awake-window-day-not-a-weekday`) or an empty `days`
+(`project-awake-window-days-empty`) fail naming the setting. A Project's idle
+ceiling shorter than the host's fails naming the Project and the setting
+(`project-idle-ceiling-shorter-than-host`), and builds when longer or equal; a
+disabled Project's is not checked
+(`configuration-disabled-project-idle-ceiling-not-checked`). An `awakeWindow`
+with no `timeZone` fails on the host or an enabled Project
+(`host-awake-window-without-time-zone`,
+`project-awake-window-without-time-zone`), and a disabled Project's does not
+(`configuration-disabled-project-awake-window-needs-no-time-zone`). It checks that the result holds a
 git configuration with exactly the declared name and email, even ones that
 need quoting, that the description names it, and that a missing `git.name` or
 `git.email` fails naming the setting, also when a Consumer's flake would throw
