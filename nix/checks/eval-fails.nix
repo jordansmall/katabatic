@@ -13,7 +13,11 @@
   # Nix source for the arguments after `system`. A valid `git` is supplied
   # unless the source sets `git` itself (which replaces it whole), so a case
   # only has to spell out the setting it breaks.
-  configuration,
+  # Lazy: only the default `call` reads it, so a `call` case can leave it out.
+  configuration ? throw "eval-fails: ${name} sets neither configuration nor call",
+  # Nix source for a function of the builder, for a case that reaches it by
+  # some other route than a plain call, such as a flake's own outputs.
+  call ? "builder: builder ({ system = \"${system}\"; git = { name = \"Test Operator\"; email = \"operator@example.invalid\"; }; } // (${configuration}))",
   # Text the failure message must contain.
   expect,
   # Text the failure message must contain exactly once: a context stacked
@@ -38,7 +42,7 @@ let
       };
       stubFlake = { outPath = "/stub"; rev = "0000000000000000000000000000000000000000"; };
     in
-    (import ${../configuration} { inherit nixpkgs spindrift; crate = "${crate}"; }) ({ system = "${system}"; git = { name = "Test Operator"; email = "operator@example.invalid"; }; } // (${configuration}))
+    (${call}) (import ${../configuration} { inherit nixpkgs spindrift; crate = "${crate}"; })
   '';
 in
 pkgs.runCommand name

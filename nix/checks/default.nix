@@ -3951,6 +3951,55 @@ in
       ''.projects."my-project".runtime == "bwrap"''
     ];
 
+  # The template as an operator receives it, nothing filled in. Only the
+  # system is substituted, so the check also runs on aarch64-linux.
+  template-unfilled-names-pool-size = evalFails {
+    name = "template-unfilled-names-pool-size";
+    call =
+      let
+        unfilled = pkgs.writeText "flake.nix" (
+          builtins.replaceStrings [ "x86_64-linux" ] [ system ] (
+            builtins.readFile "${self.templates.default.path}/flake.nix"
+          )
+        );
+      in
+      ''
+        builder:
+        ((import ${unfilled}).outputs {
+          katabatic.lib.mkConfiguration = builder;
+        }).packages.${system}.default
+      '';
+    expect = [
+      "pool.size"
+      "is not of type `positive integer"
+    ];
+  };
+
+  # What an operator reads: one comment, pointing at the host prerequisites,
+  # and the Runtime the template carries. A trailing comment would add a `#`
+  # to a line that is not itself a comment line, so counting `#` in the whole
+  # text catches both.
+  template-has-one-comment =
+    let
+      text = builtins.readFile "${self.templates.default.path}/flake.nix";
+      lines = pkgs.lib.splitString "\n" text;
+      commentLines = builtins.filter (l: pkgs.lib.hasPrefix "#" (pkgs.lib.trim l)) lines;
+      hashes = builtins.length (pkgs.lib.splitString "#" text) - 1;
+    in
+    assert
+      hashes == 1
+      || throw "template carries ${toString hashes} `#` characters; expected exactly one comment";
+    assert
+      builtins.length commentLines == 1
+      || throw "template carries ${toString (builtins.length commentLines)} comment lines; expected one";
+    assert
+      pkgs.lib.hasInfix "docs/host-prerequisites.md" (builtins.head commentLines)
+      || throw "the template's comment does not point at docs/host-prerequisites.md";
+    assert
+      pkgs.lib.hasInfix ''runtime = "bwrap";'' text
+      || throw "the template does not carry runtime = \"bwrap\";";
+    pkgs.writeText "template-has-one-comment" text;
+
   # The way through the bwrap-on-Darwin error must evaluate. eval-fails.nix
   # runs on a dummy store, so only a check of its own can express this.
   podman-runtime-on-darwin-evaluates =
