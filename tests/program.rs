@@ -43,16 +43,17 @@ struct Run {
 }
 
 impl Run {
-    fn log_path(&self) -> PathBuf {
-        self.root.join("log")
-    }
-
     fn release_path(&self) -> PathBuf {
         self.root.join("release")
     }
 
     fn log(&self) -> Vec<String> {
-        fs::read_to_string(self.log_path())
+        self.log_of("log")
+    }
+
+    /// The log of the launcher script whose `log` file is called `name`.
+    fn log_of(&self, name: &str) -> Vec<String> {
+        fs::read_to_string(self.root.join(name))
             .unwrap_or_default()
             .lines()
             .map(String::from)
@@ -219,14 +220,16 @@ impl Drop for Run {
         let _ = self.program.wait();
         let _ = fs::write(self.release_path(), "");
         // A stand-in that hangs ignores the release, so kill whatever the log shows still running.
-        let log = self.log();
-        for start in log.iter().filter(|l| l.starts_with("start ")) {
-            if !log.contains(&format!("exit {}", pid(start))) {
-                let _ = Command::new("kill")
-                    .arg("-9")
-                    .arg(pid(start))
-                    .stderr(Stdio::null())
-                    .status();
+        for name in ["log", "other-log"] {
+            let log = self.log_of(name);
+            for start in log.iter().filter(|l| l.starts_with("start ")) {
+                if !log.contains(&format!("exit {}", pid(start))) {
+                    let _ = Command::new("kill")
+                        .arg("-9")
+                        .arg(pid(start))
+                        .stderr(Stdio::null())
+                        .status();
+                }
             }
         }
     }
@@ -279,6 +282,10 @@ struct Build {
     revision: Option<&'static str>,
     /// The program's stdout is a pipe whose reader has already gone.
     stdout_closed: bool,
+    /// A second Project of this name, on its own Issue Tracker scope with its own launcher, script
+    /// and log (`Run::log_of`). Its probes report one ready work issue and nothing untraced, and
+    /// its dispatch Children claim and wait, whatever the first Project is built to do.
+    second_project: Option<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -325,6 +332,7 @@ impl Default for Build {
             removed: false,
             revision: None,
             stdout_closed: false,
+            second_project: None,
         }
     }
 }
@@ -426,6 +434,26 @@ impl Build {
         )
         .unwrap();
 
+        if let Some(name) = self.second_project {
+            symlink(stand_in(), bin.join(name)).unwrap();
+            let second = json!({
+                "env": { "STAND_IN_RECORD": root.join(format!("{name}-record.json")) },
+                "log": root.join(format!("{name}-log")),
+                "runs": {
+                    "demand": [{ "STAND_IN_STDOUT": r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"# }],
+                    "dispatch": [{
+                        "STAND_IN_REPORT": format!("{claim}\n"),
+                        "STAND_IN_WAIT_FOR": root.join("release"),
+                    }],
+                },
+            });
+            fs::write(
+                bin.join(format!("{name}.script.json")),
+                serde_json::to_vec(&second).unwrap(),
+            )
+            .unwrap();
+        }
+
         let secrets = root.join("secrets");
         let rules = self
             .rules
@@ -492,6 +520,16 @@ impl Build {
             "revision": self.revision,
             "spindriftVersion": "0.40.0",
         });
+        if let Some(name) = self.second_project {
+            let mut second = description["projects"][self.project].clone();
+            second["issueTracker"]["scope"] = json!(format!("example/{name}"));
+            let launcher = bin.join(name);
+            let launcher = launcher.to_str().unwrap();
+            second["launcher"] = json!(launcher);
+            second["helperPrograms"] = json!([launcher]);
+            second["runtimeProgram"] = json!(launcher);
+            description["projects"][name] = second;
+        }
         if self.removed {
             description["projects"] = json!({});
         } else if self.disabled {
@@ -2001,6 +2039,43 @@ fn an_untraced_work_issue_in_a_reading_holds_the_project_on_a_foreign_claim() {
     );
     assert_eq!(held[0]["history"], "already-in-progress", "{held:?}");
     assert!(held[0].get("stampedAt").is_none(), "{held:?}");
+}
+
+#[test]
+fn a_project_held_on_a_foreign_claim_starts_no_child_while_the_other_project_carries_on() {
+    let record = r#"{"v":1,"kinds":{"work":{"ready":1,"in_progress":{"unmarked":["8"],"marked_locked":[],"marked_free":[]}},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n") })),
+        second_project: Some("other"),
+        // The other Project's Children never end and it adds one per probe; a small pool would
+        // fill and make demo's zero starts meaningless.
+        pool: 8,
+        ..Build::default()
+    }
+    .start("one-held");
+
+    let held = run.wait_for_event("held");
+    assert_eq!(held[0]["project"], "demo", "{held:?}");
+    assert_eq!(held[0]["cause"], "foreign-claim", "{held:?}");
+    assert_eq!(
+        held[0]["issues"],
+        json!([{ "kind": "work", "issue": "8" }]),
+        "{held:?}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log_of("other-log"), "start dispatch") < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the other Project did not keep starting Children: {:?}",
+            run.log_of("other-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Past a probe interval, so a Held Project that still started Children would have by now.
+    thread::sleep(Duration::from_millis(2500));
+    let log = run.log();
+    assert_eq!(started(&log).count(), 0, "{log:?}");
 }
 
 #[test]
