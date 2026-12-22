@@ -28,6 +28,8 @@ pub struct Description {
     pub revision: Option<String>,
     /// The host-wide Secrets file, offered to every Project; absent when the Configuration names none.
     pub secrets_file: Option<PathBuf>,
+    /// Non-secret variables every launcher starts with, on top of the base.
+    pub extra_vars: BTreeMap<String, String>,
     /// The enabled Projects, in name order.
     pub projects: Vec<Project>,
     /// The names of the disabled Projects, in name order: all the description says of them.
@@ -76,8 +78,7 @@ pub struct Project {
     pub settings: BTreeMap<String, String>,
     pub issue_tracker: IssueTracker,
     pub credentials: Vec<CredentialRule>,
-    /// Where the Project's own Secrets file is, never its content. Only accepted here: handing it to the launcher is a later step.
-    #[serde(default)]
+    /// Where the Project's own Secrets file is, never its content.
     pub secrets_file: Option<PathBuf>,
 }
 
@@ -150,9 +151,6 @@ struct RawHost {
     runtime: String,
     runtime_check: RawRuntimeCheck,
     secrets_file: Option<PathBuf>,
-    /// Only accepted here: handing them to launchers is a later step.
-    #[serde(default)]
-    #[allow(dead_code)]
     extra_vars: BTreeMap<String, String>,
 }
 
@@ -269,6 +267,18 @@ pub fn read(path: &Path) -> Result<Description, Error> {
             "secretsFile must be an absolute path, not {file:?}"
         ))));
     }
+    for (name, value) in &raw.host.extra_vars {
+        if launch::bad_var_name(name) {
+            return Err(fail(Cause::Invalid(format!(
+                "extraVars name {name:?} is empty, malformed or shadows the base"
+            ))));
+        }
+        if value.contains('\0') {
+            return Err(fail(Cause::Invalid(format!(
+                "extraVars value of {name:?} contains NUL"
+            ))));
+        }
+    }
     if !raw.host.git_config.is_absolute() {
         return Err(fail(Cause::Invalid(format!(
             "gitConfig must be an absolute path, not {:?}",
@@ -293,6 +303,7 @@ pub fn read(path: &Path) -> Result<Description, Error> {
         nix_program: raw.host.nix_program,
         revision: raw.revision,
         secrets_file: raw.host.secrets_file,
+        extra_vars: raw.host.extra_vars,
         projects,
         disabled,
     })
@@ -330,6 +341,11 @@ impl Project {
         for helper in &self.helper_programs {
             program("helperPrograms", helper)?;
         }
+        if let Some(file) = self.secrets_file.as_ref().filter(|f| !f.is_absolute()) {
+            return Err(format!(
+                "secretsFile must be an absolute path, not {file:?}"
+            ));
+        }
         if self.credentials.iter().any(|rule| rule.any_of.is_empty()) {
             return Err("credential rule with no alternatives can never be met".into());
         }
@@ -346,7 +362,7 @@ impl Project {
         Ok(())
     }
 
-    /// The facts `launch::start` takes. Secrets files are not in the description.
+    /// The facts `launch::start` takes.
     pub fn launch_project(&self) -> launch::Project {
         launch::Project {
             name: self.name.clone(),
@@ -358,7 +374,7 @@ impl Project {
                 .map(|p| program_dir(p))
                 .collect(),
             credentials: self.credentials.iter().map(|r| r.any_of.clone()).collect(),
-            secrets_file: None,
+            secrets_file: self.secrets_file.clone(),
         }
     }
 }
@@ -369,7 +385,7 @@ impl Description {
         launch::Host {
             state_root,
             katabatic_bins: vec![program_dir(&self.katabatic)],
-            extra_vars: BTreeMap::new(),
+            extra_vars: self.extra_vars.clone(),
             git_config: self.git_config.clone(),
             secrets_file: self.secrets_file.clone(),
         }
