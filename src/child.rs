@@ -227,19 +227,25 @@ pub fn start(
         },
         tx,
     )?;
-    // Held is sent before launch::start returns; a very fast exit may be here too, and is kept.
-    let early = match rx.try_recv() {
-        Ok(Report::Held { missing, files, .. }) => {
-            let _ = messages.send(Message::Held {
-                project: project.name.clone(),
-                slot: child.slot,
-                missing,
-                files,
-            });
-            return Ok(Stop::default());
+    // Held and the state directory report are sent before launch::start returns; a very fast
+    // exit may be here too, and is kept. The Child ignores the state directory report.
+    let early = loop {
+        match rx.try_recv() {
+            Ok(Report::Held { missing, files, .. }) => {
+                let _ = messages.send(Message::Held {
+                    project: project.name.clone(),
+                    slot: child.slot,
+                    missing,
+                    files,
+                });
+                return Ok(Stop::default());
+            }
+            // A start ignores it, so a directory deleted and recreated during the run keeps its
+            // earlier stamp in the core; deletion during a run is not handled.
+            Ok(Report::StateDirectory { .. }) => {}
+            Ok(report) => break Some(report),
+            Err(_) => break None,
         }
-        Ok(report) => Some(report),
-        Err(_) => None,
     };
     let requests = Arc::<AtomicU32>::default();
     let aborted = Arc::<AtomicBool>::default();
@@ -365,13 +371,19 @@ pub fn start(
                 _ => {}
             }
         }
-        let Some(report) = early.or_else(|| rx.recv().ok()) else {
+        let Some(report) = early.or_else(|| {
+            rx.iter()
+                .find(|r| !matches!(r, Report::StateDirectory { .. }))
+        }) else {
             return;
         };
         let exit = match report {
             Report::Exited { code, signal, .. } => Exit::Exited { code, signal },
             Report::TimedOut { time_limit, .. } => Exit::TimedOut { time_limit },
             Report::Held { .. } => return,
+            Report::StateDirectory { .. } => {
+                unreachable!("state directory reports are skipped above")
+            }
         };
         let reason = match (&exit, &claim) {
             (

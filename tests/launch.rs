@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use katabatic::launch::{Host, Project, REPORT_FD, Report, Run, report_pipe, start, state_dir};
+use katabatic::schedule::StateDirectory;
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -119,9 +120,17 @@ impl Fixture {
     }
 }
 
+/// The next report that is not about the state directory.
 fn next_report(rx: &Receiver<Report>) -> Report {
-    rx.recv_timeout(Duration::from_secs(10))
-        .expect("no report from the launcher")
+    loop {
+        match rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no report from the launcher")
+        {
+            Report::StateDirectory { .. } => {}
+            report => return report,
+        }
+    }
 }
 
 #[test]
@@ -231,6 +240,130 @@ fn first_start_stamps_the_state_directory_and_second_start_keeps_the_stamp() {
         second["tree"]["katabatic-stamp.json"],
         first["tree"]["katabatic-stamp.json"]
     );
+}
+
+impl Fixture {
+    /// Starts the stand-in once and returns every report up to and including the final one.
+    fn run_reports(&mut self) -> Vec<Report> {
+        self.set_var("STAND_IN_RECORD", self.record_path().to_str().unwrap());
+        let (tx, rx) = mpsc::channel();
+        start(
+            &self.host,
+            &self.project,
+            Run {
+                args: vec![],
+                time_limit: Duration::from_secs(30),
+                output: self.output.clone(),
+                env: self.env.clone(),
+                report_pipe: self.report_pipe.take(),
+            },
+            tx,
+        )
+        .unwrap();
+        let mut reports = vec![];
+        loop {
+            let report = rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("no final report from the launcher");
+            let last = !matches!(report, Report::StateDirectory { .. });
+            reports.push(report);
+            if last {
+                return reports;
+            }
+        }
+    }
+
+    fn stamp_time(&self) -> u64 {
+        let stamp = fs::read(self.state_dir().join("katabatic-stamp.json")).unwrap();
+        let stamp: Value = serde_json::from_slice(&stamp).unwrap();
+        stamp["created_at_unix"].as_u64().unwrap()
+    }
+}
+
+#[test]
+fn first_start_reports_the_state_directory_created_with_the_stamp_time_it_wrote() {
+    let mut fx = Fixture::new("report-created");
+    let reports = fx.run_reports();
+
+    assert_eq!(
+        reports[0],
+        Report::StateDirectory {
+            project: "demo".into(),
+            directory: StateDirectory::Created {
+                stamped_at_unix: fx.stamp_time()
+            },
+        }
+    );
+}
+
+#[test]
+fn second_start_reports_the_existing_stamp_time_and_leaves_the_stamp_alone() {
+    let mut fx = Fixture::new("report-stamped");
+    fx.run_reports();
+    let stamp_path = fx.state_dir().join("katabatic-stamp.json");
+    let before = fs::read(&stamp_path).unwrap();
+
+    std::thread::sleep(Duration::from_millis(1100));
+    let reports = fx.run_reports();
+
+    assert_eq!(
+        reports[0],
+        Report::StateDirectory {
+            project: "demo".into(),
+            directory: StateDirectory::Stamped {
+                at_unix: fx.stamp_time()
+            },
+        }
+    );
+    assert_eq!(fs::read(&stamp_path).unwrap(), before);
+}
+
+#[test]
+fn an_existing_directory_without_a_stamp_is_reported_unstamped_and_stays_so() {
+    let mut fx = Fixture::new("report-unstamped");
+    fs::create_dir_all(fx.state_dir()).unwrap();
+    let reports = fx.run_reports();
+
+    assert_eq!(
+        reports[0],
+        Report::StateDirectory {
+            project: "demo".into(),
+            directory: StateDirectory::Unstamped,
+        }
+    );
+    assert!(!fx.state_dir().join("katabatic-stamp.json").exists());
+}
+
+#[test]
+fn an_oversized_stamp_file_is_reported_unstamped() {
+    let mut fx = Fixture::new("report-oversized-stamp");
+    fs::create_dir_all(fx.state_dir()).unwrap();
+    // Valid JSON, but only after more whitespace than any real stamp needs.
+    let stamp = format!("{}{{\"created_at_unix\": 1}}", " ".repeat(64 * 1024));
+    fs::write(fx.state_dir().join("katabatic-stamp.json"), stamp).unwrap();
+    let reports = fx.run_reports();
+
+    assert_eq!(
+        reports[0],
+        Report::StateDirectory {
+            project: "demo".into(),
+            directory: StateDirectory::Unstamped,
+        }
+    );
+}
+
+#[test]
+fn the_state_directory_report_comes_before_the_exit() {
+    let mut fx = Fixture::new("report-order");
+    let reports = fx.run_reports();
+
+    assert!(matches!(
+        reports.as_slice(),
+        [
+            Report::StateDirectory { .. },
+            Report::Exited { code: Some(0), .. }
+        ]
+    ));
 }
 
 #[test]
@@ -625,6 +758,10 @@ fn a_launcher_told_to_wait_for_a_file_runs_until_it_exists() {
     )
     .unwrap();
     wait_for_record(&record);
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(10)),
+        Ok(Report::StateDirectory { .. })
+    ));
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
 
     fs::write(&gate, "").unwrap();

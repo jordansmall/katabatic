@@ -146,9 +146,17 @@ impl Fixture {
     }
 }
 
+/// The next report that is not about the state directory.
 fn next_report(rx: &Receiver<Report>) -> Report {
-    rx.recv_timeout(Duration::from_secs(10))
-        .expect("no report from the launcher")
+    loop {
+        match rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no report from the launcher")
+        {
+            Report::StateDirectory { .. } => {}
+            report => return report,
+        }
+    }
 }
 
 #[test]
