@@ -533,6 +533,20 @@ let
         "is not of type"
       ];
     };
+    disabled-project-runtime-mistyped = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { enabled = false; flake = stubFlake; runtime = "lxc"; };
+        }
+      '';
+      expect = [
+        "projects.demo.runtime"
+        "is not of type"
+        "lxc"
+      ];
+    };
     host-setting-mistyped = {
       configuration = ''{ pool.size = 2; runtime = "bwrap"; probe.baseInterval = "soon"; }'';
       expect = [
