@@ -1,6 +1,7 @@
 {
   self,
   nixpkgs,
+  home-manager,
   pkgs,
   system,
   fixtures,
@@ -3732,4 +3733,5 @@ in
       builtins.unsafeDiscardStringContext darwin.drvPath
     );
 }
+// import ./home-manager.nix { inherit self pkgs home-manager; }
 // builtins.mapAttrs (name: case: evalFails ({ inherit name; } // case)) failures
