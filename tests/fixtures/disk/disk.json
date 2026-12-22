@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "projects": [
+    {
+      "name": "demo",
+      "katabaticBytes": 10,
+      "spindriftBytes": 100
+    },
+    {
+      "name": "off",
+      "katabaticBytes": 0,
+      "spindriftBytes": 0
+    }
+  ],
+  "eventsBytes": 20,
+  "leftovers": [
+    {
+      "name": "gone",
+      "bytes": 7
+    }
+  ]
+}
