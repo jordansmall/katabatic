@@ -89,6 +89,7 @@ fn secs(n: u64) -> Duration {
 fn project(name: &str) -> ProjectConfig {
     ProjectConfig {
         name: name.to_string(),
+        scope: name.to_string(),
         enabled: true,
         has_pull_requests: true,
         weight: 1,
@@ -298,6 +299,7 @@ fn hold_ended(project: &str, cause: &str, at: Duration) -> Event {
 fn disabled(name: &str) -> ProjectConfig {
     ProjectConfig {
         name: name.to_string(),
+        scope: name.to_string(),
         enabled: false,
         has_pull_requests: true,
         weight: 1,
@@ -775,6 +777,7 @@ fn a_project_with_a_cap_of_one_runs_recover_research_and_work_one_at_a_time_in_t
 fn a_disabled_project_is_never_probed_and_never_started_for() {
     let disabled = ProjectConfig {
         name: "beta".to_string(),
+        scope: "beta".to_string(),
         enabled: false,
         has_pull_requests: true,
         weight: 1,
@@ -868,6 +871,7 @@ fn a_project_enabled_by_a_new_configuration_is_probed() {
 fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for() {
     let disabled = ProjectConfig {
         name: "alpha".to_string(),
+        scope: "alpha".to_string(),
         enabled: false,
         has_pull_requests: true,
         weight: 1,
@@ -896,6 +900,7 @@ fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for(
 fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
     let disabled = ProjectConfig {
         name: "alpha".to_string(),
+        scope: "alpha".to_string(),
         enabled: false,
         has_pull_requests: true,
         weight: 1,
@@ -921,6 +926,7 @@ fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
 fn a_disabled_project_reports_its_running_children_until_none_run() {
     let disabled = ProjectConfig {
         name: "alpha".to_string(),
+        scope: "alpha".to_string(),
         enabled: false,
         has_pull_requests: true,
         weight: 1,
@@ -967,6 +973,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
 fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing() {
     let disabled = ProjectConfig {
         name: "alpha".to_string(),
+        scope: "alpha".to_string(),
         enabled: false,
         has_pull_requests: true,
         weight: 1,
@@ -1054,6 +1061,7 @@ fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
             vec![
                 ProjectConfig {
                     name: "alpha".to_string(),
+                    scope: "alpha".to_string(),
                     enabled: false,
                     has_pull_requests: true,
                     weight: 1,
@@ -1782,6 +1790,7 @@ fn a_probe_is_asked_for_while_a_started_child_holds_the_turn() {
 fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
     let disabled = ProjectConfig {
         name: "alpha".to_string(),
+        scope: "alpha".to_string(),
         enabled: false,
         has_pull_requests: true,
         weight: 1,
@@ -8039,4 +8048,150 @@ fn told_to_start_again_without_having_stopped_the_core_does_nothing() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     assert_eq!(core.handle(resume_starting(4)), vec![]);
+}
+
+fn on_scope(scope: &str, project: ProjectConfig) -> ProjectConfig {
+    ProjectConfig {
+        scope: scope.to_string(),
+        ..project
+    }
+}
+
+fn live_group(issues: &[&str]) -> InProgress {
+    InProgress {
+        live: issues.iter().map(|i| i.to_string()).collect(),
+        ..InProgress::default()
+    }
+}
+
+fn same_scope_pair() -> Config {
+    config(
+        2,
+        vec![
+            on_scope("acme/app", project("alpha")),
+            on_scope("acme/app", project("beta")),
+        ],
+    )
+}
+
+#[test]
+fn a_sibling_on_the_same_scope_tracing_an_issue_live_means_no_foreign_claim_on_it() {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    core.handle(reading_with(
+        "beta",
+        secs(1),
+        0,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(started(&actions).len(), 1);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(status.foreign_claims, vec![]);
+}
+
+#[test]
+fn a_sibling_on_the_same_scope_tracing_an_issue_stranded_means_no_foreign_claim_on_it() {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    core.handle(reading_with(
+        "beta",
+        secs(1),
+        0,
+        vec![(Kind::Work, stranded_group(&["7"]))],
+    ));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(started(&actions).len(), 1);
+    assert_eq!(core.status("alpha").unwrap().foreign_claims, vec![]);
+}
+
+#[test]
+fn projects_on_different_scopes_hold_each_other_for_the_issues_they_trace() {
+    let (mut core, _) = core_at(
+        config(
+            2,
+            vec![
+                on_scope("acme/app", project("alpha")),
+                on_scope("acme/site", project("beta")),
+            ],
+        ),
+        secs(0),
+    );
+    core.handle(reading_with(
+        "beta",
+        secs(1),
+        0,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        records(&actions),
+        vec![Record::ForeignClaimHeld {
+            project: "alpha".into(),
+            claims: vec![claim("7", Kind::Work)],
+            history: ForeignClaimHistory::Other {
+                stamped_at_unix: None
+            },
+        }]
+    );
+    assert_eq!(
+        core.status("alpha").unwrap().foreign_claims,
+        vec![claim("7", Kind::Work)]
+    );
+}
+
+#[test]
+fn a_disabled_sibling_no_longer_subtracts_what_it_traced() {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    core.handle(reading_with(
+        "beta",
+        secs(1),
+        0,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+    core.handle(Event::Configured {
+        config: config(
+            2,
+            vec![
+                on_scope("acme/app", project("alpha")),
+                ProjectConfig {
+                    enabled: false,
+                    ..on_scope("acme/app", project("beta"))
+                },
+            ],
+        ),
+        at: secs(2),
+    });
+
+    core.handle(reading_with(
+        "alpha",
+        secs(3),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        core.status("alpha").unwrap().foreign_claims,
+        vec![claim("7", Kind::Work)]
+    );
 }

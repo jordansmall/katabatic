@@ -7,6 +7,9 @@ use std::time::Duration;
 pub struct ProjectConfig {
     pub name: String,
     pub enabled: bool,
+    /// The Issue Tracker scope the Project's issues live in. Enabled Projects sharing one are
+    /// siblings, compared without letter case as the build does for blocker references.
+    pub scope: String,
     /// Whether the Project's Code Forge has pull requests.
     pub has_pull_requests: bool,
     /// Its share of the Pool: a free Slot goes to the lowest running Children
@@ -445,6 +448,10 @@ struct ProjectState {
     /// longer.
     idle_ceiling: Option<Duration>,
     stranded: BTreeSet<(String, Kind)>,
+    scope: String,
+    /// Every issue the latest clean reading listed live or stranded, of any kind. Kept
+    /// whatever its age, so siblings on the same scope do not claim them as Foreign.
+    traced: BTreeSet<String>,
     /// Kinds whose latest Child found nothing, with its exit time. Only a reading that
     /// began after the exit and shows Demand for the kind lifts one.
     spent: BTreeMap<Kind, Duration>,
@@ -715,14 +722,29 @@ impl Core {
         (core, actions)
     }
 
+    /// What the enabled Projects sharing this Project's scope trace, whatever the kind.
+    fn siblings_traced(&self, project: &str) -> BTreeSet<String> {
+        let Some(own) = self.projects.get(project) else {
+            return BTreeSet::new();
+        };
+        self.projects
+            .iter()
+            .filter(|(name, other)| {
+                name.as_str() != project && other.scope.eq_ignore_ascii_case(&own.scope)
+            })
+            .flat_map(|(_, other)| other.traced.iter().cloned())
+            .collect()
+    }
+
     /// Probes each enabled Project not yet known, once however often it is listed.
-    /// A known Project only has its Code Forge flag, weight, Cap and idle ceiling
+    /// A known Project only has its scope, Code Forge flag, weight, Cap and idle ceiling
     /// refreshed.
     fn enable(&mut self, projects: &[ProjectConfig], at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
         for p in projects.iter().filter(|p| p.enabled) {
             if let Some(known) = self.projects.get_mut(&p.name) {
                 known.has_pull_requests = p.has_pull_requests;
+                known.scope = p.scope.clone();
                 known.weight = p.weight.max(1);
                 known.cap = p.cap;
                 known.idle_ceiling = p.idle_ceiling;
@@ -732,6 +754,7 @@ impl Core {
             let offset = within(&mut *self.source, self.base_interval);
             let mut state = ProjectState {
                 has_pull_requests: p.has_pull_requests,
+                scope: p.scope.clone(),
                 weight: p.weight.max(1),
                 cap: p.cap,
                 read_at: at,
@@ -992,6 +1015,7 @@ impl Core {
                 demand,
                 in_progress,
             } => {
+                let siblings_traced = self.siblings_traced(&project);
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
                 };
@@ -1038,11 +1062,20 @@ impl Core {
                 let claims: BTreeSet<ForeignClaim> = in_progress
                     .iter()
                     .flat_map(|(kind, groups)| {
-                        groups.untraced.iter().map(|issue| ForeignClaim {
-                            issue: issue.clone(),
-                            kind: *kind,
-                        })
+                        groups
+                            .untraced
+                            .iter()
+                            .filter(|issue| !siblings_traced.contains(*issue))
+                            .map(|issue| ForeignClaim {
+                                issue: issue.clone(),
+                                kind: *kind,
+                            })
                     })
+                    .collect();
+                let traced: BTreeSet<String> = in_progress
+                    .values()
+                    .flat_map(|groups| groups.live.iter().chain(&groups.stranded))
+                    .cloned()
                     .collect();
                 let stranded: BTreeSet<(String, Kind)> = in_progress
                     .iter()
@@ -1077,6 +1110,7 @@ impl Core {
                 };
                 if !overlapped {
                     state.stranded = stranded;
+                    state.traced = traced;
                     self.fresh.remove(&project);
                     if claims.is_empty() {
                         self.foreign.remove(&project);
