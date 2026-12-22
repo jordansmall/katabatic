@@ -25,6 +25,10 @@
 //! instead of `STAND_IN_STDOUT` once the file exists, so a test decides which run is the first to
 //! answer differently.
 //!
+//! `STAND_IN_DESCENDANT=<path>` starts a sleeping copy of itself right after the record is written
+//! and writes that copy's pid to the file, so a test can check that ending the launcher's process
+//! group left nothing behind.
+//!
 //! A launcher started by Katabatic inherits no `STAND_IN_*` variable, so the
 //! variables can come from a script file instead: when `<argv[0]>.script.json`
 //! exists (argv[0] as given, so each symlink to this binary has its own), it is
@@ -105,6 +109,18 @@ fn main() {
         env::args().nth(1).unwrap_or_default(),
         process::id()
     ));
+
+    if let Ok(path) = env::var("STAND_IN_DESCENDANT") {
+        // Not waited for: it is meant to outlive any exit that does not take its group down.
+        #[allow(clippy::zombie_processes)]
+        let descendant = process::Command::new(env::current_exe().unwrap())
+            .env("STAND_IN_LINGER_ONLY", "60")
+            .spawn()
+            .unwrap();
+        let tmp = format!("{path}.tmp");
+        fs::write(&tmp, descendant.id().to_string()).unwrap();
+        fs::rename(&tmp, &path).unwrap();
+    }
 
     if let Some((set, file)) = signals {
         std::thread::spawn(move || watch_signals(set, file));
