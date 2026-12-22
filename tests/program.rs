@@ -314,6 +314,9 @@ struct Build {
     /// The probe's `STAND_IN_STDOUT_SWITCH` is `<root>/issue-gone`, so a test flips it to the
     /// probe's `STAND_IN_STDOUT_THEN` by creating that file.
     switchable_probe: bool,
+    /// The host's `backingOff.ceiling` in seconds, in place of 3601. The base interval is 1, so a
+    /// ceiling of 1 means a failing probe is never backed off.
+    backing_off_ceiling: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -363,6 +366,7 @@ impl Default for Build {
             stdout_closed: false,
             second_project: None,
             switchable_probe: false,
+            backing_off_ceiling: None,
         }
     }
 }
@@ -534,7 +538,7 @@ impl Build {
         let program = launcher.to_str().unwrap();
         let mut description = json!({
             "host": {
-                "backingOff": { "ceiling": 3601, "firstWait": 301, "threshold": 4 },
+                "backingOff": { "ceiling": self.backing_off_ceiling.unwrap_or(3601), "firstWait": 301, "threshold": 4 },
                 "boxBuild": { "concurrency": 3, "timeLimit": 7201 },
                 "checkInterval": 303,
                 "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
@@ -1386,6 +1390,8 @@ fn an_answer_after_a_refusal_in_a_failing_period_still_reports_the_recovery() {
             refused,
             failing,
         ])),
+        // A ceiling equal to the base interval keeps a failing probe from backing off.
+        backing_off_ceiling: Some(1),
         ..Build::default()
     }
     .start("probe-failed-refused-answered");
@@ -1409,6 +1415,57 @@ fn an_answer_after_a_refusal_in_a_failing_period_still_reports_the_recovery() {
             "probe-failed"
         ],
         "{names:?}"
+    );
+}
+
+/// When each of the first `n` probes began, as seen by polling the stand-in's log.
+fn probe_times(run: &mut Run, n: usize) -> Vec<Instant> {
+    let mut times = Vec::new();
+    for wanted in 1..=n {
+        run.wait_for("the next probe", |log| count(log, "start demand") >= wanted);
+        times.push(Instant::now());
+    }
+    times
+}
+
+#[test]
+fn a_failing_probe_is_retried_after_longer_waits() {
+    // The base interval is one second, so the core waits one second, then two.
+    let mut run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": "no counts here\n", "STAND_IN_EXIT": "3" })),
+        ..Build::default()
+    }
+    .start("probe-backoff");
+
+    let times = probe_times(&mut run, 3);
+    let (first, second) = (times[1] - times[0], times[2] - times[1]);
+    assert!(
+        second > first + Duration::from_millis(500),
+        "{first:?} then {second:?}"
+    );
+}
+
+#[test]
+fn a_rate_limited_probe_is_asked_again_when_its_limit_resets() {
+    let reset_at = SystemTime::now() + Duration::from_secs(5);
+    let reset = katabatic::events::rfc3339(reset_at).unwrap();
+    let record =
+        format!(r#"{{"v":1,"kinds":null,"error":{{"class":"rate_limited","reset":"{reset}"}}}}"#);
+    let mut run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n"), "STAND_IN_EXIT": "4" })),
+        ..Build::default()
+    }
+    .start("probe-reset");
+
+    // Timed against the reset rather than the first probe, so a slow start cannot shorten it.
+    // The reset drops its fraction, hence the second of slack; the failure interval alone
+    // would ask again about one second after the first probe.
+    let times = probe_times(&mut run, 2);
+    let asked = SystemTime::now() - times[1].elapsed();
+    assert!(
+        asked + Duration::from_secs(1) >= reset_at,
+        "asked {:?} before the reset",
+        reset_at.duration_since(asked).unwrap_or_default()
     );
 }
 
@@ -1477,7 +1534,7 @@ fn a_rate_limited_probe_is_reported_with_its_reset_and_the_output_it_kept() {
 
 #[test]
 fn a_probe_that_keeps_being_refused_is_reported_once_with_its_reset() {
-    // The reset is deliberately in the past, so the program re-probes after the base interval;
+    // The reset is deliberately in the past, so the program re-probes after the failure interval;
     // a future reset would defer the next probe and the wait for more probes would hang.
     let record =
         r#"{"v":1,"kinds":null,"error":{"class":"rate_limited","reset":"2026-12-21T10:00:00Z"}}"#;
