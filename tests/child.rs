@@ -8,7 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use katabatic::child::{
-    self, Child, Event, Exit, Kind, Message, NoteClass, Outcome, Reason, Settle, Stop,
+    self, Child, Event, Exit, Kind, Message, NoteClass, Outcome, Reason, RecoverOutcome, Settle,
+    Stop,
 };
 use katabatic::launch::{Host, Project};
 use serde_json::Value;
@@ -854,7 +855,8 @@ fn a_settle_with_the_budget_exhausted_note_is_reported_with_that_note_class() {
         Some(Settle {
             outcome: Some(Outcome::Failed),
             note: Some(NoteClass::BudgetExhausted),
-            why: Some("budget-exhausted: spent 12 of 10 passes".into())
+            why: Some("budget-exhausted: spent 12 of 10 passes".into()),
+            recover: None
         })
     );
 }
@@ -877,7 +879,8 @@ fn a_settle_with_the_limit_give_up_note_is_reported_with_that_note_class() {
         Some(Settle {
             outcome: Some(Outcome::Failed),
             note: Some(NoteClass::LimitGiveUp),
-            why: Some("limit-exhausted: model-account limit still in force after 3 hold(s)".into())
+            why: Some("limit-exhausted: model-account limit still in force after 3 hold(s)".into()),
+            recover: None
         })
     );
 }
@@ -902,7 +905,8 @@ fn a_plain_failed_settle_and_one_with_another_note_have_no_note_class() {
             Some(Settle {
                 outcome: Some(Outcome::Failed),
                 note: None,
-                why: (!note.is_empty()).then(|| note.to_string())
+                why: (!note.is_empty()).then(|| note.to_string()),
+                recover: None
             }),
             "note {note:?}"
         );
@@ -1275,4 +1279,69 @@ fn the_channel_closes_once_an_aborted_child_ends_however_long_the_bound() {
         rx.recv_timeout(Duration::from_secs(2)),
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
+}
+
+/// The fixture's released settle line retargeted to the recover Box's issue and set to `outcome`. For
+/// "released"/"dispatchable" the retargeting is the only change, so that row reads the fixture's own line.
+fn recover_settled(outcome: &str, state: &str) -> String {
+    let mut record: Value = serde_json::from_str(&fixture_line(&[
+        ("event", "settled"),
+        ("outcome", "released"),
+    ]))
+    .unwrap();
+    record["issue"] = "4243".into();
+    record["outcome"] = outcome.into();
+    record["state"] = state.into();
+    record.to_string()
+}
+
+fn ended_recover(fx: &Fixture) -> child::End {
+    let rx = fx.start(Kind::Recover);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended after Claimed");
+    };
+    end
+}
+
+#[test]
+fn a_recover_child_reports_each_recover_outcome_its_settle_names() {
+    for (outcome, state, want, settle_outcome) in [
+        (
+            "landed",
+            "complete",
+            Some(RecoverOutcome::Landed),
+            Some(Outcome::Complete),
+        ),
+        (
+            "released",
+            "dispatchable",
+            Some(RecoverOutcome::Released),
+            None,
+        ),
+        (
+            "parked",
+            "failed",
+            Some(RecoverOutcome::Parked),
+            Some(Outcome::Failed),
+        ),
+        ("a-later-outcome", "failed", None, Some(Outcome::Failed)),
+    ] {
+        let mut fx = Fixture::new("recover-outcomes");
+        fx.set_var(
+            "STAND_IN_REPORT",
+            &format!(
+                "{}\n{}\n",
+                fixture_recover_box(),
+                recover_settled(outcome, state)
+            ),
+        );
+        let settle = ended_recover(&fx).settle.expect("the settle");
+        assert_eq!(
+            (settle.recover, settle.outcome),
+            (want, settle_outcome),
+            "outcome {outcome:?}"
+        );
+    }
 }

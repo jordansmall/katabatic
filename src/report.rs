@@ -39,6 +39,8 @@ pub enum Record {
         why: Option<String>,
         pr_url: Option<String>,
         record_id: Option<String>,
+        /// Only a recover run's settled record carries one; `None` for a value this reader does not know.
+        recover: Option<RecoverOutcome>,
     },
     /// A record that decides nothing, reported as it is read.
     Event(Event),
@@ -127,6 +129,14 @@ pub enum Outcome {
     Recoverable,
 }
 
+/// How a recover run's settled record reads: spindrift's `landed`, `released` and `parked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoverOutcome {
+    Landed,
+    Released,
+    Parked,
+}
+
 /// What a settled record's note says about why the issue was given up on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteClass {
@@ -148,6 +158,7 @@ struct Fields {
     record_id: Option<String>,
     model: Option<String>,
     model_role: Option<String>,
+    outcome: Option<String>,
 }
 
 /// A line this reader cannot make sense of, as opposed to one it merely does not act on.
@@ -201,6 +212,7 @@ fn interpret(event: &str, f: Fields) -> Result<Option<Record>, Undecodable> {
             why: f.note.filter(|n| !n.is_empty()),
             pr_url: f.pr_url,
             record_id: f.record_id,
+            recover: f.outcome.as_deref().and_then(recover_outcome),
         },
         "model" => Record::Event(Event::Model {
             model: need(f.model)?,
@@ -225,6 +237,15 @@ fn outcome(state: &str) -> Option<Outcome> {
         "failed" => Some(Outcome::Failed),
         "ambiguous" => Some(Outcome::Ambiguous),
         "recoverable" => Some(Outcome::Recoverable),
+        _ => None,
+    }
+}
+
+fn recover_outcome(outcome: &str) -> Option<RecoverOutcome> {
+    match outcome {
+        "landed" => Some(RecoverOutcome::Landed),
+        "released" => Some(RecoverOutcome::Released),
+        "parked" => Some(RecoverOutcome::Parked),
         _ => None,
     }
 }
