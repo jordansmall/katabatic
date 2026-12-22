@@ -136,6 +136,7 @@ pub enum BoxResult {
 /// The groups of the Box build queue, in the order they are served.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum BuildGroup {
+    BoxAbsent,
     NotReady,
     Failed,
     Routine,
@@ -251,6 +252,13 @@ pub enum Event {
     /// A Child exited without a claim, having found nothing to do or nothing dispatchable. The
     /// edge sends it just before `ChildEnded`.
     ChildFoundNothing {
+        child: ChildId,
+        at: Duration,
+    },
+    /// A Child exited because its Box is absent; spindrift exits so before any claim. The edge
+    /// sends it just before `ChildEnded`, so the Hold is in place before the next start is
+    /// weighed.
+    ChildBoxAbsent {
         child: ChildId,
         at: Duration,
     },
@@ -591,6 +599,8 @@ pub struct Core {
     /// Projects Held for their Box, kept apart from the `holds` an edge reports. A disable leaves
     /// a Box Hold in place; enabling a Project raises one only if it is not already Held.
     box_held: BTreeSet<String>,
+    /// Projects a Child found with no Box; their build goes first in the queue.
+    box_absent: BTreeSet<String>,
     /// Projects whose Box build was asked for and has not ended.
     box_building: BTreeSet<String>,
     /// Running builds asked before their Project was disabled. They still take a build place and
@@ -634,6 +644,7 @@ impl Core {
             last_box_build: BTreeMap::new(),
             foreign: BTreeMap::new(),
             box_held: BTreeSet::new(),
+            box_absent: BTreeSet::new(),
             box_building: BTreeSet::new(),
             box_stale: BTreeSet::new(),
             foreign_history: BTreeMap::new(),
@@ -735,11 +746,11 @@ impl Core {
     }
 
     /// Asks for each build that is due while a build place is free, one build per Project. The
-    /// next place goes to the first Project in this order: a Box not ready whose last build did
-    /// not fail, or not yet built since the start; then a Project whose last build failed; then
-    /// a ready Box whose routine rebuild is due. Within each group a Project with Demand comes
-    /// first, then configuration order. A build never takes a Slot or the starting turn, so
-    /// nothing here looks at either.
+    /// next place goes to the first Project in this order: one a Child found with no Box; a Box
+    /// not ready whose last build did not fail, or not yet built since the start; then a Project
+    /// whose last build failed; then a ready Box whose routine rebuild is due. Within each group
+    /// a Project with Demand comes first, then configuration order. A build never takes a Slot or
+    /// the starting turn, so nothing here looks at either.
     fn start_due_builds(&mut self, at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
         if self.stopping {
@@ -776,6 +787,9 @@ impl Core {
     /// Where a due build stands in the queue; a lower group goes first. Ordered so that a group
     /// can be added ahead of the first.
     fn build_group(&self, project: &str) -> BuildGroup {
+        if self.box_absent.contains(project) {
+            return BuildGroup::BoxAbsent;
+        }
         if !self.box_held.contains(project) {
             return BuildGroup::Routine;
         }
@@ -1044,6 +1058,25 @@ impl Core {
                     c.found_nothing = c.claimed_at.is_none();
                 }
                 Vec::new()
+            }
+            Event::ChildBoxAbsent { child, at } => {
+                let Some(project) = self
+                    .children
+                    .iter()
+                    .find(|c| c.id == child)
+                    .map(|c| c.project.clone())
+                    .filter(|project| self.projects.contains_key(project))
+                else {
+                    return Vec::new();
+                };
+                let mut actions = Vec::new();
+                self.box_absent.insert(project.clone());
+                self.box_due.insert(project.clone(), at);
+                if self.box_held.insert(project.clone()) {
+                    actions.push(Action::WriteEvent(Record::BoxHeld { project }));
+                }
+                actions.extend(self.start_due_builds(at));
+                actions
             }
             Event::ChildEnding { child, ending, .. } => {
                 if let Some(c) = self.children.iter_mut().find(|c| c.id == child) {

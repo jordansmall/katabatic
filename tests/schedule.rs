@@ -7082,3 +7082,62 @@ fn a_project_whose_rebuild_is_running_is_asked_for_no_second_build_while_a_place
     });
     assert_eq!(again, vec![]);
 }
+
+#[test]
+fn a_child_ending_with_its_box_absent_holds_its_project_and_its_build_goes_before_every_waiting_build()
+ {
+    let (mut core, _) = core_at(
+        config(3, vec![project("blocker"), project("alpha")]),
+        secs(0),
+    );
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(reading("blocker", secs(1), 1));
+    core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("blocker".to_string()),
+        at: secs(901),
+    });
+    core.handle(Event::Configured {
+        config: config(
+            3,
+            vec![project("fresh"), project("alpha"), project("blocker")],
+        ),
+        at: secs(902),
+    });
+    core.handle(reading("fresh", secs(902), 1));
+
+    let absent = core.handle(Event::ChildBoxAbsent {
+        child,
+        at: secs(903),
+    });
+    core.handle(Event::ChildEnded {
+        child,
+        at: secs(903),
+    });
+    let freed = core.handle(box_built("blocker", BoxResult::Passed, secs(904)));
+
+    assert!(absent.contains(&Action::WriteEvent(Record::BoxHeld {
+        project: "alpha".to_string()
+    })));
+    assert_eq!(asked_builds(&freed), vec![build_box("alpha")]);
+    assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
+}
+
+#[test]
+fn a_child_ending_with_its_box_absent_releases_the_starting_turn_to_another_project() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    let waiting = core.handle(reading("beta", secs(1), 1));
+    assert_eq!(starts(&waiting), vec![]);
+
+    core.handle(Event::ChildBoxAbsent {
+        child: first,
+        at: secs(2),
+    });
+    let ended = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(2),
+    });
+
+    assert_eq!(starts(&ended), vec![("beta".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
+}
