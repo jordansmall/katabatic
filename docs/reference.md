@@ -459,8 +459,9 @@ It is a pure state machine: `Core::new(config, at)` and `Core::handle(event)`
 return a list of actions. It never waits, starts a process or reads a clock;
 every event carries its own time, a `Duration` since an origin the edge
 chooses. `Core::status(project)` reports a Project's running Children, the
-causes it is Held for (`held`, sorted; empty when it is not Held) and when its
-next probe is due. `Core::starting_turn()` reports which Child, if
+causes it is Held for (`held`, sorted; empty when it is not Held), when its
+next probe is due and the probe interval in force (`probe_interval`).
+`Core::starting_turn()` reports which Child, if
 any, holds the starting turn.
 
 ### Events and actions
@@ -553,8 +554,32 @@ any, holds the starting turn.
 
 - Every enabled Project is probed when the core starts. A Project listed twice
   in a configuration is probed once, at start and on a new configuration.
-- A reading sets a `SetTimer` for the Project's next probe one base interval
-  on. The fired timer emits a `Probe`.
+- Each enabled Project has its own probe interval, which starts at the base. A
+  reading sets a `SetTimer` for the Project's next probe one interval on. The
+  fired timer emits a `Probe`.
+- A reading with no Demand of any kind times the next probe one interval on;
+  each further empty reading in a row doubles the interval, up to the ceiling.
+  With a base of 60 seconds and a ceiling of 600, the gaps run 60, 120, 240,
+  480, 600, 600.
+- The ceiling is the longer of the host's `idle_ceiling` and the Project's own
+  `idle_ceiling` (`ProjectConfig`, optional), and never less than the base
+  interval; a shorter own value never shrinks the host's. The program passes
+  `None` for every Project for now.
+- A reading with Demand times the next probe one base interval on and returns
+  the interval to the base.
+- A Child of the Project exiting returns its interval to the base, and so does
+  a Child being started for it. A repeated `ChildEnded` for a Child already
+  ended resets nothing. `ChildNotStarted` is not an exit and resets nothing.
+- A reset at time `t` also pulls in a next probe due later than `t` plus one
+  base interval: it is set again for `t` plus the base, with a new `SetTimer`.
+  The older timer still fires and does nothing. A probe already due sooner, or
+  in flight, is left alone, and the next reading uses the base.
+- Only a Project's own events change its interval, apart from a new
+  configuration. A Child or reading in another Project resets nothing, so a
+  closed blocker is noticed by the waiting Project's own next probe.
+- The status's `probe_interval` is the interval in force: the gap the latest
+  reading timed, or the base since a reset. A probe already set may stay due on
+  an older, shorter gap. It is `None` for a disabled Project.
 - While a probe is in flight the status shows no next probe, and a timer firing
   then does nothing.
 - A probe timer firing before the Project's next probe is due (one an older
@@ -569,8 +594,9 @@ any, holds the starting turn.
 - Lowering it starts nothing until the running Children number fewer than the
   new size, and stops none. No scheduling rule ever stops a Child.
 - A Project newly enabled is probed. A reading taken before the configuration
-  that enabled it is ignored. The new base interval applies to the next
-  reading.
+  that enabled it is ignored. Every Project's probe interval returns to the new
+  base, and a next probe due later than one new base interval on is pulled in
+  to it (see Probing).
 
 ### Disabled Projects
 
@@ -962,8 +988,9 @@ above, then runs the build until it is asked to stop. The result's
 runs it. `src/program.rs` is the edge around the scheduling core.
 
 - The edge builds the core's `Config` from the description: the Pool size, the
-  probe base interval, `child.turnBound` as the turn bound and each Project's
-  enabled flag.
+  probe base interval, `probe.idleCeiling` as the idle ceiling,
+  `child.turnBound` as the turn bound and each Project's enabled flag. A
+  Project's own idle ceiling is `None` until the build supplies one.
 - It probes with `probe.timeLimit`. It starts research and work Children with
   no time limit (there is no setting for one yet) and `child.abortWait` as the
   abort wait.
