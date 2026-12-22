@@ -84,7 +84,17 @@
             }
           );
 
-          packages.katabatic = import ./nix/configuration/package.nix { inherit pkgs crate; };
+          packages =
+            let
+              plain = import ./nix/plain-units.nix {
+                inherit pkgs self;
+                inherit (inputs) nixpkgs home-manager;
+              };
+            in
+            {
+              katabatic = import ./nix/configuration/package.nix { inherit pkgs crate; };
+              katabatic-systemd-unit = plain.systemdUnit;
+            };
 
           # nixfmt-tree walks the tree when given no paths; spindrift's plain
           # nixfmt would read stdin under a bare `nix fmt`.
