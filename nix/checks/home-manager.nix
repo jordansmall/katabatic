@@ -185,6 +185,34 @@ let
     in
     builtins.appendContext path { ${path}.path = true; };
 
+  # Python that reads the plist home-manager renders for the module's agent out
+  # of its derivation's text, for the checks that compare against it.
+  modulePlistPy = ''
+    def module_plist_drvs(agents):
+        return re.findall(r'"(/nix/store/[^"]*-org\.nix-community\.home\.katabatic\.plist\.drv)"', agents)
+
+    def module_plist(drv_path):
+        with open(drv_path) as f:
+            drv = f.read()
+        # The derivation uses structured attrs: its one env entry is the JSON of
+        # all attributes, as an ATerm string.
+        start = drv.index('("__json","') + len('("__json","')
+        out, i = [], start
+        escapes = {"n": "\n", "r": "\r", "t": "\t"}
+        while drv[i] != '"':
+            if drv[i] == "\\":
+                i += 1
+                out.append(escapes.get(drv[i], drv[i]))
+            else:
+                out.append(drv[i])
+            i += 1
+        return plistlib.loads(json.loads("".join(out))["text"].encode())
+
+    # Compared as JSON so that true is not 1 and false is not 0.
+    def same(a, b):
+        return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+  '';
+
   # Checks the plist home-manager installs, read back from the text it renders,
   # so a wrong, a missing and an extra key all fail.
   launchdPlistCheck =
@@ -202,36 +230,19 @@ let
       ''}
       python3 -I - ${agentsDrv} ${pkgs.writeText "expected.json" (builtins.toJSON expected)} ${pkgs.writeText "module-args.json" moduleArgs} <<'PY' || status=1
       import json, plistlib, re, shlex, sys
+      ${modulePlistPy}
 
       with open(sys.argv[1]) as f:
           agents = f.read()
-      plist_drvs = re.findall(r'"(/nix/store/[^"]*-org\.nix-community\.home\.katabatic\.plist\.drv)"', agents)
+      plist_drvs = module_plist_drvs(agents)
       if len(plist_drvs) != 1:
           sys.exit(f"FAIL ${name}: want one plist derivation, found {plist_drvs}")
-      with open(plist_drvs[0]) as f:
-          drv = f.read()
       with open(sys.argv[2]) as f:
           expected = json.load(f)
       with open(sys.argv[3]) as f:
           module_args = json.load(f)
 
-      # The derivation uses structured attrs: its one env entry is the JSON of
-      # all attributes, as an ATerm string.
-      start = drv.index('("__json","') + len('("__json","')
-      out, i = [], start
-      escapes = {"n": "\n", "r": "\r", "t": "\t"}
-      while drv[i] != '"':
-          if drv[i] == "\\":
-              i += 1
-              out.append(escapes.get(drv[i], drv[i]))
-          else:
-              out.append(drv[i])
-          i += 1
-      plist = plistlib.loads(json.loads("".join(out))["text"].encode())
-
-      # Compared as JSON so that true is not 1 and false is not 0.
-      def same(a, b):
-          return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+      plist = module_plist(plist_drvs[0])
 
       failed = False
       for key, want in expected.items():
@@ -275,6 +286,8 @@ let
   plainUnitAtOperator = pkgs.runCommand "katabatic-plain-unit-at-operator" { } ''
     sed 's|%h|/home/operator|g' ${plainUnit} > $out
   '';
+
+  plainAgent = self.packages.${pkgs.stdenv.hostPlatform.system}.katabatic-launchd-agent;
 in
 {
   # The operator's hand-installed unit is the module's unit, not a lookalike.
@@ -304,6 +317,121 @@ in
           echo "FAIL plain-systemd-unit: a placeholder home or the sentinel root leaked in"; status=1
         fi
         [ "$status" -eq 0 ] || exit 1
+        touch $out
+      '';
+
+  # The operator's hand-installed agent is the module's agent, minus the one
+  # wrapper that is home-manager's own, not a lookalike.
+  plain-launchd-agent =
+    pkgs.runCommand "plain-launchd-agent" { nativeBuildInputs = [ pkgs.python3 ]; }
+      ''
+        python3 -I - ${agentsDrv} ${plainAgent} <<'PY'
+        import json, os, plistlib, re, shlex, subprocess, sys, tempfile
+        ${modulePlistPy}
+
+        with open(sys.argv[1]) as f:
+            plist_drvs = module_plist_drvs(f.read())
+        if len(plist_drvs) != 1:
+            sys.exit(f"FAIL plain-launchd-agent: want one module plist derivation, found {plist_drvs}")
+        module = module_plist(plist_drvs[0])
+        with open(sys.argv[2], "rb") as f:
+            data = f.read()
+        plain = plistlib.loads(data)
+        text = data.decode()
+
+        failed = False
+        def fail(message):
+            global failed
+            print(f"FAIL plain-launchd-agent: {message}")
+            failed = True
+
+        for key in sorted(set(plain) | set(module)):
+            if key == "ProgramArguments":
+                continue
+            if key not in plain:
+                fail(f"{key} is missing, the module has {json.dumps(module[key])}")
+            elif key not in module:
+                fail(f"unexpected key {key}, the module has none")
+            elif not same(plain[key], module[key]):
+                fail(f"{key} is {json.dumps(plain[key])}, the module has {json.dumps(module[key])}")
+
+        # Runs the script as launchd would (one process, waited on) with a fake
+        # HOME and a fake Applied build, as launchdAgentCheck runs the module's
+        # arguments. shlex.split drops quoting, so only running the script shows
+        # that $HOME reaches Katabatic as one argument.
+        def run_script(script, label, home):
+            prefix = "/bin/wait4path /nix/store && "
+            if not script.startswith(prefix):
+                fail(f"the script must start with {prefix!r}, it is {script!r}")
+                return
+            # /bin/wait4path is macOS's; the sandbox has none.
+            rest = script[len(prefix):]
+            root = os.path.join(home, ".local", "state", "katabatic")
+            build = tempfile.mkdtemp()
+            os.makedirs(root)
+            os.makedirs(os.path.join(build, "bin"))
+            fake = os.path.join(build, "bin", "katabatic")
+            with open(fake, "w") as f:
+                f.write("#!${pkgs.runtimeShell}\n"
+                        "echo \"$$\" > \"$(dirname \"$0\")/pid\"\n"
+                        "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$(dirname \"$0\")/argv\"\n")
+            os.chmod(fake, 0o755)
+            env = {"HOME": home, "PATH": os.environ["PATH"]}
+            def read(name):
+                try:
+                    with open(os.path.join(build, "bin", name)) as f:
+                        return f.read()
+                except OSError:
+                    return None
+
+            code = subprocess.Popen(["/bin/sh", "-c", rest], env=env).wait()
+            if code != 0:
+                fail(f"{label}: without the Applied-build link, the script must exit 0, not {code}")
+            if read("pid") is not None:
+                fail(f"{label}: without the Applied-build link, the script ran Katabatic")
+
+            os.symlink(build, os.path.join(root, "applied"))
+            proc = subprocess.Popen(["/bin/sh", "-c", rest], env=env)
+            code = proc.wait()
+            if code != 0:
+                fail(f"{label}: with the link, the script exited {code}")
+            if read("argv") != f"run\n--state-root\n{root}\n":
+                fail(f"{label}: Katabatic must be run as: run --state-root {root!r}, it got {read('argv')!r}")
+            if read("pid") != f"{proc.pid}\n":
+                fail(f"{label}: Katabatic must replace the launched process, so a stop signal reaches it alone")
+
+        args = plain.get("ProgramArguments")
+        if not (isinstance(args, list) and len(args) == 3 and args[:2] == ["/bin/sh", "-c"]):
+            fail(f"ProgramArguments are {json.dumps(args)}, want [/bin/sh, -c, <script>]")
+        else:
+            inner = shlex.split(args[2])
+            if not inner or inner[-1] != "$HOME/.local/state/katabatic":
+                fail(f"the script must end with the argument \"$HOME/.local/state/katabatic\", it is {args[2]!r}")
+            else:
+                inner[-1] = "/Users/operator/.local/state/katabatic"
+                # home-manager's certificate wrapper is /bin/sh followed by the
+                # store path of its environment file.
+                want = shlex.split(module["ProgramArguments"][2])
+                cert = [i for i, a in enumerate(want) if a.endswith("-launchd-certificate-environment")]
+                if not (len(cert) == 1 and cert[0] > 0 and want[cert[0] - 1] == "/bin/sh"):
+                    fail(f"the module's script no longer has a certificate wrapper to drop: {want}")
+                else:
+                    want = want[: cert[0] - 1] + want[cert[0] + 1 :]
+                    if inner != want:
+                        fail(f"the script runs {json.dumps(inner)}, want the module's without its certificate wrapper, {json.dumps(want)}")
+            scratch = tempfile.mkdtemp()
+            for label, name in [("plain home", "home"), ("home with a space and a quote", "it's 100% a home")]:
+                run_script(args[2], label, os.path.join(scratch, name))
+
+        for needle, why in [
+            ("/nix/store/", "a store path"),
+            ("/Users/operator", "the placeholder home"),
+            ("katabatic-plain-state-root", "the sentinel root"),
+        ]:
+            if needle in text:
+                fail(f"the plist names {why} ({needle})")
+        sys.exit(1 if failed else 0)
+        PY
         touch $out
       '';
 

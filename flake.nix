@@ -94,6 +94,7 @@
             {
               katabatic = import ./nix/configuration/package.nix { inherit pkgs crate; };
               katabatic-systemd-unit = plain.systemdUnit;
+              katabatic-launchd-agent = plain.launchdAgent;
             };
 
           # nixfmt-tree walks the tree when given no paths; spindrift's plain
