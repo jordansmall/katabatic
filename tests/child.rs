@@ -175,23 +175,38 @@ fn a_child_is_invoked_for_one_issue_with_the_box_build_off_and_a_report_pipe() {
 }
 
 /// The path of spindrift's own fixture of what its writer produces.
-fn spindrift_fixture() -> PathBuf {
+fn spindrift_fixture(file: &str) -> PathBuf {
     let src = std::env::var("KATABATIC_SPINDRIFT_SRC").expect(
         "KATABATIC_SPINDRIFT_SRC must name the pinned spindrift source; \
          run the tests inside `nix develop .#ci`",
     );
-    Path::new(&src).join("dashboard/testdata/report-pipe/records.jsonl")
+    Path::new(&src)
+        .join("dashboard/testdata/report-pipe")
+        .join(file)
 }
 
 /// The fixture line whose fields include all of `fields`.
 fn fixture_line(fields: &[(&str, &str)]) -> String {
-    let text = fs::read_to_string(spindrift_fixture()).unwrap();
+    let text = fs::read_to_string(spindrift_fixture("records.jsonl")).unwrap();
     text.lines()
         .find(|line| {
             let record: Value = serde_json::from_str(line).unwrap();
             fields.iter().all(|(key, value)| record[*key] == *value)
         })
         .unwrap_or_else(|| panic!("no fixture line with {fields:?}"))
+        .to_string()
+}
+
+/// A limit-wait line of the writer's golden for records the dashboard ignores, with or without
+/// a reset time.
+fn fixture_limit_wait(with_reset: bool) -> String {
+    let text = fs::read_to_string(spindrift_fixture("daemon-ignored.jsonl")).unwrap();
+    text.lines()
+        .find(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            record["event"] == "limit_wait" && record.get("reset_at").is_some() == with_reset
+        })
+        .unwrap_or_else(|| panic!("no limit_wait fixture line (with reset: {with_reset})"))
         .to_string()
 }
 
@@ -243,6 +258,50 @@ fn the_claim_is_sent_when_the_box_record_is_read_not_when_the_child_exits() {
         ("demo", 1, Kind::Work, "4242")
     );
     assert_eq!(record_id.as_deref(), Some(expected_id.as_str()));
+    fs::write(&gate, "").unwrap();
+}
+
+#[test]
+fn a_limit_wait_record_is_reported_with_its_reset_time() {
+    let mut fx = Fixture::new("wait-reset");
+    let gate = fx.root.join("gate");
+    let line = fixture_limit_wait(true);
+    let record: Value = serde_json::from_str(&line).unwrap();
+    let reset_at = record["reset_at"].as_str().unwrap().to_string();
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n{line}\n", fixture_box()));
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert_eq!(
+        next(&rx),
+        Message::WaitBegan {
+            project: "demo".to_string(),
+            slot: 1,
+            reset_at: Some(reset_at),
+        }
+    );
+    fs::write(&gate, "").unwrap();
+}
+
+#[test]
+fn a_limit_wait_record_without_a_reset_time_is_reported_without_one() {
+    let mut fx = Fixture::new("wait-no-reset");
+    let gate = fx.root.join("gate");
+    let line = fixture_limit_wait(false);
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n{line}\n", fixture_box()));
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert_eq!(
+        next(&rx),
+        Message::WaitBegan {
+            project: "demo".to_string(),
+            slot: 1,
+            reset_at: None,
+        }
+    );
     fs::write(&gate, "").unwrap();
 }
 
@@ -860,7 +919,7 @@ fn a_line_that_is_not_utf8_is_noted_lossily_and_the_claim_still_comes() {
 
 #[test]
 fn the_fixture_spindrifts_own_writer_produces_is_decoded() {
-    let fixture = spindrift_fixture();
+    let fixture = spindrift_fixture("records.jsonl");
     let mut fx = Fixture::new("fixture");
     let expected_id = fixture_record_id();
     fx.set_var("STAND_IN_REPORT_FILE", fixture.to_str().unwrap());
