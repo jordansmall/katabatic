@@ -7,7 +7,8 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -370,6 +371,8 @@ struct Build {
     check_interval: Option<u64>,
     /// The late-merges run's environment, in place of recording to `late-merges-record.json`.
     sweep: Option<serde_json::Value>,
+    /// The host's `probe.timeLimit` in seconds, in place of 30.
+    probe_time_limit: Option<u64>,
     /// The program is started without `--state-root`; `state_root` then names where the rule is
     /// expected to put the root, so the link is made there.
     no_setting: bool,
@@ -435,6 +438,7 @@ impl Default for Build {
             sweep_interval: None,
             check_interval: None,
             sweep: None,
+            probe_time_limit: None,
         }
     }
 }
@@ -674,7 +678,7 @@ impl Build {
                 "lateMergeSweep": { "interval": self.sweep_interval.unwrap_or(602), "timeLimit": 302 },
                 "nixProgram": program,
                 "pool": { "size": self.pool },
-                "probe": { "baseInterval": 1, "idleCeiling": 601, "timeLimit": 30 },
+                "probe": { "baseInterval": 1, "idleCeiling": 601, "timeLimit": self.probe_time_limit.unwrap_or(30) },
                 "runtime": "bwrap",
                 "runtimeCheck": { "timeLimit": 124 },
                 "secretsFile": needs_credential.then_some(&secrets),
@@ -4086,6 +4090,116 @@ fn a_program_with_no_child_replaces_itself_with_the_applied_build_in_the_same_pr
         katabatic::lock::holder(&run.state_root).unwrap(),
         Some(i32::try_from(run.program.id()).unwrap())
     );
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+/// Whether a process of that id exists. The program reaps what it ends, so a gone launcher is gone.
+fn process_exists(pid: &str) -> bool {
+    Path::new("/proc").join(pid).exists()
+}
+
+#[test]
+fn a_probe_still_out_when_the_link_moves_is_ended_and_its_reading_never_printed() {
+    let mut held = work_reading(3);
+    held["STAND_IN_STDOUT_WAIT_FOR"] = json!("@ROOT@/probe-gate");
+    let mut run = Build {
+        check_interval: Some(1),
+        // Far beyond the test, so only being ended explains the probe going.
+        probe_time_limit: Some(600),
+        probe_runs: Some(json!([held])),
+        ..Build::default()
+    }
+    .start("replace-hanging-probe");
+    let log = run.wait_for("a probe held at its gate", |log| {
+        count(log, "start demand") == 1
+    });
+    let probe = pid(log.iter().find(|l| l.starts_with("start demand")).unwrap()).to_string();
+    let next = Build::default().lay_down("replace-hanging-probe-next");
+    apply(&run.state_root, &next);
+
+    let replaced = run.wait_for_event("replaced");
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert!(!process_exists(&probe), "the probe {probe} still exists");
+    fs::write(run.root.join("probe-gate"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(next.join("log"))
+        .unwrap_or_default()
+        .contains("start demand")
+    {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let demand_changed = run.events_named("demand-changed");
+    assert!(
+        demand_changed.iter().all(|e| e["work"] != json!(3)),
+        "{demand_changed:?}"
+    );
+    assert!(!run.stdout().contains("\"work\":3"), "{}", run.stdout());
+    assert!(
+        run.events_named("probe-failed").is_empty(),
+        "{:?}",
+        run.event_lines()
+    );
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_late_merge_sweep_still_out_when_the_link_moves_is_ended_and_the_program_replaced() {
+    let mut run = Build {
+        check_interval: Some(1),
+        sweep_interval: Some(1),
+        // Neither the sweep's own limit nor its gate ends it within the test.
+        sweep: Some(json!({ "STAND_IN_WAIT_FOR": "@ROOT@/sweep-gate" })),
+        ..Build::default()
+    }
+    .start("replace-hanging-sweep");
+    let log = run.wait_for("a sweep held at its gate", |log| {
+        count(log, "start late-merges ") == 1
+    });
+    let sweep = pid(log
+        .iter()
+        .find(|l| l.starts_with("start late-merges "))
+        .unwrap())
+    .to_string();
+    // The ended sweep's result is a failure the core must never hear: status.json would show it
+    // for the moment between this program's last status write and the successor's first.
+    let failing = Arc::new(AtomicBool::new(false));
+    let watching = {
+        let failing = Arc::clone(&failing);
+        let status = run.state_root.join("status.json");
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&done);
+        let thread = thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if fs::read_to_string(&status).is_ok_and(|s| s.contains(r#""sweepFailing": true"#))
+                {
+                    failing.store(true, Ordering::Relaxed);
+                }
+                thread::sleep(Duration::from_micros(100));
+            }
+        });
+        (done, thread)
+    };
+    let next = Build::default().lay_down("replace-hanging-sweep-next");
+    apply(&run.state_root, &next);
+
+    let replaced = run.wait_for_event("replaced");
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert!(!process_exists(&sweep), "the sweep {sweep} still exists");
+    thread::sleep(Duration::from_millis(500));
+    watching.0.store(true, Ordering::Relaxed);
+    watching.1.join().unwrap();
+    assert!(
+        !failing.load(Ordering::Relaxed),
+        "the ended sweep was heard as failed"
+    );
+    assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
     fs::remove_dir_all(next).unwrap();
 }

@@ -390,6 +390,7 @@ pub fn run(
     edge.carry_out(first);
     edge.write_status(&core);
     while let Ok(input) = receiver.recv() {
+        let discard = edge.replacing.is_some() && Edge::of_the_old_build(&input);
         // The state directory report is not the probe's answer; the probe still runs after it.
         if let Input::Reading(reading) = &input
             && !matches!(reading, Reading::StateDirectory { .. })
@@ -399,7 +400,9 @@ pub fn run(
         if matches!(input, Input::Swept(_)) {
             edge.sweeps_running = edge.sweeps_running.saturating_sub(1);
         }
-        if let Input::LinkMoved(applied) = input {
+        if discard {
+            // Heard of only to count it out: the build that asked is going.
+        } else if let Input::LinkMoved(applied) = input {
             if !edge.stopping && edge.replacing.is_none() {
                 edge.begin_replacing(applied);
                 let actions = core.handle(Event::StopStarting {
@@ -421,8 +424,8 @@ pub fn run(
             }
         }
         edge.write_status(&core);
-        if edge.ready_to_replace(&core) {
-            return Err(edge.replace_itself(&lock));
+        if let Some(named) = edge.ready_to_replace(&core) {
+            return Err(edge.replace_itself(&lock, named));
         }
         if edge.stopping && edge.live.is_empty() && edge.probes == 0 && edge.sweeps_running == 0 {
             break;
@@ -633,8 +636,23 @@ impl Edge {
         }
     }
 
-    /// The link names `applied`: written, and from then on no launcher of the running build starts.
+    /// Whether `input` is a message of this build's probes, sweeps or timers for them, which the
+    /// core must not hear once the program is waiting to replace itself.
+    fn of_the_old_build(input: &Input) -> bool {
+        match input {
+            Input::Reading(_) | Input::Swept(_) | Input::SweepNotStarted(_) | Input::Reprobe(_) => {
+                true
+            }
+            Input::Timer(timer) => !matches!(timer, Timer::Turn(_)),
+            _ => false,
+        }
+    }
+
+    /// The link names `applied`: written, and from then on no launcher of the running build starts
+    /// and every probe and sweep still out is ended; each is reaped and its message is discarded.
     fn begin_replacing(&mut self, applied: PathBuf) {
+        self.prober.end_all();
+        self.sweeper.end_all();
         self.emit(&events::Event::BeganWaitingToReplaceItself {
             running: self.build.to_string_lossy().into_owned(),
             applied: applied.to_string_lossy().into_owned(),
@@ -644,25 +662,22 @@ impl Edge {
 
     /// Whether nothing of this build is left to wait for: no Child holds the starting turn or
     /// lives, and no probe or sweep runs. Until Children may cross a replacement, all must end.
-    fn ready_to_replace(&self, core: &Core) -> bool {
-        self.replacing.is_some()
-            && !self.stopping
+    /// Gives the build the link named when waiting began.
+    fn ready_to_replace(&self, core: &Core) -> Option<&Path> {
+        let ready = !self.stopping
             && core.starting_turn().is_none()
             && self.live.is_empty()
             && self.probes == 0
-            && self.sweeps_running == 0
+            && self.sweeps_running == 0;
+        self.replacing.as_deref().filter(|_| ready)
     }
 
     /// Replaces this program, in the same process, with the one of the build the link names now
-    /// (the one it named when waiting began if it cannot be read), the lock held throughout.
-    /// Returns only the failure to do so.
-    fn replace_itself(&self, lock: &lock::Lock) -> io::Error {
+    /// (`named`, the one it named when waiting began, if it cannot be read), the lock held
+    /// throughout. Returns only the failure to do so.
+    fn replace_itself(&self, lock: &lock::Lock, named: &Path) -> io::Error {
         let link = self.state_root.join(crate::state_root::APPLIED);
-        let build = link
-            .canonicalize()
-            .ok()
-            .or_else(|| self.replacing.clone())
-            .unwrap_or_default();
+        let build = link.canonicalize().unwrap_or_else(|_| named.to_path_buf());
         let failed = |e: io::Error| {
             io::Error::new(
                 e.kind(),

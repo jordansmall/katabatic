@@ -1,6 +1,7 @@
 //! Asking a Project's launcher to run spindrift's late-merge sweep.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::launch::{self, Host, Project, Report, Run};
+use crate::launch::{self, Host, Project, Report, Run, Signaller};
 use crate::secrets::FileProblem;
 
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(300);
@@ -19,15 +20,18 @@ pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(300);
 /// sweep for one Project can run together.
 #[derive(Default)]
 pub struct Sweeper {
-    running: Arc<Mutex<BTreeSet<String>>>,
+    running: Running,
     /// Keeps names unique when the wall clock repeats a stamp (it can step back) onto a kept file.
     sequence: AtomicU64,
 }
 
+/// The in-flight launchers by Project; the handle is there once the launcher has started.
+type Running = Arc<Mutex<BTreeMap<String, Option<Signaller>>>>;
+
 /// Clears a Project's in-flight entry when dropped, so no path (an `Err` from
 /// `launch::start`, a panicking forwarder) can leave it stuck.
 struct InFlight {
-    running: Arc<Mutex<BTreeSet<String>>>,
+    running: Running,
     project: String,
 }
 
@@ -88,14 +92,15 @@ impl Sweeper {
         time_limit: Duration,
         reports: Sender<Swept>,
     ) -> io::Result<Sweep> {
-        let inserted = self
+        match self
             .running
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(project.name.clone());
-        if !inserted {
-            return Ok(Sweep::AlreadyRunning);
-        }
+            .entry(project.name.clone())
+        {
+            Entry::Occupied(_) => return Ok(Sweep::AlreadyRunning),
+            Entry::Vacant(slot) => slot.insert(None),
+        };
         let in_flight = InFlight {
             running: Arc::clone(&self.running),
             project: project.name.clone(),
@@ -107,7 +112,7 @@ impl Sweeper {
         let output = format!("katabatic-late-merge-sweep-{nanos}-{sequence}.log");
         let path = launch::state_dir(host, &project.name).join(&output);
         let (tx, rx) = mpsc::channel();
-        launch::start(
+        let signaller = launch::start(
             host,
             project,
             Run {
@@ -119,6 +124,15 @@ impl Sweeper {
             },
             tx,
         )?;
+        // Absent when the launcher was already reaped and the entry cleared.
+        if let Some(slot) = self
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_mut(&project.name)
+        {
+            *slot = Some(signaller);
+        }
         thread::spawn(move || {
             for report in rx {
                 if let Some(swept) = swept_for(report, path.clone()) {
@@ -130,6 +144,20 @@ impl Sweeper {
             }
         });
         Ok(Sweep::Started)
+    }
+
+    /// Ends every sweep still running, launcher and process group, as its time limit would. Each
+    /// is still reaped and still reports.
+    pub fn end_all(&self) {
+        for signaller in self
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .flatten()
+        {
+            signaller.end_group();
+        }
     }
 }
 

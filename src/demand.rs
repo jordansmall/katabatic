@@ -1,6 +1,7 @@
 //! Asking a Project's launcher how much Demand it has.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::launch::{self, Host, Project, Report, Run};
+use crate::launch::{self, Host, Project, Report, Run, Signaller};
 use crate::schedule;
 use crate::secrets::FileProblem;
 
@@ -24,15 +25,18 @@ const RATE_LIMITED_EXIT: i32 = 4;
 /// At most one probe runs per Project; the in-flight set is keyed by Project name.
 #[derive(Default)]
 pub struct Prober {
-    running: Arc<Mutex<BTreeSet<String>>>,
+    running: Running,
     /// Keeps names unique when the wall clock repeats a stamp (it can step back) onto a kept file.
     sequence: AtomicU64,
 }
 
+/// The in-flight launchers by Project; the handle is there once the launcher has started.
+type Running = Arc<Mutex<BTreeMap<String, Option<Signaller>>>>;
+
 /// Clears a Project's in-flight entry when dropped, so no path (an `Err` from
 /// `launch::start`, a panicking forwarder) can leave it stuck.
 struct InFlight {
-    running: Arc<Mutex<BTreeSet<String>>>,
+    running: Running,
     project: String,
 }
 
@@ -203,14 +207,15 @@ impl Prober {
         time_limit: Duration,
         readings: Sender<Reading>,
     ) -> io::Result<Probe> {
-        let inserted = self
+        match self
             .running
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(project.name.clone());
-        if !inserted {
-            return Ok(Probe::AlreadyRunning);
-        }
+            .entry(project.name.clone())
+        {
+            Entry::Occupied(_) => return Ok(Probe::AlreadyRunning),
+            Entry::Vacant(slot) => slot.insert(None),
+        };
         let in_flight = InFlight {
             running: Arc::clone(&self.running),
             project: project.name.clone(),
@@ -222,7 +227,7 @@ impl Prober {
         let output = format!("katabatic-demand-{nanos}-{sequence}.log");
         let path = launch::state_dir(host, &project.name).join(&output);
         let (tx, rx) = mpsc::channel();
-        let started = launch::start(
+        let signaller = launch::start(
             host,
             project,
             Run {
@@ -234,12 +239,24 @@ impl Prober {
             },
             tx,
         );
-        if let Err(error) = started {
-            // The directory may already be created and stamped; the core must still hear it.
-            for report in rx.try_iter() {
-                forward_state_directory(report, &readings);
+        let signaller = match signaller {
+            Ok(signaller) => signaller,
+            Err(error) => {
+                // The directory may already be created and stamped; the core must still hear it.
+                for report in rx.try_iter() {
+                    forward_state_directory(report, &readings);
+                }
+                return Err(error);
             }
-            return Err(error);
+        };
+        // Absent when the launcher was already reaped and the entry cleared.
+        if let Some(slot) = self
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_mut(&project.name)
+        {
+            *slot = Some(signaller);
         }
         thread::spawn(move || {
             for report in rx {
@@ -255,6 +272,21 @@ impl Prober {
             }
         });
         Ok(Probe::Started)
+    }
+
+    /// Ends every probe still running, launcher and process group, as its time limit would. Each
+    /// is still reaped and still reports, so a caller that stops listening to readings counts them
+    /// out by the report.
+    pub fn end_all(&self) {
+        for signaller in self
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .flatten()
+        {
+            signaller.end_group();
+        }
     }
 }
 

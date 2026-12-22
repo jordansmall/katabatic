@@ -154,6 +154,18 @@ impl Signaller {
         self.signal_then(signal, || {})
     }
 
+    /// Ends the launcher and its whole process group, as the time limit does, but leaves the
+    /// waiter to reap and report as for any exit. Whether the group was signalled: `false` once
+    /// the launcher has been reaped, so a reused pid is never signalled. A launcher that has
+    /// exited unreaped still has its group taken, since its id is held until the waiter reaps.
+    pub fn end_group(&self) -> bool {
+        let pid = lock(&self.pid.running);
+        let Some(pid) = *pid else { return false };
+        // SAFETY: kill has no memory preconditions; the launcher is unreaped, so its pid, and the
+        // group id, are ours while the lock is held.
+        unsafe { libc::kill(-(pid as i32), libc::SIGKILL) == 0 }
+    }
+
     /// Like `signal`, running `delivered` before the pid lock is released if the signal went
     /// out, so the waiter cannot reap and report in between. A launcher that has exited but not
     /// yet been reaped gets nothing: it can no longer act on the signal.
