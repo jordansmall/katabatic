@@ -318,6 +318,9 @@ pub struct ClaimedIssue {
 pub struct BlockedIssue {
     pub issue: String,
     pub blocker: String,
+    /// The configured Project that owns the blocker; omitted when none, or more than one, could.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// `open` or `unreadable`.
     pub state: String,
     /// Launcher text, only for `unreadable`.
