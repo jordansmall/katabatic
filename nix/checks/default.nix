@@ -9,13 +9,13 @@
 }:
 let
   # `extra` is merged over the Consumer's spindrift options.
-  mkDemoWith =
-    connectorData: extra:
+  mkDemoAtWith =
+    rev: connectorData: extra:
     fixtures.mkConsumer {
       inherit connectorData;
       # The accepted baseline a third-party Connector needs is read from here.
       outPath = if connectorData == [ ] then ./fixtures/consumer else ./fixtures/consumer-with-connectors;
-      rev = "0123456789abcdef0123456789abcdef01234567";
+      inherit rev;
       perSystem = _: {
         spindrift = pkgs.lib.recursiveUpdate {
           forge.repoSlug = "example/demo";
@@ -24,6 +24,8 @@ let
         } extra;
       };
     };
+
+  mkDemoWith = mkDemoAtWith "0123456789abcdef0123456789abcdef01234567";
 
   mkDemo = mkDemoWith [ ];
 
@@ -1157,6 +1159,14 @@ let
       beta = mkDemo { forge.repoSlug = "example/other"; };
     }).packages.${system}.default;
 
+  # Two Projects whose Consumers sit at the given commits.
+  pinnedProjects =
+    alphaRev: betaRev:
+    (configurationFlakeOf {
+      alpha = mkDemoAtWith alphaRev [ ] { };
+      beta = mkDemoAtWith betaRev [ ] { forge.repoSlug = "example/other"; };
+    }).packages.${system}.default;
+
   oneConsumerTwice =
     let
       consumer = mkDemo { };
@@ -1385,6 +1395,32 @@ in
         for n in first second; do
           [ -x "$oneConsumerTwice/projects/$n/launcher" ] || { echo "no harness for Project $n" >&2; exit 1; }
         done
+        touch $out
+      '';
+
+  # Moving one Consumer's commit changes only that Project's Pin.
+  pin-moves-with-its-own-commit =
+    let
+      commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      commitB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+      commitC = "cccccccccccccccccccccccccccccccccccccccc";
+      before = pinnedProjects commitA commitC;
+      after = pinnedProjects commitB commitC;
+    in
+    pkgs.runCommand "pin-moves-with-its-own-commit"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit before after;
+      }
+      ''
+        pin() { jq -r ".projects.$2.pin" "$1/description.json"; }
+        expect() {
+          [ "$1" = "$2" ] || { echo "expected $3 to be $2, got $1" >&2; exit 1; }
+        }
+        expect "$(pin $before alpha)" ${commitA} "alpha's Pin before"
+        expect "$(pin $after alpha)" ${commitB} "alpha's Pin after"
+        expect "$(pin $before beta)" ${commitC} "beta's Pin before"
+        expect "$(pin $after beta)" ${commitC} "beta's Pin after"
         touch $out
       '';
 
