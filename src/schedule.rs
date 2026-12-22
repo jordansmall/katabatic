@@ -247,6 +247,7 @@ pub enum Event {
     ChildClaimed {
         child: ChildId,
         at: Duration,
+        issue: String,
     },
     /// A Child reported a recover settle of `issue`; the core's own kind decides whether it is an
     /// outcome. The edge sends it just before `ChildEnded`, and also while the program is stopping.
@@ -496,6 +497,8 @@ struct Child {
     slot: usize,
     started_at: Duration,
     claimed_at: Option<Duration>,
+    /// The issue it claimed, stamped with `claimed_at`.
+    issue: Option<String>,
     ended_at: Option<Duration>,
     /// Set by `ChildFoundNothing`, consumed by the first `ChildEnded`.
     found_nothing: bool,
@@ -567,6 +570,8 @@ pub struct Handed {
     pub kind: Kind,
     pub slot: usize,
     pub claimed: bool,
+    /// The Issue the Child claimed; only read when `claimed`.
+    pub issue: Option<String>,
     pub waiting: bool,
 }
 
@@ -711,6 +716,7 @@ impl Core {
                 slot: h.slot,
                 started_at: at,
                 claimed_at: h.claimed.then_some(at),
+                issue: h.issue.filter(|_| h.claimed),
                 ended_at: None,
                 found_nothing: false,
                 ending: None,
@@ -722,18 +728,30 @@ impl Core {
         (core, actions)
     }
 
-    /// What the enabled Projects sharing this Project's scope trace, whatever the kind.
+    /// What the enabled Projects sharing this Project's scope trace, whatever the kind: their
+    /// latest reading's issues and what their running Children have claimed since.
     fn siblings_traced(&self, project: &str) -> BTreeSet<String> {
         let Some(own) = self.projects.get(project) else {
             return BTreeSet::new();
         };
-        self.projects
+        let sibling = |name: &str| {
+            name != project
+                && self
+                    .projects
+                    .get(name)
+                    .is_some_and(|other| other.scope.eq_ignore_ascii_case(&own.scope))
+        };
+        let read = self
+            .projects
             .iter()
-            .filter(|(name, other)| {
-                name.as_str() != project && other.scope.eq_ignore_ascii_case(&own.scope)
-            })
-            .flat_map(|(_, other)| other.traced.iter().cloned())
-            .collect()
+            .filter(|(name, _)| sibling(name))
+            .flat_map(|(_, other)| other.traced.iter().cloned());
+        let claimed = self
+            .children
+            .iter()
+            .filter(|c| c.ended_at.is_none() && sibling(&c.project))
+            .filter_map(|c| c.issue.clone());
+        read.chain(claimed).collect()
     }
 
     /// Probes each enabled Project not yet known, once however often it is listed.
@@ -1176,14 +1194,17 @@ impl Core {
             // The core already counted the Child when it emitted StartChild;
             // the edge's start time changes no count.
             Event::ChildStarted { .. } => Vec::new(),
-            Event::ChildClaimed { child, at } => {
+            Event::ChildClaimed { child, at, issue } => {
                 if self.starting == Some(child) {
                     self.starting = None;
                 }
                 if let Some(c) = self.children.iter_mut().find(|c| c.id == child) {
                     // A claim delivered late may still be stamped before the end.
                     if c.ended_at.is_none_or(|ended| at <= ended) {
-                        c.claimed_at.get_or_insert(at);
+                        if c.claimed_at.is_none() {
+                            c.claimed_at = Some(at);
+                            c.issue = Some(issue);
+                        }
                         c.found_nothing = false;
                         if c.kind != Kind::Recover {
                             let runs = self.empty_exits.entry(c.project.clone()).or_default();
@@ -1880,6 +1901,7 @@ impl Core {
             slot,
             started_at: at,
             claimed_at: None,
+            issue: None,
             ended_at: None,
             found_nothing: false,
             ending: None,

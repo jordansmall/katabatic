@@ -379,6 +379,9 @@ struct Build {
     /// The second Project's Children run with this environment, in place of claiming and waiting
     /// for `release`.
     second_dispatch: Option<serde_json::Value>,
+    /// The second Project is on the first's Issue Tracker scope, in place of its own, so the two
+    /// are siblings.
+    second_shares_scope: bool,
     /// The probe's `STAND_IN_STDOUT_SWITCH` is `<root>/issue-gone`, so a test flips it to the
     /// probe's `STAND_IN_STDOUT_THEN` by creating that file.
     switchable_probe: bool,
@@ -476,6 +479,7 @@ impl Default for Build {
             second_project: None,
             second_work_demand: 1,
             second_dispatch: None,
+            second_shares_scope: false,
             switchable_probe: false,
             backing_off_ceiling: None,
             backing_off_threshold: None,
@@ -786,7 +790,9 @@ impl Build {
         });
         if let Some(name) = self.second_project {
             let mut second = description["projects"][self.project].clone();
-            second["issueTracker"]["scope"] = json!(format!("example/{name}"));
+            if !self.second_shares_scope {
+                second["issueTracker"]["scope"] = json!(format!("example/{name}"));
+            }
             let launcher = bin.join(name);
             let launcher = launcher.to_str().unwrap();
             second["launcher"] = json!(launcher);
@@ -3397,6 +3403,79 @@ fn a_project_held_on_a_foreign_claim_starts_no_child_while_the_other_project_car
     thread::sleep(Duration::from_millis(2500));
     let log = run.log();
     assert_eq!(started(&log).count(), 0, "{log:?}");
+}
+
+#[test]
+fn an_issue_a_siblings_child_claimed_is_not_a_foreign_claim_for_the_other_project() {
+    let nothing = r#"{"v":1,"kinds":{"work":{"ready":0},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let claimed = r#"{"v":1,"kinds":{"work":{"ready":1,"in_progress":{"unmarked":["1"],"marked_locked":[],"marked_free":[]}},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let run = Build {
+        // The first reading is held back until the sibling's Child has claimed, so the second is
+        // asked after the claim; a reading asked before it would be discarded, not subtracted.
+        probe_runs: Some(json!([
+            { "STAND_IN_STDOUT": format!("{nothing}\n"), "STAND_IN_STDOUT_WAIT_FOR": "@ROOT@/probe-gate" },
+            { "STAND_IN_STDOUT": format!("{claimed}\n") },
+        ])),
+        second_project: Some("other"),
+        second_shares_scope: true,
+        pool: 8,
+        ..Build::default()
+    }
+    .start("sibling-claim");
+
+    run.wait_for_event_where("child-claimed", |e| e["project"] == "other");
+    fs::write(run.root.join("probe-gate"), "").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log(), "start dispatch") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "no Child started on the reading: {:?}",
+            run.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let holds = run.holds("held");
+    assert!(holds.is_empty(), "{holds:?}");
+}
+
+#[test]
+fn a_siblings_child_that_crossed_a_replacement_still_traces_its_issue_for_the_new_program() {
+    let claimed = r#"{"v":1,"kinds":{"work":{"ready":1,"in_progress":{"unmarked":["1"],"marked_locked":[],"marked_free":[]}},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let run = Build {
+        check_interval: Some(1),
+        second_project: Some("other"),
+        second_shares_scope: true,
+        pool: 8,
+        ..Build::default()
+    }
+    .start("sibling-crossed");
+    run.wait_for_event_where("child-claimed", |e| e["project"] == "other");
+    let next = Build {
+        probe_runs: Some(json!([{ "STAND_IN_STDOUT": format!("{claimed}\n") }])),
+        second_project: Some("other"),
+        second_shares_scope: true,
+        second_work_demand: 0,
+        pool: 8,
+        ..Build::default()
+    }
+    .lay_down("sibling-crossed-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&log_in(&next), "start dispatch") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "no Child started under the new program: {:?}",
+            run.holds("held")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let holds = run.holds("held");
+    assert!(holds.is_empty(), "{holds:?}");
+    drop(run);
+    remove_build(&next);
 }
 
 #[test]
