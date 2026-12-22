@@ -6531,6 +6531,78 @@ fn a_passed_build_returns_the_wait_to_one_check_interval() {
 }
 
 #[test]
+fn a_new_configuration_returns_the_wait_to_one_check_interval() {
+    let (mut core, _) = unbuilt(roomy_ceiling(), secs(0));
+    let mut at = secs(0);
+    for _ in 0..3 {
+        at = next_build_due(&mut core, BoxResult::Failed, at);
+        run_a_build_again(&mut core, at);
+    }
+    core.handle(Event::Configured {
+        config: roomy_ceiling(),
+        at,
+    });
+
+    let due = next_build_due(&mut core, BoxResult::Failed, at);
+
+    assert_eq!(due - at, secs(900));
+}
+
+#[test]
+fn a_new_configuration_pulls_a_failing_builds_later_due_in_to_one_check_interval() {
+    let (mut core, _) = unbuilt(roomy_ceiling(), secs(0));
+    let mut at = secs(0);
+    for _ in 0..2 {
+        at = next_build_due(&mut core, BoxResult::Failed, at);
+        run_a_build_again(&mut core, at);
+    }
+    // The third failure, at 2700s, waits 3600s: the next build is due at 6300s.
+    next_build_due(&mut core, BoxResult::Failed, at);
+    let configured = secs(2800);
+
+    let actions = core.handle(Event::Configured {
+        config: roomy_ceiling(),
+        at: configured,
+    });
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: configured + secs(900)
+    }));
+    let fired = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: configured + secs(900),
+    });
+    assert_eq!(fired, vec![build_box("alpha")]);
+    assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
+}
+
+#[test]
+fn a_new_configuration_keeps_a_failing_builds_sooner_due() {
+    let (mut core, _) = unbuilt(roomy_ceiling(), secs(0));
+    let due = next_build_due(&mut core, BoxResult::Failed, secs(0));
+    assert_eq!(due, secs(900));
+
+    let actions = core.handle(Event::Configured {
+        config: roomy_ceiling(),
+        at: secs(500),
+    });
+
+    assert!(!actions.iter().any(|a| matches!(
+        a,
+        Action::SetTimer {
+            timer: Timer::BoxBuild(_),
+            ..
+        }
+    )));
+    let fired = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: due,
+    });
+    assert_eq!(fired, vec![build_box("alpha")]);
+}
+
+#[test]
 fn successive_failed_builds_keep_the_project_held_until_one_passes() {
     let (mut core, _) = unbuilt(roomy_ceiling(), secs(0));
     let held = Action::WriteEvent(Record::BoxHeld {
@@ -6596,6 +6668,78 @@ fn the_check_timer_asks_for_the_build_again() {
     let actions = core.handle(Event::TimerFired {
         timer: Timer::BoxBuild("alpha".to_string()),
         at: secs(902),
+    });
+
+    assert_eq!(actions, vec![build_box("alpha")]);
+}
+
+#[test]
+fn a_failed_builds_wait_is_lengthened_by_the_draw() {
+    let all = Draws {
+        values: vec![u32::MAX],
+        next: 0,
+    };
+    let (mut core, _) = Core::new(
+        config(2, vec![project("alpha")]),
+        secs(0),
+        Box::new(all),
+        Vec::new(),
+    );
+
+    let due = next_build_due(&mut core, BoxResult::Failed, secs(2));
+
+    // A check interval of 900s lengthened by its full quarter.
+    assert_eq!(due, secs(2 + 1125));
+}
+
+#[test]
+fn a_failed_builds_doubling_wait_is_undrawn_so_the_largest_draw_does_not_compound() {
+    let all = Draws {
+        values: vec![u32::MAX],
+        next: 0,
+    };
+    let (mut core, _) = Core::new(roomy_ceiling(), secs(0), Box::new(all), Vec::new());
+    let mut at = secs(0);
+    let mut waits = Vec::new();
+
+    for _ in 0..3 {
+        let due = next_build_due(&mut core, BoxResult::Failed, at);
+        waits.push(due - at);
+        at = due;
+        run_a_build_again(&mut core, at);
+    }
+
+    // 900s, 1800s and 3600s, each lengthened by its full quarter.
+    assert_eq!(waits, [1125, 2250, 4500].map(secs).to_vec());
+}
+
+#[test]
+fn a_failed_builds_wait_is_never_below_a_check_interval_when_the_ceiling_is_lower() {
+    // The ceiling of 300s is below the check interval of 900s.
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    let mut at = secs(0);
+    let mut waits = Vec::new();
+
+    for _ in 0..3 {
+        let due = next_build_due(&mut core, BoxResult::Failed, at);
+        waits.push(due - at);
+        at = due;
+        run_a_build_again(&mut core, at);
+    }
+
+    assert_eq!(waits, [900, 900, 900].map(secs).to_vec());
+}
+
+#[test]
+fn a_build_is_asked_for_while_a_child_holds_the_starting_turn() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(0)));
+    let begun = core.handle(reading("alpha", secs(899), 1));
+    assert_eq!(started(&begun).len(), 1);
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(900),
     });
 
     assert_eq!(actions, vec![build_box("alpha")]);

@@ -829,8 +829,6 @@ impl Core {
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 self.box_due
                     .retain(|name, _| self.projects.contains_key(name));
-                self.box_wait
-                    .retain(|name, _| self.projects.contains_key(name));
                 self.box_absent
                     .retain(|name| self.projects.contains_key(name));
                 self.box_stale = self
@@ -859,6 +857,22 @@ impl Core {
                 actions.extend(self.enable(&config.projects, at));
                 actions.extend(self.start_due_builds(at));
                 self.failures.clear();
+                // A failing Box's wait returns to a check interval, even one already due later;
+                // a routine rebuild of a passed Box keeps its due.
+                for name in self.box_wait.keys() {
+                    let Some(due) = self.box_due.get_mut(name) else {
+                        continue;
+                    };
+                    let soon = due_after(&mut *self.source, at, self.check_interval);
+                    if soon < *due {
+                        *due = soon;
+                        actions.push(Action::SetTimer {
+                            timer: Timer::BoxBuild(name.clone()),
+                            at: soon,
+                        });
+                    }
+                }
+                self.box_wait.clear();
                 self.retry_at.clear();
                 actions.extend(
                     std::mem::take(&mut self.backing_off)
