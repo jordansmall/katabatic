@@ -278,6 +278,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         backing_off_ceiling: settings.backing_off_ceiling,
         turn_bound: settings.child_turn_bound,
         backing_off_threshold: u32::try_from(settings.backing_off_threshold).unwrap_or(u32::MAX),
+        backing_off_first_wait: settings.backing_off_first_wait,
         projects: description
             .projects
             .iter()

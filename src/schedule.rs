@@ -28,6 +28,8 @@ pub struct Config {
     pub turn_bound: Duration,
     /// Consecutive failed Children that put a Project into Backing off; 0 is taken as 1.
     pub backing_off_threshold: u32,
+    /// The first wait of a Project that is Backing off before its Trial Child.
+    pub backing_off_first_wait: Duration,
     pub projects: Vec<ProjectConfig>,
 }
 
@@ -127,6 +129,7 @@ pub struct StrandedClaim {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Timer {
     Probe(String),
+    Trial(String),
     Turn(ChildId),
 }
 
@@ -158,6 +161,8 @@ pub struct ProjectStatus {
     pub failures: u32,
     /// The Project starts no Child until one completes.
     pub backing_off: bool,
+    /// When the Trial Child may start; set while Backing off with no Trial running.
+    pub next_trial: Option<Duration>,
 }
 
 pub enum Event {
@@ -354,6 +359,16 @@ impl ProjectState {
     }
 }
 
+/// A Project that is Backing off: it waits `wait` between a failure and its next
+/// Trial Child, which may start from `due`.
+struct BackOff {
+    #[expect(dead_code, reason = "doubled when a Trial Child fails")]
+    wait: Duration,
+    due: Duration,
+    /// The Trial Child while it runs; nothing else starts for the Project meanwhile.
+    trial: Option<ChildId>,
+}
+
 struct Child {
     id: ChildId,
     project: String,
@@ -408,9 +423,10 @@ pub struct Core {
     empty_exits: BTreeMap<String, EmptyRuns>,
     /// Per Project, consecutive failed Children. Survives disabling, like `empty_exits`.
     failures: BTreeMap<String, u32>,
-    /// Projects that start no Child until one completes.
-    backing_off: BTreeSet<String>,
+    /// Projects that start no Child but a Trial Child, until one completes.
+    backing_off: BTreeMap<String, BackOff>,
     backing_off_threshold: u32,
+    backing_off_first_wait: Duration,
     /// Kept apart from `projects` for the same reason as `holds`.
     foreign: BTreeMap<String, BTreeSet<ForeignClaim>>,
     /// How each current Foreign claim Hold began; has an entry exactly when `foreign` does.
@@ -440,8 +456,9 @@ impl Core {
             last_starts: BTreeMap::new(),
             empty_exits: BTreeMap::new(),
             failures: BTreeMap::new(),
-            backing_off: BTreeSet::new(),
+            backing_off: BTreeMap::new(),
             backing_off_threshold: config.backing_off_threshold.max(1),
+            backing_off_first_wait: config.backing_off_first_wait,
             foreign: BTreeMap::new(),
             foreign_history: BTreeMap::new(),
             stamps: BTreeMap::new(),
@@ -498,6 +515,7 @@ impl Core {
                 self.backing_off_ceiling = config.backing_off_ceiling;
                 self.turn_bound = config.turn_bound;
                 self.backing_off_threshold = config.backing_off_threshold.max(1);
+                self.backing_off_first_wait = config.backing_off_first_wait;
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 for (name, state) in self.projects.iter_mut() {
@@ -731,10 +749,7 @@ impl Core {
                 let ending = if first_end { c.counted_ending() } else { None };
                 let spent_kind =
                     (first_end && std::mem::take(&mut c.found_nothing)).then_some(c.kind);
-                let mut entered: Vec<Action> = self
-                    .count_ending(&project, kind, ending)
-                    .into_iter()
-                    .collect();
+                let mut entered = self.count_ending(&project, kind, ending, at);
                 if spent_kind.is_some_and(|kind| kind != Kind::Recover) {
                     let runs = self.empty_exits.entry(project.clone()).or_default();
                     if runs.latest_claim.is_none_or(|claim| at > claim) {
@@ -742,7 +757,7 @@ impl Core {
                         // Finding nothing twice in a row means the Demand was not real.
                         // An expired Child already counted as its one failure.
                         if runs.exits.len() >= 2 && !expired {
-                            entered.extend(self.count_failure(&project));
+                            entered.extend(self.count_failure(&project, at));
                         }
                     }
                 }
@@ -792,10 +807,7 @@ impl Core {
                 let ending = c.counted_ending();
                 let (project, kind) = (c.project, c.kind);
                 // A launch failure counts; a give-back sends no ending.
-                let mut actions: Vec<Action> = self
-                    .count_ending(&project, kind, ending)
-                    .into_iter()
-                    .collect();
+                let mut actions = self.count_ending(&project, kind, ending, at);
                 if self.starting == Some(child) {
                     self.starting = None;
                 }
@@ -814,6 +826,11 @@ impl Core {
                 }
                 _ => Vec::new(),
             },
+            // Early or stale, the timer is harmless: the start gate compares `at` with the due time.
+            Event::TimerFired {
+                timer: Timer::Trial(_),
+                at,
+            } => self.fill_all(at),
             Event::TimerFired {
                 timer: Timer::Turn(child),
                 at,
@@ -828,7 +845,7 @@ impl Core {
                 if let Some(c) = self.children.iter_mut().find(|c| c.id == child) {
                     c.expired = true;
                     let project = c.project.clone();
-                    actions.extend(self.count_failure(&project));
+                    actions.extend(self.count_failure(&project, at));
                 }
                 actions.extend(self.fill_all(at));
                 actions
@@ -906,7 +923,12 @@ impl Core {
                 u32::try_from(runs.exits.len()).unwrap_or(u32::MAX)
             }),
             failures: self.failures.get(project).copied().unwrap_or(0),
-            backing_off: self.backing_off.contains(project),
+            backing_off: self.backing_off.contains_key(project),
+            next_trial: self
+                .backing_off
+                .get(project)
+                .filter(|b| b.trial.is_none())
+                .map(|b| b.due),
         })
     }
 
@@ -964,7 +986,7 @@ impl Core {
                 .count()
                 < self.pool_size
         {
-            let Some((project, kind)) = self.next_start() else {
+            let Some((project, kind)) = self.next_start(at) else {
                 break;
             };
             actions.extend(self.start_child(&project, kind, at));
@@ -973,13 +995,13 @@ impl Core {
     }
 
     /// The Project and kind that take the next free Slot, if any Project may.
-    fn next_start(&self) -> Option<(String, Kind)> {
+    fn next_start(&self, at: Duration) -> Option<(String, Kind)> {
         // Shares are cross-multiplied so no float decides a tie. Equal shares go
         // to the oldest last start, a Project never started being oldest of all;
         // name order (the map's) only makes the rest deterministic.
         self.projects
             .iter()
-            .filter_map(|(name, state)| Some((name, state, self.may_start(name)?)))
+            .filter_map(|(name, state)| Some((name, state, self.may_start(name, at)?)))
             .min_by(|(a, sa, _), (b, sb, _)| {
                 (self.running(a) * sb.weight)
                     .cmp(&(self.running(b) * sa.weight))
@@ -992,16 +1014,21 @@ impl Core {
     /// enabled (it has state), not Held, and has remaining Demand for a kind.
     /// Demand is only ever above zero after a reading, so that covers a Project
     /// whose latest probe gave one: a failed probe clears Demand.
-    fn may_start(&self, project: &str) -> Option<Kind> {
-        if self.is_held(project) || self.backing_off.contains(project) {
+    fn may_start(&self, project: &str, at: Duration) -> Option<Kind> {
+        if self.is_held(project) {
             return None;
         }
-        self.next_kind(project)
+        match self.backing_off.get(project) {
+            Some(back_off) if back_off.trial.is_some() || at < back_off.due => None,
+            Some(_) => self.next_kind(project, false),
+            None => self.next_kind(project, true),
+        }
     }
 
     /// Recover first, then research, each only while no Child of that kind
     /// runs for the Project; otherwise work. `None` when no kind has Demand left.
-    fn next_kind(&self, project: &str) -> Option<Kind> {
+    /// A Trial Child never recovers: it is there to show whether new work succeeds.
+    fn next_kind(&self, project: &str, recover: bool) -> Option<Kind> {
         let running = |kind| {
             self.children
                 .iter()
@@ -1012,7 +1039,8 @@ impl Core {
                 .get(project)
                 .is_some_and(|state| state.spent.contains_key(&kind))
         };
-        if !spent(Kind::Recover)
+        if recover
+            && !spent(Kind::Recover)
             && !running(Kind::Recover)
             && self.remaining(project, Kind::Recover) > 0
         {
@@ -1044,7 +1072,7 @@ impl Core {
         .collect()
     }
 
-    /// Folds a Child's ending into its Project's failure count; the record when the count
+    /// Folds a Child's ending into its Project's failure count; the actions when the count
     /// newly reaches the threshold. A recover Child's settle counts neither way: it settles
     /// what an earlier Child left, so its outcome says nothing of the Project's health.
     fn count_ending(
@@ -1052,33 +1080,52 @@ impl Core {
         project: &str,
         kind: Kind,
         ending: Option<Ending>,
-    ) -> Option<Action> {
-        match ending? {
+        at: Duration,
+    ) -> Vec<Action> {
+        let Some(ending) = ending else {
+            return Vec::new();
+        };
+        match ending {
             Ending::Complete | Ending::SettledFailing | Ending::SettledSpent
                 if kind == Kind::Recover =>
             {
-                None
+                Vec::new()
             }
             Ending::Complete => {
                 self.failures.remove(project);
                 self.backing_off.remove(project);
-                None
+                Vec::new()
             }
-            Ending::SettledFailing | Ending::Failed => self.count_failure(project),
-            Ending::SettledSpent | Ending::Excused => None,
+            Ending::SettledFailing | Ending::Failed => self.count_failure(project, at),
+            Ending::SettledSpent | Ending::Excused => Vec::new(),
         }
     }
 
-    fn count_failure(&mut self, project: &str) -> Option<Action> {
+    fn count_failure(&mut self, project: &str, at: Duration) -> Vec<Action> {
         let count = self.failures.entry(project.to_string()).or_default();
         *count = count.saturating_add(1);
-        (*count >= self.backing_off_threshold && self.backing_off.insert(project.to_string())).then(
-            || {
-                Action::WriteEvent(Record::BackingOff {
-                    project: project.to_string(),
-                })
+        if *count < self.backing_off_threshold || self.backing_off.contains_key(project) {
+            return Vec::new();
+        }
+        let wait = self.backing_off_first_wait;
+        let due = at.saturating_add(wait);
+        self.backing_off.insert(
+            project.to_string(),
+            BackOff {
+                wait,
+                due,
+                trial: None,
             },
-        )
+        );
+        vec![
+            Action::WriteEvent(Record::BackingOff {
+                project: project.to_string(),
+            }),
+            Action::SetTimer {
+                timer: Timer::Trial(project.to_string()),
+                at: due,
+            },
+        ]
     }
 
     fn is_held(&self, project: &str) -> bool {
@@ -1098,6 +1145,9 @@ impl Core {
         self.next_child += 1;
         self.starting = Some(child);
         self.last_starts.insert(project.to_string(), at);
+        if let Some(back_off) = self.backing_off.get_mut(project) {
+            back_off.trial = Some(child);
+        }
         self.children.push(Child {
             id: child,
             project: project.to_string(),
