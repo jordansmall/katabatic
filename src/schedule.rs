@@ -196,7 +196,7 @@ pub struct ProjectStatus {
     pub next_trial: Option<Duration>,
     /// The Project's latest Box build, whatever its result; `None` before the first ends.
     pub last_box_build: Option<BoxBuild>,
-    /// When the next Box build falls due; `None` while a build runs or once one has passed.
+    /// When the next Box build falls due; `None` while a build runs.
     pub next_box_build: Option<Duration>,
 }
 
@@ -1222,18 +1222,22 @@ impl Core {
                         output: output.clone(),
                     },
                 );
+                // A failure's retry wait and a pass's routine rebuild are both one check
+                // interval. The retry wait is flat on purpose; #98 makes it lengthen.
+                let due = at.saturating_add(self.check_interval);
+                self.box_due.insert(project.clone(), due);
+                let mut actions = vec![Action::SetTimer {
+                    timer: Timer::BoxBuild(project.clone()),
+                    at: due,
+                }];
                 if result != BoxResult::Passed {
-                    // The wait is flat on purpose; #98 makes it lengthen.
-                    let due = at.saturating_add(self.check_interval);
-                    self.box_due.insert(project.clone(), due);
-                    let mut actions = vec![Action::SetTimer {
-                        timer: Timer::BoxBuild(project),
-                        at: due,
-                    }];
+                    // A rebuild of a ready Box was no Hold until it failed.
+                    if self.box_held.insert(project.clone()) {
+                        actions.push(Action::WriteEvent(Record::BoxHeld { project }));
+                    }
                     actions.extend(self.start_due_builds(at));
                     return actions;
                 }
-                let mut actions = Vec::new();
                 if self.box_held.remove(&project) {
                     actions.push(Action::WriteEvent(Record::BoxHoldEnded { project, output }));
                 }
