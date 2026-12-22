@@ -7585,3 +7585,22 @@ fn a_sweep_that_skipped_an_unreadable_log_names_it_in_the_status_file() {
         json!(["open /state/logs/run-123.log: permission denied"]),
     );
 }
+
+#[test]
+fn a_project_whose_code_forge_has_no_pull_requests_starts_no_recover_child_for_its_stranded_claim()
+{
+    let stranded = r#"{"v":1,"kinds":{"work":{"ready":1,"in_progress":{"marked_free":["1"]}},"research":{"ready":0},"recover":{"ready":1}},"error":null}"#;
+    let mut run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{stranded}\n") })),
+        no_pull_requests: true,
+        ..Build::default()
+    }
+    .start("no-pull-requests");
+
+    let log = run.wait_for("a work Child start", |log| {
+        count(log, "start dispatch") >= 1
+    });
+    // The core picks recover first, so a work Child starting with no recover start before it
+    // shows the gate held.
+    assert_eq!(count(&log, "start recover"), 0, "{log:?}");
+}

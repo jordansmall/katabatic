@@ -467,8 +467,7 @@ pub fn run(
                 enabled: p.enabled,
                 scope: p.issue_tracker.scope.clone(),
                 tracker: p.issue_tracker.name.clone(),
-                // The default Code Forge has pull requests; #149 reads this from the build.
-                has_pull_requests: true,
+                has_pull_requests: p.has_pull_requests,
                 weight: 1,
                 cap: None,
                 idle_ceiling: None,
