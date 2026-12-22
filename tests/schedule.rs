@@ -994,6 +994,78 @@ fn a_project_that_gains_demand_gets_the_next_free_slot_and_no_running_child_is_s
 }
 
 #[test]
+fn a_project_with_no_demand_gets_no_slot_and_the_other_uses_the_whole_pool() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha"), project("beta")]), secs(0));
+    let idle = core.handle(reading("alpha", secs(1), 0));
+    assert_eq!(starts(&idle), vec![]);
+    let busy = core.handle(reading("beta", secs(2), 9));
+
+    let actions = claiming_each(&mut core, busy, secs(3));
+
+    assert_eq!(starts(&actions).len(), 3);
+    assert_eq!(core.status("alpha").unwrap().running, 0);
+    assert_eq!(core.status("beta").unwrap().running, 3);
+}
+
+#[test]
+fn a_held_project_with_fewer_running_children_is_passed_over_for_the_next_project() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let first = started(&core.handle(reading("beta", secs(1), 9)))[0];
+    core.handle(held("alpha", "quota", secs(2)));
+    core.handle(reading("alpha", secs(3), 9));
+
+    let actions = core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(4),
+    });
+
+    assert_eq!(starts(&actions), vec![("beta".to_string(), 1)]);
+}
+
+#[test]
+fn a_project_with_no_kind_to_start_now_passes_the_slot_on_though_its_share_is_lowest() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    let researching = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            research: 3,
+            work: 0,
+        },
+    ));
+    claiming_each(&mut core, researching, secs(2));
+    let working = core.handle(reading("beta", secs(10), 9));
+    let all = claiming_each(&mut core, working, secs(11));
+    let beta_child = started(&all)[0];
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+    assert_eq!(core.status("beta").unwrap().running, 3);
+
+    let freed = core.handle(Event::ChildEnded {
+        child: beta_child,
+        at: secs(30),
+    });
+
+    assert_eq!(starts(&freed).len(), 1);
+    assert_eq!(starts(&freed)[0].0, "beta");
+}
+
+#[test]
+fn a_freed_slot_stays_empty_when_no_project_may_start_a_child() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    core.handle(held("beta", "quota", secs(1)));
+    core.handle(reading("beta", secs(2), 9));
+    let first = core.handle(reading("alpha", secs(3), 1));
+    let child = started(&first)[0];
+    core.handle(Event::ChildClaimed { child, at: secs(4) });
+
+    let actions = core.handle(Event::ChildEnded { child, at: secs(5) });
+
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 0);
+    assert_eq!(core.status("beta").unwrap().running, 0);
+}
+
+#[test]
 fn a_child_that_exits_without_claiming_ends_the_turn_and_the_next_start_follows_at_once() {
     let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)));
