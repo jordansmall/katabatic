@@ -1598,6 +1598,8 @@ fn a_restart_drains_then_aborts_a_child_left_running_and_starts_nothing_until_it
     let began = Instant::now();
 
     second.wait_for("a probe", |log| count(log, "start demand") > 0);
+    let status = second.wait_for_status("the first status", |_| true);
+    assert_eq!(status["leftovers"], json!([]), "{status}");
     // No probe is started before the wait ends, so the Child had exited by the first one.
     let left = first.log();
     let ends: Vec<&String> = left
@@ -1627,6 +1629,11 @@ fn a_restart_drains_then_aborts_a_child_left_running_and_starts_nothing_until_it
         "{:?}",
         began.elapsed()
     );
+    // A status written after the Children started never shows the exited Child as a leftover.
+    let later = second.wait_for_status("a running Child", |s| {
+        s["projects"][0]["running"].as_u64().unwrap_or(0) > 0
+    });
+    assert_eq!(later["leftovers"], json!([]), "{later}");
 }
 
 #[test]
@@ -1656,6 +1663,19 @@ fn a_child_that_outlasts_the_abort_wait_keeps_its_slot_untouched_until_it_is_gon
         second.log()
     );
     assert!(second.events_named("leftover-child-ended").is_empty());
+    let status = second.wait_for_status("the leftover", |s| s["leftovers"] != json!([]));
+    let leftovers = status["leftovers"].as_array().unwrap();
+    assert_eq!(leftovers.len(), 1, "{status}");
+    let leftover = &leftovers[0];
+    assert_eq!(leftover["project"], "demo", "{status}");
+    assert_eq!(leftover["issue"], "1", "{status}");
+    assert_eq!(leftover["state"], "asked-to-stop", "{status}");
+    let asked = second.events_named("leftover-child-asked-to-stop");
+    assert_eq!(leftover["child"], asked[0]["child"], "{status}");
+    let held = &status["pool"]["slots"][leftover["slot"].as_u64().unwrap() as usize];
+    assert_eq!(held["state"], "busy", "{status}");
+    assert_eq!(held["project"], "demo", "{status}");
+    assert_eq!(held["child"], leftover["child"], "{status}");
 
     // One check interval (1s) plus the time to start a Child.
     let bound = Duration::from_secs(1) + Duration::from_secs(1);
@@ -1670,6 +1690,7 @@ fn a_child_that_outlasts_the_abort_wait_keeps_its_slot_untouched_until_it_is_gon
     assert_eq!(ended.len(), 1, "{:?}", second.event_lines());
     assert_eq!(ended[0]["project"], "demo");
     assert_eq!(ended[0]["issue"], "1");
+    second.wait_for_status("the leftover gone", |s| s["leftovers"] == json!([]));
 
     let signals: Vec<String> = first
         .log()
