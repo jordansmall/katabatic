@@ -4397,6 +4397,59 @@ fn a_program_replaces_itself_mid_issue_and_the_new_program_ends_the_child_that_c
     fs::remove_dir_all(next).unwrap();
 }
 
+/// The targets of the links in the State root's `roots/`, none when it is absent.
+fn rooted_builds(state_root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(state_root.join(katabatic::old_roots::DIR)) else {
+        return Vec::new();
+    };
+    let mut targets: Vec<PathBuf> = entries
+        .map(|entry| fs::read_link(entry.unwrap().path()).unwrap())
+        .collect();
+    targets.sort();
+    targets
+}
+
+#[test]
+fn an_older_build_stays_rooted_while_a_child_that_crossed_runs_and_is_let_go_when_it_ends() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("older-build-rooted");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    run.wait_for_event("child-claimed");
+    assert_eq!(rooted_builds(&run.state_root), Vec::<PathBuf>::new());
+    let old = run.root.canonicalize().unwrap();
+    let next = Build::default().lay_down("older-build-rooted-next");
+    apply(&run.state_root, &next);
+
+    run.wait_for_event("replaced");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rooted_builds(&run.state_root) != vec![old.clone()] {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    fs::write(run.root.join("release"), "").unwrap();
+    run.wait_for_event("child-ended");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !rooted_builds(&run.state_root).is_empty() {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
 #[test]
 fn a_build_that_takes_up_no_children_is_replaced_in_only_once_no_child_runs() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
