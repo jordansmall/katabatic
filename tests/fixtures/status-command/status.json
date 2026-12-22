@@ -124,6 +124,11 @@
         ],
         "held": [],
         "heldOnRoute": 3,
+        "lastSweep": {
+          "ended": "2026-01-02T03:03:30Z",
+          "skippedLogs": [],
+          "succeeded": true
+        },
         "name": "demo",
         "olderBuildChildren": [
           {
@@ -180,6 +185,13 @@
           }
         ],
         "heldOnRoute": 0,
+        "lastSweep": {
+          "ended": "2026-01-02T03:03:50Z",
+          "skippedLogs": [
+            "open /state/logs/run-123.log: permission denied"
+          ],
+          "succeeded": false
+        },
         "name": "locked",
         "olderBuildChildren": [],
         "pin": "0123456789abcdef0123456789abcdef01234567",
@@ -196,6 +208,7 @@
         "externalBlockers": [],
         "held": [],
         "heldOnRoute": 0,
+        "lastSweep": null,
         "name": "quiet",
         "olderBuildChildren": [],
         "pin": null,

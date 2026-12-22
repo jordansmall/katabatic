@@ -12,9 +12,9 @@ use katabatic::events::{
     BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, Writer,
 };
 use katabatic::status::{
-    self, Applied, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LeftoverState,
-    LeftoverStatus, OlderBuildChild, Pool, ProjectStatus, Replacement, Slot, SlotState,
-    StartingTurn, Status,
+    self, Applied, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
+    LeftoverState, LeftoverStatus, OlderBuildChild, Pool, ProjectStatus, Replacement, Slot,
+    SlotState, StartingTurn, Status,
 };
 use katabatic::status_command;
 
@@ -527,6 +527,11 @@ fn sample_status() -> Status {
                 probe_failed: false,
                 probe_interval_seconds: Some(8),
                 sweep_failing: false,
+                last_sweep: Some(LastSweep {
+                    ended: s("2026-01-02T03:03:30Z"),
+                    succeeded: true,
+                    skipped_logs: Vec::new(),
+                }),
                 backing_off: Some(BackingOffStatus {
                     failures: 3,
                     next_trial: some("2026-01-02T03:04:35Z"),
@@ -570,6 +575,11 @@ fn sample_status() -> Status {
                 probe_failed: true,
                 probe_interval_seconds: Some(60),
                 sweep_failing: true,
+                last_sweep: Some(LastSweep {
+                    ended: s("2026-01-02T03:03:50Z"),
+                    succeeded: false,
+                    skipped_logs: vec![s("open /state/logs/run-123.log: permission denied")],
+                }),
                 backing_off: None,
                 running: 0,
                 older_build_children: Vec::new(),
@@ -590,6 +600,7 @@ fn sample_status() -> Status {
                 probe_failed: false,
                 probe_interval_seconds: None,
                 sweep_failing: false,
+                last_sweep: None,
                 backing_off: None,
                 running: 0,
                 older_build_children: Vec::new(),
