@@ -47,3 +47,9 @@ jobs:
 
       - name: Flake checks
         run: nix flake check --print-build-logs
+
+      # Runners can only build x86_64-linux, so the other declared systems are
+      # evaluated, not built. This runs after the build above because
+      # `--no-build` cannot realise the crate source the Configuration reads.
+      - name: Evaluate every declared system
+        run: nix flake check --all-systems --no-build --print-build-logs
