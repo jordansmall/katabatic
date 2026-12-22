@@ -500,13 +500,26 @@ any, holds the starting turn.
   (a missing kind has none): `untraced` (no Local trace), `live` (a Local
   trace and a live launcher) and `stranded` (a Local trace and no launcher),
   each a plain list of issue ids. The program's edge passes each probe's
-  lists unchanged.
+  lists unchanged. The core does not use #62's starting-turn mark, judging
+  overlap from its own record of Children.
 - A Foreign claim is an untraced issue of any kind. The core Holds the Project
   for the cause `foreign-claim` itself, with no `Held` event: a reading with
   at least one untraced issue makes it, a reading with none ends it. It
   counts with other causes, so the Project stays Held until all have ended.
 - A reading older than the latest one changes nothing here. Live and stranded
   groups change nothing yet.
+- A reading's in-progress lists are discarded when a Child of the same Project
+  was open at some moment between the reading's `seen` and its answer time,
+  because that Child may have claimed an issue the probe then listed as
+  untraced. A Child is open from its start until it claims or exits; one that
+  claimed or exited at or before `seen` does not count, and one started at the
+  answer instant does. A Child whose starting turn expired without a claim
+  stays open until it claims or exits. The core judges this from its own record
+  of Children; Children of other Projects are not considered.
+- A discarded reading leaves the Foreign claims and the Foreign claim Hold as
+  they were and writes no record. Its counts are still used, so this never
+  delays a start. There is no wait for two clean readings: the next reading
+  that is not discarded Holds or releases as its lists say.
 - No command releases or ignores a Foreign claim. Nothing is persisted; a new
   core has none.
 - The status lists the Foreign claims in `foreign_claims` (issue and kind,
