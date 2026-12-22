@@ -90,6 +90,8 @@ let
         evaluated.config.child
         evaluated.config.git
         evaluated.config.secretsFile
+        # Only the option, not the entry: a disabled Project's Consumer is never read.
+        (map (n: evaluated.config.projects.${n}.runtime) projectNames)
       ]
       (
         # A Hold changes at most once per check interval; keeping that no
