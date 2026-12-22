@@ -2275,3 +2275,23 @@ evaluation runs locally from the repository root and needs no prior build:
 ```sh
 nix eval --json --impure --expr 'import ./nix/eval-other-systems.nix (builtins.getFlake (toString ./.))' > /dev/null
 ```
+
+The job caches the Nix store, keyed on the runner OS and a hash of
+`flake.lock` and every `.nix` file. When the key misses, the job restores the
+newest cache with the same OS prefix, searching the run's own ref first and
+then the base branch, so a pull request's first run restores the one `main`
+saved, and builds only what changed. A change to `flake.lock`, such as moving
+the spindrift pin, or to any `.nix` file therefore misses the key. Before
+saving, the job collects every store path the run did not root, and it roots
+the checks and the flake inputs, while `keep-outputs` keeps the outputs they
+were built from, so an entry holds only what the current pins need rather than
+every earlier pin's closures. A run that hits the key skips the rooting, since
+it saves nothing. Any successful run whose key missed saves a cache scoped to
+its ref, and every run deletes that ref's older caches. A pin move therefore
+rebuilds spindrift on the pull request's first run, its next run restores that
+cache, and `main` builds once more after the merge. Nothing deletes a pull
+request's cache once it merges or closes; GitHub evicts it after 7 days
+unused, or sooner, least recently used first, if the repository nears its 10
+GB limit. A change to the Rust sources does not change the key, so the checks
+built from the crate are rebuilt on every run. A documentation-only run
+neither restores, saves nor deletes a cache.
