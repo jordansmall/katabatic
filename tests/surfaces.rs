@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::events::{ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, Writer};
+use katabatic::events::{
+    BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, Writer,
+};
 use katabatic::status::{
     self, ChildStatus, DemandReading, Katabatic, Pool, ProjectStatus, Slot, SlotState,
     StartingTurn, Status,
@@ -96,6 +98,37 @@ fn issue(kind: &str, number: &str) -> ClaimedIssue {
         kind: s(kind),
         issue: s(number),
     }
+}
+
+fn blocked(
+    issue: &str,
+    blocker: &str,
+    project: Option<&str>,
+    state: &str,
+    error: Option<&str>,
+) -> BlockedIssue {
+    BlockedIssue {
+        issue: s(issue),
+        blocker: s(blocker),
+        project: project.map(s),
+        state: s(state),
+        error: error.map(s),
+    }
+}
+
+/// One open blocker with an owning Project, one without, and one unreadable.
+fn blocked_sample() -> Vec<BlockedIssue> {
+    vec![
+        blocked("152", "example/other#5", Some("other"), "open", None),
+        blocked("153", "#9", None, "open", None),
+        blocked(
+            "154",
+            "example/gone#2",
+            None,
+            "unreadable",
+            Some("could not read the issue"),
+        ),
+    ]
 }
 
 /// Drive the real writer through one of every event shape into a scratch state root and return
@@ -258,6 +291,10 @@ fn produce_events() -> PathBuf {
         Event::ForeignClaimsChanged {
             project: s(project),
             issues: vec![issue("work", "154")],
+        },
+        Event::ExternalBlockersChanged {
+            project: s(project),
+            issues: blocked_sample(),
         },
         Event::PoolResized { from: 2, to: 3 },
         Event::DemandChanged {
@@ -467,8 +504,8 @@ fn sample_status() -> Status {
                     ),
                     (s("work"), reading(Some(5), "2026-01-02T03:04:00Z", false)),
                 ]),
-                external_blockers: Vec::new(),
-                held_on_route: 0,
+                external_blockers: blocked_sample(),
+                held_on_route: 3,
                 pin: some(pin),
                 spindrift_version: some("1.4.2"),
             },

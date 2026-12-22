@@ -13,9 +13,10 @@
 {"schema":1,"at":"2026-01-02T03:04:17Z","event":"hold-ended","project":"demo","cause":"credentials"}
 {"schema":1,"at":"2026-01-02T03:04:18Z","event":"hold-ended","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"152"}]}
 {"schema":1,"at":"2026-01-02T03:04:19Z","event":"foreign-claims-changed","project":"demo","issues":[{"kind":"work","issue":"154"}]}
-{"schema":1,"at":"2026-01-02T03:04:20Z","event":"pool-resized","from":2,"to":3}
-{"schema":1,"at":"2026-01-02T03:04:21Z","event":"demand-changed","project":"demo","research":1,"work":2,"recover":0}
-{"schema":1,"at":"2026-01-02T03:04:22Z","event":"probe-failed","project":"demo","cause":"exited","code":1,"class":"auth","message":"token expired","output":"/var/lib/katabatic/projects/demo/katabatic-probe-1.log"}
-{"schema":1,"at":"2026-01-02T03:04:23Z","event":"probe-rate-limited","project":"demo","reset":"2026-01-02T04:00:00Z","output":"/var/lib/katabatic/projects/demo/katabatic-probe-2.log"}
-{"schema":1,"at":"2026-01-02T03:04:24Z","event":"probe-recovered","project":"demo"}
-{"schema":1,"at":"2026-01-02T03:04:25Z","event":"stopping"}
+{"schema":1,"at":"2026-01-02T03:04:20Z","event":"external-blockers-changed","project":"demo","issues":[{"issue":"152","blocker":"example/other#5","project":"other","state":"open"},{"issue":"153","blocker":"#9","state":"open"},{"issue":"154","blocker":"example/gone#2","state":"unreadable","error":"could not read the issue"}]}
+{"schema":1,"at":"2026-01-02T03:04:21Z","event":"pool-resized","from":2,"to":3}
+{"schema":1,"at":"2026-01-02T03:04:22Z","event":"demand-changed","project":"demo","research":1,"work":2,"recover":0}
+{"schema":1,"at":"2026-01-02T03:04:23Z","event":"probe-failed","project":"demo","cause":"exited","code":1,"class":"auth","message":"token expired","output":"/var/lib/katabatic/projects/demo/katabatic-probe-1.log"}
+{"schema":1,"at":"2026-01-02T03:04:24Z","event":"probe-rate-limited","project":"demo","reset":"2026-01-02T04:00:00Z","output":"/var/lib/katabatic/projects/demo/katabatic-probe-2.log"}
+{"schema":1,"at":"2026-01-02T03:04:25Z","event":"probe-recovered","project":"demo"}
+{"schema":1,"at":"2026-01-02T03:04:26Z","event":"stopping"}
