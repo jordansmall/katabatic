@@ -59,6 +59,19 @@ fn config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
     }
 }
 
+/// A base interval short against the seconds that stories space their failures by, so the
+/// gap a failure leaves before the next start is over by the time the story's next event comes.
+fn short_gap(config: Config) -> Config {
+    Config {
+        base_interval: secs(1),
+        ..config
+    }
+}
+
+fn short_gap_config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
+    short_gap(config(pool_size, projects))
+}
+
 #[test]
 fn starting_with_one_enabled_project_probes_it() {
     let (_core, actions) = core_at(config(2, vec![project("alpha")]), secs(0));
@@ -1300,12 +1313,20 @@ fn turn_timer(child: ChildId, at: u64) -> Event {
     }
 }
 
+/// Fires `child`'s turn timer at `at` seconds, and the retry timer its expiry sets.
+fn expires(core: &mut Core, child: ChildId, at: u64) -> Vec<Action> {
+    let mut actions = core.handle(turn_timer(child, at));
+    let more = gap_over(core, &actions);
+    actions.extend(more);
+    actions
+}
+
 #[test]
 fn a_child_that_neither_claims_nor_exits_within_the_bound_loses_the_turn_and_keeps_its_slot() {
     let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
 
-    let actions = core.handle(turn_timer(first, 130));
+    let actions = expires(&mut core, first, 130);
 
     let next = started(&actions);
     assert_eq!(next.len(), 1);
@@ -1346,7 +1367,7 @@ fn a_turn_timer_firing_after_its_child_claimed_does_nothing() {
 fn a_child_whose_turn_expired_and_who_then_claims_or_exits_does_not_end_the_next_turn() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 4)))[0];
-    let second = started(&core.handle(turn_timer(first, 130)))[0];
+    let second = started(&expires(&mut core, first, 130))[0];
 
     let claimed = core.handle(Event::ChildClaimed {
         child: first,
@@ -1458,7 +1479,7 @@ fn a_turn_timer_of_a_child_that_could_not_be_started_does_not_end_the_next_turn(
 fn a_child_that_could_not_be_started_after_losing_the_turn_leaves_the_next_childs_turn_alone() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 4)))[0];
-    let second = started(&core.handle(turn_timer(first, 130)))[0];
+    let second = started(&expires(&mut core, first, 130))[0];
 
     let actions = core.handle(Event::ChildNotStarted {
         child: first,
@@ -1744,7 +1765,7 @@ fn a_project_with_no_demand_of_either_kind_starts_nothing() {
 
 #[test]
 fn children_of_one_kind_started_and_unclaimed_do_not_reduce_the_other_kinds_demand() {
-    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(short_gap_config(3, vec![project("alpha")]), secs(0));
     let work = started(&core.handle(reading_of(
         "alpha",
         secs(1),
@@ -4014,10 +4035,10 @@ fn found_nothing_exits_in_a_row_are_counted_and_a_claim_resets_the_count() {
     });
     assert_eq!(empty_exits(&core), 2);
 
-    let third = started(&core.handle(reading("alpha", secs(130), 2)));
+    let third = started(&core.handle(reading("alpha", secs(140), 2)));
     core.handle(Event::ChildClaimed {
         child: third[0],
-        at: secs(131),
+        at: secs(141),
     });
     assert_eq!(empty_exits(&core), 0);
 }
@@ -4099,7 +4120,7 @@ fn a_claim_stamped_before_a_later_found_nothing_exit_does_not_reset_the_count() 
 
 #[test]
 fn a_late_claim_between_two_found_nothing_exits_leaves_only_the_later_one_counted() {
-    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(short_gap_config(3, vec![project("alpha")]), secs(0));
     let a = started(&core.handle(reading("alpha", secs(1), 3)));
     core.handle(Event::ChildFoundNothing {
         child: a[0],
@@ -4133,10 +4154,7 @@ fn a_late_claim_between_two_found_nothing_exits_leaves_only_the_later_one_counte
 fn a_found_nothing_exit_stamped_before_a_claim_already_seen_is_not_counted() {
     let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let a = started(&core.handle(reading("alpha", secs(1), 3)));
-    let b = started(&core.handle(Event::TimerFired {
-        timer: Timer::Turn(a[0]),
-        at: secs(2),
-    }));
+    let b = started(&expires(&mut core, a[0], 2));
     core.handle(Event::ChildClaimed {
         child: a[0],
         at: secs(30),
@@ -4226,10 +4244,7 @@ fn found_nothing_exits_double_the_probe_interval_only_up_to_the_ceiling() {
     let mut children = started(&core.handle(reading("alpha", secs(1), 5)));
     while children.len() < 5 {
         let last = *children.last().unwrap();
-        children.extend(started(&core.handle(Event::TimerFired {
-            timer: Timer::Turn(last),
-            at: secs(2),
-        })));
+        children.extend(started(&expires(&mut core, last, 2)));
     }
     for child in &children {
         core.handle(Event::ChildFoundNothing {
@@ -4253,10 +4268,33 @@ fn found_nothing_exits_double_the_probe_interval_only_up_to_the_ceiling() {
     );
 }
 
-/// Ends `child` as `ending` and returns the actions of its end.
+/// Fires each `Timer::Retry` that `actions` set, at its due time, and returns what firing them
+/// did: the next Child starts once the gap a failure leaves is over.
+fn gap_over(core: &mut Core, actions: &[Action]) -> Vec<Action> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::SetTimer {
+                timer: timer @ Timer::Retry(_),
+                at,
+            } => Some(Event::TimerFired {
+                timer: timer.clone(),
+                at: *at,
+            }),
+            _ => None,
+        })
+        .flat_map(|event| core.handle(event))
+        .collect()
+}
+
+/// Ends `child` as `ending` and returns the actions of its end, and of the next start
+/// once the gap after a failure is over.
 fn ends(core: &mut Core, child: ChildId, ending: Ending, at: Duration) -> Vec<Action> {
-    core.handle(Event::ChildEnding { child, ending, at });
-    core.handle(Event::ChildEnded { child, at })
+    let mut gap = core.handle(Event::ChildEnding { child, ending, at });
+    let mut actions = core.handle(Event::ChildEnded { child, at });
+    gap.extend(actions.clone());
+    actions.extend(gap_over(core, &gap));
+    actions
 }
 
 #[test]
@@ -4286,6 +4324,61 @@ fn a_project_whose_children_fail_three_times_in_a_row_starts_nothing_more_and_wr
     let status = core.status("alpha").unwrap();
     assert_eq!(status.failures, 3);
     assert!(status.backing_off);
+}
+
+#[test]
+fn a_project_whose_child_failed_starts_no_more_until_a_base_interval_later() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+
+    core.handle(Event::ChildEnding {
+        child: first,
+        ending: Ending::Failed,
+        at: secs(10),
+    });
+    let ended = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(10),
+    });
+
+    assert_eq!(started(&ended), vec![]);
+    assert!(ended.contains(&Action::SetTimer {
+        timer: Timer::Retry("alpha".into()),
+        at: secs(70)
+    }));
+    let early = core.handle(Event::TimerFired {
+        timer: Timer::Retry("alpha".into()),
+        at: secs(69),
+    });
+    assert_eq!(started(&early), vec![]);
+    let due = core.handle(Event::TimerFired {
+        timer: Timer::Retry("alpha".into()),
+        at: secs(70),
+    });
+    assert_eq!(starts(&due), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_new_configuration_ends_the_wait_a_failure_left_before_the_next_start() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+    core.handle(Event::ChildEnding {
+        child: first,
+        ending: Ending::Failed,
+        at: secs(10),
+    });
+    let ended = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(10),
+    });
+    assert_eq!(started(&ended), vec![]);
+
+    let configured = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(15),
+    });
+
+    assert_eq!(starts(&configured), vec![("alpha".to_string(), 0)]);
 }
 
 fn backing_off_records(actions: &[Action]) -> Vec<Record> {
@@ -4366,7 +4459,7 @@ fn a_complete_between_failures_returns_the_count_to_zero() {
 
 #[test]
 fn spent_excused_and_unmarked_ends_between_failures_leave_the_run_unbroken_and_unadvanced() {
-    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(short_gap_config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let (_, last) = ending_each(
         &mut core,
@@ -4400,7 +4493,7 @@ fn spent_excused_and_unmarked_ends_between_failures_leave_the_run_unbroken_and_u
 
 #[test]
 fn a_child_running_as_its_project_starts_backing_off_is_left_alone_and_its_complete_ends_it() {
-    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(short_gap_config(2, vec![project("alpha")]), secs(0));
     let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let first_failing = started(&core.handle(Event::ChildClaimed {
         child: runner,
@@ -4413,6 +4506,10 @@ fn a_child_running_as_its_project_starts_backing_off_is_left_alone_and_its_compl
     assert_eq!(
         last,
         vec![
+            Action::SetTimer {
+                timer: Timer::Retry("alpha".into()),
+                at: secs(31)
+            },
             Action::WriteEvent(Record::BackingOff {
                 project: "alpha".into()
             }),
@@ -4504,7 +4601,7 @@ fn recover_demand(n: usize) -> Demand {
 
 #[test]
 fn a_recover_child_that_settled_counts_neither_way_but_one_that_failed_counts() {
-    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(short_gap_config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading_of("alpha", secs(1), recover_demand(10))))[0];
 
     let (actions, last) = ending_each(
@@ -4608,14 +4705,18 @@ fn a_recover_child_that_finds_nothing_twice_never_counts_and_leaves_the_run_unbr
 
 /// Reports `child` as not started, the failed start counted when `failed` is set.
 fn not_started(core: &mut Core, child: ChildId, failed: bool, at: Duration) -> Vec<Action> {
+    let mut gap = Vec::new();
     if failed {
-        core.handle(Event::ChildEnding {
+        gap = core.handle(Event::ChildEnding {
             child,
             ending: Ending::Failed,
             at,
         });
     }
-    core.handle(Event::ChildNotStarted { child, at })
+    let mut actions = core.handle(Event::ChildNotStarted { child, at });
+    gap.extend(actions.clone());
+    actions.extend(gap_over(core, &gap));
+    actions
 }
 
 #[test]
@@ -4659,12 +4760,12 @@ fn three_starting_turns_expiring_in_a_row_put_a_project_into_backing_off() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let mut holder = started(&core.handle(reading("alpha", secs(10), 10)))[0];
     for at in [130, 250] {
-        let actions = core.handle(turn_timer(holder, at));
+        let actions = expires(&mut core, holder, at);
         assert_eq!(backing_off_records(&actions), vec![]);
         holder = started(&actions)[0];
     }
 
-    let third = core.handle(turn_timer(holder, 370));
+    let third = expires(&mut core, holder, 370);
 
     assert_eq!(started(&third), vec![]);
     assert_eq!(
@@ -4679,7 +4780,7 @@ fn three_starting_turns_expiring_in_a_row_put_a_project_into_backing_off() {
 fn an_expired_child_that_later_fails_is_not_counted_a_second_time() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let expired = started(&core.handle(reading("alpha", secs(10), 10)))[0];
-    let second = started(&core.handle(turn_timer(expired, 130)))[0];
+    let second = started(&expires(&mut core, expired, 130))[0];
     assert_eq!(core.status("alpha").unwrap().failures, 1);
 
     ends(&mut core, expired, Ending::Failed, secs(140));
@@ -4732,7 +4833,7 @@ fn an_expired_child_that_later_completes_still_returns_the_count_to_zero() {
 fn an_expired_child_that_later_ends_unmarked_or_settled_spent_changes_nothing() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 10)))[0];
-    let second = started(&core.handle(turn_timer(first, 130)))[0];
+    let second = started(&expires(&mut core, first, 130))[0];
     core.handle(turn_timer(second, 250));
 
     core.handle(Event::ChildEnded {
@@ -5199,6 +5300,9 @@ fn a_new_configuration_ends_every_backing_off_and_returns_every_failure_count_to
     });
     assert_eq!(core.status("beta").unwrap().failures, 2);
 
+    // Alpha asks for no more than the two Children the new configuration starts, so a Slot
+    // beta frees by failing is left for beta's next Child.
+    core.handle(reading_of("alpha", secs(95), work_demand(2)));
     let configured = core.handle(Event::Configured {
         config: config(3, both()),
         at: secs(100),
@@ -5425,7 +5529,7 @@ fn quick_first_wait(pool_size: usize) -> Config {
 
 #[test]
 fn the_wait_after_a_failed_trial_child_is_a_quarter_longer_at_the_largest_draw() {
-    let (mut core, _) = core_drawing(quick_first_wait(3), secs(0), Fixed(u32::MAX));
+    let (mut core, _) = core_drawing(short_gap(quick_first_wait(3)), secs(0), Fixed(u32::MAX));
     backing_off_alpha(&mut core, work_demand(10));
     let trial = started(&core.handle(trial_fired(secs(105))))[0];
 
@@ -5470,7 +5574,7 @@ fn the_backing_off_ceiling_bounds_a_failing_probes_wait_before_the_largest_draw_
 
 #[test]
 fn the_backing_off_ceiling_bounds_the_trial_wait_before_the_largest_draw_is_added() {
-    let (mut core, _) = core_drawing(quick_first_wait(3), secs(0), Fixed(u32::MAX));
+    let (mut core, _) = core_drawing(short_gap(quick_first_wait(3)), secs(0), Fixed(u32::MAX));
     backing_off_alpha(&mut core, work_demand(50));
     let mut at = secs(30);
 

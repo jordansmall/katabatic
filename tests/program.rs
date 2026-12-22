@@ -2805,20 +2805,26 @@ fn work_reading(work: u32) -> Value {
 
 /// A Child exits with `code` and no claim while a probe that began before the exit is out. That
 /// probe shows two ready, so one is left over after the Child that took the first. Returns how
-/// many Children were started once it is answered.
-fn starts_on_a_reading_older_than_the_exit(label: &str, code: &str) -> usize {
+/// many Children were started half a second after the `expected` count was reached.
+fn starts_on_a_reading_older_than_the_exit(label: &str, code: &str, expected: usize) -> usize {
     let gates = std::env::temp_dir().join(format!(
         "katabatic-program-{label}-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&gates).unwrap();
-    let (exit_gate, probe_gate) = (gates.join("exit-gate"), gates.join("probe-gate"));
+    let (exit_gate, probe_gate, last_gate) = (
+        gates.join("exit-gate"),
+        gates.join("probe-gate"),
+        gates.join("last-gate"),
+    );
     let mut stale = work_reading(2);
     stale["STAND_IN_STDOUT_WAIT_FOR"] = json!(probe_gate);
+    let mut last = work_reading(0);
+    last["STAND_IN_STDOUT_WAIT_FOR"] = json!(last_gate);
     let mut run = Build {
         pool: 1,
-        probe_runs: Some(json!([work_reading(1), stale, work_reading(0)])),
+        probe_runs: Some(json!([work_reading(1), stale, last])),
         dispatch: Some(json!({ "STAND_IN_WAIT_FOR": exit_gate, "STAND_IN_EXIT": code })),
         ..Build::default()
     }
@@ -2831,8 +2837,14 @@ fn starts_on_a_reading_older_than_the_exit(label: &str, code: &str) -> usize {
     run.wait_for_event("child-ended");
     fs::write(&probe_gate, "").unwrap();
     run.wait_for("the third probe", |log| count(log, "start demand") >= 3);
+    // A failed Child's next start waits out a base interval; the last probe stays unanswered
+    // until then, so it cannot clear the Demand that start needs.
+    run.wait_for("the starts the reading allows", |log| {
+        count(log, "start dispatch") >= expected
+    });
     thread::sleep(Duration::from_millis(500));
     let starts = count(&run.log(), "start dispatch");
+    fs::write(&last_gate, "").unwrap();
     let _ = fs::remove_dir_all(&gates);
     starts
 }
@@ -2840,7 +2852,7 @@ fn starts_on_a_reading_older_than_the_exit(label: &str, code: &str) -> usize {
 #[test]
 fn a_child_that_found_nothing_to_do_is_not_followed_by_another_of_its_kind_on_a_stale_reading() {
     assert_eq!(
-        starts_on_a_reading_older_than_the_exit("nothing-to-do", "2"),
+        starts_on_a_reading_older_than_the_exit("nothing-to-do", "2", 1),
         1
     );
 }
@@ -3531,14 +3543,14 @@ fn the_state_root_lock_is_released_when_its_holder_is_killed() {
 #[test]
 fn a_child_that_exited_with_issues_open_but_none_dispatchable_is_treated_the_same() {
     assert_eq!(
-        starts_on_a_reading_older_than_the_exit("none-dispatchable", "3"),
+        starts_on_a_reading_older_than_the_exit("none-dispatchable", "3", 1),
         1
     );
 }
 
 #[test]
 fn a_child_that_exited_for_another_reason_leaves_its_kind_startable_on_a_stale_reading() {
-    assert_eq!(starts_on_a_reading_older_than_the_exit("failed", "1"), 2);
+    assert_eq!(starts_on_a_reading_older_than_the_exit("failed", "1", 2), 2);
 }
 
 #[test]

@@ -216,33 +216,16 @@ fn a_day_of_failing_as_fast_as_it_can_stays_within_what_its_rules_allow() {
     let tally = simulate_day(Smallest);
 
     let per_base_interval = (DAY.as_secs() / BASE.as_secs()) as usize;
-    let repeating: usize = tally
-        .by_kind
-        .iter()
-        .filter(|(kind, _)| **kind != "ChildStarted")
-        .map(|(_, count)| count)
-        .sum();
     assert!(
-        repeating <= per_base_interval,
-        "{repeating} repeating-rule events in a day: {:?}",
+        tally.events <= per_base_interval,
+        "{} events in a day, at most {per_base_interval} allowed: {:?}",
+        tally.events,
         tally.by_kind
     );
 
     assert_eq!(
         tally.probe_gaps_under_base, 0,
         "probes asked for closer than one base interval"
-    );
-
-    // Each Backing off cycle is at least one first wait long and asks for at most
-    // threshold failing starts, the Trial Child's start, and the two Backing off records.
-    let threshold = THRESHOLD as usize;
-    let cycles = (DAY.as_secs() / FIRST_WAIT.as_secs()) as usize;
-    let allowed = (threshold + 3) * cycles + threshold;
-    assert!(
-        tally.events <= allowed,
-        "{} events in a day, at most {allowed} allowed: {:?}",
-        tally.events,
-        tally.by_kind
     );
 
     assert!(

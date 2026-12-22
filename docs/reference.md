@@ -686,9 +686,10 @@ any, holds the starting turn.
   `StartChild` until it exits, not from when the edge reports it started. The
   edge reports a Child it could not start at all as `ChildNotStarted`: the
   core forgets that Child, frees its Slot, counts it against no Demand and
-  ends its turn at once, so the next start follows at once. Until then that
-  Child holds its Slot. A `ChildNotStarted` for a Child that already claimed
-  or exited is ignored.
+  ends its turn at once, so the next start follows at once. Until that report
+  the Child holds its Slot. A launch failure counts as a failure, so that
+  Project's own next start waits out the gap (see Backing off). A
+  `ChildNotStarted` for a Child that already claimed or exited is ignored.
 - Remaining Demand is kept per kind: recover, research and work. For each kind
   it is the latest reading's count of that kind less the Children of that kind
   the reading could not have seen: those that neither claimed nor ended at or
@@ -746,7 +747,8 @@ any, holds the starting turn.
   the core emitting its `StartChild` until its claim, its exit without one, or
   the bound on the turn expiring. No other Child starts while it is held, in
   any Project, so two Children never race for one issue. The next start is
-  decided the moment the turn ends; no timer spaces starts apart.
+  decided the moment the turn ends; no timer spaces starts apart, except the
+  gap after a counted failure (see Backing off).
 - Each start emits a `SetTimer` for `Timer::Turn(child)` one `turn_bound` on.
   If it fires while that Child still holds the turn, the turn passes on,
   `WriteEvent(TurnExpired)` is written once for that Child and the next start
@@ -892,6 +894,11 @@ any, holds the starting turn.
   nothing: it settles what an earlier Child left, so its outcome says nothing of
   the Project's health. Its `Failed` ending and its turn expiring count as any
   Child's do.
+- After a counted failure the Project starts no Child, a Trial Child included,
+  until one base interval after that failure, lengthened (see Lengthened
+  waits). The core sets `Timer::Retry(project)` for that time, and the Project
+  fills Slots when it fires. A `Complete` that clears the count, and a new
+  configuration, clear the gap.
 - When the count reaches `backing_off_threshold` (the host's
   `backingOff.threshold`, a count, default 3; 0 is taken as 1), the Project is
   Backing off (`backing_off` in the status) and the core writes one
@@ -1081,8 +1088,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - Every wait the core repeats for a Project is lengthened, each time it is
   set, by a fresh draw of up to a quarter of the wait: the probe interval
   after a reading, a pulled-in probe, a failing probe's interval, the wait to
-  a rate limit's reset, every Backing off wait and the wait between a
-  Project's sweeps. A wait is never shortened,
+  a rate limit's reset, every Backing off wait, the gap after a counted
+  failure and the wait between a Project's sweeps. A wait is never shortened,
   so a declared interval is a lower bound. There is no setting.
 - The idle and Backing off ceilings bound the wait before the draw is added,
   so doubling does not compound it. With a base of 60 seconds, an idle ceiling
@@ -1106,25 +1113,27 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 
 - Every rule the core repeats for a Project is at least one base interval
   apart: the probe interval in all its forms, the Backing off wait (the first
-  is 5 minutes by default) and the sweep interval. A probe refused for a rate
-  limit waits until the reported reset, but never less than one base interval.
+  is 5 minutes by default), the sweep interval and the gap after a failed
+  Child. A probe refused for a rate limit waits until the reported reset, but
+  never less than one base interval.
 - `tests/events_bound.rs` runs one simulated day with one Project, a Pool of 4
   and the defaults (base 1 minute, threshold 3, first wait 5 minutes). There
   is no jitter, which is the fastest the rules allow. Children fail at once,
   the probe alternately fails and recovers, and a Trial Child completes at
   once, so the Project enters and leaves Backing off all day.
-- Over 24 simulated hours the core asks for 1,726 events: 1,151 Child starts,
-  288 Backing off and 287 Backing off ended. It makes 1,441 probes, none
-  closer than one base interval. The day runs in about 0.02 s and gives the
+- Over 24 simulated hours the core asks for 1,234 events: 823 Child starts,
+  206 Backing off and 205 Backing off ended. It makes 1,441 probes, none
+  closer than one base interval. The day runs in about 0.01 s and gives the
   same count twice.
-- The events from rules that repeat (575) are within one per base interval
-  (1,440 a day). Child starts are not: each Backing off cycle is at least one
-  first wait long and asks for up to the threshold of failing starts, the Trial
-  Child's start and the two Backing off records. So the measured worst case,
-  1,726 events a day per Project at the defaults, is above one per base
-  interval and below the spec's estimate of about 2,900. The test checks the
-  total against (threshold + 3) per first wait. Whether Child starts count
-  toward the bound is an open question.
+- The measured worst case, 1,234 events a day per Project at the defaults, is
+  within one per base interval (1,440 a day) and below the spec's estimate of
+  about 2,900. The test checks the total against one per base interval.
+- Why it holds: each Backing off cycle asks for threshold failing starts, the
+  Trial Child's start and the two Backing off records, threshold + 3 events.
+  The failing starts are one base interval apart, so a cycle lasts at least
+  (threshold - 1) base intervals plus the first wait. The events stay within
+  one per base interval whenever the first wait is at least four base
+  intervals; at the defaults that is 6 events per 7 minutes.
 - `generated_sequences_never_break_a_rule_of_starting` checks generated
   sequences of events: running Children never exceed the Pool size, a lowered
   Pool size starts nothing until running Children are below it, at most one
