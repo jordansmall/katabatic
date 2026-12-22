@@ -60,9 +60,10 @@ let
       config,
       root,
       unitRoot ? root,
+      unit ? unitOf config,
     }:
     pkgs.runCommand "home-manager-${name}" { } ''
-      unit=${unitOf config}
+      unit=${unit}
       status=0
       section=$(mktemp)
       ${pkgs.lib.concatStrings (
@@ -269,8 +270,43 @@ let
       touch $out
     '';
 
+  plainUnit = self.packages.${pkgs.stdenv.hostPlatform.system}.katabatic-systemd-unit;
+  # A home directory has to stand in for `%h` to compare with the module's unit.
+  plainUnitAtOperator = pkgs.runCommand "katabatic-plain-unit-at-operator" { } ''
+    sed 's|%h|/home/operator|g' ${plainUnit} > $out
+  '';
 in
 {
+  # The operator's hand-installed unit is the module's unit, not a lookalike.
+  plain-systemd-unit =
+    pkgs.runCommand "plain-systemd-unit"
+      {
+        nativeBuildInputs = [ pkgs.diffutils ];
+        # Builds only if the plain unit also passes every property assertion.
+        asserted = unitCheck {
+          name = "plain-systemd-unit-properties";
+          config = { };
+          root = "/home/operator/.local/state/katabatic";
+          unit = plainUnitAtOperator;
+        };
+      }
+      ''
+        status=0
+        if ! diff -u ${unitOf { }} ${plainUnitAtOperator}; then
+          echo "FAIL plain-systemd-unit: differs from the module's unit (--- module, +++ plain, %h expanded)"
+          echo "  if only the formatting differs, update toSystemdIni in nix/plain-units.nix to home-manager's"
+          status=1
+        fi
+        if ! grep -qF '%h/.local/state/katabatic' ${plainUnit}; then
+          echo "FAIL plain-systemd-unit: the State root is not %h/.local/state/katabatic"; status=1
+        fi
+        if grep -qE '/home/operator|katabatic-plain-state-root' ${plainUnit}; then
+          echo "FAIL plain-systemd-unit: a placeholder home or the sentinel root leaked in"; status=1
+        fi
+        [ "$status" -eq 0 ] || exit 1
+        touch $out
+      '';
+
   home-manager-default-state-root = unitCheck {
     name = "default-state-root";
     config = { };
