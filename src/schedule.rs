@@ -247,6 +247,11 @@ pub enum Event {
         directory: StateDirectory,
         at: Duration,
     },
+    /// From then the core starts no Child; the current starting turn still ends as usual. When
+    /// it is sent, and what follows, is the Lifecycle spec's: the core only offers it.
+    StopStarting {
+        at: Duration,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -477,6 +482,8 @@ pub struct Core {
     next_child: u64,
     /// The one Child, Pool-wide, between its start and its claim or exit.
     starting: Option<ChildId>,
+    /// Set by `StopStarting`; nothing clears it.
+    stopping: bool,
 }
 
 impl Core {
@@ -503,6 +510,7 @@ impl Core {
             fresh: BTreeSet::new(),
             next_child: 0,
             starting: None,
+            stopping: false,
         };
         let probes = core.enable(&config.projects, at);
         (core, probes)
@@ -932,6 +940,10 @@ impl Core {
                 }
                 Vec::new()
             }
+            Event::StopStarting { .. } => {
+                self.stopping = true;
+                Vec::new()
+            }
             Event::HoldEnded { project, cause, at } => {
                 let Some(causes) = self.holds.get_mut(&project) else {
                     return Vec::new();
@@ -1041,7 +1053,8 @@ impl Core {
         let mut actions = Vec::new();
         // A lowered Pool can hold Children in Slots past its new size, so
         // count them all rather than only looking for a free Slot below it.
-        while self.starting.is_none()
+        while !self.stopping
+            && self.starting.is_none()
             && self
                 .children
                 .iter()
