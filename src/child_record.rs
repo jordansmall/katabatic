@@ -489,13 +489,10 @@ mod tests {
     #[test]
     fn a_leftover_whose_launcher_is_gone_loses_its_record_and_gets_no_signal() {
         let root = scratch("settle-gone");
-        let mut gone = std::process::Command::new("true").spawn().unwrap();
-        let mut r = recorded(1, &gone);
-        gone.wait().unwrap();
-        // A process now holds the recorded id, as after the id is reused.
+        // A live process holds the recorded id with another start time, as after the id is reused.
         let mut other = sleeper();
-        r.launcher_pid = other.id();
-        r.launcher_token = Token(start_token(other.id()).unwrap().0 + 1);
+        let mut r = recorded(1, &other);
+        r.launcher_token = Token(r.launcher_token.0 + 1);
         r.issue = Some("7".into());
         write(&root, &r).unwrap();
         let mut steps = Vec::new();
@@ -507,6 +504,7 @@ mod tests {
         assert!(other.try_wait().unwrap().is_none());
         other.kill().unwrap();
         other.wait().unwrap();
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
