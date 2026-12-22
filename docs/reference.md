@@ -652,10 +652,13 @@ UTC day, `2026-01-02.jsonl`, with one line of every shape, and
 `tests/fixtures/status/` holds the status file, `status.json`, produced the
 same way; `tests/fixtures/status-command/` holds the `status.json` that
 `katabatic status --json` prints, produced by the real writer and the real
-command. A test in `tests/surfaces.rs` drives the real writer into a scratch
-directory and compares every file with the fixture directory, both ways. A difference fails
-the test and prints the file to replace the fixture with, or says to delete a
-fixture the writer no longer produces. Katabatic's own version is masked as
+command, and `tests/fixtures/disk/` holds the `disk.json` that
+`katabatic disk --json` prints, produced by the real command against a
+State root built for the purpose. A test in `tests/surfaces.rs` drives the
+real writer into a scratch directory and compares every file with the fixture
+directory, both ways. A difference fails the test and prints the file to
+replace the fixture with, or says to delete a fixture the writer no longer
+produces. Katabatic's own version is masked as
 `VERSION` before comparing. A later surface adds a fixture directory and one
 such test.
 
@@ -1706,9 +1709,11 @@ arguments or any other arguments it prints
 `usage: katabatic --description <path>`, with a second line for
 `katabatic --description <path> run [--state-root <dir>]` (see Running a build),
 a third for `katabatic --description <path> check --state-root <dir>` (see The
-check command), a fourth for `katabatic status [--json] --state-root <dir>` (see
-The status command) and a fifth for `katabatic apply <build> [--state-root
-<dir>]` (see Apply), and exits 2; `--state-root` without `run` or `check` is
+check command), a fourth for `katabatic --description <path> disk [--json]
+--state-root <dir>` (see The disk command), a fifth for `katabatic status
+[--json] --state-root <dir>` (see The status command) and a sixth for
+`katabatic apply <build> [--state-root <dir>]` (see Apply), and exits 2;
+`--state-root` without `run`, `check` or `disk` is
 such a usage error. When
 it cannot read the description it exits 1 with
 
@@ -2486,6 +2491,42 @@ it only asks who holds it.
   on stderr and exit 1. An unreadable or malformed status file or a failed
   lock check also prints `katabatic: <reason>` and exits 1. Otherwise both
   exit 0, running or not.
+
+#### The disk command
+
+`katabatic --description <path> disk [--json] --state-root <dir>` (`--json` may
+also follow the dir) reports what the State root takes up on disk. It works
+whether or not a Katabatic is running and writes nothing. It never takes the
+State root lock; it only reads the directory tree. The description names the
+Projects, so it comes first, as with `check`.
+
+- It measures, for each Project of the description, enabled or disabled, in
+  name order, what Katabatic keeps in the Project's state directory
+  (`<dir>/projects/<name>`) apart from what spindrift keeps there. Katabatic's
+  are the top-level entries whose names begin `katabatic-`; everything else
+  there is spindrift's. It also measures the Events files in `<dir>/events`
+  together (everything under it counts, whatever its name), and the leftovers:
+  each directory under `<dir>/projects` that matches no Project of the
+  description.
+- Sizes are apparent bytes (file lengths, not blocks), summed over regular
+  files. A symlink is never followed and counts for nothing. A Runtime's image
+  store is not measured.
+- The human form is rendered for a person and is not a Published surface. Names
+  come from disk, so control characters in them are escaped. A directory name
+  that is not valid UTF-8 is read with each invalid sequence replaced by
+  U+FFFD, both when matching it against Project names and in either form.
+- `--json` is a Published surface: one pretty-printed document ending in a
+  newline,
+  `{"schema": 1, "projects": [{"name": str, "katabaticBytes": int,
+  "spindriftBytes": int}], "eventsBytes": int, "leftovers": [{"name": str,
+  "bytes": int}]}`. `schema` is this form's own integer marker, currently `1`.
+  A Project with no state directory reads `0` for both sizes. `leftovers` is
+  in name order and empty when there are none. Its fixture is
+  `tests/fixtures/disk/disk.json`.
+- With no State root at `<dir>`, or something other than a directory there,
+  both forms print `katabatic: no State root at <dir>` on stderr and exit 1; a
+  failed read prints `katabatic: cannot measure <path>: <reason>` and exits 1.
+  Otherwise both exit 0.
 
 #### Stopping
 
