@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::demand::{Probe, Prober};
-use katabatic::launch::{Host, Project, Run, start, state_dir};
+use katabatic::launch::{Host, Project, Report, Run, start, state_dir};
 use katabatic::sweep::{Cause, Sweep, Sweeper, Swept};
 use serde_json::Value;
 
@@ -117,7 +117,7 @@ fn the_launcher_is_asked_for_late_merges_in_the_state_dir_with_a_probes_environm
         tx,
     )
     .unwrap();
-    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    while let Report::StateDirectory { .. } = rx.recv_timeout(Duration::from_secs(10)).unwrap() {}
     let child = read_record(&fx);
 
     assert_eq!(swept["args"], serde_json::json!(["late-merges"]));

@@ -120,7 +120,10 @@ impl Sweeper {
             tx,
         )?;
         thread::spawn(move || {
-            if let Ok(report) = rx.recv() {
+            let outcome = rx
+                .iter()
+                .find(|r| !matches!(r, Report::StateDirectory { .. }));
+            if let Some(report) = outcome {
                 let swept = swept_for(report, path);
                 // Before the send, so a core that sweeps again on a message is never refused.
                 drop(in_flight);
@@ -201,5 +204,8 @@ fn swept_for(report: Report, path: PathBuf) -> Swept {
             output: None,
             skipped_logs: vec![],
         },
+        Report::StateDirectory { .. } => {
+            unreachable!("state directory reports are skipped before an outcome")
+        }
     }
 }
