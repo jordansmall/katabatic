@@ -1358,11 +1358,14 @@ let
       beta = mkDemoAtWith betaRev [ ] { forge.repoSlug = "example/other"; };
     }).packages.${system}.default;
 
+  # One Consumer flake under two names: an Issue route and a scope are not
+  # Driver-valued and a Project entry cannot override them, so both names draw
+  # from one queue. It builds only once the second name is disabled.
   oneConsumerTwice =
     let
       consumer = mkDemo { };
     in
-    (configurationFlakeOf {
+    (configurationFlakeWith { second.enabled = false; } {
       first = consumer;
       second = consumer;
     }).packages.${system}.default;
@@ -1480,6 +1483,156 @@ let
     assert
       !evaluated.success || throw "a Configuration whose Consumer names the local ${role} evaluated";
     pkgs.linkFarm name { inherit messaged; };
+
+  # Two enabled Projects, `alpha` and `beta`, each a Consumer on the Issue
+  # Tracker scope `scope` (a GitHub repository, a Jira project key when `jira`,
+  # or a Forgejo repository when `forgejo`) with an Issue `route` (an attrset
+  # keyed by kind, or null for none). `baseURL` is null when not set: Jira then
+  # falls back to a fixed site, Forgejo to its default host.
+  # The real Consumers are tried for the failure; the message is matched in an
+  # eval-fails build, where there is no flake to import.
+  routeSide =
+    {
+      scope ? "example/demo",
+      route ? null,
+      jira ? false,
+      forgejo ? false,
+      baseURL ? null,
+    }:
+    {
+      inherit
+        scope
+        route
+        jira
+        forgejo
+        baseURL
+        ;
+      consumer = mkDemo {
+        issues =
+          pkgs.lib.optionalAttrs (route != null) { inherit route; }
+          // pkgs.lib.optionalAttrs jira {
+            tracker = "jira";
+            jira = {
+              baseURL = if baseURL == null then "https://example.invalid" else baseURL;
+              projectKey = scope;
+            };
+          }
+          // pkgs.lib.optionalAttrs forgejo {
+            tracker = "forgejo";
+            forgejo = pkgs.lib.optionalAttrs (baseURL != null) { inherit baseURL; };
+          };
+        forge.repoSlug = if jira then "example/demo" else scope;
+      };
+    };
+
+  configurationOf2 =
+    alpha: beta:
+    (configurationFlakeOf {
+      alpha = alpha.consumer;
+      beta = beta.consumer;
+    }).packages.${system}.default;
+
+  bothEnabled = [
+    ".projects.alpha.enabled == true"
+    ".projects.beta.enabled == true"
+  ];
+
+  routeClashFails =
+    {
+      name,
+      alpha,
+      beta,
+      gamma ? null,
+      expect,
+      sides ? [
+        alpha
+        beta
+      ]
+      ++ pkgs.lib.optional (gamma != null) gamma,
+      names ? pkgs.lib.take (builtins.length sides) [
+        "alpha"
+        "beta"
+        "gamma"
+      ],
+    }:
+    let
+      sidesByName = pkgs.lib.listToAttrs (pkgs.lib.zipListsWith pkgs.lib.nameValuePair names sides);
+      export = alpha.consumer.legacyPackages.${system}.spindriftHarnessArguments;
+      literal =
+        v:
+        if builtins.isAttrs v then
+          "builtins.fromJSON ${builtins.toJSON (builtins.toJSON v)}"
+        else
+          builtins.toJSON v;
+      defaultsOf =
+        side:
+        (
+          if side.jira then
+            {
+              issueTracker = "jira";
+              jiraBaseURL = if side.baseURL == null then "https://example.invalid" else side.baseURL;
+              jiraProjectKey = side.scope;
+            }
+          else if side.forgejo then
+            {
+              issueTracker = "forgejo";
+              repoSlug = side.scope;
+            }
+            // pkgs.lib.optionalAttrs (side.baseURL != null) { forgejoBaseURL = side.baseURL; }
+          else
+            {
+              repoSlug = side.scope;
+            }
+        )
+        // pkgs.lib.optionalAttrs (side.route != null) { issueRoute = side.route; };
+      projectText = side: ''
+        {
+          flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "${pinnedVersion}";
+              defaultDriver = "${export.defaultDriver}";
+              drivers.${export.defaultDriver} = {
+                nixpkgs = nixpkgs;
+                system = "${system}";
+                driver = "${export.defaultDriver}";
+                ${pkgs.lib.concatStrings (
+                  pkgs.lib.mapAttrsToList (k: v: "defaults.${k} = ${literal v};\n") (defaultsOf side)
+                )}
+              };
+            };
+          };
+        }
+      '';
+    in
+    assert
+      !(builtins.tryEval
+        (configurationFlakeOf (pkgs.lib.mapAttrs (_: side: side.consumer) sidesByName))
+        .packages.${system}.default.drvPath
+      ).success
+      || throw "a Configuration whose Projects share a queue evaluated";
+    evalFails {
+      inherit name;
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          ${pkgs.lib.concatStrings (
+            pkgs.lib.mapAttrsToList (n: side: "projects.${n} = ${projectText side};\n") sidesByName
+          )}
+        }
+      '';
+      expect =
+        names
+        ++ [
+          "Issue route"
+          "issues.route"
+          "fix the Consumer flake and move its Pin"
+          "put the Pin back"
+          "disable the Project"
+        ]
+        ++ expect;
+      once = [ "Ways through" ];
+    };
 
 in
 {
@@ -1650,10 +1803,26 @@ in
         touch $out
       '';
 
-  # Only the description is asserted: what two Projects of one Consumer share
-  # is not this check's business.
+  # The two names are two Projects, so with both enabled they draw from one queue
+  # and the build fails naming both.
   one-consumer-under-two-names =
-    pkgs.runCommand "one-consumer-under-two-names"
+    let
+      side = routeSide { };
+    in
+    routeClashFails {
+      name = "one-consumer-under-two-names";
+      names = [
+        "first"
+        "second"
+      ];
+      alpha = side;
+      beta = side;
+      expect = [ "no Issue route" ];
+    };
+
+  # Disabling one name leaves the other with its harness.
+  one-consumer-under-two-names-one-disabled =
+    pkgs.runCommand "one-consumer-under-two-names-one-disabled"
       {
         nativeBuildInputs = [ pkgs.jq ];
         inherit oneConsumerTwice;
@@ -1663,10 +1832,9 @@ in
         check() { jq -e "$1" "$d" >/dev/null || { echo "description.json: expected $1" >&2; cat "$d" >&2; exit 1; }; }
         check '.projects | keys == ["first", "second"]'
         check '.projects.first.enabled == true'
-        check '.projects.second.enabled == true'
-        for n in first second; do
-          [ -x "$oneConsumerTwice/projects/$n/launcher" ] || { echo "no harness for Project $n" >&2; exit 1; }
-        done
+        check '.projects.second.enabled == false'
+        [ -x "$oneConsumerTwice/projects/first/launcher" ] || { echo "no harness for Project first" >&2; exit 1; }
+        [ ! -e "$oneConsumerTwice/projects/second" ] || { echo "the result holds a harness for the disabled Project second" >&2; exit 1; }
         touch $out
       '';
 
@@ -2579,7 +2747,7 @@ in
     descriptionHolds "runtime-named"
       (configurationFlakeWith { second.runtime = "podman"; } {
         first = mkDemo { };
-        second = mkDemo { };
+        second = mkDemo { forge.repoSlug = "example/other"; };
       }).packages.${system}.default
       [
         ''.projects.first.runtime == "bwrap"''
@@ -2819,6 +2987,210 @@ in
       ];
       once = [ "Ways through" ];
     };
+
+  # Two enabled Projects on one Issue Tracker scope whose Issue routes are
+  # identical draw from the same queue, so the build fails and names both.
+  issue-route-identical =
+    let
+      side = routeSide { route.label = "x"; };
+    in
+    routeClashFails {
+      name = "issue-route-identical";
+      alpha = side;
+      beta = side;
+      expect = [
+        "example/demo"
+        "Issue route 'label=x'"
+      ];
+    };
+
+  # Every clashing pair is named in the one failure, so three overlapping
+  # Projects are not found one build at a time.
+  issue-route-every-pair-named =
+    let
+      side = routeSide { route.label = "x"; };
+    in
+    routeClashFails {
+      name = "issue-route-every-pair-named";
+      alpha = side;
+      beta = side;
+      gamma = side;
+      expect = [
+        "Projects 'alpha' and 'beta'"
+        "Projects 'alpha' and 'gamma'"
+        "Projects 'beta' and 'gamma'"
+      ];
+    };
+
+  # A Project with no Issue route takes the whole scope, which holds the other's
+  # Issues.
+  issue-route-one-empty = routeClashFails {
+    name = "issue-route-one-empty";
+    alpha = routeSide { };
+    beta = routeSide { route.label = "x"; };
+    expect = [
+      "no Issue route"
+      "Issue route 'label=x'"
+      "example/demo"
+    ];
+  };
+
+  # A route whose selectors the other's holds, and more, contains it: the
+  # narrower one's Issues are also the wider one's.
+  issue-route-contains-other = routeClashFails {
+    name = "issue-route-contains-other";
+    alpha = routeSide {
+      scope = "ENG";
+      jira = true;
+      route.label = "orders-api";
+    };
+    beta = routeSide {
+      scope = "ENG";
+      jira = true;
+      route = {
+        label = "orders-api";
+        component = "billing";
+      };
+    };
+    expect = [
+      "ENG"
+      "on jira at https://example.invalid"
+      "the route of 'alpha' contains the other's"
+    ];
+  };
+
+  # The scope compares without letter case.
+  issue-route-scope-case = routeClashFails {
+    name = "issue-route-scope-case";
+    alpha = routeSide { route.label = "x"; };
+    beta = routeSide {
+      scope = "Example/Demo";
+      route.label = "x";
+    };
+    expect = [
+      "example/demo"
+      "Example/Demo"
+    ];
+  };
+
+  # Neither route contains the other, or the scopes differ, so the Projects
+  # draw from different queues; a Project turned off draws from none.
+  issue-route-disjoint-builds = descriptionHolds "issue-route-disjoint-builds" (configurationOf2
+    (routeSide { route.label = "x"; })
+    (routeSide {
+      route.label = "y";
+    })
+  ) bothEnabled;
+
+  issue-route-other-scope-builds = descriptionHolds "issue-route-other-scope-builds" (configurationOf2
+    (routeSide { route.label = "x"; })
+    (routeSide {
+      scope = "example/other";
+      route.label = "x";
+    })
+  ) bothEnabled;
+
+  # Forgejo's host reads the same however its URL is spelled, and an unset one is
+  # the default host: the spellings are one instance and so one queue.
+  issue-route-same-instance-fails = routeClashFails {
+    name = "issue-route-same-instance-fails";
+    alpha = routeSide {
+      scope = "me/app";
+      forgejo = true;
+      baseURL = "https://Codeberg.org/";
+      route.label = "x";
+    };
+    beta = routeSide {
+      scope = "me/app";
+      forgejo = true;
+      route.label = "x";
+    };
+    expect = [
+      "on forgejo at https://Codeberg.org/ ('https://codeberg.org' for 'beta')"
+    ];
+  };
+
+  # A port the scheme defaults to names the same host as none.
+  issue-route-default-port-fails = routeClashFails {
+    name = "issue-route-default-port-fails";
+    alpha = routeSide {
+      scope = "me/app";
+      forgejo = true;
+      baseURL = "https://codeberg.org:443";
+      route.label = "x";
+    };
+    beta = routeSide {
+      scope = "me/app";
+      forgejo = true;
+      route.label = "x";
+    };
+    expect = [
+      "on forgejo at https://codeberg.org:443 ('https://codeberg.org' for 'beta')"
+    ];
+  };
+
+  # A trailing slash is ignored on a URL with no scheme too.
+  issue-route-schemeless-slash-fails = routeClashFails {
+    name = "issue-route-schemeless-slash-fails";
+    alpha = routeSide {
+      scope = "me/app";
+      forgejo = true;
+      baseURL = "codeberg.org/";
+      route.label = "x";
+    };
+    beta = routeSide {
+      scope = "me/app";
+      forgejo = true;
+      baseURL = "codeberg.org";
+      route.label = "x";
+    };
+    expect = [
+      "on forgejo at codeberg.org/ ('codeberg.org' for 'beta')"
+    ];
+  };
+
+  # Only the scheme and host fold: a path is case-sensitive, so a Forgejo served
+  # under two paths is two instances.
+  issue-route-other-path-builds = descriptionHolds "issue-route-other-path-builds" (configurationOf2
+    (routeSide {
+      scope = "me/app";
+      forgejo = true;
+      baseURL = "https://h.invalid/Git";
+    })
+    (routeSide {
+      scope = "me/app";
+      forgejo = true;
+      baseURL = "https://h.invalid/git";
+    })
+  ) bothEnabled;
+
+  # The same Jira project key on two sites is two queues.
+  issue-route-other-site-builds = descriptionHolds "issue-route-other-site-builds" (configurationOf2
+    (routeSide {
+      scope = "ENG";
+      jira = true;
+      baseURL = "https://a.example.invalid";
+    })
+    (routeSide {
+      scope = "ENG";
+      jira = true;
+      baseURL = "https://b.example.invalid";
+    })
+  ) bothEnabled;
+
+  issue-route-disabled-builds =
+    let
+      side = routeSide { route.label = "x"; };
+    in
+    descriptionHolds "issue-route-disabled-builds"
+      (configurationFlakeWith { beta.enabled = false; } {
+        alpha = side.consumer;
+        beta = side.consumer;
+      }).packages.${system}.default
+      [
+        ".projects.alpha.enabled == true"
+        ".projects.beta.enabled == false"
+      ];
 
   # An oci Project whose Consumer sets nixBuilderImage fails: it names an image
   # for the host's podman, though Katabatic forces builderFallback off and runs
