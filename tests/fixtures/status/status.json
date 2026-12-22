@@ -12,6 +12,9 @@
     "replacement": {
       "state": "failed",
       "why": "Permission denied (os error 13)"
+    },
+    "logRemoval": {
+      "days": 14
     }
   },
   "pool": {

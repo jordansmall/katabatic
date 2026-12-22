@@ -408,6 +408,8 @@ struct Build {
     check_interval: Option<u64>,
     /// The host's `appliedBuild.applyWait` in seconds, in place of 305.
     apply_wait: Option<u64>,
+    /// Enables the host's `logRemoval` with this many days, in place of leaving it disabled.
+    log_removal_days: Option<u64>,
     /// The late-merges run's environment, in place of recording to `late-merges-record.json`.
     sweep: Option<serde_json::Value>,
     /// The late-merges runs in turn, the last for every sweep after; in place of `sweep`.
@@ -494,6 +496,7 @@ impl Default for Build {
             sweep_interval: None,
             check_interval: None,
             apply_wait: None,
+            log_removal_days: None,
             sweep: None,
             sweep_runs: None,
             probe_time_limit: None,
@@ -764,7 +767,7 @@ impl Build {
                 "appliedBuild": { "applyWait": self.apply_wait.unwrap_or(305), "checkInterval": self.check_interval.unwrap_or(3) },
                 "extraVars": {},
                 "eventsRemoval": { "enable": false, "days": 120 },
-                "logRemoval": { "enable": false, "days": 60 },
+                "logRemoval": { "enable": self.log_removal_days.is_some(), "days": self.log_removal_days.unwrap_or(60) },
                 "dashboard": { "listenAddress": "127.0.0.1:8098" },
                 "child": { "abortWait": self.abort_wait, "leftoverCheckInterval": self.leftover_check_interval, "turnBound": self.turn_bound },
                 "gitConfig": git_config,
@@ -3674,6 +3677,25 @@ fn a_disabled_or_removed_projects_state_directory_is_still_there_after_a_new_con
         assert!(status.success(), "{label}: {status}");
         assert!(directory.is_dir(), "{label}: the state directory is gone");
         assert_eq!(fs::read(&stamp).unwrap(), before, "{label}");
+    }
+}
+
+#[test]
+fn the_status_file_shows_the_log_removal_days_when_enabled_and_null_when_not() {
+    for (days, shown) in [(Some(14), json!({ "days": 14 })), (None, Value::Null)] {
+        let mut run = Build {
+            log_removal_days: days,
+            ..Build::default()
+        }
+        .start("status-log-removal");
+        let status = run.wait_for_status("the first status", |s| s["katabatic"].is_object());
+        assert_eq!(
+            status["katabatic"].get("logRemoval"),
+            Some(&shown),
+            "{days:?}: {status}"
+        );
+        run.signal_program("TERM");
+        run.wait_for_exit(Duration::from_secs(10));
     }
 }
 

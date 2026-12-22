@@ -13,8 +13,8 @@ use katabatic::events::{
 };
 use katabatic::status::{
     self, Applied, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
-    LeftoverState, LeftoverStatus, OlderBuildChild, Pool, ProjectStatus, Replacement, Slot,
-    SlotState, StartingTurn, Status,
+    LeftoverState, LeftoverStatus, LogRemoval, OlderBuildChild, Pool, ProjectStatus, Replacement,
+    Slot, SlotState, StartingTurn, Status,
 };
 use katabatic::status_command;
 
@@ -478,6 +478,7 @@ fn sample_status() -> Status {
             replacement: Some(Replacement::Failed {
                 why: s("Permission denied (os error 13)"),
             }),
+            log_removal: Some(LogRemoval { days: 14 }),
         },
         pool: Pool {
             size: 3,
