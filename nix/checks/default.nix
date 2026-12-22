@@ -2716,6 +2716,63 @@ in
       touch $out
     '';
 
+  # A Consumer flake that sets forge.remoteURL to a value git reads as an
+  # option or a command transport fails: git gets the URL as a bare argument,
+  # so the host would run a command the Consumer named. The real Consumer is
+  # tried for the failure, and the message is matched in an eval-fails build,
+  # where there is no flake to import.
+  consumer-forge-remote-url =
+    let
+      refused =
+        label: url:
+        let
+          consumer = mkDemo { forge.remoteURL = url; };
+          export = consumer.legacyPackages.${system}.spindriftHarnessArguments;
+          published = export.drivers.${export.defaultDriver}.defaults.codeForgeRemoteURL;
+          evaluated =
+            builtins.tryEval
+              (configurationFlakeOf { demo = consumer; }).packages.${system}.default.drvPath;
+        in
+        assert published == url || throw "the Consumer flake did not export forge.remoteURL '${url}'";
+        assert
+          !evaluated.success
+          || throw "a Configuration whose Consumer sets forge.remoteURL to '${url}' evaluated";
+        evalFails {
+          name = "consumer-forge-remote-url-${label}-message";
+          configuration = ''
+            {
+              pool.size = 2;
+              runtime = "bwrap";
+              projects.myproj.flake = stubFlake // {
+                legacyPackages.${system}.spindriftHarnessArguments = {
+                  spindriftVersion = "${pinnedVersion}";
+                  defaultDriver = "${export.defaultDriver}";
+                  drivers.${export.defaultDriver} = {
+                    nixpkgs = nixpkgs;
+                    system = "${system}";
+                    driver = "${export.defaultDriver}";
+                    defaults.codeForgeRemoteURL = "${published}";
+                  };
+                };
+              };
+            }
+          '';
+          expect = [
+            "myproj"
+            "forge.remoteURL"
+            "runs only its own programs on the host"
+            "fix the Consumer flake and move its Pin"
+            "put the Pin back"
+            "disable the Project"
+          ];
+          once = [ "Ways through" ];
+        };
+    in
+    pkgs.linkFarm "consumer-forge-remote-url" {
+      option = refused "option" "--upload-pack=touch /tmp/pwned;";
+      transport = refused "transport" "ext::sh -c touch% /tmp/pwned";
+    };
+
   # An oci Project whose Consumer sets nixBuilderImage fails: it names an image
   # for the host's podman, though Katabatic forces builderFallback off and runs
   # none. The flake module never exports the key, so the export is written by
