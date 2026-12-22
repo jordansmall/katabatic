@@ -294,6 +294,65 @@ fn a_settled_complete_record_ends_the_child_with_that_outcome() {
 }
 
 #[test]
+fn a_child_released_after_its_claim_and_taken_up_reports_its_settle_and_end_once() {
+    let mut fx = Fixture::new("take-up");
+    let gate = fx.root.join("gate");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    fx.set_var("STAND_IN_REPORT_AFTER", &format!("{}\n", fixture_settled()));
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    let Message::Started {
+        start, child_log, ..
+    } = next(&first)
+    else {
+        panic!("expected Started first");
+    };
+    let Message::Claimed {
+        at: claimed_at,
+        pass_log,
+        ..
+    } = next(&first)
+    else {
+        panic!("expected Claimed second");
+    };
+    let pass_log = pass_log.expect("the fixture's Box has a pass log");
+
+    let released = stop.release().expect("a running Child can be released");
+    let (tx, second) = mpsc::channel();
+    let _taken = child::take_up(
+        &fx.project.name,
+        Child {
+            slot: 1,
+            kind: Kind::Work,
+            time_limit: Duration::from_secs(30),
+            abort_wait: child::ABORT_WAIT,
+        },
+        released,
+        tx,
+    )
+    .unwrap();
+    fs::write(&gate, "").unwrap();
+
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended from the new supervisor");
+    };
+    assert_eq!(end.issue.as_deref(), Some("4242"));
+    assert_eq!((end.start, end.claim), (start, Some(claimed_at)));
+    assert_eq!(end.child_log, child_log);
+    assert_eq!(end.pass_logs, vec![pass_log]);
+    assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Complete));
+    assert_eq!(
+        end.exit,
+        Exit::Exited {
+            code: Some(0),
+            signal: None
+        }
+    );
+    assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
 fn the_childs_stdout_and_stderr_are_in_the_file_started_named() {
     let mut fx = Fixture::new("log");
     fx.set_var("STAND_IN_STDOUT", "said on stdout\n");
