@@ -3690,3 +3690,145 @@ fn a_refused_probe_with_a_reset_beyond_the_ceiling_still_waits_for_the_reset() {
     assert_eq!(status.next_probe, Some(secs(3600)));
     assert_eq!(status.probe_interval, Some(secs(60)));
 }
+
+#[test]
+fn a_work_child_that_finds_nothing_leaves_no_work_child_started_on_the_old_reading() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)));
+
+    core.handle(Event::ChildFoundNothing {
+        child: first[0],
+        at: secs(10),
+    });
+    let actions = core.handle(Event::ChildEnded {
+        child: first[0],
+        at: secs(10),
+    });
+
+    assert_eq!(started(&actions), vec![]);
+}
+
+/// Starts one work Child, which finds nothing and exits at 10s, with the reading of 1s still holding Demand.
+fn core_with_work_spent() -> Core {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)));
+    core.handle(Event::ChildFoundNothing {
+        child: first[0],
+        at: secs(10),
+    });
+    core.handle(Event::ChildEnded {
+        child: first[0],
+        at: secs(10),
+    });
+    core
+}
+
+#[test]
+fn a_probe_taken_after_the_exit_that_shows_work_allows_work_children_again() {
+    let mut core = core_with_work_spent();
+
+    let actions = core.handle(reading("alpha", secs(70), 1));
+
+    assert_eq!(kinds(&actions), vec![Kind::Work]);
+}
+
+#[test]
+fn a_probe_taken_before_the_exit_and_delivered_after_it_does_not_allow_work_children() {
+    let mut core = core_with_work_spent();
+
+    let actions = core.handle(reading_seen(
+        "alpha",
+        secs(12),
+        secs(5),
+        Demand {
+            recover: 0,
+            research: 0,
+            work: 2,
+        },
+    ));
+
+    assert_eq!(started(&actions), vec![]);
+}
+
+#[test]
+fn a_new_configuration_does_not_allow_work_children_again() {
+    let mut core = core_with_work_spent();
+
+    let actions = core.handle(Event::Configured {
+        config: config(1, vec![project("alpha")]),
+        at: secs(20),
+    });
+
+    assert_eq!(started(&actions), vec![]);
+}
+
+#[test]
+fn an_empty_recover_start_stops_recover_children_and_leaves_research_and_work_alone() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let demand = Demand {
+        recover: 2,
+        research: 1,
+        work: 1,
+    };
+    let recover = core.handle(reading_of("alpha", secs(1), demand));
+    assert_eq!(kinds(&recover), vec![Kind::Recover]);
+    core.handle(Event::ChildFoundNothing {
+        child: started(&recover)[0],
+        at: secs(5),
+    });
+
+    let actions = core.handle(Event::ChildEnded {
+        child: started(&recover)[0],
+        at: secs(5),
+    });
+    assert_eq!(kinds(&actions), vec![Kind::Research]);
+
+    core.handle(Event::ChildClaimed {
+        child: started(&actions)[0],
+        at: secs(6),
+    });
+    let actions = core.handle(Event::ChildEnded {
+        child: started(&actions)[0],
+        at: secs(7),
+    });
+    assert_eq!(kinds(&actions), vec![Kind::Work]);
+}
+
+#[test]
+fn a_work_child_that_finds_nothing_leaves_research_children_starting() {
+    let mut core = core_with_work_spent();
+
+    let actions = core.handle(reading_seen(
+        "alpha",
+        secs(12),
+        secs(5),
+        Demand {
+            recover: 0,
+            research: 1,
+            work: 1,
+        },
+    ));
+
+    assert_eq!(kinds(&actions), vec![Kind::Research]);
+}
+
+#[test]
+fn a_claim_after_a_found_nothing_report_keeps_the_kind_open() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)));
+    core.handle(Event::ChildFoundNothing {
+        child: first[0],
+        at: secs(10),
+    });
+    core.handle(Event::ChildClaimed {
+        child: first[0],
+        at: secs(11),
+    });
+
+    let actions = core.handle(Event::ChildEnded {
+        child: first[0],
+        at: secs(12),
+    });
+
+    assert_eq!(kinds(&actions), vec![Kind::Work]);
+}

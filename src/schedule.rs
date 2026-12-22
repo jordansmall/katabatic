@@ -173,6 +173,12 @@ pub enum Event {
         outcome: RecoverOutcome,
         at: Duration,
     },
+    /// A Child exited without a claim, having found nothing to do or nothing dispatchable. The
+    /// edge sends it just before `ChildEnded`.
+    ChildFoundNothing {
+        child: ChildId,
+        at: Duration,
+    },
     ChildEnded {
         child: ChildId,
         at: Duration,
@@ -281,6 +287,9 @@ struct ProjectState {
     /// longer.
     idle_ceiling: Option<Duration>,
     stranded: BTreeSet<(String, Kind)>,
+    /// Kinds whose latest Child found nothing, with its exit time. Only a reading that
+    /// began after the exit and shows Demand for the kind lifts one.
+    spent: BTreeMap<Kind, Duration>,
 }
 
 impl ProjectState {
@@ -309,6 +318,8 @@ struct Child {
     started_at: Duration,
     claimed_at: Option<Duration>,
     ended_at: Option<Duration>,
+    /// Set by `ChildFoundNothing`, consumed by the first `ChildEnded`.
+    found_nothing: bool,
 }
 
 pub struct Core {
@@ -463,6 +474,7 @@ impl Core {
                 state.research = demand.research;
                 state.work = demand.work;
                 state.read_at = seen;
+                state.spent.retain(|_, exit| seen <= *exit);
                 state.next_probe = Some(next);
                 // An ended Child no reading from here on can count is spent;
                 // other Projects' latest readings may be older than this one.
@@ -589,6 +601,7 @@ impl Core {
                     // A claim delivered late may still be stamped before the end.
                     if c.ended_at.is_none_or(|ended| at <= ended) {
                         c.claimed_at.get_or_insert(at);
+                        c.found_nothing = false;
                     }
                 }
                 self.fill_all(at)
@@ -611,6 +624,12 @@ impl Core {
                     _ => Vec::new(),
                 }
             }
+            Event::ChildFoundNothing { child, .. } => {
+                if let Some(c) = self.children.iter_mut().find(|c| c.id == child) {
+                    c.found_nothing = c.claimed_at.is_none();
+                }
+                Vec::new()
+            }
             Event::ChildEnded { child, at } => {
                 let Some(c) = self.children.iter_mut().find(|c| c.id == child) else {
                     return Vec::new();
@@ -619,6 +638,11 @@ impl Core {
                 let first_end = c.ended_at.is_none();
                 c.ended_at.get_or_insert(at);
                 let project = c.project.clone();
+                let spent_kind =
+                    (first_end && std::mem::take(&mut c.found_nothing)).then_some(c.kind);
+                if let Some((kind, state)) = spent_kind.zip(self.projects.get_mut(&project)) {
+                    state.spent.insert(kind, at);
+                }
                 if self.starting == Some(child) {
                     self.starting = None;
                 }
@@ -847,11 +871,22 @@ impl Core {
                 .iter()
                 .any(|c| c.project == project && c.kind == kind && c.ended_at.is_none())
         };
-        if !running(Kind::Recover) && self.remaining(project, Kind::Recover) > 0 {
+        let spent = |kind| {
+            self.projects
+                .get(project)
+                .is_some_and(|state| state.spent.contains_key(&kind))
+        };
+        if !spent(Kind::Recover)
+            && !running(Kind::Recover)
+            && self.remaining(project, Kind::Recover) > 0
+        {
             Some(Kind::Recover)
-        } else if !running(Kind::Research) && self.remaining(project, Kind::Research) > 0 {
+        } else if !spent(Kind::Research)
+            && !running(Kind::Research)
+            && self.remaining(project, Kind::Research) > 0
+        {
             Some(Kind::Research)
-        } else if self.remaining(project, Kind::Work) > 0 {
+        } else if !spent(Kind::Work) && self.remaining(project, Kind::Work) > 0 {
             Some(Kind::Work)
         } else {
             None
@@ -898,6 +933,7 @@ impl Core {
             started_at: at,
             claimed_at: None,
             ended_at: None,
+            found_nothing: false,
         });
         let mut actions = vec![
             Action::StartChild {
