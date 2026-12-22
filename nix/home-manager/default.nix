@@ -1,6 +1,7 @@
-# Runs Katabatic as a systemd user unit. The unit goes through the Applied-build
-# link under the State root, so this module names no Katabatic package and no
-# build of a Configuration flake: switching home-manager never Applies anything.
+# Runs Katabatic as a systemd user unit on Linux and a launchd user agent on
+# macOS. Both go through the Applied-build link under the State root, so this
+# module names no Katabatic package and no build of a Configuration flake:
+# switching home-manager never Applies anything.
 {
   config,
   lib,
@@ -27,7 +28,7 @@ in
         The State root: where Katabatic keeps its state and the Applied-build
         link. It is always passed to the program explicitly. It must be an
         absolute path without `"`, `\`, `$` or a line break, which systemd
-        would read in `ExecStart`.
+        would read in `ExecStart`; the rule applies on macOS too.
 
         The module puts no program on the search path. Apply a build with
         `<build>/bin/katabatic apply <build> --state-root <state root>`, and
