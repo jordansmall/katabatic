@@ -2716,6 +2716,69 @@ in
       touch $out
     '';
 
+  # An oci Project whose Consumer sets nixBuilderImage fails: it names an image
+  # for the host's podman, though Katabatic forces builderFallback off and runs
+  # none. The flake module never exports the key, so the export is written by
+  # hand. A bwrap Project keeps the Runtime fit refusal, which says the
+  # Runtime does not honour it.
+  consumer-nix-builder-image =
+    let
+      projectOn = runtime: ''
+        projects.myproj = {
+          runtime = "${runtime}";
+          flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "${pinnedVersion}";
+              defaultDriver = "claude";
+              drivers.claude = {
+                inherit nixpkgs;
+                system = "${system}";
+                nixBuilderImage = "registry.example/builder:1";
+              };
+            };
+          };
+        };
+      '';
+      onOci = evalFails {
+        name = "consumer-nix-builder-image-oci-message";
+        configuration = ''
+          {
+            pool.size = 2;
+            runtime = "bwrap";
+            ${projectOn "podman"}
+          }
+        '';
+        expect = [
+          "myproj"
+          "nixBuilderImage"
+          "a builder image the Consumer named for the host's podman"
+          "runs only its own programs on the host"
+          "fix the Consumer flake and move its Pin"
+          "put the Pin back"
+          "disable the Project"
+        ];
+        once = [ "Ways through" ];
+      };
+      onBwrap = evalFails {
+        name = "consumer-nix-builder-image-bwrap-message";
+        configuration = ''
+          {
+            pool.size = 2;
+            runtime = "bwrap";
+            ${projectOn "bwrap"}
+          }
+        '';
+        expect = [
+          "myproj"
+          "nixBuilderImage"
+          "does not honour"
+          "give the Project its own Runtime"
+        ];
+        once = [ "Ways through" ];
+      };
+    in
+    pkgs.linkFarm "consumer-nix-builder-image" { inherit onOci onBwrap; };
+
   # A setting the Project's Runtime would silently ignore fails the build.
   # The real Consumer is tried for the failure, and the message is matched in
   # an eval-fails build, where there is no flake to import.
