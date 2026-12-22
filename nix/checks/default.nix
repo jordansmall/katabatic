@@ -105,6 +105,24 @@ let
       };
     };
 
+  # Spindrift's module only publishes its own version, so a Consumer on a
+  # newer release of the series is the real export with its version replaced.
+  newerInSeriesConsumer =
+    let
+      consumer = mkDemo { };
+      export = consumer.legacyPackages.${system}.spindriftHarnessArguments;
+    in
+    consumer
+    // {
+      legacyPackages = consumer.legacyPackages // {
+        ${system} = consumer.legacyPackages.${system} // {
+          spindriftHarnessArguments = export // {
+            spindriftVersion = "0.40.1";
+          };
+        };
+      };
+    };
+
   # A Project's name is an arbitrary attribute name, so it reaches the build
   # script with a space and shell syntax in it.
   awkwardName = "my app $(touch pwned)";
@@ -2096,6 +2114,29 @@ in
             exit 1
           }
         done
+        touch $out
+      '';
+
+  # Projects need not move in lockstep: a Consumer newer than Katabatic within
+  # the series builds, and the description shows both versions.
+  newer-spindrift-in-series-builds =
+    pkgs.runCommand "newer-spindrift-in-series-builds"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        newer = configurationOf newerInSeriesConsumer;
+      }
+      ''
+        d=$newer/description.json
+        jq -e '.projects.demo.consumerSpindriftVersion == "0.40.1"' "$d" >/dev/null || {
+          echo "description.json: the Project does not show its own spindrift version" >&2
+          jq .projects.demo "$d" >&2
+          exit 1
+        }
+        jq -e '.projects.demo.spindriftVersion == "0.40.0" and .spindriftVersion == "0.40.0"' "$d" >/dev/null || {
+          echo "description.json: Katabatic's spindrift version is missing or changed" >&2
+          jq '{spindriftVersion, project: .projects.demo.spindriftVersion}' "$d" >&2
+          exit 1
+        }
         touch $out
       '';
 
