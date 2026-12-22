@@ -2,9 +2,11 @@ use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
-use katabatic::{child_record, description, gc_root, lock, program, state_root, status_command};
+use katabatic::{
+    child_record, description, events, gc_root, lock, program, state_root, status, status_command,
+};
 
 const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> run [--state-root <dir>]\n       \
@@ -211,6 +213,7 @@ fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
         ));
     };
     self_check(&build, &root)?;
+    let wait = apply_wait(&build);
     std::fs::create_dir_all(&root)
         .map_err(|e| format!("cannot create the State root {}: {e}", root.display()))?;
     // Through the link itself: its target may be relative to the State root.
@@ -224,6 +227,12 @@ fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
         move_link(&root, &build)?;
     }
     let link = root.join(state_root::APPLIED);
+    // The link's own mtime, the same clock as `applied.at`: `now` may fall in an earlier second.
+    let moved_since = whole_seconds(
+        std::fs::symlink_metadata(&link)
+            .and_then(|meta| meta.modified())
+            .unwrap_or_else(|_| SystemTime::now()),
+    );
     // Even when the link already names the build: an earlier Apply may have moved it and then
     // failed to register, and registering again is harmless.
     if gc_root::in_store(&build) {
@@ -258,11 +267,14 @@ fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
         )
     })?;
     match running {
-        None => println!(
-            "Applied {} at {}; nothing is running: the next start runs it",
-            build.display(),
-            root.display()
-        ),
+        None => {
+            println!(
+                "Applied {} at {}; nothing is running: the next start runs it",
+                build.display(),
+                root.display()
+            );
+            return Ok(());
+        }
         Some(0) => println!(
             "Applied {} at {}; Katabatic is running in a process outside this PID namespace",
             build.display(),
@@ -274,7 +286,102 @@ fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
             root.display()
         ),
     }
-    Ok(())
+    wait_for_replacement(&root, &build, moved_since, wait)
+}
+
+fn whole_seconds(time: SystemTime) -> SystemTime {
+    let since_epoch = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    SystemTime::UNIX_EPOCH + Duration::from_secs(since_epoch.as_secs())
+}
+
+/// The build's `appliedBuild.applyWait`, read from its description alone: the strict reader is
+/// for a build's own run, and a build from before the option, which Apply must still be able to
+/// go back to, has no such key.
+fn apply_wait(build: &Path) -> Duration {
+    const DEFAULT: Duration = Duration::from_secs(300);
+    std::fs::read(build.join("description.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|description| {
+            description
+                .pointer("/host/appliedBuild/applyWait")?
+                .as_u64()
+        })
+        .filter(|seconds| *seconds > 0)
+        .map_or(DEFAULT, Duration::from_secs)
+}
+
+/// Reads the status file until the running Katabatic is `build`, its replacement has failed, or
+/// `bound` has passed. Only a status whose `applied` names `build` since `moved_since` counts, so
+/// a file left by an earlier program, or a failure of an earlier Apply of the same build, is not
+/// taken for an answer to this move. The link has moved whichever way this ends.
+fn wait_for_replacement(
+    root: &Path,
+    build: &Path,
+    moved_since: SystemTime,
+    bound: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + bound;
+    let mut said_waiting = false;
+    loop {
+        let status = std::fs::read_to_string(root.join(status::FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+        // A file that is missing or does not parse is only not there yet.
+        if let Some(status) = status
+            .as_ref()
+            .filter(|status| about_this_move(&status["katabatic"], build, moved_since))
+        {
+            let katabatic = &status["katabatic"];
+            if katabatic["build"].as_str().map(Path::new) == Some(build) {
+                println!(
+                    "Katabatic is now running {}: the replacement is confirmed",
+                    build.display()
+                );
+                return Ok(());
+            }
+            if katabatic["replacement"]["state"] == "failed" {
+                return Err(format!(
+                    "the replacement failed ({}); the Applied link has moved and {} stays the \
+                     Applied build",
+                    katabatic["replacement"]["why"]
+                        .as_str()
+                        .unwrap_or("no reason given"),
+                    build.display()
+                ));
+            }
+            if !said_waiting && katabatic["replacement"]["state"] == "waiting-for-turn" {
+                said_waiting = true;
+                let holder = status["pool"]["startingTurn"]["child"]
+                    .as_u64()
+                    .map(|child| format!(" held by Child {child}"))
+                    .unwrap_or_default();
+                println!(
+                    "Katabatic is waiting for the starting turn{holder} before it replaces itself"
+                );
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the Applied link has moved and {} stays the Applied build, but the replacement \
+                 is not yet confirmed after {} seconds",
+                build.display(),
+                bound.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn about_this_move(katabatic: &serde_json::Value, build: &Path, moved_since: SystemTime) -> bool {
+    let applied = &katabatic["applied"];
+    applied["build"].as_str().map(Path::new) == Some(build)
+        && applied["at"]
+            .as_str()
+            .and_then(events::parse_rfc3339)
+            .is_some_and(|at| at >= moved_since)
 }
 
 /// Points the State root's link at `build`. The new link is made beside the old one and renamed
