@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
-use crate::events::{HeldCause, rfc3339};
+use crate::events::{BlockedIssue, HeldCause, rfc3339};
 
 pub const SCHEMA: u64 = 1;
 
@@ -93,6 +93,10 @@ pub struct ProjectStatus {
     pub running: u64,
     /// Keyed by kind name: `recover`, `research` or `work`.
     pub demand: BTreeMap<String, DemandReading>,
+    /// The External blocker list as it now stands, in the shape the event writes it.
+    pub external_blockers: Vec<BlockedIssue>,
+    /// Issues held by a blocker on the Project's own route; counted, not listed.
+    pub held_on_route: u64,
     /// `None` for a disabled Project, which the configuration says nothing more of.
     pub pin: Option<String>,
     pub spindrift_version: Option<String>,

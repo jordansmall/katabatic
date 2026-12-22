@@ -79,7 +79,9 @@
           }
         },
         "enabled": true,
+        "externalBlockers": [],
         "held": [],
+        "heldOnRoute": 0,
         "name": "demo",
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": false,
@@ -105,6 +107,7 @@
           }
         },
         "enabled": true,
+        "externalBlockers": [],
         "held": [
           {
             "cause": "credentials",
@@ -124,6 +127,7 @@
             ]
           }
         ],
+        "heldOnRoute": 0,
         "name": "locked",
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": true,
@@ -133,7 +137,9 @@
       {
         "demand": {},
         "enabled": false,
+        "externalBlockers": [],
         "held": [],
+        "heldOnRoute": 0,
         "name": "quiet",
         "pin": null,
         "probeFailed": false,

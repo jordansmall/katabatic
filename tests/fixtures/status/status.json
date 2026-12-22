@@ -80,6 +80,8 @@
           "failed": false
         }
       },
+      "externalBlockers": [],
+      "heldOnRoute": 0,
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "spindriftVersion": "1.4.2"
     },
@@ -124,6 +126,8 @@
           "failed": true
         }
       },
+      "externalBlockers": [],
+      "heldOnRoute": 0,
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "spindriftVersion": "1.4.2"
     },
@@ -134,6 +138,8 @@
       "probeFailed": false,
       "running": 0,
       "demand": {},
+      "externalBlockers": [],
+      "heldOnRoute": 0,
       "pin": null,
       "spindriftVersion": null
     }

@@ -83,6 +83,9 @@ struct Edge {
     /// Each Project's latest External blocker list; absent means empty, so a first empty reading
     /// writes nothing. External blockers changed is written only when a reading differs from this.
     blockers: HashMap<String, Vec<events::BlockedIssue>>,
+    /// Each Project's latest count of issues held by a blocker on its own route, absent before
+    /// the first reading. Only the status file shows it, so a change writes no event.
+    held_on_route: HashMap<String, u64>,
     /// When each Project's latest probe began, and whether it has since yielded no reading.
     /// Absent before the Project's first ask.
     asks: HashMap<String, (SystemTime, bool)>,
@@ -174,6 +177,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         refused: HashSet::new(),
         demand: HashMap::new(),
         blockers: HashMap::new(),
+        held_on_route: HashMap::new(),
         asks: HashMap::new(),
         state_root,
         spindrift_version: description.spindrift_version.clone(),
@@ -335,6 +339,7 @@ impl Edge {
                 recover,
                 in_progress,
                 held,
+                held_on_route,
                 ..
             }) => {
                 let seen = self.probe_began.remove(&project).unwrap_or(at);
@@ -386,6 +391,7 @@ impl Edge {
                         error: h.error.as_deref().map(launcher_text),
                     })
                     .collect();
+                self.held_on_route.insert(project.clone(), held_on_route);
                 if self.blockers.get(&project).map_or(&[][..], Vec::as_slice) != blocked {
                     self.emit(&events::Event::ExternalBlockersChanged {
                         project: project.clone(),
@@ -950,6 +956,8 @@ impl Edge {
                         probe_failed: self.failing.contains(name),
                         running: running as u64,
                         demand: self.demand_readings(name),
+                        external_blockers: self.blockers.get(name).cloned().unwrap_or_default(),
+                        held_on_route: self.held_on_route.get(name).copied().unwrap_or(0),
                         pin: build.map(|b| b.pin.clone()),
                         spindrift_version: build.map(|b| b.spindrift_version.clone()),
                     }
