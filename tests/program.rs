@@ -183,7 +183,17 @@ impl Run {
 
     /// Polls the log until `done` holds of it, for a bounded time.
     fn wait_for(&mut self, what: &str, done: impl Fn(&[String]) -> bool) -> Vec<String> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        self.wait_for_within(what, Duration::from_secs(10), done)
+    }
+
+    /// As `wait_for`, for a wait that spans enough one-second probe intervals to crowd ten seconds.
+    fn wait_for_within(
+        &mut self,
+        what: &str,
+        within: Duration,
+        done: impl Fn(&[String]) -> bool,
+    ) -> Vec<String> {
+        let deadline = Instant::now() + within;
         loop {
             let log = self.log();
             if done(&log) {
@@ -1608,7 +1618,9 @@ fn an_external_blockers_changed_event_is_written_only_when_the_held_list_differs
 
     // A seventh start means the first five readings were handled; the sixth repeats the fifth, so
     // it writes nothing either way.
-    run.wait_for("a seventh probe", |log| count(log, "start demand") >= 7);
+    run.wait_for_within("a seventh probe", Duration::from_secs(20), |log| {
+        count(log, "start demand") >= 7
+    });
     let events = run.events_named("external-blockers-changed");
     let issues: Vec<&serde_json::Value> = events
         .iter()
@@ -1809,7 +1821,9 @@ fn an_answer_after_a_refusal_in_a_failing_period_still_reports_the_recovery() {
     .start("probe-failed-refused-answered");
 
     // Past another probe interval, so a late extra line would be seen.
-    run.wait_for("a ninth probe", |log| count(log, "start demand") >= 9);
+    run.wait_for_within("a ninth probe", Duration::from_secs(20), |log| {
+        count(log, "start demand") >= 9
+    });
     let names: Vec<String> = run
         .events()
         .iter()
