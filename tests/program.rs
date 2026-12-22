@@ -1315,12 +1315,13 @@ fn an_external_blockers_changed_event_is_written_only_when_the_held_list_differs
     };
     let one = r#"[{"issue":"7","blocker":"other/repo#5","state":"open"}]"#;
     let two = r#"[{"issue":"7","blocker":"other/repo#5","state":"open"},{"issue":"8","blocker":"other/repo#6","state":"unreadable","error":"tracker said no"}]"#;
+    let two_reversed = r#"[{"issue":"8","blocker":"other/repo#6","state":"unreadable","error":"tracker said no"},{"issue":"7","blocker":"other/repo#5","state":"open"}]"#;
     let mut run = Build {
         probe_runs: Some(json!([
             reading("[]"),
             reading(one),
-            reading(one),
             reading(two),
+            reading(two_reversed),
             reading("[]"),
             reading("[]")
         ])),
@@ -1328,8 +1329,9 @@ fn an_external_blockers_changed_event_is_written_only_when_the_held_list_differs
     }
     .start("blockers-gated");
 
-    // The sixth probe repeats the fifth reading, so nothing more is due after it.
-    run.wait_for("a sixth probe", |log| count(log, "start demand") >= 6);
+    // A seventh start means the first five readings were handled; the sixth repeats the fifth, so
+    // it writes nothing either way.
+    run.wait_for("a seventh probe", |log| count(log, "start demand") >= 7);
     let events = run.events_named("external-blockers-changed");
     let issues: Vec<&serde_json::Value> = events
         .iter()
@@ -1396,6 +1398,41 @@ fn the_status_file_shows_the_external_blockers_as_they_stand_and_the_count_held_
     }
     // The on-route count alone moved the status, not the event.
     assert_eq!(run.events_named("external-blockers-changed").len(), 3);
+}
+
+#[test]
+fn an_external_blocker_names_the_configured_project_that_owns_it_when_one_does() {
+    let held = json!([
+        {"issue":"7","blocker":"example/other#7","state":"open"},
+        {"issue":"8","blocker":"example/nobody#3","state":"open"},
+        {"issue":"9","blocker":"example/nobody#4","state":"unreadable","error":"tracker said no"}
+    ]);
+    let answer = format!(
+        r#"{{"v":1,"kinds":{{"work":{{"ready":0,"held":{held}}},"research":{{"ready":0}},"recover":{{"ready":0}}}},"error":null}}"#
+    );
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{answer}\n") })),
+        second_project: Some("other"),
+        ..Build::default()
+    }
+    .start("blocker-owner");
+
+    let expected = json!([
+        {"issue":"7","blocker":"example/other#7","state":"open","project":"other"},
+        {"issue":"8","blocker":"example/nobody#3","state":"open"},
+        {"issue":"9","blocker":"example/nobody#4","state":"unreadable","error":"tracker said no"}
+    ]);
+    let status = run.wait_for_status("the owned blocker", |s| {
+        s["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "demo" && p["externalBlockers"] == expected)
+    });
+    let events = run.events_named("external-blockers-changed");
+    let demo: Vec<&serde_json::Value> = events.iter().filter(|e| e["project"] == "demo").collect();
+    assert_eq!(demo.len(), 1, "{events:?}");
+    assert_eq!(demo[0]["issues"], expected, "{status}");
 }
 
 #[test]

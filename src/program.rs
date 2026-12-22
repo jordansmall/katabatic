@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::child::{self, Child, Message, Stop};
-use crate::demand::{BlockerState, Cause, Probe, Prober, Reading};
+use crate::demand::{BlockerState, Cause, Held, Probe, Prober, Reading};
 use crate::description::Description;
 use crate::events::{self, Writer, rfc3339};
 use crate::launch::{Host, Project};
@@ -83,6 +83,9 @@ struct Edge {
     /// Each Project's latest External blocker list; absent means empty, so a first empty reading
     /// writes nothing. External blockers changed is written only when a reading differs from this.
     blockers: HashMap<String, Vec<events::BlockedIssue>>,
+    /// Every enabled Project's name, tracker, scope and route, which a blocker reference is
+    /// matched against.
+    owners: Vec<Owner>,
     /// Each Project's latest count of issues held by a blocker on its own route, absent before
     /// the first reading. Only the status file shows it, so a change writes no event.
     held_on_route: HashMap<String, u64>,
@@ -111,6 +114,69 @@ struct Live {
     issue: Option<String>,
     started: SystemTime,
     claimed: Option<SystemTime>,
+}
+
+/// An enabled Project as far as naming a blocker's owner needs it. The description keeps a
+/// disabled Project by name alone, so a disabled owner cannot be recognised.
+struct Owner {
+    name: String,
+    tracker: String,
+    scope: String,
+    route: String,
+}
+
+/// The held list as written to the event and the status. Sorted by issue then blocker as text (so
+/// `10` comes before `7`), so a probe that lists the same set in another order is not a change.
+fn blocked_issues(owners: &[Owner], project: &str, held: Vec<Held>) -> Vec<events::BlockedIssue> {
+    let mut blocked: Vec<events::BlockedIssue> = held
+        .into_iter()
+        .map(|h| events::BlockedIssue {
+            project: owning_project(owners, project, &h.blocker),
+            issue: launcher_text(&h.issue),
+            blocker: launcher_text(&h.blocker),
+            state: match h.state {
+                BlockerState::Open => "open",
+                BlockerState::Unreadable => "unreadable",
+            }
+            .into(),
+            error: h.error.as_deref().map(launcher_text),
+        })
+        .collect();
+    blocked.sort_by(|a, b| (&a.issue, &a.blocker).cmp(&(&b.issue, &b.blocker)));
+    blocked
+}
+
+/// The Project a blocker reference points at. A reference carries no labels, so only a Project
+/// whose route is its whole scope is certain to hold the issue; one with a narrower route is
+/// never named. The holder is never named as the owner of its own External blocker. A reference
+/// is `owner/repo#N`, `#N`, a bare number, or a Jira key `KEY-N`; any other form names nobody.
+/// Scopes compare without letter case, as GitHub and Jira compare them.
+fn owning_project(owners: &[Owner], holder: &str, blocker: &str) -> Option<String> {
+    if blocker.contains("://") {
+        return None;
+    }
+    let held_by = owners.iter().find(|o| o.name == holder)?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let scope = match blocker.rsplit_once('#') {
+        Some((repo, n)) if digits(n) && repo.is_empty() => held_by.scope.as_str(),
+        Some((repo, n)) if digits(n) && repo.contains('/') => repo,
+        Some(_) => return None,
+        None if digits(blocker) => held_by.scope.as_str(),
+        None => match blocker.rsplit_once('-') {
+            Some((key, n)) if digits(n) && !key.is_empty() => key,
+            _ => return None,
+        },
+    };
+    let mut candidates = owners.iter().filter(|o| {
+        o.tracker == held_by.tracker
+            && o.scope.eq_ignore_ascii_case(scope)
+            && o.route.is_empty()
+            && o.name != holder
+    });
+    match (candidates.next(), candidates.next()) {
+        (Some(only), None) => Some(only.name.clone()),
+        _ => None,
+    }
 }
 
 /// A Project's pin and the spindrift version it runs.
@@ -177,6 +243,16 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         refused: HashSet::new(),
         demand: HashMap::new(),
         blockers: HashMap::new(),
+        owners: description
+            .projects
+            .iter()
+            .map(|p| Owner {
+                name: p.name.clone(),
+                tracker: p.issue_tracker.name.clone(),
+                scope: p.issue_tracker.scope.clone(),
+                route: p.issue_tracker.route.clone(),
+            })
+            .collect(),
         held_on_route: HashMap::new(),
         asks: HashMap::new(),
         state_root,
@@ -378,19 +454,7 @@ impl Edge {
                         recover,
                     });
                 }
-                let blocked: Vec<events::BlockedIssue> = held
-                    .into_iter()
-                    .map(|h| events::BlockedIssue {
-                        issue: h.issue,
-                        blocker: h.blocker,
-                        state: match h.state {
-                            BlockerState::Open => "open",
-                            BlockerState::Unreadable => "unreadable",
-                        }
-                        .into(),
-                        error: h.error.as_deref().map(launcher_text),
-                    })
-                    .collect();
+                let blocked = blocked_issues(&self.owners, &project, held);
                 self.held_on_route.insert(project.clone(), held_on_route);
                 if self.blockers.get(&project).map_or(&[][..], Vec::as_slice) != blocked {
                     self.emit(&events::Event::ExternalBlockersChanged {
@@ -1396,6 +1460,166 @@ mod tests {
             on_core_clock(now - Duration::from_secs(1), Duration::from_secs(7), now),
             None
         );
+    }
+
+    fn owner(name: &str, scope: &str) -> Owner {
+        owner_on(name, scope, "")
+    }
+
+    fn owner_on(name: &str, scope: &str, route: &str) -> Owner {
+        Owner {
+            name: name.into(),
+            tracker: "github".into(),
+            scope: scope.into(),
+            route: route.into(),
+        }
+    }
+
+    #[test]
+    fn a_project_with_a_narrower_route_is_never_named() {
+        let owners = [
+            owner_on("a", "example/shared", "label=a"),
+            owner_on("b", "example/shared", "label=b"),
+        ];
+        assert_eq!(owning_project(&owners, "a", "12"), None);
+    }
+
+    #[test]
+    fn a_same_repo_short_reference_is_the_holders_own_scope() {
+        let owners = [
+            owner_on("api", "example/app", "label=api"),
+            owner("all", "example/app"),
+        ];
+        assert_eq!(owning_project(&owners, "api", "#9"), Some("all".into()));
+        assert_eq!(owning_project(&owners, "api", "#"), None);
+        assert_eq!(owning_project(&owners, "api", "#x"), None);
+    }
+
+    #[test]
+    fn a_jira_key_is_owned_by_the_one_other_project_on_its_key_prefix() {
+        let jira = |name: &str, scope: &str, route: &str| Owner {
+            name: name.into(),
+            tracker: "jira".into(),
+            scope: scope.into(),
+            route: route.into(),
+        };
+        let owners = [
+            jira("billing", "ENG", "component=billing"),
+            jira("eng", "ENG", ""),
+            jira("ops", "OPS", ""),
+        ];
+        assert_eq!(
+            owning_project(&owners, "billing", "OPS-5"),
+            Some("ops".into())
+        );
+        assert_eq!(
+            owning_project(&owners, "billing", "ENG-12"),
+            Some("eng".into())
+        );
+        assert_eq!(owning_project(&owners, "billing", "OPS-"), None);
+        assert_eq!(owning_project(&owners, "billing", "-5"), None);
+        assert_eq!(owning_project(&owners, "billing", "OPS-x"), None);
+    }
+
+    #[test]
+    fn an_unrecognised_reference_names_no_project() {
+        let owners = [
+            owner_on("a", "example/app", "label=a"),
+            owner("b", "example/app"),
+        ];
+        assert_eq!(owning_project(&owners, "a", "9"), Some("b".into()));
+        assert_eq!(owning_project(&owners, "a", "ENG"), None);
+        assert_eq!(owning_project(&owners, "a", "foo#9"), None);
+        assert_eq!(owning_project(&owners, "a", "example/app#x"), None);
+    }
+
+    #[test]
+    fn a_same_tracker_blocker_is_owned_by_the_one_other_project_sharing_the_scope() {
+        let owners = [
+            owner("a", "example/shared"),
+            owner("b", "example/shared"),
+            owner("c", "example/elsewhere"),
+        ];
+        assert_eq!(owning_project(&owners, "a", "12"), Some("b".into()));
+    }
+
+    #[test]
+    fn a_blocker_two_other_projects_could_own_names_neither() {
+        let owners = [
+            owner("a", "example/shared"),
+            owner("b", "example/shared"),
+            owner("c", "example/shared"),
+        ];
+        assert_eq!(owning_project(&owners, "a", "12"), None);
+        let owners = [
+            owner("a", "example/a"),
+            owner("b", "example/b"),
+            owner("c", "example/b"),
+        ];
+        assert_eq!(owning_project(&owners, "a", "example/b#4"), None);
+    }
+
+    #[test]
+    fn a_reference_into_the_holders_own_scope_names_no_project() {
+        let owners = [owner("a", "example/a"), owner("b", "example/b")];
+        assert_eq!(owning_project(&owners, "a", "example/a#9"), None);
+    }
+
+    #[test]
+    fn a_whole_scope_project_in_another_scope_is_named() {
+        let owners = [
+            owner_on("a", "example/a", "label=a"),
+            owner("b", "example/b"),
+        ];
+        assert_eq!(
+            owning_project(&owners, "a", "example/b#4"),
+            Some("b".into())
+        );
+    }
+
+    #[test]
+    fn a_scope_in_another_letter_case_is_the_same_scope() {
+        let owners = [
+            owner_on("a", "example/a", "label=a"),
+            owner("b", "example/b"),
+        ];
+        assert_eq!(
+            owning_project(&owners, "a", "Example/B#4"),
+            Some("b".into())
+        );
+    }
+
+    #[test]
+    fn a_blocker_on_another_host_is_owned_by_no_project() {
+        let owners = [owner("a", "example/a"), owner("b", "example/b")];
+        assert_eq!(
+            owning_project(&owners, "a", "https://git.example/example/b#4"),
+            None
+        );
+    }
+
+    fn held(issue: &str, blocker: &str) -> Held {
+        Held {
+            issue: issue.into(),
+            blocker: blocker.into(),
+            state: BlockerState::Open,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn a_blocker_and_an_issue_from_the_launcher_are_escaped_and_clipped() {
+        let long = "x".repeat(10_000);
+        let blocked = blocked_issues(&[], "demo", vec![held(&long, "other/repo#5\u{202e}")]);
+        assert_eq!(blocked[0].blocker, r"other/repo#5\u{202e}");
+        assert!(blocked[0].issue.len() < long.len());
+    }
+
+    #[test]
+    fn the_held_list_is_in_issue_order_whatever_order_the_probe_gave() {
+        let forward = blocked_issues(&[], "demo", vec![held("7", "o/r#5"), held("8", "o/r#6")]);
+        let reversed = blocked_issues(&[], "demo", vec![held("8", "o/r#6"), held("7", "o/r#5")]);
+        assert_eq!(forward, reversed);
     }
 
     fn json_of(event: &events::Event) -> String {
