@@ -286,6 +286,9 @@ struct Build {
     /// and log (`Run::log_of`). Its probes report one ready work issue and nothing untraced, and
     /// its dispatch Children claim and wait, whatever the first Project is built to do.
     second_project: Option<&'static str>,
+    /// The probe's `STAND_IN_STDOUT_SWITCH` is `<root>/issue-gone`, so a test flips it to the
+    /// probe's `STAND_IN_STDOUT_THEN` by creating that file.
+    switchable_probe: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -333,6 +336,7 @@ impl Default for Build {
             revision: None,
             stdout_closed: false,
             second_project: None,
+            switchable_probe: false,
         }
     }
 }
@@ -412,6 +416,10 @@ impl Build {
                 dispatch,
             )
         } else if let Some(probe) = &self.probe {
+            let mut probe = probe.clone();
+            if self.switchable_probe {
+                probe["STAND_IN_STDOUT_SWITCH"] = json!(root.join("issue-gone"));
+            }
             (json!([probe]), dispatch)
         } else if let Some(runs) = &self.probe_runs {
             (runs.clone(), dispatch)
@@ -2076,6 +2084,61 @@ fn a_project_held_on_a_foreign_claim_starts_no_child_while_the_other_project_car
     thread::sleep(Duration::from_millis(2500));
     let log = run.log();
     assert_eq!(started(&log).count(), 0, "{log:?}");
+}
+
+#[test]
+fn a_hold_writes_one_event_at_each_end_and_the_project_starts_a_child_once_it_is_over() {
+    let held = r#"{"v":1,"kinds":{"work":{"ready":1,"in_progress":{"unmarked":["8"],"marked_locked":[],"marked_free":[]}},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let clean = r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let mut run = Build {
+        probe: Some(json!({
+            "STAND_IN_STDOUT": format!("{held}\n"),
+            "STAND_IN_STDOUT_THEN": format!("{clean}\n"),
+        })),
+        switchable_probe: true,
+        second_project: Some("other"),
+        // The other Project's Children never end and it adds one per probe, so a small pool
+        // could be full by the time this Project's Hold ends.
+        pool: 8,
+        ..Build::default()
+    }
+    .start("hold-ends");
+
+    let began = run.wait_for_event("held");
+    assert_eq!(began[0]["project"], "demo", "{began:?}");
+    assert_eq!(count(&run.log(), "start dispatch"), 0, "{:?}", run.log());
+
+    fs::write(run.root.join("issue-gone"), "").unwrap();
+    let ended = run.wait_for_event("hold-ended");
+    assert_eq!(ended[0]["project"], "demo", "{ended:?}");
+    assert_eq!(ended[0]["cause"], "foreign-claim", "{ended:?}");
+    assert_eq!(
+        ended[0]["issues"],
+        json!([{ "kind": "work", "issue": "8" }]),
+        "{ended:?}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log(), "start dispatch") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "no Child started once the Hold ended: {:?}",
+            run.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Past a probe interval, so a repeated event would be in the file by now.
+    thread::sleep(Duration::from_millis(2500));
+    let events = run.events();
+    for name in ["held", "hold-ended"] {
+        let of_demo = events
+            .iter()
+            .filter(|e| e["event"] == name && e["project"] == "demo")
+            .count();
+        assert_eq!(of_demo, 1, "{name}: {events:?}");
+    }
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
 }
 
 #[test]
