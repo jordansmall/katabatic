@@ -262,17 +262,19 @@ fn a_simulated_day_gives_the_same_count_twice() {
 const NAMES: [&str; 4] = ["alpha", "bravo", "charlie", "delta"];
 const CAUSES: [&str; 2] = ["maintenance", "operator"];
 
-fn generated_config(pool_size: usize, projects: &[(&str, bool)]) -> Config {
+type GeneratedProject = (&'static str, bool, Option<usize>);
+
+fn generated_config(pool_size: usize, projects: &[GeneratedProject]) -> Config {
     Config {
         pool_size,
         projects: projects
             .iter()
-            .map(|(name, enabled)| ProjectConfig {
+            .map(|(name, enabled, cap)| ProjectConfig {
                 name: (*name).to_string(),
                 enabled: *enabled,
                 has_pull_requests: true,
                 weight: 1,
-                cap: None,
+                cap: *cap,
                 idle_ceiling: None,
             })
             .collect(),
@@ -297,6 +299,8 @@ struct Coverage {
     events: usize,
     starts: usize,
     lowered_under_running: usize,
+    cap_lowered_under_running: usize,
+    starts_to_cap: usize,
     expired_turns: usize,
 }
 
@@ -310,6 +314,8 @@ struct Edge {
     asked: Vec<String>,
     pool: usize,
     enabled: BTreeSet<String>,
+    /// The Cap in force for each enabled Project, as the last configuration gave it.
+    caps: BTreeMap<String, Option<usize>>,
     /// The latest probe as sent; absent before the first one after enabling.
     latest: BTreeMap<String, Latest>,
     holds: BTreeMap<String, BTreeSet<&'static str>>,
@@ -324,7 +330,10 @@ impl Edge {
     fn new(seed: u32) -> Edge {
         let mut rng = Xorshift(seed);
         let pool = rng.below(6);
-        let projects: Vec<(&str, bool)> = NAMES.iter().map(|n| (*n, rng.below(3) > 0)).collect();
+        let projects: Vec<GeneratedProject> = NAMES
+            .iter()
+            .map(|n| (*n, rng.below(3) > 0, random_cap(&mut rng)))
+            .collect();
         let (core, actions) = Core::new(
             generated_config(pool, &projects),
             Duration::ZERO,
@@ -341,8 +350,13 @@ impl Edge {
             pool,
             enabled: projects
                 .iter()
-                .filter(|(_, enabled)| *enabled)
-                .map(|(name, _)| (*name).to_string())
+                .filter(|(_, enabled, _)| *enabled)
+                .map(|(name, _, _)| (*name).to_string())
+                .collect(),
+            caps: projects
+                .iter()
+                .filter(|(_, enabled, _)| *enabled)
+                .map(|(name, _, cap)| ((*name).to_string(), *cap))
                 .collect(),
             latest: BTreeMap::new(),
             holds: BTreeMap::new(),
@@ -353,6 +367,11 @@ impl Edge {
         };
         edge.take_in(actions);
         edge
+    }
+
+    /// Live Children of a Project, counting those not yet claimed.
+    fn running_for(&self, project: &str) -> usize {
+        self.live.values().filter(|l| l.project == project).count()
     }
 
     fn is_held(&self, project: &str) -> bool {
@@ -372,6 +391,12 @@ impl Edge {
                 // A Project that was off starts over with no reading when it is back on.
                 self.latest.retain(|name, _| now_enabled.contains(name));
                 self.enabled = now_enabled;
+                self.caps = config
+                    .projects
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .map(|p| (p.name.clone(), p.cap))
+                    .collect();
                 self.pool = config.pool_size;
             }
             Event::Reading {
@@ -417,6 +442,14 @@ impl Edge {
             && config.pool_size < self.live.len()
         {
             self.coverage.lowered_under_running += 1;
+        }
+        if let Event::Configured { config, .. } = &event
+            && config
+                .projects
+                .iter()
+                .any(|p| p.enabled && p.cap.is_some_and(|cap| cap < self.running_for(&p.name)))
+        {
+            self.coverage.cap_lowered_under_running += 1;
         }
         self.observe(&event);
         let before = self.live.len();
@@ -488,6 +521,16 @@ impl Edge {
             "[2] {child:?} started with {running} Children running under Pool {}",
             self.pool
         );
+        let running_for = self.running_for(&project);
+        if let Some(Some(cap)) = self.caps.get(&project) {
+            assert!(
+                running_for < *cap,
+                "[5] {child:?} started for {project} with {running_for} Children running under Cap {cap}"
+            );
+            if running_for + 1 == *cap {
+                self.coverage.starts_to_cap += 1;
+            }
+        }
         assert_eq!(
             self.holder, None,
             "[3] {child:?} started while the starting turn is held"
@@ -570,7 +613,8 @@ impl Edge {
         let mut projects = Vec::new();
         for name in NAMES {
             if self.rng.below(8) > 0 {
-                projects.push((name, self.rng.below(3) > 0));
+                let enabled = self.rng.below(3) > 0;
+                projects.push((name, enabled, random_cap(&mut self.rng)));
             }
         }
         let config = generated_config(pool, &projects);
@@ -661,6 +705,11 @@ impl Edge {
     }
 }
 
+/// No Cap two times in five, otherwise a small one that may be zero.
+fn random_cap(rng: &mut Xorshift) -> Option<usize> {
+    (rng.below(5) >= 2).then(|| rng.below(4))
+}
+
 trait Below {
     fn below(&mut self, n: usize) -> usize;
 }
@@ -683,11 +732,15 @@ fn generated_sequences_never_break_a_rule_of_starting() {
         total.events += edge.coverage.events;
         total.starts += edge.coverage.starts;
         total.lowered_under_running += edge.coverage.lowered_under_running;
+        total.cap_lowered_under_running += edge.coverage.cap_lowered_under_running;
+        total.starts_to_cap += edge.coverage.starts_to_cap;
         total.expired_turns += edge.coverage.expired_turns;
     }
 
     // The generator must reach the cases the rules are about.
     assert!(total.starts > 3_000, "{total:?}");
     assert!(total.lowered_under_running > 100, "{total:?}");
+    assert!(total.cap_lowered_under_running > 100, "{total:?}");
+    assert!(total.starts_to_cap > 300, "{total:?}");
     assert!(total.expired_turns > 100, "{total:?}");
 }
