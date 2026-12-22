@@ -982,6 +982,56 @@ it are not supported. The message names the Project, says which of the two it
 is, and says to run spindrift from a checkout instead, with the same three
 ways through. A disabled Project is not checked.
 
+Only Katabatic's own programs run unconfined on the host, so a Consumer
+setting that would make the host run a program the Consumer named fails the
+build too. The message names the Project and the setting, says Katabatic runs
+only its own programs on the host, and gives the same three ways through. The
+check covers the settings in Katabatic's pinned spindrift through which a
+Consumer can name a program, command or hook the launcher or Connector host
+would run outside a Box, the Nix build sandbox and the Connector sandbox:
+
+- `infra.registryProxyRoutesFile`, because a registry route's `exec`
+  credential helper lives in that file and a host file cannot be read during
+  evaluation. It is refused whenever it names a file. An empty value turns
+  the registry proxy off and builds.
+- `forge.remoteURL` when it starts with `-` or `ext::`, because the host's git
+  takes the URL as a bare argument and would read it as an option such as
+  `--upload-pack` or as a command transport.
+- `git.baseBranch` when it starts with `-`, because the launcher's freshness
+  probe passes it to the host's `git fetch origin`, which would read it as an
+  option.
+- `nixBuilderImage` under an oci Runtime. It names a builder image for the
+  host's podman, which Katabatic does not run (it forces `builderFallback`
+  off), but a setting is never silently ignored. Under bwrap the Runtime fit
+  check already refuses it. `imageAttrName` names the Box image and is still
+  dropped.
+
+These were looked at and are not refused:
+
+- `nix.hostPrebuild` (bwrap) names a flake attribute the host's Nix builds.
+  The build runs in the Nix build sandbox, and the program that runs it is
+  Katabatic's `nix`. At run time the host's Nix also evaluates the Target
+  repo's flake to find that attribute (`nix path-info --derivation`), which
+  runs no Consumer-named program.
+- `git.branchPrefix` reaches the host's git in Agent branch names, but the
+  launcher refuses a branch name git would read as an option before it runs
+  git.
+- Connector backend modules and `driverRows` modules run in the Connector
+  sandbox. The dev shell, prefetch and format and lint commands run inside the
+  Box.
+- Overlays, packages, extra closures, skills and prompts build the Box or go
+  through Nix builds; the host's programs come from Katabatic's nixpkgs.
+- The Daemon app settings (`daemonApp`, `daemonSelfApp`) are read only by
+  spindrift's own Daemon, which Katabatic does not run.
+- `ghTokenRefreshFile` is a file the launcher reads, never runs. Secret
+  commands (`*_CMD`) are not Consumer flake settings.
+
+Reading a Consumer flake's exported harness arguments runs nothing on the
+host. The build reads the export in pure evaluation, so there is no
+`builtins.exec` (it needs `allow-unsafe-native-code-during-evaluation`) and no
+`getEnv`, and an import from a derivation would build only in the Nix build
+sandbox.
+
 ### What building does
 
 For each Project, the builder reads the `spindriftHarnessArguments` export
@@ -1012,8 +1062,10 @@ spindrift's `mkHarness`:
 - The harness revision is the Consumer's commit, so the launcher reports it
   from `--version`.
 - The builder-container fallback is off. A bwrap Project whose Consumer sets
-  a builder image fails the build, because bwrap does not honour it; for an
-  oci Project the builder image and image attribute name are dropped for now.
+  a builder image fails the build, because bwrap does not honour it, and so
+  does an oci Project whose Consumer sets one, because Katabatic never starts
+  that image and a setting is never silently ignored; the image attribute name, which names the Box
+  image, is dropped.
 - Box recipes are kept in the result but not built, so a Box that cannot build
   does not fail building the Configuration.
 
@@ -1431,8 +1483,14 @@ evaluated and the description lists it as disabled (`disabled-project-is-not-eva
 backend as its Issue Tracker or its Code Forge fails the build
 (`consumer-local-issue-tracker`, `consumer-local-code-forge`), and the same
 Projects build once disabled (`local-backend-disabled-builds`). A Consumer
-flake with several Drivers runs its default one when `driver` is unset
-(`driver-default-of-several`), a single Driver needs no name
+flake that sets `infra.registryProxyRoutesFile`, `forge.remoteURL` to a value
+that starts with `-` or `ext::`, `git.baseBranch` to a value that starts with
+`-`, or `nixBuilderImage` under an oci Runtime, fails the build too
+(`consumer-registry-routes-file`, `consumer-forge-remote-url`,
+`consumer-base-branch`, `consumer-nix-builder-image`). The same Consumer
+builds with an empty routes file (`consumer-empty-registry-routes-file-builds`).
+A Consumer flake with several Drivers runs its default one when `driver` is unset (`driver-default-of-several`), a
+single Driver needs no name
 (`driver-single-form`), a named Driver is the one built
 (`driver-named`), and a broken Driver nobody runs does not fail the build
 (`driver-unrun-broken-builds`). A Project that names its own Runtime builds on
@@ -1446,7 +1504,9 @@ and the fit ways through, and the same Project builds on its own Runtime
 (`unhonoured-setting-consumer`, `unhonoured-setting-own-runtime`,
 `unhonoured-network-mode-consumer`, `invalid-network-mode-consumer`,
 `invalid-network-mode-own-runtime`), and a network mode that is not a string
-fails naming the Project (`non-string-network-mode-consumer`). On a Darwin
+fails naming the Project (`non-string-network-mode-consumer`), as does a
+remote URL or base branch that is not a string
+(`non-string-forge-settings-consumer`). On a Darwin
 system `bwrap` as the host's Runtime fails (`bwrap-runtime-on-darwin`), and any
 enabled Project fails, whether its Runtime is `bwrap` or another
 (`project-bwrap-runtime-on-darwin`, `project-podman-runtime-on-darwin`),
