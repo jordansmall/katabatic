@@ -1413,15 +1413,21 @@ fit ways through in place of the sentence above: `Ways through: give the
 Project its own Runtime, change the Consumer flake and move its Pin, or disable
 the Project.` The cases are:
 
-- a setting the Consumer flake sets that the Project's Runtime does not
-  honour, which names the Project, the setting and the Runtime. This includes
-  a network mode the Runtime accepts but does not honour;
+- a network mode the Consumer flake sets that the Project's Runtime accepts
+  but does not honour, which names the Project, the setting and the Runtime;
 - a network mode the Consumer flake sets that is invalid under the Project's
   Runtime, which names the Project, the setting and the Runtime.
 
-What a Runtime does not honour is read from spindrift's own declaration
-(`lib.unhonouredSettings`, by runner family), so Katabatic keeps no list of
-its own. A Darwin `system` fails differently, because Katabatic declares a
+Only a network mode fails, because a Runtime that cannot deliver it would run
+the Box with weaker isolation than the Consumer flake asked for. Any other
+setting the Runtime does not honour does not fail the build: it is listed
+instead (see [Consumer settings Katabatic
+ignores](#consumer-settings-katabatic-ignores)). What a Runtime does not
+honour is read from spindrift's own declaration (`lib.unhonouredSettings`, by
+runner family), so Katabatic keeps no list of its own. See
+[ADR 0008](adr/0008-a-setting-its-runtime-does-not-honour-is-recorded-not-refused.md).
+
+A Darwin `system` fails differently, because Katabatic declares a
 Runtime program only for `bwrap` (`runtimes.bwrap`), which runs only on Linux.
 A host `runtime` of `bwrap` fails naming the setting and the Runtimes to
 declare instead; with another host Runtime and no enabled Project, the
@@ -1448,10 +1454,11 @@ nothing else.
 One failing Project fails the whole build, rather than being set aside, so
 what is running always matches one lock file. The message names the Project and
 the three ways through: fix the Consumer flake and move its Pin, put the Pin
-back, or disable the Project. For a Runtime that does not fit, give the
-Project its own Runtime in place of putting the Pin back; on a Darwin system,
-build for a Linux system instead. One Project's unsupported setting can therefore
-block an unrelated Project's change until the operator takes one of them. See
+back, or disable the Project. For a network mode its Runtime does not fit,
+give the Project its own Runtime in place of putting the Pin back; on a Darwin
+system, build for a Linux system instead. One Project's unsupported network
+mode can therefore block an unrelated Project's change until the operator
+takes one of them. See
 [ADR 0004](adr/0004-one-failing-project-fails-the-whole-build.md).
 
 A Project whose Consumer flake names spindrift's local backend as its Issue
@@ -1481,9 +1488,9 @@ would run outside a Box, the Nix build sandbox and the Connector sandbox:
   option.
 - `nixBuilderImage` under an oci Runtime. It names a builder image for the
   host's podman, which Katabatic does not run (it forces `builderFallback`
-  off), but a setting is never silently ignored. Under bwrap the Runtime fit
-  check already refuses it. `imageAttrName` names the Box image and is still
-  dropped.
+  off), but a setting is never silently ignored. Under bwrap it is not refused
+  but listed in `ignoredSettings` (see Consumer settings Katabatic ignores).
+  `imageAttrName` names the Box image and is still dropped.
 
 These were looked at and are not refused:
 
@@ -1543,7 +1550,7 @@ nor changes what the host does: the Project still runs the host's (or its own
 entry's) Runtime and the host's Pool size, and the settings still appear in
 `settings`. The description's `ignoredSettings` for the Project lists each one
 the Consumer flake set (non-null in the export), named by its path in the
-exported harness arguments, as the Runtime fit check names settings:
+exported harness arguments:
 
 - `runtime`.
 - `defaults.maxParallel` and `defaults.maxJobs`, because the Pool size is the
@@ -1558,6 +1565,14 @@ exported harness arguments, as the Runtime fit check names settings:
 - Every `defaults.butler*` and `defaults.security*` key, with `notRun` true,
   because Katabatic runs no butler or Security sweep. The others have `notRun`
   false.
+- Every setting spindrift declares the Project's Runtime does not honour
+  (the host's, or the Project's own), with `notRun` false, such as
+  `extraClosures` on bwrap or `defaults.bwrapHostPrebuild` on an OCI Runtime.
+  This is read from `lib.unhonouredSettings` for the Runtime's runner family, so Katabatic
+  keeps no list of its own. A network mode the Runtime does not honour is not
+  among them: it fails the build (see Runtime fit). A name already listed
+  above is listed once, as the host's entry. See
+  [ADR 0008](adr/0008-a-setting-its-runtime-does-not-honour-is-recorded-not-refused.md).
 
 Of spindrift's concurrency settings, only these keys are the host's:
 `defaults.overlapGate` reaches the harness and is honoured, so it is not listed.
@@ -1595,9 +1610,10 @@ spindrift's `mkHarness`:
 - The harness revision is the Consumer's commit, so the launcher reports it
   from `--version`.
 - The builder-container fallback is off. A bwrap Project whose Consumer sets
-  a builder image fails the build, because bwrap does not honour it, and so
-  does an oci Project whose Consumer sets one, because Katabatic never starts
-  that image and a setting is never silently ignored; the image attribute name, which names the Box
+  a builder image builds, and lists `nixBuilderImage` in `ignoredSettings`,
+  because bwrap does not honour it. An oci Project whose Consumer sets one
+  fails the build, because Katabatic never starts that image and a setting is
+  never silently ignored. The image attribute name, which names the Box
   image, is dropped.
 - Box recipes are kept in the result but not built, so a Box that cannot build
   does not fail building the Configuration.
@@ -2557,7 +2573,8 @@ flake that sets `infra.registryProxyRoutesFile`, `forge.remoteURL` to a value
 that starts with `-` or `ext::`, `git.baseBranch` to a value that starts with
 `-`, or `nixBuilderImage` under an oci Runtime, fails the build too
 (`consumer-registry-routes-file`, `consumer-forge-remote-url`,
-`consumer-base-branch`, `consumer-nix-builder-image`). The same Consumer
+`consumer-base-branch`, `consumer-nix-builder-image`, which also checks that
+under bwrap the build succeeds and lists it). The same Consumer
 builds with an empty routes file (`consumer-empty-registry-routes-file-builds`).
 A Consumer flake with several Drivers runs its default one when `driver` is
 unset (`driver-default-of-several`), a single Driver needs no name
@@ -2567,7 +2584,8 @@ broken Driver nobody runs does not fail the build
 setting builds with each listed, the butler and Security ones as not run
 (`ignored-settings-recorded`), and its Project keeps the host's Runtime and
 Pool size (`ignored-settings-not-honoured`); one that sets none lists nothing
-(`ignored-settings-none`), and the Daemon app names spindrift writes for a
+(`ignored-settings-none`, and under an oci Runtime
+`ignored-settings-none-oci`), and the Daemon app names spindrift writes for a
 non-default Driver are not listed (`driver-named`), while a Consumer's own
 Daemon app on its default Driver is listed
 (`ignored-settings-default-driver-daemon-app`). A Project that names its own
@@ -2575,12 +2593,15 @@ Runtime builds on it while the host's stays in `host.runtime`
 (`runtime-named`), and an unknown Runtime fails at the host or on a Project
 (`runtime-mistyped`, `project-runtime-mistyped`), including on a disabled
 Project (`disabled-project-runtime-mistyped`). A `bwrap` Project whose Consumer
-flake sets `extraClosures` fails, as does one that sets a network mode its
-Runtime does not honour or finds invalid, each naming the Project, the setting,
-the Runtime and the fit ways through, and the same Project builds on its own
-Runtime (`unhonoured-setting-consumer`, `unhonoured-setting-own-runtime`,
-`unhonoured-network-mode-consumer`, `invalid-network-mode-consumer`,
-`invalid-network-mode-own-runtime`), and a network mode that is not a string
+flake sets `extraClosures` builds and lists it in `ignoredSettings`, as does
+an oci Project that sets a bwrap-only knob, and a Project whose own Runtime
+does not honour a setting (`unhonoured-setting-consumer`,
+`unhonoured-setting-oci-consumer`, `unhonoured-setting-own-runtime`). One that
+sets a network mode its Runtime does not honour or finds invalid fails, naming
+the Project, the setting, the Runtime and the fit ways through, and the same
+Project builds on its own Runtime (`unhonoured-network-mode-consumer`,
+`invalid-network-mode-consumer`, `invalid-network-mode-own-runtime`), and a
+network mode that is not a string
 fails naming the Project (`non-string-network-mode-consumer`), as does a
 remote URL or base branch that is not a string
 (`non-string-forge-settings-consumer`). On a Darwin
