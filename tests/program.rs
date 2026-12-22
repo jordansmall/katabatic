@@ -125,6 +125,28 @@ impl Run {
         }
     }
 
+    /// The status file, parsed; `None` while it is not there.
+    fn status(&self) -> Option<Value> {
+        let text = fs::read_to_string(self.state_root.join("status.json")).ok()?;
+        Some(serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text:?}: {e}")))
+    }
+
+    /// Polls the status file until `wanted` accepts it, for a bounded time.
+    fn wait_for_status(&self, what: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = self.status();
+            if let Some(status) = status.as_ref().filter(|s| wanted(s)) {
+                return status.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "gave up waiting for the status to show {what}: {status:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn release_probe(&self) {
         fs::write(self.root.join("probe-gate"), "").unwrap();
     }
@@ -248,6 +270,9 @@ struct Build {
     /// One work issue; the second probe's answer is held until `probe-gate`, the Child's claim
     /// until `claim-gate`, and the third probe finds the issue taken.
     claim_during_probe: bool,
+    /// The dispatch Child claims only once `claim-gate` exists, then holds, taking the first stop
+    /// signal as data and exiting on the second.
+    claim_gated: bool,
     /// The Project's credential is in the Secrets file, and the first probe's answer is held until
     /// `probe-gate`, so a test can change the host while that probe is out.
     gate_first_probe: bool,
@@ -311,6 +336,7 @@ impl Default for Build {
             signals: None,
             abort_wait: 5,
             claim_during_probe: false,
+            claim_gated: false,
             gate_first_probe: false,
             probe: None,
             probe_runs: None,
@@ -352,10 +378,20 @@ impl Build {
         let recover_claim = r#"{"v":1,"event":"box","issue":"1","phase":"recover"}"#;
         let claim =
             r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
-        let child = json!({
-            "STAND_IN_REPORT": format!("{claim}\n"),
-            "STAND_IN_WAIT_FOR": root.join("release"),
-        });
+        let child = if self.claim_gated {
+            json!({
+                "STAND_IN_WAIT_FOR": root.join("claim-gate"),
+                "STAND_IN_SIGNALS": root.join("signals"),
+                "STAND_IN_EXIT_ON_SIGNAL": "2",
+                "STAND_IN_REPORT_AFTER": format!("{claim}\n"),
+                "STAND_IN_HANG": "1",
+            })
+        } else {
+            json!({
+                "STAND_IN_REPORT": format!("{claim}\n"),
+                "STAND_IN_WAIT_FOR": root.join("release"),
+            })
+        };
         let dispatch = if let Some(signals) = self.signals {
             let mut held = child.clone();
             if !matches!(signals, Signals::Untouched) {
@@ -2059,4 +2095,203 @@ fn a_disabled_or_removed_projects_state_directory_is_still_there_after_a_new_con
         assert!(directory.is_dir(), "{label}: the state directory is gone");
         assert_eq!(fs::read(&stamp).unwrap(), before, "{label}");
     }
+}
+
+#[test]
+fn the_status_file_shows_a_running_child_and_its_busy_slot_and_none_once_the_run_ends() {
+    let revision = "fedcba9876543210fedcba9876543210fedcba98";
+    let mut run = Build {
+        pool: 3,
+        work_demand: 1,
+        revision: Some(revision),
+        ..Build::default()
+    }
+    .start("status-running");
+
+    let status = run.wait_for_status("a Child", |s| {
+        s["children"].as_array().is_some_and(|c| !c.is_empty())
+    });
+    assert_eq!(status["schema"], 1, "{status}");
+    assert_eq!(
+        status["katabatic"]["spindriftVersion"], "0.40.0",
+        "{status}"
+    );
+    assert_eq!(status["katabatic"]["configurationRevision"], revision);
+    assert_eq!(status["pool"]["size"], 3, "{status}");
+    assert_eq!(status["pool"]["slots"].as_array().unwrap().len(), 3);
+    let child = &status["children"][0];
+    assert_eq!(child["project"], "demo", "{status}");
+    assert_eq!(child["kind"], "work", "{status}");
+    assert_eq!(
+        child["pin"], "0123456789abcdef0123456789abcdef01234567",
+        "{status}"
+    );
+    assert_eq!(child["spindriftVersion"], "0.40.0", "{status}");
+    assert_eq!(child["configurationRevision"], revision, "{status}");
+    let busy: Vec<&Value> = status["pool"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["state"] == "busy")
+        .collect();
+    assert_eq!(busy.len(), 1, "{status}");
+    assert_eq!(busy[0]["slot"], child["slot"], "{status}");
+    assert_eq!(busy[0]["project"], "demo", "{status}");
+    assert_eq!(busy[0]["child"], child["child"], "{status}");
+    let demo = &status["projects"][0];
+    assert_eq!(demo["name"], "demo", "{status}");
+    assert_eq!(demo["enabled"], true, "{status}");
+    assert_eq!(demo["running"], 1, "{status}");
+    assert_eq!(demo["spindriftVersion"], "0.40.0", "{status}");
+
+    run.release();
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+    let status = run.status().expect("the status file stays after the run");
+    assert_eq!(status["children"], json!([]), "{status}");
+    assert!(
+        status["pool"]["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["state"] == "idle"),
+        "{status}"
+    );
+}
+
+#[test]
+fn the_status_file_shows_a_childs_starting_turn_until_it_claims_and_then_its_issue() {
+    let run = Build {
+        pool: 3,
+        work_demand: 1,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("status-claim");
+
+    let started = run.wait_for_event("child-started");
+    assert_eq!(started.len(), 1, "{started:?}");
+    let id = started[0]["child"].clone();
+    let slot = started[0]["slot"].as_u64().unwrap();
+    let status = run.wait_for_status("the starting turn", |s| {
+        !s["pool"]["startingTurn"].is_null()
+    });
+    let child = &status["children"][0];
+    assert_eq!(child["child"], id, "{status}");
+    assert_eq!(status["pool"]["startingTurn"]["child"], id, "{status}");
+    let since = status["pool"]["startingTurn"]["since"].as_str().unwrap();
+    assert_eq!(child["started"], since, "{status}");
+    assert_same_moment(since, started[0]["at"].as_str().unwrap());
+    assert!(child["issue"].is_null(), "{status}");
+    assert!(child["claimed"].is_null(), "{status}");
+    assert!(slot < 3, "{status}");
+    assert_eq!(child["slot"], slot, "{status}");
+    let busy_slot = &status["pool"]["slots"][slot as usize];
+    assert_eq!(busy_slot["state"], "busy", "{status}");
+    assert_eq!(busy_slot["child"], id, "{status}");
+
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    let claimed = run.wait_for_event("child-claimed");
+    assert_eq!(claimed[0]["child"], id, "{claimed:?}");
+    // A later Child may be started by the next probe; the lowest id is the first.
+    let first = |s: &Value| s["children"][0].clone();
+    let status = run.wait_for_status("the claim", |s| !first(s)["claimed"].is_null());
+    let child = first(&status);
+    assert_eq!(child["child"], id, "{status}");
+    assert_ne!(status["pool"]["startingTurn"]["child"], id, "{status}");
+    assert_eq!(child["issue"], claimed[0]["issue"], "{status}");
+    assert_eq!(child["issue"], "1", "{status}");
+    assert_eq!(child["started"], since, "{status}");
+    assert_eq!(child["slot"], slot, "{status}");
+    assert_same_moment(
+        child["claimed"].as_str().unwrap(),
+        claimed[0]["at"].as_str().unwrap(),
+    );
+}
+
+#[test]
+fn a_claim_made_while_the_program_is_stopping_is_in_the_status_file() {
+    let mut run = Build {
+        work_demand: 1,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("status-claim-stopping");
+    let id = run.wait_for_event("child-started")[0]["child"].clone();
+
+    run.signal_program("TERM");
+    run.wait_for_event("stopping");
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    let claimed = run.wait_for_event("child-claimed");
+    let status = run.wait_for_status("the claim", |s| !s["children"][0]["claimed"].is_null());
+    let child = &status["children"][0];
+    assert_eq!(child["child"], id, "{status}");
+    assert_eq!(child["issue"], "1", "{status}");
+    assert_same_moment(
+        child["claimed"].as_str().unwrap(),
+        claimed[0]["at"].as_str().unwrap(),
+    );
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+}
+
+/// Two `YYYY-MM-DDTHH:MM:SSZ` times at most two seconds apart: the status file and an event stamp
+/// the same moment from separate clock reads.
+fn assert_same_moment(a: &str, b: &str) {
+    let epoch_seconds = |t: &str| -> i64 {
+        assert!(
+            t.len() == 20 && t.ends_with('Z') && t.as_bytes()[10] == b'T',
+            "not an RFC 3339 time: {t:?}"
+        );
+        let n = |range: std::ops::Range<usize>| t[range].parse::<i64>().unwrap();
+        let (year, month, day) = (n(0..4), n(5..7), n(8..10));
+        // Days from civil (Howard Hinnant's algorithm), counted from 1970-01-01.
+        let y = if month <= 2 { year - 1 } else { year };
+        let era = y.div_euclid(400);
+        let year_of_era = y - era * 400;
+        let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        let days = era * 146_097 + day_of_era - 719_468;
+        days * 86_400 + n(11..13) * 3_600 + n(14..16) * 60 + n(17..19)
+    };
+    assert!(
+        (epoch_seconds(a) - epoch_seconds(b)).abs() <= 2,
+        "{a} is not the moment {b} stamps"
+    );
+}
+
+#[test]
+fn a_disabled_project_is_in_the_status_file_as_not_enabled_and_not_held() {
+    let run = Build {
+        disabled: true,
+        ..Build::default()
+    }
+    .start("status-disabled");
+
+    let status = run.wait_for_status("the Project", |s| s["projects"][0]["name"] == "demo");
+    let demo = &status["projects"][0];
+    assert_eq!(demo["enabled"], false, "{status}");
+    assert_eq!(demo["held"], json!([]), "{status}");
+    assert_eq!(demo["running"], 0, "{status}");
+}
+
+#[test]
+fn a_directory_under_projects_that_is_no_project_is_not_in_the_status_file() {
+    let run = Build {
+        work_demand: 1,
+        ..Build::default()
+    }
+    .start("status-stray");
+    fs::create_dir_all(run.state_root.join("projects").join("stray")).unwrap();
+
+    // The Child's start is a change after the directory was made, so the file is written again.
+    run.wait_for_status("a Child", |s| s["children"] != json!([]));
+    let status = run.wait_for_status("the Project", |s| s["projects"][0]["name"] == "demo");
+    let names: Vec<&Value> = status["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["name"])
+        .collect();
+    assert_eq!(names, ["demo"], "{status}");
 }

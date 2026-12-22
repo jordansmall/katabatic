@@ -93,8 +93,9 @@ pub struct ProjectStatus {
     pub running: u64,
     /// Keyed by kind name: `recover`, `research` or `work`.
     pub demand: BTreeMap<String, DemandReading>,
-    pub pin: String,
-    pub spindrift_version: String,
+    /// `None` for a disabled Project, which the configuration says nothing more of.
+    pub pin: Option<String>,
+    pub spindrift_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
