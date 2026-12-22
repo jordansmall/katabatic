@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::demand::{BlockerState, Cause, Held, LauncherError, Probe, Prober, Reading};
 use katabatic::launch::{Host, Project, Report, Run, start, state_dir};
-use katabatic::schedule::{InProgress, Kind};
+use katabatic::schedule::{InProgress, Kind, StateDirectory};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -83,8 +83,20 @@ impl Fixture {
         Prober::new()
             .probe(&self.host, &self.project, Duration::from_secs(5), tx)
             .unwrap();
-        rx.recv_timeout(Duration::from_secs(10))
+        answer(&rx)
+    }
+}
+
+/// The next reading that answers a probe; the state directory report before it is not one.
+fn answer(rx: &mpsc::Receiver<Reading>) -> Reading {
+    loop {
+        match rx
+            .recv_timeout(Duration::from_secs(10))
             .expect("no reading from the probe")
+        {
+            Reading::StateDirectory { .. } => {}
+            reading => return reading,
+        }
     }
 }
 
@@ -131,6 +143,40 @@ fn spindrifts_own_golden_line_decodes() {
     let mut fx = Fixture::new("golden");
     fx.set_var("STAND_IN_STDOUT", SPINDRIFT_GOLDEN);
     assert_eq!(fx.probe(), counts(2, 1, 0));
+}
+
+#[test]
+fn the_probe_reports_the_state_directory_before_its_reading() {
+    let mut fx = Fixture::new("state-directory-first");
+    fx.set_var("STAND_IN_STDOUT", SPINDRIFT_GOLDEN);
+    let (tx, rx) = mpsc::channel();
+    Prober::new()
+        .probe(&fx.host, &fx.project, Duration::from_secs(5), tx)
+        .unwrap();
+    let wait = Duration::from_secs(10);
+    let Reading::StateDirectory { project, directory } = rx.recv_timeout(wait).unwrap() else {
+        panic!("expected the state directory first");
+    };
+    assert_eq!(project, "demo");
+    assert!(matches!(directory, StateDirectory::Created { .. }));
+    assert_eq!(rx.recv_timeout(wait).unwrap(), counts(2, 1, 0));
+}
+
+#[test]
+fn a_probe_that_fails_to_start_still_reports_the_state_directory_it_created() {
+    let mut fx = Fixture::new("start-fails");
+    fx.project.launcher = fx.root.join("no-such-launcher");
+    let (tx, rx) = mpsc::channel();
+    let result = Prober::new().probe(&fx.host, &fx.project, Duration::from_secs(5), tx);
+    assert!(result.is_err());
+    let Reading::StateDirectory { project, directory } =
+        rx.recv_timeout(Duration::from_secs(10)).unwrap()
+    else {
+        panic!("expected the state directory");
+    };
+    assert_eq!(project, "demo");
+    assert!(matches!(directory, StateDirectory::Created { .. }));
+    assert!(state_dir(&fx.host, "demo").is_dir());
 }
 
 fn ids(ids: &[&str]) -> Vec<String> {
@@ -380,9 +426,7 @@ fn the_launcher_is_asked_to_demand_in_the_state_dir_with_a_childs_environment() 
         tx,
     )
     .unwrap();
-    rx.iter()
-        .find(|report| !matches!(report, Report::StateDirectory { .. }))
-        .unwrap();
+    while let Report::StateDirectory { .. } = rx.recv_timeout(Duration::from_secs(10)).unwrap() {}
     let child = read_record(&fx);
 
     assert_eq!(
@@ -470,9 +514,7 @@ fn a_probe_that_hangs_is_ended_and_could_not_ask_with_its_output_kept() {
     Prober::new()
         .probe(&fx.host, &fx.project, limit, tx)
         .unwrap();
-    let reading = rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("no reading from a hung probe");
+    let reading = answer(&rx);
     let Reading::CouldNotAsk {
         project,
         cause,
@@ -607,10 +649,7 @@ fn a_second_probe_while_one_runs_is_refused_and_the_one_reading_answers_both() {
         Probe::AlreadyRunning
     );
     fs::write(&gate, "").unwrap();
-    assert_eq!(
-        rx.recv_timeout(Duration::from_secs(10)).unwrap(),
-        counts(1, 0, 0)
-    );
+    assert_eq!(answer(&rx), counts(1, 0, 0));
     assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
     assert_eq!(start_lines(&starts), 1);
 }
@@ -630,10 +669,7 @@ fn a_probe_requested_on_receiving_a_reading_is_never_refused() {
             Probe::Started,
             "round {round}"
         );
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
-            counts(1, 0, 0)
-        );
+        assert_eq!(answer(&rx), counts(1, 0, 0));
     }
     assert_eq!(start_lines(&starts), 3);
 }
@@ -662,7 +698,7 @@ fn a_probe_for_another_project_is_not_refused_by_a_running_one() {
     );
     fs::write(&gate, "").unwrap();
     for _ in 0..2 {
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        answer(&rx);
     }
     assert_eq!(start_lines(&starts), 2);
 }
@@ -686,10 +722,7 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
         prober.probe(&fx.host, &fx.project, limit, tx).unwrap(),
         Probe::Started
     );
-    assert_eq!(
-        rx.recv_timeout(Duration::from_secs(10)).unwrap(),
-        counts(1, 0, 0)
-    );
+    assert_eq!(answer(&rx), counts(1, 0, 0));
 }
 
 fn demand_outputs(fx: &Fixture) -> Vec<String> {
