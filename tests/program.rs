@@ -395,6 +395,9 @@ struct Build {
     /// The program is started without `--state-root`; `state_root` then names where the rule is
     /// expected to put the root, so the link is made there.
     no_setting: bool,
+    /// The build's `bin/katabatic` refuses `takes-up-children` with the usage error, as a build
+    /// older than the command does, and otherwise runs the program under test.
+    takes_up_no_children: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -462,18 +465,24 @@ impl Default for Build {
             check_interval: None,
             sweep: None,
             probe_time_limit: None,
+            takes_up_no_children: false,
         }
     }
 }
 
 /// Writes the build's `bin/katabatic`, which like the Nix build's runs the program on the build's
 /// own description. Returns its path.
-fn write_wrapper(build: &Path) -> PathBuf {
+fn write_wrapper(build: &Path, takes_up_no_children: bool) -> PathBuf {
     let wrapper = build.join("bin").join("katabatic");
+    let refusal = if takes_up_no_children {
+        "case \"$*\" in *takes-up-children*) echo 'usage: katabatic --description <path>' >&2; exit 2;; esac\n"
+    } else {
+        ""
+    };
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nexec '{}' --description '{}' \"$@\"\n",
+            "#!/bin/sh\n{refusal}exec '{}' --description '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_katabatic"),
             build.join("description.json").display()
         ),
@@ -746,7 +755,7 @@ impl Build {
         }
         let description_path = root.join("description.json");
         fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
-        write_wrapper(&root);
+        write_wrapper(&root, self.takes_up_no_children);
         root
     }
 
@@ -4375,6 +4384,292 @@ fn a_program_replaces_itself_mid_issue_and_the_new_program_ends_the_child_that_c
 }
 
 #[test]
+fn a_build_that_takes_up_no_children_is_replaced_in_only_once_no_child_runs() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_SIGNALS": "@ROOT@/signals",
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("replace-by-older");
+    let log = run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.wait_for_event("child-claimed");
+    let running = run.program.id();
+    let older = Build {
+        takes_up_no_children: true,
+        ..Build::default()
+    }
+    .lay_down("replace-by-older-next");
+    apply(&run.state_root, &older);
+
+    let began = run.wait_for_event("began-waiting-to-replace-itself");
+    // Several link-check intervals (one second each).
+    thread::sleep(Duration::from_millis(3500));
+
+    assert_eq!(began.len(), 1, "{began:?}");
+    assert!(run.events_named("replaced").is_empty());
+    assert!(process_exists(&child));
+    let stderr = run.stderr();
+    assert_eq!(
+        stderr.matches("takes up no Children").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(older.canonicalize().unwrap().to_str().unwrap()),
+        "{stderr}"
+    );
+
+    fs::write(run.root.join("release"), "").unwrap();
+    let ended = &run.wait_for_event("child-ended")[0];
+    let replaced = run.wait_for_event("replaced");
+
+    assert_eq!(ended["outcome"], "complete", "{ended:?}");
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(replaced[0]["children"], json!(0));
+    assert_eq!(
+        fs::read_to_string(run.root.join("signals")).unwrap(),
+        "",
+        "the Child was asked to stop"
+    );
+    assert_eq!(run.program.id(), running);
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(older).unwrap();
+}
+
+/// Makes `build`'s wrapper point the State root's link at `target` when it is started to take
+/// over from another program, before anything else: the link moves between the program's start
+/// and its first look.
+fn repoint_the_link_on_handoff(build: &Path, state_root: &Path, target: &Path) {
+    // The program runs the wrapper with an empty environment, so `ln` is named by its path.
+    let ln = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("ln"))
+        .find(|ln| ln.is_file())
+        .unwrap();
+    let wrapper = build.join("bin").join("katabatic");
+    let script = fs::read_to_string(&wrapper).unwrap();
+    let repoint = format!(
+        "case \"$*\" in *--handoff*) '{}' -sfn '{}' '{}';; esac\n",
+        ln.display(),
+        target.display(),
+        state_root.join(katabatic::state_root::APPLIED).display()
+    );
+    fs::write(&wrapper, script.replacen('\n', &format!("\n{repoint}"), 1)).unwrap();
+}
+
+#[test]
+fn a_program_that_finds_the_link_moved_on_start_starts_nothing_and_replaces_itself_once_its_children_end()
+ {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_SIGNALS": "@ROOT@/signals",
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("moved-on-start");
+    let log = run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.wait_for_event("child-claimed");
+    let running = run.program.id();
+    // Would start probes, box builds and more Children, and looks at the link only once a minute.
+    let newer = Build {
+        check_interval: Some(60),
+        pool: 3,
+        work_demand: 3,
+        ..Build::default()
+    }
+    .lay_down("moved-on-start-newer");
+    let older = Build {
+        takes_up_no_children: true,
+        ..Build::default()
+    }
+    .lay_down("moved-on-start-older");
+    repoint_the_link_on_handoff(&newer, &run.state_root, &older);
+    apply(&run.state_root, &newer);
+
+    let replaced = run.wait_for_event("replaced");
+    // The old program's own began-waiting event names the newer build, so it is told apart.
+    let older_named = older.canonicalize().unwrap();
+    let began = run.wait_for_event_where("began-waiting-to-replace-itself", |e| {
+        e["applied"] == older_named.to_str().unwrap()
+    });
+    thread::sleep(Duration::from_millis(1500));
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(replaced[0]["children"], json!(1));
+    assert_eq!(began.len(), 1, "{began:?}");
+    let started = fs::read_to_string(newer.join("log")).unwrap_or_default();
+    assert!(!started.contains("start "), "{started}");
+    assert_eq!(count(&run.log(), "start dispatch"), 1, "{:?}", run.log());
+    assert_eq!(run.events_named("replaced").len(), 1);
+    assert!(process_exists(&child));
+
+    fs::write(run.root.join("release"), "").unwrap();
+    let ended = &run.wait_for_event("child-ended")[0];
+    let replaced = run.wait_for_event_where("replaced", |e| e["children"] == json!(0));
+
+    assert_eq!(ended["outcome"], "complete", "{ended:?}");
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(
+        replaced[0]["new"],
+        older.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(fs::read_to_string(run.root.join("signals")).unwrap(), "");
+    assert_eq!(run.program.id(), running);
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(newer).unwrap();
+    fs::remove_dir_all(older).unwrap();
+}
+
+#[test]
+fn a_program_that_finds_the_link_moved_on_start_with_no_children_replaces_itself_at_once() {
+    let mut run = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("moved-on-start-idle");
+    run.wait_for("a first probe", |log| count(log, "start demand") >= 1);
+    let running = run.program.id();
+    // Its link watcher looks only once an hour, so it cannot be what moves the program on.
+    let newer = Build {
+        check_interval: Some(3600),
+        disabled: true,
+        ..Build::default()
+    }
+    .lay_down("moved-on-start-idle-newer");
+    let older = Build {
+        takes_up_no_children: true,
+        ..Build::default()
+    }
+    .lay_down("moved-on-start-idle-older");
+    repoint_the_link_on_handoff(&newer, &run.state_root, &older);
+    apply(&run.state_root, &newer);
+
+    let replaced = run.wait_for_event_where("replaced", |e| {
+        e["new"] == older.canonicalize().unwrap().to_str().unwrap()
+    });
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(replaced[0]["children"], json!(0));
+    let started = fs::read_to_string(newer.join("log")).unwrap_or_default();
+    assert!(!started.contains("start "), "{started}");
+    assert_eq!(run.program.id(), running);
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(newer).unwrap();
+    fs::remove_dir_all(older).unwrap();
+}
+
+/// Lets a Child's record be written (`true`) or not: a directory without write permission refuses
+/// the temporary file a record is written through.
+fn allow_records_to_be_written(state_root: &Path, allow: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if allow { 0o755 } else { 0o555 };
+    fs::set_permissions(children_dir(state_root), fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_program_that_cannot_write_the_records_keeps_its_children_and_replaces_itself_once_it_can() {
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root writes to a directory without write permission");
+        return;
+    }
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let fix = r#"{"v":1,"event":"box","issue":"1","phase":"fix","pass_log":"pass-2.log"}"#;
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_SIGNALS": "@ROOT@/signals",
+            "STAND_IN_EXIT_ON_SIGNAL": "1",
+            "STAND_IN_HANG": "1",
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{fix}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("replace-unwritable-records");
+    let log = run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.wait_for_event("child-claimed");
+    allow_records_to_be_written(&run.state_root, false);
+    let next = Build::default().lay_down("replace-unwritable-records-next");
+    apply(&run.state_root, &next);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !run
+        .stderr()
+        .contains("cannot hand the Children over, not replacing yet")
+    {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(1500));
+
+    assert!(run.events_named("replaced").is_empty());
+    assert!(run.program.try_wait().unwrap().is_none());
+    assert!(process_exists(&child));
+
+    allow_records_to_be_written(&run.state_root, true);
+    fs::write(run.root.join("release"), "").unwrap();
+    let replaced = run.wait_for_event("replaced");
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(replaced[0]["children"], json!(1));
+    assert_eq!(
+        katabatic::lock::holder(&run.state_root).unwrap(),
+        Some(i32::try_from(run.program.id()).unwrap())
+    );
+    assert!(process_exists(&child));
+    assert_eq!(fs::read_to_string(run.root.join("signals")).unwrap(), "");
+    assert!(run.events_named("child-ended").is_empty());
+
+    run.signal_program("TERM");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    let ended = run.wait_for_event("child-ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(
+        fs::read_to_string(run.root.join("signals")).unwrap(),
+        "TERM\n"
+    );
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
 fn a_stop_request_after_a_replacement_reaches_the_child_that_crossed() {
     let mut run = Build {
         check_interval: Some(1),
@@ -4459,6 +4754,246 @@ fn a_claim_written_just_before_a_replacement_and_a_settle_just_after_are_each_pr
     assert_eq!(fixes.len(), 1, "{:?}", run.event_lines());
     assert_eq!(stdout.matches("\"phase\":\"fix\"").count(), 1, "{stdout}");
     drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn an_apply_while_a_child_holds_the_starting_turn_replaces_nothing_until_it_claims() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("replace-awaits-claim");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let next = Build::default().lay_down("replace-awaits-claim-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+
+    // Several probe and check intervals, each a second: a free Slot and the Applied build would
+    // both have acted by now if the turn did not hold them.
+    thread::sleep(Duration::from_millis(3500));
+
+    assert!(run.events_named("replaced").is_empty());
+    assert_eq!(count(&run.log(), "start dispatch"), 1, "{:?}", run.log());
+    assert!(run.program.try_wait().unwrap().is_none());
+
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    let replaced = run.wait_for_event("replaced");
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(replaced[0]["children"], json!(1));
+    assert_eq!(count(&run.log(), "start dispatch"), 1, "{:?}", run.log());
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_turn_that_runs_out_its_bound_ends_the_wait_and_the_child_crosses_unclaimed() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        turn_bound: 2,
+        hang_first_dispatch: true,
+        ..Build::default()
+    }
+    .start("replace-awaits-bound");
+    let log = run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    let next = Build::default().lay_down("replace-awaits-bound-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+    let began = Instant::now();
+
+    let replaced = run.wait_for_event("replaced");
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(replaced[0]["children"], json!(1));
+    // The wait began some time after the Child started, so it lasts at most the bound.
+    assert!(
+        began.elapsed() <= Duration::from_secs(4),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(run.events_named("child-claimed").is_empty());
+    assert!(process_exists(&child));
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+/// The lines of the launcher log in the build laid down at `build`.
+fn log_in(build: &Path) -> Vec<String> {
+    fs::read_to_string(build.join("log"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+/// Two work Children, each claiming its own issue and held until its own `release-<issue>` file.
+fn two_held_children() -> serde_json::Value {
+    let child = |issue: &str| {
+        json!({
+            "STAND_IN_REPORT": format!(
+                "{{\"v\":1,\"event\":\"box\",\"issue\":\"{issue}\",\"phase\":\"initial\",\"pass_log\":\"pass-{issue}.log\"}}\n"
+            ),
+            "STAND_IN_WAIT_FOR": format!("@ROOT@/release-{issue}"),
+        })
+    };
+    json!([child("1"), child("2")])
+}
+
+#[test]
+fn with_a_full_pool_of_handed_children_the_new_program_starts_nothing_until_one_exits() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        dispatch_runs: Some(two_held_children()),
+        ..Build::default()
+    }
+    .start("replace-full-pool");
+    run.wait_for("two dispatch Children", |log| {
+        count(log, "start dispatch") == 2
+    });
+    run.wait_for_event_where("child-claimed", |e| e["issue"] == "2");
+    let next = Build {
+        pool: 2,
+        work_demand: 2,
+        ..Build::default()
+    }
+    .lay_down("replace-full-pool-next");
+    apply(&run.state_root, &next);
+    let replaced = run.wait_for_event("replaced");
+    assert_eq!(replaced[0]["children"], json!(2), "{replaced:?}");
+
+    // The new program probes, reads demand for two, and has no Slot to start either in.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&log_in(&next), "start demand") < 2 {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(count(&log_in(&next), "start dispatch"), 0);
+
+    fs::write(run.root.join("release-1"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&log_in(&next), "start dispatch") < 1 {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    // The other handed Child still holds its Slot, so the freed one is the only one started.
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(count(&log_in(&next), "start dispatch"), 1);
+    assert_eq!(run.events_named("child-ended").len(), 1);
+    fs::write(next.join("release"), "").unwrap();
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_handed_child_runs_to_its_end_on_its_own_launcher_and_a_new_child_uses_the_new_builds() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        ..Build::default()
+    }
+    .start("replace-launchers");
+    let log = run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.wait_for_event("child-claimed");
+    let next = Build {
+        pool: 1,
+        work_demand: 1,
+        ..Build::default()
+    }
+    .lay_down("replace-launchers-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+    let before = run.log();
+
+    // The Slot is the handed Child's until it is gone, so the new build starts nothing yet.
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(count(&log_in(&next), "start dispatch"), 0);
+    run.release();
+    run.wait_for_event("child-ended");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&log_in(&next), "start dispatch") < 1 {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let after: Vec<String> = run.log().split_off(before.len());
+    assert_eq!(after, [format!("exit {child}")], "{:?}", run.log());
+    assert!(
+        log_in(&next).iter().all(|l| !l.ends_with(&child)),
+        "{:?}",
+        log_in(&next)
+    );
+    assert_eq!(count(&log_in(&next), "start dispatch"), 1);
+    fs::write(next.join("release"), "").unwrap();
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn after_a_replacement_a_first_stop_request_drains_the_handed_child_and_a_second_aborts_it() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 3,
+        signals: Some(Signals::ExitOn(2)),
+        ..Build::default()
+    }
+    .start("stop-twice-after-replace");
+    let log = run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.wait_for_event("child-claimed");
+    let next = Build::default().lay_down("stop-twice-after-replace-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    run.signal_program("TERM");
+    run.wait_for("the drain", |log| {
+        log.contains(&format!("signal TERM {child}"))
+    });
+    thread::sleep(Duration::from_millis(500));
+    assert!(!run.log().contains(&format!("signal INT {child}")));
+    assert!(run.program.try_wait().unwrap().is_none(), "{:?}", run.log());
+
+    run.signal_program("TERM");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    let log = run.log();
+    let ends: Vec<&String> = log
+        .iter()
+        .skip_while(|l| **l != format!("signal TERM {child}"))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            &format!("signal TERM {child}"),
+            &format!("signal INT {child}"),
+            &format!("exit {child}")
+        ],
+        "{log:?}"
+    );
     fs::remove_dir_all(next).unwrap();
 }
 
@@ -4683,6 +5218,55 @@ fn a_second_katabatic_is_still_refused_after_the_program_replaced_itself() {
     fs::remove_dir_all(next).unwrap();
 }
 
+/// Runs `build` as a program started by a Handoff naming descriptor 0, which is no lock file,
+/// with `applied` Applied; returns its stderr.
+fn handoff_start_with(build: &Path, applied: &Path) -> String {
+    let state_root = build.join("state");
+    apply(&state_root, applied);
+    let output = Command::new(build.join("bin").join("katabatic"))
+        .args(["run", "--state-root"])
+        .arg(&state_root)
+        .args(["--handoff", "0"])
+        .arg(build)
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn a_handoff_is_not_forwarded_to_an_applied_build_that_takes_up_no_children() {
+    let build = Build::default().lay_down("handoff-no-forward");
+    let older = Build {
+        takes_up_no_children: true,
+        ..Build::default()
+    }
+    .lay_down("handoff-no-forward-older");
+    // Whatever runs the older build's description fails on it, so only forwarding shows.
+    fs::write(older.join("description.json"), "not a description").unwrap();
+
+    let stderr = handoff_start_with(&build, &older);
+
+    assert!(stderr.contains("handoff descriptor 0"), "{stderr}");
+    fs::remove_dir_all(build).unwrap();
+    fs::remove_dir_all(older).unwrap();
+}
+
+#[test]
+fn a_handoff_is_forwarded_to_an_applied_build_that_takes_up_children() {
+    let build = Build::default().lay_down("handoff-forward");
+    let newer = Build::default().lay_down("handoff-forward-newer");
+    fs::write(newer.join("description.json"), "not a description").unwrap();
+
+    let stderr = handoff_start_with(&build, &newer);
+
+    assert!(!stderr.contains("handoff descriptor 0"), "{stderr}");
+    assert!(stderr.contains("description"), "{stderr}");
+    fs::remove_dir_all(build).unwrap();
+    fs::remove_dir_all(newer).unwrap();
+}
+
 #[test]
 fn a_handoff_naming_a_descriptor_that_is_not_the_lock_file_is_refused() {
     let build = Build::default().lay_down("handoff-bad-fd");
@@ -4831,8 +5415,12 @@ fn the_program_waits_for_a_sweep_still_running_when_it_is_asked_to_stop() {
 /// a field: every number in it becomes a string, and its `project` stays. Returns how many.
 /// Holds only while Katabatic leaves a running Child's record alone after `child-claimed`; a later
 /// rewrite would undo the damage before Apply reads it.
+fn children_dir(state_root: &Path) -> PathBuf {
+    state_root.join("children")
+}
+
 fn make_the_records_unreadable(state_root: &Path) -> usize {
-    let dir = state_root.join("children");
+    let dir = children_dir(state_root);
     let files: Vec<PathBuf> = fs::read_dir(&dir)
         .unwrap()
         .flatten()
