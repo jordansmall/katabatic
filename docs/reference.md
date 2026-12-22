@@ -1775,11 +1775,11 @@ arguments or any other arguments it prints
 a third for `katabatic --description <path> check --state-root <dir>` (see The
 check command), a fourth for `katabatic --description <path> disk [--json]
 --state-root <dir>` (see The disk command), a fifth for `katabatic status
-[--json] --state-root <dir>` (see The status command) and a sixth for
+[--json] --state-root <dir>` (see The status command), a sixth for `katabatic
+stats <project> --state-root <dir>` (see The stats command) and a seventh for
 `katabatic apply <build> [--state-root <dir>]` (see Apply), and exits 2;
-`--state-root` without `run`, `check` or `disk` is
-such a usage error. When
-it cannot read the description it exits 1 with
+`--state-root` with no command is such a usage error. When it cannot read the
+description it exits 1 with
 
 ```
 katabatic: cannot read the description of the build at <dir>: <why>
@@ -1819,11 +1819,13 @@ timings and the Runtime check time limit are not used yet.
 root, finds what is Applied there (see below), reads the description as above,
 then runs the build until it is asked to stop. The result's `bin/katabatic`
 forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
-Its `apply` and `status` forms work as the bare program's do and do not read
-the build's description: `<build>/bin/katabatic apply <build> [--state-root
-<dir>]`, `<build>/bin/katabatic status [--json] --state-root <dir>`, and
+Its `apply`, `status` and `stats` forms work as the bare program's do, and
+none of the three reads the build's description (`stats` reads that of the
+build Applied at the State root):
+`<build>/bin/katabatic apply <build> [--state-root <dir>]`,
+`<build>/bin/katabatic status [--json] --state-root <dir>`, and
 `<state root>/applied/bin/katabatic status --state-root <state root>`. The
-program skips a leading `--description <path>` before these two forms.
+program skips a leading `--description <path>` before these three forms.
 `src/program.rs` is the edge around the scheduling core.
 
 - Before it writes anything, it takes the State root lock (see below). A
@@ -2591,6 +2593,36 @@ Projects, so it comes first, as with `check`.
   both forms print `katabatic: no State root at <dir>` on stderr and exit 1; a
   failed read prints `katabatic: cannot measure <path>: <reason>` and exits 1.
   Otherwise both exit 0.
+
+#### The stats command
+
+`katabatic stats <project> --state-root <dir>` (a build's own program may pass
+`--description <path>` first; it is not read) prints a Project's Dispatch
+Records summary. It reads the description of the build Applied at the State
+root, finds the enabled Project by name and runs its launcher as `stats --json`
+in the Project's state directory, through the launcher invocation module. That
+directory must already exist: a Project with none (never started) is refused by
+name with exit 1, and nothing is created. The environment is a probe's, but
+with no credentials: no Secrets file is read. stdin is null, and the launcher's
+stdout and stderr are Katabatic's own, so its lines are printed byte for byte
+unchanged. There is no time limit.
+
+- Katabatic never parses or reshapes the output, and there are no cross-Project
+  totals. The lines carry spindrift's own marker: they are spindrift's, not a
+  Published surface of Katabatic.
+- The exit code is the launcher's, or 128 plus the signal number when a signal
+  ended it. It is 1 with `katabatic: <reason>` when nothing is Applied, the
+  description cannot be read or the launcher cannot be started. A name that is
+  unknown or disabled prints `katabatic: no Project named "<name>" in the
+  Applied build <build>`, with the name escaped so it stays on one line, and
+  exits 1, starting nothing and creating no state directory. Any other
+  arguments print the usage and exit 2.
+- Checked first against the pinned spindrift (rev dda6afe, launcher 0.40.0):
+  `stats --json` runs in a directory that is not a checkout and needs no
+  Connector host or credentials. Run in an empty directory outside any git
+  checkout with an empty environment, it exits 0; it creates
+  `.spindrift/dispatch-records.db` there and warns on stderr that, without a
+  checkout, it cannot fill reverts or churn.
 
 #### Stopping
 
