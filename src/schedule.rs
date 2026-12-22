@@ -30,6 +30,8 @@ pub struct Config {
     pub backing_off_threshold: u32,
     /// The first wait of a Project that is Backing off before its Trial Child.
     pub backing_off_first_wait: Duration,
+    /// The wait between a Project's sweeps.
+    pub sweep_interval: Duration,
     pub projects: Vec<ProjectConfig>,
 }
 
@@ -131,6 +133,7 @@ pub enum Timer {
     Probe(String),
     Trial(String),
     Turn(ChildId),
+    Sweep(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -312,6 +315,9 @@ pub enum Action {
     Probe {
         project: String,
     },
+    Sweep {
+        project: String,
+    },
     SetTimer {
         timer: Timer,
         at: Duration,
@@ -327,6 +333,7 @@ struct ProjectState {
     work: usize,
     read_at: Duration,
     next_probe: Option<Duration>,
+    next_sweep: Option<Duration>,
     /// The interval in force: the gap the latest reading timed, or the base since a
     /// reset. A probe already set may stay due on an older, shorter gap.
     interval: Duration,
@@ -484,6 +491,7 @@ pub struct Core {
     backing_off: BTreeMap<String, BackOff>,
     backing_off_threshold: u32,
     backing_off_first_wait: Duration,
+    sweep_interval: Duration,
     /// Kept apart from `projects` for the same reason as `holds`.
     foreign: BTreeMap<String, BTreeSet<ForeignClaim>>,
     /// How each current Foreign claim Hold began; has an entry exactly when `foreign` does.
@@ -524,6 +532,7 @@ impl Core {
             backing_off: BTreeMap::new(),
             backing_off_threshold: config.backing_off_threshold.max(1),
             backing_off_first_wait: config.backing_off_first_wait,
+            sweep_interval: config.sweep_interval,
             foreign: BTreeMap::new(),
             foreign_history: BTreeMap::new(),
             stamps: BTreeMap::new(),
@@ -603,6 +612,12 @@ impl Core {
                     at: due,
                 });
             }
+            let sweep_due = due_after(&mut *self.source, at, self.sweep_interval);
+            state.next_sweep = Some(sweep_due);
+            actions.push(Action::SetTimer {
+                timer: Timer::Sweep(p.name.clone()),
+                at: sweep_due,
+            });
             self.projects.insert(p.name.clone(), state);
         }
         actions
@@ -625,6 +640,7 @@ impl Core {
                 self.turn_bound = config.turn_bound;
                 self.backing_off_threshold = config.backing_off_threshold.max(1);
                 self.backing_off_first_wait = config.backing_off_first_wait;
+                self.sweep_interval = config.sweep_interval;
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 for (name, state) in self.projects.iter_mut() {
@@ -949,6 +965,29 @@ impl Core {
                 }
                 _ => Vec::new(),
             },
+            Event::TimerFired {
+                timer: Timer::Sweep(project),
+                at,
+            } => {
+                let Some(state) = self.projects.get_mut(&project) else {
+                    return Vec::new();
+                };
+                // The core cannot cancel a timer it set, so an early or stale one fires too.
+                if !state.next_sweep.is_some_and(|due| at >= due) {
+                    return Vec::new();
+                }
+                let due = due_after(&mut *self.source, at, self.sweep_interval);
+                state.next_sweep = Some(due);
+                vec![
+                    Action::Sweep {
+                        project: project.clone(),
+                    },
+                    Action::SetTimer {
+                        timer: Timer::Sweep(project),
+                        at: due,
+                    },
+                ]
+            }
             // Early or stale, the timer is harmless: the start gate compares `at` with the due time.
             Event::TimerFired {
                 timer: Timer::Trial(_),
