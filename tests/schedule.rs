@@ -28,6 +28,7 @@ fn config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
         backing_off_ceiling: secs(300),
         turn_bound: secs(120),
         backing_off_threshold: 3,
+        backing_off_first_wait: secs(300),
         projects,
     }
 }
@@ -721,6 +722,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             empty_exits: 0,
             failures: 0,
             backing_off: false,
+            next_trial: None,
         })
     );
 
@@ -4303,9 +4305,15 @@ fn a_child_running_as_its_project_starts_backing_off_is_left_alone_and_its_compl
     assert_eq!(next, None);
     assert_eq!(
         last,
-        vec![Action::WriteEvent(Record::BackingOff {
-            project: "alpha".into()
-        })]
+        vec![
+            Action::WriteEvent(Record::BackingOff {
+                project: "alpha".into()
+            }),
+            Action::SetTimer {
+                timer: Timer::Trial("alpha".into()),
+                at: secs(330)
+            }
+        ]
     );
     let status = core.status("alpha").unwrap();
     assert_eq!((status.running, status.backing_off), (1, true));
@@ -4733,4 +4741,130 @@ fn a_failed_probe_between_failures_changes_the_count_neither_way() {
 
     let actions = ends(&mut core, third, Ending::Failed, secs(220));
     assert_eq!(backing_off_records(&actions).len(), 1);
+}
+
+/// Starts one Child and fails it until `alpha` is Backing off; returns the actions of the
+/// failure that entered it. The third failure is at `secs(30)`.
+fn backing_off_alpha(core: &mut Core, demand: Demand) -> Vec<Action> {
+    let mut next = started(&core.handle(reading_of("alpha", secs(1), demand)))[0];
+    for at in [10, 20] {
+        next = started(&ends(core, next, Ending::Failed, secs(at)))[0];
+    }
+    ends(core, next, Ending::Failed, secs(30))
+}
+
+fn work_demand(work: usize) -> Demand {
+    Demand {
+        recover: 0,
+        research: 0,
+        work,
+    }
+}
+
+fn trial_timers(actions: &[Action]) -> Vec<(String, Duration)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::SetTimer {
+                timer: Timer::Trial(project),
+                at,
+            } => Some((project.clone(), *at)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn entering_backing_off_sets_a_trial_timer_one_first_wait_after_the_failure() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+
+    let third = backing_off_alpha(&mut core, work_demand(10));
+
+    assert_eq!(trial_timers(&third), vec![("alpha".to_string(), secs(330))]);
+    assert_eq!(core.status("alpha").unwrap().next_trial, Some(secs(330)));
+}
+
+fn trial_fired(at: Duration) -> Event {
+    Event::TimerFired {
+        timer: Timer::Trial("alpha".into()),
+        at,
+    }
+}
+
+#[test]
+fn once_the_wait_is_over_one_trial_child_starts_and_no_second_while_it_runs() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+
+    let fired = core.handle(trial_fired(secs(330)));
+
+    assert_eq!(started(&fired).len(), 1);
+    assert_eq!(core.status("alpha").unwrap().next_trial, None);
+    assert_eq!(started(&core.handle(trial_fired(secs(340)))), vec![]);
+    assert_eq!(
+        started(&core.handle(reading("alpha", secs(350), 10))),
+        vec![]
+    );
+}
+
+#[test]
+fn nothing_starts_before_the_wait_is_over() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+
+    assert_eq!(started(&core.handle(trial_fired(secs(329)))), vec![]);
+    assert_eq!(
+        started(&core.handle(reading("alpha", secs(200), 10))),
+        vec![]
+    );
+    assert_eq!(core.status("alpha").unwrap().next_trial, Some(secs(330)));
+}
+
+#[test]
+fn the_trial_child_is_research_while_research_demand_remains_never_recover() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(
+        &mut core,
+        Demand {
+            recover: 5,
+            research: 5,
+            work: 5,
+        },
+    );
+
+    let fired = core.handle(trial_fired(secs(330)));
+
+    assert_eq!(kinds(&fired), vec![Kind::Research]);
+}
+
+#[test]
+fn the_trial_child_is_work_when_no_research_demand_remains_never_recover() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(
+        &mut core,
+        Demand {
+            recover: 5,
+            research: 0,
+            work: 5,
+        },
+    );
+
+    let fired = core.handle(trial_fired(secs(330)));
+
+    assert_eq!(kinds(&fired), vec![Kind::Work]);
+}
+
+#[test]
+fn a_backing_off_project_with_only_recover_demand_starts_nothing_at_the_wait() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(
+        &mut core,
+        Demand {
+            recover: 10,
+            research: 0,
+            work: 0,
+        },
+    );
+
+    assert_eq!(kinds(&core.handle(trial_fired(secs(330)))), vec![]);
 }
