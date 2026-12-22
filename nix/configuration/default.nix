@@ -12,12 +12,14 @@ let
   inherit (pkgs) lib;
 
   runners = import "${spindrift}/lib/runners/index.nix" { };
+  envSchema = import "${spindrift}/lib/env-schema.nix";
 
   evaluated = lib.evalModules {
     specialArgs = {
       katabaticPkgs = pkgs;
       # Read from the pin so the enum follows spindrift's own list.
       spindriftRuntimes = runners.runtimes;
+      spindriftSettingNames = lib.mapAttrsToList (_: k: k.env) envSchema;
     };
     modules = [
       ./options.nix
@@ -90,6 +92,7 @@ let
         evaluated.config.child
         evaluated.config.git
         evaluated.config.secretsFile
+        evaluated.config.extraVars
         # Only the option, not the entry: a disabled Project's Consumer is never read.
         (map (n: evaluated.config.projects.${n}.runtime) projectNames)
       ]
@@ -126,7 +129,6 @@ let
   # first-party row owns (a Connector's tracker) has no row, as in mkHarness.
   trackerScope = import "${spindrift}/lib/tracker-scope.nix" { inherit lib; };
   backends = import "${spindrift}/lib/backends/default.nix";
-  envSchema = import "${spindrift}/lib/env-schema.nix";
 
   issueTrackerOf =
     settings:
@@ -606,6 +608,7 @@ let
       inherit nixProgram;
       inherit (config)
         runtime
+        extraVars
         probe
         backingOff
         lateMergeSweep

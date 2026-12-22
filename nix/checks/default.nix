@@ -100,6 +100,10 @@ let
         runtimeCheck.timeLimit = 124;
         checkInterval = 303;
         secretsFile = "/run/secrets/katabatic.env";
+        extraVars = {
+          HTTPS_PROXY = "http://proxy.internal:3128";
+          TZ = "UTC";
+        };
       };
     }).packages.${system}.default;
 
@@ -747,6 +751,25 @@ let
       expect = [
         "projects.demo.probe"
         "does not exist"
+      ];
+    };
+    extra-var-spindrift-setting = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; extraVars = { LABEL = "x"; HARMLESS = "y"; }; }'';
+      expect = [
+        "extraVars.LABEL"
+        "spindrift setting"
+        "Ways through"
+        "Consumer flake"
+      ];
+    };
+    extra-var-base-name = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; extraVars = { LANG = "en_US.UTF-8"; TMPDIR = "/tmp"; "A=B" = "z"; HARMLESS = "y"; }; }'';
+      expect = [
+        "extraVars.LANG"
+        "extraVars.TMPDIR"
+        "extraVars.A=B"
+        "launcher always sets"
+        "Ways through"
       ];
     };
     state-root-absent = {
@@ -2118,7 +2141,8 @@ in
           child: {abortWait: 120, turnBound: 120},
           boxBuild: {concurrency: 1, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
-          checkInterval: 300
+          checkInterval: 300,
+          extraVars: {}
         }' $configuration/description.json >/dev/null || {
           echo "description.json: expected the default host settings" >&2
           jq .host $configuration/description.json >&2
@@ -2277,7 +2301,8 @@ in
           child: {abortWait: 120, turnBound: 120},
           boxBuild: {concurrency: 3, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
-          checkInterval: 450
+          checkInterval: 450,
+          extraVars: {}
         }' $tuned/description.json >/dev/null || {
           echo "description.json: expected only probe.timeLimit (90), checkInterval (450) and boxBuild.concurrency (3) changed" >&2
           jq .host $tuned/description.json >&2
@@ -2285,6 +2310,25 @@ in
         }
         touch $out
       '';
+
+  launcher-base-vars-in-step =
+    let
+      nixNames = pkgs.lib.concatStringsSep "\n" (
+        pkgs.lib.sort (a: b: a < b) (import ../configuration/launcher-base-vars.nix)
+      );
+    in
+    pkgs.runCommand "launcher-base-vars-in-step" { inherit nixNames; } ''
+      rustNames=$(sed -n '/^const BASE_VARS/,/^];/p' ${crate}/src/launch.rs | grep -o '"[^"]*"' | tr -d '"' | sort)
+      if [ "$rustNames" != "$nixNames" ]; then
+        echo "BASE_VARS in src/launch.rs and nix/configuration/launcher-base-vars.nix differ" >&2
+        echo "src/launch.rs:" >&2
+        echo "$rustNames" >&2
+        echo "launcher-base-vars.nix:" >&2
+        echo "$nixNames" >&2
+        exit 1
+      fi
+      touch $out
+    '';
 
   check-interval-equals-base-interval =
     let
@@ -2336,6 +2380,26 @@ in
         jq -e '.host.secretsFile == "/run/secrets/katabatic.env"' $revisioned/description.json >/dev/null || {
           echo "description.json: expected .host.secretsFile == /run/secrets/katabatic.env" >&2
           jq .host $revisioned/description.json >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  configuration-extra-vars =
+    pkgs.runCommand "configuration-extra-vars"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit revisioned configuration;
+      }
+      ''
+        jq -e '.host.extraVars == { HTTPS_PROXY: "http://proxy.internal:3128", TZ: "UTC" }' $revisioned/description.json >/dev/null || {
+          echo "description.json: expected .host.extraVars to carry the two extra variables" >&2
+          jq .host $revisioned/description.json >&2
+          exit 1
+        }
+        jq -e '.host.extraVars == {}' $configuration/description.json >/dev/null || {
+          echo "description.json: expected .host.extraVars == {} when none are set" >&2
+          jq .host $configuration/description.json >&2
           exit 1
         }
         touch $out
