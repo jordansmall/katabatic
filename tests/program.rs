@@ -664,6 +664,7 @@ impl Build {
                 "backingOff": { "ceiling": self.backing_off_ceiling.unwrap_or(3601), "firstWait": self.backing_off_first_wait.unwrap_or(301), "threshold": self.backing_off_threshold.unwrap_or(4) },
                 "boxBuild": { "concurrency": 3, "timeLimit": 7201 },
                 "checkInterval": 303,
+                "appliedBuild": { "checkInterval": 3 },
                 "extraVars": {},
                 "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
                 "gitConfig": git_config,

@@ -89,6 +89,7 @@ let
         evaluated.config.boxBuild
         evaluated.config.runtimeCheck
         evaluated.config.checkInterval
+        evaluated.config.appliedBuild
         evaluated.config.child
         evaluated.config.git
         evaluated.config.secretsFile
@@ -672,6 +673,7 @@ let
         boxBuild
         runtimeCheck
         checkInterval
+        appliedBuild
         child
         ;
     }

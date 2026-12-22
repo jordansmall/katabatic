@@ -1,5 +1,8 @@
 {
   "host": {
+    "appliedBuild": {
+      "checkInterval": 3
+    },
     "backingOff": {
       "ceiling": 3601,
       "firstWait": 301,
