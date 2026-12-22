@@ -403,6 +403,9 @@ struct Build {
     /// The build's `bin/katabatic` answers `takes-up-children` with yes and then makes itself
     /// unexecutable, so that starting it fails only after the program has released its Children.
     breaks_after_takes_up: bool,
+    /// A build from before `appliedBuild.applyWait`: its description lacks the key, and its
+    /// `bin/katabatic` vouches for itself (`check` exits 0) as that older program did.
+    before_apply_wait: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -473,15 +476,23 @@ impl Default for Build {
             probe_time_limit: None,
             takes_up_no_children: false,
             breaks_after_takes_up: false,
+            before_apply_wait: false,
         }
     }
 }
 
 /// Writes the build's `bin/katabatic`, which like the Nix build's runs the program on the build's
 /// own description. Returns its path.
-fn write_wrapper(build: &Path, takes_up_no_children: bool, breaks_after_takes_up: bool) -> PathBuf {
+fn write_wrapper(
+    build: &Path,
+    takes_up_no_children: bool,
+    breaks_after_takes_up: bool,
+    vouches_for_itself: bool,
+) -> PathBuf {
     let wrapper = build.join("bin").join("katabatic");
-    let refusal = if takes_up_no_children {
+    let refusal = if vouches_for_itself {
+        "case \"$1\" in check) exit 0;; esac\n"
+    } else if takes_up_no_children {
         "case \"$*\" in *takes-up-children*) echo 'usage: katabatic --description <path>' >&2; exit 2;; esac\n"
     } else if breaks_after_takes_up {
         // The program runs the wrapper with an empty environment, so `chmod` is named by its path.
@@ -770,9 +781,20 @@ impl Build {
             // A disabled Project is listed by name alone; the program refuses anything more.
             description["projects"] = json!({ self.project: { "enabled": false } });
         }
+        if self.before_apply_wait {
+            description["host"]["appliedBuild"]
+                .as_object_mut()
+                .unwrap()
+                .remove("applyWait");
+        }
         let description_path = root.join("description.json");
         fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
-        write_wrapper(&root, self.takes_up_no_children, self.breaks_after_takes_up);
+        write_wrapper(
+            &root,
+            self.takes_up_no_children,
+            self.breaks_after_takes_up,
+            self.before_apply_wait,
+        );
         root
     }
 
@@ -4187,6 +4209,25 @@ fn apply_for_real(state_root: &Path, build: &Path) -> std::process::Output {
 }
 
 #[test]
+fn apply_moves_the_link_to_a_build_from_before_the_apply_wait_option() {
+    let older = Build {
+        before_apply_wait: true,
+        ..Build::default()
+    }
+    .lay_down("apply-before-apply-wait");
+    let _guard = AppliedBuild(older.clone());
+    let state_root = scratch_dir("apply-before-apply-wait-state");
+
+    let output = apply_for_real(&state_root, &older);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        fs::read_link(state_root.join(katabatic::state_root::APPLIED)).unwrap(),
+        older.canonicalize().unwrap()
+    );
+}
+
+#[test]
 fn a_start_after_apply_runs_the_build_apply_made_the_applied_one() {
     let applied = Build {
         pool: 1,
@@ -4223,7 +4264,7 @@ fn a_start_after_apply_runs_the_build_apply_made_the_applied_one() {
 }
 
 #[test]
-fn apply_while_a_katabatic_runs_moves_the_link_names_it_and_leaves_it_and_its_lock_alone() {
+fn apply_while_a_katabatic_runs_moves_the_link_waits_out_the_replacement_and_signals_nothing() {
     let mut run = Build {
         pool: 1,
         work_demand: 1,
@@ -4245,6 +4286,13 @@ fn apply_while_a_katabatic_runs_moves_the_link_names_it_and_leaves_it_and_its_lo
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains(&format!("process {running}")), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "Katabatic is now running {}: the replacement is confirmed",
+            next.canonicalize().unwrap().display()
+        )),
+        "{stdout}"
+    );
     assert_eq!(
         fs::read_link(run.state_root.join(katabatic::state_root::APPLIED)).unwrap(),
         next.canonicalize().unwrap()
@@ -4259,6 +4307,267 @@ fn apply_while_a_katabatic_runs_moves_the_link_names_it_and_leaves_it_and_its_lo
     assert_eq!(count(&log, &format!("exit {child}")), 0, "{log:?}");
     drop(run);
     fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn apply_with_no_child_holding_the_turn_exits_zero_once_the_status_names_the_new_build() {
+    let mut run = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("apply-waits-idle");
+    run.wait_for("a first probe", |log| count(log, "start demand") >= 1);
+    let next = Build::default().lay_down("apply-waits-idle-next");
+    let next_named = next.canonicalize().unwrap();
+
+    let output = apply_for_real(&run.state_root, &next);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let confirmed = format!("now running {}", next_named.display());
+    assert!(stdout.contains(&confirmed), "{stdout}");
+    let status = run.status().unwrap();
+    assert_eq!(
+        status["katabatic"]["build"],
+        json!(next_named.to_str().unwrap())
+    );
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+/// The real `katabatic apply`, left running, with its lines coming through `lines` as written.
+fn spawn_apply(state_root: &Path, build: &Path) -> (Child, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, BufReader};
+    let mut apply = Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .arg("apply")
+        .arg(build)
+        .arg("--state-root")
+        .arg(state_root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = apply.stdout.take().unwrap();
+    let (sender, lines) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    (apply, lines)
+}
+
+/// Reads `lines` until one contains `wanted`, for a bounded time; returns what was read.
+fn lines_until(lines: &std::sync::mpsc::Receiver<String>, wanted: &str) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match lines.recv_timeout(left) {
+            Ok(line) => {
+                let done = line.contains(wanted);
+                seen.push(line);
+                if done {
+                    return seen;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    panic!("Apply never said {wanted:?}: {seen:?}");
+}
+
+#[test]
+fn apply_while_a_child_holds_the_starting_turn_says_it_waits_for_the_turn_then_exits_zero() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("apply-waits-turn");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let next = Build::default().lay_down("apply-waits-turn-next");
+    let next_named = next.canonicalize().unwrap();
+
+    let (mut apply, lines) = spawn_apply(&run.state_root, &next);
+    let seen = lines_until(&lines, "waiting for the starting turn");
+    assert!(apply.try_wait().unwrap().is_none(), "{seen:?}");
+    let holder = run.status().unwrap()["pool"]["startingTurn"]["child"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        seen.last().unwrap().contains(&format!(
+            "waiting for the starting turn held by Child {holder} before it replaces itself"
+        )),
+        "{seen:?}"
+    );
+    assert_eq!(
+        seen.iter()
+            .filter(|l| l.contains("waiting for the starting turn"))
+            .count(),
+        1
+    );
+
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    let status = apply.wait().unwrap();
+    let rest: Vec<String> = lines.try_iter().collect();
+
+    assert_eq!(status.code(), Some(0), "{seen:?} {rest:?}");
+    assert!(
+        rest.iter()
+            .any(|l| l.contains(&format!("now running {}", next_named.display()))),
+        "{rest:?}"
+    );
+    assert!(
+        !rest
+            .iter()
+            .any(|l| l.contains("waiting for the starting turn")),
+        "{rest:?}"
+    );
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn apply_of_a_build_whose_program_cannot_start_exits_nonzero_saying_the_replacement_failed() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        signals: Some(Signals::ExitOn(1)),
+        ..Build::default()
+    }
+    .start("apply-replacement-fails");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    run.wait_for_event("child-claimed");
+    let running = run.root.canonicalize().unwrap();
+    // It passes the self-check, then cannot be started once the replacement tries.
+    let broken = Build {
+        breaks_after_takes_up: true,
+        ..Build::default()
+    }
+    .lay_down("apply-replacement-fails-next");
+    let broken_named = broken.canonicalize().unwrap();
+
+    let output = apply_for_real(&run.state_root, &broken);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("replacement failed"), "{stderr}");
+    assert!(stderr.contains("link has moved"), "{stderr}");
+    assert!(stderr.contains("stays the Applied build"), "{stderr}");
+    assert_eq!(
+        fs::read_link(run.state_root.join(katabatic::state_root::APPLIED)).unwrap(),
+        broken_named
+    );
+    let status = run.status().unwrap();
+    assert_eq!(
+        status["katabatic"]["applied"]["build"],
+        json!(broken_named.to_str().unwrap())
+    );
+    assert_eq!(
+        status["katabatic"]["build"],
+        json!(running.to_str().unwrap())
+    );
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(broken).unwrap();
+}
+
+#[test]
+fn apply_with_a_bound_shorter_than_a_held_turn_exits_nonzero_and_the_replacement_follows() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        apply_wait: Some(600),
+        ..Build::default()
+    }
+    .start("apply-bound");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    // The bound is read from the build being Applied.
+    let next = Build {
+        apply_wait: Some(2),
+        ..Build::default()
+    }
+    .lay_down("apply-bound-next");
+    let next_named = next.canonicalize().unwrap();
+    let started = Instant::now();
+
+    let output = apply_for_real(&run.state_root, &next);
+
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("link has moved"), "{stderr}");
+    assert!(
+        stderr.contains("not yet confirmed after 2 seconds"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("stays the Applied build"), "{stderr}");
+    assert_eq!(
+        fs::read_link(run.state_root.join(katabatic::state_root::APPLIED)).unwrap(),
+        next_named
+    );
+
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    run.wait_for_status("the new build running", |s| {
+        s["katabatic"]["build"] == json!(next_named.to_str().unwrap())
+    });
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_failure_left_by_an_earlier_apply_of_the_same_build_is_not_the_answer_to_this_one() {
+    let mut run = Build {
+        check_interval: Some(6),
+        pool: 1,
+        work_demand: 1,
+        signals: Some(Signals::ExitOn(1)),
+        ..Build::default()
+    }
+    .start("apply-stale-failure");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    run.wait_for_event("child-claimed");
+    let running = run.root.canonicalize().unwrap();
+    let broken = Build {
+        breaks_after_takes_up: true,
+        apply_wait: Some(9),
+        ..Build::default()
+    }
+    .lay_down("apply-stale-failure-next");
+
+    let first = apply_for_real(&run.state_root, &broken);
+    assert_eq!(first.status.code(), Some(1), "{first:?}");
+    assert!(
+        String::from_utf8_lossy(&first.stderr).contains("replacement failed"),
+        "{first:?}"
+    );
+    // The failed replacement left the wrapper unrunnable; the self-check needs it to run.
+    let wrapper = broken.join("bin").join("katabatic");
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Back and forth within one look of the link, in a later second: the program never sees it
+    // leave the broken build, so no new failure is written. The look is far longer than the
+    // moves, so it is unlikely to land between them and retry the build.
+    std::thread::sleep(Duration::from_millis(1200));
+    apply(&run.state_root, &running);
+    let second = apply_for_real(&run.state_root, &broken);
+
+    assert_eq!(second.status.code(), Some(1), "{second:?}");
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        stderr.contains("not yet confirmed after 9 seconds"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("replacement failed"), "{stderr}");
+    drop(run);
+    fs::remove_dir_all(broken).unwrap();
 }
 
 #[test]
