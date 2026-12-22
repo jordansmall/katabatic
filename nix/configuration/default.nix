@@ -800,5 +800,10 @@ pkgs.runCommand "katabatic-configuration"
       echo "exec ${katabatic}/bin/katabatic --description $out/description.json \"\$@\""
     } > $out/bin/katabatic
     chmod +x $out/bin/katabatic
+    {
+      echo '#!${pkgs.runtimeShell}'
+      echo "exec ${katabatic}/bin/katabatic-dashboard --description $out/description.json \"\$@\""
+    } > $out/bin/katabatic-dashboard
+    chmod +x $out/bin/katabatic-dashboard
     ${lib.concatStringsSep "\n" (lib.mapAttrsToList linkProject projects)}
   ''

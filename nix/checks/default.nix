@@ -2726,6 +2726,25 @@ in
     touch $out
   '';
 
+  # The build's Dashboard reads its own build's description too, so it needs no flag but the
+  # State root. A bad flag is refused with the usage, which proves the wrapper reaches the program.
+  result-holds-the-dashboard =
+    pkgs.runCommand "result-holds-the-dashboard" { inherit configuration; }
+      ''
+        p=$configuration/bin/katabatic-dashboard
+        [ -x "$p" ] || { echo "$p is not an executable" >&2; exit 1; }
+        grep -qF -- "--description $configuration/description.json" "$p" || {
+          echo "the Dashboard wrapper does not name its own build's description" >&2
+          exit 1
+        }
+        code=0
+        env -i "$p" --no-such-flag 2> err || code=$?
+        cat err >&2
+        [ "$code" = 2 ] || { echo "a bad flag exits $code, not 2" >&2; exit 1; }
+        grep -qF 'usage: katabatic-dashboard' err || { echo "the Dashboard did not print its usage" >&2; exit 1; }
+        touch $out
+      '';
+
   # The build's own program passes `--description` first, and Apply and status must still run as
   # they do on the bare program. Applied from a copy: a build in the store is registered as a
   # garbage-collector root, which a build sandbox has no Nix store to do.
