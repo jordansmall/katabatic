@@ -167,7 +167,9 @@ fn a_probe_from_what_the_reader_hands_out_has_no_nix_program_on_its_search_path(
             tx,
         )
         .unwrap();
-    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    while let demand::Reading::StateDirectory { .. } =
+        rx.recv_timeout(Duration::from_secs(10)).unwrap()
+    {}
     let record: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
 
     let path = record["env"]["PATH"].as_str().unwrap();
@@ -205,10 +207,12 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
         tx,
     )
     .unwrap();
-    let report = rx
-        .iter()
-        .find(|report| !matches!(report, launch::Report::StateDirectory { .. }))
-        .unwrap();
+    let report = loop {
+        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            launch::Report::StateDirectory { .. } => {}
+            report => break report,
+        }
+    };
     let record: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
 
     assert_eq!(

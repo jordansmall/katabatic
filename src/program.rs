@@ -18,8 +18,8 @@ use crate::description::Description;
 use crate::launch::{Host, Project};
 use crate::report::{NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
-    Action, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE, ForeignClaim, Kind,
-    ProjectConfig, Record, Timer,
+    Action, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE, ForeignClaim,
+    ForeignClaimHistory, Kind, ProjectConfig, Record, Timer,
 };
 use crate::secrets::FileProblem;
 
@@ -112,7 +112,10 @@ pub fn run(description: &Description, state_root: PathBuf) {
     let (mut core, first) = Core::new(config, origin.elapsed());
     edge.carry_out(first);
     while let Ok(input) = receiver.recv() {
-        if matches!(input, Input::Reading(_)) {
+        // The state directory report is not the probe's answer; the probe still runs after it.
+        if let Input::Reading(reading) = &input
+            && !matches!(reading, Reading::StateDirectory { .. })
+        {
             edge.probes = edge.probes.saturating_sub(1);
         }
         if matches!(input, Input::Stop) {
@@ -257,6 +260,13 @@ impl Edge {
                 });
                 events
             }
+            Input::Reading(Reading::StateDirectory { project, directory }) => {
+                vec![Event::StateDirectory {
+                    project,
+                    directory,
+                    at,
+                }]
+            }
             Input::Reading(other) => self.no_reading(other, at),
             Input::Reprobe(project) => {
                 self.probe(&project);
@@ -359,7 +369,10 @@ impl Edge {
     fn no_reading(&mut self, reading: Reading, at: Duration) -> Vec<Event> {
         let (Reading::Counts { project, .. }
         | Reading::CouldNotAsk { project, .. }
-        | Reading::RateLimited { project, .. }) = &reading;
+        | Reading::RateLimited { project, .. }) = &reading
+        else {
+            return Vec::new();
+        };
         let project = project.clone();
         // A probe whose thread dies sends no reading, so its entry stays until the next probe of
         // the Project starts and overwrites it; nothing reads it before then.
@@ -381,7 +394,7 @@ impl Edge {
                 print_line(&rate_limited_line(&project, reset, &output));
                 Vec::new()
             }
-            Reading::Counts { .. } => Vec::new(),
+            Reading::Counts { .. } | Reading::StateDirectory { .. } => Vec::new(),
         }
     }
 
@@ -613,6 +626,18 @@ fn kind_name(kind: &Kind) -> &'static str {
     }
 }
 
+fn history_words(history: &ForeignClaimHistory) -> String {
+    match history {
+        ForeignClaimHistory::AlreadyInProgress => "already-in-progress".into(),
+        ForeignClaimHistory::Other {
+            stamped_at_unix: None,
+        } => "not-katabatic".into(),
+        ForeignClaimHistory::Other {
+            stamped_at_unix: Some(at),
+        } => format!("not-katabatic stamped-at={at}"),
+    }
+}
+
 fn foreign_claim_line(record: &Record) -> Option<String> {
     let issues = |claims: &[ForeignClaim]| {
         let list: Vec<String> = claims
@@ -623,11 +648,14 @@ fn foreign_claim_line(record: &Record) -> Option<String> {
     };
     Some(match record {
         Record::ForeignClaimHeld {
-            project, claims, ..
+            project,
+            claims,
+            history,
         } => format!(
-            "held project={} cause={FOREIGN_CLAIM_CAUSE} issues={}",
+            "held project={} cause={FOREIGN_CLAIM_CAUSE} issues={} history={}",
             value(project),
-            issues(claims)
+            issues(claims),
+            history_words(history)
         ),
         Record::ForeignClaimsChanged { project, claims } => format!(
             "foreign-claims-changed project={} issues={}",
@@ -853,7 +881,50 @@ fn rfc3339(time: SystemTime) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schedule::ForeignClaimHistory;
+
+    fn held_with(history: ForeignClaimHistory) -> Option<String> {
+        foreign_claim_line(&Record::ForeignClaimHeld {
+            project: "demo".into(),
+            claims: vec![ForeignClaim {
+                issue: "8".into(),
+                kind: Kind::Work,
+            }],
+            history,
+        })
+    }
+
+    #[test]
+    fn a_hold_with_another_history_and_no_stamp_has_no_stamp_time() {
+        assert_eq!(
+            held_with(ForeignClaimHistory::Other {
+                stamped_at_unix: None
+            }),
+            Some(
+                "held project=demo cause=foreign-claim issues=work:8 history=not-katabatic".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_hold_with_another_history_gives_the_stamp_time_when_there_is_one() {
+        assert_eq!(
+            held_with(ForeignClaimHistory::Other {
+                stamped_at_unix: Some(1_700_000_000)
+            }),
+            Some("held project=demo cause=foreign-claim issues=work:8 history=not-katabatic stamped-at=1700000000".into())
+        );
+    }
+
+    #[test]
+    fn a_hold_begun_in_a_fresh_state_directory_says_it_was_already_in_progress() {
+        assert_eq!(
+            held_with(ForeignClaimHistory::AlreadyInProgress),
+            Some(
+                "held project=demo cause=foreign-claim issues=work:8 history=already-in-progress"
+                    .into()
+            )
+        );
+    }
 
     #[test]
     fn a_foreign_claim_record_is_written_as_a_hold_a_change_or_a_hold_ended() {
@@ -887,7 +958,9 @@ mod tests {
         };
         assert_eq!(
             line(held),
-            Some(format!("held project=demo cause=foreign-claim {issues}"))
+            Some(format!(
+                "held project=demo cause=foreign-claim {issues} history=not-katabatic"
+            ))
         );
         assert_eq!(
             line(changed),

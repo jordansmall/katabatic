@@ -118,6 +118,33 @@ impl Run {
         }
     }
 
+    /// Polls until the program has a handler for SIGTERM, for a bounded time. The program sets it
+    /// up first, and a signal it catches is handled only after the configuration is taken in, so
+    /// a TERM sent after this cannot cut that short. For a run with no output of its own to wait on.
+    fn wait_for_stop_handler(&self) {
+        const SIGTERM_BIT: u64 = 1 << (15 - 1);
+        let status = format!("/proc/{}/status", self.program.id());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let caught = fs::read_to_string(&status)
+                .ok()
+                .and_then(|s| {
+                    let mask = s.lines().find_map(|l| l.strip_prefix("SigCgt:"))?;
+                    u64::from_str_radix(mask.trim(), 16).ok()
+                })
+                .unwrap_or(0);
+            if caught & SIGTERM_BIT != 0 {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "gave up waiting for the program to catch SIGTERM: {:?}",
+                self.stderr()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Polls the program's output until it has a line starting `prefix`, for a bounded time.
     fn wait_for_output(&self, prefix: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -184,6 +211,13 @@ struct Build {
     /// The rules the Project declares, each a list of alternative names, in place of the one rule
     /// `DEMO_TOKEN`. Empty declares nothing, so only a bad Secrets file can hold the Project.
     rules: Option<Vec<Vec<&'static str>>>,
+    /// The state root, in place of a fresh one inside the build's directory, so a run can find
+    /// what an earlier run left.
+    state_root: Option<PathBuf>,
+    /// The Project is disabled in the configuration.
+    disabled: bool,
+    /// The configuration names no Project at all.
+    removed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -222,6 +256,9 @@ impl Default for Build {
             secrets: None,
             secrets_path: SecretsPath::File,
             rules: None,
+            state_root: None,
+            disabled: false,
+            removed: false,
         }
     }
 }
@@ -344,7 +381,7 @@ impl Build {
         .unwrap();
 
         let program = launcher.to_str().unwrap();
-        let description = json!({
+        let mut description = json!({
             "host": {
                 "backingOff": { "ceiling": 3601, "firstWait": 301, "threshold": 4 },
                 "boxBuild": { "concurrency": 3, "timeLimit": 7201 },
@@ -363,7 +400,7 @@ impl Build {
             "projects": { self.project: {
                 "credentials": if needs_credential { rules.iter().map(|any_of| json!({ "anyOf": any_of })).collect() } else { vec![] },
                 "driver": "claude",
-                "enabled": true,
+                "enabled": !self.disabled,
                 "helperPrograms": [program],
                 "issueTracker": { "name": "github", "route": "", "scope": "example/demo" },
                 "launcher": program,
@@ -376,6 +413,12 @@ impl Build {
             "revision": null,
             "spindriftVersion": "0.40.0",
         });
+        if self.removed {
+            description["projects"] = json!({});
+        } else if self.disabled {
+            // A disabled Project is listed by name alone; the program refuses anything more.
+            description["projects"] = json!({ self.project: { "enabled": false } });
+        }
         let description_path = root.join("description.json");
         fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
 
@@ -385,7 +428,11 @@ impl Build {
             .arg("--description")
             .arg(&description_path)
             .arg("--state-root")
-            .arg(root.join("state"))
+            .arg(
+                self.state_root
+                    .clone()
+                    .unwrap_or_else(|| root.join("state")),
+            )
             .env_clear()
             .stdin(Stdio::null())
             .stdout(stdout)
@@ -1414,8 +1461,60 @@ fn an_untraced_work_issue_in_a_reading_holds_the_project_on_a_foreign_claim() {
 
     let out = run.wait_for_output("held ");
     assert!(
-        out.lines()
-            .any(|l| l == "held project=demo cause=foreign-claim issues=work:8"),
+        out.lines().any(|l| l
+            == "held project=demo cause=foreign-claim issues=work:8 history=already-in-progress"),
         "{out:?}"
     );
+}
+
+#[test]
+fn a_second_run_on_the_same_state_root_calls_the_hold_not_katabatics_and_gives_the_stamp_time() {
+    let record = r#"{"v":1,"kinds":{"work":{"ready":0,"in_progress":{"unmarked":["8"],"marked_locked":[],"marked_free":[]}},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let build = |state_root: Option<PathBuf>| Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n") })),
+        state_root,
+        ..Build::default()
+    };
+    let mut first = build(None).start("history-first");
+    first.wait_for_output("held ");
+    first.signal_program("TERM");
+    first.wait_for_exit(Duration::from_secs(10));
+
+    let second = build(Some(first.root.join("state"))).start("history-second");
+    let out = second.wait_for_output("held ");
+    assert!(
+        out.lines().any(|l| l.starts_with(
+            "held project=demo cause=foreign-claim issues=work:8 history=not-katabatic stamped-at="
+        )),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_disabled_or_removed_projects_state_directory_is_still_there_after_a_new_configuration() {
+    let mut enabled = Build::default().start("state-kept-enabled");
+    let state_root = enabled.root.join("state");
+    let directory = state_root.join("projects").join("demo");
+    enabled.wait_for_output("demand ");
+    enabled.signal_program("TERM");
+    enabled.wait_for_exit(Duration::from_secs(10));
+    let stamp = directory.join("katabatic-stamp.json");
+    let before = fs::read(&stamp).unwrap();
+
+    for (label, disabled, removed) in [("disabled", true, false), ("removed", false, true)] {
+        let mut run = Build {
+            state_root: Some(state_root.clone()),
+            disabled,
+            removed,
+            ..Build::default()
+        }
+        .start(&format!("state-kept-{label}"));
+        // Nothing is started for this Project, so there is no output to wait for.
+        run.wait_for_stop_handler();
+        run.signal_program("TERM");
+        let status = run.wait_for_exit(Duration::from_secs(10));
+        assert!(status.success(), "{label}: {status}");
+        assert!(directory.is_dir(), "{label}: the state directory is gone");
+        assert_eq!(fs::read(&stamp).unwrap(), before, "{label}");
+    }
 }

@@ -77,6 +77,12 @@ pub enum Reading {
         reset: Option<SystemTime>,
         output: PathBuf,
     },
+    /// What the probe's start found of the Project's state directory. Not an answer: it comes
+    /// before one, and the probe is still running.
+    StateDirectory {
+        project: String,
+        directory: schedule::StateDirectory,
+    },
 }
 
 /// An issue waiting on an External blocker.
@@ -216,7 +222,7 @@ impl Prober {
         let output = format!("katabatic-demand-{nanos}-{sequence}.log");
         let path = launch::state_dir(host, &project.name).join(&output);
         let (tx, rx) = mpsc::channel();
-        launch::start(
+        let started = launch::start(
             host,
             project,
             Run {
@@ -227,19 +233,39 @@ impl Prober {
                 report_pipe: None,
             },
             tx,
-        )?;
+        );
+        if let Err(error) = started {
+            // The directory may already be created and stamped; the core must still hear it.
+            for report in rx.try_iter() {
+                forward_state_directory(report, &readings);
+            }
+            return Err(error);
+        }
         thread::spawn(move || {
-            // The state directory report arrives first; only a final report ends the probe.
-            let reading = rx
-                .iter()
-                .find_map(|report| reading_for(report, path.clone()));
-            if let Some(reading) = reading {
-                // Before the send, so a core that re-probes on a reading is never refused.
-                drop(in_flight);
-                let _ = readings.send(reading);
+            for report in rx {
+                let Some(report) = forward_state_directory(report, &readings) else {
+                    continue;
+                };
+                if let Some(reading) = reading_for(report, path.clone()) {
+                    // Before the send, so a core that re-probes on a reading is never refused.
+                    drop(in_flight);
+                    let _ = readings.send(reading);
+                    return;
+                }
             }
         });
         Ok(Probe::Started)
+    }
+}
+
+/// Hands a state directory report to the core; any other report is given back.
+fn forward_state_directory(report: Report, readings: &Sender<Reading>) -> Option<Report> {
+    match report {
+        Report::StateDirectory { project, directory } => {
+            let _ = readings.send(Reading::StateDirectory { project, directory });
+            None
+        }
+        other => Some(other),
     }
 }
 
