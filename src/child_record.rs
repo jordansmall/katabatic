@@ -279,15 +279,15 @@ fn forget(file: &Path, record: &Record) {
 /// Every readable record with the file it came from. A record that cannot be read or parsed is
 /// reported and skipped, so one bad file does not hide the rest.
 pub fn read_all(state_root: &Path) -> Vec<(PathBuf, Record)> {
-    let Ok(entries) = fs::read_dir(directory(state_root)) else {
-        return Vec::new();
-    };
     let mut records = Vec::new();
-    for entry in entries.flatten() {
-        let file = entry.path();
-        if file.extension().is_none_or(|e| e != "json") {
-            continue;
-        }
+    let files = record_files(state_root).unwrap_or_else(|e| {
+        eprintln!(
+            "child record {}: cannot list the records: {e}",
+            directory(state_root).display()
+        );
+        Vec::new()
+    });
+    for file in files {
         match fs::read_to_string(&file)
             .map_err(|e| e.to_string())
             .and_then(|text| serde_json::from_str::<Record>(&text).map_err(|e| e.to_string()))
@@ -297,6 +297,71 @@ pub fn read_all(state_root: &Path) -> Vec<(PathBuf, Record)> {
         }
     }
     records
+}
+
+/// One message per record file that cannot be read, for Apply to refuse on. Unlike `read_all`
+/// nothing is skipped, and nothing is written, created or removed.
+pub fn check(state_root: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    let files = record_files(state_root).unwrap_or_else(|e| {
+        problems.push(format!(
+            "cannot list the Child records in {}: {e}",
+            directory(state_root).display()
+        ));
+        Vec::new()
+    });
+    for file in files {
+        let (error, project) = match fs::read_to_string(&file) {
+            Err(e) => (e.to_string(), None),
+            Ok(text) => match serde_json::from_str::<Record>(&text) {
+                Ok(_) => continue,
+                // Valid JSON the new build cannot read as a Record still usually holds its Project.
+                Err(e) => (e.to_string(), project_of(&text)),
+            },
+        };
+        let child = child_id(&file);
+        let whose = match project {
+            // Escaped: Apply splits the check's output into one problem per line.
+            Some(project) => format!("Child {child} of Project {}", project.escape_debug()),
+            None => format!("Child {child}, whose Project is unknown"),
+        };
+        problems.push(format!(
+            "cannot read the record of {whose} ({}): {error}",
+            file.display()
+        ));
+    }
+    problems
+}
+
+fn project_of(text: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    Some(value.get("project")?.as_str()?.to_owned())
+}
+
+/// The Child id in `{launcher_pid}-{token}-{id}.json`; the one thing a record that cannot be
+/// parsed still says about itself.
+fn child_id(file: &Path) -> String {
+    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    stem.rsplit('-').next().unwrap_or(stem).to_owned()
+}
+
+/// The `*.json` files in `children/`, by path. Only a missing directory holds none: any other
+/// failure to list it, or an entry in it, means records may exist that were not seen.
+fn record_files(state_root: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(directory(state_root)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -384,6 +449,111 @@ mod tests {
         write(&root, &record(1)).unwrap();
         fs::write(directory(&root).join("2.json"), "{not json").unwrap();
         assert_eq!(read_all(&root).len(), 1);
+    }
+
+    #[test]
+    fn a_record_this_build_cannot_parse_names_its_child_and_project() {
+        let root = scratch("check-json");
+        let mut value = serde_json::to_value(record(3)).unwrap();
+        value.as_object_mut().unwrap().remove("slot");
+        fs::create_dir_all(directory(&root)).unwrap();
+        let file = directory(&root).join("4242-99-3.json");
+        fs::write(&file, value.to_string()).unwrap();
+        let problems = check(&root);
+        assert_eq!(problems.len(), 1);
+        let want = format!(
+            "cannot read the record of Child 3 of Project alpha ({})",
+            file.display()
+        );
+        assert!(problems[0].starts_with(&want), "{}", problems[0]);
+        assert!(problems[0].contains("slot"), "{}", problems[0]);
+    }
+
+    #[test]
+    fn a_project_holding_a_newline_stays_on_its_problem_line() {
+        let root = scratch("check-newline");
+        let mut value = serde_json::to_value(record(4)).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("slot");
+        object.insert("project".into(), "al\npha".into());
+        fs::create_dir_all(directory(&root)).unwrap();
+        fs::write(directory(&root).join("4242-99-4.json"), value.to_string()).unwrap();
+        let problems = check(&root);
+        assert_eq!(problems.len(), 1);
+        assert!(!problems[0].contains('\n'), "{}", problems[0]);
+        assert!(problems[0].contains(r"Project al\npha"), "{}", problems[0]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_or_not_readable_names_its_child_and_no_project() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("check-broken");
+        fs::create_dir_all(directory(&root)).unwrap();
+        let truncated = directory(&root).join("4242-99-1.json");
+        let locked = directory(&root).join("4242-99-2.json");
+        fs::write(&truncated, "{\"id\": 1, \"proj").unwrap();
+        write(&root, &record(2)).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let problems = check(&root);
+        // A superuser reads the locked file, so only the truncated one is a problem there.
+        let readable_anyway = fs::read(&locked).is_ok();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(problems.len(), if readable_anyway { 1 } else { 2 });
+        assert!(
+            problems[0].starts_with(&format!(
+                "cannot read the record of Child 1, whose Project is unknown ({})",
+                truncated.display()
+            )),
+            "{}",
+            problems[0]
+        );
+        if !readable_anyway {
+            assert!(
+                problems[1].starts_with(&format!(
+                    "cannot read the record of Child 2, whose Project is unknown ({})",
+                    locked.display()
+                )),
+                "{}",
+                problems[1]
+            );
+        }
+    }
+
+    #[test]
+    fn each_bad_record_gets_its_own_message_in_file_order() {
+        let root = scratch("check-two");
+        write(&root, &record(1)).unwrap();
+        fs::write(directory(&root).join("4242-99-3.json"), "{not json").unwrap();
+        fs::write(directory(&root).join("4242-99-2.json"), "").unwrap();
+        fs::write(directory(&root).join("4242-99-4.json.tmp"), "{not json").unwrap();
+        let problems = check(&root);
+        assert_eq!(problems.len(), 2);
+        assert!(problems[0].contains("Child 2,"), "{}", problems[0]);
+        assert!(problems[1].contains("Child 3,"), "{}", problems[1]);
+    }
+
+    #[test]
+    fn readable_records_and_a_missing_directory_are_no_problem_and_nothing_is_created() {
+        let root = scratch("check-clean");
+        assert!(check(&root).is_empty());
+        assert!(!directory(&root).exists());
+        write(&root, &record(1)).unwrap();
+        write(&root, &record(2)).unwrap();
+        assert!(check(&root).is_empty());
+        assert_eq!(read_all(&root).len(), 2);
+    }
+
+    #[test]
+    fn a_children_directory_that_cannot_be_listed_is_one_problem_naming_it() {
+        let root = scratch("check-unlistable");
+        fs::write(directory(&root), "not a directory").unwrap();
+        let problems = check(&root);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains(&directory(&root).display().to_string()),
+            "{problems:?}"
+        );
+        assert!(read_all(&root).is_empty());
     }
 
     #[test]
