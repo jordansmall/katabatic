@@ -2265,6 +2265,69 @@ in
     touch $out
   '';
 
+  # The build's own program passes `--description` first, and Apply and status must still run as
+  # they do on the bare program. Applied from a copy: a build in the store is registered as a
+  # garbage-collector root, which a build sandbox has no Nix store to do.
+  result-applies-and-reports-like-the-program =
+    pkgs.runCommand "result-applies-and-reports-like-the-program"
+      {
+        inherit configuration;
+        nativeBuildInputs = [ pkgs.jq ];
+      }
+      ''
+        real=$(grep -o '/nix/store/[^ ]*/bin/katabatic' "$configuration/bin/katabatic")
+        cp -r "$configuration" build
+        build=$(realpath build)
+        mkdir wrapped bare
+        # Output with the paths that differ between the two runs made alike.
+        alike() { sed -e "s|$build|BUILD|g" -e "s|$PWD/wrapped|ROOT|g" -e "s|$PWD/bare|ROOT|g" "$1"; }
+
+        code=0
+        build/bin/katabatic apply build --state-root "$PWD/wrapped" > wrapped.out 2> wrapped.err || code=$?
+        bareCode=0
+        "$real" apply build --state-root "$PWD/bare" > bare.out 2> bare.err || bareCode=$?
+        cat wrapped.out wrapped.err >&2
+        [ "$code" = 0 ] || { echo "the build's program failed to apply (exit $code)" >&2; exit 1; }
+        [ "$bareCode" = 0 ] || { echo "the bare program failed to apply (exit $bareCode)" >&2; exit 1; }
+        [ "$(readlink -f wrapped/applied)" = "$build" ] || { echo "the build's program did not make the build Applied" >&2; exit 1; }
+        [ "$(alike wrapped.out)" = "$(alike bare.out)" ] && [ "$(alike wrapped.err)" = "$(alike bare.err)" ] || {
+          echo "the build's program applies differently from the bare program" >&2
+          exit 1
+        }
+
+        echo '{"schema": 1, "at": "2024-01-01T00:00:00Z"}' > wrapped/status.json
+        # `ageSeconds` is the one field that moves between runs.
+        shown() { "$@" --json --state-root "$PWD/wrapped" | jq -S 'del(.ageSeconds)'; }
+        [ "$(shown build/bin/katabatic status)" = "$(shown "$real" status)" ] || {
+          echo "the build's program reports a different status from the bare program" >&2
+          exit 1
+        }
+        [ "$(shown wrapped/applied/bin/katabatic status)" = "$(shown "$real" status)" ] || {
+          echo "the Applied build's program reports a different status from the bare program" >&2
+          exit 1
+        }
+        "$real" status --state-root "$PWD/wrapped" > bare-human.out
+        build/bin/katabatic status --state-root "$PWD/wrapped" > human.out || { echo "the build's program failed to report the status" >&2; exit 1; }
+        wrapped/applied/bin/katabatic status --state-root "$PWD/wrapped" > applied.out || { echo "the Applied build's program failed to report the status" >&2; exit 1; }
+        aged() { sed 's/^\(Status written .*\), .* ago\.$/\1, AGE ago./' "$1"; }
+        [ "$(aged human.out)" = "$(aged bare-human.out)" ] && [ "$(aged applied.out)" = "$(aged bare-human.out)" ] || {
+          echo "the build's program words the status differently from the bare program" >&2
+          exit 1
+        }
+
+        # A mistaken use must refuse as the bare program does, not read the flags as something else.
+        code=0
+        build/bin/katabatic status > /dev/null 2>&1 || code=$?
+        bareCode=0
+        "$real" status > /dev/null 2>&1 || bareCode=$?
+        [ "$code" = "$bareCode" ] && [ "$code" != 0 ] || {
+          echo "status without a State root exits $code in the build's program, $bareCode in the bare program" >&2
+          exit 1
+        }
+        chmod -R u+w build
+        touch $out
+      '';
+
   program-refuses-an-unreadable-description =
     pkgs.runCommand "program-refuses-an-unreadable-description" { inherit configuration; }
       ''
