@@ -147,6 +147,10 @@ struct RawHost {
     runtime: String,
     runtime_check: RawRuntimeCheck,
     secrets_file: Option<PathBuf>,
+    /// Only accepted here: handing them to launchers is a later step.
+    #[serde(default)]
+    #[allow(dead_code)]
+    extra_vars: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]

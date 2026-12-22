@@ -14,6 +14,10 @@
       "abortWait": 122,
       "turnBound": 123
     },
+    "extraVars": {
+      "HTTPS_PROXY": "http://proxy.internal:3128",
+      "TZ": "UTC"
+    },
     "gitConfig": "/nix/store/00000000000000000000000000000000-katabatic-gitconfig",
     "lateMergeSweep": {
       "interval": 602,

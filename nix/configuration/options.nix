@@ -4,6 +4,7 @@
   lib,
   katabaticPkgs,
   spindriftRuntimes,
+  spindriftSettingNames,
   ...
 }:
 let
@@ -50,6 +51,10 @@ let
       else
         pkg;
   };
+
+  # Names the launcher always sets, so an extra variable may not take one;
+  # kept in step with BASE_VARS in src/launch.rs by a check.
+  launcherBaseVars = import ./launcher-base-vars.nix;
 
   # The timing and limit settings are whole positive numbers, so zero,
   # negatives and the wrong type are refused with the option's path in the
@@ -175,6 +180,46 @@ in
         file: credential values as plain data, offered to every Project.
         The description omits it when null.
       '';
+    };
+
+    extraVars = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        HTTPS_PROXY = "http://proxy.internal:3128";
+      };
+      description = ''
+        Extra non-secret variables every launcher receives, as plain data.
+        A name that is a spindrift setting is refused, so that Projects are
+        configured through their Consumer flakes and never the environment.
+        So is a name the launcher always sets itself (`PATH`, `HOME`, `USER`,
+        `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `GIT_CONFIG_GLOBAL`,
+        `GIT_CONFIG_NOSYSTEM`), and an empty name or one containing `=`.
+        Every refused name is reported at once.
+        Only the settings spindrift itself registers are refused: a Connector's
+        own settings, registered per Consumer, are not seen here.
+        The description always carries them, `{}` when none.
+      '';
+      apply =
+        vars:
+        let
+          names = lib.attrNames vars;
+          list = ns: lib.concatMapStringsSep ", " (n: "extraVars.${n}") ns;
+          settings = lib.filter (n: lib.elem n spindriftSettingNames) names;
+          fixed = lib.filter (n: lib.elem n launcherBaseVars) names;
+          malformed = lib.filter (n: n == "" || lib.hasInfix "=" n) names;
+          problems =
+            lib.optional (settings != [ ])
+              "${list settings}: a spindrift setting, which a Project is configured through, not the environment (set the Consumer's setting in its Consumer flake)"
+            ++ lib.optional (fixed != [ ]) "${list fixed}: a variable the launcher always sets itself"
+            ++ lib.optional (
+              malformed != [ ]
+            ) "${list malformed}: not a valid environment variable name (empty, or containing `=`)";
+        in
+        if problems == [ ] then
+          vars
+        else
+          throw "extraVars is refused: ${lib.concatStringsSep "; " problems}. Ways through: rename or remove the name from `extraVars`.";
     };
 
     revision = lib.mkOption {
