@@ -214,12 +214,13 @@ fn drain_taken(_record: &Record, termed_at: Instant) -> bool {
 /// requests a launcher counts, SIGTERM at once and SIGINT once it has taken the SIGTERM or
 /// `TAKE_BOUND` has passed, and is waited for, up to `wait`, with its record kept if it outlasts
 /// that. The wait runs past `wait` only for a SIGINT still to be sent. Reports each step in the
-/// order it happens.
+/// order it happens, and returns the launchers still alive when it ends, with the file each record
+/// was read from, in id order.
 pub fn settle_leftovers(
     state_root: &Path,
     wait: Duration,
     mut report: impl FnMut(Leftover, &Record),
-) {
+) -> Vec<(PathBuf, Record)> {
     let mut records = read_all(state_root);
     records.sort_by_key(|(_, r)| r.id);
     let mut waiting = Vec::new();
@@ -258,7 +259,7 @@ pub fn settle_leftovers(
         });
         let left = deadline.saturating_duration_since(Instant::now());
         if waiting.is_empty() || (left.is_zero() && waiting.iter().all(|l| l.aborted)) {
-            return;
+            return waiting.into_iter().map(|l| (l.file, l.record)).collect();
         }
         thread::sleep(if left.is_zero() { POLL } else { POLL.min(left) });
     }
@@ -266,7 +267,7 @@ pub fn settle_leftovers(
 
 /// Remove the record by the file it was read from, since a file need not carry the name `path`
 /// would give its record.
-fn forget(file: &Path, record: &Record) {
+pub fn forget(file: &Path, record: &Record) {
     match fs::remove_file(file) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => eprintln!(
             "katabatic: cannot remove the record of Child {}: {e}",

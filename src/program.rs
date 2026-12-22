@@ -25,7 +25,7 @@ use crate::lock;
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
     self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
-    ForeignClaim, ForeignClaimHistory, Kind, ProjectConfig, Record, StateDirectory, Timer,
+    ForeignClaim, ForeignClaimHistory, Handed, Kind, ProjectConfig, Record, StateDirectory, Timer,
 };
 use crate::secrets::FileProblem;
 use crate::status;
@@ -53,6 +53,13 @@ enum Input {
     /// The Applied-build link names a build other than the running one: the build it names. Sent
     /// once, by the link watcher.
     LinkMoved(PathBuf),
+    /// A Child an earlier Katabatic left running, which was still alive after the abort wait, is
+    /// gone: the id the core knows it by, and the record to remove.
+    LeftoverEnded {
+        child: ChildId,
+        file: PathBuf,
+        record: child_record::Record,
+    },
 }
 
 /// The core's source of random amounts. `RandomState` carries per-process random
@@ -397,7 +404,7 @@ pub fn run(
             })
             .collect(),
     };
-    match handoff {
+    let survivors = match handoff {
         Some(handoff) => {
             let (old, new) = (&handoff.old, &edge.build);
             edge.emit(&events::Event::Replaced {
@@ -406,16 +413,27 @@ pub fn run(
                 // Until a program may replace itself with Children running, none cross.
                 children: 0,
             });
+            Vec::new()
         }
         None => edge.settle_leftovers(settings.child_abort_wait),
-    }
+    };
     watch_the_link(
         &edge.state_root,
         &edge.build,
         settings.applied_build_check_interval,
         &edge.inputs,
     );
-    let (mut core, first) = Core::new(config, origin.elapsed(), Box::new(Drawn::new()), Vec::new());
+    let handed = handed(&survivors);
+    for (handed, (file, record)) in handed.iter().zip(survivors) {
+        watch_a_leftover(
+            handed.child,
+            file,
+            record,
+            settings.child_leftover_check_interval,
+            &edge.inputs,
+        );
+    }
+    let (mut core, first) = Core::new(config, origin.elapsed(), Box::new(Drawn::new()), handed);
     edge.carry_out(first);
     edge.write_status(&core);
     while let Ok(input) = receiver.recv() {
@@ -674,6 +692,22 @@ impl Edge {
             }
             Input::Child(message) => self.child_events(message, at),
             Input::Stop | Input::LinkMoved(_) => Vec::new(),
+            Input::LeftoverEnded {
+                child,
+                file,
+                record,
+            } => {
+                child_record::forget(&file, &record);
+                self.emit(&leftover_event(Leftover::Ended, &record));
+                vec![
+                    Event::ChildEnding {
+                        child,
+                        ending: schedule::Ending::Excused,
+                        at,
+                    },
+                    Event::ChildEnded { child, at },
+                ]
+            }
             Input::Swept(Swept::Swept { project, .. }) => vec![Event::Swept { project, at }],
             Input::Swept(Swept::Failed { project, .. }) | Input::SweepNotStarted(project) => {
                 vec![Event::SweepFailed { project, at }]
@@ -1301,37 +1335,12 @@ impl Edge {
     }
 
     /// Before anything is started: the Children an earlier Katabatic left running are asked to
-    /// stop and waited for, up to the abort wait.
-    fn settle_leftovers(&mut self, abort_wait: Duration) {
+    /// stop and waited for, up to the abort wait. Returns those still running after it.
+    fn settle_leftovers(&mut self, abort_wait: Duration) -> Vec<(PathBuf, child_record::Record)> {
         let state_root = self.state_root.clone();
         child_record::settle_leftovers(&state_root, abort_wait, |step, record| {
-            let (project, slot, child, issue) = (
-                record.project.clone(),
-                record.slot,
-                record.id,
-                record.issue.clone(),
-            );
-            self.emit(&match step {
-                Leftover::Gone => events::Event::LeftoverChildGone {
-                    project,
-                    slot,
-                    child,
-                    issue,
-                },
-                Leftover::Asked => events::Event::LeftoverChildAskedToStop {
-                    project,
-                    slot,
-                    child,
-                    issue,
-                },
-                Leftover::Ended => events::Event::LeftoverChildEnded {
-                    project,
-                    slot,
-                    child,
-                    issue,
-                },
-            });
-        });
+            self.emit(&leftover_event(step, record));
+        })
     }
 
     fn probe(&mut self, project: &str) {
@@ -1683,11 +1692,104 @@ impl Edge {
     }
 }
 
+fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Event {
+    let (project, slot, child, issue) = (
+        record.project.clone(),
+        record.slot,
+        record.id,
+        record.issue.clone(),
+    );
+    match step {
+        Leftover::Gone => events::Event::LeftoverChildGone {
+            project,
+            slot,
+            child,
+            issue,
+        },
+        Leftover::Asked => events::Event::LeftoverChildAskedToStop {
+            project,
+            slot,
+            child,
+            issue,
+        },
+        Leftover::Ended => events::Event::LeftoverChildEnded {
+            project,
+            slot,
+            child,
+            issue,
+        },
+    }
+}
+
+/// The core's view of the Children left running past the abort wait, in id order. Ids and Slots
+/// are the core's own: record ids restart at 1 in every Katabatic, so two leftovers can share
+/// one, and a Slot is kept only when no other leftover holds it. A Slot taken twice is given one
+/// past every record's, so the core's Slots stay unique and none lands in a free one.
+fn handed(survivors: &[(PathBuf, child_record::Record)]) -> Vec<Handed> {
+    let mut taken = HashSet::new();
+    let mut spare = survivors
+        .iter()
+        .map(|(_, r)| r.slot as usize + 1)
+        .max()
+        .unwrap_or(0);
+    survivors
+        .iter()
+        .enumerate()
+        .map(|(i, (_, record))| {
+            let mut slot = record.slot as usize;
+            if !taken.insert(slot) {
+                slot = spare;
+                spare += 1;
+                taken.insert(slot);
+            }
+            Handed {
+                child: ChildId(i as u64),
+                project: record.project.clone(),
+                kind: kind_from_name(&record.kind),
+                slot,
+                claimed: record.claimed,
+                waiting: false,
+            }
+        })
+        .collect()
+}
+
+/// Looks at a leftover Child's launcher every `interval` and sends `Input::LeftoverEnded` once,
+/// when it is gone. The Child is not this process's own, so only its absence can be seen.
+fn watch_a_leftover(
+    child: ChildId,
+    file: PathBuf,
+    record: child_record::Record,
+    interval: Duration,
+    inputs: &Sender<Input>,
+) {
+    let inputs = inputs.clone();
+    thread::spawn(move || {
+        while record.is_alive() {
+            thread::sleep(interval);
+        }
+        let _ = inputs.send(Input::LeftoverEnded {
+            child,
+            file,
+            record,
+        });
+    });
+}
+
 fn kind_name(kind: &Kind) -> &'static str {
     match kind {
         Kind::Recover => "recover",
         Kind::Research => "research",
         Kind::Work => "work",
+    }
+}
+
+fn kind_from_name(name: &str) -> Kind {
+    // A kind this build does not know holds its Slot all the same.
+    match name {
+        "recover" => Kind::Recover,
+        "research" => Kind::Research,
+        _ => Kind::Work,
     }
 }
 
@@ -2526,5 +2628,88 @@ mod tests {
             ended_as_json(&end),
             r#"{"event":"child-ended","project":"demo","slot":0,"child":7,"exit":"exited","code":2,"reason":"nothing-to-do","childLog":"/state/demo/child.log","passLogs":[],"stoppedOnRequest":false}"#
         );
+    }
+
+    fn leftover(
+        id: u64,
+        project: &str,
+        kind: &str,
+        slot: u32,
+        claimed: bool,
+    ) -> (PathBuf, child_record::Record) {
+        let record = child_record::Record {
+            id,
+            project: project.into(),
+            kind: kind.into(),
+            slot,
+            build: "/builds/one".into(),
+            launcher_pid: 4242,
+            launcher_token: child_record::Token(99),
+            started_at: 1_700_000_000,
+            claimed,
+            issue: None,
+            log: "/logs/child.log".into(),
+            pin: "abc123".into(),
+            spindrift_version: "1.2.3".into(),
+            configuration_revision: None,
+        };
+        (PathBuf::from(format!("/state/child-{id}.json")), record)
+    }
+
+    #[test]
+    fn a_leftover_sharing_a_slot_moves_past_every_slot_and_ids_are_the_cores_own() {
+        let survivors = [
+            leftover(1, "alpha", "work", 0, false),
+            leftover(1, "beta", "work", 0, false),
+            leftover(2, "gamma", "work", 3, false),
+        ];
+        let handed = handed(&survivors);
+        let ids: Vec<_> = handed.iter().map(|h| h.child).collect();
+        assert_eq!(ids, [ChildId(0), ChildId(1), ChildId(2)]);
+        let slots: Vec<_> = handed.iter().map(|h| h.slot).collect();
+        assert_eq!(slots, [0, 4, 3]);
+    }
+
+    #[test]
+    fn leftovers_with_distinct_slots_keep_their_own() {
+        let survivors = [
+            leftover(1, "alpha", "work", 2, false),
+            leftover(2, "beta", "work", 0, false),
+            leftover(3, "gamma", "work", 5, false),
+        ];
+        let slots: Vec<_> = handed(&survivors).iter().map(|h| h.slot).collect();
+        assert_eq!(slots, [2, 0, 5]);
+    }
+
+    #[test]
+    fn several_leftovers_on_one_slot_each_get_a_slot_of_their_own() {
+        let survivors = [
+            leftover(1, "alpha", "work", 1, false),
+            leftover(1, "beta", "work", 1, false),
+            leftover(1, "gamma", "work", 1, false),
+        ];
+        let slots: Vec<_> = handed(&survivors).iter().map(|h| h.slot).collect();
+        assert_eq!(slots, [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_leftover_carries_its_kind_project_and_claim_and_an_unknown_kind_is_work() {
+        let survivors = [
+            leftover(1, "alpha", "recover", 0, true),
+            leftover(2, "beta", "research", 1, false),
+            leftover(3, "gamma", "work", 2, true),
+            leftover(4, "delta", "from-a-later-build", 3, false),
+        ];
+        let handed = handed(&survivors);
+        let kinds: Vec<_> = handed.iter().map(|h| h.kind).collect();
+        assert_eq!(
+            kinds,
+            [Kind::Recover, Kind::Research, Kind::Work, Kind::Work]
+        );
+        let projects: Vec<_> = handed.iter().map(|h| h.project.as_str()).collect();
+        assert_eq!(projects, ["alpha", "beta", "gamma", "delta"]);
+        let claimed: Vec<_> = handed.iter().map(|h| h.claimed).collect();
+        assert_eq!(claimed, [true, false, true, false]);
+        assert!(handed.iter().all(|h| !h.waiting));
     }
 }
