@@ -2227,6 +2227,103 @@ let
       once = [ "Ways through" ];
     };
 
+  # Store hashes are zeroed because they change with every input, not with the
+  # description's shape. Katabatic's own version is masked too, as every release
+  # bumps it; other versions still count. Reads $katabaticVersion.
+  normaliseDescription = pkgs.writeShellScript "normalise-description" ''
+    ${pkgs.gnused}/bin/sed -E \
+      -e 's|/nix/store/[a-z0-9]{32}-|/nix/store/00000000000000000000000000000000-|g' \
+      -e "s|/nix/store/[a-z0-9]{32}-katabatic-$katabaticVersion/|/nix/store/00000000000000000000000000000000-katabatic-VERSION/|g" \
+      "$1" | ${pkgs.jq}/bin/jq -S .
+  '';
+
+  # The builds `katabatic compare` is tested against, one per file under
+  # tests/fixtures/comparison-builds/. Each is the base build with one respect
+  # changed, so a comparison of it with the base shows exactly that.
+  comparisonPinMoved = "89abcdef0123456789abcdef0123456789abcdef";
+  comparisonBuild =
+    {
+      rev ? "0123456789abcdef0123456789abcdef01234567",
+      consumer ? { },
+      entry ? { },
+      hostSettings ? { },
+    }:
+    (fixtures.mkConfigurationFlake {
+      inherit system;
+      katabatic = self;
+      projects.demo = mkDemoAtWith rev [ ] consumer;
+      # Named by location only: the file does not exist.
+      projectEntries.demo = {
+        secretsFile = "/srv/secrets/demo.env";
+      }
+      // entry;
+      pool.size = 2;
+      runtime = "bwrap";
+      inherit hostSettings;
+    }).packages.${system}.default;
+
+  comparisonBoxOnly = {
+    rev = comparisonPinMoved;
+    consumer.agents.lint.enable = true;
+  };
+
+  comparisonBuilds = {
+    "base.json" = { };
+    "box-only.json" = comparisonBoxOnly;
+    "changed.json" = comparisonBoxOnly // {
+      consumer = comparisonBoxOnly.consumer // {
+        git.merge.policy = "manual";
+      };
+    };
+    "issue-tracker.json".consumer.issues.tracker = "forgejo";
+    # A Tracker scope is the repo slug, or the project key on Jira, so it
+    # cannot move alone: this one moves with the Issue Tracker's name.
+    "scope.json".consumer.issues = {
+      tracker = "jira";
+      jira = {
+        baseURL = "https://example.invalid";
+        projectKey = "ENG";
+      };
+    };
+    "target-repo.json".consumer.forge.repoSlug = "example/other";
+    "landing.json".consumer.git.merge.policy = "manual";
+    "credentials.json".consumer.forge.backend = "forgejo";
+    "model.json".consumer.agents.models.default = "claude-opus-4-5";
+    "dispatch.json".consumer.dispatch.continuous.enable = true;
+    "runtime.json".entry.runtime = "podman";
+    # A different package behind `bwrap`, so the Runtime program is another store path.
+    "runtime-program.json".hostSettings.runtimes.bwrap.program =
+      pkgs.writeShellScriptBin "bwrap" ''exec ${pkgs.bubblewrap}/bin/bwrap "$@"'';
+    "driver.json" = {
+      # opencode takes `<provider>/<model>` ids, so the Consumer flake that declares it names them.
+      consumer.agents.drivers.opencode.models = {
+        default = "anthropic/claude-sonnet-5-5";
+        scout = "anthropic/claude-haiku-5-5";
+        review = "anthropic/claude-opus-5-5";
+      };
+      entry.driver = "opencode";
+    };
+    "no-secrets-file.json".entry.secretsFile = null;
+    "weight.json".entry.weight = 3;
+    "cap.json".entry.cap = 2;
+    "model-account.json".entry.modelAccount = "team-b";
+    # Only a longer ceiling than the host's 600 is allowed.
+    "probe-idle-ceiling.json".entry.probe.idleCeiling = 1200;
+    "awake-window.json" = {
+      entry.awakeWindow = [
+        {
+          start = "09:00";
+          end = "17:00";
+          days = [
+            "mon"
+            "tue"
+          ];
+        }
+      ];
+      hostSettings.timeZone = "Europe/London";
+    };
+  };
+
 in
 {
   nix-format = pkgs.runCommand "nix-format" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
@@ -3388,10 +3485,7 @@ in
       }
       ''
         inStep() {
-          sed -E \
-            -e 's|/nix/store/[a-z0-9]{32}-|/nix/store/00000000000000000000000000000000-|g' \
-            -e "s|/nix/store/[a-z0-9]{32}-katabatic-$katabaticVersion/|/nix/store/00000000000000000000000000000000-katabatic-VERSION/|g" \
-            "$1/description.json" | jq -S . > built.json
+          ${normaliseDescription} "$1/description.json" > built.json
           jq -S . "$committedDir/$2" > committed.json
           cmp -s built.json committed.json || {
             echo "tests/fixtures/$2 is out of step with the builder's description." >&2
@@ -3402,6 +3496,65 @@ in
         }
         inStep "$revisioned" description.json
         inStep "$located" description-locations.json
+        touch $out
+      '';
+
+  # `katabatic compare`'s tests read tests/fixtures/comparison-builds/; this
+  # keeps each file what the builder writes for its case, and the directory
+  # to the files this check produces. A store hash is zeroed, except that a
+  # path name seen with several hashes across the cases keeps them apart:
+  # placeholders count up in order of first appearance (base.json first, then
+  # by file name), so they depend only on the shape of the cases.
+  comparison-builds-in-step =
+    let
+      names = [ "base.json" ] ++ pkgs.lib.remove "base.json" (builtins.attrNames comparisonBuilds);
+    in
+    pkgs.runCommand "comparison-builds-in-step"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        committed = "${self}/tests/fixtures/comparison-builds";
+        katabaticVersion = pkgs.lib.escapeRegex (pkgs.lib.importTOML "${crate}/Cargo.toml").package.version;
+      }
+      ''
+        status=0
+        mkdir raw built
+        ${builtins.concatStringsSep "\n" (
+          map (
+            name:
+            ''sed -E "s|/nix/store/[a-z0-9]{32}-katabatic-$katabaticVersion/|/nix/store/00000000000000000000000000000000-katabatic-VERSION/|g" ${
+              comparisonBuild comparisonBuilds.${name}
+            }/description.json | jq -S . > raw/${name}''
+          ) names
+        )}
+        cd raw
+        grep -hoE '/nix/store/[a-z0-9]{32}-[^/"]+' ${builtins.concatStringsSep " " names} \
+          | awk '
+              { hash = substr($0, 12, 32); name = substr($0, 45) }
+              !(hash in seen) {
+                seen[hash] = 1
+                printf "s|/nix/store/%s-|/nix/store/%032d-|g\n", hash, count[name]++
+              }' > ../placeholders.sed
+        cd ..
+        for f in raw/*; do
+          sed -f placeholders.sed "$f" > built/$(basename "$f")
+        done
+        ${builtins.concatStringsSep "\n" (
+          map (name: ''
+            cmp -s built/${name} "$committed/${name}" || {
+              echo "tests/fixtures/comparison-builds/${name} is out of step with the builder's description." >&2
+              echo "Replace it with the following:" >&2
+              cat built/${name} >&2
+              status=1
+            }
+          '') names
+        )}
+        for f in "$committed"/*; do
+          [ -e "built/$(basename "$f")" ] || {
+            echo "tests/fixtures/comparison-builds/$(basename "$f") is not produced by comparison-builds-in-step; remove it." >&2
+            status=1
+          }
+        done
+        [ "$status" = 0 ] || exit 1
         touch $out
       '';
 
