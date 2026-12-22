@@ -201,6 +201,10 @@ pub enum Event {
         reset: Option<String>,
         output: String,
     },
+    /// The first answer after a probe failed.
+    ProbeRecovered {
+        project: String,
+    },
     /// The first request to stop.
     Stopping,
 }
