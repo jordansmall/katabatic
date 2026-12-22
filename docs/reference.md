@@ -1239,11 +1239,13 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   lists were discarded (above), or one older than the latest, leaves them as
   they were.
 - `recover` says whether a recover Child will take the claim up. Each
-  Project's configuration says whether its Code Forge has pull requests
-  (`has_pull_requests`); without them `recover` is false and the claim is left
-  to the operator to relabel. The program sets it to true for now; reading it
-  from the build is #149's. A new configuration refreshes it for a Project
-  already known.
+  Project's description says whether its Code Forge has pull requests
+  (`hasPullRequests`, read as `has_pull_requests`). The build works it out from
+  spindrift's `outboxRelayCapable` for the Project's Code Forge; a Connector
+  forge gets what spindrift gives it. A Project without pull requests never has
+  a recover Child started, whatever recover Demand it reads, and `recover` is
+  false: the claim is left to the operator to relabel. A new configuration
+  refreshes it for a Project already known.
 - A whole-program run in `tests/program.rs`, with the stand-in as the probe,
   shows a Stranded claim with recover Demand of one taking a recover Child:
   the Demand verb and the Child are both given `--include-stranded`, and the
@@ -1838,6 +1840,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.settings`           | the harness's resolved settings, read from its own run input rather than derived again; secret-marked settings are withheld |
 | `projects.<name>.ignoredSettings`    | on an enabled Project, the Consumer settings Katabatic ignores that its Consumer flake set, a list sorted by `setting` of `{ setting, notRun }`, `[]` when none; see Consumer settings Katabatic ignores |
 | `projects.<name>.issueTracker`       | `name`, the tracker the harness uses; `scope`, its Tracker scope, derived with spindrift's own rule; `route`, the harness's Issue route |
+| `projects.<name>.hasPullRequests`    | whether the Project's Code Forge has pull requests: spindrift's `outboxRelayCapable` for the forge the harness uses (a Connector forge gets what spindrift gives it); a Project without them never has a recover Child started |
 | `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per credential of the Driver the Project runs with its alternatives kept together, one one-name rule for each of its env files and merges, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
 
 `credentials` come from spindrift's `lib.credentialNames` over the exported
@@ -1877,10 +1880,12 @@ katabatic: cannot read the description of the build at <dir>: <why>
 
 where `<dir>` is the directory holding the file. The reader refuses a file
 that is missing or not valid JSON, a missing or unknown field at any level,
-and a value of the wrong type. A Project entry of `{ "enabled": false }` is
-accepted, and any other field on a disabled entry is refused; the Project is
-left out of what the program schedules, but its name is kept, in name order, in
-the Description's `disabled`, for the status file. It also refuses what starting a
+and a value of the wrong type; a Project entry that lacks `hasPullRequests`, or
+holds it as anything but a boolean, is refused naming the Project. A Project
+entry of `{ "enabled": false }` is accepted, and any other field on a disabled
+entry is refused; the Project is left out of what the program schedules, but
+its name is kept, in name order, in the Description's `disabled`, for the
+status file. It also refuses what starting a
 launcher would refuse later: a Project name that is not a single safe path
 component, a `launcher` that is not an absolute path, a `katabatic`,
 `runtimeProgram` or `helperPrograms` entry that is not an absolute path to a
