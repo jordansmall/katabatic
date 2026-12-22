@@ -1463,6 +1463,26 @@ is `bwrap`, else the Runtime it has no program for). The ways through are to
 build the Configuration for a Linux system or to disable the Project. A
 disabled Project is not checked.
 
+### The starter template
+
+`nix flake init -t github:jordansmall/katabatic` writes a Configuration flake
+(`flake.nix`, from `templates.default`, path `nix/template`) whose only input
+is `katabatic`. It calls `katabatic.lib.mkConfiguration` and exposes the build
+as `packages.x86_64-linux.default`. It has `runtime = "bwrap"` filled in, with
+one comment, which points at the host prerequisites page at
+`docs/host-prerequisites.md`. Four blanks are the operator's to fill:
+`pool.size = null`, `git.name = null`, `git.email = null` and the Project entry
+`projects.my-project.flake = inputs.my-project`, whose input the operator adds
+to `inputs`. There is no default Pool size, and the template says nothing about
+the State root. Built as it stands, it fails naming `pool.size`, as a type
+error, before anything else.
+
+The template assumes nothing about where the flake lives or what it is called,
+so it can sit in an infrastructure repository. On another host, change
+`x86_64-linux` in both places it appears; on macOS also use a Runtime other
+than `bwrap`. No enabled Project can be built on Darwin today, whatever the
+Runtime (see the Darwin refusal above).
+
 ### Disabled and failing Projects
 
 Adding or removing a Project is an edit to the Configuration flake, applied
@@ -2782,6 +2802,12 @@ root containing `%` must reach the unit as `%%`
 (`home-manager-state-root-with-percent`), and one containing `"`, `\`, `$` or
 a line break must fail the configuration
 (`home-manager-state-root-rejects-systemd-syntax`).
+The starter template is checked: filled in, it builds
+(`template-filled-in-builds`); unfilled, it fails naming `pool.size`
+(`template-unfilled-names-pool-size`); and it carries exactly one comment
+(`template-has-one-comment`). One Configuration flake is evaluated for Linux
+with `bwrap` and for `aarch64-darwin` with `podman`, its Project disabled
+there (`configuration-evaluates-for-linux-and-macos`).
 Every Nix file in
 the repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
 them all. Every Nix file must also be free of statix and deadnix findings
