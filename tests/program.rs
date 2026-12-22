@@ -289,11 +289,24 @@ struct AppliedBuild(PathBuf);
 
 impl Drop for AppliedBuild {
     fn drop(&mut self) {
-        let _ = fs::write(self.0.join("release"), "");
-        let log = fs::read_to_string(self.0.join("log")).unwrap_or_default();
-        kill_unexited(&log.lines().map(String::from).collect::<Vec<_>>());
+        stop_stand_ins(&self.0);
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Releases `build`'s stand-ins and kills any still running. A program that replaced itself into
+/// `build` started them, so `Run::drop` does not reach them, and one still running while `build`
+/// is removed writes its log back into it.
+fn stop_stand_ins(build: &Path) {
+    let _ = fs::write(build.join("release"), "");
+    let log = fs::read_to_string(build.join("log")).unwrap_or_default();
+    kill_unexited(&log.lines().map(String::from).collect::<Vec<_>>());
+}
+
+/// Removes a laid-down build once none of its stand-ins runs.
+fn remove_build(build: &Path) {
+    stop_stand_ins(build);
+    fs::remove_dir_all(build).unwrap();
 }
 
 struct Build {
@@ -1831,7 +1844,7 @@ fn a_program_holding_a_leftover_child_replaces_itself_only_once_it_is_gone() {
     assert_eq!(replaced.len(), 1, "{replaced:?}");
     assert_eq!(second.events_named("leftover-child-ended").len(), 1);
     drop(second);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -2706,7 +2719,7 @@ fn with_an_applied_build_that_has_no_executable_it_exits_saying_it_cannot_be_sta
     assert!(run.log().is_empty(), "{:?}", run.log());
     assert!(!run.state_root.join(katabatic::lock::FILE).exists());
     drop(run);
-    fs::remove_dir_all(applied).unwrap();
+    remove_build(&applied);
 }
 
 #[test]
@@ -4255,7 +4268,7 @@ fn apply_while_a_katabatic_runs_moves_the_link_names_it_and_leaves_it_and_its_lo
     assert_eq!(count(&log, "signal"), 0, "{log:?}");
     assert_eq!(count(&log, &format!("exit {child}")), 0, "{log:?}");
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -4286,7 +4299,7 @@ fn moving_the_link_makes_the_program_say_it_began_waiting_to_replace_itself() {
     );
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -4311,7 +4324,7 @@ fn a_program_waiting_to_replace_itself_starts_no_launcher_of_its_build() {
     assert_eq!(run.log(), before);
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -4362,7 +4375,7 @@ fn a_program_with_no_child_replaces_itself_with_the_applied_build_in_the_same_pr
         Some(i32::try_from(run.program.id()).unwrap())
     );
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -4417,7 +4430,7 @@ fn a_program_replaces_itself_mid_issue_and_the_new_program_ends_the_child_that_c
     assert_eq!(signals, "", "the Child was asked to stop");
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 /// The targets of the links in the State root's `roots/`, none when it is absent.
@@ -4425,8 +4438,12 @@ fn rooted_builds(state_root: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(state_root.join(katabatic::old_roots::DIR)) else {
         return Vec::new();
     };
+    // The running program renames a `.new.<pid>` link into place and removes links while this
+    // reads, so a listed entry may be gone by the time it is read.
     let mut targets: Vec<PathBuf> = entries
-        .map(|entry| fs::read_link(entry.unwrap().path()).unwrap())
+        .filter_map(Result::ok)
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with(".new."))
+        .filter_map(|entry| fs::read_link(entry.path()).ok())
         .collect();
     targets.sort();
     targets
@@ -4470,7 +4487,7 @@ fn an_older_build_stays_rooted_while_a_child_that_crossed_runs_and_is_let_go_whe
         thread::sleep(Duration::from_millis(20));
     }
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 /// A build whose one Child claims `issue` and then waits for `release` in the build's own
@@ -4542,8 +4559,8 @@ fn with_children_of_two_older_builds_running_each_build_is_rooted_until_its_last
     fs::write(second.join("release"), "").unwrap();
     wait_for_rooted_builds(&run, &[]);
     drop(run);
-    fs::remove_dir_all(second).unwrap();
-    fs::remove_dir_all(last).unwrap();
+    remove_build(&second);
+    remove_build(&last);
 }
 
 #[test]
@@ -4573,7 +4590,7 @@ fn a_root_that_could_not_be_made_is_made_later_while_the_child_still_runs() {
     fs::write(run.root.join("release"), "").unwrap();
     wait_for_rooted_builds(&run, &[]);
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -4595,7 +4612,7 @@ fn applying_back_to_an_older_build_with_a_running_child_roots_it_by_the_link_alo
     wait_for_rooted_builds(&run, &[]);
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(second).unwrap();
+    remove_build(&second);
 }
 
 #[test]
@@ -4663,7 +4680,7 @@ fn a_build_that_takes_up_no_children_is_replaced_in_only_once_no_child_runs() {
     assert_eq!(run.program.id(), running);
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(older).unwrap();
+    remove_build(&older);
 }
 
 /// Makes `build`'s wrapper point the State root's link at `target` when it is started to take
@@ -4759,8 +4776,8 @@ fn a_program_that_finds_the_link_moved_on_start_starts_nothing_and_replaces_itse
     assert_eq!(run.program.id(), running);
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(newer).unwrap();
-    fs::remove_dir_all(older).unwrap();
+    remove_build(&newer);
+    remove_build(&older);
 }
 
 #[test]
@@ -4798,8 +4815,8 @@ fn a_program_that_finds_the_link_moved_on_start_with_no_children_replaces_itself
     assert_eq!(run.program.id(), running);
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(newer).unwrap();
-    fs::remove_dir_all(older).unwrap();
+    remove_build(&newer);
+    remove_build(&older);
 }
 
 /// Lets a Child's record be written (`true`) or not: a directory without write permission refuses
@@ -4881,7 +4898,7 @@ fn a_program_that_cannot_write_the_records_keeps_its_children_and_replaces_itsel
         fs::read_to_string(run.root.join("signals")).unwrap(),
         "TERM\n"
     );
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -4939,7 +4956,7 @@ fn a_new_program_that_fails_after_taking_up_its_children_exits_non_zero_and_the_
     );
     assert_eq!(second.events_named("leftover-child-ended").len(), 1);
     drop(second);
-    fs::remove_dir_all(broken).unwrap();
+    remove_build(&broken);
 }
 
 #[test]
@@ -4976,7 +4993,7 @@ fn a_stop_request_after_a_replacement_reaches_the_child_that_crossed() {
     // The program's stop is a drain (SIGTERM only); `stoppedOnRequest` is true only once the
     // abort (SIGINT) reaches a running launcher.
     assert_eq!(ended["stoppedOnRequest"], false, "{ended:?}");
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5027,7 +5044,7 @@ fn a_claim_written_just_before_a_replacement_and_a_settle_just_after_are_each_pr
     assert_eq!(fixes.len(), 1, "{:?}", run.event_lines());
     assert_eq!(stdout.matches("\"phase\":\"fix\"").count(), 1, "{stdout}");
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5060,7 +5077,7 @@ fn an_apply_while_a_child_holds_the_starting_turn_replaces_nothing_until_it_clai
     assert_eq!(replaced[0]["children"], json!(1));
     assert_eq!(count(&run.log(), "start dispatch"), 1, "{:?}", run.log());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5122,7 +5139,7 @@ fn a_stop_request_during_the_wait_cancels_the_replacement_and_the_next_start_run
     }
     assert!(again.log().is_empty(), "{:?}", again.log());
     drop(again);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5153,8 +5170,8 @@ fn a_second_apply_during_the_wait_ends_on_the_build_it_names() {
     assert_eq!(replaced[0]["new"], json!(third_named.to_str().unwrap()));
     assert_eq!(run.events_named("began-waiting-to-replace-itself").len(), 1);
     drop(run);
-    fs::remove_dir_all(second).unwrap();
-    fs::remove_dir_all(third).unwrap();
+    remove_build(&second);
+    remove_build(&third);
 }
 
 #[test]
@@ -5189,7 +5206,7 @@ fn moving_the_link_back_to_the_running_build_cancels_the_replacement_and_childre
     assert_eq!(run.program.id(), running);
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5227,7 +5244,7 @@ fn a_link_moved_back_before_the_watcher_looks_cancels_once_at_the_claim() {
     assert_eq!(run.program.id(), running);
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5255,7 +5272,7 @@ fn applying_again_right_after_a_cancel_at_the_claim_replaces_the_program() {
     let next_named = next.canonicalize().unwrap();
     assert_eq!(replaced[0]["new"], json!(next_named.to_str().unwrap()));
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 /// A build laid down whose program cannot be started: execve and spawn both give EACCES.
@@ -5300,7 +5317,7 @@ fn a_build_that_cannot_be_started_leaves_the_old_program_running_with_one_failed
     assert_eq!(run.program.id(), running);
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(broken).unwrap();
+    remove_build(&broken);
 }
 
 #[test]
@@ -5343,8 +5360,8 @@ fn a_failed_replacement_with_children_running_starts_children_again_and_waits_fo
     assert_eq!(replaced[0]["new"], json!(next_named.to_str().unwrap()));
     assert_eq!(run.events_named("replacement-failed").len(), 1);
     drop(run);
-    fs::remove_dir_all(broken).unwrap();
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&broken);
+    remove_build(&next);
 }
 
 #[test]
@@ -5397,7 +5414,7 @@ fn a_replacement_that_fails_to_start_after_the_children_are_released_leaves_them
     assert!(run.log().contains(&format!("signal TERM {child}")));
     assert!(run.events_named("replaced").is_empty());
     drop(run);
-    fs::remove_dir_all(broken).unwrap();
+    remove_build(&broken);
 }
 
 #[test]
@@ -5430,8 +5447,8 @@ fn a_replacement_that_cannot_start_is_not_tried_again_when_the_watcher_names_tha
     assert!(run.events_named("replaced").is_empty());
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
-    fs::remove_dir_all(broken).unwrap();
+    remove_build(&next);
+    remove_build(&broken);
 }
 
 #[test]
@@ -5470,7 +5487,7 @@ fn a_turn_that_runs_out_its_bound_ends_the_wait_and_the_child_crosses_unclaimed(
     assert!(process_exists(&child));
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 /// The lines of the launcher log in the build laid down at `build`.
@@ -5539,7 +5556,7 @@ fn with_a_full_pool_of_handed_children_the_new_program_starts_nothing_until_one_
     assert_eq!(run.events_named("child-ended").len(), 1);
     fs::write(next.join("release"), "").unwrap();
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5589,7 +5606,7 @@ fn a_handed_child_runs_to_its_end_on_its_own_launcher_and_a_new_child_uses_the_n
     assert_eq!(count(&log_in(&next), "start dispatch"), 1);
     fs::write(next.join("release"), "").unwrap();
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5638,7 +5655,7 @@ fn after_a_replacement_a_first_stop_request_drains_the_handed_child_and_a_second
         ],
         "{log:?}"
     );
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5686,7 +5703,7 @@ fn a_record_half_written_at_a_replacement_is_printed_once_whole_and_never_undeco
     );
     assert!(!stdout.contains("report-line-undecodable"), "{stdout}");
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5720,7 +5737,7 @@ fn the_child_log_holds_every_line_the_child_wrote_across_a_replacement_in_order(
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines, ["out before", "err before", "out after"], "{text:?}");
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 /// Whether a process of that id exists. The program reaps what it ends, so a gone launcher is gone.
@@ -5774,7 +5791,7 @@ fn a_probe_still_out_when_the_link_moves_is_ended_and_its_reading_never_printed(
     );
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5830,7 +5847,7 @@ fn a_late_merge_sweep_still_out_when_the_link_moves_is_ended_and_the_program_rep
     );
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5859,7 +5876,7 @@ fn a_second_katabatic_is_still_refused_after_the_program_replaced_itself() {
     assert!(stderr.contains(&format!("process {running}")), "{stderr}");
     assert!(run.program.try_wait().unwrap().is_none());
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 /// Runs `build` as a program started by a Handoff naming descriptor 0, which is no lock file,
@@ -5894,7 +5911,7 @@ fn a_handoff_is_not_forwarded_to_an_applied_build_that_takes_up_no_children() {
 
     assert!(stderr.contains("handoff descriptor 0"), "{stderr}");
     fs::remove_dir_all(build).unwrap();
-    fs::remove_dir_all(older).unwrap();
+    remove_build(&older);
 }
 
 #[test]
@@ -5908,7 +5925,7 @@ fn a_handoff_is_forwarded_to_an_applied_build_that_takes_up_children() {
     assert!(!stderr.contains("handoff descriptor 0"), "{stderr}");
     assert!(stderr.contains("description"), "{stderr}");
     fs::remove_dir_all(build).unwrap();
-    fs::remove_dir_all(newer).unwrap();
+    remove_build(&newer);
 }
 
 #[test]
@@ -6125,7 +6142,7 @@ fn apply_refuses_a_build_while_a_record_is_unreadable_naming_its_child_and_proje
     let log = run.log();
     assert_eq!(count(&log, "signal"), 0, "{log:?}");
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -6179,7 +6196,7 @@ fn apply_refuses_with_one_message_per_unreadable_record_each_naming_its_child_an
         applied
     );
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 /// Everything observable about each path under `root`, keyed by its path relative to the root:
@@ -6251,7 +6268,7 @@ fn apply_with_katabatic_stopped_reads_a_left_record_refuses_when_it_cannot_and_c
     );
     assert_eq!(snapshot(&first.state_root), before);
     drop(first);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -6281,7 +6298,7 @@ fn apply_with_katabatic_stopped_refuses_when_the_records_cannot_be_listed_and_ch
     );
     assert_eq!(snapshot(&first.state_root), before);
     drop(first);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -6310,7 +6327,7 @@ fn apply_with_katabatic_stopped_and_a_readable_left_record_moves_the_link_and_no
     }
     assert_eq!(after, before);
     drop(first);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 /// What a status file shows a Project held for, the Box left out.
