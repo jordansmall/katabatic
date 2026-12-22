@@ -1,11 +1,11 @@
 use std::ffi::OsString;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
 use katabatic::{
-    child_record, description, disk, events, gc_root, lock, program, state_root, status,
+    child_record, description, disk, events, gc_root, launch, lock, program, state_root, status,
     status_command,
 };
 
@@ -15,14 +15,17 @@ const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> disk [--json] --state-root <dir>\n       \
                      katabatic --description <path> takes-up-children\n       \
                      katabatic status [--json] --state-root <dir>\n       \
+                     katabatic stats <project> --state-root <dir>\n       \
                      katabatic apply <build> [--state-root <dir>]";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // A build's own program always passes its description first; Apply and status don't read it.
+    // A build's own program always passes its description first; Apply and status don't read it,
+    // and stats reads the Applied build's own instead.
     let args = match args.as_slice() {
         [flag, _, command, ..]
-            if flag == "--description" && (command == "apply" || command == "status") =>
+            if flag == "--description"
+                && (command == "apply" || command == "status" || command == "stats") =>
         {
             &args[2..]
         }
@@ -51,6 +54,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         },
+        [command, project, root_flag, root]
+            if command == "stats" && root_flag == "--state-root" =>
+        {
+            return stats(project, Path::new(root));
+        }
         // Only reads the description: never touches the State root or what is Applied.
         [flag, path] if flag == "--description" => return read_only(Path::new(path)),
         // Answers before anything is read: an older build refuses it, and that refusal is the
@@ -114,6 +122,49 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Runs the Project's launcher as `stats --json` from the Applied build, printing what it prints
+/// and exiting as it does. Katabatic never reads the output.
+fn stats(project: &OsString, root: &Path) -> ExitCode {
+    match run_stats(project, root) {
+        Ok(status) => match (status.code(), status.signal()) {
+            (Some(code), _) => ExitCode::from(code as u8),
+            (None, Some(signal)) => ExitCode::from(128u8.saturating_add(signal as u8)),
+            (None, None) => ExitCode::from(1),
+        },
+        Err(message) => {
+            eprintln!("katabatic: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_stats(project: &OsString, root: &Path) -> Result<std::process::ExitStatus, String> {
+    let build = root.join(state_root::APPLIED).canonicalize().map_err(|e| {
+        format!(
+            "nothing is Applied at {}: a build must be Applied first ({e})",
+            root.display()
+        )
+    })?;
+    let description =
+        description::read(&build.join("description.json")).map_err(|e| e.to_string())?;
+    let found = project
+        .to_str()
+        .and_then(|name| description.projects.iter().find(|p| p.name == name));
+    let Some(project) = found else {
+        return Err(format!(
+            "no Project named {project:?} in the Applied build {}",
+            build.display()
+        ));
+    };
+    let host = description.launch_host(root.to_path_buf());
+    launch::run_attached(
+        &host,
+        &project.launch_project(),
+        &["stats".to_string(), "--json".to_string()],
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn read_only(path: &Path) -> ExitCode {
