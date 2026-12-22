@@ -2652,6 +2652,70 @@ in
     option = localCodeForge;
   };
 
+  # A Consumer flake that sets infra.registryProxyRoutesFile fails: the host
+  # file can name a credential helper the host would run. The real Consumer is
+  # tried for the failure, and the message is matched in an eval-fails build,
+  # where there is no flake to import.
+  consumer-registry-routes-file =
+    let
+      consumer = mkDemo { infra.registryProxyRoutesFile = "/etc/registry-routes.toml"; };
+      export = consumer.legacyPackages.${system}.spindriftHarnessArguments;
+      published = export.drivers.${export.defaultDriver}.defaults.registryProxyRoutesFile;
+      evaluated =
+        builtins.tryEval
+          (configurationFlakeOf { demo = consumer; }).packages.${system}.default.drvPath;
+      messaged = evalFails {
+        name = "consumer-registry-routes-file-message";
+        configuration = ''
+          {
+            pool.size = 2;
+            runtime = "bwrap";
+            projects.myproj.flake = stubFlake // {
+              legacyPackages.${system}.spindriftHarnessArguments = {
+                spindriftVersion = "${pinnedVersion}";
+                defaultDriver = "${export.defaultDriver}";
+                drivers.${export.defaultDriver} = {
+                  nixpkgs = nixpkgs;
+                  system = "${system}";
+                  driver = "${export.defaultDriver}";
+                  defaults.registryProxyRoutesFile = "${published}";
+                };
+              };
+            };
+          }
+        '';
+        expect = [
+          "myproj"
+          "infra.registryProxyRoutesFile"
+          "credential helper"
+          "runs only its own programs on the host"
+          "fix the Consumer flake and move its Pin"
+          "put the Pin back"
+          "disable the Project"
+        ];
+        once = [ "Ways through" ];
+      };
+    in
+    assert
+      !evaluated.success
+      || throw "a Configuration whose Consumer sets infra.registryProxyRoutesFile evaluated";
+    pkgs.linkFarm "consumer-registry-routes-file" { inherit messaged; };
+
+  # An empty infra.registryProxyRoutesFile is how spindrift's schema disables
+  # the registry proxy, and it names no routes file, so no helper can run.
+  consumer-empty-registry-routes-file-builds =
+    let
+      consumer = mkDemo { infra.registryProxyRoutesFile = ""; };
+      export = consumer.legacyPackages.${system}.spindriftHarnessArguments;
+      published = export.drivers.${export.defaultDriver}.defaults.registryProxyRoutesFile;
+      built = configurationOf consumer;
+    in
+    assert published == "" || throw "the Consumer does not export an empty registryProxyRoutesFile";
+    pkgs.runCommand "consumer-empty-registry-routes-file-builds" { inherit built; } ''
+      [ -x $built/projects/demo/launcher ] || { echo "no harness for the Project" >&2; exit 1; }
+      touch $out
+    '';
+
   # A setting the Project's Runtime would silently ignore fails the build.
   # The real Consumer is tried for the failure, and the message is matched in
   # an eval-fails build, where there is no flake to import.
