@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::events;
 use crate::http::Response;
 use crate::status::{self, Project, Reading, Status};
 
@@ -12,6 +13,10 @@ pub fn route(state_root: &Path, path: &str) -> Response {
         "/projects" => Response {
             status: 200,
             body: page("Projects", &from_status(state_root, render_projects)),
+        },
+        "/events" => Response {
+            status: 200,
+            body: page("Events", &events::render(state_root)),
         },
         _ => Response {
             status: 404,

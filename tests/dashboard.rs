@@ -325,8 +325,18 @@ fn serving_writes_nothing_under_the_state_root() {
         root.join("status.json"),
     )
     .unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/events/2026-01-02.jsonl"
+        ),
+        root.join("events/2026-01-02.jsonl"),
+    )
+    .unwrap();
     let before = tree(&root);
     assert!(before.contains_key("status.json"));
+    assert!(before.contains_key("events/2026-01-02.jsonl"));
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     for path in ["/", "/projects", "/events", "/nowhere"] {
         dashboard.get(path);
@@ -843,4 +853,260 @@ fn project_names_and_blocker_errors_are_escaped() {
     assert!(page.contains("&lt;script&gt;x&lt;/script&gt;"), "{page}");
     assert!(!page.contains("<script>"), "{page}");
     assert!(!page.contains("<i>"), "{page}");
+}
+
+/// A State root with `files` as its Events files, served; returns the `/events` page.
+fn events_page_for(files: &[(String, String)]) -> String {
+    let bytes: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (name.clone(), text.clone().into_bytes()))
+        .collect();
+    events_page_for_bytes(&bytes)
+}
+
+/// Like `events_page_for`, for files whose bytes need not be valid UTF-8.
+fn events_page_for_bytes(files: &[(String, Vec<u8>)]) -> String {
+    let root = scratch("events");
+    fs::create_dir_all(root.join("events")).unwrap();
+    for (name, bytes) in files {
+        fs::write(root.join("events").join(name), bytes).unwrap();
+    }
+    events_page_of(&root)
+}
+
+/// The `/events` page of the Dashboard serving `root`.
+fn events_page_of(root: &PathBuf) -> String {
+    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/events");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_of(&response).to_string()
+}
+
+const EVENT_ROW: &str = "<tr class=\"event\">";
+const RAW_ROW: &str = "<tr class=\"raw\">";
+
+fn event_lines_of(dir: &str) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        files.push((
+            path.file_name().unwrap().to_str().unwrap().to_string(),
+            fs::read_to_string(&path).unwrap(),
+        ));
+    }
+    assert!(!files.is_empty());
+    files
+}
+
+#[test]
+fn every_committed_events_fixture_renders_a_row_per_line() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/events");
+    let files = event_lines_of(dir);
+    let page = events_page_for(&files);
+    let lines: Vec<serde_json::Value> = files
+        .iter()
+        .flat_map(|(_, text)| text.lines())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(page.matches(EVENT_ROW).count(), lines.len(), "{page}");
+    assert_eq!(page.matches(RAW_ROW).count(), 0, "{page}");
+    for line in &lines {
+        assert!(page.contains(line["event"].as_str().unwrap()), "{line}");
+    }
+}
+
+fn event_line(at: &str, event: &str) -> String {
+    format!("{{\"schema\":1,\"at\":\"{at}\",\"event\":\"{event}\"}}\n")
+}
+
+#[test]
+fn events_are_newest_first_across_day_files_and_only_the_latest_are_shown() {
+    const LIMIT: usize = 200;
+    let older: String = (0..LIMIT)
+        .map(|n| {
+            event_line(
+                &format!("2026-01-01T00:00:{:02}Z", n % 60),
+                &format!("old-{n}"),
+            )
+        })
+        .collect();
+    let newer: String = (0..5)
+        .map(|n| event_line(&format!("2026-01-02T00:00:0{n}Z"), &format!("new-{n}")))
+        .collect();
+    let page = events_page_for(&[
+        ("2026-01-02.jsonl".into(), newer),
+        ("2026-01-01.jsonl".into(), older),
+    ]);
+    assert_eq!(page.matches(EVENT_ROW).count(), LIMIT, "{page}");
+    let position = |name: &str| {
+        page.find(&format!(">{name}<"))
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    assert!(position("new-4") < position("new-0"));
+    assert!(position("new-0") < position("old-199"));
+    assert!(position("old-199") < position("old-5"));
+    assert!(!page.contains(">old-4<"), "{page}");
+}
+
+fn fixture_events(name: &str) -> Vec<(String, String)> {
+    event_lines_of(&format!(
+        "{}/tests/fixtures/dashboard/{name}/events",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+}
+
+#[test]
+fn events_with_unknown_fields_and_kinds_render_normally() {
+    let files = fixture_events("unknown-field");
+    let text = &files[0].1;
+    assert!(text.contains("futureEventField") && text.contains("sleeping-on-it"));
+    let page = events_page_for(&files);
+    assert_eq!(page.matches(EVENT_ROW).count(), 3, "{page}");
+    assert_eq!(page.matches(RAW_ROW).count(), 0, "{page}");
+    assert!(page.contains(">sleeping-on-it<"), "{page}");
+    assert!(!page.contains(NOT_BUILT_FOR), "{page}");
+}
+
+#[test]
+fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
+    let page = events_page_for(&fixture_events("unknown-field"));
+    let row = page
+        .split(EVENT_ROW)
+        .find(|row| row.contains(">sleeping-on-it<"))
+        .unwrap();
+    let row = row.split("</tr>").next().unwrap();
+    for cell in [
+        "<td>2026-01-03T01:00:01Z</td>",
+        "<td>demo</td>",
+        "<td>1</td>",
+        "<td>7</td>",
+    ] {
+        assert!(row.contains(cell), "{cell}: {row}");
+    }
+    assert!(row.contains("depth: {&quot;layers&quot;:3}"), "{row}");
+    assert!(
+        row.contains("note: a &lt;b&gt;future&lt;/b&gt; event"),
+        "{row}"
+    );
+    assert!(!page.contains("<b>future"), "{page}");
+    let first = page
+        .split(EVENT_ROW)
+        .find(|row| row.contains(">child-started<"))
+        .unwrap();
+    assert!(
+        first.contains("futureEventField: ignored-by-nobody"),
+        "{first}"
+    );
+    assert!(first.contains("kind: work"), "{first}");
+}
+
+#[test]
+fn events_with_another_marker_are_shown_raw_and_not_interpreted() {
+    let files = fixture_events("unknown-marker");
+    let page = events_page_for(&files);
+    assert_eq!(page.matches(RAW_ROW).count(), 3, "{page}");
+    assert_eq!(page.matches(EVENT_ROW).count(), 0, "{page}");
+    assert!(page.contains(NOT_BUILT_FOR), "{page}");
+    assert!(
+        page.contains("&lt;b&gt;raw &amp; unescaped&lt;/b&gt;"),
+        "{page}"
+    );
+    assert!(!page.contains("<b>raw"), "{page}");
+    assert!(!page.contains(">child-started<"), "{page}");
+}
+
+#[test]
+fn a_torn_last_line_is_shown_raw_while_the_others_render() {
+    let whole = event_line("2026-01-02T00:00:00Z", "stopping");
+    let torn = "{\"schema\":1,\"at\":\"2026-01-02T00:00:01Z\",\"event\":\"chi";
+    let page = events_page_for(&[("2026-01-02.jsonl".into(), format!("{whole}{whole}{torn}"))]);
+    assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
+    assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
+    assert!(page.contains("not valid JSON"), "{page}");
+    assert!(
+        page.contains("&quot;event&quot;:&quot;chi</code>"),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_last_line_torn_inside_a_multibyte_character_is_shown_raw_while_the_others_render() {
+    let whole = event_line("2026-01-02T00:00:00Z", "stopping");
+    let mut bytes = format!("{whole}{whole}").into_bytes();
+    bytes.extend_from_slice(b"{\"schema\":1,\"note\":\"caf\xC3");
+    let page = events_page_for_bytes(&[("2026-01-02.jsonl".into(), bytes)]);
+    assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
+    assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
+    assert!(page.contains("not valid UTF-8"), "{page}");
+    assert!(page.contains("&quot;note&quot;:&quot;caf"), "{page}");
+}
+
+#[test]
+fn a_day_file_that_cannot_be_read_is_named_in_a_raw_row_and_the_other_days_render() {
+    let root = scratch("unreadable-day");
+    let events = root.join("events");
+    // A directory cannot be read as a file, whoever runs the test.
+    fs::create_dir_all(events.join("2026-01-04.jsonl")).unwrap();
+    fs::write(
+        events.join("2026-01-03.jsonl"),
+        event_line("2026-01-03T00:00:00Z", "stopping"),
+    )
+    .unwrap();
+    let page = events_page_of(&root);
+    assert_eq!(page.matches(EVENT_ROW).count(), 1, "{page}");
+    assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
+    assert!(page.contains("could not be read"), "{page}");
+    assert!(page.contains("2026-01-04.jsonl"), "{page}");
+}
+
+#[test]
+fn an_events_directory_that_cannot_be_listed_is_named_not_taken_for_no_events() {
+    let root = scratch("unlistable-events");
+    // A file cannot be listed as a directory, whoever runs the test.
+    fs::write(root.join("events"), "").unwrap();
+    let page = events_page_of(&root);
+    assert!(!page.contains("No events yet"), "{page}");
+    assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
+    assert!(page.contains("could not be listed"), "{page}");
+}
+
+#[test]
+fn blank_lines_and_files_that_are_not_a_day_are_not_events() {
+    let whole = event_line("2026-01-02T00:00:00Z", "stopping");
+    let page = events_page_for(&[
+        ("2026-01-02.jsonl".into(), format!("{whole}\n\n")),
+        (
+            "notes.jsonl".into(),
+            event_line("2026-01-09T00:00:00Z", "stray"),
+        ),
+        (
+            "2026-01-03.jsonl.tmp".into(),
+            event_line("2026-01-09T00:00:00Z", "stray"),
+        ),
+    ]);
+    assert_eq!(page.matches(EVENT_ROW).count(), 1, "{page}");
+    assert_eq!(page.matches(RAW_ROW).count(), 0, "{page}");
+    assert!(!page.contains("stray"), "{page}");
+}
+
+#[test]
+fn no_events_directory_or_no_event_files_is_said_so_with_a_200() {
+    let root = scratch("no-events");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/events");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("No events yet"), "{response}");
+    assert!(!response.contains("<table>"), "{response}");
+    assert!(events_page_for(&[]).contains("No events yet"));
+}
+
+#[test]
+fn event_fields_are_escaped() {
+    let line = "{\"schema\":1,\"at\":\"<i>t</i>\",\"event\":\"<script>x</script>\",\
+                \"project\":\"<u>p</u>\",\"why\":\"<img src=x>\"}\n";
+    let page = events_page_for(&[("2026-01-02.jsonl".into(), line.into())]);
+    assert!(page.contains("&lt;script&gt;x&lt;/script&gt;"), "{page}");
+    for tag in ["<script>", "<i>", "<u>", "<img"] {
+        assert!(!page.contains(tag), "{tag}: {page}");
+    }
 }
