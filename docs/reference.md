@@ -317,7 +317,8 @@ as `late-merges` through the launch module: in the Project's state directory,
 with the environment a probe gets (a Child also gets
 `SPINDRIFT_SKIP_LATE_MERGE_SWEEP=1`, which the verb never reads). The time
 limit is passed as a value; `DEFAULT_TIME_LIMIT` is 5 minutes. When to sweep
-is the scheduling core's decision; the module runs one sweep when asked. How far back the sweep
+is the scheduling core's decision (see Sweeping under The scheduling core); the
+module runs one sweep when asked. How far back the sweep
 looks is spindrift's: the module sets no bound.
 
 `sweep` returns once the launcher has started (`Sweep::Started`), and one
@@ -358,6 +359,13 @@ that ignores the variable, so its Child runs the end-of-run sweep. That sweep
 only warns when it fails, but it takes the 15-minute throttle, so a sweep
 Katabatic asks for within that window does nothing. Such a launcher also has
 no `late-merges` verb, so its sweeps are reported as failed.
+
+The program asks for a sweep when the scheduling core does and turns each result
+the module sends into the core's `Swept` (a success) or `SweepFailed` event; a `sweep` that returns an error
+is a failed sweep at once, and `Sweep::AlreadyRunning` asks nothing more. The
+program does not exit while a sweep it started still runs (at most the sweep time
+limit), so the launcher is never left behind. A failed sweep's cause and output
+file are not reported; the status reading shows only that it failed.
 
 ## A Child
 
@@ -637,7 +645,8 @@ every event carries its own time, a `Duration` since an origin the edge
 chooses. `Core::status(project)` reports a Project's running Children, the
 causes it is Held for (`held`, sorted; empty when it is not Held), when its
 next probe is due, the probe interval in force (`probe_interval`) and whether
-its latest probe failed (`probe_failing`), and how many found-nothing exits
+its latest probe failed (`probe_failing`), whether its latest sweep failed
+(`sweep_failing`), and how many found-nothing exits
 came in a row with no claim by the Project's Children between
 (`empty_exits`; recover Children are left out: their exits are not counted
 and their claims do not reset it, and neither does a claim the core ignores as
@@ -654,8 +663,10 @@ any, holds the starting turn.
 - Events in: `Configured`, `Reading` (a Project's Demand and, per kind, its
   in-progress issues), `ChildStarted`, `ChildClaimed`, `ChildNotStarted`,
   `ChildFoundNothing`, `ChildEnding`, `ChildEnded`, `RecoverSettled`,
-  `TimerFired`, `Held`, `HoldEnded` and `StopStarting` (see A Handoff).
-- Actions out: `Probe`, `SetTimer` (for a probe, a turn or a Trial Child),
+  `TimerFired`, `Held`, `HoldEnded`, `Swept`, `SweepFailed` and `StopStarting`
+  (see A Handoff).
+- Actions out: `Probe`, `Sweep`, `SetTimer` (for a probe, a sweep, a turn or a
+  Trial Child),
   `StartChild` (with its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
   `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
   emitted when a new configuration changes the Pool size, so the log shows
@@ -831,6 +842,30 @@ any, holds the starting turn.
 - A credentials-Held Project and a probe that would not spawn are not failed
   probes to the core: the program asks again after one base interval
   (`reprobe_later`), with no backoff.
+
+### Sweeping
+
+- Each enabled Project's first sweep falls due one sweep interval
+  (`Config.sweep_interval`, from the host's `lateMergeSweep.interval`, default
+  10 minutes) after the core first knows the Project, lengthened (see
+  Lengthened waits); unlike the first probe, it is not spread. Each next one
+  falls due one interval after the last was asked for, start to start, not from
+  its result.
+- A sweep takes no starting turn and fills no Slot. It is asked for (`Sweep`)
+  whether or not the Project has Demand, while it is Held and while it is
+  Backing off.
+- While a sweep's result has not come back, a sweep falling due asks for no
+  second one; the next due is still set.
+- A failed sweep (`SweepFailed`) only sets `sweep_failing`, until a sweep
+  succeeds (`Swept`). The Project is not Held, its starts and failure count are
+  unchanged, and the next sweep falls due on the interval.
+- Once `StopStarting` has arrived, no sweep is asked for. A sweep timer firing
+  before the next sweep is due does nothing, as does a stale one.
+- A new configuration's interval applies from the next due; it does not move
+  one already set. A Project disabled meanwhile drops its result.
+- `tests/program.rs` runs the whole program with a short sweep interval and
+  shows the stand-in's `late-merges` verb run for the Project. At exit the
+  program waits for a sweep still running (see The late-merge sweep).
 
 ### Backing off
 
@@ -1045,7 +1080,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - Every wait the core repeats for a Project is lengthened, each time it is
   set, by a fresh draw of up to a quarter of the wait: the probe interval
   after a reading, a pulled-in probe, a failing probe's interval, the wait to
-  a rate limit's reset and every Backing off wait. A wait is never shortened,
+  a rate limit's reset, every Backing off wait and the wait between a
+  Project's sweeps. A wait is never shortened,
   so a declared interval is a lower bound. There is no setting.
 - The idle and Backing off ceilings bound the wait before the draw is added,
   so doubling does not compound it. With a base of 60 seconds, an idle ceiling
@@ -1713,10 +1749,10 @@ made absolute when the program starts, as for the Events file.
 | `katabatic` | `spindriftVersion`; `configurationRevision`, `null` for a dirty build |
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`; sorted by `child` |
-| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `running`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
+| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `sweepFailing`, `running`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
-  `enabled: false`, `held: []`, `probeFailed: false`, `running: 0`, `demand: {}`
+  `enabled: false`, `held: []`, `probeFailed: false`, `sweepFailing: false`, `running: 0`, `demand: {}`
   and a `null` `pin` and `spindriftVersion`. A directory under
   `<state root>/projects/` that matches no Project is not listed.
 - `held` lists the Holds in the core's order, each in the shape of the `held`
@@ -1734,6 +1770,9 @@ made absolute when the program starts, as for the Events file.
   undecodable) until the next answer, the same period as `probe-failed` to
   `probe-recovered`. A rate-limit refusal or a credentials Hold neither sets
   nor clears it.
+- `sweepFailing` is true from a failed late-merge sweep (a non-zero exit, a time out,
+  missing credentials, or a launcher that would not start) until the next sweep
+  succeeds. It is never a Hold. `katabatic status` shows it as `failing to sweep`.
 - `externalBlockers` lists the work issues the Project's latest reading holds
   on an External blocker, in the shape of the `external-blockers-changed`
   event's `issues`, `project?` rule included; `[]` before the first reading
