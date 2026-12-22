@@ -167,7 +167,10 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         if matches!(input, Input::Stop) {
             edge.stop();
         } else if edge.stopping {
-            edge.follow(input);
+            for event in edge.follow(input) {
+                let actions = core.handle(event);
+                edge.carry_out(actions);
+            }
         } else {
             for event in edge.events(input) {
                 let actions = core.handle(event);
@@ -339,13 +342,21 @@ impl Edge {
         }
     }
 
-    /// What is heard once stopping: the core is not asked, so nothing starts, and only the ends
-    /// of what is already running are followed.
-    fn follow(&mut self, input: Input) {
+    /// What is heard once stopping: only the ends of what is already running are followed. The core
+    /// is told of a recover settle alone, so it can write the outcome; nothing starts.
+    fn follow(&mut self, input: Input) -> Vec<Event> {
+        let at = self.origin.elapsed();
+        let mut told = Vec::new();
         match input {
             Input::Child(Message::Ended(end)) => {
                 self.ended(&end);
-                self.live.remove(&(end.project, end.slot));
+                let key = (end.project.clone(), end.slot);
+                told.extend(
+                    self.live
+                        .get(&key)
+                        .and_then(|live| recover_settled(live.child, &end, at)),
+                );
+                self.live.remove(&key);
             }
             Input::Child(Message::Held { project, slot, .. }) => {
                 self.live.remove(&(project, slot));
@@ -384,6 +395,7 @@ impl Edge {
             Input::StartFailed(child) => self.forget(child),
             _ => {}
         }
+        told
     }
 
     /// A claim by a Child the edge still holds: the claim, then the Box it started with.
@@ -570,19 +582,7 @@ impl Edge {
                     return Vec::new();
                 };
                 self.forget(child);
-                // Any kind's settle is sent; the core's own kind decides whether it is a recover.
-                let settled = end
-                    .settle
-                    .as_ref()
-                    .and_then(|s| s.recover)
-                    .zip(end.issue.clone())
-                    .map(|(outcome, issue)| Event::RecoverSettled {
-                        child,
-                        issue,
-                        outcome: core_recover(outcome),
-                        at,
-                    });
-                settled
+                recover_settled(child, &end, at)
                     .into_iter()
                     .chain([Event::ChildEnded { child, at }])
                     .collect()
@@ -1035,6 +1035,17 @@ fn reason_name(reason: child::Reason) -> &'static str {
         child::Reason::StoppedOnRequest => "stopped-on-request",
         child::Reason::Failed => "failed",
     }
+}
+
+fn recover_settled(child: ChildId, end: &child::End, at: Duration) -> Option<Event> {
+    // Any kind's settle is sent; the core's own kind decides whether it is a recover.
+    let outcome = end.settle.as_ref()?.recover?;
+    Some(Event::RecoverSettled {
+        child,
+        issue: end.issue.clone()?,
+        outcome: core_recover(outcome),
+        at,
+    })
 }
 
 fn core_recover(recover: RecoverOutcome) -> schedule::RecoverOutcome {
