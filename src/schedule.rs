@@ -24,6 +24,7 @@ pub struct Config {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
+    Recover,
     Research,
     Work,
 }
@@ -33,6 +34,7 @@ pub struct ChildId(pub u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Demand {
+    pub recover: usize,
     pub research: usize,
     pub work: usize,
 }
@@ -215,6 +217,7 @@ pub enum Action {
 struct ProjectState {
     has_pull_requests: bool,
     weight: usize,
+    recover: usize,
     research: usize,
     work: usize,
     read_at: Duration,
@@ -341,6 +344,7 @@ impl Core {
                     return Vec::new();
                 }
                 let next = at.saturating_add(self.base_interval);
+                state.recover = demand.recover;
                 state.research = demand.research;
                 state.work = demand.work;
                 state.read_at = seen;
@@ -595,6 +599,7 @@ impl Core {
             })
             .count();
         let count = match kind {
+            Kind::Recover => state.recover,
             Kind::Research => state.research,
             Kind::Work => state.work,
         };
@@ -652,14 +657,17 @@ impl Core {
         self.next_kind(project)
     }
 
-    /// Research first, but only while no research Child of the Project runs;
-    /// otherwise work. `None` when neither kind has Demand left.
+    /// Recover first, then research, each only while no Child of that kind
+    /// runs for the Project; otherwise work. `None` when no kind has Demand left.
     fn next_kind(&self, project: &str) -> Option<Kind> {
-        let researching = self
-            .children
-            .iter()
-            .any(|c| c.project == project && c.kind == Kind::Research && c.ended_at.is_none());
-        if !researching && self.remaining(project, Kind::Research) > 0 {
+        let running = |kind| {
+            self.children
+                .iter()
+                .any(|c| c.project == project && c.kind == kind && c.ended_at.is_none())
+        };
+        if !running(Kind::Recover) && self.remaining(project, Kind::Recover) > 0 {
+            Some(Kind::Recover)
+        } else if !running(Kind::Research) && self.remaining(project, Kind::Research) > 0 {
             Some(Kind::Research)
         } else if self.remaining(project, Kind::Work) > 0 {
             Some(Kind::Work)

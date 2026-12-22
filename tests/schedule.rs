@@ -51,7 +51,15 @@ fn starts(actions: &[Action]) -> Vec<(String, usize)> {
 }
 
 fn reading(project: &str, at: Duration, work: usize) -> Event {
-    reading_of(project, at, Demand { research: 0, work })
+    reading_of(
+        project,
+        at,
+        Demand {
+            recover: 0,
+            research: 0,
+            work,
+        },
+    )
 }
 
 fn reading_of(project: &str, at: Duration, demand: Demand) -> Event {
@@ -78,7 +86,11 @@ fn reading_with(
         project: project.to_string(),
         at,
         seen: at,
-        demand: Demand { research: 0, work },
+        demand: Demand {
+            recover: 0,
+            research: 0,
+            work,
+        },
         in_progress: in_progress.into_iter().collect(),
     }
 }
@@ -106,6 +118,7 @@ fn a_stale_reading_leaves_the_named_stranded_claims_unchanged() {
         at,
         seen,
         demand: Demand {
+            recover: 0,
             research: 0,
             work: 0,
         },
@@ -1029,6 +1042,7 @@ fn a_project_with_no_kind_to_start_now_passes_the_slot_on_though_its_share_is_lo
         "alpha",
         secs(1),
         Demand {
+            recover: 0,
             research: 3,
             work: 0,
         },
@@ -1159,6 +1173,7 @@ fn a_slow_probe_does_not_eat_the_turn_bound_of_the_child_it_starts() {
         secs(50),
         secs(10),
         Demand {
+            recover: 0,
             research: 0,
             work: 3,
         },
@@ -1185,6 +1200,7 @@ fn a_claim_made_while_the_probe_ran_is_not_counted_as_seen_by_its_reading() {
         secs(30),
         secs(15),
         Demand {
+            recover: 0,
             research: 0,
             work: 1,
         },
@@ -1442,6 +1458,7 @@ fn a_project_with_research_and_work_demand_starts_research_first_then_work() {
         "alpha",
         secs(1),
         Demand {
+            recover: 0,
             research: 1,
             work: 2,
         },
@@ -1455,6 +1472,86 @@ fn a_project_with_research_and_work_demand_starts_research_first_then_work() {
 }
 
 #[test]
+fn a_project_with_recover_research_and_work_demand_starts_recover_then_research_then_work() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 1,
+            research: 1,
+            work: 1,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+
+    assert_eq!(
+        kinds(&actions),
+        vec![Kind::Recover, Kind::Research, Kind::Work]
+    );
+}
+
+#[test]
+fn while_a_recover_child_runs_no_second_recover_child_starts_whatever_recover_remains() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 5,
+            research: 0,
+            work: 2,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+
+    assert_eq!(kinds(&actions), vec![Kind::Recover, Kind::Work, Kind::Work]);
+}
+
+#[test]
+fn when_the_recover_child_exits_and_recover_demand_remains_the_next_start_is_recover() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 2,
+            research: 0,
+            work: 1,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+    let recoverer = started(&actions)[0];
+
+    let after = core.handle(Event::ChildEnded {
+        child: recoverer,
+        at: secs(10),
+    });
+
+    assert_eq!(kinds(&after), vec![Kind::Recover]);
+}
+
+#[test]
+fn a_project_whose_readings_report_no_recover_demand_never_has_a_recover_child_started() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 0,
+            research: 2,
+            work: 2,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+
+    assert!(!kinds(&actions).contains(&Kind::Recover));
+}
+
+#[test]
 fn while_a_research_child_runs_further_starts_are_work_whatever_research_remains() {
     let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
 
@@ -1462,6 +1559,7 @@ fn while_a_research_child_runs_further_starts_are_work_whatever_research_remains
         "alpha",
         secs(1),
         Demand {
+            recover: 0,
             research: 5,
             work: 2,
         },
@@ -1481,6 +1579,7 @@ fn when_the_research_child_exits_and_research_demand_remains_the_next_start_is_r
         "alpha",
         secs(1),
         Demand {
+            recover: 0,
             research: 2,
             work: 1,
         },
@@ -1504,6 +1603,7 @@ fn a_project_with_only_research_demand_never_has_two_research_children_running()
         "alpha",
         secs(1),
         Demand {
+            recover: 0,
             research: 3,
             work: 0,
         },
@@ -1513,6 +1613,7 @@ fn a_project_with_only_research_demand_never_has_two_research_children_running()
         "alpha",
         secs(61),
         Demand {
+            recover: 0,
             research: 3,
             work: 0,
         },
@@ -1531,6 +1632,7 @@ fn a_project_with_no_demand_of_either_kind_starts_nothing() {
         "alpha",
         secs(1),
         Demand {
+            recover: 0,
             research: 0,
             work: 0,
         },
@@ -1546,6 +1648,7 @@ fn children_of_one_kind_started_and_unclaimed_do_not_reduce_the_other_kinds_dema
         "alpha",
         secs(1),
         Demand {
+            recover: 0,
             research: 0,
             work: 1,
         },
@@ -1556,6 +1659,7 @@ fn children_of_one_kind_started_and_unclaimed_do_not_reduce_the_other_kinds_dema
         "alpha",
         secs(130),
         Demand {
+            recover: 0,
             research: 1,
             work: 1,
         },
@@ -1567,6 +1671,7 @@ fn children_of_one_kind_started_and_unclaimed_do_not_reduce_the_other_kinds_dema
         "alpha",
         secs(260),
         Demand {
+            recover: 0,
             research: 1,
             work: 2,
         },
@@ -1581,6 +1686,7 @@ fn a_project_whose_research_is_running_passes_a_freed_slot_to_the_next_project()
         "alpha",
         secs(1),
         Demand {
+            recover: 0,
             research: 3,
             work: 0,
         },
@@ -1732,6 +1838,7 @@ fn a_held_project_with_research_demand_starts_no_research_child() {
         "alpha",
         secs(2),
         Demand {
+            recover: 0,
             research: 2,
             work: 0,
         },
@@ -1954,6 +2061,7 @@ fn a_reading_whose_lists_were_discarded_leaves_the_named_stranded_claims_unchang
         at: secs(10),
         seen: secs(1),
         demand: Demand {
+            recover: 0,
             research: 0,
             work: 1,
         },
@@ -1966,6 +2074,7 @@ fn a_reading_whose_lists_were_discarded_leaves_the_named_stranded_claims_unchang
         at: secs(12),
         seen: secs(5),
         demand: Demand {
+            recover: 0,
             research: 0,
             work: 1,
         },
@@ -2036,6 +2145,7 @@ fn a_stale_reading_with_an_untraced_issue_changes_nothing() {
         secs(5),
         secs(5),
         Demand {
+            recover: 0,
             research: 0,
             work: 0,
         },
@@ -2047,6 +2157,7 @@ fn a_stale_reading_with_an_untraced_issue_changes_nothing() {
         at: secs(6),
         seen: secs(3),
         demand: Demand {
+            recover: 0,
             research: 0,
             work: 1,
         },
@@ -2347,7 +2458,11 @@ fn untraced_reading(
         project: project.to_string(),
         at,
         seen,
-        demand: Demand { research: 0, work },
+        demand: Demand {
+            recover: 0,
+            research: 0,
+            work,
+        },
         in_progress: BTreeMap::from([(Kind::Work, untraced(issues))]),
     }
 }
@@ -2379,6 +2494,7 @@ fn with_child_started_at_ten() -> (Core, ChildId) {
         secs(10),
         secs(1),
         Demand {
+            recover: 0,
             research: 0,
             work: 1,
         },
@@ -2503,6 +2619,7 @@ fn a_child_started_at_the_moment_a_reading_was_answered_still_discards_its_lists
         secs(1),
         secs(1),
         Demand {
+            recover: 0,
             research: 0,
             work: 2,
         },
@@ -2544,6 +2661,7 @@ fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_release
         secs(12),
         secs(11),
         Demand {
+            recover: 0,
             research: 0,
             work: 1,
         },
@@ -2563,6 +2681,7 @@ fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_release
         secs(15),
         secs(14),
         Demand {
+            recover: 0,
             research: 0,
             work: 1,
         },
