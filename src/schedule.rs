@@ -366,6 +366,18 @@ struct Child {
     found_nothing: bool,
     /// Set by `ChildEnding`, consumed by the first `ChildEnded`.
     ending: Option<Ending>,
+    /// Its starting turn expired, which already counted as its failure.
+    expired: bool,
+}
+
+impl Child {
+    /// Takes its ending for the failure count: a failing ending of a Child whose turn
+    /// expired is left out, as a Child counts as at most one failure.
+    fn counted_ending(&mut self) -> Option<Ending> {
+        let ending = self.ending.take()?;
+        let failing = matches!(ending, Ending::SettledFailing | Ending::Failed);
+        (!(self.expired && failing)).then_some(ending)
+    }
 }
 
 /// See `Core::empty_exits`.
@@ -714,14 +726,24 @@ impl Core {
                 let first_end = c.ended_at.is_none();
                 c.ended_at.get_or_insert(at);
                 let project = c.project.clone();
-                let ending = if first_end { c.ending.take() } else { None };
+                let kind = c.kind;
+                let expired = c.expired;
+                let ending = if first_end { c.counted_ending() } else { None };
                 let spent_kind =
                     (first_end && std::mem::take(&mut c.found_nothing)).then_some(c.kind);
-                let entered = self.count_ending(&project, ending);
+                let mut entered: Vec<Action> = self
+                    .count_ending(&project, kind, ending)
+                    .into_iter()
+                    .collect();
                 if spent_kind.is_some_and(|kind| kind != Kind::Recover) {
                     let runs = self.empty_exits.entry(project.clone()).or_default();
                     if runs.latest_claim.is_none_or(|claim| at > claim) {
                         runs.exits.push(at);
+                        // Finding nothing twice in a row means the Demand was not real.
+                        // An expired Child already counted as its one failure.
+                        if runs.exits.len() >= 2 && !expired {
+                            entered.extend(self.count_failure(&project));
+                        }
                     }
                 }
                 if let Some((kind, state)) = spent_kind.zip(self.projects.get_mut(&project)) {
@@ -766,11 +788,19 @@ impl Core {
                 }
                 // It never ran, so it claimed nothing and counts against neither
                 // the Pool nor the Demand its start was spent on.
-                self.children.remove(index);
+                let mut c = self.children.remove(index);
+                let ending = c.counted_ending();
+                let (project, kind) = (c.project, c.kind);
+                // A launch failure counts; a give-back sends no ending.
+                let mut actions: Vec<Action> = self
+                    .count_ending(&project, kind, ending)
+                    .into_iter()
+                    .collect();
                 if self.starting == Some(child) {
                     self.starting = None;
                 }
-                self.fill_all(at)
+                actions.extend(self.fill_all(at));
+                actions
             }
             Event::TimerFired {
                 timer: Timer::Probe(project),
@@ -795,6 +825,11 @@ impl Core {
                 }
                 self.starting = None;
                 let mut actions = vec![Action::WriteEvent(Record::TurnExpired { child })];
+                if let Some(c) = self.children.iter_mut().find(|c| c.id == child) {
+                    c.expired = true;
+                    let project = c.project.clone();
+                    actions.extend(self.count_failure(&project));
+                }
                 actions.extend(self.fill_all(at));
                 actions
             }
@@ -1010,27 +1045,40 @@ impl Core {
     }
 
     /// Folds a Child's ending into its Project's failure count; the record when the count
-    /// newly reaches the threshold.
-    fn count_ending(&mut self, project: &str, ending: Option<Ending>) -> Option<Action> {
+    /// newly reaches the threshold. A recover Child's settle counts neither way: it settles
+    /// what an earlier Child left, so its outcome says nothing of the Project's health.
+    fn count_ending(
+        &mut self,
+        project: &str,
+        kind: Kind,
+        ending: Option<Ending>,
+    ) -> Option<Action> {
         match ending? {
+            Ending::Complete | Ending::SettledFailing | Ending::SettledSpent
+                if kind == Kind::Recover =>
+            {
+                None
+            }
             Ending::Complete => {
                 self.failures.remove(project);
                 self.backing_off.remove(project);
                 None
             }
-            Ending::SettledFailing | Ending::Failed => {
-                let count = self.failures.entry(project.to_string()).or_default();
-                *count = count.saturating_add(1);
-                (*count >= self.backing_off_threshold
-                    && self.backing_off.insert(project.to_string()))
-                .then(|| {
-                    Action::WriteEvent(Record::BackingOff {
-                        project: project.to_string(),
-                    })
-                })
-            }
+            Ending::SettledFailing | Ending::Failed => self.count_failure(project),
             Ending::SettledSpent | Ending::Excused => None,
         }
+    }
+
+    fn count_failure(&mut self, project: &str) -> Option<Action> {
+        let count = self.failures.entry(project.to_string()).or_default();
+        *count = count.saturating_add(1);
+        (*count >= self.backing_off_threshold && self.backing_off.insert(project.to_string())).then(
+            || {
+                Action::WriteEvent(Record::BackingOff {
+                    project: project.to_string(),
+                })
+            },
+        )
     }
 
     fn is_held(&self, project: &str) -> bool {
@@ -1060,6 +1108,7 @@ impl Core {
             ended_at: None,
             found_nothing: false,
             ending: None,
+            expired: false,
         });
         let mut actions = vec![
             Action::StartChild {

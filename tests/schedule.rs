@@ -4108,7 +4108,12 @@ fn a_probe_taken_at_the_exit_time_does_not_allow_work_children() {
 
 #[test]
 fn found_nothing_exits_double_the_probe_interval_only_up_to_the_ceiling() {
-    let (mut core, _) = Core::new(config(5, vec![project("alpha")]), secs(0));
+    // Expiring each turn is how five Children start in a row; it must not back the Project off.
+    let config = Config {
+        backing_off_threshold: 10,
+        ..config(5, vec![project("alpha")])
+    };
+    let (mut core, _) = Core::new(config, secs(0));
     let mut children = started(&core.handle(reading("alpha", secs(1), 5)));
     while children.len() < 5 {
         let last = *children.last().unwrap();
@@ -4366,4 +4371,366 @@ fn a_further_failure_while_backing_off_grows_the_count_and_writes_no_second_reco
     assert_eq!(backing_off_records(&actions), vec![]);
     assert_eq!(core.status("alpha").unwrap().failures, 4);
     assert!(core.status("alpha").unwrap().backing_off);
+}
+
+fn recover_demand(n: usize) -> Demand {
+    Demand {
+        recover: n,
+        research: 0,
+        work: 0,
+    }
+}
+
+#[test]
+fn a_recover_child_that_settled_counts_neither_way_but_one_that_failed_counts() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading_of("alpha", secs(1), recover_demand(10))))[0];
+
+    let (actions, last) = ending_each(
+        &mut core,
+        first,
+        &[
+            Ending::Failed,
+            Ending::Failed,
+            Ending::SettledFailing,
+            Ending::Complete,
+            Ending::SettledSpent,
+        ],
+    );
+
+    assert_eq!(backing_off_records(&actions), vec![]);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.failures, 2);
+    assert!(!status.backing_off);
+
+    let last = last.expect("a recover Child started");
+    let third = ends(&mut core, last, Ending::Failed, secs(100));
+    assert_eq!(backing_off_records(&third).len(), 1);
+}
+
+#[test]
+fn a_recover_complete_does_not_end_backing_off() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let demand = Demand {
+        work: 10,
+        ..recover_demand(1)
+    };
+    let runner = started(&core.handle(reading_of("alpha", secs(1), demand)))[0];
+    let failing = started(&core.handle(Event::ChildClaimed {
+        child: runner,
+        at: secs(2),
+    }))[0];
+    ending_each(&mut core, failing, &[Ending::Failed; 3]);
+    assert!(core.status("alpha").unwrap().backing_off);
+
+    ends(&mut core, runner, Ending::Complete, secs(100));
+
+    let status = core.status("alpha").unwrap();
+    assert!(status.backing_off);
+    assert_eq!(status.failures, 3);
+}
+
+#[test]
+fn a_backing_off_threshold_of_zero_is_taken_as_one() {
+    let config = Config {
+        backing_off_threshold: 0,
+        ..config(1, vec![project("alpha")])
+    };
+    let (mut core, _) = Core::new(config, secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
+    assert!(!core.status("alpha").unwrap().backing_off);
+    assert_eq!(core.status("alpha").unwrap().failures, 0);
+
+    let actions = ends(&mut core, first, Ending::Failed, secs(10));
+
+    assert_eq!(started(&actions), vec![]);
+    assert_eq!(
+        backing_off_records(&actions),
+        vec![Record::BackingOff {
+            project: "alpha".into()
+        }]
+    );
+    assert!(core.status("alpha").unwrap().backing_off);
+}
+
+#[test]
+fn a_recover_child_that_finds_nothing_twice_never_counts_and_leaves_the_run_unbroken() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading_of("alpha", secs(1), recover_demand(10))))[0];
+    let (_, last) = ending_each(&mut core, first, &[Ending::Failed, Ending::Failed]);
+    let mut recover = last.expect("a recover Child started");
+    assert_eq!(core.status("alpha").unwrap().failures, 2);
+
+    for at in [100, 200] {
+        core.handle(Event::ChildFoundNothing {
+            child: recover,
+            at: secs(at),
+        });
+        let actions = core.handle(Event::ChildEnded {
+            child: recover,
+            at: secs(at),
+        });
+        assert_eq!(backing_off_records(&actions), vec![]);
+        recover = started(&core.handle(reading_of("alpha", secs(at + 60), recover_demand(10))))[0];
+        let status = core.status("alpha").unwrap();
+        assert_eq!(status.failures, 2);
+        assert!(!status.backing_off);
+    }
+
+    let last = ends(&mut core, recover, Ending::Failed, secs(300));
+
+    assert_eq!(backing_off_records(&last).len(), 1);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.failures, 3);
+    assert!(status.backing_off);
+}
+
+/// Reports `child` as not started, the failed start counted when `failed` is set.
+fn not_started(core: &mut Core, child: ChildId, failed: bool, at: Duration) -> Vec<Action> {
+    if failed {
+        core.handle(Event::ChildEnding {
+            child,
+            ending: Ending::Failed,
+            at,
+        });
+    }
+    core.handle(Event::ChildNotStarted { child, at })
+}
+
+#[test]
+fn a_child_that_could_not_be_started_counts_as_a_failure() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let mut next = started(&core.handle(reading("alpha", secs(1), 10)))[0];
+    for at in [2, 3] {
+        let actions = not_started(&mut core, next, true, secs(at));
+        assert_eq!(backing_off_records(&actions), vec![]);
+        next = started(&actions)[0];
+    }
+
+    let third = not_started(&mut core, next, true, secs(4));
+
+    assert_eq!(started(&third), vec![]);
+    assert_eq!(
+        backing_off_records(&third),
+        vec![Record::BackingOff {
+            project: "alpha".into()
+        }]
+    );
+    assert_eq!(core.status("alpha").unwrap().failures, 3);
+}
+
+#[test]
+fn a_child_given_back_without_an_ending_counts_neither_way() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let mut next = started(&core.handle(reading("alpha", secs(1), 10)))[0];
+    for at in [2, 3, 4, 5] {
+        let actions = not_started(&mut core, next, false, secs(at));
+        next = started(&actions)[0];
+    }
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.failures, 0);
+    assert!(!status.backing_off);
+}
+
+#[test]
+fn three_starting_turns_expiring_in_a_row_put_a_project_into_backing_off() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let mut holder = started(&core.handle(reading("alpha", secs(10), 10)))[0];
+    for at in [130, 250] {
+        let actions = core.handle(turn_timer(holder, at));
+        assert_eq!(backing_off_records(&actions), vec![]);
+        holder = started(&actions)[0];
+    }
+
+    let third = core.handle(turn_timer(holder, 370));
+
+    assert_eq!(started(&third), vec![]);
+    assert_eq!(
+        backing_off_records(&third),
+        vec![Record::BackingOff {
+            project: "alpha".into()
+        }]
+    );
+}
+
+#[test]
+fn an_expired_child_that_later_fails_is_not_counted_a_second_time() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let expired = started(&core.handle(reading("alpha", secs(10), 10)))[0];
+    let second = started(&core.handle(turn_timer(expired, 130)))[0];
+    assert_eq!(core.status("alpha").unwrap().failures, 1);
+
+    ends(&mut core, expired, Ending::Failed, secs(140));
+    assert_eq!(core.status("alpha").unwrap().failures, 1);
+
+    let third = started(&ends(&mut core, second, Ending::Failed, secs(150)))[0];
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.failures, 2);
+    assert!(!status.backing_off);
+
+    let actions = ends(&mut core, third, Ending::Failed, secs(160));
+    assert_eq!(backing_off_records(&actions).len(), 1);
+}
+
+#[test]
+fn an_expired_child_that_then_finds_nothing_a_second_time_in_a_row_is_not_counted_again() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+    let second = finds_nothing_then_reads(&mut core, first, 10).unwrap();
+    core.handle(turn_timer(second, 190));
+    assert_eq!(core.status("alpha").unwrap().failures, 1);
+
+    core.handle(Event::ChildFoundNothing {
+        child: second,
+        at: secs(200),
+    });
+    core.handle(Event::ChildEnded {
+        child: second,
+        at: secs(200),
+    });
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.failures, 1);
+    assert!(!status.backing_off);
+}
+
+#[test]
+fn an_expired_child_that_later_completes_still_returns_the_count_to_zero() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let expired = started(&core.handle(reading("alpha", secs(10), 10)))[0];
+    core.handle(turn_timer(expired, 130));
+    assert_eq!(core.status("alpha").unwrap().failures, 1);
+
+    ends(&mut core, expired, Ending::Complete, secs(140));
+
+    assert_eq!(core.status("alpha").unwrap().failures, 0);
+}
+
+#[test]
+fn an_expired_child_that_later_ends_unmarked_or_settled_spent_changes_nothing() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(10), 10)))[0];
+    let second = started(&core.handle(turn_timer(first, 130)))[0];
+    core.handle(turn_timer(second, 250));
+
+    core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(260),
+    });
+    ends(&mut core, second, Ending::SettledSpent, secs(270));
+
+    assert_eq!(core.status("alpha").unwrap().failures, 2);
+}
+
+/// Has `child` find nothing and exit at `at`, then gives a fresh reading a minute on;
+/// returns the Child it starts, if any.
+fn finds_nothing_then_reads(core: &mut Core, child: ChildId, at: u64) -> Option<ChildId> {
+    core.handle(Event::ChildFoundNothing {
+        child,
+        at: secs(at),
+    });
+    core.handle(Event::ChildEnded {
+        child,
+        at: secs(at),
+    });
+    started(&core.handle(reading("alpha", secs(at + 60), 5)))
+        .first()
+        .copied()
+}
+
+#[test]
+fn found_nothing_a_second_time_in_a_row_counts_as_a_failure_and_the_first_does_not() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+
+    let second = finds_nothing_then_reads(&mut core, first, 10).unwrap();
+    assert_eq!(core.status("alpha").unwrap().failures, 0);
+
+    let third = finds_nothing_then_reads(&mut core, second, 100).unwrap();
+    assert_eq!(core.status("alpha").unwrap().failures, 1);
+
+    finds_nothing_then_reads(&mut core, third, 200).unwrap();
+    assert_eq!(core.status("alpha").unwrap().failures, 2);
+}
+
+#[test]
+fn repeated_found_nothing_after_a_failed_child_puts_the_project_into_backing_off() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let failed = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+    let first = started(&ends(&mut core, failed, Ending::Failed, secs(5)))[0];
+    let second = finds_nothing_then_reads(&mut core, first, 10).unwrap();
+    let third = finds_nothing_then_reads(&mut core, second, 100).unwrap();
+    assert!(!core.status("alpha").unwrap().backing_off);
+
+    core.handle(Event::ChildFoundNothing {
+        child: third,
+        at: secs(200),
+    });
+    let actions = core.handle(Event::ChildEnded {
+        child: third,
+        at: secs(200),
+    });
+
+    assert_eq!(
+        backing_off_records(&actions),
+        vec![Record::BackingOff {
+            project: "alpha".into()
+        }]
+    );
+    assert_eq!(
+        started(&core.handle(reading("alpha", secs(260), 5))),
+        vec![]
+    );
+}
+
+#[test]
+fn a_claim_by_another_child_between_two_found_nothing_exits_leaves_both_uncounted() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+    let claiming = started(&core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(2),
+    }))[0];
+    core.handle(Event::ChildFoundNothing {
+        child: claiming,
+        at: secs(10),
+    });
+    core.handle(Event::ChildEnded {
+        child: claiming,
+        at: secs(10),
+    });
+    let other = started(&core.handle(reading("alpha", secs(70), 5)))[0];
+    let again = started(&core.handle(Event::ChildClaimed {
+        child: other,
+        at: secs(71),
+    }))[0];
+    core.handle(Event::ChildFoundNothing {
+        child: again,
+        at: secs(140),
+    });
+    core.handle(Event::ChildEnded {
+        child: again,
+        at: secs(140),
+    });
+
+    assert_eq!(core.status("alpha").unwrap().failures, 0);
+}
+
+#[test]
+fn a_failed_probe_between_failures_changes_the_count_neither_way() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
+    let second = started(&ends(&mut core, first, Ending::Failed, secs(10)))[0];
+
+    core.handle(failed_probe("alpha", secs(20)));
+    core.handle(failed_probe("alpha", secs(80)));
+    assert_eq!(core.status("alpha").unwrap().failures, 1);
+
+    core.handle(reading("alpha", secs(200), 10));
+    let third = started(&ends(&mut core, second, Ending::Failed, secs(210)))[0];
+    assert_eq!(core.status("alpha").unwrap().failures, 2);
+
+    let actions = ends(&mut core, third, Ending::Failed, secs(220));
+    assert_eq!(backing_off_records(&actions).len(), 1);
 }
