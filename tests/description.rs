@@ -371,6 +371,7 @@ fn a_missing_field_is_refused_naming_it() {
         (&["host"][..], "pool"),
         (&["projects", "demo"], "launcher"),
         (&["projects", "demo"], "credentials"),
+        (&["projects", "demo"], "consumerSpindriftVersion"),
         (&[], "spindriftVersion"),
     ] {
         let text = fixture_with(|d| {

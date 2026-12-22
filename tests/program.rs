@@ -549,6 +549,7 @@ impl Build {
             },
             "katabatic": program,
             "projects": { self.project: {
+                "consumerSpindriftVersion": "0.40.0",
                 "credentials": if needs_credential { rules.iter().map(|any_of| json!({ "anyOf": any_of })).collect() } else { vec![] },
                 "driver": "claude",
                 "enabled": !self.disabled,
