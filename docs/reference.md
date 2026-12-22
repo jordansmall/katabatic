@@ -522,10 +522,15 @@ katabatic.lib.mkConfiguration {
 | `backingOff.ceiling`     | The ceiling for Backing off, for failing probes and failing Box builds alike, in seconds. A positive integer, default 3600 (1 hour). |
 | `lateMergeSweep.interval` | The interval between late-merge sweeps, in seconds. A positive integer, default 600 (10 minutes). |
 | `lateMergeSweep.timeLimit` | The time limit on a late-merge sweep, in seconds. A positive integer, default 300 (5 minutes). |
+| `boxBuild.concurrency`   | How many Box builds run at once. A positive integer, a count rather than seconds, default 1. |
+| `boxBuild.timeLimit`     | The time limit on a Box build, in seconds. A positive integer, default 7200 (2 hours). |
+| `runtimeCheck.timeLimit` | The time limit on a Runtime check, in seconds. A positive integer, default 120 (2 minutes). |
+| `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
 
-The `git`, `probe`, `backingOff`, `lateMergeSweep` and `child` options are host-wide:
+The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
+`checkInterval` and `child` options are host-wide:
 they are set once at the top level, and a Project entry has no such option.
 
 The lock file's commit for the input (its `rev`) is the Project's Pin. There
@@ -535,7 +540,9 @@ the module system's own and names the option, for example `pool.size`,
 `pool.sise ... does not exist` or `runtime ... is not of type`. A timing or
 limit option that is zero, negative or of the wrong type fails the same way,
 as `probe.baseInterval ... is not of type`, and one set on a Project entry
-fails as, for example, `projects.demo.probe ... does not exist`.
+fails as, for example, `projects.demo.probe ... does not exist`. A
+`checkInterval` shorter than `probe.baseInterval` fails the build with a
+message naming both settings; an equal one builds.
 
 A Project name that is not usable fails as
 `projects."<name>" is not a usable Project name ... Rename the entry.` A
@@ -605,6 +612,9 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `host.probe.*`                       | the `probe` options, in whole seconds          |
 | `host.backingOff.*`                  | the `backingOff` options: `threshold` is a count, `firstWait` and `ceiling` are whole seconds |
 | `host.lateMergeSweep.*`              | the `lateMergeSweep` options, in whole seconds |
+| `host.boxBuild.*`                    | the `boxBuild` options: `concurrency` is a count, `timeLimit` is whole seconds |
+| `host.runtimeCheck.timeLimit`        | the `runtimeCheck.timeLimit` option, in whole seconds |
+| `host.checkInterval`                 | the `checkInterval` option, in whole seconds   |
 | `host.child.*`                       | the `child` options, in whole seconds |
 | `host.gitConfig`                     | the store path of the git configuration the result's `gitconfig` links to |
 | `spindriftVersion`                   | the version of Katabatic's pinned spindrift    |
@@ -656,12 +666,14 @@ refuse later: a Project name that is not a single safe path component, a
 `launcher` that is not an absolute path, a `katabatic`, `runtimeProgram` or
 `helperPrograms` entry that is not an absolute path to a file in a directory
 without `:`, a credential name that is empty, malformed or shadows the
-base, and a `host.secretsFile` or `host.gitConfig` that is not an absolute path. The reader hands
-out the host Secrets file as a path, the host timings as plain values, the durations as
-`Duration`s and the Backing off threshold as a count. Running a build, below,
-uses the Pool size, the probe interval and time limit, `child.turnBound`,
-`child.abortWait`, `secretsFile` and each Project's enabled flag; the other timings are not
-used yet.
+base, and a `host.secretsFile` or `host.gitConfig` that is not an absolute
+path. The reader hands out the host Secrets file as a path, the host timings
+as plain values, the durations as `Duration`s and the Backing off threshold
+and Box build concurrency as counts. Running a build, below, uses the Pool
+size, the probe interval and time limit, `child.turnBound`, `child.abortWait`,
+`secretsFile` and each Project's enabled flag; the other timings, the Box
+build settings, the Runtime check time limit and `checkInterval` are not used
+yet.
 
 ### Running a build
 
@@ -766,7 +778,9 @@ exec itself, since `pasta` cannot run in the Nix sandbox. It checks that
 each options error above names what to fix, that unusable Project names fail,
 that the host timing and limit settings' defaults reach the description, that
 changing one leaves the others at their defaults, and that a mistyped, zero or
-negative value, or one set on a Project entry, fails naming the setting, and
+negative value, or one set on a Project entry, fails naming the setting, that a
+`checkInterval` below `probe.baseInterval` fails naming both and an equal one
+builds, and
 that the host Secrets file reaches the description and a relative, Nix path or
 mistyped one fails naming `secretsFile`. It checks that the result holds a
 git configuration with exactly the declared name and email, even ones that
