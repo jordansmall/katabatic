@@ -25,7 +25,11 @@ let
   # there is no flake inside the build.
   expression = pkgs.writeText "${name}.nix" ''
     let
-      nixpkgs.legacyPackages.${system} = import ${nixpkgs} { system = "${system}"; };
+      nixpkgs = {
+        outPath = ${nixpkgs};
+        lib = import ${nixpkgs}/lib;
+        legacyPackages.${system} = import ${nixpkgs} { system = "${system}"; };
+      };
       spindrift = {
         outPath = ${spindrift};
         lib = (import ${spindrift}/core).lib;

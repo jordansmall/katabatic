@@ -697,6 +697,31 @@ let
         "while reading the flake of Project 'myproj'"
       ];
     };
+    one-failing-project-fails-the-build = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.good.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              defaultDriver = "claude";
+              drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; };
+            };
+          };
+          projects.zbroken.flake = stubFlake // {
+            legacyPackages = throw "the outputs are broken";
+          };
+        }
+      '';
+      expect = [
+        "Project 'zbroken'"
+        "the outputs are broken"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+      once = [ "Ways through" ];
+    };
     consumer-export-throws = {
       configuration = ''
         {
@@ -901,6 +926,21 @@ let
       pool.size = 2;
       runtime = "bwrap";
     }).packages.${system}.default;
+
+  twoProjects =
+    (configurationFlakeOf {
+      alpha = mkDemo { };
+      beta = mkDemo { forge.repoSlug = "example/other"; };
+    }).packages.${system}.default;
+
+  oneConsumerTwice =
+    let
+      consumer = mkDemo { };
+    in
+    (configurationFlakeOf {
+      first = consumer;
+      second = consumer;
+    }).packages.${system}.default;
 in
 {
   rejection-failure-reports-missing-text =
@@ -1003,6 +1043,44 @@ in
           ls "$withDisabled/projects" >&2
           exit 1
         }
+        touch $out
+      '';
+
+  two-projects-build =
+    pkgs.runCommand "two-projects-build"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit twoProjects;
+      }
+      ''
+        d=$twoProjects/description.json
+        check() { jq -e "$1" "$d" >/dev/null || { echo "description.json: expected $1" >&2; cat "$d" >&2; exit 1; }; }
+        check '.projects | keys == ["alpha", "beta"]'
+        check '.projects.alpha.enabled == true'
+        check '.projects.beta.enabled == true'
+        for n in alpha beta; do
+          [ -x "$twoProjects/projects/$n/launcher" ] || { echo "no harness for Project $n" >&2; exit 1; }
+        done
+        touch $out
+      '';
+
+  # Only the description is asserted: what two Projects of one Consumer share
+  # is not this check's business.
+  one-consumer-under-two-names =
+    pkgs.runCommand "one-consumer-under-two-names"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit oneConsumerTwice;
+      }
+      ''
+        d=$oneConsumerTwice/description.json
+        check() { jq -e "$1" "$d" >/dev/null || { echo "description.json: expected $1" >&2; cat "$d" >&2; exit 1; }; }
+        check '.projects | keys == ["first", "second"]'
+        check '.projects.first.enabled == true'
+        check '.projects.second.enabled == true'
+        for n in first second; do
+          [ -x "$oneConsumerTwice/projects/$n/launcher" ] || { echo "no harness for Project $n" >&2; exit 1; }
+        done
         touch $out
       '';
 
