@@ -1546,7 +1546,23 @@ fn a_project_whose_readings_report_no_recover_demand_never_has_a_recover_child_s
             work: 2,
         },
     ));
-    let actions = claiming_each(&mut core, first, secs(2));
+    let mut actions = claiming_each(&mut core, first, secs(2));
+    let ended = started(&actions)[0];
+
+    actions.extend(core.handle(Event::ChildEnded {
+        child: ended,
+        at: secs(10),
+    }));
+    let second = core.handle(reading_of(
+        "alpha",
+        secs(11),
+        Demand {
+            recover: 0,
+            research: 2,
+            work: 2,
+        },
+    ));
+    actions.extend(claiming_each(&mut core, second, secs(12)));
 
     assert!(!kinds(&actions).contains(&Kind::Recover));
 }
@@ -2871,4 +2887,100 @@ fn a_project_disabled_and_reenabled_before_its_first_reading_still_holds_as_alre
         core.status("alpha").unwrap().foreign_claim_hold,
         Some(ForeignClaimHistory::AlreadyInProgress)
     );
+}
+
+#[test]
+fn a_recover_child_holds_the_starting_turn_until_it_claims_and_nothing_else_starts_meanwhile() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 1,
+            research: 0,
+            work: 2,
+        },
+    ));
+    assert_eq!(kinds(&first), vec![Kind::Recover]);
+    let recoverer = started(&first)[0];
+
+    let later = core.handle(reading_of(
+        "alpha",
+        secs(5),
+        Demand {
+            recover: 1,
+            research: 0,
+            work: 2,
+        },
+    ));
+    assert_eq!(starts(&later), vec![]);
+
+    let after = core.handle(Event::ChildClaimed {
+        child: recoverer,
+        at: secs(6),
+    });
+    assert_eq!(kinds(&after), vec![Kind::Work]);
+}
+
+#[test]
+fn a_running_recover_child_fills_the_pool_so_another_project_starts_only_when_it_ends() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 1,
+            research: 0,
+            work: 0,
+        },
+    ));
+    let recoverer = started(&first)[0];
+    core.handle(Event::ChildClaimed {
+        child: recoverer,
+        at: secs(2),
+    });
+
+    let beta = core.handle(reading("beta", secs(3), 1));
+    assert_eq!(starts(&beta), vec![]);
+
+    let after = core.handle(Event::ChildEnded {
+        child: recoverer,
+        at: secs(10),
+    });
+    assert_eq!(starts(&after), vec![("beta".to_string(), 0)]);
+}
+
+#[test]
+fn a_running_recover_child_counts_in_its_projects_share_so_the_next_slot_goes_to_the_other() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 1,
+            research: 0,
+            work: 2,
+        },
+    ));
+    let recoverer = started(&first)[0];
+    core.handle(reading("beta", secs(2), 2));
+    // Beta has never started, so it gets this slot whether or not recover counts
+    // in alpha's share; only the final assertion tells the two apart.
+    let second = core.handle(Event::ChildClaimed {
+        child: recoverer,
+        at: secs(3),
+    });
+    let worker = started(&second)[0];
+    core.handle(Event::ChildClaimed {
+        child: worker,
+        at: secs(4),
+    });
+
+    let after = core.handle(Event::ChildEnded {
+        child: worker,
+        at: secs(10),
+    });
+
+    assert_eq!(starts(&after), vec![("beta".to_string(), 1)]);
 }

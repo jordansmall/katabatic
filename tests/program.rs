@@ -235,6 +235,8 @@ impl Drop for Run {
 struct Build {
     pool: u64,
     research_demand: u64,
+    /// How many Stranded claims the probe reports, so the Project wants a recover Child.
+    recover_demand: u64,
     work_demand: u64,
     turn_bound: u64,
     hang_first_dispatch: bool,
@@ -297,6 +299,7 @@ impl Default for Build {
         Build {
             pool: 2,
             research_demand: 0,
+            recover_demand: 0,
             work_demand: 0,
             turn_bound: 30,
             hang_first_dispatch: false,
@@ -337,9 +340,10 @@ impl Build {
         symlink(stand_in(), &launcher).unwrap();
 
         let demand = format!(
-            r#"{{"v":1,"kinds":{{"work":{{"ready":{}}},"research":{{"ready":{}}},"recover":{{"ready":0}}}},"error":null}}"#,
-            self.work_demand, self.research_demand
+            r#"{{"v":1,"kinds":{{"work":{{"ready":{}}},"research":{{"ready":{}}},"recover":{{"ready":{}}}}},"error":null}}"#,
+            self.work_demand, self.research_demand, self.recover_demand
         );
+        let recover_claim = r#"{"v":1,"event":"box","issue":"1","phase":"recover"}"#;
         let claim =
             r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
         let child = json!({
@@ -395,6 +399,13 @@ impl Build {
             "runs": {
                 "demand": demand_runs,
                 "research": [child],
+                "recover": [{
+                    "STAND_IN_RECORD": root.join("recover-record.json"),
+                    "STAND_IN_REPORT": format!("{claim}\n"),
+                    "STAND_IN_WAIT_FOR": root.join("recover-gate"),
+                    "STAND_IN_REPORT_AFTER": format!("{recover_claim}\n"),
+                    "STAND_IN_HANG": "1",
+                }],
                 "dispatch": dispatch,
             },
         });
@@ -587,6 +598,48 @@ fn research_demand_has_a_research_child_started_before_any_work_child() {
 
     let log = run.wait_for("a Child start", |log| started(log).next().is_some());
     assert_eq!(started(&log).next(), Some("start research"), "{log:?}");
+}
+
+#[test]
+fn recover_demand_has_a_recover_child_started_first_that_holds_the_turn_until_its_recover_claim() {
+    let mut run = Build {
+        recover_demand: 1,
+        work_demand: 2,
+        ..Build::default()
+    }
+    .start("recover-first");
+
+    let log = run.wait_for("a Child start", |log| started(log).next().is_some());
+    assert_eq!(started(&log).next(), Some("start recover"), "{log:?}");
+
+    // The Child's first record is of another phase, so it is no claim. Waiting past a probe
+    // interval shows a core that let the free Slot start work would have done so by now.
+    run.wait_for("the first report", |log| count(log, "report ") >= 1);
+    thread::sleep(Duration::from_millis(2500));
+    let log = run.log();
+    assert_eq!(count(&log, "start dispatch"), 0, "{log:?}");
+
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(run.root.join("recover-record.json")).unwrap()).unwrap();
+    let args = record["args"].as_array().unwrap();
+    assert_eq!(args.first().unwrap(), "recover", "{record}");
+    assert!(args.contains(&json!("--include-stranded")), "{record}");
+
+    fs::write(run.root.join("recover-gate"), "").unwrap();
+    let log = run.wait_for("work after the recover claim", |log| {
+        count(log, "start dispatch") >= 1
+    });
+    let recover = pid(log.iter().find(|l| l.starts_with("start recover")).unwrap());
+    let work = log
+        .iter()
+        .position(|l| l.starts_with("start dispatch"))
+        .unwrap();
+    // The Child reports twice: the record that is no claim, then the claim.
+    let reports = log[..work]
+        .iter()
+        .filter(|l| **l == format!("report {recover}"))
+        .count();
+    assert_eq!(reports, 2, "{log:?}");
 }
 
 #[test]
