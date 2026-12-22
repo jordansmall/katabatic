@@ -22,6 +22,8 @@ pub struct Config {
     pub base_interval: Duration,
     /// The longest an idle Project's probe interval grows to.
     pub idle_ceiling: Duration,
+    /// The longest a failing Project's probe interval grows to.
+    pub backing_off_ceiling: Duration,
     /// How long a Child may hold the starting turn before it passes on.
     pub turn_bound: Duration,
     pub projects: Vec<ProjectConfig>,
@@ -142,6 +144,13 @@ pub enum Event {
         /// One entry per issue-backed kind; a missing kind has none in progress.
         in_progress: BTreeMap<Kind, InProgress>,
     },
+    /// A probe that gave no counts: the Issue Tracker could not be asked.
+    ProbeFailed {
+        project: String,
+        at: Duration,
+        /// As `Reading`'s `seen`, so a late failure is dropped the same way.
+        seen: Duration,
+    },
     ChildStarted {
         child: ChildId,
         at: Duration,
@@ -259,6 +268,9 @@ struct ProjectState {
     /// The last reading was empty and nothing has reset `interval` since, so the
     /// next empty reading doubles it.
     growing: bool,
+    /// The latest reading was a failed probe. Only a successful reading ends it,
+    /// and until then a Child's exit leaves `interval` alone.
+    failing: bool,
     /// `None` means the host's ceiling applies; an own value is taken only when
     /// longer.
     idle_ceiling: Option<Duration>,
@@ -272,6 +284,7 @@ impl ProjectState {
     fn reset_interval(&mut self, base: Duration, at: Duration) -> Option<Duration> {
         self.interval = base;
         self.growing = false;
+        self.failing = false;
         let soon = at.saturating_add(base);
         match self.next_probe {
             Some(due) if soon < due => {
@@ -296,6 +309,7 @@ struct Child {
 pub struct Core {
     base_interval: Duration,
     idle_ceiling: Duration,
+    backing_off_ceiling: Duration,
     turn_bound: Duration,
     pool_size: usize,
     children: Vec<Child>,
@@ -326,6 +340,7 @@ impl Core {
         let mut core = Core {
             base_interval: config.base_interval,
             idle_ceiling: config.idle_ceiling,
+            backing_off_ceiling: config.backing_off_ceiling,
             turn_bound: config.turn_bound,
             pool_size: config.pool_size,
             children: Vec::new(),
@@ -385,6 +400,7 @@ impl Core {
                 }
                 self.base_interval = config.base_interval;
                 self.idle_ceiling = config.idle_ceiling;
+                self.backing_off_ceiling = config.backing_off_ceiling;
                 self.turn_bound = config.turn_bound;
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
@@ -420,6 +436,11 @@ impl Core {
                     .idle_ceiling
                     .map_or(self.idle_ceiling, |own| own.max(self.idle_ceiling))
                     .max(self.base_interval);
+                if state.failing {
+                    state.failing = false;
+                    state.interval = self.base_interval;
+                    state.growing = false;
+                }
                 if demand.recover == 0 && demand.research == 0 && demand.work == 0 {
                     if state.growing {
                         state.interval = state.interval.saturating_mul(2).min(ceiling);
@@ -509,6 +530,32 @@ impl Core {
                     at: next,
                 });
                 actions
+            }
+            Event::ProbeFailed { project, at, seen } => {
+                let Some(state) = self.projects.get_mut(&project) else {
+                    return Vec::new();
+                };
+                if seen < state.read_at {
+                    return Vec::new();
+                }
+                state.interval = if state.failing {
+                    state
+                        .interval
+                        .saturating_mul(2)
+                        .min(self.backing_off_ceiling)
+                } else {
+                    self.base_interval
+                }
+                .max(self.base_interval);
+                state.failing = true;
+                state.growing = false;
+                state.read_at = seen;
+                let next = at.saturating_add(state.interval);
+                state.next_probe = Some(next);
+                vec![Action::SetTimer {
+                    timer: Timer::Probe(project),
+                    at: next,
+                }]
             }
             // The core already counted the Child when it emitted StartChild;
             // the edge's start time changes no count.
@@ -790,10 +837,12 @@ impl Core {
         }
     }
 
+    /// Not a success, so it leaves a failing Project's interval alone.
     fn reset_interval(&mut self, project: &str, at: Duration) -> Vec<Action> {
         let due = self
             .projects
             .get_mut(project)
+            .filter(|state| !state.failing)
             .and_then(|state| state.reset_interval(self.base_interval, at));
         due.map(|at| Action::SetTimer {
             timer: Timer::Probe(project.to_string()),
