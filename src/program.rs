@@ -191,6 +191,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         pool_size: usize::try_from(description.pool_size).unwrap_or(usize::MAX),
         base_interval: settings.probe_base_interval,
         idle_ceiling: settings.probe_idle_ceiling,
+        backing_off_ceiling: settings.backing_off_ceiling,
         turn_bound: settings.child_turn_bound,
         projects: description
             .projects

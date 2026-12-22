@@ -25,6 +25,7 @@ fn config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
         pool_size,
         base_interval: secs(60),
         idle_ceiling: secs(600),
+        backing_off_ceiling: secs(300),
         turn_bound: secs(120),
         projects,
     }
@@ -3439,4 +3440,78 @@ fn a_childs_exit_leaves_another_projects_probe_interval_unchanged() {
     )));
     core.handle(reading("beta", secs(182), 0));
     assert_eq!(core.status("beta").unwrap().next_probe, Some(secs(422)));
+}
+
+fn failed_probe(project: &str, at: Duration) -> Event {
+    Event::ProbeFailed {
+        project: project.to_string(),
+        at,
+        seen: at,
+    }
+}
+
+#[test]
+fn successive_failed_probes_space_the_next_probes_out_to_the_backing_off_ceiling() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let mut at = secs(0);
+
+    let gaps: Vec<Duration> = (0..6)
+        .map(|_| {
+            core.handle(failed_probe("alpha", at));
+            let next = core.status("alpha").unwrap().next_probe.unwrap();
+            let gap = next - at;
+            at = next;
+            gap
+        })
+        .collect();
+
+    assert_eq!(gaps, [60, 120, 240, 300, 300, 300].map(secs).to_vec());
+}
+
+#[test]
+fn a_reading_after_failed_probes_puts_the_next_probe_one_base_interval_on() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(failed_probe("alpha", secs(0)));
+    core.handle(failed_probe("alpha", secs(60)));
+    core.handle(failed_probe("alpha", secs(180)));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(420)));
+
+    core.handle(reading("alpha", secs(420), 1));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(480)));
+
+    core.handle(reading("alpha", secs(480), 0));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(540)));
+    core.handle(reading("alpha", secs(540), 0));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(660)));
+}
+
+#[test]
+fn a_child_exiting_while_the_latest_probe_failed_leaves_the_probe_interval_alone() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(failed_probe("alpha", secs(61)));
+    core.handle(failed_probe("alpha", secs(121)));
+    assert_eq!(
+        core.status("alpha").unwrap().probe_interval,
+        Some(secs(120))
+    );
+    let due = core.status("alpha").unwrap().next_probe;
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(130),
+    });
+
+    assert_eq!(
+        core.status("alpha").unwrap().probe_interval,
+        Some(secs(120))
+    );
+    assert_eq!(core.status("alpha").unwrap().next_probe, due);
+    assert!(!actions.iter().any(|a| matches!(
+        a,
+        Action::SetTimer {
+            timer: Timer::Probe(_),
+            ..
+        }
+    )));
 }
