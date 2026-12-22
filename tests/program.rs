@@ -1648,6 +1648,29 @@ fn a_child_that_outlasts_the_abort_wait_keeps_its_slot_untouched_until_it_is_gon
 }
 
 #[test]
+fn the_build_of_a_leftover_child_stays_rooted_until_the_leftover_is_gone() {
+    let (first, child) = leave_a_child_behind("left-rooted", Signals::Ignored, 1);
+    let left_by = first.root.canonicalize().unwrap();
+    let second = Build {
+        pool: 1,
+        work_demand: 3,
+        abort_wait: 1,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("left-rooted-restart");
+
+    wait_for_rooted_builds(&second, &[left_by]);
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(rooted_builds(&second.state_root).len(), 1);
+    assert_eq!(
+        unsafe { libc::kill(child.parse().unwrap(), libc::SIGKILL) },
+        0
+    );
+    wait_for_rooted_builds(&second, &[]);
+}
+
+#[test]
 fn a_child_that_outlasts_the_abort_wait_takes_one_of_two_slots() {
     let (first, child) = leave_a_child_behind("left-one-of-two", Signals::Ignored, 1);
     let mut second = Build {
@@ -4448,6 +4471,131 @@ fn an_older_build_stays_rooted_while_a_child_that_crossed_runs_and_is_let_go_whe
     }
     drop(run);
     fs::remove_dir_all(next).unwrap();
+}
+
+/// A build whose one Child claims `issue` and then waits for `release` in the build's own
+/// directory; the pool leaves room for the Children of earlier builds it takes up.
+fn build_with_a_waiting_child(issue: &str) -> Build {
+    let claim = format!(
+        r#"{{"v":1,"event":"box","issue":"{issue}","phase":"initial","pass_log":"pass-{issue}.log"}}"#
+    );
+    let settled = format!(r#"{{"v":1,"event":"settled","issue":"{issue}","state":"complete"}}"#);
+    Build {
+        check_interval: Some(1),
+        pool: 3,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+}
+
+/// Waits until the State root's roots are exactly `wanted`.
+fn wait_for_rooted_builds(run: &Run, wanted: &[PathBuf]) {
+    let mut wanted = wanted.to_vec();
+    wanted.sort();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rooted_builds(&run.state_root) != wanted {
+        assert!(
+            Instant::now() < deadline,
+            "rooted {:?}, wanted {wanted:?}: {:?}",
+            rooted_builds(&run.state_root),
+            run.stderr()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits until the build's launcher has started a dispatch Child.
+fn wait_for_a_dispatch_child(run: &Run, build: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(build.join("log"))
+        .unwrap_or_default()
+        .contains("start dispatch")
+    {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn with_children_of_two_older_builds_running_each_build_is_rooted_until_its_last_child_ends() {
+    let mut run = build_with_a_waiting_child("1").start("two-older-builds");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    run.wait_for_event("child-claimed");
+    let first = run.root.canonicalize().unwrap();
+    let second = build_with_a_waiting_child("2").lay_down("two-older-builds-second");
+    let last = Build::default().lay_down("two-older-builds-last");
+    apply(&run.state_root, &second);
+    wait_for_rooted_builds(&run, std::slice::from_ref(&first));
+    wait_for_a_dispatch_child(&run, &second);
+    let second_built = second.canonicalize().unwrap();
+
+    apply(&run.state_root, &last);
+
+    wait_for_rooted_builds(&run, &[first.clone(), second_built.clone()]);
+    fs::write(run.root.join("release"), "").unwrap();
+    wait_for_rooted_builds(&run, &[second_built]);
+    fs::write(second.join("release"), "").unwrap();
+    wait_for_rooted_builds(&run, &[]);
+    drop(run);
+    fs::remove_dir_all(second).unwrap();
+    fs::remove_dir_all(last).unwrap();
+}
+
+#[test]
+fn a_root_that_could_not_be_made_is_made_later_while_the_child_still_runs() {
+    let mut run = build_with_a_waiting_child("1").start("root-made-later");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    run.wait_for_event("child-claimed");
+    let old = run.root.canonicalize().unwrap();
+    let roots = run.state_root.join(katabatic::old_roots::DIR);
+    fs::remove_dir_all(&roots).unwrap();
+    fs::write(&roots, "").unwrap();
+    let next = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .lay_down("root-made-later-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+    // The new build tries its roots right after saying so; let that fail before clearing the way.
+    thread::sleep(Duration::from_millis(500));
+    assert!(run.stderr().contains("cannot make"), "{:?}", run.stderr());
+
+    fs::remove_file(&roots).unwrap();
+
+    wait_for_rooted_builds(&run, &[old]);
+    assert!(run.program.try_wait().unwrap().is_none());
+    fs::write(run.root.join("release"), "").unwrap();
+    wait_for_rooted_builds(&run, &[]);
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn applying_back_to_an_older_build_with_a_running_child_roots_it_by_the_link_alone() {
+    let mut run = build_with_a_waiting_child("1").start("applied-back");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    run.wait_for_event("child-claimed");
+    let first = run.root.canonicalize().unwrap();
+    let second = build_with_a_waiting_child("2").lay_down("applied-back-second");
+    apply(&run.state_root, &second);
+    wait_for_rooted_builds(&run, std::slice::from_ref(&first));
+    wait_for_a_dispatch_child(&run, &second);
+    let second_built = second.canonicalize().unwrap();
+
+    apply(&run.state_root, &first);
+
+    wait_for_rooted_builds(&run, &[second_built]);
+    fs::write(second.join("release"), "").unwrap();
+    wait_for_rooted_builds(&run, &[]);
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(second).unwrap();
 }
 
 #[test]
