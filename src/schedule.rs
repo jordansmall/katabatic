@@ -54,6 +54,26 @@ pub struct ForeignClaim {
     pub kind: Kind,
 }
 
+/// What the edge found or did about a Project's state directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateDirectory {
+    /// Katabatic created and stamped it in this run.
+    Created { stamped_at_unix: u64 },
+    /// It already existed with a stamp giving this time.
+    Stamped { at_unix: u64 },
+    /// It already existed with no stamp.
+    Unstamped,
+}
+
+/// How a Foreign claim Hold began, as far as the core can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForeignClaimHistory {
+    /// The Hold began at the first clean reading after the core was told it created the directory.
+    AlreadyInProgress,
+    /// Any other Hold; the stamp's time when the core knows one.
+    Other { stamped_at_unix: Option<u64> },
+}
+
 /// An issue claimed with a Local trace but no launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StrandedClaim {
@@ -77,6 +97,8 @@ pub struct ProjectStatus {
     pub held: Vec<String>,
     /// The Project's Foreign claims, sorted; empty when it has none.
     pub foreign_claims: Vec<ForeignClaim>,
+    /// How the Foreign claim Hold began; `None` unless the Project is Held for that cause.
+    pub foreign_claim_hold: Option<ForeignClaimHistory>,
     /// The Project's Stranded claims, sorted; empty when it has none. They
     /// never Hold the Project.
     pub stranded_claims: Vec<StrandedClaim>,
@@ -129,6 +151,12 @@ pub enum Event {
         cause: String,
         at: Duration,
     },
+    /// The edge reports the state directory it found or created for a Project.
+    StateDirectory {
+        project: String,
+        directory: StateDirectory,
+        at: Duration,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +177,7 @@ pub enum Record {
     ForeignClaimHeld {
         project: String,
         claims: Vec<ForeignClaim>,
+        history: ForeignClaimHistory,
     },
     ForeignClaimsChanged {
         project: String,
@@ -210,6 +239,14 @@ pub struct Core {
     holds: BTreeMap<String, BTreeSet<String>>,
     /// Kept apart from `projects` for the same reason as `holds`.
     foreign: BTreeMap<String, BTreeSet<ForeignClaim>>,
+    /// How each current Foreign claim Hold began; has an entry exactly when `foreign` does.
+    foreign_history: BTreeMap<String, ForeignClaimHistory>,
+    /// The stamp time of the latest state directory reported per Project, if it had one.
+    /// Neither this nor `fresh` is pruned when a Project is disabled or removed: a Project re-added
+    /// later still has its first clean reading after `Created` counted as such.
+    stamps: BTreeMap<String, Option<u64>>,
+    /// Projects whose state directory was just created and have had no clean reading since.
+    fresh: BTreeSet<String>,
     next_child: u64,
     /// The one Child, Pool-wide, between its start and its claim or exit.
     starting: Option<ChildId>,
@@ -225,6 +262,9 @@ impl Core {
             projects: BTreeMap::new(),
             holds: BTreeMap::new(),
             foreign: BTreeMap::new(),
+            foreign_history: BTreeMap::new(),
+            stamps: BTreeMap::new(),
+            fresh: BTreeSet::new(),
             next_child: 0,
             starting: None,
         };
@@ -326,11 +366,19 @@ impl Core {
                     })
                     .collect();
                 let mut actions = Vec::new();
+                let began = if self.fresh.contains(&project) {
+                    ForeignClaimHistory::AlreadyInProgress
+                } else {
+                    ForeignClaimHistory::Other {
+                        stamped_at_unix: self.stamps.get(&project).copied().flatten(),
+                    }
+                };
                 let record = match self.foreign.get(&project) {
                     _ if overlapped => None,
                     None if !claims.is_empty() => Some(Record::ForeignClaimHeld {
                         project: project.clone(),
                         claims: claims.iter().cloned().collect(),
+                        history: began,
                     }),
                     Some(old) if claims.is_empty() => Some(Record::ForeignClaimEnded {
                         project: project.clone(),
@@ -344,9 +392,13 @@ impl Core {
                 };
                 if !overlapped {
                     state.stranded = stranded;
+                    self.fresh.remove(&project);
                     if claims.is_empty() {
                         self.foreign.remove(&project);
+                        self.foreign_history.remove(&project);
                     } else {
+                        // Kept across changes: the Hold began once.
+                        self.foreign_history.entry(project.clone()).or_insert(began);
                         self.foreign.insert(project.clone(), claims);
                     }
                 }
@@ -436,6 +488,20 @@ impl Core {
                 self.holds.entry(project).or_default().insert(cause);
                 Vec::new()
             }
+            Event::StateDirectory {
+                project, directory, ..
+            } => {
+                let stamp = match directory {
+                    StateDirectory::Created { stamped_at_unix } => Some(stamped_at_unix),
+                    StateDirectory::Stamped { at_unix } => Some(at_unix),
+                    StateDirectory::Unstamped => None,
+                };
+                self.stamps.insert(project.clone(), stamp);
+                if matches!(directory, StateDirectory::Created { .. }) {
+                    self.fresh.insert(project);
+                }
+                Vec::new()
+            }
             Event::HoldEnded { project, cause, at } => {
                 let Some(causes) = self.holds.get_mut(&project) else {
                     return Vec::new();
@@ -472,6 +538,7 @@ impl Core {
                 .foreign
                 .get(project)
                 .map_or_else(Vec::new, |claims| claims.iter().cloned().collect()),
+            foreign_claim_hold: self.foreign_history.get(project).copied(),
             stranded_claims: state.map_or_else(Vec::new, |s| {
                 s.stranded
                     .iter()

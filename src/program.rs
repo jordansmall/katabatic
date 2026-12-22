@@ -622,7 +622,9 @@ fn foreign_claim_line(record: &Record) -> Option<String> {
         value(&list.join(","))
     };
     Some(match record {
-        Record::ForeignClaimHeld { project, claims } => format!(
+        Record::ForeignClaimHeld {
+            project, claims, ..
+        } => format!(
             "held project={} cause={FOREIGN_CLAIM_CAUSE} issues={}",
             value(project),
             issues(claims)
@@ -851,6 +853,7 @@ fn rfc3339(time: SystemTime) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schedule::ForeignClaimHistory;
 
     #[test]
     fn a_foreign_claim_record_is_written_as_a_hold_a_change_or_a_hold_ended() {
@@ -870,6 +873,9 @@ mod tests {
         let held = Record::ForeignClaimHeld {
             project: project(),
             claims: claims.clone(),
+            history: ForeignClaimHistory::Other {
+                stamped_at_unix: None,
+            },
         };
         let changed = Record::ForeignClaimsChanged {
             project: project(),
