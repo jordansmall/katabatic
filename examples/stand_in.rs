@@ -31,6 +31,10 @@
 //! `STAND_IN_STDOUT_AFTER=<text>` is printed once the `STAND_IN_WAIT_FOR` gate opens, before
 //! `STAND_IN_REPORT_AFTER`.
 //!
+//! `STAND_IN_HOLD_MS=<milliseconds>` sleeps that long after the `STAND_IN_WAIT_FOR` gate opens,
+//! before `STAND_IN_STDOUT_AFTER` and `STAND_IN_REPORT_AFTER`, so a test can keep a launcher
+//! holding its Slot while the program acts on the others.
+//!
 //! `STAND_IN_DESCENDANT=<path>` starts a sleeping copy of itself right after the record is written
 //! and writes that copy's pid to the file, so a test can check that ending the launcher's process
 //! group left nothing behind.
@@ -177,6 +181,13 @@ fn main() {
         while !Path::new(&path).exists() {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    if let Some(ms) = env::var("STAND_IN_HOLD_MS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
     }
 
     if let Ok(text) = env::var("STAND_IN_STDOUT_AFTER") {

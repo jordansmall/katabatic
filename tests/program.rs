@@ -302,6 +302,7 @@ struct Build {
     /// Every dispatch Child runs with this environment, in place of claiming and waiting.
     dispatch: Option<serde_json::Value>,
     /// The dispatch Children run with these environments in turn, the last for every Child after.
+    /// Takes precedence over `dispatch`.
     dispatch_runs: Option<serde_json::Value>,
     /// The recover Child runs with this environment, in place of claiming and holding.
     recover: Option<serde_json::Value>,
@@ -326,9 +327,15 @@ struct Build {
     /// The program's stdout is a pipe whose reader has already gone.
     stdout_closed: bool,
     /// A second Project of this name, on its own Issue Tracker scope with its own launcher, script
-    /// and log (`Run::log_of`). Its probes report one ready work issue and nothing untraced, and
-    /// its dispatch Children claim and wait, whatever the first Project is built to do.
+    /// and log (`Run::log_of`). By default its probes report one ready work issue and nothing
+    /// untraced and its dispatch Children claim and wait, whatever the first Project is built to
+    /// do; `second_work_demand` and `second_dispatch` override that.
     second_project: Option<&'static str>,
+    /// How many ready work issues the second Project's probes report, in place of one.
+    second_work_demand: u64,
+    /// The second Project's Children run with this environment, in place of claiming and waiting
+    /// for `release`.
+    second_dispatch: Option<serde_json::Value>,
     /// The probe's `STAND_IN_STDOUT_SWITCH` is `<root>/issue-gone`, so a test flips it to the
     /// probe's `STAND_IN_STDOUT_THEN` by creating that file.
     switchable_probe: bool,
@@ -398,6 +405,8 @@ impl Default for Build {
             revision: None,
             stdout_closed: false,
             second_project: None,
+            second_work_demand: 1,
+            second_dispatch: None,
             switchable_probe: false,
             backing_off_ceiling: None,
             backing_off_threshold: None,
@@ -493,8 +502,15 @@ impl Build {
         } else {
             json!([child])
         };
-        let dispatch = self.dispatch.as_ref().map_or(dispatch, |env| json!([env]));
-        let dispatch = self.dispatch_runs.clone().unwrap_or(dispatch);
+        let at_root = |env: &serde_json::Value| -> serde_json::Value {
+            let text = env.to_string().replace("@ROOT@", root.to_str().unwrap());
+            serde_json::from_str(&text).unwrap()
+        };
+        let dispatch = self
+            .dispatch
+            .as_ref()
+            .map_or(dispatch, |env| json!([at_root(env)]));
+        let dispatch = self.dispatch_runs.as_ref().map_or(dispatch, at_root);
         let recover = self.recover.clone().unwrap_or_else(|| {
             json!({
                 "STAND_IN_RECORD": root.join("recover-record.json"),
@@ -559,15 +575,26 @@ impl Build {
 
         if let Some(name) = self.second_project {
             symlink(stand_in(), bin.join(name)).unwrap();
+            let second_demand = format!(
+                r#"{{"v":1,"kinds":{{"work":{{"ready":{}}},"research":{{"ready":0}},"recover":{{"ready":0}}}},"error":null}}"#,
+                self.second_work_demand
+            );
+            let second_dispatch = self
+                .second_dispatch
+                .as_ref()
+                .map(at_root)
+                .unwrap_or_else(|| {
+                    json!({
+                        "STAND_IN_REPORT": format!("{claim}\n"),
+                        "STAND_IN_WAIT_FOR": root.join("release"),
+                    })
+                });
             let second = json!({
                 "env": { "STAND_IN_RECORD": root.join(format!("{name}-record.json")) },
                 "log": root.join(format!("{name}-log")),
                 "runs": {
-                    "demand": [{ "STAND_IN_STDOUT": r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"# }],
-                    "dispatch": [{
-                        "STAND_IN_REPORT": format!("{claim}\n"),
-                        "STAND_IN_WAIT_FOR": root.join("release"),
-                    }],
+                    "demand": [{ "STAND_IN_STDOUT": second_demand }],
+                    "dispatch": [second_dispatch],
                 },
             });
             fs::write(
@@ -3342,4 +3369,119 @@ fn a_failing_project_backs_off_gets_one_trial_child_and_shares_again_once_it_com
     for name in ["backing-off", "backing-off-ended"] {
         assert_eq!(run.events_named(name).len(), 1, "{name}");
     }
+}
+
+#[test]
+fn two_projects_with_deep_queues_share_a_pool_and_their_starts_alternate() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let child = json!({
+        "STAND_IN_REPORT": format!("{claim}\n"),
+        "STAND_IN_WAIT_FOR": "@ROOT@/release",
+        "STAND_IN_HOLD_MS": "300",
+        "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+    });
+    let run = Build {
+        work_demand: 20,
+        dispatch: Some(child.clone()),
+        second_project: Some("other"),
+        second_work_demand: 20,
+        second_dispatch: Some(child),
+        pool: 2,
+        ..Build::default()
+    }
+    .start("alternating");
+
+    // Both Projects are known and the Pool is full before the Children are let go, so every start
+    // after the first two is a freed Slot going to one of the Projects.
+    for project in ["demo", "other"] {
+        run.wait_for_event_where("demand-changed", |e| e["project"] == project);
+    }
+    thread::sleep(Duration::from_millis(500));
+    run.release();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let events = loop {
+        let events = run.events();
+        let starts = events.iter().filter(|e| e["event"] == "child-started");
+        if starts.count() >= 10 {
+            break events;
+        }
+        assert!(Instant::now() < deadline, "too few starts: {events:?}");
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    let mut between_start_and_claim: Option<&Value> = None;
+    for e in &events {
+        match e["event"].as_str().unwrap() {
+            "child-started" => {
+                assert_eq!(
+                    between_start_and_claim, None,
+                    "two Children between start and claim: {events:?}"
+                );
+                between_start_and_claim = Some(&e["child"]);
+            }
+            "child-claimed" | "child-ended" if between_start_and_claim == Some(&e["child"]) => {
+                between_start_and_claim = None;
+            }
+            _ => {}
+        }
+    }
+
+    let starts: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["event"] == "child-started")
+        .collect();
+    assert_eq!(starts[0]["slot"], 0, "{starts:?}");
+    assert_eq!(starts[1]["slot"], 1, "{starts:?}");
+    let freed = &starts[2..10];
+    // Which Children end first is only a claim-latency apart for the two Projects, so assert on
+    // the event order instead of a fixed demo/other sequence: a freed Slot goes to the Project with
+    // fewer running Children (the one whose Child just ended, unless the Pool started out as two
+    // of one Project because the other's Demand was not yet known).
+    for start in freed {
+        let position = events.iter().position(|e| e == *start).unwrap();
+        let before = &events[..position];
+        let running = |project: &str| {
+            let of = |name: &str| {
+                before
+                    .iter()
+                    .filter(|e| e["event"] == name && e["project"] == project)
+                    .count()
+            };
+            of("child-started") - of("child-ended")
+        };
+        let (own, other) = if start["project"] == "demo" {
+            (running("demo"), running("other"))
+        } else {
+            (running("other"), running("demo"))
+        };
+        assert!(
+            own < other,
+            "not the Project with fewer Children: {events:?}"
+        );
+        let ended = before
+            .iter()
+            .rfind(|e| e["event"] == "child-ended")
+            .unwrap_or_else(|| panic!("no Child ended before {start:?}"));
+        assert_eq!(start["slot"], ended["slot"], "{events:?}");
+    }
+    let mut demo_ahead = 0_i32;
+    for start in freed {
+        demo_ahead += if start["project"] == "demo" { 1 } else { -1 };
+        assert!(
+            demo_ahead.abs() <= 1,
+            "a Project got two starts ahead: {freed:?}"
+        );
+    }
+    for project in ["demo", "other"] {
+        let slots: Vec<&Value> = freed
+            .iter()
+            .filter(|e| e["project"] == project)
+            .map(|e| &e["slot"])
+            .collect();
+        assert_eq!(slots.len(), 4, "{freed:?}");
+        assert!(slots.iter().all(|s| *s == slots[0]), "{freed:?}");
+    }
+    assert_ne!(freed[0]["slot"], freed[1]["slot"], "{freed:?}");
 }
