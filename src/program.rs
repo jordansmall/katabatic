@@ -2172,6 +2172,9 @@ impl Edge {
                         enabled: build.is_some(),
                         held: self.held_causes(core, name),
                         probe_failed: self.failing.contains(name),
+                        probe_interval_seconds: scheduled
+                            .as_ref()
+                            .and_then(|s| s.probe_interval.map(|i| i.as_secs())),
                         sweep_failing: scheduled.as_ref().is_some_and(|s| s.sweep_failing),
                         backing_off: scheduled.and_then(|s| {
                             s.backing_off.then(|| status::BackingOffStatus {

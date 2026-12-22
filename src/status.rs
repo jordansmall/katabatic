@@ -157,6 +157,9 @@ pub struct ProjectStatus {
     pub enabled: bool,
     pub held: Vec<HeldCause>,
     pub probe_failed: bool,
+    /// The probe interval in force, in whole seconds; `None` while the core holds no state for
+    /// the Project, as when it is disabled.
+    pub probe_interval_seconds: Option<u64>,
     /// The latest late-merge sweep failed. The Project is not Held for it.
     pub sweep_failing: bool,
     /// `None` unless the Project is Backing off.
