@@ -57,6 +57,8 @@ pub struct HostSettings {
     pub runtime_check_time_limit: Duration,
     /// The interval between Runtime checks and routine Box rebuilds.
     pub check_interval: Duration,
+    /// The interval at which the running Katabatic checks the Applied-build link.
+    pub applied_build_check_interval: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -151,6 +153,7 @@ impl<'de> Deserialize<'de> for RawProject {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawHost {
+    applied_build: RawAppliedBuild,
     backing_off: RawBackingOff,
     box_build: RawBoxBuild,
     check_interval: u64,
@@ -164,6 +167,12 @@ struct RawHost {
     runtime_check: RawRuntimeCheck,
     secrets_file: Option<PathBuf>,
     extra_vars: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawAppliedBuild {
+    check_interval: u64,
 }
 
 #[derive(Deserialize)]
@@ -339,6 +348,7 @@ impl RawHost {
             box_build_time_limit: secs(self.box_build.time_limit),
             runtime_check_time_limit: secs(self.runtime_check.time_limit),
             check_interval: secs(self.check_interval),
+            applied_build_check_interval: secs(self.applied_build.check_interval),
         }
     }
 }

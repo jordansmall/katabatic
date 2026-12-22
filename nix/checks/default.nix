@@ -102,6 +102,7 @@ let
         };
         runtimeCheck.timeLimit = 124;
         checkInterval = 303;
+        appliedBuild.checkInterval = 3;
         secretsFile = "/run/secrets/katabatic.env";
         extraVars = {
           HTTPS_PROXY = "http://proxy.internal:3128";
@@ -634,6 +635,27 @@ let
       configuration = ''{ pool.size = 2; runtime = "bwrap"; child.turnBound = -1; }'';
       expect = [
         "child.turnBound"
+        "is not of type"
+      ];
+    };
+    applied-build-check-interval-zero = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; appliedBuild.checkInterval = 0; }'';
+      expect = [
+        "appliedBuild.checkInterval"
+        "is not of type"
+      ];
+    };
+    applied-build-check-interval-negative = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; appliedBuild.checkInterval = -1; }'';
+      expect = [
+        "appliedBuild.checkInterval"
+        "is not of type"
+      ];
+    };
+    applied-build-check-interval-wrong-type = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; appliedBuild.checkInterval = "fast"; }'';
+      expect = [
+        "appliedBuild.checkInterval"
         "is not of type"
       ];
     };
@@ -1371,6 +1393,7 @@ let
         "boxBuild.timeLimit"
         "runtimeCheck.timeLimit"
         "checkInterval"
+        "appliedBuild.checkInterval"
       ]
   );
 
@@ -2273,6 +2296,7 @@ in
           boxBuild: {concurrency: 1, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
           checkInterval: 300,
+          appliedBuild: {checkInterval: 2},
           extraVars: {}
         }' $configuration/description.json >/dev/null || {
           echo "description.json: expected the default host settings" >&2
@@ -2433,6 +2457,7 @@ in
           boxBuild: {concurrency: 3, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
           checkInterval: 450,
+          appliedBuild: {checkInterval: 2},
           extraVars: {}
         }' $tuned/description.json >/dev/null || {
           echo "description.json: expected only probe.timeLimit (90), checkInterval (450) and boxBuild.concurrency (3) changed" >&2
