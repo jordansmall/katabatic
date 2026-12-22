@@ -583,6 +583,9 @@ come after the output and before the wait. `STAND_IN_AT_GATE` names a file it
 creates once the report is written, just before the `STAND_IN_WAIT_FOR` gate,
 so a test knows how far it has got. `STAND_IN_STDOUT_AFTER` is printed once
 that gate opens, and `STAND_IN_REPORT_AFTER` is written after it.
+`STAND_IN_HOLD_MS=<milliseconds>` sleeps that long once the gate has opened,
+before those two, so a launcher keeps holding its Slot while the program acts
+on the others.
 `STAND_IN_SIGNALS` names a file it creates at once; it blocks SIGTERM and
 SIGINT and appends a `TERM` or `INT` line for each one received, and alone it
 ignores both and keeps running.
@@ -660,7 +663,9 @@ any, holds the starting turn.
   settle, answering `RecoverSettled`, which the edge sends just before
   `ChildEnded`, or on its own while the program is stopping; any other
   kind's settle writes nothing), `BackingOff` and `BackingOffEnded` (see
-  Backing off), or one of the three Foreign claim records (see Foreign claims).
+  Backing off; the program writes them as the `backing-off` and
+  `backing-off-ended` events), or one of the three Foreign claim records (see
+  Foreign claims).
 - The Pool size and the turn bound (`Config.turn_bound`) are required in the
   configuration; there is no default in the core.
 
@@ -696,7 +701,10 @@ any, holds the starting turn.
   last start. A Project that gains Demand is first for the next
   free Slot; nothing is reserved for it and no running Child is stopped. A
   Project with no Demand takes no share, so the others use the whole Pool. The
-  choice ignores issue priority, kind and External blockers.
+  choice ignores issue priority, kind and External blockers. Whole-program
+  runs in `tests/program.rs` show two Projects with deep queues sharing a Pool
+  of two with their starts alternating, and only one recover Child running at
+  a time though the probe reports more recover Demand.
 - In the Project being filled, the next Child is recover when recover Demand
   remains and no recover Child of the Project is running, otherwise research
   when research Demand remains and no research Child of the Project is running,
@@ -892,6 +900,10 @@ any, holds the starting turn.
   and the freed Projects fill Slots at once. It changes the threshold, the first
   wait and the ceiling for later counts. The found-nothing run (`empty_exits`) is
   left alone. Every start of Katabatic does the same, since nothing is kept.
+- Whole-program runs in `tests/program.rs`, with the stand-in as the probe and
+  launcher, show a failing Project Backing off, getting one Trial Child, and
+  sharing the Pool again once that Child completes, with a `backing-off` and a
+  `backing-off-ended` event for the Backing off.
 - The program maps a Child's end to an ending (`ending` in `src/program.rs`),
   the same for every kind; the core applies the recover rule from its own
   record of the kind:
@@ -1081,8 +1093,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - A credentials-Held Project and a probe that would not spawn are asked again
   by the program's edge after one probe base interval, with no backoff and
   not lengthened; the core retries neither.
-- The `BackingOff` and `BackingOffEnded` records write no operator event yet;
-  their shape is the Published surfaces spec's.
+- The shape of the `backing-off` and `backing-off-ended` events is internal
+  until the Published surfaces spec.
 
 ## The Configuration flake
 
@@ -1552,6 +1564,8 @@ forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
 | `foreign-claims-changed` | `project`, `issues` | the Foreign claims changed while the Project stays Held for them |
 | `external-blockers-changed` | `project`, `issues` | the Project's External blockers differ from the last reading's; no earlier reading counts as empty |
 | `pool-resized` | `from`, `to` | the Pool size changed |
+| `backing-off` | `project` | a Project started Backing off; not written again while it stays so |
+| `backing-off-ended` | `project` | a Project stopped Backing off, also for each one a new configuration ended |
 | `demand-changed` | `project`, `research`, `work`, `recover` | a probe read counts that differ per kind from the last reading's, or the first reading since the program started |
 | `probe-failed` | `project`, `cause` (`exited`, `timed-out`, `undecodable`), `code`?, `signal`?, `class`?, `message`?, `timeLimitSeconds`?, `output`? | a probe got no answer when none failed since the last answer, or as the first probe since the program started; `output` is the file that kept what it printed |
 | `probe-rate-limited` | `project`, `reset`? (RFC 3339), `output` | a probe was refused for the rate limit after something other than a refusal; `reset` is when it lifts |
