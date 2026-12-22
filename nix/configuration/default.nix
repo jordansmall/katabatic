@@ -144,14 +144,31 @@ let
           export =
             perSystem.spindriftHarnessArguments
               or (fail "its flake does not export spindriftHarnessArguments (legacyPackages.${system}.spindriftHarnessArguments), so it is not a spindrift Consumer.");
+          drivers =
+            let
+              d =
+                export.drivers
+                  or (fail "its spindriftHarnessArguments export has no drivers, so there is no driver to build the harness from.");
+            in
+            if builtins.isAttrs d then
+              d
+            else
+              fail "its spindriftHarnessArguments export's drivers is not an attribute set, so there is no driver to build the harness from.";
+          # Names only: reading a Driver's value would force its arguments.
+          declared = builtins.attrNames drivers;
           driver =
             if project.driver != null then
-              project.driver
+              if builtins.elem project.driver declared then
+                project.driver
+              else
+                fail "projects.${name}.driver names '${project.driver}', which its flake does not declare in drivers. Declared drivers: ${
+                  lib.concatMapStringsSep ", " (d: "'${d}'") declared
+                }."
             else
               export.defaultDriver
                 or (fail "its spindriftHarnessArguments export has no defaultDriver, so there is no driver to build the harness from.");
           args =
-            export.drivers.${driver}
+            drivers.${driver}
               or (fail "its spindriftHarnessArguments export has no driver '${driver}' in drivers.");
           rows = spindrift.lib.credentialNames args;
         in
