@@ -132,6 +132,7 @@ pub struct StrandedClaim {
 pub enum Timer {
     Probe(String),
     Trial(String),
+    Retry(String),
     Turn(ChildId),
     Sweep(String),
 }
@@ -503,6 +504,9 @@ pub struct Core {
     empty_exits: BTreeMap<String, EmptyRuns>,
     /// Per Project, consecutive failed Children. Survives disabling, like `empty_exits`.
     failures: BTreeMap<String, u32>,
+    /// Per Project, when it may next start a Child after a counted failure. Cleared by a
+    /// Complete ending and a new configuration, like `failures`.
+    retry_at: BTreeMap<String, Duration>,
     /// Projects that start no Child but a Trial Child, until one completes.
     backing_off: BTreeMap<String, BackOff>,
     backing_off_threshold: u32,
@@ -545,6 +549,7 @@ impl Core {
             last_starts: BTreeMap::new(),
             empty_exits: BTreeMap::new(),
             failures: BTreeMap::new(),
+            retry_at: BTreeMap::new(),
             backing_off: BTreeMap::new(),
             backing_off_threshold: config.backing_off_threshold.max(1),
             backing_off_first_wait: config.backing_off_first_wait,
@@ -676,6 +681,7 @@ impl Core {
                     .retain(|c| c.ended_at.is_none() || self.projects.contains_key(&c.project));
                 actions.extend(self.enable(&config.projects, at));
                 self.failures.clear();
+                self.retry_at.clear();
                 actions.extend(
                     std::mem::take(&mut self.backing_off)
                         .into_keys()
@@ -1012,7 +1018,7 @@ impl Core {
             }
             // Early or stale, the timer is harmless: the start gate compares `at` with the due time.
             Event::TimerFired {
-                timer: Timer::Trial(_),
+                timer: Timer::Trial(_) | Timer::Retry(_),
                 at,
             } => self.fill_all(at),
             Event::TimerFired {
@@ -1215,13 +1221,13 @@ impl Core {
     }
 
     /// The kind a Project may start now, if it may start a Child at all: it is
-    /// enabled (it has state), not Held, and has remaining Demand for a kind.
-    /// Demand is only ever above zero after a reading, so that covers a Project
+    /// enabled (it has state), not Held, past the gap a counted failure leaves, and has
+    /// remaining Demand for a kind. Demand is only ever above zero after a reading, so that covers a Project
     /// whose latest probe gave one: a failed probe clears Demand.
     /// While Backing off it starts only a Trial Child: once the wait is due, none
     /// is running, and never recover.
     fn may_start(&self, project: &str, at: Duration) -> Option<Kind> {
-        if self.is_held(project) {
+        if self.is_held(project) || self.retry_at.get(project).is_some_and(|due| at < *due) {
             return None;
         }
         match self.backing_off.get(project) {
@@ -1305,6 +1311,7 @@ impl Core {
             }
             Ending::Complete => {
                 self.failures.remove(project);
+                self.retry_at.remove(project);
                 self.backing_off
                     .remove(project)
                     .map(|_| {
@@ -1320,7 +1327,20 @@ impl Core {
         }
     }
 
+    /// A counted failure also holds the Project's next start back one base interval, so
+    /// a Project's failing Children start no closer than one base interval apart.
     fn count_failure(&mut self, project: &str, at: Duration) -> Vec<Action> {
+        let due = due_after(&mut *self.source, at, self.base_interval);
+        self.retry_at.insert(project.to_string(), due);
+        let mut actions = vec![Action::SetTimer {
+            timer: Timer::Retry(project.to_string()),
+            at: due,
+        }];
+        actions.extend(self.count_toward_backing_off(project, at));
+        actions
+    }
+
+    fn count_toward_backing_off(&mut self, project: &str, at: Duration) -> Vec<Action> {
         let count = self.failures.entry(project.to_string()).or_default();
         *count = count.saturating_add(1);
         if *count < self.backing_off_threshold {
