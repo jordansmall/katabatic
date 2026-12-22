@@ -2,7 +2,7 @@
 //! modules report and the timers it sets into the core's events, and carries out the core's
 //! actions. It decides nothing itself.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
@@ -221,6 +221,7 @@ impl Edge {
                 work,
                 research,
                 recover,
+                in_progress,
                 ..
             }) => {
                 let seen = self.probe_began.remove(&project).unwrap_or(at);
@@ -250,7 +251,7 @@ impl Edge {
                         research: usize::try_from(research).unwrap_or(usize::MAX),
                         work: usize::try_from(work).unwrap_or(usize::MAX),
                     },
-                    in_progress: BTreeMap::new(),
+                    in_progress,
                 });
                 events
             }
