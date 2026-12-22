@@ -825,8 +825,10 @@ impl Core {
                 state.read_at = seen;
                 // A reset not after `at` is no use as a wait: the tracker would be asked again at once.
                 // A wait to a reset is lengthened too, so Projects sharing one do not all ask at the same moment.
+                // A near reset is floored at the base interval, not the backed-off interval: the reset is the
+                // tracker's own answer, and the floor only keeps the events bound.
                 let wait = match reset.filter(|reset| *reset > at) {
-                    Some(reset) => reset - at,
+                    Some(reset) => (reset - at).max(self.base_interval),
                     None => state.interval,
                 };
                 let next = due_after(&mut *self.source, at, wait);

@@ -5368,22 +5368,31 @@ fn a_probe_after_a_failure_waits_a_quarter_longer_at_the_largest_draw() {
 fn a_probe_after_a_rate_limit_waits_a_quarter_longer_than_the_time_to_the_reset() {
     let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(u32::MAX));
 
-    let actions = core.handle(refused_probe("alpha", secs(0), Some(secs(40))));
+    let actions = core.handle(refused_probe("alpha", secs(0), Some(secs(120))));
 
     assert!(actions.contains(&Action::SetTimer {
         timer: Timer::Probe("alpha".to_string()),
-        at: secs(50),
+        at: secs(150),
     }));
-    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(50)));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(150)));
 }
 
 #[test]
 fn a_probe_after_a_rate_limit_is_never_set_before_the_reset() {
     let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(0));
 
-    core.handle(refused_probe("alpha", secs(0), Some(secs(40))));
+    core.handle(refused_probe("alpha", secs(0), Some(secs(120))));
 
-    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(40)));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(120)));
+}
+
+#[test]
+fn a_rate_limit_reset_closer_than_the_base_interval_waits_the_base_interval() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    core.handle(refused_probe("alpha", secs(100), Some(secs(105))));
+
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(160)));
 }
 
 #[test]
@@ -5549,9 +5558,9 @@ fn over_generated_draws_no_wait_is_shorter_than_declared_or_over_a_quarter_longe
     }
 
     // A rate limit's wait runs to its reset.
-    core.handle(refused_probe("alpha", at, Some(at + secs(40))));
+    core.handle(refused_probe("alpha", at, Some(at + secs(120))));
     let next = core.status("alpha").unwrap().next_probe.unwrap();
-    within(next - at, 40);
+    within(next - at, 120);
 }
 
 #[test]
