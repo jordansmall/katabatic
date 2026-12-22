@@ -27,16 +27,13 @@ jobs:
         run: nix develop .#ci --command cargo --version
 
       - name: Format
-        if: hashFiles('Cargo.toml') != ''
         run: nix develop .#ci --command cargo fmt --check
 
       - name: Lint
-        if: hashFiles('Cargo.toml') != ''
-        run: nix develop .#ci --command cargo clippy --all-targets -- -D warnings
+        run: nix develop .#ci --command cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test
-        if: hashFiles('Cargo.toml') != ''
-        run: nix develop .#ci --command cargo test
+        run: nix develop .#ci --command cargo test --locked
 
   # Builds spindrift's Go launcher and evaluates several harnesses, so it gets
   # its own timeout and runs beside `check` rather than lengthening it.
