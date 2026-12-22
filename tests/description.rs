@@ -430,6 +430,8 @@ fn an_unknown_field_is_refused_naming_it() {
 fn a_missing_field_is_refused_naming_it() {
     for (place, field) in [
         (&["host"][..], "pool"),
+        (&["host"], "programLocations"),
+        (&["projects", "demo"], "programLocations"),
         (&["projects", "demo"], "launcher"),
         (&["projects", "demo"], "credentials"),
         (&["projects", "demo"], "consumerSpindriftVersion"),
@@ -820,6 +822,68 @@ fn a_malformed_time_of_day_is_refused_naming_it() {
     }
 }
 
+fn locations_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description-locations.json")
+}
+
+#[test]
+fn reading_a_description_with_locations_hands_them_out_keyed_by_their_entry() {
+    let description = description::read(&locations_fixture()).unwrap();
+
+    let store = "/nix/store/00000000000000000000000000000000-katabatic-program";
+    assert_eq!(
+        description.projects[0].program_locations,
+        BTreeMap::from([
+            (
+                PathBuf::from(format!("{store}-bwrap/bin/bwrap")),
+                PathBuf::from("/nonexistent-host/bwrap-bin/bwrap")
+            ),
+            (
+                PathBuf::from(format!("{store}-newuidmap/bin/newuidmap")),
+                PathBuf::from("/nonexistent-host/usr/bin/newuidmap")
+            ),
+        ])
+    );
+    assert_eq!(
+        description.nix_program_location.as_deref(),
+        Some(Path::new("/nonexistent-host/nix-bin/nix"))
+    );
+}
+
+#[test]
+fn reading_the_plain_fixture_hands_out_no_locations() {
+    let description = description::read(&fixture()).unwrap();
+
+    assert!(description.projects[0].program_locations.is_empty());
+    assert_eq!(description.nix_program_location, None);
+}
+
+fn locations_fixture_with(change: impl FnOnce(&mut Value)) -> String {
+    let mut text: Value = serde_json::from_slice(&fs::read(locations_fixture()).unwrap()).unwrap();
+    change(&mut text);
+    text.to_string()
+}
+
+#[test]
+fn a_relative_location_is_refused_naming_the_field() {
+    let bwrap = "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap";
+    let nix = "/nix/store/00000000000000000000000000000000-katabatic-program-nix/bin/nix";
+    for (section, entry) in [("project", bwrap), ("host", nix)] {
+        let text = locations_fixture_with(|d| {
+            let locations = match section {
+                "project" => &mut d["projects"]["demo"]["programLocations"],
+                _ => &mut d["host"]["programLocations"],
+            };
+            locations[entry] = "usr/bin/tool".into();
+        });
+        let (build, message) = refused("relative-location", &text);
+
+        assert!(message.contains(&build.display().to_string()), "{message}");
+        assert!(message.contains("programLocations"), "{section}: {message}");
+        assert!(message.contains("usr/bin/tool"), "{section}: {message}");
+    }
+}
+
 #[test]
 fn a_weekday_that_is_not_one_of_the_seven_is_refused_naming_it() {
     let text = fixture_with(|d| d["host"]["awakeWindow"][0]["days"] = ["monday"].into());
@@ -852,4 +916,25 @@ fn a_project_with_a_non_boolean_pull_request_fact_is_refused_naming_the_project(
 
     assert!(message.contains(&build.display().to_string()), "{message}");
     assert!(message.contains("\"demo\""), "{message}");
+}
+
+#[test]
+fn a_location_keyed_by_no_search_path_entry_is_refused_naming_the_field() {
+    for section in ["project", "host"] {
+        let text = locations_fixture_with(|d| {
+            let locations = match section {
+                "project" => &mut d["projects"]["demo"]["programLocations"],
+                _ => &mut d["host"]["programLocations"],
+            };
+            locations["/nix/store/not-an-entry/bin/other"] = "/usr/bin/other".into();
+        });
+        let (build, message) = refused("stray-location", &text);
+
+        assert!(message.contains(&build.display().to_string()), "{message}");
+        assert!(message.contains("programLocations"), "{section}: {message}");
+        assert!(
+            message.contains("/nix/store/not-an-entry/bin/other"),
+            "{section}: {message}"
+        );
+    }
 }

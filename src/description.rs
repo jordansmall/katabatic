@@ -24,6 +24,8 @@ pub struct Description {
     pub git_config: PathBuf,
     /// The `nix` a Box build runs; its directory reaches a Box build's search path only.
     pub nix_program: PathBuf,
+    /// The host location the operator gave for the `nix` program, when given as one.
+    pub nix_program_location: Option<PathBuf>,
     /// Absent when the Configuration flake was built from a dirty tree.
     pub revision: Option<String>,
     /// The host-wide Secrets file, offered to every Project; absent when the Configuration names none.
@@ -91,10 +93,9 @@ pub struct Project {
     pub launcher: PathBuf,
     pub runtime_program: PathBuf,
     pub helper_programs: Vec<PathBuf>,
-    /// The location the operator gave for each program given as one, keyed by the search-path entry it reaches. Not yet handed out.
-    #[serde(default)]
-    #[allow(dead_code)]
-    program_locations: BTreeMap<PathBuf, String>,
+    /// The host location the operator gave for each program given as one, keyed by the search-path entry it reaches.
+    /// Never a PATH directory: `launch_project` keeps to `runtime_program` and `helper_programs`.
+    pub program_locations: BTreeMap<PathBuf, PathBuf>,
     pub settings: BTreeMap<String, String>,
     pub issue_tracker: IssueTracker,
     /// Whether the Project's Code Forge has pull requests.
@@ -260,10 +261,7 @@ struct RawHost {
     late_merge_sweep: RawLateMergeSweep,
     log_removal: RawRemoval,
     nix_program: PathBuf,
-    /// Not yet handed out.
-    #[serde(default)]
-    #[allow(dead_code)]
-    program_locations: BTreeMap<PathBuf, String>,
+    program_locations: BTreeMap<PathBuf, PathBuf>,
     pool: RawPool,
     probe: RawProbe,
     runtime: String,
@@ -402,6 +400,8 @@ pub fn read(path: &Path) -> Result<Description, Error> {
     }
     program("katabatic", &raw.katabatic).map_err(|why| fail(Cause::Invalid(why)))?;
     program("nixProgram", &raw.host.nix_program).map_err(|why| fail(Cause::Invalid(why)))?;
+    locations(&raw.host.program_locations, [&raw.host.nix_program])
+        .map_err(|why| fail(Cause::Invalid(why)))?;
     if let Some(file) = raw.host.secrets_file.as_ref().filter(|f| !f.is_absolute()) {
         return Err(fail(Cause::Invalid(format!(
             "secretsFile must be an absolute path, not {file:?}"
@@ -440,6 +440,11 @@ pub fn read(path: &Path) -> Result<Description, Error> {
         spindrift_version: raw.spindrift_version,
         katabatic: raw.katabatic,
         git_config: raw.host.git_config,
+        nix_program_location: raw
+            .host
+            .program_locations
+            .get(&raw.host.nix_program)
+            .cloned(),
         nix_program: raw.host.nix_program,
         revision: raw.revision,
         secrets_file: raw.host.secrets_file,
@@ -495,6 +500,10 @@ impl Project {
         for helper in &self.helper_programs {
             program("helperPrograms", helper)?;
         }
+        locations(
+            &self.program_locations,
+            std::iter::once(&self.runtime_program).chain(&self.helper_programs),
+        )?;
         if let Some(file) = self.secrets_file.as_ref().filter(|f| !f.is_absolute()) {
             return Err(format!(
                 "secretsFile must be an absolute path, not {file:?}"
@@ -544,6 +553,28 @@ impl Description {
             secrets_file: self.secrets_file.clone(),
         }
     }
+}
+
+/// A location is where the operator's program is on the host, so it is an absolute path;
+/// it belongs to one of the section's own search-path `entries`.
+fn locations<'a>(
+    locations: &BTreeMap<PathBuf, PathBuf>,
+    entries: impl IntoIterator<Item = &'a PathBuf>,
+) -> Result<(), String> {
+    let entries: Vec<&PathBuf> = entries.into_iter().collect();
+    for (entry, location) in locations {
+        if !entries.contains(&entry) {
+            return Err(format!(
+                "programLocations key {entry:?} is not one of this section's search-path entries"
+            ));
+        }
+        if !location.is_absolute() {
+            return Err(format!(
+                "programLocations location {location:?} of {entry:?} must be an absolute path"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `launch::start` puts directories on PATH, not the programs themselves.
