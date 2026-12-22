@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::child::{self, Child, Message, Stop};
-use crate::demand::{Cause, Probe, Prober, Reading};
+use crate::demand::{BlockerState, Cause, Probe, Prober, Reading};
 use crate::description::Description;
 use crate::events::{self, Writer, rfc3339};
 use crate::launch::{Host, Project};
@@ -80,6 +80,9 @@ struct Edge {
     /// Each Project's latest counts as (research, work, recover), absent before the first reading.
     /// Demand changed is written only when a reading differs from these.
     demand: HashMap<String, (u64, u64, u64)>,
+    /// Each Project's latest External blocker list; absent means empty, so a first empty reading
+    /// writes nothing. External blockers changed is written only when a reading differs from this.
+    blockers: HashMap<String, Vec<events::BlockedIssue>>,
     /// When each Project's latest probe began, and whether it has since yielded no reading.
     /// Absent before the Project's first ask.
     asks: HashMap<String, (SystemTime, bool)>,
@@ -170,6 +173,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         failing: HashSet::new(),
         refused: HashSet::new(),
         demand: HashMap::new(),
+        blockers: HashMap::new(),
         asks: HashMap::new(),
         state_root,
         spindrift_version: description.spindrift_version.clone(),
@@ -330,6 +334,7 @@ impl Edge {
                 research,
                 recover,
                 in_progress,
+                held,
                 ..
             }) => {
                 let seen = self.probe_began.remove(&project).unwrap_or(at);
@@ -367,6 +372,26 @@ impl Edge {
                         work,
                         recover,
                     });
+                }
+                let blocked: Vec<events::BlockedIssue> = held
+                    .into_iter()
+                    .map(|h| events::BlockedIssue {
+                        issue: h.issue,
+                        blocker: h.blocker,
+                        state: match h.state {
+                            BlockerState::Open => "open",
+                            BlockerState::Unreadable => "unreadable",
+                        }
+                        .into(),
+                        error: h.error.as_deref().map(launcher_text),
+                    })
+                    .collect();
+                if self.blockers.get(&project).map_or(&[][..], Vec::as_slice) != blocked {
+                    self.emit(&events::Event::ExternalBlockersChanged {
+                        project: project.clone(),
+                        issues: blocked.clone(),
+                    });
+                    self.blockers.insert(project.clone(), blocked);
                 }
                 events.push(Event::Reading {
                     project,

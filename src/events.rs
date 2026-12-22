@@ -221,6 +221,10 @@ pub enum Event {
         project: String,
         issues: Vec<ClaimedIssue>,
     },
+    ExternalBlockersChanged {
+        project: String,
+        issues: Vec<BlockedIssue>,
+    },
     PoolResized {
         from: u64,
         to: u64,
@@ -308,6 +312,17 @@ pub struct CredentialFile {
 pub struct ClaimedIssue {
     pub kind: String,
     pub issue: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BlockedIssue {
+    pub issue: String,
+    pub blocker: String,
+    /// `open` or `unreadable`.
+    pub state: String,
+    /// Launcher text, only for `unreadable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Serialize)]
