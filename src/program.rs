@@ -467,6 +467,7 @@ pub fn run(
                 // The default Code Forge has pull requests; #149 reads this from the build.
                 has_pull_requests: true,
                 weight: 1,
+                cap: None,
                 idle_ceiling: None,
             })
             .collect(),

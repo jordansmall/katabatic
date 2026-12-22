@@ -49,6 +49,7 @@ fn config() -> Config {
             enabled: true,
             has_pull_requests: true,
             weight: 1,
+            cap: None,
             idle_ceiling: None,
         }],
     }
@@ -271,6 +272,7 @@ fn generated_config(pool_size: usize, projects: &[(&str, bool)]) -> Config {
                 enabled: *enabled,
                 has_pull_requests: true,
                 weight: 1,
+                cap: None,
                 idle_ceiling: None,
             })
             .collect(),

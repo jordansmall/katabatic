@@ -12,6 +12,9 @@ pub struct ProjectConfig {
     /// Its share of the Pool: a free Slot goes to the lowest running Children
     /// divided by this. A Weight of 0 is taken as 1.
     pub weight: usize,
+    /// The most Children it may have running at once; none when absent. A Cap of 0
+    /// is taken literally: the Project starts nothing.
+    pub cap: Option<usize>,
     /// A longer idle ceiling of the Project's own; the host's applies when it is
     /// absent or shorter.
     pub idle_ceiling: Option<Duration>,
@@ -418,6 +421,7 @@ pub enum Action {
 struct ProjectState {
     has_pull_requests: bool,
     weight: usize,
+    cap: Option<usize>,
     recover: usize,
     research: usize,
     work: usize,
@@ -712,7 +716,7 @@ impl Core {
     }
 
     /// Probes each enabled Project not yet known, once however often it is listed.
-    /// A known Project only has its Code Forge flag, weight and idle ceiling
+    /// A known Project only has its Code Forge flag, weight, Cap and idle ceiling
     /// refreshed.
     fn enable(&mut self, projects: &[ProjectConfig], at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
@@ -720,6 +724,7 @@ impl Core {
             if let Some(known) = self.projects.get_mut(&p.name) {
                 known.has_pull_requests = p.has_pull_requests;
                 known.weight = p.weight.max(1);
+                known.cap = p.cap;
                 known.idle_ceiling = p.idle_ceiling;
                 continue;
             }
@@ -728,6 +733,7 @@ impl Core {
             let mut state = ProjectState {
                 has_pull_requests: p.has_pull_requests,
                 weight: p.weight.max(1),
+                cap: p.cap,
                 read_at: at,
                 interval: self.base_interval,
                 idle_ceiling: p.idle_ceiling,
@@ -1629,7 +1635,15 @@ impl Core {
     /// While Backing off it starts only a Trial Child: once the wait is due, none
     /// is running, and never recover.
     fn may_start(&self, project: &str, at: Duration) -> Option<Kind> {
-        if self.is_held(project) || self.retry_at.get(project).is_some_and(|due| at < *due) {
+        let capped = self
+            .projects
+            .get(project)
+            .and_then(|p| p.cap)
+            .is_some_and(|cap| self.running(project) >= cap);
+        if capped
+            || self.is_held(project)
+            || self.retry_at.get(project).is_some_and(|due| at < *due)
+        {
             return None;
         }
         match self.backing_off.get(project) {

@@ -92,6 +92,7 @@ fn project(name: &str) -> ProjectConfig {
         enabled: true,
         has_pull_requests: true,
         weight: 1,
+        cap: None,
         idle_ceiling: None,
     }
 }
@@ -300,6 +301,7 @@ fn disabled(name: &str) -> ProjectConfig {
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        cap: None,
         idle_ceiling: None,
     }
 }
@@ -682,6 +684,7 @@ fn a_disabled_project_is_never_probed_and_never_started_for() {
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        cap: None,
         idle_ceiling: None,
     };
     let (mut core, boot) = core_at(config(2, vec![disabled]), secs(0));
@@ -774,6 +777,7 @@ fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for(
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        cap: None,
         idle_ceiling: None,
     };
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
@@ -801,6 +805,7 @@ fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        cap: None,
         idle_ceiling: None,
     };
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
@@ -825,6 +830,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        cap: None,
         idle_ceiling: None,
     };
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
@@ -870,6 +876,7 @@ fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing()
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        cap: None,
         idle_ceiling: None,
     };
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
@@ -956,6 +963,7 @@ fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
                     enabled: false,
                     has_pull_requests: true,
                     weight: 1,
+                    cap: None,
                     idle_ceiling: None,
                 },
                 project("beta"),
@@ -1592,6 +1600,7 @@ fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        cap: None,
         idle_ceiling: None,
     };
     let (mut core, _) = core_at(config(4, vec![project("alpha"), project("beta")]), secs(0));
@@ -2169,6 +2178,7 @@ fn a_stranded_claim_is_taken_up_only_on_a_project_whose_forge_has_pull_requests(
                 ProjectConfig {
                     has_pull_requests: false,
                     weight: 1,
+                    cap: None,
                     idle_ceiling: None,
                     ..project("beta")
                 },
@@ -2302,6 +2312,7 @@ fn a_new_configuration_without_pull_requests_leaves_stranded_claims_to_the_opera
             vec![ProjectConfig {
                 has_pull_requests: false,
                 weight: 1,
+                cap: None,
                 idle_ceiling: None,
                 ..project("alpha")
             }],
