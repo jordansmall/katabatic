@@ -873,6 +873,34 @@ let
   # Written out of alphabetical order: the list keeps the order declared.
   customHelperB = pkgs.writeShellScriptBin "custom-helper-b" "exit 0";
   customHelperA = pkgs.writeShellScriptBin "custom-helper-a" "exit 0";
+
+  # Every attribute but `_type` throws, so a build that succeeds proves the
+  # disabled Project was never read. The option type only tests
+  # `isAttrs x && x ? outPath`, and `?` does not force the value.
+  brokenConsumer = {
+    _type = "flake";
+    rev = throw "the disabled Consumer's rev was read";
+    outPath = throw "the disabled Consumer's outPath was read";
+    legacyPackages = throw "the outputs are broken";
+  };
+  withEnabled =
+    (fixtures.mkConfigurationFlake {
+      inherit system;
+      katabatic = self;
+      projects.demo = mkDemo { };
+      projects.broken = brokenConsumer;
+      pool.size = 2;
+      runtime = "bwrap";
+    }).packages.${system}.default;
+  withDisabled =
+    (fixtures.mkConfigurationFlake {
+      inherit system;
+      katabatic = self;
+      projects.demo = mkDemo { };
+      disabledProjects.broken = brokenConsumer;
+      pool.size = 2;
+      runtime = "bwrap";
+    }).packages.${system}.default;
 in
 {
   rejection-failure-reports-missing-text =
@@ -950,6 +978,33 @@ in
         "message mentions text the message cannot contain 0 times, expected once"
         "pool.size"
       ];
+
+  disabled-project-is-not-evaluated =
+    assert !(builtins.tryEval withEnabled.drvPath).success;
+    pkgs.runCommand "disabled-project-is-not-evaluated" {
+      inherit withDisabled;
+    } "[ -x $withDisabled/projects/demo/launcher ] && touch $out";
+
+  disabled-project-in-description =
+    pkgs.runCommand "disabled-project-in-description"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit withDisabled;
+      }
+      ''
+        d=$withDisabled/description.json
+        check() { jq -e "$1" "$d" >/dev/null || { echo "description.json: expected $1" >&2; cat "$d" >&2; exit 1; }; }
+        check '.projects | keys == ["broken", "demo"]'
+        check '.projects.broken == {enabled: false}'
+        check '.projects.demo.enabled == true'
+        [ -x "$withDisabled/projects/demo/launcher" ] || { echo "no harness for the enabled Project" >&2; exit 1; }
+        [ ! -e "$withDisabled/projects/broken" ] || {
+          echo "the result holds a harness for the disabled Project" >&2
+          ls "$withDisabled/projects" >&2
+          exit 1
+        }
+        touch $out
+      '';
 
   configuration-builds =
     pkgs.runCommand "configuration-builds"

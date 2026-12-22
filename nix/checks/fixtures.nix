@@ -53,6 +53,8 @@
       katabatic,
       system,
       projects,
+      # Projects the Configuration declares with `enabled = false`.
+      disabledProjects ? { },
       pool,
       runtime,
       revision ? null,
@@ -64,6 +66,9 @@
       # sets beyond the required ones; the required ones cannot be replaced.
       hostSettings ? { },
     }:
+    assert
+      builtins.all (n: !(projects ? ${n})) (builtins.attrNames disabledProjects)
+      || throw "a Project is both enabled and disabled";
     assert builtins.all (
       n:
       !builtins.elem n [
@@ -85,7 +90,12 @@
             revision
             git
             ;
-          projects = builtins.mapAttrs (_: flake: { inherit flake; }) projects;
+          projects =
+            builtins.mapAttrs (_: flake: { inherit flake; }) projects
+            // builtins.mapAttrs (_: flake: {
+              inherit flake;
+              enabled = false;
+            }) disabledProjects;
         }
         // hostSettings
       );
