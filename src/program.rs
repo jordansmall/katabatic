@@ -689,8 +689,14 @@ impl Edge {
                     return Vec::new();
                 };
                 self.forget(child);
+                let found_nothing = matches!(
+                    end.reason,
+                    Some(child::Reason::NothingToDo | child::Reason::NoneDispatchable)
+                )
+                .then_some(Event::ChildFoundNothing { child, at });
                 recover_settled(child, &end, at)
                     .into_iter()
+                    .chain(found_nothing)
                     .chain([Event::ChildEnded { child, at }])
                     .collect()
             }
