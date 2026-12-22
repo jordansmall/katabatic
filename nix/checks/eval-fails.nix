@@ -44,19 +44,24 @@ pkgs.runCommand name
   }
   ''
     export HOME=$TMPDIR
+    # The message is printed only when a check fails, ahead of the reason, so a
+    # passing check leaves the build log quiet.
+    reject() {
+      cat stderr >&2
+      echo "$1" >&2
+      exit 1
+    }
     if nix-instantiate --eval --strict --readonly-mode --store dummy:// \
       "$expression" -A drvPath 2> stderr >/dev/null; then
-      echo "evaluation succeeded; expected it to fail" >&2
-      exit 1
+      reject "evaluation succeeded; expected it to fail"
     fi
-    cat stderr >&2
     while IFS= read -r text; do
-      grep -qF -- "$text" stderr || { echo "message does not mention: $text" >&2; exit 1; }
+      grep -qF -- "$text" stderr || reject "message does not mention: $text"
     done <<< "$expected"
     while IFS= read -r text; do
       [ -n "$text" ] || continue
-      count=$(grep -oF -- "$text" stderr | wc -l)
-      [ "$count" -eq 1 ] || { echo "message mentions $text $count times, expected once" >&2; exit 1; }
+      count=$({ grep -oF -- "$text" stderr || :; } | wc -l)
+      [ "$count" -eq 1 ] || reject "message mentions $text $count times, expected once"
     done <<< "$expectedOnce"
     touch $out
   ''
