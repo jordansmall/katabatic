@@ -295,6 +295,14 @@ pub enum Event {
     },
     /// The first request to stop.
     Stopping,
+    /// The Applied-build link names a build other than the running one, so the program starts
+    /// nothing more and waits to be replaced by it.
+    BeganWaitingToReplaceItself {
+        /// The build this program runs from.
+        running: String,
+        /// The build the link names.
+        applied: String,
+    },
 }
 
 /// Why a Project is held, written as the `cause` key followed by that cause's own fields.
