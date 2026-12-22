@@ -1174,6 +1174,7 @@ runs it. `src/program.rs` is the edge around the scheduling core.
 | `held` | `project`, `cause` (`foreign-claim`), `issues`, `history`, `stampedAt`? | a Project is Held for a Foreign claim |
 | `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`), `issues`? | a Hold ended; `issues` is sent for a Foreign claim only |
 | `foreign-claims-changed` | `project`, `issues` | the Foreign claims changed while the Project stays Held for them |
+| `external-blockers-changed` | `project`, `issues` | the Project's External blockers differ from the last reading's; no earlier reading counts as empty |
 | `pool-resized` | `from`, `to` | the Pool size changed |
 | `demand-changed` | `project`, `research`, `work`, `recover` | a probe read counts that differ per kind from the last reading's, or the first reading since the program started |
 | `probe-failed` | `project`, `cause` (`exited`, `timed-out`, `undecodable`), `code`?, `signal`?, `class`?, `message`?, `timeLimitSeconds`?, `output`? | a probe got no answer when none failed since the last answer, or as the first probe since the program started; `output` is the file that kept what it printed |
@@ -1202,6 +1203,22 @@ runs it. `src/program.rs` is the edge around the scheduling core.
   `history` is `already-in-progress` or `not-katabatic` (the core's
   `AlreadyInProgress` and `Other`), and `stampedAt` is the state directory's
   stamp when there is one.
+- On `external-blockers-changed`, `issues` lists every work issue the latest
+  reading holds on an External blocker as `{issue, blocker, project?, state,
+  error?}`, so an empty list means none is held any more. `issues` is
+  sorted by issue then blocker as text (so `10` comes before `7`), so a reading
+  listing the same set in another order writes nothing.
+  `issue` and `blocker` are the launcher's words, escaped and clipped like
+  `error`, and `state` is `open` or `unreadable`; `error` is the launcher's
+  lookup error, sent only for an unreadable blocker. `project` names the one
+  other enabled Project on the holder's Issue Tracker whose scope the reference
+  points at (`owner/repo#N` is scope `owner/repo`; `#N` or a bare number is the
+  holder's own scope; a Jira key `KEY-N` is scope `KEY`; any other form names
+  no Project; scopes compare without letter case) and whose Issue route is
+  empty, the whole scope. A reference carries no labels, so a Project with a
+  narrower route is never named, nor is the holder. It is omitted when no such Project or several exist, and for a
+  host-qualified reference. A disabled Project is never named, since the
+  configuration keeps it by name alone.
 - On `probe-failed`, `class` and `message` are present only when the probe
   exited and its output held a record with an `error`; they are the launcher's
   words, clipped to 4096 bytes. A probe that left no such record has neither.
@@ -1264,7 +1281,7 @@ made absolute when the program starts, as for the Events file.
 | `katabatic` | `spindriftVersion`; `configurationRevision`, `null` for a dirty build |
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`; sorted by `child` |
-| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `running`, `demand`, `pin`, `spindriftVersion`; in name order |
+| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `running`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
   `enabled: false`, `held: []`, `probeFailed: false`, `running: 0`, `demand: {}`
@@ -1285,6 +1302,12 @@ made absolute when the program starts, as for the Events file.
   undecodable) until the next answer, the same period as `probe-failed` to
   `probe-recovered`. A rate-limit refusal or a credentials Hold neither sets
   nor clears it.
+- `externalBlockers` lists the work issues the Project's latest reading holds
+  on an External blocker, in the shape of the `external-blockers-changed`
+  event's `issues`, `project?` rule included; `[]` before the first reading
+  and for a disabled Project. `heldOnRoute` is the count of work issues
+  waiting on a blocker on the Project's own route, `0` likewise. It is only
+  counted, never listed, and no event reports it.
 
 #### The State root lock
 
