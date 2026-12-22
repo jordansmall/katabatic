@@ -21,4 +21,6 @@
 {"schema":1,"at":"2026-01-02T03:04:25Z","event":"probe-failed","project":"demo","cause":"exited","code":1,"class":"auth","message":"token expired","output":"/var/lib/katabatic/projects/demo/katabatic-probe-1.log"}
 {"schema":1,"at":"2026-01-02T03:04:26Z","event":"probe-rate-limited","project":"demo","reset":"2026-01-02T04:00:00Z","output":"/var/lib/katabatic/projects/demo/katabatic-probe-2.log"}
 {"schema":1,"at":"2026-01-02T03:04:27Z","event":"probe-recovered","project":"demo"}
-{"schema":1,"at":"2026-01-02T03:04:28Z","event":"stopping"}
+{"schema":1,"at":"2026-01-02T03:04:28Z","event":"sweep-failed","project":"demo","output":"/var/lib/katabatic/projects/demo/katabatic-late-merge-sweep-1-0.log"}
+{"schema":1,"at":"2026-01-02T03:04:29Z","event":"sweep-recovered","project":"demo"}
+{"schema":1,"at":"2026-01-02T03:04:30Z","event":"stopping"}
