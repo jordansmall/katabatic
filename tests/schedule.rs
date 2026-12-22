@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use katabatic::schedule::{
-    Action, ChildId, Config, Core, Demand, Event, ForeignClaim, InProgress, Kind, ProjectConfig,
-    ProjectStatus, Record, Timer,
+    Action, ChildId, Config, Core, Demand, Event, ForeignClaim, ForeignClaimHistory, InProgress,
+    Kind, ProjectConfig, ProjectStatus, Record, StateDirectory, Timer,
 };
 
 fn secs(n: u64) -> Duration {
@@ -685,6 +685,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             running: 1,
             held: vec![],
             foreign_claims: vec![],
+            foreign_claim_hold: None,
             stranded_claims: vec![],
             next_probe: None
         })
@@ -1855,9 +1856,86 @@ fn an_untraced_issue_writes_one_held_record_naming_it_and_the_same_set_again_wri
         vec![Record::ForeignClaimHeld {
             project: "alpha".into(),
             claims: vec![claim("7", Kind::Work)],
+            history: ForeignClaimHistory::Other {
+                stamped_at_unix: None
+            },
         }]
     );
     assert_eq!(records(&second), vec![]);
+}
+
+const STAMPED_AT: u64 = 1_766_000_000;
+
+fn state_directory(project: &str, directory: StateDirectory, at: Duration) -> Event {
+    Event::StateDirectory {
+        project: project.into(),
+        directory,
+        at,
+    }
+}
+
+#[test]
+fn a_claim_on_the_first_clean_reading_after_the_directory_was_created_is_already_in_progress() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let told = core.handle(state_directory(
+        "alpha",
+        StateDirectory::Created {
+            stamped_at_unix: STAMPED_AT,
+        },
+        secs(0),
+    ));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(told, vec![]);
+    assert_eq!(
+        records(&actions),
+        vec![Record::ForeignClaimHeld {
+            project: "alpha".into(),
+            claims: vec![claim("7", Kind::Work)],
+            history: ForeignClaimHistory::AlreadyInProgress,
+        }]
+    );
+    assert_eq!(
+        core.status("alpha").unwrap().foreign_claim_hold,
+        Some(ForeignClaimHistory::AlreadyInProgress)
+    );
+}
+
+#[test]
+fn a_stamped_report_after_creation_still_leaves_the_first_hold_already_in_progress() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(state_directory(
+        "alpha",
+        StateDirectory::Created {
+            stamped_at_unix: STAMPED_AT,
+        },
+        secs(0),
+    ));
+    core.handle(state_directory(
+        "alpha",
+        StateDirectory::Stamped {
+            at_unix: STAMPED_AT,
+        },
+        secs(1),
+    ));
+
+    core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        core.status("alpha").unwrap().foreign_claim_hold,
+        Some(ForeignClaimHistory::AlreadyInProgress)
+    );
 }
 
 #[test]
@@ -2284,4 +2362,153 @@ fn a_discarded_reading_naming_another_issue_leaves_the_held_names_unchanged() {
     let status = core.status("alpha").unwrap();
     assert_eq!(status.held, vec!["foreign-claim"]);
     assert_eq!(status.foreign_claims, vec![claim("7", Kind::Work)]);
+}
+
+#[test]
+fn a_claim_after_a_clean_reading_following_creation_carries_the_created_stamp_time() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(state_directory(
+        "alpha",
+        StateDirectory::Created {
+            stamped_at_unix: STAMPED_AT,
+        },
+        secs(0),
+    ));
+    core.handle(reading("alpha", secs(1), 0));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        records(&actions),
+        vec![Record::ForeignClaimHeld {
+            project: "alpha".into(),
+            claims: vec![claim("7", Kind::Work)],
+            history: ForeignClaimHistory::Other {
+                stamped_at_unix: Some(STAMPED_AT)
+            },
+        }]
+    );
+}
+
+#[test]
+fn a_claim_in_a_directory_that_was_already_stamped_carries_that_stamp_time() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(state_directory(
+        "alpha",
+        StateDirectory::Stamped {
+            at_unix: STAMPED_AT,
+        },
+        secs(0),
+    ));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        records(&actions),
+        vec![Record::ForeignClaimHeld {
+            project: "alpha".into(),
+            claims: vec![claim("7", Kind::Work)],
+            history: ForeignClaimHistory::Other {
+                stamped_at_unix: Some(STAMPED_AT)
+            },
+        }]
+    );
+}
+
+#[test]
+fn a_claim_in_a_directory_without_a_stamp_has_no_stamp_time() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(state_directory("alpha", StateDirectory::Unstamped, secs(0)));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        records(&actions),
+        vec![Record::ForeignClaimHeld {
+            project: "alpha".into(),
+            claims: vec![claim("7", Kind::Work)],
+            history: ForeignClaimHistory::Other {
+                stamped_at_unix: None
+            },
+        }]
+    );
+}
+
+#[test]
+fn the_history_lasts_while_the_claims_change_and_is_gone_when_the_hold_ends() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(state_directory(
+        "alpha",
+        StateDirectory::Created {
+            stamped_at_unix: STAMPED_AT,
+        },
+        secs(0),
+    ));
+    core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![(Kind::Work, untraced(&["8"]))],
+    ));
+    let while_changed = core.status("alpha").unwrap().foreign_claim_hold;
+    core.handle(reading("alpha", secs(3), 1));
+
+    assert_eq!(while_changed, Some(ForeignClaimHistory::AlreadyInProgress));
+    assert_eq!(core.status("alpha").unwrap().foreign_claim_hold, None);
+}
+
+#[test]
+fn a_project_disabled_and_reenabled_before_its_first_reading_still_holds_as_already_in_progress() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(state_directory(
+        "alpha",
+        StateDirectory::Created {
+            stamped_at_unix: STAMPED_AT,
+        },
+        secs(0),
+    ));
+    let mut disabled = project("alpha");
+    disabled.enabled = false;
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled]),
+        at: secs(1),
+    });
+    core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(2),
+    });
+
+    core.handle(reading_with(
+        "alpha",
+        secs(3),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        core.status("alpha").unwrap().foreign_claim_hold,
+        Some(ForeignClaimHistory::AlreadyInProgress)
+    );
 }
