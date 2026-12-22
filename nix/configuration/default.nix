@@ -357,7 +357,7 @@ let
             # Under oci this names an image for the host's podman. Katabatic sets
             # `builderFallback = false`, so the launcher never starts it, but a
             # setting is never silently ignored. bwrap does not honour it, so
-            # the Runtime fit check reports that case.
+            # there it is listed in `ignoredSettings` instead.
             builderImageCheck =
               if (args.nixBuilderImage or null) != null && (runners.forRuntime runtime).name == "oci" then
                 fail "its Consumer flake sets nixBuilderImage, a builder image the Consumer named for the host's podman, which Katabatic does not run, and Katabatic runs only its own programs on the host."
@@ -402,9 +402,10 @@ let
       runtime = if project.runtime != null then project.runtime else config.runtime;
       # The export's own nixpkgs is the Consumer's, for its Box; the host
       # programs must come from Katabatic's. The image knobs are dropped before
-      # mkHarness: a set `nixBuilderImage` has already failed the build (under oci
-      # in `refusals`, under bwrap in the Runtime fit check), so only a null one
-      # is dropped here, and `imageAttrName` names the Box image, not a host program.
+      # mkHarness: under oci a set `nixBuilderImage` has already failed the build
+      # (in `refusals`); under bwrap it is only listed in `ignoredSettings`, and
+      # is dropped here with the null one. `imageAttrName` names the Box image,
+      # not a host program.
       built = spindrift.lib.mkHarness (
         removeAttrs resolved.args [
           "nixBuilderImage"
@@ -417,27 +418,26 @@ let
           builderFallback = false;
         }
       );
+      family = runners.forRuntime runtime;
       # What the Runtime's runner family ignores is spindrift's declaration,
       # read here, not listed by Katabatic. A setting is set when its raw
       # driver argument is non-null: the flake module omits null structural
       # arguments, and a `defaults.<key>` is an env knob another family owns.
-      # Thrown outside the read's context, so `waysThrough` does not stack on
-      # `fitWaysThrough`.
+      unhonoured = spindrift.lib.unhonouredSettings.${family.name};
+      unhonouredSet = builtins.filter (
+        s: lib.attrByPath (lib.splitString "." s) null resolved.args != null
+      ) unhonoured.settings;
+      # An ignored setting is only listed (`ignoredSettings`); a network mode
+      # the Runtime does not take or honour fails the build. Thrown outside the
+      # read's context, so `waysThrough` does not stack on `fitWaysThrough`.
       fit =
         let
-          family = runners.forRuntime runtime;
-          unhonoured = spindrift.lib.unhonouredSettings.${family.name};
-          ignored = builtins.filter (
-            s: lib.attrByPath (lib.splitString "." s) null resolved.args != null
-          ) unhonoured.settings;
           inherit (resolved) mode;
           unfit =
             what:
             throw "Project '${name}' cannot be built: its Consumer flake sets ${what}, which its Runtime '${runtime}' does not honour (spindrift's runner family ${family.name} ignores it). ${fitWaysThrough}";
         in
-        if ignored != [ ] then
-          unfit (builtins.head ignored)
-        else if !builtins.elem mode family.networkModes then
+        if !builtins.elem mode family.networkModes then
           throw "Project '${name}' cannot be built: its Consumer flake sets NETWORK_MODE=${mode}, which is invalid under its Runtime '${runtime}' (${runners.unsupportedNetworkModeMessage family mode}). ${fitWaysThrough}"
         else if builtins.elem mode (unhonoured.networkModes.${runtime} or [ ]) then
           unfit "NETWORK_MODE=${mode}"
@@ -474,11 +474,12 @@ let
         lib.filterAttrs (env: _: !(lib.elem env secretEnvs))
           (builtins.fromJSON (builtins.unsafeDiscardStringContext harness.internals.runInputDocument))
           .settings;
-      # Named by export path, as the Runtime fit check names settings. The host
+      # Named by export path (`extraClosures`, `defaults.<key>`). The host
       # owns the Runtime, concurrency and the research reservation; Katabatic
       # runs no spindrift Daemon, butler or Security sweep. A key is set when
       # non-null (the export omits null ones; a hand-written one may not). The
-      # prefixes also catch later keys named with them.
+      # prefixes also catch later keys named with them. What the Runtime's
+      # family ignores is added from `unhonouredSet`.
       ignoredSettings =
         let
           inherit (resolved) args;
@@ -516,16 +517,22 @@ let
                 "security"
               ]
             );
+          hostOwned =
+            lib.optional ((args.runtime or null) != null) {
+              setting = "runtime";
+              notRun = false;
+            }
+            ++ map (k: {
+              setting = "defaults.${k}";
+              notRun = notRun k;
+            }) (lib.filter ignoredKey (builtins.attrNames defaults));
         in
         lib.sortOn (e: e.setting) (
-          lib.optional ((args.runtime or null) != null) {
-            setting = "runtime";
+          hostOwned
+          ++ map (s: {
+            setting = s;
             notRun = false;
-          }
-          ++ map (k: {
-            setting = "defaults.${k}";
-            notRun = notRun k;
-          }) (lib.filter ignoredKey (builtins.attrNames defaults))
+          }) (lib.subtractLists (map (e: e.setting) hostOwned) unhonouredSet)
         );
       # One rule per Driver credential (`modelPrefix` dropped: the reader has
       # no field for it), then each of the Driver's env files and merges as a
