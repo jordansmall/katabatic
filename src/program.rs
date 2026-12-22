@@ -221,6 +221,7 @@ impl Edge {
                 work,
                 research,
                 recover,
+                ..
             }) => {
                 let seen = self.probe_began.remove(&project).unwrap_or(at);
                 let mut events = Vec::new();
