@@ -82,7 +82,6 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
             vec!["GH_TOKEN"]
         ]
     );
-    assert_eq!(launch.secrets_file, None);
 
     // `VERSION` stands in for katabatic's own version, which the fixture check masks;
     // the reader does not parse it.
@@ -131,10 +130,14 @@ fn stand_in() -> PathBuf {
     path
 }
 
-/// The fixture with the stand-in as its launcher, written under `root` and read back.
+/// The fixture with the stand-in as its launcher and a Project Secrets file that exists, written under `root` and read back.
 fn stand_in_description(root: &Path) -> description::Description {
     let mut text: Value = serde_json::from_slice(&fs::read(fixture()).unwrap()).unwrap();
     text["projects"]["demo"]["launcher"] = stand_in().to_str().unwrap().into();
+    let own = root.join("demo.env");
+    fs::write(&own, "GH_TOKEN=own\n").unwrap();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o600)).unwrap();
+    text["projects"]["demo"]["secretsFile"] = own.to_str().unwrap().into();
     let build = root.join("build");
     fs::create_dir_all(&build).unwrap();
     let path = build.join("description.json");
@@ -229,7 +232,8 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
         fs::canonicalize(launch::state_dir(&host, "demo")).unwrap()
     );
     let path = record["env"]["PATH"].as_str().unwrap();
-    assert_eq!(record["env"]["GH_TOKEN"], "d");
+    assert_eq!(record["env"]["GH_TOKEN"], "own");
+    assert_eq!(record["env"]["TZ"], "UTC");
     assert!(record["env"].get("UNDECLARED").is_none());
     assert!(record["env"].get("FORGEJO_TOKEN").is_none());
     let nix_dir = description.nix_program.parent().unwrap();
@@ -414,6 +418,35 @@ fn the_launch_host_carries_the_git_configuration_the_description_names() {
 }
 
 #[test]
+fn the_launch_host_carries_the_extra_variables_the_description_names() {
+    let description = description::read(&fixture()).unwrap();
+
+    assert_eq!(
+        description.launch_host(PathBuf::from("/state")).extra_vars,
+        BTreeMap::from([
+            (
+                "HTTPS_PROXY".to_owned(),
+                "http://proxy.internal:3128".to_owned()
+            ),
+            ("TZ".to_owned(), "UTC".to_owned()),
+        ])
+    );
+}
+
+#[test]
+fn the_launch_project_carries_the_secrets_file_the_description_names() {
+    let description = description::read(&fixture()).unwrap();
+
+    assert_eq!(
+        description.projects[0]
+            .launch_project()
+            .secrets_file
+            .as_deref(),
+        Some(Path::new("/srv/secrets/demo.env"))
+    );
+}
+
+#[test]
 fn a_description_without_a_secrets_file_hands_out_none() {
     let build = unique_dir("no-secrets-file");
     let path = build.join("description.json");
@@ -580,4 +613,72 @@ fn a_disabled_project_still_needs_a_usable_name() {
     let (_, message) = refused("disabled-bad-name", &text);
 
     assert!(message.contains("a/b"), "{message}");
+}
+
+#[test]
+fn a_relative_project_secrets_file_is_refused_naming_the_build_and_the_project() {
+    let text = fixture_with(|d| d["projects"]["demo"]["secretsFile"] = "demo.env".into());
+    let (build, message) = refused("relative-project-secrets-file", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("project \"demo\""), "{message}");
+    assert!(
+        message.contains("secretsFile must be an absolute path"),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_extra_variable_name_launch_would_refuse_is_refused_naming_it() {
+    for bad in ["LANG", "PATH", "has=equals", ""] {
+        let text = fixture_with(|d| d["host"]["extraVars"][bad] = "x".into());
+        let (build, message) = refused("bad-extra-var-name", &text);
+
+        assert!(message.contains(&build.display().to_string()), "{message}");
+        assert!(
+            message.contains(&format!("extraVars name {bad:?}")),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn an_extra_variable_value_with_nul_is_refused_naming_the_variable() {
+    let text = fixture_with(|d| d["host"]["extraVars"]["TZ"] = "UT\0C".into());
+    let (build, message) = refused("nul-extra-var-value", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("extraVars"), "{message}");
+    assert!(message.contains("\"TZ\""), "{message}");
+    assert!(message.contains("NUL"), "{message}");
+}
+
+#[test]
+fn a_description_without_extra_vars_is_refused_naming_the_field() {
+    let text = fixture_with(|d| {
+        d["host"].as_object_mut().unwrap().remove("extraVars");
+    });
+    let (build, message) = refused("no-extra-vars", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("missing field `extraVars`"), "{message}");
+}
+
+#[test]
+fn a_project_without_a_secrets_file_hands_out_none() {
+    let build = unique_dir("no-project-secrets-file");
+    let path = build.join("description.json");
+    fs::write(
+        &path,
+        fixture_with(|d| {
+            d["projects"]["demo"]
+                .as_object_mut()
+                .unwrap()
+                .remove("secretsFile");
+        }),
+    )
+    .unwrap();
+
+    let description = description::read(&path).unwrap();
+    assert_eq!(description.projects[0].launch_project().secrets_file, None);
 }

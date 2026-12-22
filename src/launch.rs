@@ -456,7 +456,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_string())
 }
 
-fn bad_var_name(name: &str) -> bool {
+pub(crate) fn bad_var_name(name: &str) -> bool {
     name.is_empty() || name.contains(['=', '\0']) || BASE_VARS.contains(&name)
 }
 
