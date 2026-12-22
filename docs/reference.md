@@ -1438,7 +1438,7 @@ katabatic.lib.mkConfiguration {
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
 | `child.leftoverCheckInterval` | How often Katabatic checks whether a leftover Child (one a dead Katabatic left running past the abort wait) is gone, in seconds. A positive integer, default 5. |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
-| `dashboard.listenAddress` | The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`; a host name, or an address with no port, is refused naming the option. Default `127.0.0.1:8098` (loopback). A non-loopback address serves every Project's logs to anyone who can reach it, unauthenticated. |
+| `dashboard.listenAddress` | The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`; a host name, or an address with no port, is refused naming the option. Default `127.0.0.1:8098` (loopback). A non-loopback address serves every Project's logs to anyone who can reach it, unauthenticated. The Dashboard of a build listens on its own build's value (see The Dashboard). |
 | `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs, or the absolute location of a `bwrap` on the host as a string. Default: Katabatic's nixpkgs `bubblewrap`. |
 | `runtimes.bwrap.helperPrograms` | The packages whose main programs a launcher's `bwrap` runs by bare name, in search-path order; an entry may instead be the absolute location of a program on the host as a string, reached by its last component. Default, in order: `pasta` (from `passt`) and `sh` (from `dash`). A declared list replaces the default, in the order written. |
 | `nixProgram`             | The package whose main program is the `nix` a Box build runs, or the absolute location of a `nix` on the host as a string. Default: Katabatic's nixpkgs `nix`. |
@@ -1803,6 +1803,7 @@ spindrift's `mkHarness`:
 description.json
 gitconfig
 bin/katabatic
+bin/katabatic-dashboard
 projects/<name>/launcher
 projects/<name>/box-recipes/<KEY>
 ```
@@ -1818,6 +1819,9 @@ such as `AGENT_ENV_DRV`; the result's closure holds the `.drv` but not its
 output.
 `bin/katabatic` is a wrapper that runs Katabatic's program, built from
 Katabatic's own nixpkgs, with this build's own `description.json`.
+`bin/katabatic-dashboard` does the same for the Dashboard (see The Dashboard):
+it runs `katabatic-dashboard` with this build's description first and forwards
+the rest of its arguments.
 
 `description.json` has these fields:
 
@@ -2257,8 +2261,11 @@ macOS ([ADR 0006](adr/0006-the-state-root-follows-xdg-on-macos-too.md)).
 #### The Applied build
 
 `<state root>/applied` is a symbolic link to the Applied build: the directory
-holding its `description.json` and `bin/katabatic`. The run form only reads it;
-Apply moves it. It roots only the Applied build; an older build that still has
+holding its `description.json`, `bin/katabatic` and `bin/katabatic-dashboard`.
+The run form only reads it; Apply moves it. The Dashboard reads it too, and
+replaces itself when it moves (see The Dashboard).
+
+The link roots only the Applied build; an older build that still has
 a running Child is rooted under `roots/` (see Roots of older builds). The
 Configuration flake and the Secrets
 files stay where the operator keeps them, and nothing under the State root is a
@@ -2788,14 +2795,20 @@ unchanged. There is no time limit.
 
 #### The Dashboard
 
-`katabatic-dashboard --state-root <dir> [--listen <ip:port>]` is a program of
-its own in the same build, so Katabatic itself never holds a network listener.
-It is a read-only view of one State root. The `dashboard.listenAddress` option
-is the address it is to be given as `--listen`; nothing runs it yet, and the
-home-manager module does not start it.
+`katabatic-dashboard [--description <path>] --state-root <dir> [--listen
+<ip:port>] [--listener <fd>]` is a program of its own in the same build, so
+Katabatic itself never holds a network listener. It is a read-only view of one
+State root. It holds no Children and no state and never takes the lock, so it
+runs and serves whether or not Katabatic runs, for instance to read what
+happened after a crash.
 
-- `--listen` defaults to `127.0.0.1:8098` (spindrift's own Dashboard uses
-  8099, so the two can run side by side). A malformed address exits 1, naming
+- A build's `bin/katabatic-dashboard` passes that build's description as
+  `--description`. With it, the listen address is the description's
+  `dashboard.listenAddress` unless `--listen` is given; a description that
+  cannot be read exits 1 with `katabatic-dashboard: <reason>`.
+- Without `--description` it watches nothing and `--listen` defaults to
+  `127.0.0.1:8098` (spindrift's own Dashboard uses 8099, so the two can run
+  side by side). A malformed address exits 1, naming
   `dashboard.listenAddress`; any other bad usage prints the usage line on
   stderr and exits 2. Once bound it prints `katabatic-dashboard: serving
   <addr>` on stdout. A non-loopback address also prints a warning on stderr at
@@ -2862,6 +2875,24 @@ home-manager module does not start it.
 - There is no authentication and no per-Project visibility: anyone who can
   reach the address sees every Project.
 
+Run from a build, the Dashboard follows the Applied build:
+
+- It reads the Applied-build link at start and then every
+  `appliedBuild.checkInterval`, the setting Katabatic uses. A link that cannot
+  be resolved is not a move.
+- When the link names another build, it prints `katabatic-dashboard: replacing
+  itself with <build>` and replaces itself in the same process with that
+  build's `bin/katabatic-dashboard`, handing over the listening socket as the
+  internal `--listener <fd>`. Connections waiting to be accepted are served by
+  the new build, so at most a request in flight is lost. The new build prints
+  its `serving <addr>` line again.
+- If the new build's `dashboard.listenAddress` differs, the new build binds
+  that address instead. An explicit `--listen` is passed on; a request for port
+  0 keeps the port the socket already has.
+- If the exec fails, it prints `katabatic-dashboard: cannot replace itself
+  with <build>: <error>` on stderr and keeps serving the old build. It does not
+  try that build again until the link names another one.
+
 #### Stopping
 
 SIGTERM or SIGINT stops the program. The first writes the `stopping` event (after
@@ -2881,9 +2912,11 @@ blocked signal mask.
 #### The home-manager module
 
 The flake exports `homeModules.default`
-(`nix/home-manager/default.nix`). It has two options:
+(`nix/home-manager/default.nix`). It has three options:
 
 - `services.katabatic.enable`.
+- `services.katabatic.dashboard.enable`, off by default and effective only with
+  `services.katabatic.enable`. It adds the Dashboard's own service, below.
 - `services.katabatic.stateRoot`, which defaults to
   `${config.xdg.stateHome}/katabatic`: the XDG rule of "Choosing the State
   root" for the home-manager user. It must be an absolute path; a relative one
@@ -2929,6 +2962,18 @@ the search path. The operator Applies a build with
 status with
 `<state root>/applied/bin/katabatic status --state-root <state root>`; the
 option description says the same.
+
+With `services.katabatic.dashboard.enable`, on Linux it also sets up the
+systemd user unit `katabatic-dashboard.service`, `WantedBy=default.target`:
+
+- `ExecStart` runs `<state root>/applied/bin/katabatic-dashboard --state-root
+  <state root>` through the Applied-build link. No `--listen` is passed: the
+  address is the Applied build's `dashboard.listenAddress`. The Dashboard
+  replaces itself when the link moves, so Apply needs no restart of the unit.
+- `Restart=on-failure`.
+- `ConditionPathExists=<state root>/applied`, as for `katabatic.service`: with
+  no link the start is skipped without failing, and not retried.
+- It is a unit apart from Katabatic's, quoted and escaped the same way.
 
 The unit starts at boot only when lingering is enabled for the user
 (`loginctl enable-linger <user>`). That is the operator's act; the module does
@@ -2993,6 +3038,15 @@ nixpkgs or home-manager bump that changes the wrapper does, boots the agent out
 and bootstraps it again. That stops Katabatic as an ordinary first stop request
 (SIGTERM, the drain; see "Stopping"). A switch that leaves the plist as it
 was leaves Katabatic running.
+
+With `services.katabatic.dashboard.enable`, on macOS it also sets up the
+launchd user agent `org.nix-community.home.katabatic-dashboard`, by the same
+rules: `/bin/sh -c` with a script that exits 0 without running anything when
+`<state root>/applied` does not exist and otherwise `exec`s
+`<state root>/applied/bin/katabatic-dashboard --state-root <state root>`;
+`KeepAlive` `SuccessfulExit=false`; `RunAtLoad`; `LimitLoadToSessionType=Aqua`.
+No `--listen` is passed. After the first Apply the operator starts it as for
+Katabatic, with the agent's own label.
 
 No launch daemon is defined or exported: an unattended Mac, one that runs
 Katabatic with nobody logged in, is not supported in v1.
