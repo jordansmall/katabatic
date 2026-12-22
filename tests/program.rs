@@ -363,6 +363,11 @@ struct Build {
     applied: Option<PathBuf>,
     /// Environment variables the program starts with; it otherwise has none.
     env: Vec<(&'static str, PathBuf)>,
+    /// The host's `lateMergeSweep.interval` in seconds, in place of 602, so no sweep falls due in
+    /// a test that does not ask for one.
+    sweep_interval: Option<u64>,
+    /// The late-merges run's environment, in place of recording to `late-merges-record.json`.
+    sweep: Option<serde_json::Value>,
     /// The program is started without `--state-root`; `state_root` then names where the rule is
     /// expected to put the root, so the link is made there.
     no_setting: bool,
@@ -425,6 +430,8 @@ impl Default for Build {
             applied: None,
             env: Vec::new(),
             no_setting: false,
+            sweep_interval: None,
+            sweep: None,
         }
     }
 }
@@ -575,6 +582,10 @@ impl Build {
                 "research": [child],
                 "recover": [recover],
                 "dispatch": dispatch,
+                "late-merges": [self.sweep.as_ref().map_or_else(
+                    || json!({ "STAND_IN_RECORD": root.join("late-merges-record.json") }),
+                    at_root,
+                )],
             },
         });
         fs::write(
@@ -656,7 +667,7 @@ impl Build {
                 "extraVars": {},
                 "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
                 "gitConfig": git_config,
-                "lateMergeSweep": { "interval": 602, "timeLimit": 302 },
+                "lateMergeSweep": { "interval": self.sweep_interval.unwrap_or(602), "timeLimit": 302 },
                 "nixProgram": program,
                 "pool": { "size": self.pool },
                 "probe": { "baseInterval": 1, "idleCeiling": 601, "timeLimit": 30 },
@@ -3954,4 +3965,39 @@ fn apply_while_a_katabatic_runs_moves_the_link_names_it_and_leaves_it_and_its_lo
     assert_eq!(count(&log, &format!("exit {child}")), 0, "{log:?}");
     drop(run);
     fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_sweep_falls_due_on_its_interval_and_runs_the_launchers_late_merges_verb() {
+    let mut run = Build {
+        sweep_interval: Some(1),
+        ..Build::default()
+    }
+    .start("sweep-due");
+    run.wait_for("a late-merges run", |log| {
+        count(log, "start late-merges ") >= 1
+    });
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(run.root.join("late-merges-record.json")).unwrap())
+            .unwrap();
+    assert_eq!(record["args"], json!(["late-merges"]));
+}
+
+#[test]
+fn the_program_waits_for_a_sweep_still_running_when_it_is_asked_to_stop() {
+    let mut run = Build {
+        sweep_interval: Some(1),
+        sweep: Some(json!({ "STAND_IN_WAIT_FOR": "@ROOT@/sweep-gate" })),
+        ..Build::default()
+    }
+    .start("sweep-at-stop");
+    run.wait_for("a late-merges run", |log| {
+        count(log, "start late-merges ") >= 1
+    });
+    run.wait_for_stop_handler();
+    run.signal_program("TERM");
+    thread::sleep(Duration::from_millis(500));
+    assert!(run.program.try_wait().unwrap().is_none());
+    fs::write(run.root.join("sweep-gate"), "").unwrap();
+    assert!(run.wait_for_exit(Duration::from_secs(10)).success());
 }

@@ -204,6 +204,9 @@ fn project_rows(project: &Value) -> Vec<String> {
     if project.get("probeFailed").and_then(Value::as_bool) == Some(true) {
         row.push_str("  probe failed");
     }
+    if project.get("sweepFailing").and_then(Value::as_bool) == Some(true) {
+        row.push_str("  failing to sweep");
+    }
     let mut rows = vec![row];
     let demand: Vec<String> = project
         .get("demand")

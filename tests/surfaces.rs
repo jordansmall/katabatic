@@ -492,6 +492,7 @@ fn sample_status() -> Status {
                 enabled: true,
                 held: Vec::new(),
                 probe_failed: false,
+                sweep_failing: false,
                 running: 2,
                 demand: BTreeMap::from([
                     (
@@ -524,6 +525,7 @@ fn sample_status() -> Status {
                     }],
                 }],
                 probe_failed: true,
+                sweep_failing: true,
                 running: 0,
                 demand: BTreeMap::from([
                     (s("recover"), reading(None, "2026-01-02T03:04:01Z", true)),
@@ -540,6 +542,7 @@ fn sample_status() -> Status {
                 enabled: false,
                 held: Vec::new(),
                 probe_failed: false,
+                sweep_failing: false,
                 running: 0,
                 demand: BTreeMap::new(),
                 external_blockers: Vec::new(),

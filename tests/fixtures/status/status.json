@@ -62,6 +62,7 @@
       "enabled": true,
       "held": [],
       "probeFailed": false,
+      "sweepFailing": false,
       "running": 2,
       "demand": {
         "recover": {
@@ -126,6 +127,7 @@
         }
       ],
       "probeFailed": true,
+      "sweepFailing": true,
       "running": 0,
       "demand": {
         "recover": {
@@ -154,6 +156,7 @@
       "enabled": false,
       "held": [],
       "probeFailed": false,
+      "sweepFailing": false,
       "running": 0,
       "demand": {},
       "externalBlockers": [],
