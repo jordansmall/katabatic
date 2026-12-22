@@ -69,6 +69,16 @@ struct Edge {
     /// When each running probe began. A reading's `at` is the time the edge handles it; this goes
     /// only into `seen`, because a claim made while the probe ran is not in what it saw.
     probe_began: HashMap<String, Duration>,
+    /// How each Project's latest probe ended, absent before the first. A failure is reported only
+    /// when the one before it was not, and an answer only when the one before it failed.
+    probe_outcome: HashMap<String, ProbeOutcome>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeOutcome {
+    Answered,
+    Failed,
+    Refused,
 }
 
 /// A Child the edge still holds.
@@ -138,6 +148,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         stopping: false,
         probes: 0,
         probe_began: HashMap::new(),
+        probe_outcome: HashMap::new(),
     };
     let config = Config {
         pool_size: usize::try_from(description.pool_size).unwrap_or(usize::MAX),
@@ -277,6 +288,15 @@ impl Edge {
                 ..
             }) => {
                 let seen = self.probe_began.remove(&project).unwrap_or(at);
+                if self
+                    .probe_outcome
+                    .insert(project.clone(), ProbeOutcome::Answered)
+                    == Some(ProbeOutcome::Failed)
+                {
+                    self.emit(&events::Event::ProbeRecovered {
+                        project: project.clone(),
+                    });
+                }
                 let mut events = Vec::new();
                 // Before the reading, so the refill it triggers sees no Hold.
                 if self.held.remove(&project) {
@@ -490,10 +510,18 @@ impl Edge {
                 .into_iter()
                 .collect(),
             Reading::CouldNotAsk { cause, output, .. } => {
-                self.emit(&probe_failed_event(&project, &cause, output.as_deref()));
+                if self
+                    .probe_outcome
+                    .insert(project.clone(), ProbeOutcome::Failed)
+                    != Some(ProbeOutcome::Failed)
+                {
+                    self.emit(&probe_failed_event(&project, &cause, output.as_deref()));
+                }
                 Vec::new()
             }
             Reading::RateLimited { reset, output, .. } => {
+                self.probe_outcome
+                    .insert(project.clone(), ProbeOutcome::Refused);
                 self.emit(&probe_rate_limited_event(&project, reset, &output));
                 Vec::new()
             }

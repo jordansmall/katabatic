@@ -253,6 +253,8 @@ struct Build {
     gate_first_probe: bool,
     /// Every probe runs the stand-in with this environment, in place of answering with the counts.
     probe: Option<serde_json::Value>,
+    /// The probes run the stand-in with these environments in turn, the last for every probe after.
+    probe_runs: Option<serde_json::Value>,
     /// Every dispatch Child runs with this environment, in place of claiming and waiting.
     dispatch: Option<serde_json::Value>,
     /// The Project's name, in place of `demo`.
@@ -309,6 +311,7 @@ impl Default for Build {
             claim_during_probe: false,
             gate_first_probe: false,
             probe: None,
+            probe_runs: None,
             dispatch: None,
             project: "demo",
             secrets: None,
@@ -390,6 +393,8 @@ impl Build {
             )
         } else if let Some(probe) = &self.probe {
             (json!([probe]), dispatch)
+        } else if let Some(runs) = &self.probe_runs {
+            (runs.clone(), dispatch)
         } else {
             (json!([{ "STAND_IN_STDOUT": demand }]), dispatch)
         };
@@ -1221,6 +1226,56 @@ fn a_probe_that_fails_is_reported_with_its_cause_and_the_output_it_kept() {
         "no counts here"
     );
     assert!(run.stderr().is_empty(), "{:?}", run.stderr());
+}
+
+#[test]
+fn a_probe_that_keeps_failing_is_reported_once_until_it_recovers() {
+    let failing = json!({ "STAND_IN_STDOUT": "no counts here\n", "STAND_IN_EXIT": "3" });
+    let answer = r#"{"v":1,"kinds":{"work":{"ready":0},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let mut run = Build {
+        probe_runs: Some(json!([
+            failing,
+            failing,
+            failing,
+            { "STAND_IN_STDOUT": format!("{answer}\n") },
+        ])),
+        ..Build::default()
+    }
+    .start("probe-recovers");
+
+    let recovered = run.wait_for_event("probe-recovered");
+    assert_eq!(recovered[0]["project"], "demo", "{recovered:?}");
+    // Past another probe interval, so a late extra line would be seen.
+    // A sixth start means the fifth probe has finished, so none is mid-run with a file.
+    run.wait_for("a sixth probe", |log| count(log, "start demand") >= 6);
+    let names: Vec<String> = run
+        .events()
+        .iter()
+        .map(|e| e["event"].as_str().unwrap().to_owned())
+        .filter(|n| n.starts_with("probe-"))
+        .collect();
+    assert_eq!(names, ["probe-failed", "probe-recovered"], "{names:?}");
+    let failed = run.events_named("probe-failed");
+    let kept = failed[0]["output"].as_str().unwrap();
+    assert!(Path::new(kept).exists(), "{kept}");
+    // Probes 0..=2 failed and keep a file each. Probes 3 and 4 answered and have finished (the
+    // sixth has started), so they must leave none; the sixth may still be mid-run, so it is skipped.
+    let mut sequences: Vec<u64> = fs::read_dir(Path::new(kept).parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let rest = name.strip_prefix("katabatic-demand-")?;
+            let sequence = rest.strip_suffix(".log")?.rsplit('-').next()?;
+            sequence.parse().ok()
+        })
+        .filter(|sequence| *sequence < 5)
+        .collect();
+    sequences.sort_unstable();
+    assert_eq!(
+        sequences,
+        [0, 1, 2],
+        "an answering probe left output behind"
+    );
 }
 
 #[test]
