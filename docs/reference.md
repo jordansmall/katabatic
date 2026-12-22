@@ -81,9 +81,10 @@ when it was written.
 
 The launcher's effective `PATH` holds, in order, the programs of spindrift's
 own wrapper (`git`, coreutils and `sqlite3`, its `runtimeInputs`,
-`lib/mkHarness.nix:1767-1771`), then those of the Project launcher (`bwrap`,
-`pasta` and `sh`), then the `PATH` from the table above. Inside a Box, `PATH`
-is set by bwrap to the Box's own agent environment
+`lib/mkHarness.nix:1767-1771`), then those of the Project launcher (the
+declared bwrap program and helper programs: `bwrap`, `pasta` and `sh` by
+default), then the `PATH` from the table above. Inside a Box, `PATH` is set by
+bwrap to the Box's own agent environment
 (`--setenv PATH <agentEnv>/bin`, `bwrap.go:634`), so what a Child runs inside
 its Box (its toolchain's `nix develop`, `bash`, its own `git`) never comes
 from this search path. Only `pasta` inherits the launcher's `PATH`, to exec
@@ -94,19 +95,21 @@ or a Child on the bwrap Runtime, and who holds it (paths are under
 `cmd/launcher/`, `bwrap.go` and `generation.go` under
 `internal/runner/bwrap/`):
 
-| Program   | Run for                                                                                                                                   | Held by                          |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| `bwrap`   | the Runtime check, every Box start (`bwrap.go:697,709`), the Connector sandbox (`bwrap.go:2312`)                                          | Katabatic's, the Runtime program |
-| `pasta`   | the Runtime check (`bwrap_validate.go:70,77`), a Box start's network (`bwrap.go:711`)                                                     | Katabatic's, a helper program    |
-| `sh`      | `pasta`'s step before `bwrap` (`bwrap.go:702,707`); a `*_CMD` secret command (`internal/secretcmd/secretcmd.go:51`)                       | Katabatic's, a helper program    |
-| `git`     | a Child's host-side forge, bundle and ledger work (`internal/gitexec/gitexec.go:23`, `internal/forge/`, `inputdoc.go:42`)                 | spindrift's wrapper              |
-| `sqlite3` | the Nix store database snapshot (`generation.go:399,541`)                                                                                 | spindrift's wrapper              |
-| `true`    | the overlay probe of the Runtime check (`bwrap_validate.go:127`)                                                                          | spindrift's wrapper (coreutils)  |
-| `nix`     | re-rooting a Box generation whose GC roots were reclaimed (`generation.go:222`)                                                           | not held                         |
+| Program   | Run for                                                                                                                                   | Held by                                     |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `bwrap`   | the Runtime check, every Box start (`bwrap.go:697,709`), the Connector sandbox (`bwrap.go:2312`)                                          | the Runtime program, Katabatic's by default |
+| `pasta`   | the Runtime check (`bwrap_validate.go:70,77`), a Box start's network (`bwrap.go:711`)                                                     | a helper program, Katabatic's by default    |
+| `sh`      | `pasta`'s step before `bwrap` (`bwrap.go:702,707`); a `*_CMD` secret command (`internal/secretcmd/secretcmd.go:51`)                       | a helper program, Katabatic's by default    |
+| `git`     | a Child's host-side forge, bundle and ledger work (`internal/gitexec/gitexec.go:23`, `internal/forge/`, `inputdoc.go:42`)                 | spindrift's wrapper                         |
+| `sqlite3` | the Nix store database snapshot (`generation.go:399,541`)                                                                                 | spindrift's wrapper                         |
+| `true`    | the overlay probe of the Runtime check (`bwrap_validate.go:127`)                                                                          | spindrift's wrapper (coreutils)             |
+| `nix`     | re-rooting a Box generation whose GC roots were reclaimed (`generation.go:222`)                                                           | not held                                    |
 
 `nix` is left out on purpose: a failure only prints a warning
 (`generation.go:225-227`) and the start goes on, and adding `nix` would bring
-a large toolset onto the search path.
+a large toolset onto the search path. The `nixProgram` option below is not
+this `nix`: it reaches no launcher's search path, and only a future Box build
+will use it.
 
 A Katabatic start never reaches `launcher build`'s `nix` and `nix-store`
 (`bwrap.go:1813,1817,1837,2184`; Children run with `--no-build`, see
@@ -571,10 +574,22 @@ katabatic.lib.mkConfiguration {
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
+| `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs. Default: Katabatic's nixpkgs `bubblewrap`. |
+| `runtimes.bwrap.helperPrograms` | The packages whose main programs a launcher's `bwrap` runs by bare name, in search-path order. Default, in order: `pasta` (from `passt`) and `sh` (from `dash`). A declared list replaces the default, in the order written. |
+| `nixProgram`             | The package whose main program is the `nix` a Box build runs. Default: Katabatic's nixpkgs `nix`. |
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
-`checkInterval` and `child` options are host-wide:
-they are set once at the top level, and a Project entry has no such option.
+`checkInterval`, `child`, `runtimes.bwrap` and `nixProgram` options are
+host-wide: they are set once at the top level, and a Project entry has no such
+option.
+
+Each of the three program options holds a package. The launcher's search path
+links the bwrap program as `bwrap` and the Nix program as `nix`, whatever the
+package's `meta.mainProgram`, which only locates the executable; a helper is
+linked under its own `meta.mainProgram`. A package whose `meta.mainProgram` is
+missing, empty, `.`, `..` or contains `/` (for a helper too), a Nix path
+value, a string (relative or absolute) or any other type fails the build
+naming the option.
 
 The lock file's commit for the input (its `rev`) is the Project's Pin. There
 is no State root setting. An option that is missing, misspelled or of the
@@ -610,14 +625,20 @@ spindrift's `mkHarness`:
 - Katabatic's own spindrift and nixpkgs build every host program, so a
   Consumer's overlays and package set never reach one. The Consumer's nixpkgs
   builds only the Box.
-- The Project's launcher is a wrapper that puts `bwrap`, `pasta` and a
-  `sh` from Katabatic's nixpkgs ahead of the host's `PATH`, so a `bwrap` the
-  host happens to have is not the one that runs. The `sh` is there because
-  the launcher's `pasta` runs `sh` by bare name; its directory holds only
-  `sh`, so no other tool comes with it. This holds unless a `harness.env`
-  in the launcher's working directory resets `PATH`: spindrift's wrapper
-  sources it with every assignment exported. Do not run the launcher from a
-  directory someone else controls, such as a Consumer checkout.
+- The Project's launcher is a wrapper that puts the declared bwrap program
+  and helper programs ahead of the host's `PATH`, in that order, so a `bwrap`
+  the host happens to have is not the one that runs. By default these are
+  `bwrap`, `pasta` and a `sh` from Katabatic's nixpkgs; the `sh` is there
+  because the launcher's `pasta` runs `sh` by bare name. Each program reaches
+  the search path through a directory in Katabatic's build,
+  `katabatic-program-<name>`, that holds only that program, so no other tool
+  of its package comes with it. The bwrap program is linked there as `bwrap`
+  and the Nix program as `nix`, whatever the package's `meta.mainProgram`; a
+  helper is linked under its own `meta.mainProgram`. The Nix program reaches
+  no launcher's search path. This holds unless a `harness.env` in the
+  launcher's working directory resets `PATH`: spindrift's wrapper sources it
+  with every assignment exported. Do not run the launcher from a directory
+  someone else controls, such as a Consumer checkout.
 - The Runtime is the Configuration's. The Consumer's own choice is ignored.
 - The harness revision is the Consumer's commit, so the launcher reports it
   from `--version`.
@@ -660,6 +681,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `host.checkInterval`                 | the `checkInterval` option, in whole seconds   |
 | `host.child.*`                       | the `child` options, in whole seconds |
 | `host.gitConfig`                     | the store path of the git configuration the result's `gitconfig` links to |
+| `host.nixProgram`                    | the `nixProgram` option's entry, in a directory that holds `nix` only |
 | `spindriftVersion`                   | the version of Katabatic's pinned spindrift    |
 | `katabatic`                          | the store path of the program itself, not the result's wrapper |
 | `host.secretsFile`                   | the `secretsFile` option; absent when it is `null` |
@@ -668,8 +690,8 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.pin`                | the Consumer flake's commit                    |
 | `projects.<name>.driver`             | the Consumer flake's default Driver            |
 | `projects.<name>.runtime`            | the `runtime` option                           |
-| `projects.<name>.runtimeProgram`     | the store path of the `bwrap` the launcher puts on `PATH` |
-| `projects.<name>.helperPrograms`     | the store paths of the other programs it puts there (`pasta`, `sh`) |
+| `projects.<name>.runtimeProgram`     | the entry of the declared bwrap program's directory, which the launcher puts on `PATH` |
+| `projects.<name>.helperPrograms`     | the entries of the declared helper programs' directories it puts there, in order (`pasta`, `sh` by default) |
 | `projects.<name>.launcher`           | the store path of the launcher                 |
 | `projects.<name>.spindriftVersion`   | the same version as the top-level field        |
 | `projects.<name>.settings`           | the harness's resolved settings, read from its own run input rather than derived again; secret-marked settings are withheld |
@@ -708,15 +730,16 @@ and a value of the wrong type. It also refuses what starting a launcher would
 refuse later: a Project name that is not a single safe path component, a
 `launcher` that is not an absolute path, a `katabatic`, `runtimeProgram` or
 `helperPrograms` entry that is not an absolute path to a file in a directory
-without `:`, a credential name that is empty, malformed or shadows the
-base, and a `host.secretsFile` or `host.gitConfig` that is not an absolute
-path. The reader hands out the host Secrets file as a path, the host timings
-as plain values, the durations as `Duration`s and the Backing off threshold
-and Box build concurrency as counts. Running a build, below, uses the Pool
-size, the probe interval and time limit, `child.turnBound`, `child.abortWait`,
-`secretsFile` and each Project's enabled flag; the other timings, the Box
-build settings, the Runtime check time limit and `checkInterval` are not used
-yet.
+without `:`, a `host.nixProgram` that is not an absolute path (the same rule
+as the Runtime program), a credential name that is empty, malformed or shadows
+the base, and a `host.secretsFile` or `host.gitConfig` that is not an absolute
+path. The reader hands out the host Secrets file and the Nix program
+(`nix_program`) as paths, the host timings as plain values, the durations as
+`Duration`s and the Backing off threshold and Box build concurrency as counts.
+Running a build, below, uses the Pool size, the probe interval and time limit,
+`child.turnBound`, `child.abortWait`, `secretsFile` and each Project's enabled
+flag; the other timings, the Box build settings, the Runtime check time limit
+and `checkInterval` are not used yet.
 
 ### Running a build
 
@@ -815,10 +838,19 @@ overlay, that the Runtime comes from the Configuration, that the revision is
 the Consumer's commit, that no Box is built, and that a Project name with
 spaces or shell syntax reaches the result verbatim. It runs the launcher
 with a hostile `PATH` and checks that `bwrap`, `pasta` and `sh` still come
-from Katabatic, and that the shell step `pasta` runs, given only the `PATH`
-the launcher builds, starts and finds `bwrap`; that check makes `pasta`'s
-exec itself, since `pasta` cannot run in the Nix sandbox. It checks that
-each options error above names what to fix, that unusable Project names fail,
+from Katabatic by default, and that the shell step `pasta` runs, given only
+the `PATH` the launcher builds, starts and finds `bwrap`; that check makes
+`pasta`'s exec itself, since `pasta` cannot run in the Nix sandbox. It checks
+that a declared bwrap program, helper list and Nix program reach the
+description, each alone in its directory under its expected name: `bwrap` and
+`nix` for those two, the helper's own `meta.mainProgram` for a helper
+(`declared-programs-in-description`). It checks that a package with no
+`meta.mainProgram`, a helper whose `meta.mainProgram` is not a plain file
+name, a Nix path value, a string or a mistyped value fails naming the option
+(`bwrap-program-*`, `bwrap-helper-*`, `nix-program-*`). It checks that none
+of the three can be set on a Project entry (`bwrap-program-set-on-a-project`,
+`bwrap-helpers-set-on-a-project`, `nix-program-set-on-a-project`). It checks
+that each options error above names what to fix, that unusable Project names fail,
 that the host timing and limit settings' defaults reach the description, that
 changing one leaves the others at their defaults, and that a mistyped, zero or
 negative value, or one set on a Project entry, fails naming the setting, that a
