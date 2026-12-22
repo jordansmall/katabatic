@@ -74,6 +74,8 @@
           spindrift = {
             forge.repoSlug = "jordansmall/katabatic";
             git.merge.policy = "immediate";
+            # Baked into settings, so harness.env cannot raise it.
+            dispatch.maxParallel = 8;
             infra.runtime = "bwrap";
             infra.image.packages = toolchain;
             # The Box enters `ci`, not `default`: `default` carries the
