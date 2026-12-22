@@ -799,6 +799,30 @@ let
       ];
       once = [ "Ways through" ];
     };
+    # Hand-written: spindrift's own module never publishes a malformed version.
+    consumer-export-malformed-version = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "0";
+              defaultDriver = "claude";
+              drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; };
+            };
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "spindriftVersion"
+        "'0'"
+        "not a spindrift version"
+        "fix the Consumer flake and move its Pin"
+      ];
+      once = [ "Ways through" ];
+    };
     # Hand-written: spindrift's own module only publishes its own version.
     consumer-spindrift-older-series = {
       configuration = ''
