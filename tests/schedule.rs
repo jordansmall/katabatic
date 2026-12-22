@@ -2452,6 +2452,36 @@ fn a_stranded_claim_is_taken_up_only_on_a_project_whose_forge_has_pull_requests(
     assert!(!recover("beta"));
 }
 
+#[test]
+fn a_project_whose_forge_has_no_pull_requests_starts_no_recover_child_whatever_recover_demand_it_reads()
+ {
+    let (mut core, _) = core_at(
+        config(
+            3,
+            vec![ProjectConfig {
+                has_pull_requests: false,
+                ..project("alpha")
+            }],
+        ),
+        secs(0),
+    );
+
+    let first = core.handle(Event::Reading {
+        project: "alpha".into(),
+        at: secs(1),
+        seen: secs(1),
+        demand: Demand {
+            recover: 2,
+            research: 0,
+            work: 2,
+        },
+        in_progress: BTreeMap::from([(Kind::Work, stranded_group(&["5"]))]),
+    });
+    let actions = claiming_each(&mut core, first, secs(2));
+
+    assert_eq!(kinds(&actions), vec![Kind::Work, Kind::Work]);
+}
+
 fn stranded_group(issues: &[&str]) -> InProgress {
     InProgress {
         stranded: issues.iter().map(|i| i.to_string()).collect(),

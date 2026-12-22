@@ -1825,6 +1825,8 @@ impl Core {
     /// Recover first, then research, each only while no Child of that kind
     /// runs for the Project; otherwise work. `None` when no kind has Demand left.
     /// A Trial Child never recovers: it is there to show whether new work succeeds.
+    /// A Project whose Code Forge has no pull requests never recovers: the
+    /// operator relabels its Stranded claims.
     fn next_kind(&self, project: &str, recover: bool) -> Option<Kind> {
         let running = |kind| {
             self.children
@@ -1836,7 +1838,12 @@ impl Core {
                 .get(project)
                 .is_some_and(|state| state.spent.contains_key(&kind))
         };
+        let has_pull_requests = self
+            .projects
+            .get(project)
+            .is_some_and(|state| state.has_pull_requests);
         if recover
+            && has_pull_requests
             && !spent(Kind::Recover)
             && !running(Kind::Recover)
             && self.remaining(project, Kind::Recover) > 0
