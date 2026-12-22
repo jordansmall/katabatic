@@ -271,9 +271,9 @@ pub struct Handoff {
 
 /// Runs the program on `description` until it is asked to stop and its Children have ended. A
 /// start without a `handoff` takes the State root lock and settles what a dead program left; one
-/// with it already holds the lock, and no Child is left. `build` is the build this program runs
-/// from, as `main` resolved and checked it: the Applied-build link is not read again for it, since
-/// it may have moved since.
+/// with it already holds the lock and supervises the Children it was handed. `build` is the build
+/// this program runs from, as `main` resolved and checked it: the Applied-build link is not read
+/// again for it, since it may have moved since.
 pub fn run(
     description: &Description,
     state_root: PathBuf,
@@ -770,7 +770,7 @@ impl Edge {
     }
 
     /// Whether nothing of this build is left to wait for: no Child holds the starting turn, no
-    /// leftover is held, and no probe or sweep runs. Running Children cross the replacement.
+    /// leftover is held, no probe or sweep runs, and every running Child has a record to cross by.
     /// Gives the build the link named when waiting began.
     fn ready_to_replace(&self, core: &Core) -> Option<&Path> {
         let ready = !self.stopping
