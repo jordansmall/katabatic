@@ -205,7 +205,10 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
         tx,
     )
     .unwrap();
-    let report = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let report = rx
+        .iter()
+        .find(|report| !matches!(report, launch::Report::StateDirectory { .. }))
+        .unwrap();
     let record: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
 
     assert_eq!(

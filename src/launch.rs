@@ -2,19 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::schedule::StateDirectory;
 use crate::secrets::{self, FileProblem, Secrets};
 
 /// Katabatic's own state-directory files are named `katabatic-*`, apart from `.spindrift/`.
@@ -92,6 +93,12 @@ pub enum Report {
         project: String,
         missing: Vec<Vec<String>>,
         files: Vec<(PathBuf, FileProblem)>,
+    },
+    /// What the start found or did about the state directory; sent before the launcher is
+    /// spawned, so it precedes `Exited` and `TimedOut`.
+    StateDirectory {
+        project: String,
+        directory: StateDirectory,
     },
 }
 
@@ -194,7 +201,11 @@ pub fn start(
         }
     };
     let env = launcher_env(host, project, &run, credentials)?;
-    let state_dir = ensure_state_dir(host, &project.name)?;
+    let (state_dir, directory) = ensure_state_dir(host, &project.name)?;
+    let _ = reports.send(Report::StateDirectory {
+        project: project.name.clone(),
+        directory,
+    });
     let output_path = run.output.as_ref().map(|name| state_dir.join(name));
     let (stdout, stderr) = match &output_path {
         Some(path) => {
@@ -528,28 +539,49 @@ pub fn state_dir(host: &Host, name: &str) -> PathBuf {
 
 /// Creates the state directory on first need and stamps it. A directory that
 /// already exists is left alone, stamp or not: an unstamped existing directory
-/// is how lost history stays distinguishable from a fresh start.
-fn ensure_state_dir(host: &Host, name: &str) -> io::Result<PathBuf> {
+/// is how lost history stays distinguishable from a fresh start. Returns the
+/// directory and what was found or done.
+fn ensure_state_dir(host: &Host, name: &str) -> io::Result<(PathBuf, StateDirectory)> {
     let dir = state_dir(host, name);
     fs::create_dir_all(dir.parent().expect("a state directory has a parent"))?;
-    match fs::create_dir(&dir) {
+    let found = match fs::create_dir(&dir) {
         Ok(()) => {
+            let stamped_at_unix = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
             let stamp = Stamp {
                 created_by: "katabatic",
-                created_at_unix: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs()),
+                created_at_unix: stamped_at_unix,
             };
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(dir.join(STAMP_FILE))?;
             file.write_all(&serde_json::to_vec(&stamp)?)?;
+            StateDirectory::Created { stamped_at_unix }
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => read_stamp(&dir),
         Err(e) => return Err(e),
+    };
+    Ok((dir, found))
+}
+
+/// An unreadable, oversized or unparseable stamp counts as none: the history's start is unknown.
+fn read_stamp(dir: &Path) -> StateDirectory {
+    #[derive(Deserialize)]
+    struct Stamped {
+        created_at_unix: u64,
     }
-    Ok(dir)
+    // Far past any real stamp; a longer file is cut short here and so fails to parse.
+    const LIMIT: u64 = 4096;
+    let mut bytes = Vec::new();
+    File::open(dir.join(STAMP_FILE))
+        .and_then(|file| file.take(LIMIT).read_to_end(&mut bytes))
+        .ok()
+        .and_then(|_| serde_json::from_slice::<Stamped>(&bytes).ok())
+        .map_or(StateDirectory::Unstamped, |stamp| StateDirectory::Stamped {
+            at_unix: stamp.created_at_unix,
+        })
 }
 
 /// A pipe for a launcher's report records: the read end for the caller, the

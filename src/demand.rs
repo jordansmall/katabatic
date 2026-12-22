@@ -229,8 +229,11 @@ impl Prober {
             tx,
         )?;
         thread::spawn(move || {
-            if let Ok(report) = rx.recv() {
-                let reading = reading_for(report, path);
+            // The state directory report arrives first; only a final report ends the probe.
+            let reading = rx
+                .iter()
+                .find_map(|report| reading_for(report, path.clone()));
+            if let Some(reading) = reading {
                 // Before the send, so a core that re-probes on a reading is never refused.
                 drop(in_flight);
                 let _ = readings.send(reading);
@@ -240,7 +243,8 @@ impl Prober {
     }
 }
 
-fn reading_for(report: Report, path: PathBuf) -> Reading {
+/// `None` for a report that is not the probe's answer.
+fn reading_for(report: Report, path: PathBuf) -> Option<Reading> {
     let (project, code, signal) = match report {
         Report::Exited {
             project,
@@ -251,28 +255,29 @@ fn reading_for(report: Report, path: PathBuf) -> Reading {
             project,
             time_limit,
         } => {
-            return Reading::CouldNotAsk {
+            return Some(Reading::CouldNotAsk {
                 project,
                 cause: Cause::TimedOut { time_limit },
                 output: Some(path),
-            };
+            });
         }
         Report::Held {
             project,
             missing,
             files,
         } => {
-            return Reading::CouldNotAsk {
+            return Some(Reading::CouldNotAsk {
                 project,
                 cause: Cause::Held { missing, files },
                 output: None,
-            };
+            });
         }
+        Report::StateDirectory { .. } => return None,
     };
     let record = fs::read_to_string(&path)
         .ok()
         .and_then(|text| decode(&text));
-    match record {
+    Some(match record {
         Some(Record {
             v: 1,
             kinds: Some(kinds),
@@ -324,7 +329,7 @@ fn reading_for(report: Report, path: PathBuf) -> Reading {
             },
             output: Some(path),
         },
-    }
+    })
 }
 
 /// Stdout and stderr share one file, so the record is the last line that parses as one.

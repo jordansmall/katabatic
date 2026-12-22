@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::demand::{BlockerState, Cause, Held, LauncherError, Probe, Prober, Reading};
-use katabatic::launch::{Host, Project, Run, start, state_dir};
+use katabatic::launch::{Host, Project, Report, Run, start, state_dir};
 use katabatic::schedule::{InProgress, Kind};
 use serde_json::Value;
 
@@ -380,7 +380,9 @@ fn the_launcher_is_asked_to_demand_in_the_state_dir_with_a_childs_environment() 
         tx,
     )
     .unwrap();
-    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    rx.iter()
+        .find(|report| !matches!(report, Report::StateDirectory { .. }))
+        .unwrap();
     let child = read_record(&fx);
 
     assert_eq!(
