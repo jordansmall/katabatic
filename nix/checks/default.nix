@@ -1801,6 +1801,12 @@ in
     touch $out
   '';
 
+  katabatic-license-is-mit =
+    assert
+      self.packages.${system}.katabatic.meta.license.spdxId == "MIT"
+      || throw "the flake's katabatic package does not report MIT as its license";
+    pkgs.runCommand "katabatic-license-is-mit" { } "touch $out";
+
   ci-docs-only = pkgs.runCommand "ci-docs-only" { nativeBuildInputs = [ pkgs.git ]; } ''
     status=0
     expect() {

@@ -77,6 +77,8 @@
             }
           );
 
+          packages.katabatic = import ./nix/configuration/package.nix { inherit pkgs crate; };
+
           # nixfmt-tree walks the tree when given no paths; spindrift's plain
           # nixfmt would read stdin under a bare `nix fmt`.
           formatter = pkgs.lib.mkForce pkgs.nixfmt-tree;

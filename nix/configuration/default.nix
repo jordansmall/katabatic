@@ -113,18 +113,7 @@ let
   spindriftVersion =
     (builtins.fromJSON (builtins.readFile "${spindrift}/.release-please-manifest.json")).".";
 
-  # Built from Katabatic's own nixpkgs, so the program that runs unconfined on
-  # the host is never one a Consumer chose. `crate` is passed in rather than
-  # reached for with `../..`, so this directory evaluates without the repo
-  # around it (the eval-failure checks copy only this directory).
-  katabatic = pkgs.rustPlatform.buildRustPackage {
-    pname = "katabatic";
-    version = (lib.importTOML "${crate}/Cargo.toml").package.version;
-    src = crate;
-    cargoLock.lockFile = "${crate}/Cargo.lock";
-    # The tests need the stand-in example; CI's cargo job runs them.
-    doCheck = false;
-  };
+  katabatic = import ./package.nix { inherit pkgs crate; };
 
   # spindrift's own scope derivation and tables, so no tracker is special-cased
   # here. mkHarness computes the scope but does not export it, and a name no
