@@ -1538,9 +1538,11 @@ starts no process and never touches the State root or what is Applied. With no
 arguments or any other arguments it prints
 `usage: katabatic --description <path>`, with a second line for
 `katabatic --description <path> run [--state-root <dir>]` (see Running a build),
-a third for `katabatic status [--json] --state-root <dir>` (see The status
-command) and a fourth for `katabatic apply <build> [--state-root <dir>]` (see
-Apply), and exits 2; `--state-root` without `run` is such a usage error. When
+a third for `katabatic --description <path> check --state-root <dir>` (see The
+check command), a fourth for `katabatic status [--json] --state-root <dir>` (see
+The status command) and a fifth for `katabatic apply <build> [--state-root
+<dir>]` (see Apply), and exits 2; `--state-root` without `run` or `check` is
+such a usage error. When
 it cannot read the description it exits 1 with
 
 ```
@@ -1831,19 +1833,25 @@ prints the usage and exits 2. Every refusal below exits 1.
 
 - A `<build>` that is not a directory holding a `description.json` is refused
   with `katabatic: <build> holds no build description (description.json)`.
-- The self-check runs `<build>/bin/katabatic` with no arguments, the read-only
-  form of the description reader: it reads the description, takes no lock,
-  starts no launcher, touches no Issue Tracker and writes nothing. A failure
-  exits 1 with
+- The self-check runs `<build>/bin/katabatic check --state-root <root>` (see
+  The check command): the new build's program reads the description and then
+  every Child record under the State root with its own reader, so a build that
+  could not read what a Katabatic has left is not made Applied. It takes no
+  lock, starts no launcher, touches no Issue Tracker and writes nothing. A
+  failure exits 1 with one line per problem:
 
   ```
-  katabatic: <build> failed its self-check (<exit status>): <reason>
+  katabatic: <build> failed its self-check (<exit status>): <problem>
   ```
 
-  where `<reason>` is what the build printed, less its own `katabatic: `
-  prefix. Nothing is created or changed, and a running Katabatic carries on.
-  A missing Secrets file does not fail it, since the description only names
-  the file. Reading Child records is not part of it yet.
+  where `<problem>` is a line the build printed, less its own `katabatic: `
+  prefix. Nothing is created or changed, the link stays as it was, and a
+  running Katabatic carries on. A missing Secrets file does not fail it, since
+  the description only names the file.
+- A change to the Child record that a new build cannot read therefore refuses
+  an Apply only while such a Child exists, running or with its record left by
+  a death. The way through is to stop Katabatic with a drain and Apply once no
+  Child is left.
 - With the build already Applied, it prints
   `<build> is already the Applied build at <root>: nothing changed` and exits
   0. Apply leaves the link alone, but a build in the store is still registered
@@ -1889,7 +1897,9 @@ Going back is Applying an earlier build: `katabatic apply <earlier build>`.
 Katabatic keeps no list of earlier builds, and the garbage-collector root
 covers only the Applied build, so Nix may collect the others. An earlier build
 that Nix has collected is built again from the Configuration flake's history
-first; Apply then takes the new path like any other.
+first; Apply then takes the new path like any other. A build from before The
+check command answers the self-check with its usage message, so Apply refuses
+it.
 
 #### The State root lock
 
@@ -1918,7 +1928,8 @@ of each running Child, for a later Katabatic to find.
   `<launcher pid>-<launcher start time>-<Child id>.json`, since Child ids
   restart at 1 in every Katabatic. It is written beside the target and renamed
   into place, so a reader sees the old record or the new one, never a part. A
-  file that cannot be read is reported on stderr and skipped.
+  file that cannot be read is reported on stderr and skipped, and so is a
+  `children/` that exists but cannot be listed.
 - It is written when the Child starts (none is written if its launcher is
   already gone) and written again at the claim, with `claimed` and `issue`
   set. A write that fails is reported on stderr and the Child goes on.
@@ -1928,6 +1939,9 @@ of each running Child, for a later Katabatic to find.
   since the Unix epoch), whether the claim is made and the issue, the Child
   log, the Pin, the spindrift version and the Configuration revision (absent
   for a dirty tree).
+- Apply's self-check reads every record with the new build's reader (see The
+  check command), so a change to what a record holds refuses an Apply only
+  while a Child's record exists.
 - It is removed once the Child's end is handled, a Held end included. A Child
   that did not stop within the abort wait keeps its record, since it may still
   be running.
@@ -1936,7 +1950,8 @@ of each running Child, for a later Katabatic to find.
 
 After the lock is taken and before the scheduling core is built (so before
 anything is started, a probe included), the edge reads every Child record and
-deals with each:
+deals with each (one it cannot read is reported and skipped; Apply's self-check
+refuses a build that could not read it):
 
 - A launcher that is gone, a zombie, or a process id since taken by another
   process (its start time differs): the record is removed, with
@@ -1954,6 +1969,29 @@ deals with each:
 - A stop signal that arrives during the wait is handled once the wait ends.
 - A claim such a Child left stranded is taken up by a recover Child, through
   the ordinary probe (see "Stranded claims"). A Child is not re-adopted.
+
+#### The check command
+
+`katabatic --description <path> check --state-root <dir>` is what Apply's
+self-check runs. It reads the description as in The description reader and then
+every Child record under `<dir>/children/`, whether or not a Katabatic is
+running, so records left by a death are read too. It takes no lock, starts no
+launcher, touches no Issue Tracker and writes nothing, not even the State root.
+It exits 0 printing nothing, or 1 with one `katabatic: ...` line per problem:
+the description's error as above, then
+`katabatic: cannot list the Child records in <dir>/children: <error>` when that
+directory exists but cannot be listed, or for each record it cannot read
+
+```
+katabatic: cannot read the record of Child <id> of Project <project> (<file>): <error>
+```
+
+with `Child <id>, whose Project is unknown` in place of
+`Child <id> of Project <project>` when the file cannot be read, is not JSON, or
+holds no `project` string. The Project is printed with control characters
+escaped, so each problem stays on one line.
+Unlike the start, which reports a record it cannot read and skips it, the check
+counts each as a failure.
 
 #### The status command
 
