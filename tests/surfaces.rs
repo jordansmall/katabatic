@@ -519,6 +519,7 @@ fn sample_status() -> Status {
                 pin: s(pin),
                 spindrift_version: s("1.4.2"),
                 configuration_revision: some(revision),
+                waiting: None,
             },
             ChildStatus {
                 child: 8,
@@ -531,6 +532,7 @@ fn sample_status() -> Status {
                 pin: s(pin),
                 spindrift_version: s("1.4.2"),
                 configuration_revision: some(revision),
+                waiting: None,
             },
         ],
         leftovers: vec![LeftoverStatus {

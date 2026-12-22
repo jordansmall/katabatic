@@ -112,6 +112,16 @@ pub struct ChildStatus {
     pub pin: String,
     pub spindrift_version: String,
     pub configuration_revision: Option<String>,
+    /// `None` unless the Child is Waiting out a limit of its Model account.
+    pub waiting: Option<WaitingStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingStatus {
+    /// The reset time the Child reported, as it reported it and for display only; `None` when it
+    /// reported none.
+    pub reset: Option<String>,
 }
 
 /// A Child left by a dead Katabatic that was still alive after the abort wait at start. It holds

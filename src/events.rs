@@ -284,6 +284,18 @@ pub enum Event {
         from: u64,
         to: u64,
     },
+    /// A Child began Waiting out a limit of this Model account, which had none waiting before.
+    /// Every Project on the account is Held until `model-account-released`.
+    ModelAccountLimited {
+        /// The name the description gives the account; absent for the host's own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
+    /// The last Child waiting out a limit of this Model account stopped waiting or ended.
+    ModelAccountReleased {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
     BackingOff {
         project: String,
     },
@@ -402,6 +414,7 @@ pub enum HeldCause {
         stamped_at: Option<String>,
     },
     Box,
+    ModelAccount,
 }
 
 /// What ended a hold, written as the `cause` key followed by that cause's own fields.

@@ -15,7 +15,8 @@
         "project": "demo",
         "slot": 0,
         "spindriftVersion": "1.4.2",
-        "started": "2026-01-02T03:04:03Z"
+        "started": "2026-01-02T03:04:03Z",
+        "waiting": null
       },
       {
         "child": 8,
@@ -27,7 +28,8 @@
         "project": "demo",
         "slot": 1,
         "spindriftVersion": "1.4.2",
-        "started": "2026-01-02T03:00:00Z"
+        "started": "2026-01-02T03:00:00Z",
+        "waiting": null
       }
     ],
     "katabatic": {

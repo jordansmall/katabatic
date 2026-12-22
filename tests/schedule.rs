@@ -6324,6 +6324,7 @@ fn handed(id: u64, project: &str, kind: Kind, slot: usize, claimed: bool) -> Han
         claimed,
         issue: None,
         waiting: false,
+        account: None,
     }
 }
 
@@ -9292,6 +9293,7 @@ fn a_core_created_with_a_waiting_child_treats_its_account_as_limited_at_once() {
         vec![Handed {
             claimed: true,
             waiting: true,
+            account: work_account(),
             ..handed(7, "alpha", Kind::Work, 0, true)
         }],
     );
@@ -9362,6 +9364,7 @@ fn one_event_is_asked_for_when_the_account_is_limited_and_one_when_it_is_release
 fn a_core_created_with_a_waiting_child_asks_for_the_limited_event_once() {
     let waiting_child = |id, slot| Handed {
         waiting: true,
+        account: work_account(),
         ..handed(id, "alpha", Kind::Work, slot, true)
     };
     let (_, actions) = core_handed(
@@ -9428,4 +9431,37 @@ fn the_status_lists_each_waiting_child_with_its_reset_and_holds_every_project_on
             reset: Some("2026-12-22T15:00:00Z".into())
         }]
     );
+}
+
+#[test]
+fn a_handed_waiting_child_limits_the_account_it_started_under_not_its_projects_new_one() {
+    let (mut core, actions) = core_handed(
+        config(
+            4,
+            vec![
+                on_account("alpha", "team-b"),
+                on_account("beta", "team-a"),
+                on_account("gamma", "team-b"),
+            ],
+        ),
+        secs(10),
+        vec![Handed {
+            waiting: true,
+            account: Some("team-a".to_string()),
+            ..handed(7, "alpha", Kind::Work, 0, true)
+        }],
+    );
+
+    assert_eq!(
+        account_records(&actions),
+        vec![Record::ModelAccountLimited {
+            account: Some("team-a".to_string())
+        }]
+    );
+
+    let beta = core.handle(reading("beta", secs(11), 1));
+    let gamma = core.handle(reading("gamma", secs(12), 1));
+
+    assert_eq!(starts(&beta), vec![]);
+    assert_eq!(starts(&gamma).len(), 1);
 }

@@ -608,6 +608,7 @@ fn a_child_released_while_waiting_reports_the_waits_end_after_its_crossing_is_wr
         log: released.child_log.clone(),
         pin: String::new(),
         spindrift_version: String::new(),
+        model_account: None,
         configuration_revision: None,
         crossing: Some(Box::new(child_record::Crossing::of(
             &released,
