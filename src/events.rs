@@ -301,6 +301,17 @@ pub enum Event {
     ProbeRecovered {
         project: String,
     },
+    /// The first failed sweep after a successful one, or after the program started.
+    SweepFailed {
+        project: String,
+        /// The kept output file; none when the sweep never ran, as with missing credentials.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
+    /// The first successful sweep after a failed one.
+    SweepRecovered {
+        project: String,
+    },
     /// The first request to stop.
     Stopping,
     /// The Applied-build link names a build other than the running one, so the program starts

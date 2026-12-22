@@ -167,6 +167,8 @@ struct Edge {
     /// Projects whose probe failed with no answer since. Only an answer clears this, so a refusal
     /// in the middle of a failing period neither ends it nor starts another.
     failing: HashSet<String>,
+    /// Projects whose latest sweep failed, so only a change in how sweeps go is reported.
+    sweep_failing: HashSet<String>,
     /// Projects whose latest probe was refused for the rate limit.
     refused: HashSet<String>,
     /// Each Project's latest counts as (research, work, recover), absent before the first reading.
@@ -401,6 +403,7 @@ pub fn run(
         takes_up: HashMap::new(),
         probe_began: HashMap::new(),
         failing: HashSet::new(),
+        sweep_failing: HashSet::new(),
         refused: HashSet::new(),
         demand: HashMap::new(),
         blockers: HashMap::new(),
@@ -878,8 +881,26 @@ impl Edge {
                     Event::ChildEnded { child, at },
                 ]
             }
-            Input::Swept(Swept::Swept { project, .. }) => vec![Event::Swept { project, at }],
-            Input::Swept(Swept::Failed { project, .. }) | Input::SweepNotStarted(project) => {
+            Input::Swept(Swept::Swept { project, .. }) => {
+                if self.sweep_failing.remove(&project) {
+                    self.emit(&events::Event::SweepRecovered {
+                        project: project.clone(),
+                    });
+                }
+                vec![Event::Swept { project, at }]
+            }
+            Input::Swept(Swept::Failed {
+                project, output, ..
+            }) => {
+                if self.sweep_failing.insert(project.clone()) {
+                    self.emit(&sweep_failed_event(&project, output.as_deref()));
+                }
+                vec![Event::SweepFailed { project, at }]
+            }
+            Input::SweepNotStarted(project) => {
+                if self.sweep_failing.insert(project.clone()) {
+                    self.emit(&sweep_failed_event(&project, None));
+                }
                 vec![Event::SweepFailed { project, at }]
             }
             Input::BoxBuilt(built) => vec![self.box_built(built, at)],
@@ -2660,6 +2681,13 @@ fn probe_failed_event(project: &str, cause: &Cause, output: Option<&Path>) -> ev
     }
 }
 
+fn sweep_failed_event(project: &str, output: Option<&Path>) -> events::Event {
+    events::Event::SweepFailed {
+        project: project.into(),
+        output: output.map(absolute_text),
+    }
+}
+
 fn probe_rate_limited_event(
     project: &str,
     reset: Option<SystemTime>,
@@ -3240,6 +3268,17 @@ mod tests {
         assert_eq!(
             json_of(&event),
             r#"{"event":"probe-failed","project":"demo","cause":"exited","signal":9,"output":"/state/demo/probe.log"}"#
+        );
+    }
+
+    #[test]
+    fn a_failed_sweep_names_the_project_and_the_kept_output() {
+        assert_eq!(
+            json_of(&sweep_failed_event(
+                "demo",
+                Some(Path::new("/state/demo/katabatic-late-merge-sweep-1-0.log"))
+            )),
+            r#"{"event":"sweep-failed","project":"demo","output":"/state/demo/katabatic-late-merge-sweep-1-0.log"}"#
         );
     }
 
