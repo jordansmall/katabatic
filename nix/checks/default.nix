@@ -107,6 +107,11 @@ let
         checkInterval = 303;
         appliedBuild.checkInterval = 3;
         appliedBuild.applyWait = 305;
+        logRemoval = {
+          enable = true;
+          days = 7;
+        };
+        eventsRemoval.days = 121;
         secretsFile = "/run/secrets/katabatic.env";
         extraVars = {
           HTTPS_PROXY = "http://proxy.internal:3128";
@@ -425,6 +430,32 @@ let
       '';
       expect = [
         "projects.demo.nixProgram"
+        "does not exist"
+      ];
+    };
+    logRemoval-set-on-a-project = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; logRemoval.enable = true; };
+        }
+      '';
+      expect = [
+        "projects.demo.logRemoval"
+        "does not exist"
+      ];
+    };
+    eventsRemoval-set-on-a-project = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; eventsRemoval.enable = true; };
+        }
+      '';
+      expect = [
+        "projects.demo.eventsRemoval"
         "does not exist"
       ];
     };
@@ -1406,6 +1437,51 @@ let
       ];
     };
   }
+  # Both removal settings: a mistyped switch, and a zero, negative or
+  # mistyped number of days, are refused naming the setting.
+  // builtins.listToAttrs (
+    builtins.concatMap
+      (
+        setting:
+        map
+          (case: {
+            name = "${setting}-${case.name}";
+            value = {
+              configuration = ''{ pool.size = 2; runtime = "bwrap"; ${setting}.${case.option} = ${case.value}; }'';
+              expect = [
+                "${setting}.${case.option}"
+                "is not of type"
+              ];
+            };
+          })
+          [
+            {
+              name = "days-zero";
+              option = "days";
+              value = "0";
+            }
+            {
+              name = "days-negative";
+              option = "days";
+              value = "-1";
+            }
+            {
+              name = "days-wrong-type";
+              option = "days";
+              value = ''"60"'';
+            }
+            {
+              name = "enable-wrong-type";
+              option = "enable";
+              value = ''"yes"'';
+            }
+          ]
+      )
+      [
+        "logRemoval"
+        "eventsRemoval"
+      ]
+  )
   # One per group the Configuration forces: a bad host setting must be
   # reported even when the Consumer's own flake would throw first.
   // builtins.listToAttrs (
@@ -1442,6 +1518,8 @@ let
         "checkInterval"
         "appliedBuild.checkInterval"
         "appliedBuild.applyWait"
+        "logRemoval.days"
+        "eventsRemoval.days"
       ]
   );
 
@@ -2414,6 +2492,8 @@ in
           runtimeCheck: {timeLimit: 120},
           checkInterval: 300,
           appliedBuild: {checkInterval: 2, applyWait: 300},
+          logRemoval: {enable: false, days: 60},
+          eventsRemoval: {enable: false, days: 120},
           extraVars: {}
         }' $configuration/description.json >/dev/null || {
           echo "description.json: expected the default host settings" >&2
@@ -2575,10 +2655,41 @@ in
           runtimeCheck: {timeLimit: 120},
           checkInterval: 450,
           appliedBuild: {checkInterval: 2, applyWait: 300},
+          logRemoval: {enable: false, days: 60},
+          eventsRemoval: {enable: false, days: 120},
           extraVars: {}
         }' $tuned/description.json >/dev/null || {
           echo "description.json: expected only probe.timeLimit (90), checkInterval (450) and boxBuild.concurrency (3) changed" >&2
           jq .host $tuned/description.json >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  removal-enabled-without-days =
+    let
+      enabled =
+        (fixtures.mkConfigurationFlake {
+          inherit system;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+          hostSettings = {
+            logRemoval.enable = true;
+            eventsRemoval.enable = true;
+          };
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "removal-enabled-without-days"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit enabled;
+      }
+      ''
+        jq -e '.host | .logRemoval == {enable: true, days: 60} and .eventsRemoval == {enable: true, days: 120}' $enabled/description.json >/dev/null || {
+          echo "description.json: expected logRemoval and eventsRemoval enabled at their default ages (60 and 120 days)" >&2
+          jq .host $enabled/description.json >&2
           exit 1
         }
         touch $out

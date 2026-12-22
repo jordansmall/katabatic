@@ -89,6 +89,8 @@ let
         evaluated.config.boxBuild
         evaluated.config.runtimeCheck
         evaluated.config.checkInterval
+        evaluated.config.logRemoval
+        evaluated.config.eventsRemoval
         evaluated.config.appliedBuild
         evaluated.config.child
         evaluated.config.git
@@ -669,6 +671,8 @@ let
         boxBuild
         runtimeCheck
         checkInterval
+        logRemoval
+        eventsRemoval
         appliedBuild
         child
         ;
