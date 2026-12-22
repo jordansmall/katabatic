@@ -355,6 +355,8 @@ pub fn run(
         backing_off_threshold: u32::try_from(settings.backing_off_threshold).unwrap_or(u32::MAX),
         backing_off_first_wait: settings.backing_off_first_wait,
         sweep_interval: settings.late_merge_sweep_interval,
+        check_interval: settings.check_interval,
+        box_builds: usize::try_from(settings.box_build_concurrency).unwrap_or(usize::MAX),
         projects: description
             .projects
             .iter()
@@ -1103,6 +1105,8 @@ impl Edge {
                     slot,
                 } => self.start_child(child, &project, kind, slot),
                 Action::Probe { project } => self.probe(&project),
+                // The edge does not yet carry out a Box build.
+                Action::BuildBox { .. } => {}
                 Action::Sweep { project } => self.sweep(&project),
                 Action::SetTimer { timer, at } => self.set_timer(timer, at),
             }
@@ -1540,7 +1544,9 @@ impl Edge {
             }
             Record::ForeignClaimHeld { .. }
             | Record::ForeignClaimsChanged { .. }
-            | Record::ForeignClaimEnded { .. } => {}
+            | Record::ForeignClaimEnded { .. }
+            | Record::BoxHeld { .. }
+            | Record::BoxHoldEnded { .. } => {}
             Record::BackingOff { project } => self.emit(&events::Event::BackingOff {
                 project: project.clone(),
             }),

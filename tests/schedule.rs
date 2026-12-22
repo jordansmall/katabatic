@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use katabatic::schedule::{
-    Action, ChildId, Config, Core, Demand, Ending, Event, ForeignClaim, ForeignClaimHistory,
-    Handed, InProgress, Kind, ProjectConfig, ProjectStatus, Record, RecoverOutcome, Source,
-    StateDirectory, Timer,
+    Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Ending, Event, ForeignClaim,
+    ForeignClaimHistory, Handed, InProgress, Kind, ProjectConfig, ProjectStatus, Record,
+    RecoverOutcome, Source, StateDirectory, Timer,
 };
 
 struct Fixed(u32);
@@ -24,11 +24,54 @@ fn core_drawing(
     at: Duration,
     source: impl Source + 'static,
 ) -> (Core, Vec<Action>) {
-    Core::new(config, at, Box::new(source), Vec::new())
+    built(Core::new(config, at, Box::new(source), Vec::new()), at)
 }
 
 fn core_handed(config: Config, at: Duration, handed: Vec<Handed>) -> (Core, Vec<Action>) {
-    Core::new(config, at, Box::new(Fixed(0)), handed)
+    built(Core::new(config, at, Box::new(Fixed(0)), handed), at)
+}
+
+/// Most stories are not about the Box: a started core has every Project's build pass at once,
+/// and the Box's own actions are left out of what it returned.
+fn built((mut core, first): (Core, Vec<Action>), at: Duration) -> (Core, Vec<Action>) {
+    let projects: Vec<String> = first
+        .iter()
+        .filter_map(|a| match a {
+            Action::BuildBox { project } => Some(project.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut actions: Vec<Action> = first.into_iter().filter(|a| !is_box_action(a)).collect();
+    for project in projects {
+        let released = core.handle(box_built(&project, BoxResult::Passed, at));
+        actions.extend(released.into_iter().filter(|a| !is_box_action(a)));
+    }
+    (core, actions)
+}
+
+fn is_box_action(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::BuildBox { .. }
+            | Action::WriteEvent(Record::BoxHeld { .. } | Record::BoxHoldEnded { .. })
+    )
+}
+
+/// A configuration taken in with every newly enabled Project's build passing at once.
+fn configured(core: &mut Core, config: Config, at: Duration) -> Vec<Action> {
+    let first = core.handle(Event::Configured { config, at });
+    let mut actions: Vec<Action> = first
+        .iter()
+        .filter(|a| !is_box_action(a))
+        .cloned()
+        .collect();
+    for action in &first {
+        if let Action::BuildBox { project } = action {
+            let released = core.handle(box_built(project, BoxResult::Passed, at));
+            actions.extend(released.into_iter().filter(|a| !is_box_action(a)));
+        }
+    }
+    actions
 }
 
 fn secs(n: u64) -> Duration {
@@ -55,6 +98,8 @@ fn config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
         backing_off_threshold: 3,
         backing_off_first_wait: secs(300),
         sweep_interval: secs(600),
+        check_interval: secs(900),
+        box_builds: 1,
         projects,
     }
 }
@@ -697,10 +742,11 @@ fn another_projects_reading_does_not_forget_a_child_its_own_latest_reading_preda
 fn a_project_enabled_by_a_new_configuration_is_probed() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
-    let actions = core.handle(Event::Configured {
-        config: config(2, vec![project("alpha"), project("beta")]),
-        at: secs(5),
-    });
+    let actions = configured(
+        &mut core,
+        config(2, vec![project("alpha"), project("beta")]),
+        secs(5),
+    );
 
     assert_eq!(
         actions,
@@ -854,10 +900,11 @@ fn a_reading_taken_before_the_core_started_starts_nothing() {
 fn a_project_listed_twice_in_one_configuration_is_probed_once() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
-    let actions = core.handle(Event::Configured {
-        config: config(2, vec![project("alpha"), project("beta"), project("beta")]),
-        at: secs(5),
-    });
+    let actions = configured(
+        &mut core,
+        config(2, vec![project("alpha"), project("beta"), project("beta")]),
+        secs(5),
+    );
 
     assert_eq!(
         actions,
@@ -889,8 +936,9 @@ fn a_project_listed_twice_at_start_is_probed_once() {
 fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
     let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
-    core.handle(Event::Configured {
-        config: config(
+    configured(
+        &mut core,
+        config(
             1,
             vec![
                 ProjectConfig {
@@ -903,8 +951,8 @@ fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
                 project("beta"),
             ],
         ),
-        at: secs(2),
-    });
+        secs(2),
+    );
     let full = core.handle(reading("beta", secs(3), 3));
     assert_eq!(starts(&full), vec![]);
 
@@ -1916,14 +1964,8 @@ fn a_second_project_with_demand_is_started_for_while_the_first_is_held() {
 fn a_hold_survives_the_project_being_disabled_and_enabled_again() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "credential", secs(1)));
-    core.handle(Event::Configured {
-        config: config(2, vec![disabled("alpha")]),
-        at: secs(2),
-    });
-    core.handle(Event::Configured {
-        config: config(2, vec![project("alpha")]),
-        at: secs(3),
-    });
+    configured(&mut core, config(2, vec![disabled("alpha")]), secs(2));
+    configured(&mut core, config(2, vec![project("alpha")]), secs(3));
 
     let read = core.handle(reading("alpha", secs(4), 1));
     assert_eq!(starts(&read), vec![]);
@@ -1939,10 +1981,11 @@ fn a_hold_reported_before_the_project_is_enabled_still_holds_it() {
         secs(0),
     );
     core.handle(held("gamma", "runtime", secs(1)));
-    core.handle(Event::Configured {
-        config: config(2, vec![project("alpha"), project("gamma")]),
-        at: secs(2),
-    });
+    configured(
+        &mut core,
+        config(2, vec![project("alpha"), project("gamma")]),
+        secs(2),
+    );
 
     let read = core.handle(reading("gamma", secs(3), 1));
     assert_eq!(starts(&read), vec![]);
@@ -6327,4 +6370,109 @@ fn no_sweep_is_asked_for_once_starting_has_stopped() {
     let actions = sweep_fires(&mut core, "alpha", 600);
 
     assert_eq!(sweeps(&actions), 0);
+}
+
+fn box_built(project: &str, result: BoxResult, at: Duration) -> Event {
+    Event::BoxBuilt {
+        project: project.to_string(),
+        result,
+        output: format!("{project}-build.log"),
+        at,
+    }
+}
+
+fn build_box(project: &str) -> Action {
+    Action::BuildBox {
+        project: project.to_string(),
+    }
+}
+
+/// A core as it starts, its Boxes not yet built.
+fn unbuilt(config: Config, at: Duration) -> (Core, Vec<Action>) {
+    Core::new(config, at, Box::new(Fixed(0)), Vec::new())
+}
+
+#[test]
+fn a_project_is_held_for_its_box_from_the_start_and_its_build_is_asked() {
+    let (core, actions) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+
+    assert!(actions.contains(&Action::WriteEvent(Record::BoxHeld {
+        project: "alpha".to_string()
+    })));
+    assert!(actions.contains(&build_box("alpha")));
+    assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
+}
+
+#[test]
+fn a_passing_build_releases_the_project_and_its_waiting_demand_is_acted_on() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    let held = core.handle(reading("alpha", secs(1), 1));
+    assert_eq!(starts(&held), vec![]);
+
+    let actions = core.handle(box_built("alpha", BoxResult::Passed, secs(2)));
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+    assert!(actions.contains(&Action::WriteEvent(Record::BoxHoldEnded {
+        project: "alpha".to_string(),
+        output: "alpha-build.log".to_string()
+    })));
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
+}
+
+#[test]
+fn a_failed_or_timed_out_build_leaves_the_project_held_and_records_nothing() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    core.handle(reading("alpha", secs(1), 1));
+    core.handle(reading("beta", secs(1), 1));
+
+    let failed = core.handle(box_built("alpha", BoxResult::Failed, secs(2)));
+    let timed_out = core.handle(box_built("beta", BoxResult::TimedOut, secs(2)));
+
+    assert_eq!(failed, vec![]);
+    assert_eq!(timed_out, vec![]);
+    assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
+    assert_eq!(core.status("beta").unwrap().held, vec![BOX_CAUSE]);
+}
+
+#[test]
+fn a_passing_build_leaves_a_hold_an_edge_reported_in_force() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::Held {
+        project: "alpha".to_string(),
+        cause: "operator".to_string(),
+        at: secs(1),
+    });
+    core.handle(reading("alpha", secs(1), 1));
+
+    let actions = core.handle(box_built("alpha", BoxResult::Passed, secs(2)));
+
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(core.status("alpha").unwrap().held, vec!["operator"]);
+}
+
+#[test]
+fn a_build_that_ends_for_a_project_the_core_does_not_know_does_nothing() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(box_built("gamma", BoxResult::Passed, secs(2)));
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn a_project_enabled_again_is_held_for_its_box_again() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(2),
+    });
+
+    let actions = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+
+    assert!(actions.contains(&build_box("alpha")));
+    assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
 }

@@ -32,6 +32,10 @@ pub struct Config {
     pub backing_off_first_wait: Duration,
     /// The wait between a Project's sweeps.
     pub sweep_interval: Duration,
+    /// The wait before a Box build that failed is tried again.
+    pub check_interval: Duration,
+    /// How many Box builds may run at once across the host; 0 is taken as 1.
+    pub box_builds: usize,
     pub projects: Vec<ProjectConfig>,
 }
 
@@ -92,6 +96,9 @@ pub struct InProgress {
 /// The hold cause the core raises itself; an edge never reports it.
 pub const FOREIGN_CLAIM_CAUSE: &str = "foreign-claim";
 
+/// The hold cause for a Project whose Box is not yet made ready; the core raises it itself.
+pub const BOX_CAUSE: &str = "box";
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ForeignClaim {
     pub issue: String,
@@ -116,6 +123,14 @@ pub enum ForeignClaimHistory {
     AlreadyInProgress,
     /// Any other Hold; the stamp's time when the core knows one.
     Other { stamped_at_unix: Option<u64> },
+}
+
+/// How a Box build ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxResult {
+    Passed,
+    Failed,
+    TimedOut,
 }
 
 /// An issue claimed with a Local trace but no launcher.
@@ -263,6 +278,13 @@ pub enum Event {
         project: String,
         at: Duration,
     },
+    /// A Box build the core asked for has ended; `output` is its output file, opaque to the core.
+    BoxBuilt {
+        project: String,
+        result: BoxResult,
+        output: String,
+        at: Duration,
+    },
     /// From then the core starts no Child; the current starting turn still ends as usual. When
     /// it is sent, and what follows, is the Lifecycle spec's: the core only offers it.
     StopStarting {
@@ -309,6 +331,15 @@ pub enum Record {
     BackingOffEnded {
         project: String,
     },
+    /// The Project is Held for its Box.
+    BoxHeld {
+        project: String,
+    },
+    /// The Box Hold ended on a build that passed; `output` is that build's output file.
+    BoxHoldEnded {
+        project: String,
+        output: String,
+    },
     /// `claims` are the issues the Hold was naming when it ended.
     ForeignClaimEnded {
         project: String,
@@ -326,6 +357,9 @@ pub enum Action {
         slot: usize,
     },
     Probe {
+        project: String,
+    },
+    BuildBox {
         project: String,
     },
     Sweep {
@@ -523,6 +557,11 @@ pub struct Core {
     /// Projects whose state directory was just created and have had no clean reading since.
     fresh: BTreeSet<String>,
     next_child: u64,
+    /// Projects Held for their Box. Apart from `holds`, which an edge reports and a disable
+    /// leaves alone: a Box Hold is raised again whenever a Project is enabled.
+    box_held: BTreeSet<String>,
+    /// Projects whose Box build was asked for and has not ended.
+    box_building: BTreeSet<String>,
     /// The one Child, Pool-wide, between its start and its claim or exit.
     starting: Option<ChildId>,
     /// Set by `StopStarting`; nothing clears it.
@@ -555,6 +594,8 @@ impl Core {
             backing_off_first_wait: config.backing_off_first_wait,
             sweep_interval: config.sweep_interval,
             foreign: BTreeMap::new(),
+            box_held: BTreeSet::new(),
+            box_building: BTreeSet::new(),
             foreign_history: BTreeMap::new(),
             stamps: BTreeMap::new(),
             fresh: BTreeSet::new(),
@@ -638,6 +679,14 @@ impl Core {
             actions.push(Action::SetTimer {
                 timer: Timer::Sweep(p.name.clone()),
                 at: sweep_due,
+            });
+            self.box_held.insert(p.name.clone());
+            self.box_building.insert(p.name.clone());
+            actions.push(Action::WriteEvent(Record::BoxHeld {
+                project: p.name.clone(),
+            }));
+            actions.push(Action::BuildBox {
+                project: p.name.clone(),
             });
             self.projects.insert(p.name.clone(), state);
         }
@@ -1073,6 +1122,24 @@ impl Core {
                 }
                 Vec::new()
             }
+            Event::BoxBuilt {
+                project,
+                result,
+                output,
+                at,
+            } => {
+                // A build the Project no longer waits on changes no Hold.
+                if !self.box_building.remove(&project) {
+                    return Vec::new();
+                }
+                if result != BoxResult::Passed || !self.box_held.remove(&project) {
+                    return Vec::new();
+                }
+                let mut actions =
+                    vec![Action::WriteEvent(Record::BoxHoldEnded { project, output })];
+                actions.extend(self.fill_all(at));
+                actions
+            }
             Event::StopStarting { .. } => {
                 self.stopping = true;
                 Vec::new()
@@ -1104,6 +1171,9 @@ impl Core {
             running,
             held: {
                 let mut causes = self.holds.get(project).cloned().unwrap_or_default();
+                if self.box_held.contains(project) {
+                    causes.insert(BOX_CAUSE.into());
+                }
                 if self.foreign.contains_key(project) {
                     causes.insert(FOREIGN_CLAIM_CAUSE.into());
                 }
@@ -1402,7 +1472,9 @@ impl Core {
     }
 
     fn is_held(&self, project: &str) -> bool {
-        self.holds.contains_key(project) || self.foreign.contains_key(project)
+        self.holds.contains_key(project)
+            || self.foreign.contains_key(project)
+            || self.box_held.contains(project)
     }
 
     fn start_child(&mut self, project: &str, kind: Kind, at: Duration) -> Vec<Action> {
