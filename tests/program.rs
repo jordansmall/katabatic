@@ -2152,6 +2152,56 @@ fn a_child_that_exits_without_a_claim_has_an_end_event_with_its_reason_and_no_is
     assert_eq!(ended["passLogs"], json!([]), "{ended:?}");
 }
 
+/// A probe answer: `work` ready, nothing else.
+fn work_reading(work: u32) -> Value {
+    let answer = format!(
+        r#"{{"v":1,"kinds":{{"work":{{"ready":{work}}},"research":{{"ready":0}},"recover":{{"ready":0}}}},"error":null}}"#
+    );
+    json!({ "STAND_IN_STDOUT": format!("{answer}\n") })
+}
+
+/// A Child exits with `code` and no claim while a probe that began before the exit is out. That
+/// probe shows two ready, so one is left over after the Child that took the first. Returns how
+/// many Children were started once it is answered.
+fn starts_on_a_reading_older_than_the_exit(label: &str, code: &str) -> usize {
+    let gates = std::env::temp_dir().join(format!(
+        "katabatic-program-{label}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&gates).unwrap();
+    let (exit_gate, probe_gate) = (gates.join("exit-gate"), gates.join("probe-gate"));
+    let mut stale = work_reading(2);
+    stale["STAND_IN_STDOUT_WAIT_FOR"] = json!(probe_gate);
+    let mut run = Build {
+        pool: 1,
+        probe_runs: Some(json!([work_reading(1), stale, work_reading(0)])),
+        dispatch: Some(json!({ "STAND_IN_WAIT_FOR": exit_gate, "STAND_IN_EXIT": code })),
+        ..Build::default()
+    }
+    .start(label);
+
+    run.wait_for("the second probe out", |log| {
+        count(log, "start demand") >= 2
+    });
+    fs::write(&exit_gate, "").unwrap();
+    run.wait_for_event("child-ended");
+    fs::write(&probe_gate, "").unwrap();
+    run.wait_for("the third probe", |log| count(log, "start demand") >= 3);
+    thread::sleep(Duration::from_millis(500));
+    let starts = count(&run.log(), "start dispatch");
+    let _ = fs::remove_dir_all(&gates);
+    starts
+}
+
+#[test]
+fn a_child_that_found_nothing_to_do_is_not_followed_by_another_of_its_kind_on_a_stale_reading() {
+    assert_eq!(
+        starts_on_a_reading_older_than_the_exit("nothing-to-do", "2"),
+        1
+    );
+}
+
 /// Runs the stop scenario of the tests above, with `requests` signals sent, and returns the
 /// events written by the time the program has exited.
 fn events_after_stopping(label: &str, signals: Signals, requests: u32) -> Vec<Value> {
@@ -2829,4 +2879,17 @@ fn the_state_root_lock_is_released_when_its_holder_is_killed() {
 
     assert_eq!(katabatic::lock::holder(&run.state_root).unwrap(), None);
     katabatic::lock::acquire(&run.state_root).unwrap();
+}
+
+#[test]
+fn a_child_that_exited_with_issues_open_but_none_dispatchable_is_treated_the_same() {
+    assert_eq!(
+        starts_on_a_reading_older_than_the_exit("none-dispatchable", "3"),
+        1
+    );
+}
+
+#[test]
+fn a_child_that_exited_for_another_reason_leaves_its_kind_startable_on_a_stale_reading() {
+    assert_eq!(starts_on_a_reading_older_than_the_exit("failed", "1"), 2);
 }
