@@ -5,8 +5,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
 use katabatic::{
-    child_record, description, disk, events, gc_root, launch, lock, program, state_root, status,
-    status_command,
+    child_record, comparison, description, disk, events, gc_root, launch, lock, program,
+    state_root, status, status_command,
 };
 
 const USAGE: &str = "usage: katabatic --description <path>\n       \
@@ -16,6 +16,7 @@ const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> takes-up-children\n       \
                      katabatic status [--json] --state-root <dir>\n       \
                      katabatic stats <project> --state-root <dir>\n       \
+                     katabatic compare <old-build> <new-build> [--json]\n       \
                      katabatic apply <build> [--state-root <dir>]";
 
 fn main() -> ExitCode {
@@ -25,7 +26,10 @@ fn main() -> ExitCode {
     let args = match args.as_slice() {
         [flag, _, command, ..]
             if flag == "--description"
-                && (command == "apply" || command == "status" || command == "stats") =>
+                && (command == "apply"
+                    || command == "status"
+                    || command == "stats"
+                    || command == "compare") =>
         {
             &args[2..]
         }
@@ -50,6 +54,14 @@ fn main() -> ExitCode {
         [command, rest @ ..] if command == "status" => match status_flags(rest) {
             Some((root, json)) => return status(Path::new(root), json),
             None => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
+        [command, old, new, rest @ ..] if command == "compare" => match rest {
+            [] => return compare(Path::new(old), Path::new(new), false),
+            [json] if json == "--json" => return compare(Path::new(old), Path::new(new), true),
+            _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
             }
@@ -569,6 +581,26 @@ fn belongs_to(path: &Path, build: &Path) -> bool {
 fn build_of(path: &Path) -> Option<PathBuf> {
     let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
     dir.unwrap_or(Path::new(".")).canonicalize().ok()
+}
+
+fn compare(old: &Path, new: &Path, json: bool) -> ExitCode {
+    match comparison::compare(old, new) {
+        Ok(comparison) => {
+            print!(
+                "{}",
+                if json {
+                    comparison::machine(&comparison)
+                } else {
+                    comparison::human(&comparison)
+                }
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("katabatic: {e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// Reports the status file; never takes the State root lock, only looks at who holds it.
