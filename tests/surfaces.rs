@@ -547,6 +547,55 @@ fn writing_the_status_again_replaces_the_document_whole() {
 }
 
 #[test]
+fn a_reader_polling_while_the_status_is_rewritten_never_sees_a_partial_document() {
+    const WRITES: u64 = 1000;
+    let root = scratch("status-polled");
+    let small = sample_status();
+    let mut large = sample_status();
+    let projects = large.projects.clone();
+    let children = large.children.clone();
+    for _ in 0..40 {
+        large.projects.extend(projects.iter().cloned());
+        large.children.extend(children.iter().cloned());
+    }
+
+    let writer = {
+        let root = root.clone();
+        std::thread::spawn(move || {
+            let base = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
+            for n in 0..WRITES {
+                let status = if n % 2 == 0 { &large } else { &small };
+                status::write(&root, base + Duration::from_secs(n), status).unwrap();
+            }
+        })
+    };
+
+    let target = status::path(&root);
+    let mut reads = 0_u64;
+    while !writer.is_finished() {
+        match fs::read_to_string(&target) {
+            Ok(text) => {
+                let document: serde_json::Value =
+                    serde_json::from_str(&text).unwrap_or_else(|error| {
+                        panic!("a partial document ({error}): {} bytes", text.len())
+                    });
+                assert!(
+                    document.get("schema").is_some(),
+                    "no schema in {} bytes",
+                    text.len()
+                );
+                reads += 1;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && reads == 0 => {}
+            Err(error) => panic!("reading the status failed: {error}"),
+        }
+    }
+    writer.join().unwrap();
+    let _ = fs::remove_dir_all(&root);
+    assert!(reads > 0, "the reader never saw the file");
+}
+
+#[test]
 fn a_status_before_the_epoch_is_refused() {
     let root = scratch("status-early");
     let at = UNIX_EPOCH - Duration::from_secs(1);
