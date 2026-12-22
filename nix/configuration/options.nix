@@ -120,6 +120,7 @@ in
     checkInterval = seconds 300 "The interval between Runtime checks and routine Box rebuilds";
 
     appliedBuild.checkInterval = seconds 2 "The interval at which the running Katabatic checks the Applied-build link";
+    appliedBuild.applyWait = seconds 300 "How long Apply waits for the running Katabatic to become the new build";
 
     child = {
       abortWait = seconds 120 "How long to wait for an aborting Child";

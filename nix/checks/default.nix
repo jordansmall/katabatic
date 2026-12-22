@@ -106,6 +106,7 @@ let
         runtimeCheck.timeLimit = 124;
         checkInterval = 303;
         appliedBuild.checkInterval = 3;
+        appliedBuild.applyWait = 305;
         secretsFile = "/run/secrets/katabatic.env";
         extraVars = {
           HTTPS_PROXY = "http://proxy.internal:3128";
@@ -680,6 +681,27 @@ let
       configuration = ''{ pool.size = 2; runtime = "bwrap"; appliedBuild.checkInterval = "fast"; }'';
       expect = [
         "appliedBuild.checkInterval"
+        "is not of type"
+      ];
+    };
+    applied-build-apply-wait-zero = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; appliedBuild.applyWait = 0; }'';
+      expect = [
+        "appliedBuild.applyWait"
+        "is not of type"
+      ];
+    };
+    applied-build-apply-wait-negative = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; appliedBuild.applyWait = -1; }'';
+      expect = [
+        "appliedBuild.applyWait"
+        "is not of type"
+      ];
+    };
+    applied-build-apply-wait-wrong-type = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; appliedBuild.applyWait = "fast"; }'';
+      expect = [
+        "appliedBuild.applyWait"
         "is not of type"
       ];
     };
@@ -1419,6 +1441,7 @@ let
         "runtimeCheck.timeLimit"
         "checkInterval"
         "appliedBuild.checkInterval"
+        "appliedBuild.applyWait"
       ]
   );
 
@@ -2321,7 +2344,7 @@ in
           boxBuild: {concurrency: 1, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
           checkInterval: 300,
-          appliedBuild: {checkInterval: 2},
+          appliedBuild: {checkInterval: 2, applyWait: 300},
           extraVars: {}
         }' $configuration/description.json >/dev/null || {
           echo "description.json: expected the default host settings" >&2
@@ -2482,7 +2505,7 @@ in
           boxBuild: {concurrency: 3, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
           checkInterval: 450,
-          appliedBuild: {checkInterval: 2},
+          appliedBuild: {checkInterval: 2, applyWait: 300},
           extraVars: {}
         }' $tuned/description.json >/dev/null || {
           echo "description.json: expected only probe.timeLimit (90), checkInterval (450) and boxBuild.concurrency (3) changed" >&2

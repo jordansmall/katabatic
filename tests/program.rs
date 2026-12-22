@@ -388,6 +388,8 @@ struct Build {
     sweep_interval: Option<u64>,
     /// The host's `appliedBuild.checkInterval` in seconds, in place of 3.
     check_interval: Option<u64>,
+    /// The host's `appliedBuild.applyWait` in seconds, in place of 305.
+    apply_wait: Option<u64>,
     /// The late-merges run's environment, in place of recording to `late-merges-record.json`.
     sweep: Option<serde_json::Value>,
     /// The host's `probe.timeLimit` in seconds, in place of 30.
@@ -466,6 +468,7 @@ impl Default for Build {
             no_setting: false,
             sweep_interval: None,
             check_interval: None,
+            apply_wait: None,
             sweep: None,
             probe_time_limit: None,
             takes_up_no_children: false,
@@ -720,7 +723,7 @@ impl Build {
                 "backingOff": { "ceiling": self.backing_off_ceiling.unwrap_or(3601), "firstWait": self.backing_off_first_wait.unwrap_or(301), "threshold": self.backing_off_threshold.unwrap_or(4) },
                 "boxBuild": { "concurrency": 3, "timeLimit": 7201 },
                 "checkInterval": self.host_check_interval.unwrap_or(303),
-                "appliedBuild": { "checkInterval": self.check_interval.unwrap_or(3) },
+                "appliedBuild": { "applyWait": self.apply_wait.unwrap_or(305), "checkInterval": self.check_interval.unwrap_or(3) },
                 "extraVars": {},
                 "child": { "abortWait": self.abort_wait, "leftoverCheckInterval": self.leftover_check_interval, "turnBound": self.turn_bound },
                 "gitConfig": git_config,
