@@ -93,6 +93,8 @@ pub struct Project {
     pub helper_programs: Vec<PathBuf>,
     pub settings: BTreeMap<String, String>,
     pub issue_tracker: IssueTracker,
+    /// Whether the Project's Code Forge has pull requests.
+    pub has_pull_requests: bool,
     pub credentials: Vec<CredentialRule>,
     /// The Consumer settings Katabatic ignores, sorted by `setting`.
     pub ignored_settings: Vec<IgnoredSetting>,
@@ -208,7 +210,8 @@ struct Raw {
     spindrift_version: String,
     katabatic: PathBuf,
     revision: Option<String>,
-    projects: BTreeMap<String, RawProject>,
+    /// Read one by one, so a malformed entry can name its Project.
+    projects: BTreeMap<String, serde_json::Value>,
 }
 
 /// A disabled Project is listed by name alone: the builder never read its
@@ -219,22 +222,19 @@ enum RawProject {
     Enabled(Box<Project>),
 }
 
-impl<'de> Deserialize<'de> for RawProject {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+impl RawProject {
+    fn read(value: serde_json::Value) -> Result<Self, serde_json::Error> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Disabled {
             #[allow(dead_code)]
             enabled: bool,
         }
-        let value = serde_json::Value::deserialize(deserializer)?;
         if value.get("enabled") == Some(&serde_json::Value::Bool(false)) {
-            Disabled::deserialize(value).map_err(serde::de::Error::custom)?;
+            Disabled::deserialize(value)?;
             Ok(RawProject::Disabled)
         } else {
-            Project::deserialize(value)
-                .map(|p| RawProject::Enabled(Box::new(p)))
-                .map_err(serde::de::Error::custom)
+            Project::deserialize(value).map(|p| RawProject::Enabled(Box::new(p)))
         }
     }
 }
@@ -376,17 +376,21 @@ pub fn read(path: &Path) -> Result<Description, Error> {
     };
     let bytes = fs::read(path).map_err(|e| fail(Cause::Io(e)))?;
     let raw: Raw = serde_json::from_slice(&bytes).map_err(|e| fail(Cause::Json(e)))?;
-    for (name, project) in &raw.projects {
-        if launch::bad_project_name(name) {
+    let mut raw_projects = BTreeMap::new();
+    for (name, value) in raw.projects {
+        if launch::bad_project_name(&name) {
             return Err(fail(Cause::Invalid(format!(
                 "project {name:?} is not usable: a name must be a single safe path component"
             ))));
         }
-        if let RawProject::Enabled(project) = project {
+        let project = RawProject::read(value)
+            .map_err(|why| fail(Cause::Invalid(format!("project {name:?}: {why}"))))?;
+        if let RawProject::Enabled(project) = &project {
             project
                 .check()
                 .map_err(|why| fail(Cause::Invalid(format!("project {name:?}: {why}"))))?;
         }
+        raw_projects.insert(name, project);
     }
     program("katabatic", &raw.katabatic).map_err(|why| fail(Cause::Invalid(why)))?;
     program("nixProgram", &raw.host.nix_program).map_err(|why| fail(Cause::Invalid(why)))?;
@@ -415,7 +419,7 @@ pub fn read(path: &Path) -> Result<Description, Error> {
     }
     let mut projects = Vec::new();
     let mut disabled = Vec::new();
-    for (name, project) in raw.projects {
+    for (name, project) in raw_projects {
         match project {
             RawProject::Enabled(project) => projects.push(Project { name, ..*project }),
             RawProject::Disabled => disabled.push(name),

@@ -382,6 +382,8 @@ struct Build {
     /// The second Project is on the first's Issue Tracker scope, in place of its own, so the two
     /// are siblings.
     second_shares_scope: bool,
+    /// The description says the Project is on a Code Forge without pull requests.
+    no_pull_requests: bool,
     /// The probe's `STAND_IN_STDOUT_SWITCH` is `<root>/issue-gone`, so a test flips it to the
     /// probe's `STAND_IN_STDOUT_THEN` by creating that file.
     switchable_probe: bool,
@@ -480,6 +482,7 @@ impl Default for Build {
             second_work_demand: 1,
             second_dispatch: None,
             second_shares_scope: false,
+            no_pull_requests: false,
             switchable_probe: false,
             backing_off_ceiling: None,
             backing_off_threshold: None,
@@ -782,6 +785,7 @@ impl Build {
                 "credentials": if needs_credential { rules.iter().map(|any_of| json!({ "anyOf": any_of })).collect() } else { vec![] },
                 "driver": "claude",
                 "enabled": !self.disabled,
+                "hasPullRequests": !self.no_pull_requests,
                 "helperPrograms": [program],
                 "ignoredSettings": [],
                 "modelAccount": null,
