@@ -1188,29 +1188,30 @@ fn a_launcher_started_by_the_program_can_be_stopped_by_the_signals_it_sends() {
 }
 
 #[test]
-fn each_demand_reading_is_a_demand_changed_event_with_its_counts() {
+fn a_demand_changed_event_is_written_only_when_a_reading_differs_from_the_last() {
+    let reading = |work: u32| {
+        let answer = format!(
+            r#"{{"v":1,"kinds":{{"work":{{"ready":{work}}},"research":{{"ready":0}},"recover":{{"ready":0}}}},"error":null}}"#
+        );
+        json!({ "STAND_IN_STDOUT": format!("{answer}\n") })
+    };
     let mut run = Build {
-        research_demand: 1,
-        work_demand: 2,
+        probe_runs: Some(json!([reading(0), reading(0), reading(1)])),
         ..Build::default()
     }
-    .start("demand-event");
+    .start("demand-gated");
 
-    run.wait_for_event("demand-changed");
-    run.wait_for("a second probe", |log| count(log, "start demand") >= 2);
+    // The fourth probe repeats the third reading, so nothing more is due after it.
+    run.wait_for("a fourth probe", |log| count(log, "start demand") >= 4);
     let events = run.events_named("demand-changed");
-    let log = run.log();
-    for event in &events {
-        assert_eq!(event["project"], "demo", "{event:?}");
-        assert_eq!(event["research"], 1, "{event:?}");
-        assert_eq!(event["work"], 2, "{event:?}");
-        assert_eq!(event["recover"], 0, "{event:?}");
-    }
-    // One per reading, so never more events than probes.
-    assert!(
-        events.len() <= count(&log, "start demand"),
-        "{events:?} {log:?}"
-    );
+    let counts: Vec<[u64; 3]> = events
+        .iter()
+        .map(|e| {
+            assert_eq!(e["project"], "demo", "{e:?}");
+            ["research", "work", "recover"].map(|k| e[k].as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(counts, [[0, 0, 0], [0, 1, 0]], "{events:?}");
 }
 
 #[test]

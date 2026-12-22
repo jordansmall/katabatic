@@ -72,6 +72,9 @@ struct Edge {
     /// How each Project's latest probe ended, absent before the first. A failure is reported only
     /// when the one before it was not, and an answer only when the one before it failed.
     probe_outcome: HashMap<String, ProbeOutcome>,
+    /// Each Project's latest counts as (research, work, recover), absent before the first reading.
+    /// Demand changed is written only when a reading differs from these.
+    demand: HashMap<String, (u64, u64, u64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,6 +152,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         probes: 0,
         probe_began: HashMap::new(),
         probe_outcome: HashMap::new(),
+        demand: HashMap::new(),
     };
     let config = Config {
         pool_size: usize::try_from(description.pool_size).unwrap_or(usize::MAX),
@@ -313,13 +317,19 @@ impl Edge {
                         at,
                     });
                 }
-                // Every reading, before the core can drop it as stale.
-                self.emit(&events::Event::DemandChanged {
-                    project: project.clone(),
-                    research,
-                    work,
-                    recover,
-                });
+                // Before the core can drop the reading as stale; a stale one still changes what was seen.
+                if self
+                    .demand
+                    .insert(project.clone(), (research, work, recover))
+                    != Some((research, work, recover))
+                {
+                    self.emit(&events::Event::DemandChanged {
+                        project: project.clone(),
+                        research,
+                        work,
+                        recover,
+                    });
+                }
                 events.push(Event::Reading {
                     project,
                     at,
