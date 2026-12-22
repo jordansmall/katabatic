@@ -1045,7 +1045,9 @@ disabled Project is not checked.
 
 Adding or removing a Project is an edit to the Configuration flake, applied
 like any other change. A Project is its name, so one Consumer flake under two
-names is two Projects, each with its own harness.
+names is two Projects. Enabled together they draw from one queue, so the build
+fails unless one is disabled (see
+[Projects on one queue](#projects-on-one-queue)).
 
 `projects.<name>.enabled = false` is the way past a Project that does not
 build. A disabled Project's Consumer flake is never read, so it is not
@@ -1118,6 +1120,30 @@ host. The build reads the export in pure evaluation, so there is no
 `builtins.exec` (it needs `allow-unsafe-native-code-during-evaluation`) and no
 `getEnv`, and an import from a derivation would build only in the Nix build
 sandbox.
+
+### Projects on one queue
+
+Two enabled Projects whose Issue Trackers are the same tracker and the same
+scope take Issues from one queue when one's Issue route contains the other's.
+A route is selectors that must all match, so the route with a subset of the
+other's selectors contains it: identical routes do, and so does an empty route,
+which is the whole scope. Scopes compare without regard to letter case, and
+on the tracker's instance: a Jira site or a Forgejo instance, by its base URL.
+The base URL compares without regard to the letter case of its scheme and
+host, to trailing slashes, or to a port the scheme defaults to (`:443` for
+`https`, `:80` for `http`); its path is case-sensitive. Such a
+pair fails the whole build, and one failure names every clashing pair, so three
+overlapping Projects are not found one build at a time. Each pair is named with
+both Projects, both routes, the scope and the base URL (both
+spellings when they differ), the tracker and its instance, and the
+setting (`issues.route` in the Consumer flake). It asks
+for a route the other's does not contain or a different scope, and gives the
+ways through: fix the Consumer flake and move its Pin, put the Pin back, or
+disable the Project. Routes that do not contain each other build, as do
+different scopes or instances, and a disabled Project takes no part.
+
+A Project entry cannot change its Consumer flake's Issue route or scope, so one
+Consumer flake under two names, both enabled, fails here.
 
 ### What building does
 
@@ -1603,9 +1629,25 @@ while a non-`bwrap` host Runtime with no enabled Project builds
 `runtimes.bwrap.program` still fails (`bwrap-program-mistyped-on-darwin`), and a
 bad Project name is reported before the Darwin failure
 (`bad-project-name-before-darwin-check`). Two enabled Projects build a harness each
-(`two-projects-build`), one Consumer flake under two names is two Projects
-(`one-consumer-under-two-names`), and one failing Project fails the whole
-build (`one-failing-project-fails-the-build`). A Consumer reference that is
+(`two-projects-build`), one Consumer flake under two names, both enabled,
+fails naming both (`one-consumer-under-two-names`) and builds with one disabled
+(`one-consumer-under-two-names-one-disabled`), and one failing Project fails
+the whole build (`one-failing-project-fails-the-build`). Two enabled Projects on
+one Issue Tracker scope fail when their Issue routes are identical
+(`issue-route-identical`), name every clashing pair in one failure when three
+overlap (`issue-route-every-pair-named`), fail when one route is empty
+(`issue-route-one-empty`),
+when one contains the other (`issue-route-contains-other`), or when the scopes
+differ only in letter case (`issue-route-scope-case`). They also fail when
+their Forgejo base URLs name one instance however spelled: in letter case or
+with an unset one (`issue-route-same-instance-fails`), with the scheme's
+default port (`issue-route-default-port-fails`), or with a trailing slash on a
+URL that has no scheme (`issue-route-schemeless-slash-fails`). They build
+when neither route contains the other (`issue-route-disjoint-builds`), when the
+scopes differ (`issue-route-other-scope-builds`), when the Jira sites differ
+(`issue-route-other-site-builds`), when the Forgejo paths differ in letter case
+(`issue-route-other-path-builds`), or when one Project is disabled
+(`issue-route-disabled-builds`). A Consumer reference that is
 not a commit fails naming the Project and `projects.<name>.flake`, whether a
 `path:` input (`consumer-not-a-commit-path`), a git tree with uncommitted
 changes (`consumer-not-a-commit-dirty-git`) or a `rev` that is not a string
