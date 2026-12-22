@@ -170,7 +170,11 @@ fn the_human_form_shows_the_last_status_of_a_katabatic_that_is_not_running() {
     assert!(text.contains("Katabatic is not running"), "{text}");
     assert!(text.contains("Pool: 3 Slots"), "{text}");
     let slot_2 = text.lines().find(|l| l.contains("Slot 2")).unwrap();
-    assert!(slot_2.contains("idle"), "{text}");
+    assert!(
+        slot_2.contains("Child 3 (leftover, issue 17, asked to stop)"),
+        "{text}"
+    );
+    assert!(text.contains("Older build: Child 3 in Slot 2, "), "{text}");
     for project in ["demo", "locked", "quiet"] {
         assert!(text.contains(project), "{text}");
     }

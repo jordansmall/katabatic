@@ -31,7 +31,9 @@
       },
       {
         "slot": 2,
-        "state": "idle"
+        "state": "busy",
+        "project": "demo",
+        "child": 3
       }
     ],
     "startingTurn": {
@@ -81,7 +83,7 @@
       "held": [],
       "probeFailed": false,
       "sweepFailing": false,
-      "running": 2,
+      "running": 3,
       "olderBuildChildren": [
         {
           "child": 3,
