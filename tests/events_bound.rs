@@ -93,6 +93,8 @@ fn kind_name(record: &Record) -> &'static str {
         Record::BoxHeld { .. } => "BoxHeld",
         Record::BoxHoldEnded { .. } => "BoxHoldEnded",
         Record::ClaimsMatched { .. } => "ClaimsMatched",
+        Record::ModelAccountLimited { .. } => "ModelAccountLimited",
+        Record::ModelAccountReleased { .. } => "ModelAccountReleased",
     }
 }
 

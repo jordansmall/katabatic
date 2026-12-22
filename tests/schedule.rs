@@ -3,8 +3,9 @@ use std::time::Duration;
 
 use katabatic::schedule::{
     Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
-    ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, Matched, ProjectConfig,
-    ProjectStatus, Record, RecoverOutcome, Source, StateDirectory, Timer,
+    ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, MODEL_ACCOUNT_CAUSE, Matched,
+    ProjectConfig, ProjectStatus, Record, RecoverOutcome, Source, StateDirectory, Timer,
+    WaitingChild,
 };
 
 struct Fixed(u32);
@@ -982,6 +983,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             next_trial: None,
             last_box_build: None,
             next_box_build: None,
+            waiting: vec![],
         })
     );
 
@@ -9183,13 +9185,15 @@ fn waiting_child_whose_project_then_moves_to(account: Option<&str>) -> (Core, Ve
 #[test]
 fn a_waiting_child_keeps_the_account_its_project_had_when_the_project_moves_to_another() {
     for account in [Some("team-b"), None] {
-        let (mut core, _) = waiting_child_whose_project_then_moves_to(account);
+        let (mut core, configured) = waiting_child_whose_project_then_moves_to(account);
 
         let beta = core.handle(reading("beta", secs(5), 1));
         let gamma = core.handle(reading("gamma", secs(5), 1));
 
         assert_eq!(starts(&beta), vec![], "{account:?}");
         assert_eq!(starts(&gamma).len(), 1, "{account:?}");
+        assert_eq!(account_records(&configured), vec![], "{account:?}");
+        assert_eq!(account_records(&beta), vec![], "{account:?}");
     }
 }
 
@@ -9215,4 +9219,213 @@ fn a_reset_time_in_the_past_or_absent_changes_nothing_about_when_the_account_is_
         assert_eq!(starts(&much_later), vec![], "{reset:?}");
         assert_eq!(starts(&released).len(), 1, "{reset:?}");
     }
+}
+
+/// `alpha` is Backing off with a Trial Child to come, and `beta`, on the same account, has a
+/// Child waiting out a limit.
+fn backing_off_beside_a_waiting_child() -> (Core, ChildId) {
+    let (mut core, _) = core_at(
+        config(
+            4,
+            vec![on_account("alpha", "work"), on_account("beta", "work")],
+        ),
+        secs(0),
+    );
+    backing_off_alpha(&mut core, work_demand(10));
+    let child = started(&core.handle(reading("beta", secs(31), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        child,
+        at: secs(32),
+        issue: "1".into(),
+    });
+    core.handle(waiting(child, secs(33)));
+    (core, child)
+}
+
+#[test]
+fn no_trial_child_starts_into_a_limited_account_and_one_starts_once_it_is_released() {
+    let (mut core, child) = backing_off_beside_a_waiting_child();
+
+    let fired = core.handle(trial_fired(secs(330)));
+    let released = core.handle(wait_ended(child, secs(400)));
+
+    assert_eq!(starts(&fired), vec![]);
+    assert_eq!(starts(&released), vec![("alpha".to_string(), 1)]);
+}
+
+#[test]
+fn no_recover_child_starts_for_a_project_on_a_limited_account() {
+    let (mut core, child) = waiting_on_work(4);
+
+    let recover = Demand {
+        recover: 1,
+        research: 0,
+        work: 0,
+    };
+    let limited = core.handle(reading_of("beta", secs(5), recover));
+    let released = core.handle(wait_ended(child, secs(6)));
+
+    assert_eq!(starts(&limited), vec![]);
+    assert_eq!(kinds(&released), vec![Kind::Recover]);
+}
+
+#[test]
+fn probes_are_still_asked_for_while_the_account_is_limited() {
+    let (mut core, _) = waiting_on_work(4);
+
+    let fired = core.handle(Event::TimerFired {
+        timer: Timer::Probe("beta".into()),
+        at: secs(1000),
+    });
+
+    assert_eq!(probes(&fired), vec!["beta".to_string()]);
+}
+
+#[test]
+fn a_core_created_with_a_waiting_child_treats_its_account_as_limited_at_once() {
+    let (mut core, _) = core_handed(
+        config(
+            4,
+            vec![on_account("alpha", "work"), on_account("beta", "work")],
+        ),
+        secs(10),
+        vec![Handed {
+            claimed: true,
+            waiting: true,
+            ..handed(7, "alpha", Kind::Work, 0, true)
+        }],
+    );
+
+    let limited = core.handle(reading("beta", secs(11), 1));
+    let released = core.handle(wait_ended(ChildId(7), secs(12)));
+
+    assert_eq!(starts(&limited), vec![]);
+    assert_eq!(starts(&released).len(), 1);
+}
+
+fn account_records(actions: &[Action]) -> Vec<Record> {
+    records(actions)
+        .into_iter()
+        .filter(|r| {
+            matches!(
+                r,
+                Record::ModelAccountLimited { .. } | Record::ModelAccountReleased { .. }
+            )
+        })
+        .collect()
+}
+
+fn work_account() -> Option<String> {
+    Some("work".to_string())
+}
+
+#[test]
+fn one_event_is_asked_for_when_the_account_is_limited_and_one_when_it_is_released() {
+    let (mut core, _) = core_at(config(4, vec![on_account("alpha", "work")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
+    let second = started(&core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(2),
+        issue: "1".into(),
+    }))[0];
+    core.handle(Event::ChildClaimed {
+        child: second,
+        at: secs(3),
+        issue: "2".into(),
+    });
+
+    let first_waits = core.handle(waiting(first, secs(4)));
+    let second_waits = core.handle(waiting(second, secs(4)));
+    let first_stops = core.handle(wait_ended(first, secs(5)));
+    let second_exits = core.handle(Event::ChildEnded {
+        child: second,
+        at: secs(6),
+    });
+
+    assert_eq!(
+        account_records(&first_waits),
+        vec![Record::ModelAccountLimited {
+            account: work_account()
+        }]
+    );
+    assert_eq!(account_records(&second_waits), vec![]);
+    assert_eq!(account_records(&first_stops), vec![]);
+    assert_eq!(
+        account_records(&second_exits),
+        vec![Record::ModelAccountReleased {
+            account: work_account()
+        }]
+    );
+}
+
+#[test]
+fn a_core_created_with_a_waiting_child_asks_for_the_limited_event_once() {
+    let waiting_child = |id, slot| Handed {
+        waiting: true,
+        ..handed(id, "alpha", Kind::Work, slot, true)
+    };
+    let (_, actions) = core_handed(
+        config(4, vec![on_account("alpha", "work")]),
+        secs(10),
+        vec![waiting_child(7, 0), waiting_child(8, 1)],
+    );
+
+    assert_eq!(
+        account_records(&actions),
+        vec![Record::ModelAccountLimited {
+            account: work_account()
+        }]
+    );
+}
+
+#[test]
+fn the_released_event_is_asked_for_before_the_children_it_lets_start() {
+    let (mut core, child) = waiting_on_work(4);
+
+    let released = core.handle(wait_ended(child, secs(5)));
+
+    assert_eq!(
+        released[0],
+        Action::WriteEvent(Record::ModelAccountReleased {
+            account: work_account()
+        })
+    );
+    assert_eq!(starts(&released).len(), 1);
+}
+
+#[test]
+fn the_status_lists_each_waiting_child_with_its_reset_and_holds_every_project_on_the_account() {
+    let (mut core, first) = waiting_on_work(6);
+    let second = started(&core.handle(wait_ended(first, secs(5))))[0];
+    core.handle(Event::ChildClaimed {
+        child: second,
+        at: secs(6),
+        issue: "2".into(),
+    });
+    core.handle(waiting(first, secs(7)));
+    core.handle(Event::WaitingOutALimit {
+        child: second,
+        at: secs(8),
+        reset: Some("2026-12-22T15:00:00Z".into()),
+    });
+
+    let alpha = core.status("alpha").unwrap();
+    let beta = core.status("beta").unwrap();
+
+    assert_eq!(alpha.held, vec![MODEL_ACCOUNT_CAUSE.to_string()]);
+    assert_eq!(beta.held, vec![MODEL_ACCOUNT_CAUSE.to_string()]);
+    assert_eq!(
+        alpha.waiting,
+        vec![WaitingChild {
+            child: first,
+            reset: None
+        }]
+    );
+    assert_eq!(
+        beta.waiting,
+        vec![WaitingChild {
+            child: second,
+            reset: Some("2026-12-22T15:00:00Z".into())
+        }]
+    );
 }

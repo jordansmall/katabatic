@@ -2520,7 +2520,9 @@ impl Edge {
             | Record::ForeignClaimEnded { .. }
             | Record::BoxHeld { .. }
             | Record::BoxHoldEnded { .. }
-            | Record::ClaimsMatched { .. } => {}
+            | Record::ClaimsMatched { .. }
+            | Record::ModelAccountLimited { .. }
+            | Record::ModelAccountReleased { .. } => {}
             Record::BackingOff { project } => self.emit(&events::Event::BackingOff {
                 project: project.clone(),
             }),
