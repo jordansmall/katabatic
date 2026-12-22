@@ -2142,6 +2142,35 @@ fn a_hold_writes_one_event_at_each_end_and_the_project_starts_a_child_once_it_is
 }
 
 #[test]
+fn an_issue_reported_in_a_traced_group_does_not_hold_the_project() {
+    let record = r#"{"v":1,"kinds":{"work":{"ready":1,"in_progress":{"unmarked":[],"marked_locked":["8"],"marked_free":[]}},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n") })),
+        ..Build::default()
+    }
+    .start("traced-group");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log(), "start dispatch") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "no Child started: {:?}",
+            run.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Past a probe interval, so a later reading that held the Project would have by now.
+    thread::sleep(Duration::from_millis(2500));
+    let events = run.events();
+    assert!(
+        events
+            .iter()
+            .all(|e| e["event"] != "held" || e["project"] != "demo"),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn a_second_run_on_the_same_state_root_calls_the_hold_not_katabatics_and_gives_the_stamp_time() {
     let record = r#"{"v":1,"kinds":{"work":{"ready":0,"in_progress":{"unmarked":["8"],"marked_locked":[],"marked_free":[]}},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
     let build = |state_root: Option<PathBuf>| Build {
