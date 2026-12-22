@@ -12,8 +12,8 @@ use katabatic::events::{
     BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, Writer,
 };
 use katabatic::status::{
-    self, Applied, ChildStatus, DemandReading, Katabatic, Pool, ProjectStatus, Replacement, Slot,
-    SlotState, StartingTurn, Status,
+    self, Applied, ChildStatus, DemandReading, Katabatic, LeftoverState, LeftoverStatus,
+    OlderBuildChild, Pool, ProjectStatus, Replacement, Slot, SlotState, StartingTurn, Status,
 };
 use katabatic::status_command;
 
@@ -494,6 +494,13 @@ fn sample_status() -> Status {
                 configuration_revision: some(revision),
             },
         ],
+        leftovers: vec![LeftoverStatus {
+            child: 3,
+            project: s("demo"),
+            slot: 2,
+            issue: some("17"),
+            state: LeftoverState::AskedToStop,
+        }],
         projects: vec![
             ProjectStatus {
                 name: s("demo"),
@@ -502,6 +509,11 @@ fn sample_status() -> Status {
                 probe_failed: false,
                 sweep_failing: false,
                 running: 2,
+                older_build_children: vec![OlderBuildChild {
+                    child: 3,
+                    slot: 2,
+                    build: s("/nix/store/cccccccccccccccccccccccccccccccc-katabatic-1.4.1"),
+                }],
                 demand: BTreeMap::from([
                     (
                         s("recover"),
@@ -535,6 +547,7 @@ fn sample_status() -> Status {
                 probe_failed: true,
                 sweep_failing: true,
                 running: 0,
+                older_build_children: Vec::new(),
                 demand: BTreeMap::from([
                     (s("recover"), reading(None, "2026-01-02T03:04:01Z", true)),
                     (s("research"), reading(None, "2026-01-02T03:04:01Z", true)),
@@ -552,6 +565,7 @@ fn sample_status() -> Status {
                 probe_failed: false,
                 sweep_failing: false,
                 running: 0,
+                older_build_children: Vec::new(),
                 demand: BTreeMap::new(),
                 external_blockers: Vec::new(),
                 held_on_route: 0,

@@ -65,6 +65,15 @@
       "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98"
     }
   ],
+  "leftovers": [
+    {
+      "child": 3,
+      "project": "demo",
+      "slot": 2,
+      "issue": "17",
+      "state": "asked-to-stop"
+    }
+  ],
   "projects": [
     {
       "name": "demo",
@@ -73,6 +82,13 @@
       "probeFailed": false,
       "sweepFailing": false,
       "running": 2,
+      "olderBuildChildren": [
+        {
+          "child": 3,
+          "slot": 2,
+          "build": "/nix/store/cccccccccccccccccccccccccccccccc-katabatic-1.4.1"
+        }
+      ],
       "demand": {
         "recover": {
           "count": 0,
@@ -138,6 +154,7 @@
       "probeFailed": true,
       "sweepFailing": true,
       "running": 0,
+      "olderBuildChildren": [],
       "demand": {
         "recover": {
           "count": null,
@@ -167,6 +184,7 @@
       "probeFailed": false,
       "sweepFailing": false,
       "running": 0,
+      "olderBuildChildren": [],
       "demand": {},
       "externalBlockers": [],
       "heldOnRoute": 0,

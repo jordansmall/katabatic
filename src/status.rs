@@ -21,6 +21,7 @@ pub struct Status {
     pub katabatic: Katabatic,
     pub pool: Pool,
     pub children: Vec<ChildStatus>,
+    pub leftovers: Vec<LeftoverStatus>,
     pub projects: Vec<ProjectStatus>,
 }
 
@@ -106,6 +107,39 @@ pub struct ChildStatus {
     pub configuration_revision: Option<String>,
 }
 
+/// A Child left by a dead Katabatic that was still alive after the abort wait at start. It holds
+/// its Slot until its process is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftoverStatus {
+    /// The id the dead Katabatic's record gave it. Record ids restart at 1 in every Katabatic, so
+    /// it may equal a live Child's id.
+    pub child: u64,
+    pub project: String,
+    /// The Slot it holds now.
+    pub slot: u64,
+    /// `None` if it had not claimed an issue.
+    pub issue: Option<String>,
+    pub state: LeftoverState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LeftoverState {
+    /// Katabatic has sent it both stop requests and waits for its process to be gone.
+    AskedToStop,
+}
+
+/// A Child of the Project, live or leftover, whose record names a build other than the Applied build.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OlderBuildChild {
+    pub child: u64,
+    pub slot: u64,
+    /// The build as the Child's record names it.
+    pub build: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectStatus {
@@ -116,6 +150,9 @@ pub struct ProjectStatus {
     /// The latest late-merge sweep failed. The Project is not Held for it.
     pub sweep_failing: bool,
     pub running: u64,
+    /// Running Children of this Project, live or leftover, whose record names a build other than
+    /// the Applied build. Empty once Apply has fully taken effect for the Project.
+    pub older_build_children: Vec<OlderBuildChild>,
     /// Keyed by kind name: `recover`, `research` or `work`.
     pub demand: BTreeMap<String, DemandReading>,
     /// The External blocker list as it now stands, in the shape the event writes it.

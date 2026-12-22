@@ -43,6 +43,15 @@
       },
       "spindriftVersion": "1.4.2"
     },
+    "leftovers": [
+      {
+        "child": 3,
+        "issue": "17",
+        "project": "demo",
+        "slot": 2,
+        "state": "asked-to-stop"
+      }
+    ],
     "pool": {
       "size": 3,
       "slots": [
@@ -110,6 +119,13 @@
         "held": [],
         "heldOnRoute": 3,
         "name": "demo",
+        "olderBuildChildren": [
+          {
+            "build": "/nix/store/cccccccccccccccccccccccccccccccc-katabatic-1.4.1",
+            "child": 3,
+            "slot": 2
+          }
+        ],
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": false,
         "running": 2,
@@ -157,6 +173,7 @@
         ],
         "heldOnRoute": 0,
         "name": "locked",
+        "olderBuildChildren": [],
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": true,
         "running": 0,
@@ -170,6 +187,7 @@
         "held": [],
         "heldOnRoute": 0,
         "name": "quiet",
+        "olderBuildChildren": [],
         "pin": null,
         "probeFailed": false,
         "running": 0,
