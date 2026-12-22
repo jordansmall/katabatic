@@ -1899,7 +1899,7 @@ made absolute when the program starts, as for the Events file.
 
 | Object | Fields |
 | ------ | ------ |
-| `katabatic` | `spindriftVersion`; `configurationRevision`, `null` for a dirty build |
+| `katabatic` | `spindriftVersion`; `configurationRevision`, `null` for a dirty build; `build`, the build this program runs from; `applied`, `{build, at}`, the build the Applied-build link named when the program last read it and when the link first named it (its own modification time, unchanged when Nix re-creates the link with the same target); `replacement`, `null` or `{state}` with `state` `waiting` (waiting to replace itself), `waiting-for-turn` (the same, with a Child holding the starting turn) or `failed` (the build `applied` names could not be started, `why` says why; it stays until the link names another build) |
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`; sorted by `child` |
 | `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `sweepFailing`, `running`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |

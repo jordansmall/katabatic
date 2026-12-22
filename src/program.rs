@@ -186,6 +186,10 @@ struct Edge {
     /// is set the edge starts no launcher of the running build. Cleared only once a cancelled
     /// replacement has been handed to the core as `ResumeStarting`.
     replacing: Option<PathBuf>,
+    /// Why the build the link named could not be started, with the link read it came from: kept
+    /// after `resume` clears `replacing`, and shown only until a later read of the link, so it is
+    /// never taken for a failure of the same build Applied again.
+    failed: Option<(u64, String)>,
     /// The replacement was cancelled, but probes or sweeps it ended are still out; their results
     /// must not reach the core, so the resume waits for them.
     resuming: bool,
@@ -407,10 +411,12 @@ pub fn run(
         asks: HashMap::new(),
         link_read: Arc::new(Mutex::new(LinkRead {
             named: build.clone(),
+            at: link_modified(&state_root.join(crate::state_root::APPLIED)),
             reads: 0,
         })),
         build,
         replacing: None,
+        failed: None,
         resuming: false,
         state_root,
         spindrift_version: description.spindrift_version.clone(),
@@ -472,13 +478,11 @@ pub fn run(
     edge.sync_roots();
     // The link may have moved on since this build was chosen. Waiting for the watcher's first look
     // would let this build start probes, box builds and Children of its own meanwhile.
-    if let Ok(named) = edge
-        .state_root
-        .join(crate::state_root::APPLIED)
-        .canonicalize()
+    let link = edge.state_root.join(crate::state_root::APPLIED);
+    if let Ok(named) = link.canonicalize()
         && named != edge.build
     {
-        locked(&edge.link_read).named.clone_from(&named);
+        locked(&edge.link_read).name(&link, named.clone());
         edge.begin_replacing(named);
     }
     watch_the_link(
@@ -551,7 +555,28 @@ pub fn run(
 /// numbered so a `LinkMoved` a later read has overtaken can be told from the current one.
 struct LinkRead {
     named: PathBuf,
+    /// When the link was first seen naming `named`: its own modification time, so that it tells
+    /// when the link moved. Not refreshed by a later read of the same build, since Nix may
+    /// re-create the link in place with the same target.
+    at: SystemTime,
     reads: u64,
+}
+
+impl LinkRead {
+    /// Takes `named` as read from `link`; `at` changes only if it is another build.
+    fn name(&mut self, link: &Path, named: PathBuf) {
+        if named != self.named {
+            self.at = link_modified(link);
+            self.named = named;
+        }
+    }
+}
+
+/// The link's own modification time, not its target's; now if it cannot be had.
+fn link_modified(link: &Path) -> SystemTime {
+    std::fs::symlink_metadata(link)
+        .and_then(|meta| meta.modified())
+        .unwrap_or_else(|_| SystemTime::now())
 }
 
 fn locked(read: &Mutex<LinkRead>) -> MutexGuard<'_, LinkRead> {
@@ -578,7 +603,7 @@ fn watch_the_link(
             if let Ok(named) = link.canonicalize()
                 && named != seen.named
             {
-                seen.named.clone_from(&named);
+                seen.name(&link, named.clone());
                 seen.reads += 1;
                 let read = seen.reads;
                 if inputs.send(Input::LinkMoved { named, read }).is_err() {
@@ -971,6 +996,7 @@ impl Edge {
             "katabatic: cannot replace the program with the build at {}: {why}",
             applied.display()
         );
+        self.failed = Some((locked(&self.link_read).reads, why.to_string()));
         self.give_up_replacement(&events::Event::ReplacementFailed {
             running: self.build.to_string_lossy().into_owned(),
             applied: applied.to_string_lossy().into_owned(),
@@ -1068,7 +1094,10 @@ impl Edge {
                 .join(crate::state_root::APPLIED)
                 .canonicalize()
                 .unwrap_or_else(|_| named.to_path_buf());
-            read.named.clone_from(&build);
+            read.name(
+                &self.state_root.join(crate::state_root::APPLIED),
+                build.clone(),
+            );
             read.reads += 1;
             build
         };
@@ -2037,10 +2066,34 @@ impl Edge {
                 }
             })
             .collect();
+        let (applied, replacement) = {
+            let read = locked(&self.link_read);
+            let replacement = match &self.failed {
+                Some((reads, why)) if *reads == read.reads => {
+                    Some(status::Replacement::Failed { why: why.clone() })
+                }
+                _ if self.replacing.is_some() && !self.resuming => {
+                    Some(if core.starting_turn().is_some() {
+                        status::Replacement::WaitingForTurn
+                    } else {
+                        status::Replacement::Waiting
+                    })
+                }
+                _ => None,
+            };
+            let applied = status::Applied {
+                build: read.named.to_string_lossy().into_owned(),
+                at: rfc(read.at),
+            };
+            (applied, replacement)
+        };
         status::Status {
             katabatic: status::Katabatic {
                 spindrift_version: self.spindrift_version.clone(),
                 configuration_revision: self.revision.clone(),
+                build: self.build.to_string_lossy().into_owned(),
+                applied,
+                replacement,
             },
             pool: status::Pool {
                 size: self.pool_size,

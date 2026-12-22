@@ -12,8 +12,8 @@ use katabatic::events::{
     BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, Writer,
 };
 use katabatic::status::{
-    self, ChildStatus, DemandReading, Katabatic, Pool, ProjectStatus, Slot, SlotState,
-    StartingTurn, Status,
+    self, Applied, ChildStatus, DemandReading, Katabatic, Pool, ProjectStatus, Replacement, Slot,
+    SlotState, StartingTurn, Status,
 };
 use katabatic::status_command;
 
@@ -432,6 +432,14 @@ fn sample_status() -> Status {
         katabatic: Katabatic {
             spindrift_version: s("1.4.2"),
             configuration_revision: some(revision),
+            build: s("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-katabatic-1.4.2"),
+            applied: Applied {
+                build: s("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-katabatic-1.4.3"),
+                at: s("2026-01-02T03:03:30Z"),
+            },
+            replacement: Some(Replacement::Failed {
+                why: s("Permission denied (os error 13)"),
+            }),
         },
         pool: Pool {
             size: 3,
