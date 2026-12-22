@@ -8588,3 +8588,97 @@ fn projects_on_different_scopes_never_match() {
 
     assert_eq!(claims_matched(&actions), vec![]);
 }
+
+/// A pair on one scope whose beta Child started at 1s and has not claimed.
+fn same_scope_pair_with_beta_child_started() -> (Core, ChildId) {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    let child = started(&core.handle(reading("beta", secs(1), 1)))[0];
+    (core, child)
+}
+
+#[test]
+fn a_reading_that_overlapped_a_siblings_unclaimed_child_loses_its_lists_but_keeps_its_counts() {
+    let (mut core, child) = same_scope_pair_with_beta_child_started();
+
+    let actions = core.handle(untraced_reading("alpha", secs(4), secs(2), 1, &["7"]));
+
+    assert_eq!(records(&actions), vec![]);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(status.foreign_claims, vec![]);
+    // Its Demand of 1 was taken: the claim frees the turn for an alpha start.
+    let claimed = core.handle(Event::ChildClaimed {
+        issue: "3".into(),
+        child,
+        at: secs(5),
+    });
+    assert_eq!(starts(&claimed), vec![("alpha".to_string(), 1)]);
+}
+
+#[test]
+fn a_reading_that_ended_after_a_siblings_child_claimed_loses_its_lists() {
+    let (mut core, child) = same_scope_pair_with_beta_child_started();
+    core.handle(Event::ChildClaimed {
+        issue: "3".into(),
+        child,
+        at: secs(5),
+    });
+
+    let actions = core.handle(untraced_reading("alpha", secs(6), secs(4), 0, &["7"]));
+
+    assert_eq!(records(&actions), vec![]);
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
+
+    let judged = core.handle(untraced_reading("alpha", secs(8), secs(6), 0, &["7"]));
+
+    assert_eq!(records(&judged).len(), 1);
+    assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
+}
+
+#[test]
+fn a_childs_mid_claim_on_another_scope_does_not_discard_a_reading() {
+    let (mut core, _) = core_at(
+        config(
+            2,
+            vec![
+                on_scope("acme/app", project("alpha")),
+                on_scope("acme/site", project("beta")),
+            ],
+        ),
+        secs(0),
+    );
+    started(&core.handle(reading("beta", secs(1), 1)));
+
+    let actions = core.handle(untraced_reading("alpha", secs(4), secs(2), 0, &["7"]));
+
+    assert_eq!(records(&actions).len(), 1);
+    assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
+}
+
+#[test]
+fn a_siblings_ended_child_still_discards_a_reading_that_arrives_after_the_sibling_read() {
+    let (mut core, child) = same_scope_pair_with_beta_child_started();
+    core.handle(Event::ChildClaimed {
+        issue: "3".into(),
+        child,
+        at: secs(5),
+    });
+    core.handle(Event::ChildEnded { child, at: secs(8) });
+    // Beta's reading, asked after the exit, prunes beta's ended Child.
+    core.handle(reading_seen(
+        "beta",
+        secs(10),
+        secs(9),
+        Demand {
+            recover: 0,
+            research: 0,
+            work: 0,
+        },
+    ));
+
+    // Alpha's reading was asked before the claim and answered after it.
+    let actions = core.handle(untraced_reading("alpha", secs(11), secs(4), 0, &["7"]));
+
+    assert_eq!(records(&actions), vec![]);
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
+}
