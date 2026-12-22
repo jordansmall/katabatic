@@ -9,6 +9,7 @@ pub mod program;
 mod report;
 pub mod schedule;
 pub mod secrets;
+pub mod state_root;
 pub mod status;
 pub mod status_command;
 pub mod sweep;
