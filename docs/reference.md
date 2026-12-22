@@ -1033,6 +1033,12 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   to the operator to relabel. The program sets it to true for now; reading it
   from the build is #149's. A new configuration refreshes it for a Project
   already known.
+- A whole-program run in `tests/program.rs`, with the stand-in as the probe,
+  shows a Stranded claim with recover Demand of one taking a recover Child:
+  the Demand verb and the Child are both given `--include-stranded`, and the
+  Child's `recover-outcome` event names the Project, the issue and `released`.
+  The probe drops the recover Demand after its first reading but still
+  reports the claim; only one recover Child starts, and no Hold is written.
 
 ### Lengthened waits
 
