@@ -10,8 +10,9 @@
 let
   cfg = config.services.katabatic;
 
-  # systemd expands `%` specifiers even inside double quotes.
-  quote = path: ''"${lib.replaceStrings [ "%" ] [ "%%" ] path}"'';
+  # systemd expands `%` specifiers even inside double quotes, and in Condition values.
+  escapeSpecifiers = lib.replaceStrings [ "%" ] [ "%%" ];
+  quote = path: ''"${escapeSpecifiers path}"'';
 in
 {
   options.services.katabatic = {
@@ -25,7 +26,8 @@ in
       description = ''
         The State root: where Katabatic keeps its state and the Applied-build
         link. It is always passed to the program explicitly. It must be an
-        absolute path.
+        absolute path without `"`, `\`, `$` or a line break, which systemd
+        would read in `ExecStart`.
       '';
     };
   };
@@ -36,11 +38,36 @@ in
         assertion = lib.hasPrefix "/" cfg.stateRoot;
         message = "services.katabatic.stateRoot must be an absolute path, not `${cfg.stateRoot}`.";
       }
+      {
+        # Rejected rather than escaped: the unescaping cannot be tested without systemd.
+        assertion =
+          !lib.any (c: lib.hasInfix c cfg.stateRoot) [
+            ''"''
+            "\\"
+            "$"
+            "\n"
+            "\r"
+          ];
+        message =
+          "services.katabatic.stateRoot must not contain `\"`, `\\`, `$` or a line break,"
+          + " which systemd would read in ExecStart: `${cfg.stateRoot}`.";
+      }
     ];
 
     systemd.user.services.katabatic = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
-      Unit.Description = "Katabatic";
-      Service.ExecStart = "${quote "${cfg.stateRoot}/applied/bin/katabatic"} run --state-root ${quote cfg.stateRoot}";
+      Unit = {
+        Description = "Katabatic";
+        # A failed condition skips the start without failing the unit, so no restart loop before the first Apply.
+        ConditionPathExists = escapeSpecifiers "${cfg.stateRoot}/applied";
+      };
+      Service = {
+        ExecStart = "${quote "${cfg.stateRoot}/applied/bin/katabatic"} run --state-root ${quote cfg.stateRoot}";
+        Restart = "on-failure";
+        # A stop must reach the Katabatic process alone, never its Children.
+        KillMode = "process";
+        # systemd's default stop limit is 90s, then SIGKILL; a drain has none.
+        TimeoutStopSec = "infinity";
+      };
       Install.WantedBy = [ "default.target" ];
     };
   };
