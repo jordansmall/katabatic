@@ -61,6 +61,16 @@
         "/nix/store/00000000000000000000000000000000-katabatic-program-pasta/bin/pasta",
         "/nix/store/00000000000000000000000000000000-katabatic-program-sh/bin/sh"
       ],
+      "ignoredSettings": [
+        {
+          "notRun": true,
+          "setting": "defaults.butlerChores"
+        },
+        {
+          "notRun": false,
+          "setting": "runtime"
+        }
+      ],
       "issueTracker": {
         "name": "github",
         "route": "",
@@ -77,7 +87,7 @@
         "BASE_BRANCH": "main",
         "BOX_FORGE_AND_ISSUE_ACCESS": "read-only",
         "BRANCH_PREFIX": "agent/issue-",
-        "BUTLER_CHORES": "",
+        "BUTLER_CHORES": "bugs",
         "BUTLER_CHORE_CLASSES": "bugs=error-handling,resource-leak refactor=dead-code docs-drift=stale-reference",
         "BUTLER_CLAIM_TIMEOUT": "6h",
         "BUTLER_DAILY_TOKEN_CEILING": "0",

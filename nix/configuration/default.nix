@@ -310,6 +310,7 @@ let
                 fail "its spindriftHarnessArguments export sets ${
                   lib.concatMapStringsSep ", " (k: "'${k}' (drivers.${driver}.${k})") unknownSettings
                 }, which Katabatic's spindrift ${spindriftVersion} does not know.";
+            defaultDriver = export.defaultDriver or null;
             rows = spindrift.lib.credentialNames args;
             mode = args.defaults.networkMode or envSchema.networkMode.default;
             # Katabatic runs no spindrift local backend. `key` is the schema key
@@ -382,6 +383,7 @@ let
                           commit
                           consumerVersion
                           driver
+                          defaultDriver
                           args
                           rows
                           mode
@@ -471,6 +473,59 @@ let
         lib.filterAttrs (env: _: !(lib.elem env secretEnvs))
           (builtins.fromJSON (builtins.unsafeDiscardStringContext harness.internals.runInputDocument))
           .settings;
+      # Named by export path, as the Runtime fit check names settings. The host
+      # owns the Runtime, concurrency and the research reservation; Katabatic
+      # runs no spindrift Daemon, butler or Security sweep. A key is set when
+      # non-null (the export omits null ones; a hand-written one may not). The
+      # prefixes also catch later keys named with them.
+      ignoredSettings =
+        let
+          inherit (resolved) args;
+          defaults = args.defaults or { };
+          # spindrift writes these two for a Driver other than its default, so
+          # there they are not the Consumer's setting.
+          writtenBySpindrift =
+            k:
+            resolved.driver != resolved.defaultDriver
+            && lib.elem k [
+              "daemonApp"
+              "daemonSelfApp"
+            ];
+          hasPrefix = k: lib.any (p: lib.hasPrefix p k);
+          notRun =
+            k:
+            hasPrefix k [
+              "butler"
+              "security"
+            ];
+          ignoredKey =
+            k:
+            defaults.${k} != null
+            && !writtenBySpindrift k
+            && (
+              lib.elem k [
+                "maxParallel"
+                "maxJobs"
+                "researchReservation"
+                "continuousDispatch"
+              ]
+              || hasPrefix k [
+                "daemon"
+                "butler"
+                "security"
+              ]
+            );
+        in
+        lib.sortOn (e: e.setting) (
+          lib.optional ((args.runtime or null) != null) {
+            setting = "runtime";
+            notRun = false;
+          }
+          ++ map (k: {
+            setting = "defaults.${k}";
+            notRun = notRun k;
+          }) (lib.filter ignoredKey (builtins.attrNames defaults))
+        );
       # One rule per Driver credential (`modelPrefix` dropped: the reader has
       # no field for it), then each of the Driver's env files and merges as a
       # one-name rule. Only a backend the harness uses as its Issue Tracker or
@@ -501,6 +556,7 @@ let
         runtime
         harness
         settings
+        ignoredSettings
         credentials
         ;
       pin = resolved.commit;
@@ -636,6 +692,7 @@ let
             launcher
             consumerSpindriftVersion
             settings
+            ignoredSettings
             credentials
             ;
           issueTracker = issueTrackerOf p.settings;
