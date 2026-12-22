@@ -1435,6 +1435,94 @@ fn the_program_stops_waiting_for_a_child_that_does_not_stop_within_the_abort_wai
     assert!(!log.contains(&format!("exit {child}")), "{log:?}");
 }
 
+/// Starts a program that gets a Child claimed, then kills the program with SIGKILL and returns
+/// it with the Child's pid, so its State root holds a Child an earlier Katabatic left running.
+fn leave_a_child_behind(label: &str, signals: Signals, abort_wait: u64) -> (Run, String) {
+    let mut first = Build {
+        pool: 1,
+        work_demand: 3,
+        signals: Some(signals),
+        abort_wait,
+        ..Build::default()
+    }
+    .start(label);
+    let log = first.wait_for("the Child's claim", |log| {
+        log.iter()
+            .position(|l| l.starts_with("start dispatch"))
+            .is_some_and(|i| log[i..].iter().any(|l| l.starts_with("report ")))
+    });
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    // The record is written, and then given its issue, before this event: a kill sooner leaves
+    // no record or one without the issue.
+    first.wait_for_event("child-claimed");
+    first.program.kill().unwrap();
+    first.program.wait().unwrap();
+    (first, child)
+}
+
+#[test]
+fn a_restart_drains_then_aborts_a_child_left_running_and_starts_nothing_until_it_exits() {
+    let (first, child) = leave_a_child_behind("left-running", Signals::ExitOn(2), 5);
+    let mut second = Build {
+        pool: 1,
+        work_demand: 3,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("left-running-restart");
+
+    second.wait_for("a probe", |log| count(log, "start demand") > 0);
+    // No probe is started before the wait ends, so the Child had exited by the first one.
+    let left = first.log();
+    let ends: Vec<&String> = left
+        .iter()
+        .skip_while(|l| **l != format!("signal TERM {child}"))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            &format!("signal TERM {child}"),
+            &format!("signal INT {child}"),
+            &format!("exit {child}")
+        ],
+        "{left:?}"
+    );
+    let asked = second.events_named("leftover-child-asked-to-stop");
+    assert_eq!(asked.len(), 1, "{:?}", second.event_lines());
+    assert_eq!(asked[0]["project"], "demo");
+    assert_eq!(asked[0]["issue"], "1");
+    assert_eq!(second.events_named("leftover-child-ended").len(), 1);
+}
+
+#[test]
+fn a_restart_goes_on_once_the_abort_wait_has_passed_on_a_child_that_did_not_stop() {
+    let (first, child) = leave_a_child_behind("left-stubborn", Signals::Ignored, 1);
+    let mut second = Build {
+        pool: 1,
+        work_demand: 3,
+        abort_wait: 1,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("left-stubborn-restart");
+    let began = Instant::now();
+
+    second.wait_for("a probe", |log| count(log, "start demand") > 0);
+    assert!(
+        began.elapsed() >= Duration::from_millis(700),
+        "went on before the abort wait: {:?}",
+        began.elapsed()
+    );
+    let left = first.log();
+    assert!(left.contains(&format!("signal TERM {child}")), "{left:?}");
+    assert!(left.contains(&format!("signal INT {child}")), "{left:?}");
+    assert!(!left.contains(&format!("exit {child}")), "{left:?}");
+}
+
 #[test]
 fn a_launcher_started_by_the_program_can_be_stopped_by_the_signals_it_sends() {
     let mut run = Build {

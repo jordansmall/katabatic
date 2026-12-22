@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::child::{self, Child, Message, Stop};
+use crate::child_record::{self, Leftover};
 use crate::demand::{BlockerState, Cause, Held, Probe, Prober, Reading};
 use crate::description::Description;
 use crate::events::{self, Writer, rfc3339};
@@ -118,6 +119,8 @@ struct Edge {
     asks: HashMap<String, (SystemTime, bool)>,
     /// Where `status.json` goes: absolute, so a later change of working directory cannot move it.
     state_root: PathBuf,
+    /// The Applied build this program runs from, which a Child's record names.
+    build: PathBuf,
     spindrift_version: String,
     pool_size: u64,
     /// Every configured Project, enabled or not, in name order.
@@ -138,6 +141,8 @@ struct Live {
     issue: Option<String>,
     started: SystemTime,
     claimed: Option<SystemTime>,
+    /// What a later Katabatic reads of this Child; `None` when it could not be made.
+    record: Option<child_record::Record>,
 }
 
 /// An enabled Project as far as naming a blocker's owner needs it. The description keeps a
@@ -279,6 +284,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
             .collect(),
         held_on_route: HashMap::new(),
         asks: HashMap::new(),
+        build: running_build(&state_root),
         state_root,
         spindrift_version: description.spindrift_version.clone(),
         pool_size: description.pool_size,
@@ -316,6 +322,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
             })
             .collect(),
     };
+    edge.settle_leftovers(settings.child_abort_wait);
     let (mut core, first) = Core::new(config, origin.elapsed(), Box::new(Drawn::new()), Vec::new());
     edge.carry_out(first);
     edge.write_status(&core);
@@ -619,6 +626,16 @@ impl Edge {
             return;
         };
         live.issue = Some(issue.to_string());
+        if let Some(record) = &mut live.record {
+            record.claimed = true;
+            record.issue = Some(issue.to_string());
+            if let Err(e) = child_record::write(&self.state_root, record) {
+                eprintln!(
+                    "katabatic: cannot rewrite the record of Child {}: {e}",
+                    record.id
+                );
+            }
+        }
         let child = live.child.0;
         self.emit(&events::Event::ChildClaimed {
             project: project.to_string(),
@@ -925,13 +942,16 @@ impl Edge {
         );
         match started {
             Ok(stop) => {
+                let started = SystemTime::now();
+                let record = self.child_record(&stop, child, project, kind, slot, started);
                 let live = Live {
                     child,
                     stop,
                     kind,
                     issue: None,
-                    started: SystemTime::now(),
+                    started,
                     claimed: None,
+                    record,
                 };
                 self.live.insert((project.to_string(), slot), live);
             }
@@ -949,6 +969,80 @@ impl Edge {
                 let _ = self.inputs.send(Input::StartFailed(child));
             }
         }
+    }
+
+    /// The record of a Child just started, written at once. `None` when its launcher has already
+    /// gone (nothing for a later Katabatic to find) or the record could not be written.
+    fn child_record(
+        &self,
+        stop: &Stop,
+        child: ChildId,
+        project: &str,
+        kind: Kind,
+        slot: u32,
+        started: SystemTime,
+    ) -> Option<child_record::Record> {
+        let pid = stop.launcher_pid()?;
+        let build = self.builds.get(project)?;
+        let record = child_record::Record {
+            id: child.0,
+            project: project.to_string(),
+            kind: kind_name(&kind).into(),
+            slot,
+            build: self.build.clone(),
+            launcher_pid: pid,
+            launcher_token: child_record::start_token(pid)?,
+            started_at: started
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            claimed: false,
+            issue: None,
+            log: stop.child_log()?.to_path_buf(),
+            pin: build.pin.clone(),
+            spindrift_version: build.spindrift_version.clone(),
+            configuration_revision: self.revision.clone(),
+        };
+        if let Err(e) = child_record::write(&self.state_root, &record) {
+            eprintln!(
+                "katabatic: cannot write the record of Child {}: {e}",
+                record.id
+            );
+        }
+        Some(record)
+    }
+
+    /// Before anything is started: the Children an earlier Katabatic left running are asked to
+    /// stop and waited for, up to the abort wait.
+    fn settle_leftovers(&mut self, abort_wait: Duration) {
+        let state_root = self.state_root.clone();
+        child_record::settle_leftovers(&state_root, abort_wait, |step, record| {
+            let (project, slot, child, issue) = (
+                record.project.clone(),
+                record.slot,
+                record.id,
+                record.issue.clone(),
+            );
+            self.emit(&match step {
+                Leftover::Gone => events::Event::LeftoverChildGone {
+                    project,
+                    slot,
+                    child,
+                    issue,
+                },
+                Leftover::Asked => events::Event::LeftoverChildAskedToStop {
+                    project,
+                    slot,
+                    child,
+                    issue,
+                },
+                Leftover::Ended => events::Event::LeftoverChildEnded {
+                    project,
+                    slot,
+                    child,
+                    issue,
+                },
+            });
+        });
     }
 
     fn probe(&mut self, project: &str) {
@@ -1514,6 +1608,22 @@ fn note_name(note: NoteClass) -> &'static str {
         NoteClass::BudgetExhausted => "budget-exhausted",
         NoteClass::LimitGiveUp => "limit-give-up",
     }
+}
+
+/// The build this program runs from: what the Applied-build link names, which `main` has already
+/// made sure is the build of the description it reads. Where the link cannot be resolved, the
+/// directory of this executable.
+fn running_build(state_root: &Path) -> PathBuf {
+    state_root
+        .join(crate::state_root::APPLIED)
+        .canonicalize()
+        .or_else(|_| {
+            let exe = std::env::current_exe()?.canonicalize()?;
+            exe.parent()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| io::Error::other("the executable has no directory"))
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
