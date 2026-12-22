@@ -100,6 +100,15 @@ pub struct Project {
     pub cap: Option<u64>,
     /// The label of the Model account the Project draws on; None means the host's one Model account.
     pub model_account: Option<String>,
+    /// A longer idle ceiling for the Project's Demand probe than the host's; None means the host's applies.
+    #[serde(default, deserialize_with = "optional_seconds")]
+    pub probe_idle_ceiling: Option<Duration>,
+}
+
+fn optional_seconds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Duration>, D::Error> {
+    Ok(Option::<u64>::deserialize(deserializer)?.map(Duration::from_secs))
 }
 
 /// A Consumer setting Katabatic does not honour.
