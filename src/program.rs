@@ -559,10 +559,10 @@ impl Edge {
                         .get(&key)
                         .and_then(|live| recover_settled(live.child, &end, at)),
                 );
-                self.live.remove(&key);
+                self.finish(&key);
             }
             Input::Child(Message::Held { project, slot, .. }) => {
-                self.live.remove(&(project, slot));
+                self.finish(&(project, slot));
             }
             Input::Child(Message::DidNotStop {
                 project,
@@ -572,6 +572,7 @@ impl Edge {
                 eprintln!(
                     "katabatic: the Child of {project} in Slot {slot} did not stop within {abort_wait:?}; not waiting for it"
                 );
+                // The record stays: the Child may still be running, and the next start must find it.
                 self.live.remove(&(project, slot));
             }
             Input::Child(Message::Claimed {
@@ -896,7 +897,30 @@ impl Edge {
     }
 
     fn forget(&mut self, child: ChildId) {
-        self.live.retain(|_, live| live.child != child);
+        let keys: Vec<_> = self
+            .live
+            .iter()
+            .filter(|(_, live)| live.child == child)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            self.finish(&key);
+        }
+    }
+
+    /// Drops a Child whose launcher has ended, and its record with it.
+    fn finish(&mut self, key: &(String, u32)) {
+        let Some(live) = self.live.remove(key) else {
+            return;
+        };
+        if let Some(record) = &live.record
+            && let Err(e) = child_record::remove(&self.state_root, record)
+        {
+            eprintln!(
+                "katabatic: cannot remove the record of Child {}: {e}",
+                record.id
+            );
+        }
     }
 
     fn carry_out(&mut self, actions: Vec<Action>) {
