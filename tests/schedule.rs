@@ -39,7 +39,7 @@ fn built((mut core, first): (Core, Vec<Action>), at: Duration) -> (Core, Vec<Act
 }
 
 /// Answers each asked build with a pass, and those the passes ask for in turn, returning every
-/// action but the Box's own.
+/// action but the Box's own and the Runtime check's timer.
 fn passing_builds(core: &mut Core, first: Vec<Action>, at: Duration) -> Vec<Action> {
     let mut actions = Vec::new();
     let mut pending = first;
@@ -51,6 +51,11 @@ fn passing_builds(core: &mut Core, first: Vec<Action>, at: Duration) -> Vec<Acti
                     next.extend(core.handle(box_built(&project, BoxResult::Passed, at)))
                 }
                 other if is_box_action(&other) => {}
+                // Nor the Runtime check's timer, which these stories are not about.
+                Action::SetTimer {
+                    timer: Timer::RuntimeCheck(_),
+                    ..
+                } => {}
                 other => actions.push(other),
             }
         }
@@ -7552,4 +7557,131 @@ fn a_box_absent_project_disabled_and_enabled_again_waits_its_turn_in_the_queue()
     let freed = core.handle(box_built("blocker", BoxResult::Passed, secs(7)));
 
     assert_eq!(asked_builds(&freed), vec![build_box("fresh")]);
+}
+
+fn check_runtime(project: &str) -> Action {
+    Action::CheckRuntime {
+        project: project.to_string(),
+    }
+}
+
+fn runtime_timer(project: &str, at: Duration) -> Action {
+    Action::SetTimer {
+        timer: Timer::RuntimeCheck(project.to_string()),
+        at,
+    }
+}
+
+#[test]
+fn an_enabled_project_is_asked_for_a_runtime_check_each_check_interval() {
+    let (mut core, start) = unbuilt(config(2, vec![project("alpha")]), secs(5));
+    assert!(start.contains(&runtime_timer("alpha", secs(905))));
+
+    let first = core.handle(Event::TimerFired {
+        timer: Timer::RuntimeCheck("alpha".to_string()),
+        at: secs(905),
+    });
+    let second = core.handle(Event::TimerFired {
+        timer: Timer::RuntimeCheck("alpha".to_string()),
+        at: secs(1805),
+    });
+
+    assert_eq!(
+        first,
+        vec![check_runtime("alpha"), runtime_timer("alpha", secs(1805))]
+    );
+    assert_eq!(
+        second,
+        vec![check_runtime("alpha"), runtime_timer("alpha", secs(2705))]
+    );
+}
+
+#[test]
+fn a_disabled_project_is_never_asked_for_a_runtime_check() {
+    let (mut core, start) = unbuilt(config(2, vec![project("alpha"), disabled("beta")]), secs(0));
+
+    assert!(!start.iter().any(|a| matches!(
+        a,
+        Action::SetTimer { timer: Timer::RuntimeCheck(name), .. } if name == "beta"
+    )));
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::RuntimeCheck("beta".to_string()),
+        at: secs(900),
+    });
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn an_early_runtime_timer_asks_nothing() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::RuntimeCheck("alpha".to_string()),
+        at: secs(899),
+    });
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn no_runtime_check_is_asked_once_starting_has_stopped() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: secs(2) });
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::RuntimeCheck("alpha".to_string()),
+        at: secs(900),
+    });
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn a_runtime_check_is_asked_for_while_a_child_holds_the_starting_turn_and_takes_no_slot() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(0)));
+    let begun = core.handle(reading("alpha", secs(899), 1));
+    assert_eq!(started(&begun).len(), 1);
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::RuntimeCheck("alpha".to_string()),
+        at: secs(900),
+    });
+
+    assert_eq!(
+        actions,
+        vec![check_runtime("alpha"), runtime_timer("alpha", secs(1800))]
+    );
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+}
+
+#[test]
+fn a_removed_project_enabled_again_is_asked_on_one_rhythm() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(100),
+    });
+    let enabled = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(200),
+    });
+    assert!(enabled.contains(&runtime_timer("alpha", secs(1100))));
+
+    let old = core.handle(Event::TimerFired {
+        timer: Timer::RuntimeCheck("alpha".to_string()),
+        at: secs(900),
+    });
+    let new = core.handle(Event::TimerFired {
+        timer: Timer::RuntimeCheck("alpha".to_string()),
+        at: secs(1100),
+    });
+
+    assert_eq!(old, vec![]);
+    assert_eq!(
+        new,
+        vec![check_runtime("alpha"), runtime_timer("alpha", secs(2000))]
+    );
 }

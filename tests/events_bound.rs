@@ -163,6 +163,7 @@ impl Driver {
                 }
             }
             Action::Sweep { project } => self.core.handle(Event::Swept { project, at }),
+            Action::CheckRuntime { .. } => Vec::new(),
             Action::BuildBox { project } => self.core.handle(Event::BoxBuilt {
                 project,
                 result: BoxResult::Passed,
@@ -452,7 +453,7 @@ impl Edge {
                         self.holder = None;
                     }
                 }
-                Action::WriteEvent(_) | Action::Sweep { .. } => {}
+                Action::WriteEvent(_) | Action::Sweep { .. } | Action::CheckRuntime { .. } => {}
                 Action::SetTimer { timer, at } => {
                     self.seq += 1;
                     self.timers.insert((at, self.seq), timer);
