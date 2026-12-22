@@ -96,7 +96,35 @@ struct Raw {
     spindrift_version: String,
     katabatic: PathBuf,
     revision: Option<String>,
-    projects: BTreeMap<String, Project>,
+    projects: BTreeMap<String, RawProject>,
+}
+
+/// A disabled Project is listed by name alone: the builder never read its
+/// Consumer, so it has nothing else to say. Told apart by `enabled` before
+/// either shape is read, so a malformed enabled entry still names its field.
+enum RawProject {
+    Disabled,
+    Enabled(Box<Project>),
+}
+
+impl<'de> Deserialize<'de> for RawProject {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Disabled {
+            #[allow(dead_code)]
+            enabled: bool,
+        }
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("enabled") == Some(&serde_json::Value::Bool(false)) {
+            Disabled::deserialize(value).map_err(serde::de::Error::custom)?;
+            Ok(RawProject::Disabled)
+        } else {
+            Project::deserialize(value)
+                .map(|p| RawProject::Enabled(Box::new(p)))
+                .map_err(serde::de::Error::custom)
+        }
+    }
 }
 
 /// Durations in the description are whole seconds.
@@ -217,9 +245,11 @@ pub fn read(path: &Path) -> Result<Description, Error> {
                 "project {name:?} is not usable: a name must be a single safe path component"
             ))));
         }
-        project
-            .check()
-            .map_err(|why| fail(Cause::Invalid(format!("project {name:?}: {why}"))))?;
+        if let RawProject::Enabled(project) = project {
+            project
+                .check()
+                .map_err(|why| fail(Cause::Invalid(format!("project {name:?}: {why}"))))?;
+        }
     }
     program("katabatic", &raw.katabatic).map_err(|why| fail(Cause::Invalid(why)))?;
     program("nixProgram", &raw.host.nix_program).map_err(|why| fail(Cause::Invalid(why)))?;
@@ -237,7 +267,10 @@ pub fn read(path: &Path) -> Result<Description, Error> {
     let projects = raw
         .projects
         .into_iter()
-        .map(|(name, project)| Project { name, ..project })
+        .filter_map(|(name, project)| match project {
+            RawProject::Enabled(project) => Some(Project { name, ..*project }),
+            RawProject::Disabled => None,
+        })
         .collect();
     Ok(Description {
         pool_size: raw.host.pool.size,
