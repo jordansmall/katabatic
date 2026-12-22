@@ -29,6 +29,29 @@ pub struct Status {
 pub struct Katabatic {
     pub spindrift_version: String,
     pub configuration_revision: Option<String>,
+    /// The build this program runs from.
+    pub build: String,
+    pub applied: Applied,
+    pub replacement: Option<Replacement>,
+}
+
+/// What the Applied-build link names, as the program last read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Applied {
+    pub build: String,
+    /// RFC 3339: the link's own modification time when the program first saw it name `build`.
+    pub at: String,
+}
+
+/// Present while the program waits to replace itself with the Applied build, or after that build
+/// could not be started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum Replacement {
+    Waiting,
+    WaitingForTurn,
+    Failed { why: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

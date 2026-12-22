@@ -31,7 +31,16 @@
       }
     ],
     "katabatic": {
+      "applied": {
+        "at": "2026-01-02T03:03:30Z",
+        "build": "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-katabatic-1.4.3"
+      },
+      "build": "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-katabatic-1.4.2",
       "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98",
+      "replacement": {
+        "state": "failed",
+        "why": "Permission denied (os error 13)"
+      },
       "spindriftVersion": "1.4.2"
     },
     "pool": {

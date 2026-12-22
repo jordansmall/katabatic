@@ -6567,3 +6567,96 @@ fn a_box_build_that_cannot_be_started_is_reported_failed_and_starts_no_child() {
     run.signal_program("TERM");
     run.wait_for_exit(Duration::from_secs(10));
 }
+
+#[test]
+fn the_status_file_names_the_running_build_and_the_applied_one_with_when_it_was_applied() {
+    let run = Build::default().start("status-build");
+    let build = json!(run.root.canonicalize().unwrap().to_str().unwrap());
+
+    let status = run.wait_for_status("the running build", |s| s["katabatic"]["build"] == build);
+
+    let katabatic = &status["katabatic"];
+    assert_eq!(katabatic["applied"]["build"], build);
+    let at = katabatic["applied"]["at"].as_str().unwrap();
+    assert!(at.ends_with('Z') && at.len() == 20, "{at:?}");
+    assert_eq!(katabatic["replacement"], json!(null));
+}
+
+#[test]
+fn a_program_waiting_for_the_starting_turn_says_so_and_the_replaced_program_names_the_new_build() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("status-waits-for-turn");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let next = Build::default().lay_down("status-waits-for-turn-next");
+    let next_named = json!(next.canonicalize().unwrap().to_str().unwrap());
+    apply(&run.state_root, &next);
+
+    let waiting = run.wait_for_status("a wait for the starting turn", |s| {
+        s["katabatic"]["replacement"]["state"] == "waiting-for-turn"
+    });
+    assert_eq!(waiting["katabatic"]["applied"]["build"], next_named);
+    assert_ne!(waiting["katabatic"]["build"], next_named);
+
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    let replaced = run.wait_for_status("the new build running", |s| {
+        s["katabatic"]["build"] == next_named
+    });
+
+    assert_eq!(replaced["katabatic"]["applied"]["build"], next_named);
+    assert_eq!(replaced["katabatic"]["replacement"], json!(null));
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_replacement_that_failed_stays_in_the_status_file_until_the_link_moves_back() {
+    let mut run = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("status-replacement-failed");
+    run.wait_for("a first probe", |log| count(log, "start demand") >= 1);
+    let running = json!(run.root.canonicalize().unwrap().to_str().unwrap());
+    let before = run.wait_for_status("the running build", |s| {
+        s["katabatic"]["applied"]["build"] == running
+    });
+    let broken = lay_down_unstartable("status-replacement-failed-next");
+    let broken_named = json!(broken.canonicalize().unwrap().to_str().unwrap());
+    apply(&run.state_root, &broken);
+
+    let failed = run.wait_for_status("the failed replacement", |s| {
+        s["katabatic"]["replacement"]["state"] == "failed"
+    });
+    // Several check intervals, each a second.
+    thread::sleep(Duration::from_millis(3500));
+    let later = run.status().unwrap();
+
+    let katabatic = &failed["katabatic"];
+    assert!(!katabatic["replacement"]["why"].as_str().unwrap().is_empty());
+    assert_eq!(katabatic["applied"]["build"], broken_named);
+    assert_eq!(katabatic["build"], running);
+    let at = |status: &Value| {
+        status["katabatic"]["applied"]["at"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(at(&failed) >= at(&before), "{failed:?} {before:?}");
+    assert_eq!(later["katabatic"]["replacement"], katabatic["replacement"]);
+    assert_eq!(later["katabatic"]["applied"], katabatic["applied"]);
+
+    apply(&run.state_root, Path::new(running.as_str().unwrap()));
+    let back = run.wait_for_status("the failure cleared", |s| {
+        s["katabatic"]["replacement"].is_null()
+    });
+
+    assert_eq!(back["katabatic"]["applied"]["build"], running);
+    drop(run);
+    fs::remove_dir_all(broken).unwrap();
+}
