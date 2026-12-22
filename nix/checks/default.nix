@@ -94,8 +94,11 @@ let
           interval = 602;
           timeLimit = 302;
         };
-        child.abortWait = 122;
-        child.turnBound = 123;
+        child = {
+          abortWait = 122;
+          leftoverCheckInterval = 4;
+          turnBound = 123;
+        };
         boxBuild = {
           concurrency = 3;
           timeLimit = 7201;
@@ -635,6 +638,27 @@ let
       configuration = ''{ pool.size = 2; runtime = "bwrap"; child.turnBound = -1; }'';
       expect = [
         "child.turnBound"
+        "is not of type"
+      ];
+    };
+    child-leftover-check-interval-zero = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; child.leftoverCheckInterval = 0; }'';
+      expect = [
+        "child.leftoverCheckInterval"
+        "is not of type"
+      ];
+    };
+    child-leftover-check-interval-negative = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; child.leftoverCheckInterval = -1; }'';
+      expect = [
+        "child.leftoverCheckInterval"
+        "is not of type"
+      ];
+    };
+    child-leftover-check-interval-wrong-type = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; child.leftoverCheckInterval = "fast"; }'';
+      expect = [
+        "child.leftoverCheckInterval"
         "is not of type"
       ];
     };
@@ -1388,6 +1412,7 @@ let
         "backingOff.firstWait"
         "lateMergeSweep.interval"
         "child.abortWait"
+        "child.leftoverCheckInterval"
         "child.turnBound"
         "boxBuild.concurrency"
         "boxBuild.timeLimit"
@@ -2292,7 +2317,7 @@ in
           probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 120},
           backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
           lateMergeSweep: {interval: 600, timeLimit: 300},
-          child: {abortWait: 120, turnBound: 120},
+          child: {abortWait: 120, leftoverCheckInterval: 5, turnBound: 120},
           boxBuild: {concurrency: 1, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
           checkInterval: 300,
@@ -2453,7 +2478,7 @@ in
           probe: {baseInterval: 60, idleCeiling: 600, timeLimit: 90},
           backingOff: {threshold: 3, firstWait: 300, ceiling: 3600},
           lateMergeSweep: {interval: 600, timeLimit: 300},
-          child: {abortWait: 120, turnBound: 120},
+          child: {abortWait: 120, leftoverCheckInterval: 5, turnBound: 120},
           boxBuild: {concurrency: 3, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
           checkInterval: 450,

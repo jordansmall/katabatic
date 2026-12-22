@@ -15,6 +15,7 @@
     "checkInterval": 303,
     "child": {
       "abortWait": 122,
+      "leftoverCheckInterval": 4,
       "turnBound": 123
     },
     "extraVars": {
