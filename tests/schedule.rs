@@ -1236,6 +1236,97 @@ fn two_projects_with_deep_queues_settle_at_two_running_children_each_in_a_pool_o
     assert_eq!(core.status("beta").unwrap().running, 2);
 }
 
+fn weighted(name: &str, weight: usize) -> ProjectConfig {
+    ProjectConfig {
+        weight,
+        ..project(name)
+    }
+}
+
+#[test]
+fn a_project_of_weight_two_and_one_of_weight_one_settle_at_four_and_two_in_a_pool_of_six() {
+    let (mut core, _) = core_at(
+        config(6, vec![weighted("alpha", 2), project("beta")]),
+        secs(0),
+    );
+    let first = core.handle(reading("alpha", secs(1), 9));
+    let second = core.handle(reading("beta", secs(2), 9));
+
+    let actions = claiming_each(&mut core, [first, second].concat(), secs(3));
+
+    assert_eq!(starts(&actions).len(), 6);
+    assert_eq!(core.status("alpha").unwrap().running, 4);
+    assert_eq!(core.status("beta").unwrap().running, 2);
+}
+
+#[test]
+fn with_weights_two_and_one_the_first_starts_follow_running_children_over_weight() {
+    let projects = |pool_size| config(pool_size, vec![weighted("alpha", 2), project("beta")]);
+    // No Slot is free while both Projects read, so neither has ever started a Child
+    // when the Pool grows and the first start is chosen.
+    let (mut core, _) = core_at(projects(0), secs(0));
+    core.handle(reading("alpha", secs(1), 9));
+    core.handle(reading("beta", secs(2), 9));
+    let grown = core.handle(Event::Configured {
+        config: projects(6),
+        at: secs(3),
+    });
+
+    let actions = claiming_each(&mut core, grown, secs(4));
+
+    let names: Vec<String> = starts(&actions).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["alpha", "beta", "alpha", "beta", "alpha", "alpha"]);
+}
+
+#[test]
+fn a_heavier_project_with_no_demand_gets_no_slot_and_the_lighter_uses_the_whole_pool() {
+    let (mut core, _) = core_at(
+        config(3, vec![project("alpha"), weighted("beta", 2)]),
+        secs(0),
+    );
+    let idle = core.handle(reading("beta", secs(1), 0));
+    assert_eq!(starts(&idle), vec![]);
+    let busy = core.handle(reading("alpha", secs(2), 9));
+
+    let actions = claiming_each(&mut core, busy, secs(3));
+
+    assert_eq!(starts(&actions).len(), 3);
+    assert_eq!(core.status("alpha").unwrap().running, 3);
+    assert_eq!(core.status("beta").unwrap().running, 0);
+}
+
+#[test]
+fn a_heavier_project_that_gains_demand_catches_up_only_as_slots_come_free() {
+    let (mut core, _) = core_at(
+        config(3, vec![project("alpha"), weighted("beta", 2)]),
+        secs(0),
+    );
+    let filling = core.handle(reading("alpha", secs(1), 9));
+    let alpha_children = started(&claiming_each(&mut core, filling, secs(2)));
+    assert_eq!(alpha_children.len(), 3);
+
+    let gained = core.handle(reading("beta", secs(10), 9));
+
+    assert_eq!(starts(&gained), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 3);
+    assert_eq!(core.status("beta").unwrap().running, 0);
+
+    let first_freed = core.handle(Event::ChildEnded {
+        child: alpha_children[0],
+        at: secs(11),
+    });
+    assert_eq!(starts(&first_freed), vec![("beta".to_string(), 0)]);
+    claiming_each(&mut core, first_freed, secs(12));
+
+    let second_freed = core.handle(Event::ChildEnded {
+        child: alpha_children[1],
+        at: secs(20),
+    });
+
+    assert_eq!(starts(&second_freed), vec![("beta".to_string(), 1)]);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+}
+
 #[test]
 fn a_project_that_gains_demand_gets_the_next_free_slot_and_no_running_child_is_stopped() {
     let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
