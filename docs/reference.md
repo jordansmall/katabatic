@@ -231,6 +231,57 @@ is never refused. A start refused with an error frees it too.
 
 A probe fills no Slot and takes no starting turn.
 
+## The late-merge sweep
+
+`src/sweep.rs` asks a Project's launcher to record the pull requests that
+merged after their Child exited. `Sweeper::sweep` takes the Host, the
+Project, a time limit and a `Sender<Swept>`, and runs the Project's launcher
+as `late-merges` through the launch module: in the Project's state directory,
+with the environment a probe gets (a Child also gets
+`SPINDRIFT_SKIP_LATE_MERGE_SWEEP=1`, which the verb never reads). The time
+limit is passed as a value; `DEFAULT_TIME_LIMIT` is 5 minutes. When to sweep
+is the scheduling core's decision; the module runs one sweep when asked. How far back the sweep
+looks is spindrift's: the module sets no bound.
+
+`sweep` returns once the launcher has started (`Sweep::Started`), and one
+`Swept` per sweep arrives later on the channel:
+
+- `Swept { project, skipped_logs }` is a launcher that exited 0. spindrift
+  throttles the sweep to one per 15 minutes across processes sharing the
+  directory, and a throttled run also exits 0 having done nothing, so this
+  means the verb succeeded, not that it swept.
+- `Failed { project, cause, output, skipped_logs }` is a failed sweep. The
+  cause is `Exited` (a non-zero exit, or a signal), `TimedOut` (the time limit
+  passed and the process group was killed) or `MissingCredentials` (the
+  Project's credentials could not be read, so nothing started). A failed
+  sweep is never a Hold: the Project is reported as failing to sweep, and its
+  Children and probes are unaffected.
+
+`skipped_logs` carries, in order, the message of each
+`    ?? skipping unreadable log: <message>` line the verb wrote, as pinned
+against spindrift `dda6afe9`. The message names the Pass log spindrift could
+not read, so the operator knows which record was left behind. It is carried
+on a success and on a failure alike. Control characters in a message are
+replaced with U+FFFD.
+
+The launcher's stdout and stderr go to one file in the state directory,
+`katabatic-late-merge-sweep-<nanos>-<seq>.log`, readable by its owner only.
+The file is removed after a `Swept`. A `Failed` with a file names it in
+`output` and leaves it in place; `MissingCredentials` has no file.
+
+A sweep is single-flight per Project, in a set of its own: while one runs,
+`sweep` returns `Sweep::AlreadyRunning` and starts no launcher, but a probe
+for the same Project still runs beside it. The Project is free again before
+the `Swept` is sent. A sweep fills no Slot and takes no starting turn.
+
+A Child does not run spindrift's end-of-run sweep. Its launcher is started
+with `SPINDRIFT_SKIP_LATE_MERGE_SWEEP=1`, which spindrift honours from
+v0.40.0, the release that also added `late-merges`. A launcher older than
+that ignores the variable, so its Child runs the end-of-run sweep. That sweep
+only warns when it fails, but it takes the 15-minute throttle, so a sweep
+Katabatic asks for within that window does nothing. Such a launcher also has
+no `late-merges` verb, so its sweeps are reported as failed.
+
 ## A Child
 
 `src/child.rs` runs one Child: one launcher run for one Project and one kind,
