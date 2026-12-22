@@ -7141,3 +7141,142 @@ fn a_child_ending_with_its_box_absent_releases_the_starting_turn_to_another_proj
     assert_eq!(starts(&ended), vec![("beta".to_string(), 0)]);
     assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
 }
+
+#[test]
+fn a_project_whose_child_found_no_box_starts_nothing_until_a_build_passes_and_then_acts_on_its_demand()
+ {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
+    let child = started(&core.handle(reading("alpha", secs(2), 2)))[0];
+    core.handle(Event::ChildBoxAbsent { child, at: secs(3) });
+    let ended = core.handle(Event::ChildEnded { child, at: secs(3) });
+    let more = core.handle(reading("alpha", secs(4), 2));
+
+    let passed = core.handle(box_built("alpha", BoxResult::Passed, secs(5)));
+
+    assert_eq!(starts(&ended), vec![]);
+    assert_eq!(starts(&more), vec![]);
+    assert_eq!(starts(&passed), vec![("alpha".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
+}
+
+#[test]
+fn a_child_ending_box_absent_while_its_projects_build_runs_asks_for_no_second_build() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
+    let child = started(&core.handle(reading("alpha", secs(2), 2)))[0];
+    let rebuild = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(901),
+    });
+    assert_eq!(asked_builds(&rebuild), vec![build_box("alpha")]);
+
+    let absent = core.handle(Event::ChildBoxAbsent {
+        child,
+        at: secs(902),
+    });
+    let ended = core.handle(Event::ChildEnded {
+        child,
+        at: secs(902),
+    });
+    let passed = core.handle(box_built("alpha", BoxResult::Passed, secs(903)));
+    let later = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(903 + 900),
+    });
+
+    assert_eq!(asked_builds(&absent), vec![]);
+    assert_eq!(asked_builds(&ended), vec![]);
+    assert_eq!(asked_builds(&passed), vec![]);
+    assert_eq!(starts(&passed), vec![("alpha".to_string(), 0)]);
+    assert_eq!(asked_builds(&later), vec![build_box("alpha")]);
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
+}
+
+#[test]
+fn a_box_absent_end_during_a_stale_build_keeps_its_place_at_the_front_of_the_queue() {
+    let (mut core, _) = unbuilt(config(1, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
+    let child = started(&core.handle(reading("alpha", secs(2), 2)))[0];
+    let rebuild = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(901),
+    });
+    assert_eq!(asked_builds(&rebuild), vec![build_box("alpha")]);
+    core.handle(Event::Configured {
+        config: config(1, vec![]),
+        at: secs(902),
+    });
+    core.handle(Event::Configured {
+        config: config(1, vec![project("gamma"), project("beta"), project("alpha")]),
+        at: secs(903),
+    });
+    core.handle(Event::ChildBoxAbsent {
+        child,
+        at: secs(904),
+    });
+    core.handle(Event::ChildEnded {
+        child,
+        at: secs(904),
+    });
+
+    let freed = core.handle(box_built("alpha", BoxResult::Passed, secs(905)));
+
+    assert_eq!(asked_builds(&freed), vec![build_box("alpha")]);
+}
+
+#[test]
+fn a_box_absent_projects_failed_build_ends_its_place_at_the_front_of_the_queue() {
+    let (mut core, _) = unbuilt(config(3, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
+    let child = started(&core.handle(reading("alpha", secs(2), 2)))[0];
+    let absent = core.handle(Event::ChildBoxAbsent { child, at: secs(3) });
+    core.handle(Event::ChildEnded { child, at: secs(3) });
+    assert_eq!(asked_builds(&absent), vec![build_box("alpha")]);
+    core.handle(box_built("alpha", BoxResult::Failed, secs(4)));
+    core.handle(Event::Configured {
+        config: config(
+            3,
+            vec![project("alpha"), project("blocker"), project("fresh")],
+        ),
+        at: secs(5),
+    });
+    core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(904),
+    });
+
+    let freed = core.handle(box_built("blocker", BoxResult::Passed, secs(1000)));
+
+    assert_eq!(asked_builds(&freed), vec![build_box("fresh")]);
+}
+
+#[test]
+fn a_box_absent_project_disabled_and_enabled_again_waits_its_turn_in_the_queue() {
+    let (mut core, _) = unbuilt(config(3, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
+    let child = started(&core.handle(reading("alpha", secs(2), 2)))[0];
+    let busy = core.handle(Event::Configured {
+        config: config(3, vec![project("alpha"), project("blocker")]),
+        at: secs(3),
+    });
+    assert_eq!(asked_builds(&busy), vec![build_box("blocker")]);
+    let absent = core.handle(Event::ChildBoxAbsent { child, at: secs(4) });
+    core.handle(Event::ChildEnded { child, at: secs(4) });
+    assert_eq!(asked_builds(&absent), vec![]);
+    core.handle(Event::Configured {
+        config: config(3, vec![project("blocker")]),
+        at: secs(5),
+    });
+    core.handle(Event::Configured {
+        config: config(
+            3,
+            vec![project("fresh"), project("alpha"), project("blocker")],
+        ),
+        at: secs(6),
+    });
+
+    let freed = core.handle(box_built("blocker", BoxResult::Passed, secs(7)));
+
+    assert_eq!(asked_builds(&freed), vec![build_box("fresh")]);
+}
