@@ -106,6 +106,7 @@ pub fn run(description: &Description, state_root: PathBuf) {
                 enabled: p.enabled,
                 // The default Code Forge has pull requests; #149 reads this from the build.
                 has_pull_requests: true,
+                weight: 1,
             })
             .collect(),
     };

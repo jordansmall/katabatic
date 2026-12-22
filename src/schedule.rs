@@ -9,6 +9,9 @@ pub struct ProjectConfig {
     pub enabled: bool,
     /// Whether the Project's Code Forge has pull requests.
     pub has_pull_requests: bool,
+    /// Its share of the Pool: a free Slot goes to the lowest running Children
+    /// divided by this. A Weight of 0 is taken as 1.
+    pub weight: usize,
 }
 
 pub struct Config {
@@ -211,6 +214,7 @@ pub enum Action {
 #[derive(Default)]
 struct ProjectState {
     has_pull_requests: bool,
+    weight: usize,
     research: usize,
     work: usize,
     read_at: Duration,
@@ -237,6 +241,9 @@ pub struct Core {
     /// Kept apart from `projects`: disabling a Project must not release it,
     /// and a hold may be reported before the Project is enabled.
     holds: BTreeMap<String, BTreeSet<String>>,
+    /// Per Project, when it last started a Child. Survives disabling, like `holds`;
+    /// kept here, not read off the Children, because a reading prunes ended ones.
+    last_starts: BTreeMap<String, Duration>,
     /// Kept apart from `projects` for the same reason as `holds`.
     foreign: BTreeMap<String, BTreeSet<ForeignClaim>>,
     /// How each current Foreign claim Hold began; has an entry exactly when `foreign` does.
@@ -261,6 +268,7 @@ impl Core {
             children: Vec::new(),
             projects: BTreeMap::new(),
             holds: BTreeMap::new(),
+            last_starts: BTreeMap::new(),
             foreign: BTreeMap::new(),
             foreign_history: BTreeMap::new(),
             stamps: BTreeMap::new(),
@@ -279,11 +287,13 @@ impl Core {
         for p in projects.iter().filter(|p| p.enabled) {
             if let Some(known) = self.projects.get_mut(&p.name) {
                 known.has_pull_requests = p.has_pull_requests;
+                known.weight = p.weight.max(1);
                 continue;
             }
             // Readings taken before this enabling are stale.
             let state = ProjectState {
                 has_pull_requests: p.has_pull_requests,
+                weight: p.weight.max(1),
                 read_at: at,
                 ..ProjectState::default()
             };
@@ -403,7 +413,7 @@ impl Core {
                     }
                 }
                 actions.extend(record.map(Action::WriteEvent));
-                actions.extend(self.fill(&project, at));
+                actions.extend(self.fill_all(at));
                 actions.push(Action::SetTimer {
                     timer: Timer::Probe(project),
                     at: next,
@@ -511,7 +521,7 @@ impl Core {
                     self.holds.remove(&project);
                 }
                 if removed && !self.is_held(&project) && self.projects.contains_key(&project) {
-                    self.fill(&project, at)
+                    self.fill_all(at)
                 } else {
                     Vec::new()
                 }
@@ -592,10 +602,54 @@ impl Core {
     }
 
     /// A freed Slot may suit any Project with Demand, not only the one whose
-    /// Child ended. Name order is deterministic, not a fairness rule.
+    /// Child ended: each start goes to the Project that may start a Child with
+    /// the fewest running Children per Weight, then the oldest last start.
     fn fill_all(&mut self, at: Duration) -> Vec<Action> {
-        let names: Vec<String> = self.projects.keys().cloned().collect();
-        names.iter().flat_map(|name| self.fill(name, at)).collect()
+        let mut actions = Vec::new();
+        // A lowered Pool can hold Children in Slots past its new size, so
+        // count them all rather than only looking for a free Slot below it.
+        while self.starting.is_none()
+            && self
+                .children
+                .iter()
+                .filter(|c| c.ended_at.is_none())
+                .count()
+                < self.pool_size
+        {
+            let Some((project, kind)) = self.next_start() else {
+                break;
+            };
+            actions.extend(self.start_child(&project, kind, at));
+        }
+        actions
+    }
+
+    /// The Project and kind that take the next free Slot, if any Project may.
+    fn next_start(&self) -> Option<(String, Kind)> {
+        // Shares are cross-multiplied so no float decides a tie. Equal shares go
+        // to the oldest last start, a Project never started being oldest of all;
+        // name order (the map's) only makes the rest deterministic.
+        self.projects
+            .iter()
+            .filter_map(|(name, state)| Some((name, state, self.may_start(name)?)))
+            .min_by(|(a, sa, _), (b, sb, _)| {
+                (self.running(a) * sb.weight)
+                    .cmp(&(self.running(b) * sa.weight))
+                    .then(self.last_starts.get(*a).cmp(&self.last_starts.get(*b)))
+            })
+            .map(|(name, _, kind)| (name.clone(), kind))
+    }
+
+    /// The kind a Project may start now, if it may start a Child at all: it is
+    /// enabled (it has state), not Held, and has remaining Demand for a kind.
+    /// Demand is only ever above zero after a reading, so that covers a Project
+    /// whose latest probe gave one. A failing probe must clear Demand for that
+    /// to hold (#90).
+    fn may_start(&self, project: &str) -> Option<Kind> {
+        if self.is_held(project) {
+            return None;
+        }
+        self.next_kind(project)
     }
 
     /// Research first, but only while no research Child of the Project runs;
@@ -618,61 +672,45 @@ impl Core {
         self.holds.contains_key(project) || self.foreign.contains_key(project)
     }
 
-    fn fill(&mut self, project: &str, at: Duration) -> Vec<Action> {
-        let mut actions = Vec::new();
-        if self.is_held(project) {
-            return actions;
-        }
-        // A lowered Pool can hold Children in Slots past its new size, so
-        // count them all rather than only looking for a free Slot below it.
-        while self.starting.is_none()
-            && self
-                .children
-                .iter()
-                .filter(|c| c.ended_at.is_none())
-                .count()
-                < self.pool_size
-        {
-            let Some(kind) = self.next_kind(project) else {
-                break;
-            };
-            let slot = (0..self.pool_size)
-                .find(|s| {
-                    !self
-                        .children
-                        .iter()
-                        .any(|c| c.ended_at.is_none() && c.slot == *s)
-                })
-                .expect("a free Slot exists while running Children number fewer than the Pool");
-            let child = ChildId(self.next_child);
-            self.next_child += 1;
-            self.starting = Some(child);
-            self.children.push(Child {
-                id: child,
-                project: project.to_string(),
-                kind,
-                slot,
-                started_at: at,
-                claimed_at: None,
-                ended_at: None,
-            });
-            actions.push(Action::StartChild {
+    fn start_child(&mut self, project: &str, kind: Kind, at: Duration) -> Vec<Action> {
+        let slot = (0..self.pool_size)
+            .find(|s| {
+                !self
+                    .children
+                    .iter()
+                    .any(|c| c.ended_at.is_none() && c.slot == *s)
+            })
+            .expect("a free Slot exists while running Children number fewer than the Pool");
+        let child = ChildId(self.next_child);
+        self.next_child += 1;
+        self.starting = Some(child);
+        self.last_starts.insert(project.to_string(), at);
+        self.children.push(Child {
+            id: child,
+            project: project.to_string(),
+            kind,
+            slot,
+            started_at: at,
+            claimed_at: None,
+            ended_at: None,
+        });
+        vec![
+            Action::StartChild {
                 child,
                 project: project.to_string(),
                 kind,
                 slot,
-            });
-            actions.push(Action::WriteEvent(Record::ChildStarted {
+            },
+            Action::WriteEvent(Record::ChildStarted {
                 child,
                 project: project.to_string(),
                 kind,
                 slot,
-            }));
-            actions.push(Action::SetTimer {
+            }),
+            Action::SetTimer {
                 timer: Timer::Turn(child),
                 at: at.saturating_add(self.turn_bound),
-            });
-        }
-        actions
+            },
+        ]
     }
 }

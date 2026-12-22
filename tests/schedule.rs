@@ -15,6 +15,7 @@ fn project(name: &str) -> ProjectConfig {
         name: name.to_string(),
         enabled: true,
         has_pull_requests: true,
+        weight: 1,
     }
 }
 
@@ -185,6 +186,7 @@ fn disabled(name: &str) -> ProjectConfig {
         name: name.to_string(),
         enabled: false,
         has_pull_requests: true,
+        weight: 1,
     }
 }
 
@@ -538,6 +540,7 @@ fn a_disabled_project_is_never_probed_and_never_started_for() {
         name: "beta".to_string(),
         enabled: false,
         has_pull_requests: true,
+        weight: 1,
     };
     let (mut core, boot) = Core::new(config(2, vec![disabled]), secs(0));
     assert_eq!(boot, vec![]);
@@ -624,6 +627,7 @@ fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for(
         name: "alpha".to_string(),
         enabled: false,
         has_pull_requests: true,
+        weight: 1,
     };
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 1));
@@ -649,6 +653,7 @@ fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
         name: "alpha".to_string(),
         enabled: false,
         has_pull_requests: true,
+        weight: 1,
     };
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
@@ -671,6 +676,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
         name: "alpha".to_string(),
         enabled: false,
         has_pull_requests: true,
+        weight: 1,
     };
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -705,6 +711,7 @@ fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing()
         name: "alpha".to_string(),
         enabled: false,
         has_pull_requests: true,
+        weight: 1,
     };
     let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -781,6 +788,7 @@ fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
                     name: "alpha".to_string(),
                     enabled: false,
                     has_pull_requests: true,
+                    weight: 1,
                 },
                 project("beta"),
             ],
@@ -825,6 +833,164 @@ fn with_several_free_slots_one_child_is_started_and_the_next_only_when_it_claims
         at: secs(5),
     }));
     assert_eq!(second.len(), 1);
+}
+
+#[test]
+fn two_equal_projects_alternate_starts_in_a_pool_of_one() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+    core.handle(reading("beta", secs(2), 5));
+    core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(3),
+    });
+
+    let after_alpha = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(4),
+    });
+    assert_eq!(starts(&after_alpha), vec![("beta".to_string(), 0)]);
+    let second = started(&after_alpha)[0];
+    core.handle(Event::ChildClaimed {
+        child: second,
+        at: secs(5),
+    });
+
+    let after_beta = core.handle(Event::ChildEnded {
+        child: second,
+        at: secs(6),
+    });
+
+    assert_eq!(starts(&after_beta), vec![("alpha".to_string(), 0)]);
+    let third = started(&after_beta)[0];
+    core.handle(Event::ChildClaimed {
+        child: third,
+        at: secs(7),
+    });
+
+    let after_alpha_again = core.handle(Event::ChildEnded {
+        child: third,
+        at: secs(8),
+    });
+
+    assert_eq!(starts(&after_alpha_again), vec![("beta".to_string(), 0)]);
+}
+
+#[test]
+fn a_project_disabled_and_enabled_again_keeps_its_last_start_when_shares_tie() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let a1 = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+    core.handle(reading("beta", secs(2), 5));
+    core.handle(Event::ChildClaimed {
+        child: a1,
+        at: secs(3),
+    });
+    let b1 = started(&core.handle(Event::ChildEnded {
+        child: a1,
+        at: secs(4),
+    }))[0];
+    core.handle(Event::ChildClaimed {
+        child: b1,
+        at: secs(5),
+    });
+    // Alpha started at 1, beta at 4; this start of alpha's, at 6, is the latest.
+    let a2 = started(&core.handle(Event::ChildEnded {
+        child: b1,
+        at: secs(6),
+    }))[0];
+    core.handle(Event::ChildClaimed {
+        child: a2,
+        at: secs(7),
+    });
+    core.handle(Event::Configured {
+        config: config(1, vec![disabled("alpha"), project("beta")]),
+        at: secs(8),
+    });
+    core.handle(Event::Configured {
+        config: config(1, vec![project("alpha"), project("beta")]),
+        at: secs(9),
+    });
+    core.handle(reading("alpha", secs(10), 5));
+    core.handle(reading("beta", secs(11), 5));
+
+    let actions = core.handle(Event::ChildEnded {
+        child: a2,
+        at: secs(12),
+    });
+
+    assert_eq!(starts(&actions), vec![("beta".to_string(), 0)]);
+}
+
+#[test]
+fn of_two_projects_with_nothing_running_the_one_that_never_started_goes_first() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+    core.handle(reading("beta", secs(2), 5));
+    core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(3),
+    });
+
+    let actions = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(4),
+    });
+
+    assert_eq!(starts(&actions), vec![("beta".to_string(), 0)]);
+}
+
+#[test]
+fn two_projects_with_deep_queues_settle_at_two_running_children_each_in_a_pool_of_four() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    let first = core.handle(reading("beta", secs(1), 9));
+    let second = core.handle(reading("alpha", secs(2), 9));
+
+    let actions = claiming_each(&mut core, [first, second].concat(), secs(3));
+
+    assert_eq!(starts(&actions).len(), 4);
+    assert_eq!(core.status("alpha").unwrap().running, 2);
+    assert_eq!(core.status("beta").unwrap().running, 2);
+
+    let alpha_child = actions.iter().find_map(|a| match a {
+        Action::StartChild { child, project, .. } if project == "alpha" => Some(*child),
+        _ => None,
+    });
+    let freed = core.handle(Event::ChildEnded {
+        child: alpha_child.unwrap(),
+        at: secs(10),
+    });
+
+    assert_eq!(starts(&freed).len(), 1);
+    assert_eq!(starts(&freed)[0].0, "alpha");
+    assert_eq!(core.status("alpha").unwrap().running, 2);
+    assert_eq!(core.status("beta").unwrap().running, 2);
+}
+
+#[test]
+fn a_project_that_gains_demand_gets_the_next_free_slot_and_no_running_child_is_stopped() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let a1 = started(&core.handle(reading("alpha", secs(1), 9)))[0];
+    let a2 = started(&core.handle(Event::ChildClaimed {
+        child: a1,
+        at: secs(2),
+    }))[0];
+    let full = core.handle(Event::ChildClaimed {
+        child: a2,
+        at: secs(3),
+    });
+    assert_eq!(starts(&full), vec![]);
+
+    let gained = core.handle(reading("beta", secs(4), 9));
+    assert_eq!(starts(&gained), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 2);
+
+    let freed = core.handle(Event::ChildEnded {
+        child: a1,
+        at: secs(5),
+    });
+
+    assert_eq!(starts(&freed), vec![("beta".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
 }
 
 #[test]
@@ -1174,6 +1340,7 @@ fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
         name: "alpha".to_string(),
         enabled: false,
         has_pull_requests: true,
+        weight: 1,
     };
     let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
     let holder = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -1647,6 +1814,7 @@ fn a_stranded_claim_is_taken_up_only_on_a_project_whose_forge_has_pull_requests(
                 project("alpha"),
                 ProjectConfig {
                     has_pull_requests: false,
+                    weight: 1,
                     ..project("beta")
                 },
             ],
@@ -1776,6 +1944,7 @@ fn a_new_configuration_without_pull_requests_leaves_stranded_claims_to_the_opera
             2,
             vec![ProjectConfig {
                 has_pull_requests: false,
+                weight: 1,
                 ..project("alpha")
             }],
         ),
