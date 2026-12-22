@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "projects": [
+    {
+      "name": "demo",
+      "change": "unchanged",
+      "pin": {
+        "old": "0123456789abcdef0123456789abcdef01234567",
+        "new": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "host": [],
+      "box": []
+    }
+  ]
+}
