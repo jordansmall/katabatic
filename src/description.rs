@@ -91,6 +91,10 @@ pub struct Project {
     pub launcher: PathBuf,
     pub runtime_program: PathBuf,
     pub helper_programs: Vec<PathBuf>,
+    /// The location the operator gave for each program given as one, keyed by the search-path entry it reaches. Not yet handed out.
+    #[serde(default)]
+    #[allow(dead_code)]
+    program_locations: BTreeMap<PathBuf, String>,
     pub settings: BTreeMap<String, String>,
     pub issue_tracker: IssueTracker,
     /// Whether the Project's Code Forge has pull requests.
@@ -256,6 +260,10 @@ struct RawHost {
     late_merge_sweep: RawLateMergeSweep,
     log_removal: RawRemoval,
     nix_program: PathBuf,
+    /// Not yet handed out.
+    #[serde(default)]
+    #[allow(dead_code)]
+    program_locations: BTreeMap<PathBuf, String>,
     pool: RawPool,
     probe: RawProbe,
     runtime: String,

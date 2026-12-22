@@ -1874,6 +1874,25 @@ let
   customHelperB = pkgs.writeShellScriptBin "custom-helper-b" "exit 0";
   customHelperA = pkgs.writeShellScriptBin "custom-helper-a" "exit 0";
 
+  # Named by location only: none of them exists, so a build that read one
+  # would fail.
+  located =
+    (fixtures.mkConfigurationFlake {
+      inherit system;
+      katabatic = self;
+      projects.demo = mkDemo { };
+      pool.size = 2;
+      runtime = "bwrap";
+      hostSettings.nixProgram = "/nonexistent-host/nix-bin/nix";
+      hostSettings.runtimes.bwrap = {
+        program = "/nonexistent-host/bwrap-bin/bwrap";
+        helperPrograms = [
+          customHelperA
+          "/nonexistent-host/usr/bin/newuidmap"
+        ];
+      };
+    }).packages.${system}.default;
+
   # Every attribute but `_type` throws, so a build that succeeds proves the
   # disabled Project was never read. The option type only tests
   # `isAttrs x && x ? outPath`, and `?` does not force the value.
@@ -2882,7 +2901,8 @@ in
           eventsRemoval: {enable: false, days: 120},
           extraVars: {},
           awakeWindow: [],
-          timeZone: null
+          timeZone: null,
+          programLocations: {}
         }' $configuration/description.json >/dev/null || {
           echo "description.json: expected the default host settings" >&2
           jq .host $configuration/description.json >&2
@@ -3048,7 +3068,8 @@ in
           eventsRemoval: {enable: false, days: 120},
           extraVars: {},
           awakeWindow: [],
-          timeZone: null
+          timeZone: null,
+          programLocations: {}
         }' $tuned/description.json >/dev/null || {
           echo "description.json: expected only probe.timeLimit (90), checkInterval (450) and boxBuild.concurrency (3) changed" >&2
           jq .host $tuned/description.json >&2
@@ -3333,30 +3354,35 @@ in
       }).packages.${system}.default
       [ ".host.timeZone == null" ];
 
-  # The Rust reader's tests read tests/fixtures/description.json; this keeps it
-  # what the builder writes. Store hashes are zeroed because they change with
-  # every input, not with the description's shape. Katabatic's own
-  # version is masked too, as every release bumps it; other versions still count.
+  # The Rust reader's tests read tests/fixtures/description.json and
+  # description-locations.json; this keeps them what the builder writes. Store
+  # hashes are zeroed because they change with every input, not with the
+  # description's shape. Katabatic's own version is masked too, as every
+  # release bumps it; other versions still count.
   description-fixture-in-step =
     pkgs.runCommand "description-fixture-in-step"
       {
         nativeBuildInputs = [ pkgs.jq ];
-        inherit revisioned;
-        committed = "${self}/tests/fixtures/description.json";
+        inherit revisioned located;
+        committedDir = "${self}/tests/fixtures";
         katabaticVersion = pkgs.lib.escapeRegex (pkgs.lib.importTOML "${crate}/Cargo.toml").package.version;
       }
       ''
-        sed -E \
-          -e 's|/nix/store/[a-z0-9]{32}-|/nix/store/00000000000000000000000000000000-|g' \
-          -e "s|/nix/store/[a-z0-9]{32}-katabatic-$katabaticVersion/|/nix/store/00000000000000000000000000000000-katabatic-VERSION/|g" \
-          "$revisioned/description.json" | jq -S . > built.json
-        jq -S . "$committed" > committed.json
-        cmp -s built.json committed.json || {
-          echo "tests/fixtures/description.json is out of step with the builder's description." >&2
-          echo "Replace it with the following:" >&2
-          cat built.json >&2
-          exit 1
+        inStep() {
+          sed -E \
+            -e 's|/nix/store/[a-z0-9]{32}-|/nix/store/00000000000000000000000000000000-|g' \
+            -e "s|/nix/store/[a-z0-9]{32}-katabatic-$katabaticVersion/|/nix/store/00000000000000000000000000000000-katabatic-VERSION/|g" \
+            "$1/description.json" | jq -S . > built.json
+          jq -S . "$committedDir/$2" > committed.json
+          cmp -s built.json committed.json || {
+            echo "tests/fixtures/$2 is out of step with the builder's description." >&2
+            echo "Replace it with the following:" >&2
+            cat built.json >&2
+            exit 1
+          }
         }
+        inStep "$revisioned" description.json
+        inStep "$located" description-locations.json
         touch $out
       '';
 
@@ -3576,28 +3602,11 @@ in
   # search path reaches through it is only the one program, though its own
   # directory holds others.
   programs-given-as-host-locations-link-only-themselves =
-    let
-      located =
-        (fixtures.mkConfigurationFlake {
-          inherit system;
-          katabatic = self;
-          projects.demo = mkDemo { };
-          pool.size = 2;
-          runtime = "bwrap";
-          hostSettings.nixProgram = "/nonexistent-host/nix-bin/nix";
-          hostSettings.runtimes.bwrap = {
-            program = "/nonexistent-host/bwrap-bin/bwrap";
-            helperPrograms = [
-              customHelperA
-              "/nonexistent-host/usr/bin/newuidmap"
-            ];
-          };
-        }).packages.${system}.default;
-    in
     pkgs.runCommand "programs-given-as-host-locations-link-only-themselves"
       {
         nativeBuildInputs = [ pkgs.jq ];
         inherit located;
+        packaged = configuration;
       }
       ''
         d=$located/description.json
@@ -3612,6 +3621,25 @@ in
         linksOnly "$(jq -r .host.nixProgram "$d")" /nonexistent-host/nix-bin/nix
         [ "$(jq '.projects.demo.helperPrograms | length' "$d")" = 2 ] || {
           echo "the helper list is not the two declared" >&2
+          exit 1
+        }
+        # Each location as given, keyed by the search-path entry it reaches;
+        # the package helper is not in it.
+        jq -e '
+          .projects.demo as $p
+          | .host as $h
+          | $p.programLocations == {
+              ($p.runtimeProgram): "/nonexistent-host/bwrap-bin/bwrap",
+              ($p.helperPrograms | map(select(endswith("/newuidmap"))) | .[0]): "/nonexistent-host/usr/bin/newuidmap"
+            }
+            and $h.programLocations == { ($h.nixProgram): "/nonexistent-host/nix-bin/nix" }
+        ' "$d" >/dev/null || {
+          echo "the description does not record each location as given:" >&2
+          jq '{host: .host.programLocations, project: .projects.demo.programLocations}' "$d" >&2
+          exit 1
+        }
+        jq -e '.host.programLocations == {} and .projects.demo.programLocations == {}' "$packaged/description.json" >/dev/null || {
+          echo "a Configuration of packages records locations" >&2
           exit 1
         }
         touch $out

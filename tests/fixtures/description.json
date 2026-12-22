@@ -57,6 +57,7 @@
       "idleCeiling": 601,
       "timeLimit": 121
     },
+    "programLocations": {},
     "runtime": "bwrap",
     "runtimeCheck": {
       "timeLimit": 124
@@ -123,6 +124,7 @@
       "modelAccount": "team-b",
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "probeIdleCeiling": 900,
+      "programLocations": {},
       "runtime": "bwrap",
       "runtimeProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap",
       "secretsFile": "/srv/secrets/demo.env",
