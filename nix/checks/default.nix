@@ -3928,6 +3928,29 @@ in
       } "fixturedriver" "claude";
     };
 
+  # The offered template with the operator's blanks filled in and one Project
+  # supplied, built as an operator builds it. The template's own text is
+  # substituted rather than instantiated: `nix flake init` would fetch its inputs.
+  template-filled-in-builds =
+    let
+      filled =
+        builtins.replaceStrings
+          [ "pool.size = null;" "x86_64-linux" "name = null;" "email = null;" ]
+          [ "pool.size = 2;" system "name = \"Test Operator\";" "email = \"operator@example.invalid\";" ]
+          (builtins.readFile "${self.templates.default.path}/flake.nix");
+      instantiated = import (builtins.toFile "flake.nix" filled);
+      operatorFlake = instantiated.outputs {
+        self = operatorFlake;
+        katabatic = self;
+        my-project = mkDemo { };
+      };
+    in
+    descriptionHolds "template-filled-in-builds" operatorFlake.packages.${system}.default [
+      ".host.pool.size == 2"
+      ''.host.runtime == "bwrap"''
+      ''.projects."my-project".runtime == "bwrap"''
+    ];
+
   # The way through the bwrap-on-Darwin error must evaluate. eval-fails.nix
   # runs on a dummy store, so only a check of its own can express this.
   podman-runtime-on-darwin-evaluates =
