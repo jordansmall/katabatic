@@ -247,26 +247,40 @@ let
             args =
               drivers.${driver}
                 or (fail "its spindriftHarnessArguments export has no driver '${driver}' in drivers.");
+            # Checked against the formals of the mkHarness it is handed to, before
+            # any argument is dropped: the image knobs are formals too.
+            unknownSettings = builtins.filter (
+              k: !(builtins.hasAttr k (builtins.functionArgs spindrift.lib.mkHarness))
+            ) (builtins.attrNames args);
+            unknownCheck =
+              if unknownSettings == [ ] then
+                null
+              else
+                fail "its spindriftHarnessArguments export sets ${
+                  lib.concatMapStringsSep ", " (k: "'${k}' (drivers.${driver}.${k})") unknownSettings
+                }, which Katabatic's spindrift ${spindriftVersion} does not know.";
             rows = spindrift.lib.credentialNames args;
             mode = args.defaults.networkMode or envSchema.networkMode.default;
           in
           builtins.seq commit (
             builtins.seq seriesCheck (
-              if !builtins.isString mode then
-                fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
-              else
-                builtins.seq args (
-                  builtins.deepSeq rows {
-                    inherit
-                      commit
-                      consumerVersion
-                      driver
-                      args
-                      rows
-                      mode
-                      ;
-                  }
-                )
+              builtins.seq unknownCheck (
+                if !builtins.isString mode then
+                  fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
+                else
+                  builtins.seq args (
+                    builtins.deepSeq rows {
+                      inherit
+                        commit
+                        consumerVersion
+                        driver
+                        args
+                        rows
+                        mode
+                        ;
+                    }
+                  )
+              )
             )
           )
         )
