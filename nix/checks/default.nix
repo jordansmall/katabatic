@@ -1422,6 +1422,11 @@ let
         touch $out
       '';
 
+  # The settings that name spindrift's local backend. The failure checks and
+  # the disabled-builds check take them from here so they build the same Project.
+  localIssueTracker.issues.tracker = "local";
+  localCodeForge.forge.backend = "local";
+
   # A Consumer flake that names spindrift's local backend for `role` fails:
   # Katabatic runs no local backend. The failure is tried on the real
   # Consumer; the message is matched in an eval-fails build, where there is no
@@ -1583,6 +1588,28 @@ in
     pkgs.runCommand "disabled-project-is-not-evaluated" {
       inherit withDisabled;
     } "[ -x $withDisabled/projects/demo/launcher ] && touch $out";
+
+  # The Projects the two consumer-local-* checks refuse build once disabled.
+  local-backend-disabled-builds =
+    let
+      built =
+        (fixtures.mkConfigurationFlake {
+          inherit system;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          disabledProjects.local-issue-tracker = mkDemo localIssueTracker;
+          disabledProjects.local-code-forge = mkDemo localCodeForge;
+          pool.size = 2;
+          runtime = "bwrap";
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "local-backend-disabled-builds" { inherit built; } ''
+      [ -x $built/projects/demo/launcher ] || { echo "no harness for the enabled Project" >&2; exit 1; }
+      for p in local-issue-tracker local-code-forge; do
+        [ ! -e "$built/projects/$p" ] || { echo "the result holds a harness for the disabled Project $p" >&2; exit 1; }
+      done
+      touch $out
+    '';
 
   disabled-project-in-description =
     pkgs.runCommand "disabled-project-in-description"
@@ -2615,14 +2642,14 @@ in
     name = "consumer-local-issue-tracker";
     role = "Issue Tracker";
     key = "issueTracker";
-    option.issues.tracker = "local";
+    option = localIssueTracker;
   };
 
   consumer-local-code-forge = localBackendRefused {
     name = "consumer-local-code-forge";
     role = "Code Forge";
     key = "codeForge";
-    option.forge.backend = "local";
+    option = localCodeForge;
   };
 
   # A setting the Project's Runtime would silently ignore fails the build.
