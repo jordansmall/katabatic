@@ -1108,8 +1108,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   and nothing clears it. The Child holding the starting turn still keeps it
   until it claims, exits or its bound expires, and `Core::starting_turn()`
   reads `None` once no Child holds it. Probes go on as before. When the event
-  is sent, and what follows it, is the Lifecycle spec's; the program never
-  sends it yet.
+  is sent, and what follows it, is the Lifecycle spec's. The program sends it
+  when it begins waiting to replace itself (see The Applied build).
 - `Core::new(config, at, source, handed)` takes the Children a Handoff passes
   over, each a `Handed`: its `ChildId` from the Katabatic it replaces, Project,
   kind, Slot, whether it has `claimed`, and whether it is `waiting` (Waiting
@@ -1182,6 +1182,7 @@ katabatic.lib.mkConfiguration {
 | `boxBuild.timeLimit`     | The time limit on a Box build, in seconds. A positive integer, default 7200 (2 hours). |
 | `runtimeCheck.timeLimit` | The time limit on a Runtime check, in seconds. A positive integer, default 120 (2 minutes). |
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
+| `appliedBuild.checkInterval` | The interval at which the running Katabatic checks the Applied-build link (see The Applied build), in seconds. A positive integer, default 2. |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
 | `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs. Default: Katabatic's nixpkgs `bubblewrap`. |
@@ -1189,8 +1190,8 @@ katabatic.lib.mkConfiguration {
 | `nixProgram`             | The package whose main program is the `nix` a Box build runs. Default: Katabatic's nixpkgs `nix`. |
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
-`checkInterval`, `child`, `runtimes.bwrap`, `nixProgram` and `extraVars`
-options are host-wide: they are set once at the top level, and a Project entry
+`checkInterval`, `appliedBuild`, `child`, `runtimes.bwrap`, `nixProgram` and
+`extraVars` options are host-wide: they are set once at the top level, and a Project entry
 has no such option. There are no per-Project variables: `projects.<name>.extraVars`
 fails as an unknown option, `projects.demo.extraVars ... does not exist`.
 
@@ -1493,6 +1494,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `host.boxBuild.*`                    | the `boxBuild` options: `concurrency` is a count, `timeLimit` is whole seconds |
 | `host.runtimeCheck.timeLimit`        | the `runtimeCheck.timeLimit` option, in whole seconds |
 | `host.checkInterval`                 | the `checkInterval` option, in whole seconds   |
+| `host.appliedBuild.checkInterval`    | the `appliedBuild.checkInterval` option, in whole seconds |
 | `host.child.*`                       | the `child` options, in whole seconds |
 | `host.gitConfig`                     | the store path of the git configuration the result's `gitconfig` links to |
 | `host.nixProgram`                    | the `nixProgram` option's entry, in a directory that holds `nix` only |
@@ -1571,7 +1573,8 @@ list of `IgnoredSetting { setting, not_run }`), the host timings as plain
 values, the durations as `Duration`s and the Backing off threshold and Box
 build concurrency as counts.
 Running a build, below, uses the Pool size, the probe interval and time limit,
-`child.turnBound`, `child.abortWait`, `secretsFile`, `extraVars` and each
+`child.turnBound`, `child.abortWait`, `appliedBuild.checkInterval`,
+`secretsFile`, `extraVars` and each
 Project's enabled flag and `secretsFile`; the other timings, the Box build
 settings, the Runtime check time limit and `checkInterval` are not used yet.
 
@@ -1651,6 +1654,8 @@ forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
 | `probe-rate-limited` | `project`, `reset`? (RFC 3339), `output` | a probe was refused for the rate limit after something other than a refusal; `reset` is when it lifts |
 | `probe-recovered` | `project` | a probe answered after a failure, whatever came between |
 | `stopping` | none | the first request to stop |
+| `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
+| `replaced` | `old`, `new`, `children` | a program started with a Handoff: build `old` replaced itself with `new`, in the same process. `children` is how many Children crossed, `0` until a replacement may leave a Child running |
 
 - `?` marks an optional field. `slot` and `child` are numbers; `issue` is the
   issue's id as text.
@@ -1821,14 +1826,53 @@ the State root lock or starts anything:
   an exec that fails exits 1 with a message naming the build.
 - With a link to its own build, it runs as described above.
 
+`katabatic --description <path> run --state-root <root> --handoff <fd> <old
+build>` is the form a program uses to replace itself, not one for an operator:
+`<fd>` is the descriptor of the State root lock, which the program holds, and
+`<old build>` is the build that handed over. The start in the first list
+passes both on if it finds the link naming yet another build.
+
+While it runs, a link watcher thread looks at the link every
+`appliedBuild.checkInterval`, resolving it as the start does. A link that
+cannot be resolved is not a move. When the link names a build other than the
+running one, once:
+
+- The program writes `began-waiting-to-replace-itself` and tells the core to
+  start nothing new (`StopStarting`; see A Handoff). A Child that holds the
+  starting turn keeps it until it claims, exits or its bound expires.
+- The rule for the old build: from then on it starts no launcher of any kind.
+  A probe or late-merge sweep the core still asks for is not run, and so for
+  anything later that starts a launcher (Box builds, Runtime checks). Anything
+  of the old build in flight (a probe, a late-merge sweep, and in future a Box
+  build or Runtime check) is ended with its process group, as its time limit
+  would end it, then reaped, and its result is discarded: the core is not told
+  of it. A later kind of launcher follows this rule.
+- Once no Child holds the starting turn, no Child runs (until #187, which lets
+  a Child cross) and nothing of the old build is in flight, it replaces itself
+  in the same process, with the same process id, with the `bin/katabatic` of
+  the build the link names at that moment (not the one it named when the wait
+  began), as the `--handoff` form above. The lock's descriptor alone is kept
+  open across the exec. If the link cannot be read then, the build named when
+  the wait began is used. An exec that fails exits 1 with
+  `katabatic: cannot replace the program with the build at <build>: <why>`.
+- The new program takes over the lock (see The State root lock), skips the
+  start without a Handoff, and writes `replaced` with `children` `0`. It
+  starts as any program does otherwise: failure counts, Backing off, Holds and
+  probe intervals are fresh and each Project's first probe is spread as at any
+  start (see A Handoff).
+
+A link moved again during the wait, a stop request during the wait, a stop
+request that arrives after the wait ends but before the exec (it is lost across
+the exec) and a replacement that cannot start are not handled yet (#188).
+
 #### Apply
 
 `katabatic apply <build> [--state-root <dir>]` makes `<build>` the Applied
 build of the State root, chosen by the rule in Choosing the State root. It
 evaluates, builds and fetches nothing, needs no credential, and sends a running
 Katabatic no signal and no message. It does not make the running Katabatic
-replace itself; the run form does that only when it starts (see The Applied
-build), and Apply does not wait for a replacement. With any other arguments it
+replace itself: the running Katabatic notices the moved link by itself (see
+The Applied build), and Apply does not wait for it. With any other arguments it
 prints the usage and exits 2. Every refusal below exits 1.
 
 - A `<build>` that is not a directory holding a `description.json` is refused
@@ -1917,7 +1961,13 @@ it.
   `F_GETLK`, which names the process without taking the lock. Nothing else in
   Katabatic opens the file while the lock is held, since closing any
   descriptor to it would drop the lock. Children do not inherit it.
-- Keeping the lock across a Handoff is not built yet (Lifecycle).
+- A program that replaces itself keeps the lock across the replacement (see
+  The Applied build). Its descriptor is the only one left open across the
+  exec, so the lock never lapses and no second Katabatic can take it between
+  the two programs. The new program adopts the descriptor after checking it is
+  the State root's `katabatic.lock`, and makes it close-on-exec again, so
+  Children do not inherit it. A descriptor that is not that file stops the
+  program with a `katabatic: ...` line and exit code 1.
 
 #### Child records
 
@@ -1947,6 +1997,9 @@ of each running Child, for a later Katabatic to find.
   be running.
 
 #### The start without a Handoff
+
+A start with a Handoff (see The Applied build) skips all of this: the program
+before it held the lock throughout and left no Child.
 
 After the lock is taken and before the scheduling core is built (so before
 anything is started, a probe included), the edge reads every Child record and
