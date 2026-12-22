@@ -133,6 +133,15 @@ pub enum BoxResult {
     TimedOut,
 }
 
+/// A Box build that has ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoxBuild {
+    pub at: Duration,
+    pub result: BoxResult,
+    /// The file the build's output was written to.
+    pub output: String,
+}
+
 /// An issue claimed with a Local trace but no launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StrandedClaim {
@@ -150,6 +159,7 @@ pub enum Timer {
     Retry(String),
     Turn(ChildId),
     Sweep(String),
+    BoxBuild(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,6 +194,10 @@ pub struct ProjectStatus {
     pub backing_off: bool,
     /// When the Trial Child may start; set while Backing off with no Trial running.
     pub next_trial: Option<Duration>,
+    /// The Project's latest Box build, whatever its result; `None` before the first ends.
+    pub last_box_build: Option<BoxBuild>,
+    /// When the next Box build falls due; `None` while a build runs or once one has passed.
+    pub next_box_build: Option<Duration>,
 }
 
 pub enum Event {
@@ -546,6 +560,10 @@ pub struct Core {
     backing_off_threshold: u32,
     backing_off_first_wait: Duration,
     sweep_interval: Duration,
+    check_interval: Duration,
+    /// When each Project's next Box build falls due; an entry only while no build runs.
+    box_due: BTreeMap<String, Duration>,
+    last_box_build: BTreeMap<String, BoxBuild>,
     /// Kept apart from `projects` for the same reason as `holds`.
     foreign: BTreeMap<String, BTreeSet<ForeignClaim>>,
     /// How each current Foreign claim Hold began; has an entry exactly when `foreign` does.
@@ -593,6 +611,9 @@ impl Core {
             backing_off_threshold: config.backing_off_threshold.max(1),
             backing_off_first_wait: config.backing_off_first_wait,
             sweep_interval: config.sweep_interval,
+            check_interval: config.check_interval,
+            box_due: BTreeMap::new(),
+            last_box_build: BTreeMap::new(),
             foreign: BTreeMap::new(),
             box_held: BTreeSet::new(),
             box_building: BTreeSet::new(),
@@ -682,6 +703,8 @@ impl Core {
             });
             self.box_held.insert(p.name.clone());
             self.box_building.insert(p.name.clone());
+            self.box_due.remove(&p.name);
+            self.last_box_build.remove(&p.name);
             actions.push(Action::WriteEvent(Record::BoxHeld {
                 project: p.name.clone(),
             }));
@@ -711,6 +734,7 @@ impl Core {
                 self.backing_off_threshold = config.backing_off_threshold.max(1);
                 self.backing_off_first_wait = config.backing_off_first_wait;
                 self.sweep_interval = config.sweep_interval;
+                self.check_interval = config.check_interval;
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 for (name, state) in self.projects.iter_mut() {
@@ -1067,6 +1091,21 @@ impl Core {
             }
             // Early or stale, the timer is harmless: the start gate compares `at` with the due time.
             Event::TimerFired {
+                timer: Timer::BoxBuild(project),
+                at,
+            } => {
+                // The core cannot cancel a timer it set, so a stale one fires too.
+                if !self.box_due.get(&project).is_some_and(|due| at >= *due)
+                    || !self.box_held.contains(&project)
+                    || !self.projects.contains_key(&project)
+                {
+                    return Vec::new();
+                }
+                self.box_due.remove(&project);
+                self.box_building.insert(project.clone());
+                vec![Action::BuildBox { project }]
+            }
+            Event::TimerFired {
                 timer: Timer::Trial(_) | Timer::Retry(_),
                 at,
             } => self.fill_all(at),
@@ -1132,7 +1171,24 @@ impl Core {
                 if !self.box_building.remove(&project) {
                     return Vec::new();
                 }
-                if result != BoxResult::Passed || !self.box_held.remove(&project) {
+                self.last_box_build.insert(
+                    project.clone(),
+                    BoxBuild {
+                        at,
+                        result,
+                        output: output.clone(),
+                    },
+                );
+                if result != BoxResult::Passed {
+                    // The wait is flat on purpose; #98 makes it lengthen.
+                    let due = at.saturating_add(self.check_interval);
+                    self.box_due.insert(project.clone(), due);
+                    return vec![Action::SetTimer {
+                        timer: Timer::BoxBuild(project),
+                        at: due,
+                    }];
+                }
+                if !self.box_held.remove(&project) {
                     return Vec::new();
                 }
                 let mut actions =
@@ -1208,6 +1264,8 @@ impl Core {
                 .get(project)
                 .filter(|b| b.trial.is_none())
                 .map(|b| b.due),
+            last_box_build: state.and_then(|_| self.last_box_build.get(project).cloned()),
+            next_box_build: state.and_then(|_| self.box_due.get(project).copied()),
         })
     }
 

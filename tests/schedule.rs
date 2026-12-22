@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use katabatic::schedule::{
-    Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Ending, Event, ForeignClaim,
-    ForeignClaimHistory, Handed, InProgress, Kind, ProjectConfig, ProjectStatus, Record,
-    RecoverOutcome, Source, StateDirectory, Timer,
+    Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
+    ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, ProjectConfig, ProjectStatus,
+    Record, RecoverOutcome, Source, StateDirectory, Timer,
 };
 
 struct Fixed(u32);
@@ -842,6 +842,8 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             failures: 0,
             backing_off: false,
             next_trial: None,
+            last_box_build: None,
+            next_box_build: None,
         })
     );
 
@@ -6428,10 +6430,39 @@ fn a_failed_or_timed_out_build_leaves_the_project_held_and_records_nothing() {
     let failed = core.handle(box_built("alpha", BoxResult::Failed, secs(2)));
     let timed_out = core.handle(box_built("beta", BoxResult::TimedOut, secs(2)));
 
-    assert_eq!(failed, vec![]);
-    assert_eq!(timed_out, vec![]);
+    for actions in [failed, timed_out] {
+        assert!(actions.iter().all(|a| matches!(a, Action::SetTimer { .. })));
+    }
     assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
     assert_eq!(core.status("beta").unwrap().held, vec![BOX_CAUSE]);
+}
+
+#[test]
+fn a_failed_build_falls_due_again_one_check_interval_later() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(box_built("alpha", BoxResult::Failed, secs(2)));
+
+    assert_eq!(
+        actions,
+        vec![Action::SetTimer {
+            timer: Timer::BoxBuild("alpha".to_string()),
+            at: secs(902)
+        }]
+    );
+}
+
+#[test]
+fn the_check_timer_asks_for_the_build_again() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::TimedOut, secs(2)));
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(902),
+    });
+
+    assert_eq!(actions, vec![build_box("alpha")]);
 }
 
 #[test]
@@ -6475,4 +6506,77 @@ fn a_project_enabled_again_is_held_for_its_box_again() {
 
     assert!(actions.contains(&build_box("alpha")));
     assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
+}
+
+#[test]
+fn a_check_timer_from_before_the_project_was_enabled_again_does_nothing() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Failed, secs(1)));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(2),
+    });
+    core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(901),
+    });
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn status_reports_the_last_build_and_when_the_next_falls_due() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    let running = core.status("alpha").unwrap();
+    assert_eq!(running.last_box_build, None);
+    assert_eq!(running.next_box_build, None);
+
+    core.handle(box_built("alpha", BoxResult::TimedOut, secs(2)));
+
+    let failed = core.status("alpha").unwrap();
+    assert_eq!(
+        failed.last_box_build,
+        Some(BoxBuild {
+            at: secs(2),
+            result: BoxResult::TimedOut,
+            output: "alpha-build.log".to_string()
+        })
+    );
+    assert_eq!(failed.next_box_build, Some(secs(902)));
+
+    core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(902),
+    });
+    assert_eq!(core.status("alpha").unwrap().next_box_build, None);
+
+    core.handle(box_built("alpha", BoxResult::Passed, secs(910)));
+    let passed = core.status("alpha").unwrap();
+    assert_eq!(passed.last_box_build.unwrap().result, BoxResult::Passed);
+    assert_eq!(passed.next_box_build, None);
+}
+
+#[test]
+fn failed_builds_count_toward_no_failure_streak_backoff_or_probe_interval() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    let before = core.status("alpha").unwrap();
+
+    for n in 1..=4 {
+        let at = secs(n * 1000);
+        core.handle(box_built("alpha", BoxResult::Failed, at));
+        core.handle(Event::TimerFired {
+            timer: Timer::BoxBuild("alpha".to_string()),
+            at: at + secs(900),
+        });
+    }
+
+    let after = core.status("alpha").unwrap();
+    assert_eq!(after.failures, 0);
+    assert!(!after.backing_off);
+    assert_eq!(after.probe_interval, before.probe_interval);
 }
