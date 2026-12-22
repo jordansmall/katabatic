@@ -462,7 +462,11 @@ impl Build {
             }
             (json!([probe]), dispatch)
         } else if let Some(runs) = &self.probe_runs {
-            (runs.clone(), dispatch)
+            let root_text = root.to_str().unwrap();
+            (
+                serde_json::from_str(&runs.to_string().replace("@ROOT@", root_text)).unwrap(),
+                dispatch,
+            )
         } else {
             (json!([{ "STAND_IN_STDOUT": demand }]), dispatch)
         };
@@ -1346,6 +1350,52 @@ fn an_external_blockers_changed_event_is_written_only_when_the_held_list_differs
         ],
         "{events:?}"
     );
+}
+
+#[test]
+fn the_status_file_shows_the_external_blockers_as_they_stand_and_the_count_held_on_the_route() {
+    let one = json!([{"issue":"7","blocker":"other/repo#5","state":"open"}]);
+    let two = json!([
+        {"issue":"7","blocker":"other/repo#5","state":"open"},
+        {"issue":"8","blocker":"other/repo#6","state":"unreadable","error":"tracker said no"}
+    ]);
+    let steps = [
+        (json!([]), 0),
+        (one.clone(), 2),
+        (one, 3),
+        (two, 3),
+        (json!([]), 0),
+    ];
+    // Each answer waits for its own gate, so the test sees every status in turn.
+    let runs: Vec<serde_json::Value> = steps
+        .iter()
+        .enumerate()
+        .map(|(n, (held, on_route))| {
+            let answer = format!(
+                r#"{{"v":1,"kinds":{{"work":{{"ready":1,"held_on_route":{on_route},"held":{held}}},"research":{{"ready":0}},"recover":{{"ready":0}}}},"error":null}}"#
+            );
+            json!({
+                "STAND_IN_STDOUT": format!("{answer}\n"),
+                "STAND_IN_STDOUT_WAIT_FOR": format!("@ROOT@/gate-{n}"),
+            })
+        })
+        .collect();
+    let run = Build {
+        probe_runs: Some(json!(runs)),
+        ..Build::default()
+    }
+    .start("status-blockers");
+
+    for (n, (held, on_route)) in steps.iter().enumerate() {
+        fs::write(run.root.join(format!("gate-{n}")), "").unwrap();
+        let status = run.wait_for_status("the scripted blockers", |s| {
+            s["projects"][0]["externalBlockers"] == *held
+                && s["projects"][0]["heldOnRoute"] == *on_route
+        });
+        assert_eq!(status["schema"], 1, "{status}");
+    }
+    // The on-route count alone moved the status, not the event.
+    assert_eq!(run.events_named("external-blockers-changed").len(), 3);
 }
 
 #[test]
