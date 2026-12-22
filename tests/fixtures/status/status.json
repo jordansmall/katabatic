@@ -6,13 +6,19 @@
     "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98"
   },
   "pool": {
-    "size": 2,
+    "size": 3,
     "slots": [
+      {
+        "slot": 0,
+        "state": "busy",
+        "project": "demo",
+        "child": 7
+      },
       {
         "slot": 1,
         "state": "busy",
         "project": "demo",
-        "child": 7
+        "child": 8
       },
       {
         "slot": 2,
@@ -21,12 +27,24 @@
     ],
     "startingTurn": {
       "child": 7,
-      "since": "2026-01-02T03:04:05Z"
+      "since": "2026-01-02T03:04:03Z"
     }
   },
   "children": [
     {
       "child": 7,
+      "project": "demo",
+      "slot": 0,
+      "kind": "work",
+      "issue": null,
+      "started": "2026-01-02T03:04:03Z",
+      "claimed": null,
+      "pin": "0123456789abcdef0123456789abcdef01234567",
+      "spindriftVersion": "1.4.2",
+      "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98"
+    },
+    {
+      "child": 8,
       "project": "demo",
       "slot": 1,
       "kind": "work",
@@ -44,7 +62,7 @@
       "enabled": true,
       "held": [],
       "probeFailed": false,
-      "running": 1,
+      "running": 2,
       "demand": {
         "recover": {
           "count": 0,
@@ -90,6 +108,16 @@
       "probeFailed": true,
       "running": 0,
       "demand": {
+        "recover": {
+          "count": null,
+          "asked": "2026-01-02T03:04:01Z",
+          "failed": true
+        },
+        "research": {
+          "count": null,
+          "asked": "2026-01-02T03:04:01Z",
+          "failed": true
+        },
         "work": {
           "count": null,
           "asked": "2026-01-02T03:04:01Z",
@@ -106,8 +134,8 @@
       "probeFailed": false,
       "running": 0,
       "demand": {},
-      "pin": "0123456789abcdef0123456789abcdef01234567",
-      "spindriftVersion": "1.4.2"
+      "pin": null,
+      "spindriftVersion": null
     }
   ]
 }

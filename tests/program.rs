@@ -2295,3 +2295,99 @@ fn a_directory_under_projects_that_is_no_project_is_not_in_the_status_file() {
         .collect();
     assert_eq!(names, ["demo"], "{status}");
 }
+
+#[test]
+fn a_project_held_for_a_credential_shows_the_hold_in_the_status_file_and_no_value() {
+    let run = Build {
+        work_demand: 1,
+        missing_credential: true,
+        rules: Some(vec![vec!["DEMO_TOKEN", "DEMO_KEY"]]),
+        secrets: Some((format!("DEMO_TOKEN={SECRET}\n"), 0o644)),
+        ..Build::default()
+    }
+    .start("status-held");
+
+    let status = run.wait_for_status("a hold", |s| s["projects"][0]["held"] != json!([]));
+    let held = &status["projects"][0]["held"];
+    assert_eq!(held.as_array().unwrap().len(), 1, "{status}");
+    assert_eq!(held[0]["cause"], "credentials", "{status}");
+    assert_eq!(held[0]["need"], json!([["DEMO_TOKEN", "DEMO_KEY"]]));
+    assert_eq!(
+        held[0]["files"],
+        json!([{ "path": run.root.join("secrets"), "problem": "readable-by-other" }]),
+        "{status}"
+    );
+    let text = fs::read_to_string(run.state_root.join("status.json")).unwrap();
+    assert!(!text.contains(SECRET), "{text}");
+}
+
+#[test]
+fn a_project_held_on_a_foreign_claim_shows_its_issues_and_history_in_the_status_file() {
+    let record = r#"{"v":1,"kinds":{"work":{"ready":0,"in_progress":{"unmarked":["8"],"marked_locked":[],"marked_free":[]}},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n") })),
+        ..Build::default()
+    }
+    .start("status-foreign-claim");
+
+    let status = run.wait_for_status("a hold", |s| s["projects"][0]["held"] != json!([]));
+    assert_eq!(
+        status["projects"][0]["held"],
+        json!([{
+            "cause": "foreign-claim",
+            "issues": [{ "kind": "work", "issue": "8" }],
+            "history": "already-in-progress",
+        }]),
+        "{status}"
+    );
+}
+
+#[test]
+fn the_status_file_shows_each_kinds_count_and_when_it_was_asked() {
+    let run = Build {
+        research_demand: 1,
+        work_demand: 2,
+        recover_demand: 3,
+        pool: 1,
+        gate_first_probe: false,
+        ..Build::default()
+    }
+    .start("status-demand");
+
+    let status = run.wait_for_status("a demand reading", |s| {
+        s["projects"][0]["demand"] != json!({})
+    });
+    let demo = &status["projects"][0];
+    assert_eq!(demo["probeFailed"], false, "{status}");
+    for (kind, count) in [("research", 1), ("work", 2), ("recover", 3)] {
+        let reading = &demo["demand"][kind];
+        assert_eq!(reading["count"], count, "{kind}: {status}");
+        assert_eq!(reading["failed"], false, "{kind}: {status}");
+        let asked = reading["asked"].as_str().unwrap();
+        assert!(
+            asked.len() == 20 && asked.ends_with('Z') && asked.contains('T'),
+            "{kind}: {status}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_probe_shows_in_the_status_file_as_failed_with_no_count() {
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": "no counts here\n", "STAND_IN_EXIT": "3" })),
+        ..Build::default()
+    }
+    .start("status-probe-failed");
+
+    let status = run.wait_for_status("a failed probe", |s| {
+        s["projects"][0]["probeFailed"] == true
+            && s["projects"][0]["demand"]["work"]["failed"] == true
+    });
+    let demo = &status["projects"][0];
+    for kind in ["research", "work", "recover"] {
+        let reading = &demo["demand"][kind];
+        assert_eq!(reading["failed"], true, "{kind}: {status}");
+        assert_eq!(reading["count"], Value::Null, "{kind}: {status}");
+        assert!(reading["asked"].is_string(), "{kind}: {status}");
+    }
+}
