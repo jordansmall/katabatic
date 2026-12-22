@@ -4377,10 +4377,15 @@ fn a_handoff_naming_the_lock_file_this_process_does_not_hold_is_refused() {
         .arg(&build)
         .env_clear()
         .stdin(Stdio::null());
-    // SAFETY: only `dup2`, which is async-signal-safe, runs between fork and exec.
+    // SAFETY: only `dup2` and `fcntl`, which are async-signal-safe, run between fork and exec.
     unsafe {
         command.pre_exec(move || {
             if libc::dup2(forged_fd, 7) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // When `forged_fd` is already 7, dup2 does nothing and close-on-exec stays set.
+            let flags = libc::fcntl(7, libc::F_GETFD);
+            if flags == -1 || libc::fcntl(7, libc::F_SETFD, flags & !libc::FD_CLOEXEC) == -1 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
