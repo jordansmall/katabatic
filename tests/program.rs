@@ -319,6 +319,8 @@ struct Build {
     backing_off_ceiling: Option<u64>,
     /// The host's `backingOff.threshold`, in place of 4.
     backing_off_threshold: Option<u64>,
+    /// No build is Applied: the State root's link is left out.
+    nothing_applied: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -370,8 +372,34 @@ impl Default for Build {
             switchable_probe: false,
             backing_off_ceiling: None,
             backing_off_threshold: None,
+            nothing_applied: false,
         }
     }
+}
+
+/// Writes the build's `bin/katabatic`, which like the Nix build's runs the program on the build's
+/// own description. Returns its path.
+fn write_wrapper(build: &Path) -> PathBuf {
+    let wrapper = build.join("bin").join("katabatic");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexec '{}' --description '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_katabatic"),
+            build.join("description.json").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    wrapper
+}
+
+/// Points the State root's link at `build`, replacing what it pointed at.
+fn apply(state_root: &Path, build: &Path) {
+    fs::create_dir_all(state_root).unwrap();
+    let link = state_root.join(katabatic::state_root::APPLIED);
+    let _ = fs::remove_file(&link);
+    symlink(build, &link).unwrap();
 }
 
 impl Build {
@@ -605,17 +633,32 @@ impl Build {
             Stdio::from(fs::File::create(root.join("stdout")).unwrap())
         };
         let stderr = fs::File::create(root.join("stderr")).unwrap();
-        let mut program = Command::new(env!("CARGO_BIN_EXE_katabatic"))
-            .arg("--description")
-            .arg(&description_path)
+        let wrapper = write_wrapper(&root);
+        // An empty State root is a setting the program must refuse; there is nowhere to link.
+        if !self.nothing_applied && !state_root.as_os_str().is_empty() {
+            apply(&state_root, &root);
+        }
+        let mut command = Command::new(wrapper);
+        command
+            .arg("run")
             .arg("--state-root")
             .arg(&state_root)
             .env_clear()
             .stdin(Stdio::null())
             .stdout(stdout)
-            .stderr(stderr)
-            .spawn()
-            .unwrap();
+            .stderr(stderr);
+        // Another test's fork can hold the wrapper's write descriptor for an instant, and Linux
+        // refuses to exec a file open for writing.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut program = loop {
+            match command.spawn() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    assert!(Instant::now() < deadline, "the wrapper stayed busy: {e}");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                spawned => break spawned.unwrap(),
+            }
+        };
         drop(program.stdout.take());
         Run {
             root,
@@ -1914,6 +1957,48 @@ fn an_empty_state_root_is_refused_with_a_message_and_a_failing_exit() {
 }
 
 #[test]
+fn started_with_a_description_but_no_run_it_exits_with_usage_and_makes_no_state_root() {
+    let scratch = std::env::temp_dir().join(format!(
+        "katabatic-program-usage-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let state_root = scratch.join("state");
+    // Refused before the description is read, so it need not exist.
+    let output = Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .arg("--description")
+        .arg(scratch.join("description.json"))
+        .arg("--state-root")
+        .arg(&state_root)
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("usage:"), "{stderr:?}");
+    assert!(!state_root.exists());
+}
+
+#[test]
+fn with_nothing_applied_it_exits_saying_a_build_must_be_applied_and_starts_no_launcher() {
+    let mut run = Build {
+        work_demand: 1,
+        nothing_applied: true,
+        ..Build::default()
+    }
+    .start("nothing-applied");
+
+    let status = run.program.wait().unwrap();
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    let stderr = run.stderr();
+    assert!(stderr.contains("must be Applied first"), "{stderr:?}");
+    assert!(run.log().is_empty(), "{:?}", run.log());
+    assert!(!run.state_root.join(katabatic::lock::FILE).exists());
+}
+
+#[test]
 fn a_report_line_that_cannot_be_decoded_is_an_event_with_the_line() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let run = Build {
@@ -2819,6 +2904,10 @@ fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
         for entry in fs::read_dir(at).unwrap() {
             let path = entry.unwrap().path();
             let name = path.strip_prefix(dir).unwrap().to_path_buf();
+            // The harness's link to the build, not something the program wrote.
+            if name == Path::new(katabatic::state_root::APPLIED) {
+                continue;
+            }
             if path.is_dir() {
                 into.insert(name, None);
                 walk(dir, &path, into);
