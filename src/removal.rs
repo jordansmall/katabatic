@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::child_record;
-use crate::description::HostSettings;
+use crate::description::Description;
 
 /// What to remove: an age past which each kind goes, `None` leaving that kind alone.
 pub struct Removal {
@@ -18,11 +18,19 @@ pub struct Removal {
 }
 
 impl Removal {
-    pub fn of(settings: &HostSettings, projects: Vec<String>) -> Self {
+    /// The Projects are every one in the description, disabled or not: a disabled Project's old
+    /// logs are still in its directory.
+    pub fn of(description: &Description) -> Self {
+        let settings = &description.host_settings;
         Removal {
             logs: settings.log_removal_age,
             events: settings.events_removal_age,
-            projects,
+            projects: description
+                .projects
+                .iter()
+                .map(|p| p.name.clone())
+                .chain(description.disabled.iter().cloned())
+                .collect(),
         }
     }
 }

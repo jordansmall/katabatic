@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::removal::{self, Removal};
+
 /// The Events file's own format marker, carried on every line.
 pub const SCHEMA: u64 = 1;
 
@@ -451,6 +453,9 @@ pub struct Writer<W: Write> {
     out: W,
     /// The file for the date last written, kept open across lines.
     current: Option<(String, File)>,
+    removal: Option<Removal>,
+    /// The date removal last ran for.
+    removed: Option<String>,
 }
 
 impl<W: Write> Writer<W> {
@@ -460,7 +465,16 @@ impl<W: Write> Writer<W> {
             events_dir: std::path::absolute(state_root)?.join("events"),
             out,
             current: None,
+            removal: None,
+            removed: None,
         })
+    }
+
+    /// Has the Writer remove old files, as `removal` says, when it starts a day's file (the first
+    /// event of a UTC day, even right after a restart) and at no other time.
+    pub fn removing(mut self, removal: Removal) -> Self {
+        self.removal = Some(removal);
+        self
     }
 
     /// Writes `event` as of `at`: the line goes to the file named for `at`'s UTC date first, then
@@ -481,7 +495,7 @@ impl<W: Write> Writer<W> {
         line.push(b'\n');
 
         // A file that cannot be written still leaves the line on stdout.
-        let file = self.file_line(date, &line).err();
+        let file = self.file_line(at, date, &line).err();
         let stdout = self
             .out
             .write_all(&line)
@@ -493,27 +507,64 @@ impl<W: Write> Writer<W> {
         }
     }
 
-    fn file_line(&mut self, date: String, line: &[u8]) -> io::Result<()> {
-        let file = match &mut self.current {
-            Some((open, file)) if *open == date => file,
-            current => {
-                fs::create_dir_all(&self.events_dir)?;
-                let file = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(self.events_dir.join(format!("{date}.jsonl")))?;
-                &mut current.insert((date, file)).1
+    fn file_line(&mut self, at: SystemTime, date: String, line: &[u8]) -> io::Result<()> {
+        // Removal follows the day's file being started, not a change of date within this Writer:
+        // a program that stops overnight, or Applies, opens its first file already on the new day.
+        let mut starts_day = false;
+        let mut written = Ok(());
+        if !matches!(&self.current, Some((open, _)) if *open == date) {
+            let (started, opened) = open_day(&self.events_dir, &date);
+            starts_day = started;
+            match opened {
+                Ok(file) => self.current = Some((date.clone(), file)),
+                Err(error) => written = Err(error),
             }
-        };
-        let before = file.metadata()?.len();
-        let written = file.write_all(line).and_then(|()| file.flush());
-        if written.is_err() {
-            // A short write leaves a fragment the next line would be appended to. Best effort:
-            // the file may be unwritable for the same reason the line was.
-            let _ = file.set_len(before);
+        }
+        if written.is_ok()
+            && let Some((_, file)) = &mut self.current
+        {
+            written = append(file, line);
+        }
+        // Once per date, so a file that keeps failing to open does not remove on every event.
+        if starts_day
+            && self.removed.as_deref() != Some(&date)
+            && let (Some(removal), Some(state_root)) = (&self.removal, self.events_dir.parent())
+        {
+            for (path, error) in removal::run(state_root, at, removal) {
+                eprintln!("katabatic: cannot remove {}: {error}", path.display());
+            }
+            self.removed = Some(date);
         }
         written
     }
+}
+
+/// Opens the day's file for appending. The flag says this call started the day's file; it is also
+/// set when the file could not be made, since a day that cannot be recorded is still a new day.
+fn open_day(events_dir: &Path, date: &str) -> (bool, io::Result<File>) {
+    let path = events_dir.join(format!("{date}.jsonl"));
+    let mut options = OpenOptions::new();
+    options.append(true);
+    let opened =
+        fs::create_dir_all(events_dir).and_then(|()| options.clone().create_new(true).open(&path));
+    match opened {
+        // create_dir_all also reports AlreadyExists when the events path is not a directory.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && events_dir.is_dir() => {
+            (false, options.open(&path))
+        }
+        opened => (true, opened),
+    }
+}
+
+fn append(file: &mut File, line: &[u8]) -> io::Result<()> {
+    let before = file.metadata()?.len();
+    let written = file.write_all(line).and_then(|()| file.flush());
+    if written.is_err() {
+        // A short write leaves a fragment the next line would be appended to. Best effort:
+        // the file may be unwritable for the same reason the line was.
+        let _ = file.set_len(before);
+    }
+    written
 }
 
 #[cfg(test)]
