@@ -295,6 +295,18 @@ let
                 fail "its Consumer flake sets forge.remoteURL to a value git would read as an option or a command transport, which would make the host run a program the Consumer named, and Katabatic runs only its own programs on the host."
               else
                 null;
+            # The launcher runs `git fetch origin <branch>` with no `--`, so a
+            # leading `-` is an option that runs a Consumer-named command.
+            baseBranchCheck =
+              let
+                branch = (args.defaults or { }).baseBranch or "";
+              in
+              if !builtins.isString branch then
+                fail "its spindriftHarnessArguments export sets defaults.baseBranch (git.baseBranch) to a value that is not a string, so it cannot be checked."
+              else if lib.hasPrefix "-" branch then
+                fail "its Consumer flake sets git.baseBranch to a value git would read as an option, which would make the host run a program the Consumer named, and Katabatic runs only its own programs on the host."
+              else
+                null;
             # Under oci this names an image for the host's podman. Katabatic sets
             # `builderFallback = false`, so the launcher never starts it, but a
             # setting is never silently ignored. bwrap does not honour it, so
@@ -306,7 +318,9 @@ let
                 null;
             refusals = builtins.seq (refuseLocal "Issue Tracker" "issueTracker" "issues.tracker") (
               builtins.seq (refuseLocal "Code Forge" "codeForge" "forge.backend") (
-                builtins.seq routesCheck (builtins.seq remoteURLCheck builderImageCheck)
+                builtins.seq routesCheck (
+                  builtins.seq remoteURLCheck (builtins.seq baseBranchCheck builderImageCheck)
+                )
               )
             );
           in
