@@ -729,3 +729,43 @@ fn the_status_command_json_matches_its_fixture() {
         panic!("{message}");
     }
 }
+
+#[test]
+fn the_disk_command_json_matches_its_fixture() {
+    let scratch_root = scratch("disk-input");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description.json");
+    let mut description: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture).unwrap()).unwrap();
+    description["projects"]["off"] = serde_json::json!({ "enabled": false });
+    let description_path = scratch_root.join("description.json");
+    fs::write(&description_path, description.to_string()).unwrap();
+
+    let root = scratch_root.join("state");
+    let write = |relative: &str, bytes: usize| {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![b'x'; bytes]).unwrap();
+    };
+    write("projects/demo/katabatic-child-1-0.log", 10);
+    write("projects/demo/pass-1.log", 100);
+    write("projects/gone/old.log", 7);
+    write("events/2026-01-02.jsonl", 20);
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .env_clear()
+        .arg("--description")
+        .arg(&description_path)
+        .args(["disk", "--json", "--state-root"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let produced = scratch("disk");
+    fs::write(produced.join("disk.json"), &output.stdout).unwrap();
+    let result = check("disk", &produced);
+    let _ = fs::remove_dir_all(&scratch_root);
+    let _ = fs::remove_dir_all(&produced);
+    if let Err(message) = result {
+        panic!("{message}");
+    }
+}
