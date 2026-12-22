@@ -2,7 +2,7 @@
 //! modules report and the timers it sets into the core's events, and carries out the core's
 //! actions. It decides nothing itself.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::hash::BuildHasher;
 use std::io::{self, Read};
@@ -23,6 +23,7 @@ use crate::description::Description;
 use crate::events::{self, Writer, rfc3339};
 use crate::launch::{Host, Project};
 use crate::lock;
+use crate::old_roots;
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
     self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
@@ -138,6 +139,18 @@ struct Edge {
     /// Leftover Children handed to the core and not yet gone. A replacement skips the settle that
     /// finds them again, so the new build would run its Children beside them uncounted.
     leftovers: usize,
+    /// The build of each Child this program holds a record file for, by that file: live Children,
+    /// those taken up across a Handoff, leftovers being watched, and a Child that did not stop,
+    /// whose record stays. Removed only where the record is.
+    recorded: HashMap<PathBuf, PathBuf>,
+    /// The older builds `roots/` was last brought to, absent before the first time.
+    rooted: Option<BTreeSet<PathBuf>>,
+    /// When the last attempt at `roots/` left something undone, and what it printed. Tried again
+    /// once `roots_retry` has passed, not at every step: each try may run Nix.
+    roots_failed: Option<(Instant, Vec<String>)>,
+    /// The wait between a failed attempt at `roots/` and the next: the Applied-build check
+    /// interval, the pace at which the State root is already looked at.
+    roots_retry: Duration,
     /// Whether each build a replacement was aimed at takes up Children, asked once per build. A
     /// build that does not is waited out instead: it would treat a Handoff as one without Children
     /// and lose the ones that crossed.
@@ -370,6 +383,10 @@ pub fn run(
         sweeps_running: 0,
         box_builds_running: 0,
         leftovers: 0,
+        recorded: HashMap::new(),
+        rooted: None,
+        roots_failed: None,
+        roots_retry: settings.applied_build_check_interval,
         takes_up: HashMap::new(),
         probe_began: HashMap::new(),
         failing: HashSet::new(),
@@ -447,6 +464,12 @@ pub fn run(
         }
         None => (edge.settle_leftovers(settings.child_abort_wait), Vec::new()),
     };
+    for (file, record) in &survivors {
+        edge.recorded.insert(file.clone(), record.build.clone());
+    }
+    // Unconditional, whatever the set: roots an earlier Katabatic left must not outlive its
+    // Children.
+    edge.sync_roots();
     // The link may have moved on since this build was chosen. Waiting for the watcher's first look
     // would let this build start probes, box builds and Children of its own meanwhile.
     if let Ok(named) = edge
@@ -504,8 +527,20 @@ pub fn run(
         {
             break;
         }
-        let Ok(input) = receiver.recv() else {
-            break;
+        // No input arrives on its own while idle, so a failed root is retried on this timeout.
+        let input = match edge.roots_retry_in() {
+            Some(wait) => match receiver.recv_timeout(wait) {
+                Ok(input) => input,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    edge.sync_roots();
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match receiver.recv() {
+                Ok(input) => input,
+                Err(_) => break,
+            },
         };
         edge.step(&mut core, input);
     }
@@ -788,6 +823,7 @@ impl Edge {
             } => {
                 self.leftovers = self.leftovers.saturating_sub(1);
                 child_record::forget(&file, &record);
+                self.recorded.remove(&file);
                 self.emit(&leftover_event(Leftover::Ended, &record));
                 vec![
                     Event::ChildEnding {
@@ -1003,6 +1039,7 @@ impl Edge {
                 self.carry_out(actions);
             }
         }
+        self.sync_roots();
         self.write_status(core);
     }
 
@@ -1241,6 +1278,10 @@ impl Edge {
             let started = stop
                 .start()
                 .unwrap_or(UNIX_EPOCH + Duration::from_secs(record.started_at));
+            self.recorded.insert(
+                child_record::path(&self.state_root, &record),
+                record.build.clone(),
+            );
             self.live.insert(
                 (record.project.clone(), record.slot),
                 Live {
@@ -1364,6 +1405,7 @@ impl Edge {
             // there for the next start to find, and the core has nothing to start.
             Input::LeftoverEnded { file, record, .. } => {
                 child_record::forget(&file, &record);
+                self.recorded.remove(&file);
                 self.emit(&leftover_event(Leftover::Ended, &record));
             }
             _ => {}
@@ -1677,18 +1719,59 @@ impl Edge {
         }
     }
 
+    /// Brings `roots/` to the builds other than the Applied one that a Child still has a record
+    /// for. Does nothing while that is what it already holds, unless something failed and
+    /// `roots_retry` has passed since; a failure is printed only when it differs from the last.
+    fn sync_roots(&mut self) {
+        // As Apply resolves it; unreadable, nothing is Applied and every Child's build is held.
+        let applied = self
+            .state_root
+            .join(crate::state_root::APPLIED)
+            .canonicalize()
+            .ok();
+        let wanted = old_roots::wanted(
+            applied.as_deref(),
+            self.recorded.values().map(PathBuf::as_path),
+        );
+        let retry_due = self.roots_retry_in() == Some(Duration::ZERO);
+        if self.rooted.as_ref() == Some(&wanted) && !retry_due {
+            return;
+        }
+        let failures = old_roots::hold(&self.state_root, &wanted);
+        let printed = self.roots_failed.take().map(|(_, printed)| printed);
+        if printed.as_ref() != Some(&failures) {
+            for failure in &failures {
+                eprintln!("katabatic: {failure}");
+            }
+        }
+        if !failures.is_empty() {
+            self.roots_failed = Some((Instant::now(), failures));
+        }
+        self.rooted = Some(wanted);
+    }
+
+    /// How long until a failed attempt at `roots/` is due again; none when nothing failed.
+    fn roots_retry_in(&self) -> Option<Duration> {
+        let (at, _) = self.roots_failed.as_ref()?;
+        Some((*at + self.roots_retry).saturating_duration_since(Instant::now()))
+    }
+
     /// Drops a Child whose launcher has ended, and its record with it.
     fn finish(&mut self, key: &(String, u32)) {
         let Some(live) = self.live.remove(key) else {
             return;
         };
-        if let Some(record) = &live.record
-            && let Err(e) = child_record::remove(&self.state_root, record)
-        {
-            eprintln!(
-                "katabatic: cannot remove the record of Child {}: {e}",
-                record.id
-            );
+        if let Some(record) = &live.record {
+            match child_record::remove(&self.state_root, record) {
+                Ok(()) => {
+                    self.recorded
+                        .remove(&child_record::path(&self.state_root, record));
+                }
+                Err(e) => eprintln!(
+                    "katabatic: cannot remove the record of Child {}: {e}",
+                    record.id
+                ),
+            }
         }
     }
 
@@ -1740,6 +1823,12 @@ impl Edge {
             Ok(stop) => {
                 let started = SystemTime::now();
                 let record = self.child_record(&stop, child, project, kind, slot, started);
+                if let Some(record) = &record {
+                    self.recorded.insert(
+                        child_record::path(&self.state_root, record),
+                        record.build.clone(),
+                    );
+                }
                 let live = Live {
                     child,
                     stop,
