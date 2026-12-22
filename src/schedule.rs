@@ -10,6 +10,8 @@ pub struct ProjectConfig {
     /// The Issue Tracker scope the Project's issues live in. Enabled Projects sharing one are
     /// siblings, compared without letter case as the build does for blocker references.
     pub scope: String,
+    /// The name of the Issue Tracker the scope belongs to, compared exactly.
+    pub tracker: String,
     /// Whether the Project's Code Forge has pull requests.
     pub has_pull_requests: bool,
     /// Its share of the Pool: a free Slot goes to the lowest running Children
@@ -463,6 +465,7 @@ struct ProjectState {
     idle_ceiling: Option<Duration>,
     stranded: BTreeSet<(String, Kind)>,
     scope: String,
+    tracker: String,
     /// Every issue the latest clean reading listed live or stranded, of any kind. Kept
     /// whatever its age, so siblings on the same scope do not claim them as Foreign.
     traced: BTreeSet<String>,
@@ -744,7 +747,7 @@ impl Core {
         (core, actions)
     }
 
-    /// The other enabled Projects sharing this Project's scope.
+    /// The other enabled Projects sharing this Project's scope on the same Issue Tracker.
     fn sibling_names(&self, project: &str) -> BTreeSet<String> {
         let Some(own) = self.projects.get(project) else {
             return BTreeSet::new();
@@ -752,7 +755,9 @@ impl Core {
         self.projects
             .iter()
             .filter(|(name, other)| {
-                name.as_str() != project && other.scope.eq_ignore_ascii_case(&own.scope)
+                name.as_str() != project
+                    && other.tracker == own.tracker
+                    && other.scope.eq_ignore_ascii_case(&own.scope)
             })
             .map(|(name, _)| name.clone())
             .collect()
@@ -796,6 +801,7 @@ impl Core {
             if let Some(known) = self.projects.get_mut(&p.name) {
                 known.has_pull_requests = p.has_pull_requests;
                 known.scope = p.scope.clone();
+                known.tracker = p.tracker.clone();
                 known.weight = p.weight.max(1);
                 known.cap = p.cap;
                 known.idle_ceiling = p.idle_ceiling;
@@ -806,6 +812,7 @@ impl Core {
             let mut state = ProjectState {
                 has_pull_requests: p.has_pull_requests,
                 scope: p.scope.clone(),
+                tracker: p.tracker.clone(),
                 weight: p.weight.max(1),
                 cap: p.cap,
                 read_at: at,

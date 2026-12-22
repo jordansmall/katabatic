@@ -76,6 +76,7 @@ fn config() -> Config {
             .map(|(name, scope)| ProjectConfig {
                 name: name.to_string(),
                 scope: scope.to_string(),
+                tracker: "github".to_string(),
                 enabled: true,
                 has_pull_requests: true,
                 weight: 1,
