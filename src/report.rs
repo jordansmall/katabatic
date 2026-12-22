@@ -5,7 +5,7 @@
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The version markers of the pinned spindrift's breaking series (0.39.x). A
 /// marker bump is a breaking change, so a minor release before 1.0
@@ -121,7 +121,8 @@ fn is_spoofing_format(c: char) -> bool {
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Complete,
     Failed,
@@ -130,7 +131,8 @@ pub enum Outcome {
 }
 
 /// How a recover run's settled record reads: spindrift's `landed`, `released` and `parked`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RecoverOutcome {
     Landed,
     Released,
@@ -138,7 +140,8 @@ pub enum RecoverOutcome {
 }
 
 /// What a settled record's note says about why the issue was given up on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NoteClass {
     BudgetExhausted,
     LimitGiveUp,

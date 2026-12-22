@@ -1338,6 +1338,7 @@ impl Edge {
             pin: build.pin.clone(),
             spindrift_version: build.spindrift_version.clone(),
             configuration_revision: self.revision.clone(),
+            crossing: None,
         };
         if let Err(e) = child_record::write(&self.state_root, &record) {
             eprintln!(
@@ -2666,6 +2667,7 @@ mod tests {
             pin: "abc123".into(),
             spindrift_version: "1.2.3".into(),
             configuration_revision: None,
+            crossing: None,
         };
         (PathBuf::from(format!("/state/child-{id}.json")), record)
     }

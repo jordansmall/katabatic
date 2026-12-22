@@ -3,11 +3,14 @@
 
 use std::fs;
 use std::io;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
+
+use crate::child::{self, NoteClass, Outcome, RecoverOutcome};
 
 /// Beside `projects/`, `events/`, `status.json`, `katabatic.lock` and `applied`, none of which it
 /// may collide with.
@@ -44,6 +47,64 @@ pub struct Record {
     /// Absent when the Configuration was built from a dirty tree.
     #[serde(default)]
     pub configuration_revision: Option<String>,
+    /// Set while the Child is handed over to the next program of this process. Boxed to keep
+    /// `Record`, which rides in messages, small.
+    #[serde(default)]
+    pub crossing: Option<Box<Crossing>>,
+}
+
+/// What a release gave back of a running Child, kept so the program a Handoff replaces this one
+/// with can take the Child up again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crossing {
+    /// The Katabatic that released the Child. Pids are reused, so the fd here is only this
+    /// process's own, inherited across its exec, if the pid and `owner_token` both match.
+    pub owner_pid: u32,
+    pub owner_token: Token,
+    /// The report pipe's descriptor number, valid only in the owner's process.
+    pub pipe_fd: i32,
+    pub unread: Vec<u8>,
+    pub skipping: bool,
+    /// Kept whole, not as the record's `started_at` seconds, because the time limit is counted
+    /// on from it.
+    pub start: SystemTime,
+    pub claim: Option<ClaimRecord>,
+    pub settled: Option<SettledRecord>,
+    pub pass_logs: Vec<PathBuf>,
+    pub requests: u32,
+    pub aborted: Option<SystemTime>,
+    pub exit: Option<ExitRecord>,
+}
+
+/// `child::Claim`, which is not itself a Serde type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimRecord {
+    pub issue: String,
+    pub at: SystemTime,
+    pub record_id: Option<String>,
+}
+
+/// `child::Settled`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledRecord {
+    pub note: Option<NoteClass>,
+    pub why: Option<String>,
+    pub outcome: Option<Outcome>,
+    pub pr_url: Option<String>,
+    pub record_id: Option<String>,
+    pub recover: Option<RecoverOutcome>,
+}
+
+/// `child::Exit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExitRecord {
+    Exited {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    TimedOut {
+        time_limit: Duration,
+    },
 }
 
 pub fn directory(state_root: &Path) -> PathBuf {
@@ -122,6 +183,12 @@ pub fn alive_as(pid: u32, token: Token) -> bool {
     start_token(pid) == Some(token)
 }
 
+/// This process's own start token. An exec keeps it, which is what lets a Handoff's new program
+/// tell a crossing its predecessor wrote from one left by an unrelated process of the same id.
+pub fn own_token() -> Option<Token> {
+    start_token(std::process::id())
+}
+
 /// Send `signal` to the record's launcher, only if it is still the process the record names; the
 /// identity is checked immediately before `kill`, never earlier. Returns whether it was sent.
 ///
@@ -141,6 +208,83 @@ impl Record {
     /// Whether the launcher this record names is still running.
     pub fn is_alive(&self) -> bool {
         alive_as(self.launcher_pid, self.launcher_token)
+    }
+
+    /// The Child as it was released, with `pipe` as its report pipe. `None` when the record holds
+    /// no crossing. The caller makes `pipe` from `Crossing::pipe_fd` with `OwnedFd::from_raw_fd`,
+    /// which is sound only once `Crossing::owned_by` this process and the descriptor was
+    /// inherited across its own exec; nothing here checks that.
+    pub fn released(&self, pipe: OwnedFd) -> Option<child::Released> {
+        let crossing = self.crossing.as_ref()?;
+        Some(child::Released {
+            pid: self.launcher_pid,
+            report_pipe: pipe,
+            unread: crossing.unread.clone(),
+            skipping: crossing.skipping,
+            start: crossing.start,
+            child_log: self.log.clone(),
+            claim: crossing.claim.clone().map(|c| child::Claim {
+                issue: c.issue,
+                at: c.at,
+                record_id: c.record_id,
+            }),
+            settled: crossing.settled.clone().map(|s| child::Settled {
+                note: s.note,
+                why: s.why,
+                outcome: s.outcome,
+                pr_url: s.pr_url,
+                record_id: s.record_id,
+                recover: s.recover,
+            }),
+            pass_logs: crossing.pass_logs.clone(),
+            requests: crossing.requests,
+            aborted: crossing.aborted,
+            exit: crossing.exit.clone().map(|e| match e {
+                ExitRecord::Exited { code, signal } => child::Exit::Exited { code, signal },
+                ExitRecord::TimedOut { time_limit } => child::Exit::TimedOut { time_limit },
+            }),
+        })
+    }
+}
+
+impl Crossing {
+    /// What `released` holds, for `owner_pid` (this process) with `owner_token`. The pipe stays
+    /// open and owned by `released`: only its descriptor number is kept.
+    pub fn of(released: &child::Released, owner_pid: u32, owner_token: Token) -> Crossing {
+        Crossing {
+            owner_pid,
+            owner_token,
+            pipe_fd: released.report_pipe.as_raw_fd(),
+            unread: released.unread.clone(),
+            skipping: released.skipping,
+            start: released.start,
+            claim: released.claim.as_ref().map(|c| ClaimRecord {
+                issue: c.issue.clone(),
+                at: c.at,
+                record_id: c.record_id.clone(),
+            }),
+            settled: released.settled.as_ref().map(|s| SettledRecord {
+                note: s.note,
+                why: s.why.clone(),
+                outcome: s.outcome,
+                pr_url: s.pr_url.clone(),
+                record_id: s.record_id.clone(),
+                recover: s.recover,
+            }),
+            pass_logs: released.pass_logs.clone(),
+            requests: released.requests,
+            aborted: released.aborted,
+            exit: released.exit.as_ref().map(|e| match *e {
+                child::Exit::Exited { code, signal } => ExitRecord::Exited { code, signal },
+                child::Exit::TimedOut { time_limit } => ExitRecord::TimedOut { time_limit },
+            }),
+        }
+    }
+
+    /// Whether this process is the one that wrote the crossing, the same process after its exec:
+    /// the same id and the same start token. Anything else holds no descriptor of ours.
+    pub fn owned_by(&self, pid: u32, token: Token) -> bool {
+        self.owner_pid == pid && self.owner_token == token
     }
 }
 
@@ -370,6 +514,9 @@ mod tests {
     use super::*;
     use std::io::BufRead;
     use std::os::unix::process::ExitStatusExt;
+    use std::time::UNIX_EPOCH;
+
+    use crate::child;
 
     fn record(id: u64) -> Record {
         Record {
@@ -387,6 +534,7 @@ mod tests {
             pin: "abc123".into(),
             spindrift_version: "1.2.3".into(),
             configuration_revision: Some("rev".into()),
+            crossing: None,
         }
     }
 
@@ -398,6 +546,129 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_record_written_before_crossings_still_reads() {
+        let old = r#"{"id":1,"project":"alpha","kind":"work","slot":2,"build":"/b",
+            "launcher_pid":4242,"launcher_token":99,"started_at":1700000000,
+            "log":"/l","pin":"p","spindrift_version":"1"}"#;
+        let record: Record = serde_json::from_str(old).unwrap();
+        assert_eq!(record.crossing, None);
+    }
+
+    fn stamp(secs: u64, nanos: u32) -> SystemTime {
+        UNIX_EPOCH + Duration::new(secs, nanos)
+    }
+
+    fn full_crossing() -> Crossing {
+        Crossing {
+            owner_pid: 1234,
+            owner_token: Token(5678),
+            pipe_fd: 7,
+            unread: b"{\"partial\":".to_vec(),
+            skipping: true,
+            start: stamp(1_700_000_000, 123_456_789),
+            claim: Some(ClaimRecord {
+                issue: "187".into(),
+                at: stamp(1_700_000_050, 7),
+                record_id: Some("r-1".into()),
+            }),
+            settled: Some(SettledRecord {
+                note: Some(NoteClass::LimitGiveUp),
+                why: Some("gave up".into()),
+                outcome: Some(Outcome::Recoverable),
+                pr_url: Some("https://example.test/pr/1".into()),
+                record_id: Some("r-2".into()),
+                recover: Some(RecoverOutcome::Parked),
+            }),
+            pass_logs: vec!["/logs/pass-1.log".into(), "/logs/pass-2.log".into()],
+            requests: 2,
+            aborted: Some(stamp(1_700_000_100, 999_999_999)),
+            exit: Some(ExitRecord::TimedOut {
+                time_limit: Duration::new(3600, 5),
+            }),
+        }
+    }
+
+    fn released() -> child::Released {
+        child::Released {
+            pid: 4242,
+            report_pipe: std::fs::File::open("/dev/null").unwrap().into(),
+            unread: b"{\"partial\":".to_vec(),
+            skipping: true,
+            start: stamp(1_700_000_000, 123_456_789),
+            child_log: "/logs/child.log".into(),
+            claim: Some(child::Claim {
+                issue: "187".into(),
+                at: stamp(1_700_000_050, 7),
+                record_id: Some("r-1".into()),
+            }),
+            settled: Some(child::Settled {
+                note: Some(NoteClass::BudgetExhausted),
+                why: Some("gave up".into()),
+                outcome: Some(Outcome::Failed),
+                pr_url: None,
+                record_id: Some("r-2".into()),
+                recover: Some(RecoverOutcome::Landed),
+            }),
+            pass_logs: vec!["/logs/pass-1.log".into()],
+            requests: 2,
+            aborted: Some(stamp(1_700_000_100, 999_999_999)),
+            exit: Some(child::Exit::Exited {
+                code: None,
+                signal: Some(9),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_released_child_survives_the_record() {
+        let before = released();
+        let mut r = record(1);
+        r.crossing = Some(Box::new(Crossing::of(&before, 1234, Token(5678))));
+        let json = serde_json::to_string(&r).unwrap();
+        let r: Record = serde_json::from_str(&json).unwrap();
+        let fd = std::fs::File::open("/dev/null").unwrap().into();
+        let after = r.released(fd).unwrap();
+        assert_eq!(r.crossing.unwrap().pipe_fd, before.report_pipe.as_raw_fd());
+        assert_eq!(after.pid, before.pid);
+        assert_eq!(after.unread, before.unread);
+        assert_eq!(after.skipping, before.skipping);
+        assert_eq!(after.start, before.start);
+        assert_eq!(after.child_log, before.child_log);
+        assert_eq!(format!("{:?}", after.claim), format!("{:?}", before.claim));
+        assert_eq!(
+            format!("{:?}", after.settled),
+            format!("{:?}", before.settled)
+        );
+        assert_eq!(after.pass_logs, before.pass_logs);
+        assert_eq!(after.requests, before.requests);
+        assert_eq!(after.aborted, before.aborted);
+        assert_eq!(after.exit, before.exit);
+    }
+
+    #[test]
+    fn a_crossing_is_owned_only_by_the_same_process_start() {
+        let own = own_token().unwrap();
+        assert_eq!(Some(own), start_token(std::process::id()));
+        let mut crossing = full_crossing();
+        crossing.owner_pid = std::process::id();
+        crossing.owner_token = own;
+        assert!(crossing.owned_by(std::process::id(), own));
+        assert!(!crossing.owned_by(std::process::id(), Token(own.0 + 1)));
+        assert!(!crossing.owned_by(std::process::id() + 1, own));
+    }
+
+    #[test]
+    fn a_crossing_reads_back_with_every_field() {
+        let root = scratch("crossing");
+        let mut r = record(1);
+        r.crossing = Some(Box::new(full_crossing()));
+        write(&root, &r).unwrap();
+        let read = read_all(&root);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].1, r);
     }
 
     #[test]
