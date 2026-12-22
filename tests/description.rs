@@ -103,6 +103,16 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     );
 }
 
+#[test]
+fn reading_the_fixture_hands_out_the_project_weight_cap_and_model_account() {
+    let description = description::read(&fixture()).unwrap();
+
+    let demo = &description.projects[0];
+    assert_eq!(demo.weight, 3);
+    assert_eq!(demo.cap, Some(2));
+    assert_eq!(demo.model_account.as_deref(), Some("team-b"));
+}
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn unique_dir(label: &str) -> PathBuf {

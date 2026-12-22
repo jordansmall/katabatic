@@ -54,6 +54,7 @@
   "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-VERSION/bin/katabatic",
   "projects": {
     "demo": {
+      "cap": 2,
       "consumerSpindriftVersion": "0.40.0",
       "credentials": [
         {
@@ -90,6 +91,7 @@
         "scope": "example/demo"
       },
       "launcher": "/nix/store/00000000000000000000000000000000-spindrift/bin/spindrift",
+      "modelAccount": "team-b",
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "runtime": "bwrap",
       "runtimeProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap",
@@ -204,7 +206,8 @@
         "TRANSIENT_RETRY_MAX": "3",
         "WORKER_MODEL": "claude-sonnet-5-5"
       },
-      "spindriftVersion": "0.40.0"
+      "spindriftVersion": "0.40.0",
+      "weight": 3
     }
   },
   "revision": "fedcba9876543210fedcba9876543210fedcba98",

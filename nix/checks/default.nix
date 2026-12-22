@@ -76,7 +76,12 @@ let
       katabatic = self;
       projects.demo = mkDemo { dispatch.butler.chores = "bugs"; };
       # Named by location only: the file does not exist, so a build that read it would fail.
-      projectEntries.demo.secretsFile = "/srv/secrets/demo.env";
+      projectEntries.demo = {
+        secretsFile = "/srv/secrets/demo.env";
+        weight = 3;
+        cap = 2;
+        modelAccount = "team-b";
+      };
       pool.size = 2;
       runtime = "bwrap";
       hostSettings = {
@@ -873,6 +878,58 @@ let
       expect = [
         "projects.demo.extraVars"
         "does not exist"
+      ];
+    };
+    project-weight-zero = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; weight = 0; };
+        }
+      '';
+      expect = [
+        "projects.demo.weight"
+        "is not of type"
+      ];
+    };
+    project-weight-negative = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; weight = -1; };
+        }
+      '';
+      expect = [
+        "projects.demo.weight"
+        "is not of type"
+      ];
+    };
+    project-cap-zero = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; cap = 0; };
+        }
+      '';
+      expect = [
+        "projects.demo.cap"
+        "is not of type"
+      ];
+    };
+    project-cap-negative = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; cap = -2; };
+        }
+      '';
+      expect = [
+        "projects.demo.cap"
+        "is not of type"
       ];
     };
     project-secrets-file-path-literal = {
@@ -2853,6 +2910,25 @@ in
         }
         touch $out
       '';
+
+  configuration-project-claims-default =
+    descriptionHolds "configuration-project-claims-default" configuration
+      [
+        ''.projects.demo | .weight == 1 and has("cap") and .cap == null and has("modelAccount") and .modelAccount == null''
+      ];
+
+  configuration-project-claims-set =
+    descriptionHolds "configuration-project-claims-set"
+      (configurationFlakeWith {
+        demo = {
+          weight = 3;
+          cap = 2;
+          modelAccount = "team-b";
+        };
+      } { demo = mkDemo { }; }).packages.${system}.default
+      [
+        ''.projects.demo | .weight == 3 and .cap == 2 and .modelAccount == "team-b"''
+      ];
 
   # The Rust reader's tests read tests/fixtures/description.json; this keeps it
   # what the builder writes. Store hashes are zeroed because they change with

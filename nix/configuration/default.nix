@@ -99,6 +99,9 @@ let
         # Only the option, not the entry: a disabled Project's Consumer is never read.
         (map (n: evaluated.config.projects.${n}.runtime) projectNames)
         (map (n: evaluated.config.projects.${n}.secretsFile) projectNames)
+        (map (n: evaluated.config.projects.${n}.weight) projectNames)
+        (map (n: evaluated.config.projects.${n}.cap) projectNames)
+        (map (n: evaluated.config.projects.${n}.modelAccount) projectNames)
       ]
       (
         # A Hold changes at most once per check interval; keeping that no
@@ -687,6 +690,7 @@ let
             ;
           issueTracker = issueTrackerOf p.settings;
           inherit (p) runtime;
+          inherit (config.projects.${name}) weight cap modelAccount;
           inherit spindriftVersion runtimeProgram helperPrograms;
         }
         // lib.optionalAttrs (config.projects.${name}.secretsFile != null) {
