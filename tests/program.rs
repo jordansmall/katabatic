@@ -4988,6 +4988,141 @@ fn a_program_replaces_itself_mid_issue_and_the_new_program_ends_the_child_that_c
 }
 
 #[test]
+fn a_child_waiting_out_a_limit_across_a_replacement_ends_its_wait_in_the_new_program() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    ends_a_crossed_wait_after_release(
+        "replace-while-limit-waiting",
+        &format!("{claim}\n{settled}\n"),
+    );
+}
+
+#[test]
+fn a_child_waiting_out_a_limit_across_a_replacement_that_exits_ends_its_wait_in_the_new_program() {
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    ends_a_crossed_wait_after_release(
+        "replace-while-limit-waiting-then-exit",
+        &format!("{settled}\n"),
+    );
+}
+
+/// Replaces the program while the Child waits out a limit, then has the Child report
+/// `after_release`; the new program must end the wait the old one began.
+fn ends_a_crossed_wait_after_release(name: &str, after_release: &str) {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let limit_wait = r#"{"v":1,"event":"limit_wait","reset_at":"2026-03-14T12:30:00Z"}"#;
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n{limit_wait}\n"),
+            "STAND_IN_SIGNALS": "@ROOT@/signals",
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": after_release,
+        })),
+        ..Build::default()
+    }
+    .start(name);
+    let log = run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    run.wait_for_event("child-claimed");
+    // The wait is open before the replacement, or the crossing would have nothing to carry.
+    let began = run.wait_for_event("waiting-out-a-limit")[0].clone();
+    let next = Build::default().lay_down(&format!("{name}-next"));
+    apply(&run.state_root, &next);
+
+    let replaced = run.wait_for_event("replaced");
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(replaced[0]["children"], json!(1));
+    assert!(process_exists(&child));
+    assert!(run.events_named("child-ended").is_empty());
+    assert!(run.events_named("waiting-out-a-limit-ended").is_empty());
+    assert_eq!(fs::read_to_string(run.root.join("signals")).unwrap(), "");
+
+    fs::write(run.root.join("release"), "").unwrap();
+    let wait_ended = run.wait_for_event("waiting-out-a-limit-ended");
+    let ended = &run.wait_for_event("child-ended")[0];
+
+    assert_eq!(wait_ended.len(), 1, "{wait_ended:?}");
+    assert_eq!(wait_ended[0]["child"], began["child"], "{wait_ended:?}");
+    assert_eq!(wait_ended[0]["issue"], began["issue"], "{wait_ended:?}");
+    let events = run.events();
+    let position = |name: &str| events.iter().position(|e| e["event"] == name).unwrap();
+    assert!(
+        position("replaced") < position("waiting-out-a-limit-ended"),
+        "{events:?}"
+    );
+    assert_eq!(
+        run.events_named("waiting-out-a-limit").len(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(ended["issue"], "1", "{ended:?}");
+    assert_eq!(ended["outcome"], "complete", "{ended:?}");
+    assert_eq!(ended["stoppedOnRequest"], false, "{ended:?}");
+    assert_eq!(run.events_named("child-claimed").len(), 1);
+    assert_eq!(count(&run.log(), "start dispatch"), 1, "{:?}", run.log());
+    let signals = fs::read_to_string(run.root.join("signals")).unwrap();
+    assert_eq!(signals, "", "the Child was asked to stop");
+    drop(run);
+    remove_build(&next);
+}
+
+#[test]
+fn a_child_not_waiting_out_a_limit_across_a_replacement_is_never_reported_as_waiting() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_SIGNALS": "@ROOT@/signals",
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{claim}\n{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("replace-while-not-limit-waiting");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    run.wait_for_event("child-claimed");
+    let next = Build::default().lay_down("replace-while-not-limit-waiting-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    fs::write(run.root.join("release"), "").unwrap();
+    // The Child's second Box line reaches the new program before its end does, so a wait the
+    // crossing wrongly carried would have been reported by then.
+    let ended = &run.wait_for_event("child-ended")[0];
+
+    assert_eq!(run.events_named("box-started").len(), 2);
+    assert_eq!(ended["outcome"], "complete", "{ended:?}");
+    assert_eq!(ended["stoppedOnRequest"], false, "{ended:?}");
+    assert!(
+        run.events_named("waiting-out-a-limit").is_empty(),
+        "{:?}",
+        run.event_lines()
+    );
+    assert!(
+        run.events_named("waiting-out-a-limit-ended").is_empty(),
+        "{:?}",
+        run.event_lines()
+    );
+    assert_eq!(run.events_named("child-claimed").len(), 1);
+    assert_eq!(count(&run.log(), "start dispatch"), 1, "{:?}", run.log());
+    assert_eq!(fs::read_to_string(run.root.join("signals")).unwrap(), "");
+    drop(run);
+    remove_build(&next);
+}
+
+#[test]
 fn the_status_file_names_the_older_build_of_a_child_that_crossed_until_it_ends() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
