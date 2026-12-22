@@ -104,6 +104,8 @@ pub fn run(description: &Description, state_root: PathBuf) {
             .map(|p| ProjectConfig {
                 name: p.name.clone(),
                 enabled: p.enabled,
+                // The default Code Forge has pull requests; #149 reads this from the build.
+                has_pull_requests: true,
             })
             .collect(),
     };

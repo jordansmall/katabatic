@@ -14,6 +14,7 @@ fn project(name: &str) -> ProjectConfig {
     ProjectConfig {
         name: name.to_string(),
         enabled: true,
+        has_pull_requests: true,
     }
 }
 
@@ -108,6 +109,7 @@ fn disabled(name: &str) -> ProjectConfig {
     ProjectConfig {
         name: name.to_string(),
         enabled: false,
+        has_pull_requests: true,
     }
 }
 
@@ -460,6 +462,7 @@ fn a_disabled_project_is_never_probed_and_never_started_for() {
     let disabled = ProjectConfig {
         name: "beta".to_string(),
         enabled: false,
+        has_pull_requests: true,
     };
     let (mut core, boot) = Core::new(config(2, vec![disabled]), secs(0));
     assert_eq!(boot, vec![]);
@@ -545,6 +548,7 @@ fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for(
     let disabled = ProjectConfig {
         name: "alpha".to_string(),
         enabled: false,
+        has_pull_requests: true,
     };
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 1));
@@ -569,6 +573,7 @@ fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
     let disabled = ProjectConfig {
         name: "alpha".to_string(),
         enabled: false,
+        has_pull_requests: true,
     };
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
@@ -590,6 +595,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
     let disabled = ProjectConfig {
         name: "alpha".to_string(),
         enabled: false,
+        has_pull_requests: true,
     };
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -604,6 +610,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             running: 1,
             held: vec![],
             foreign_claims: vec![],
+            stranded_claims: vec![],
             next_probe: None
         })
     );
@@ -621,6 +628,7 @@ fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing()
     let disabled = ProjectConfig {
         name: "alpha".to_string(),
         enabled: false,
+        has_pull_requests: true,
     };
     let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -696,6 +704,7 @@ fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
                 ProjectConfig {
                     name: "alpha".to_string(),
                     enabled: false,
+                    has_pull_requests: true,
                 },
                 project("beta"),
             ],
@@ -1088,6 +1097,7 @@ fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
     let disabled = ProjectConfig {
         name: "alpha".to_string(),
         enabled: false,
+        has_pull_requests: true,
     };
     let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
     let holder = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -1523,6 +1533,102 @@ fn live_and_stranded_issues_neither_hold_the_project_nor_are_foreign_claims() {
     let status = core.status("alpha").unwrap();
     assert_eq!(status.held, Vec::<String>::new());
     assert_eq!(status.foreign_claims, vec![]);
+}
+
+#[test]
+fn a_stranded_issue_is_named_in_status_with_its_kind_without_holding_or_recording() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let groups = InProgress {
+        untraced: vec![],
+        live: vec![],
+        stranded: vec!["5".into()],
+    };
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(1),
+        0,
+        vec![(Kind::Research, groups)],
+    ));
+
+    let status = core.status("alpha").unwrap();
+    let named: Vec<_> = status
+        .stranded_claims
+        .iter()
+        .map(|c| (c.issue.as_str(), c.kind))
+        .collect();
+    assert_eq!(named, vec![("5", Kind::Research)]);
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(records(&actions), vec![]);
+}
+
+#[test]
+fn a_stranded_claim_is_taken_up_only_on_a_project_whose_forge_has_pull_requests() {
+    let (mut core, _) = Core::new(
+        config(
+            2,
+            vec![
+                project("alpha"),
+                ProjectConfig {
+                    has_pull_requests: false,
+                    ..project("beta")
+                },
+            ],
+        ),
+        secs(0),
+    );
+    let stranded = || InProgress {
+        stranded: vec!["5".into()],
+        ..InProgress::default()
+    };
+
+    for name in ["alpha", "beta"] {
+        core.handle(reading_with(
+            name,
+            secs(1),
+            0,
+            vec![(Kind::Work, stranded())],
+        ));
+    }
+
+    let recover = |name: &str| core.status(name).unwrap().stranded_claims[0].recover;
+    assert!(recover("alpha"));
+    assert!(!recover("beta"));
+}
+
+#[test]
+fn a_new_configuration_without_pull_requests_leaves_stranded_claims_to_the_operator() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading_with(
+        "alpha",
+        secs(1),
+        0,
+        vec![(
+            Kind::Work,
+            InProgress {
+                stranded: vec!["5".into()],
+                ..InProgress::default()
+            },
+        )],
+    ));
+    let claims = |core: &Core| core.status("alpha").unwrap().stranded_claims;
+    assert_eq!(claims(&core).len(), 1);
+    assert!(claims(&core)[0].recover);
+
+    core.handle(Event::Configured {
+        config: config(
+            2,
+            vec![ProjectConfig {
+                has_pull_requests: false,
+                ..project("alpha")
+            }],
+        ),
+        at: secs(10),
+    });
+
+    assert_eq!(claims(&core).len(), 1);
+    assert_eq!(claims(&core)[0].issue, "5");
+    assert!(!claims(&core)[0].recover);
 }
 
 #[test]
