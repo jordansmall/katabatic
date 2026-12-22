@@ -1038,10 +1038,25 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   build takes no Slot and not the starting turn.
 - A build that passes ends the Hold, and the Demand the Project has is acted
   on at once, as when any Hold ends.
-- A build that fails or times out keeps the Hold and falls due one check
-  interval after it ended, by a `Timer::BoxBuild` the core sets. The wait is
-  flat; #98 lengthens it. Such a build counts toward no failure count,
-  Backing off or probe interval.
+- A build that fails or times out keeps the Hold and falls due after a wait,
+  by a `Timer::BoxBuild` the core sets. The wait is one check interval after
+  the first failure and doubles with each consecutive failed or timed-out
+  build, up to the Backing off ceiling (never below one check interval), then
+  is lengthened (see Lengthened waits). A build that passes returns the wait
+  to one check interval, and its routine rebuild falls due a flat check
+  interval on, undrawn. A new configuration returns it to one check interval:
+  a failing Project's next build, if due later, is pulled in to one check
+  interval on, lengthened. Katabatic's start returns it too, since nothing is
+  persisted. Such a build counts toward no failure count, Backing off or probe
+  interval.
+- Each enabled Project is asked for a Runtime check (`Action::CheckRuntime`)
+  one check interval after it is enabled and every check interval after, by a
+  `Timer::RuntimeCheck` the core sets; the wait is flat, undrawn. A check takes
+  no Slot and not the starting turn. Only the asking exists: the edge runs
+  nothing for it and no result reaches the core yet, so no Project is Held
+  for its Runtime. No check is asked once `Event::StopStarting` has arrived
+  (see A Handoff). A new configuration keeps a check already set, so a
+  changed check interval applies from the check after it.
 - A ready Box is built again each check interval after its last build ended,
   so an image lost from the runtime or store paths collected are noticed
   before a Child finds them missing. The Project is not Held while a routine
@@ -1159,8 +1174,9 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   set, by a fresh draw of up to a quarter of the wait: the probe interval
   after a reading, a pulled-in probe, a failing probe's interval, the wait to
   a rate limit's reset, every Backing off wait, the gap after a counted
-  failure and the wait between a Project's sweeps. A wait is never shortened,
-  so a declared interval is a lower bound. There is no setting.
+  failure, the wait after a failed Box build and the wait between a Project's
+  sweeps. A wait is never shortened, so a declared interval is a lower bound.
+  There is no setting.
 - The idle and Backing off ceilings bound the wait before the draw is added,
   so doubling does not compound it. With a base of 60 seconds, an idle ceiling
   of 600 and the largest draw, the gaps run 75, 150, 300, 600, 750, 750. The
