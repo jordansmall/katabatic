@@ -1200,7 +1200,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - `Core::new(config, at, source, handed)` takes the Children a Handoff passes
   over, each a `Handed`: its `ChildId`, Project, kind, Slot, whether it has
   `claimed`, and whether it is `waiting` (Waiting out a limit). A start with a
-  Handoff passes none; a start without one passes each leftover Child (see The
+  Handoff passes the Children it took up (see The Applied build), each with the
+  id and Slot it had; a start without one passes each leftover Child (see The
   start without a Handoff), with a fresh id, and a fresh Slot when another
   leftover holds its own, since a dead Katabatic's ids and Slots can repeat.
 - A handed Child counts against the Pool and its Project's share from the
@@ -1749,7 +1750,7 @@ forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
 | `probe-recovered` | `project` | a probe answered after a failure, whatever came between |
 | `stopping` | none | the first request to stop |
 | `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
-| `replaced` | `old`, `new`, `children` | a program started with a Handoff: build `old` replaced itself with `new`, in the same process. `children` is how many Children crossed, `0` until a replacement may leave a Child running |
+| `replaced` | `old`, `new`, `children` | a program started with a Handoff: build `old` replaced itself with `new`, in the same process. `children` is how many Children the new program took up |
 
 - `?` marks an optional field. `slot` and `child` are numbers; `issue` is the
   issue's id as text.
@@ -1925,7 +1926,15 @@ the State root lock or starts anything:
 build>` is the form a program uses to replace itself, not one for an operator:
 `<fd>` is the descriptor of the State root lock, which the program holds, and
 `<old build>` is the build that handed over. The start in the first list
-passes both on if it finds the link naming yet another build.
+passes both on if it finds the link naming yet another build, unless that
+build takes up no Children: it then runs itself, and replaces itself once its
+Children have ended, as below. A program so run finds the link naming another
+build before it starts anything: it starts no probe, box build or Child of its
+own, writes `began-waiting-to-replace-itself` at once and does not wait for the
+link watcher's first look.
+`katabatic --description <path> takes-up-children` exits 0 and reads nothing:
+it is how a program asks a build whether it takes up handed Children. A build
+older than that refuses it with its usage line, which means no.
 
 While it runs, a link watcher thread looks at the link every
 `appliedBuild.checkInterval`, resolving it as the start does. A link that
@@ -1942,20 +1951,54 @@ running one, once:
   build or Runtime check) is ended with its process group, as its time limit
   would end it, then reaped, and its result is discarded: the core is not told
   of it. A later kind of launcher follows this rule.
-- Once no Child holds the starting turn, no Child runs (until #187, which lets
-  a Child cross), no leftover Child is held (see The start without a Handoff)
-  and nothing of the old build is in flight, it replaces itself in the same
-  process, with the same process id, with the `bin/katabatic` of
-  the build the link names at that moment (not the one it named when the wait
-  began), as the `--handoff` form above. The lock's descriptor alone is kept
-  open across the exec. If the link cannot be read then, the build named when
-  the wait began is used. An exec that fails exits 1 with
+- Once no Child holds the starting turn, no leftover Child is held (see The
+  start without a Handoff), nothing of the old build is in flight and every
+  running Child has a record, it replaces itself in the same process, with the
+  same process id, with the `bin/katabatic` of the build the link names at that
+  moment (not the one it named when the wait began), as the `--handoff` form
+  above. Running Children do not hold it up, unless that build takes up no
+  Children (below). A Child with no record (its launcher was already gone or
+  could not be named when it started, or it has no Child log or build) does:
+  the new program could not take it up. If the link cannot be read then, the
+  build named when the wait began is used. An exec that fails exits 1 with
   `katabatic: cannot replace the program with the build at <build>: <why>`.
-- The new program takes over the lock (see The State root lock), skips the
-  start without a Handoff, and writes `replaced` with `children` `0`. It
-  starts as any program does otherwise: failure counts, Backing off, Holds and
-  probe intervals are fresh and each Project's first probe is spread as at any
-  start (see A Handoff).
+- Before the exec each running Child is released (see Releasing a Child and
+  taking it up) and its record brought up to date with what the release gave
+  back: the report pipe's descriptor, the unread part of a report record, the
+  claim, the settle and the stop requests so far (see Child records). The
+  descriptors kept open across the exec are the lock's and each Child's report
+  pipe. The Children's launchers are not signalled, and their output goes on to
+  their Child logs, which they hold open themselves.
+- With a Child running, the build is first asked whether it takes up Children,
+  once per build. One that does not would lose them, so nothing is released:
+  the program writes `katabatic: the build at <build> takes up no Children, so
+  the replacement waits for them to end` once, and replaces itself only when no
+  Child runs. A build that cannot be started for a passing reason, or does not
+  answer within 5 seconds, is asked again at the next input; the start counts
+  it as no. The build asked inherits no descriptor beyond its standard ones.
+- A Child that ends, or a stop request that arrives, while the Children are
+  released means the program takes them back, supervises them as before and
+  tries again at the next input. So does a record that cannot be written. The
+  program then waits as before.
+- The new program takes over the lock (see The State root lock). Once it has
+  found the State root and the Applied build, and before it reads its
+  description, it takes up the Children whose records the old program wrote for
+  it, and supervises them. It skips the start without a Handoff, passes the
+  core those Children (see A Handoff), so the Pool counts them at once, and
+  writes `replaced` with `children` the number taken up. Otherwise it starts
+  as any program does: failure counts, Backing off, Holds and probe intervals
+  are fresh and each Project's first probe is spread as at any start (see A
+  Handoff).
+- A new program that fails after taking up its Children (an unreadable
+  description, say) exits non-zero. Their records are left as a death leaves
+  them, so the service's next start, without a Handoff, asks them to drain and
+  then abort (see The start without a Handoff). This is an accepted cost. A
+  program that cannot take up or supervise a Child (a crossed descriptor that
+  is not an inherited pipe, or it cannot make a descriptor, say) exits 1 the
+  same way, rather than leave the Child unsupervised.
+- A Child of an older build runs to its end on its own launcher, the one its
+  own build started. The probes, sweeps and new Children come from the Applied
+  build only.
 
 A link moved again during the wait, a stop request during the wait, a stop
 request that arrives after the wait ends but before the exec (it is lost across
@@ -2058,12 +2101,12 @@ it.
   Katabatic opens the file while the lock is held, since closing any
   descriptor to it would drop the lock. Children do not inherit it.
 - A program that replaces itself keeps the lock across the replacement (see
-  The Applied build). Its descriptor is the only one left open across the
-  exec, so the lock never lapses and no second Katabatic can take it between
-  the two programs. The new program adopts the descriptor after checking it is
-  the State root's `katabatic.lock`, and makes it close-on-exec again, so
-  Children do not inherit it. A descriptor that is not that file stops the
-  program with a `katabatic: ...` line and exit code 1.
+  The Applied build). Its descriptor, with each Child's report pipe, is all
+  that is left open across the exec, so the lock never lapses and no second
+  Katabatic can take it between the two programs. The new program adopts the
+  descriptor after checking it is the State root's `katabatic.lock`, and makes
+  it close-on-exec again, so Children do not inherit it. A descriptor that is
+  not that file stops the program with a `katabatic: ...` line and exit code 1.
 
 #### Child records
 
@@ -2085,6 +2128,13 @@ of each running Child, for a later Katabatic to find.
   since the Unix epoch), whether the claim is made and the issue, the Child
   log, the Pin, the spindrift version and the Configuration revision (absent
   for a dirty tree).
+- While the Child is handed across a Handoff, the record also holds what the
+  new program needs to take it up (see The Applied build): who handed it over,
+  its report pipe's descriptor, the unread part of a report record, and the
+  claim, settle and stop requests so far. The new program removes that again
+  as soon as it has taken the Child up, so a record is a plain leftover unless
+  a Handoff is in progress; one still holding it when a program starts without
+  a Handoff, or that names another process, is read as a leftover.
 - Apply's self-check reads every record with the new build's reader (see The
   check command), so a change to what a record holds refuses an Apply only
   while a Child's record exists.
@@ -2096,7 +2146,8 @@ of each running Child, for a later Katabatic to find.
 #### The start without a Handoff
 
 A start with a Handoff (see The Applied build) skips all of this: the program
-before it held the lock throughout and left no Child.
+before it held the lock throughout, and the Children it left running are taken
+up from the records it wrote for them, not asked to stop.
 
 After the lock is taken and before the scheduling core is built (so before
 anything is started, a probe included), the edge reads every Child record and
