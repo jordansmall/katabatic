@@ -711,7 +711,7 @@ katabatic.lib.mkConfiguration {
 | `git.email`              | The git `user.email` every launcher gets when its Consumer flake sets none. A string, required, no default. |
 | `secretsFile`            | The host-wide Secrets file, offered to every Project: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path or any other type fails the evaluation as `secretsFile ... is not of type`; a path value would copy the file into the store. The description omits it when `null`. |
 | `revision`               | The Configuration flake's own revision; an operator passes `self.rev or null`. Optional, default `null`. A dirty tree has no `rev`, and the description then omits it. |
-| `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must have a `rev`. `projects` itself defaults to none. |
+| `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must resolve to a commit, as set out below. `projects` itself defaults to none. |
 | `projects.<name>.enabled` | Whether the Project is evaluated, built and checked. A bool, default `true`. A disabled Project's Consumer flake is never read, so it has no harness and no `projects/<name>` in the result, and the description lists it by name as disabled. |
 | `projects.<name>.driver` | Which of the Consumer flake's Drivers (the keys of `drivers` in its `spindriftHarnessArguments` export) the Project runs. A non-empty string, optional, default `null`, which runs the export's `defaultDriver`. Only the Driver the Project runs is evaluated; the others are never read, so a broken Driver nobody runs cannot fail the build, and naming one is the first time it is checked. |
 | `projects.<name>.runtime` | The Runtime this Project's harness is built for, replacing the host's `runtime` for this Project only. One of the values `runtime` accepts, optional, default `null`, which uses the host's. The Consumer flake's own Runtime is still not read. |
@@ -757,6 +757,11 @@ fails as, for example, `projects.demo.probe ... does not exist`. A
 `checkInterval` shorter than `probe.baseInterval` fails the build with a
 message naming both settings; an equal one builds.
 
+Each Project's Pin is its own input's `rev`, so moving one is one lock update
+(`nix flake update <input>`) and leaves every other Project's Pin where it
+was. Katabatic never moves a Pin itself and has no notion of a Project's tip.
+See [ADR 0005](adr/0005-katabatic-never-moves-a-pin.md).
+
 A Project name that is not usable fails as
 `projects."<name>" is not a usable Project name ... Rename the entry.` A
 Project whose Consumer flake cannot be built fails as
@@ -775,6 +780,18 @@ The cases are:
 
 A Consumer flake whose outputs or export throw gets the reading context. Name
 errors come before any Consumer is read.
+
+The reference must resolve to a commit, because the commit is the Pin and a
+Project runs at no other. An input with no `rev` (a `path:` input, a tarball, or
+a git tree with uncommitted changes, which has only a `dirtyRev`), or whose
+`rev` is not a string, fails as
+`Project '<name>' cannot be built: projects.<name>.flake is not a commit: ...`
+with the same context and ways through. The message explains that the input is
+not locked to a commit of the Consumer flake's repository and says to commit any
+work and refer to the repository.
+This check comes before anything else is read from the Consumer flake. A
+repository on the same disk is accepted at a commit, for example as `git+file:`,
+and its commit is the Pin. A disabled Project's reference is not checked.
 
 A Project whose Runtime does not fit its Consumer flake fails the whole build
 the same way, as `Project '<name>' cannot be built: <what>`, with the Runtime
@@ -1170,8 +1187,15 @@ bad Project name is reported before the Darwin failure
 (`bad-project-name-before-darwin-check`). Two enabled Projects build a harness each
 (`two-projects-build`), one Consumer flake under two names is two Projects
 (`one-consumer-under-two-names`), and one failing Project fails the whole
-build (`one-failing-project-fails-the-build`). Every Nix file in the
-repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
+build (`one-failing-project-fails-the-build`). A Consumer reference that is
+not a commit fails naming the Project and `projects.<name>.flake`, whether a
+`path:` input (`consumer-not-a-commit-path`), a git tree with uncommitted
+changes (`consumer-not-a-commit-dirty-git`) or a `rev` that is not a string
+(`consumer-not-a-commit-null-rev`). An input at a commit builds with that
+commit as the Pin, which `configuration-builds` asserts of the description's
+`projects.demo.pin`. Moving one Project's Pin changes that Project's Pin in the
+description and no other's (`pin-moves-with-its-own-commit`). Every Nix file in
+the repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
 them all. Every Nix file must also be free of statix and deadnix findings
 (`nix-lint`). CI runs the whole flake check on every pull request as the
 `flake-check` job.
