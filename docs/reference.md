@@ -1019,5 +1019,6 @@ description lists it as disabled (`disabled-project-is-not-evaluated`,
 (`one-consumer-under-two-names`), and one failing Project fails the whole
 build (`one-failing-project-fails-the-build`). Every Nix file in the
 repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
-them all. CI runs the whole flake check on every pull request as the
+them all. Every Nix file must also be free of statix and deadnix findings
+(`nix-lint`). CI runs the whole flake check on every pull request as the
 `flake-check` job.
