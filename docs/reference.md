@@ -683,7 +683,7 @@ katabatic.lib.mkConfiguration {
 | Option                   | Meaning                                                    |
 | ------------------------ | ---------------------------------------------------------- |
 | `pool.size`              | How many Boxes the Pool runs at once. A positive integer, required, no default. |
-| `runtime`                | The Runtime every Project's harness is built for. Required, no default; `bwrap` is the only value accepted. |
+| `runtime`                | The host's Runtime, which is the Runtime of every Project that names none. Required, no default. The accepted values are the Runtimes of Katabatic's pinned spindrift (`bwrap`, `podman`, `docker` and `rancher`), read from its runner rows; any other value fails as `runtime ... is not of type`. |
 | `git.name`               | The git `user.name` every launcher gets when its Consumer flake sets none. A string, required, no default. |
 | `git.email`              | The git `user.email` every launcher gets when its Consumer flake sets none. A string, required, no default. |
 | `secretsFile`            | The host-wide Secrets file, offered to every Project: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path or any other type fails the evaluation as `secretsFile ... is not of type`; a path value would copy the file into the store. The description omits it when `null`. |
@@ -691,6 +691,7 @@ katabatic.lib.mkConfiguration {
 | `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must have a `rev`. `projects` itself defaults to none. |
 | `projects.<name>.enabled` | Whether the Project is evaluated, built and checked. A bool, default `true`. A disabled Project's Consumer flake is never read, so it has no harness and no `projects/<name>` in the result, and the description lists it by name as disabled. |
 | `projects.<name>.driver` | Which of the Consumer flake's Drivers (the keys of `drivers` in its `spindriftHarnessArguments` export) the Project runs. A non-empty string, optional, default `null`, which runs the export's `defaultDriver`. Only the Driver the Project runs is evaluated; the others are never read, so a broken Driver nobody runs cannot fail the build, and naming one is the first time it is checked. |
+| `projects.<name>.runtime` | The Runtime this Project's harness is built for, replacing the host's `runtime` for this Project only. One of the values `runtime` accepts, optional, default `null`, which uses the host's. The Consumer flake's own Runtime is still not read. |
 | `probe.baseInterval`     | The base interval between probes of a Project's Demand, in seconds. A positive integer, default 60 (1 minute). |
 | `probe.idleCeiling`      | The ceiling the probe interval grows to while a Project stays idle, in seconds. A positive integer, default 600 (10 minutes). |
 | `probe.timeLimit`        | The time limit on a Demand probe, in seconds. A positive integer, default 120 (2 minutes). |
@@ -752,6 +753,30 @@ The cases are:
 A Consumer flake whose outputs or export throw gets the reading context. Name
 errors come before any Consumer is read.
 
+A Project whose Runtime does not fit its Consumer flake fails the whole build
+the same way, as `Project '<name>' cannot be built: <what>`, with the Runtime
+fit ways through in place of the sentence above: `Ways through: give the
+Project its own Runtime, change the Consumer flake and move its Pin, or disable
+the Project.` The cases are:
+
+- a setting the Consumer flake sets that the Project's Runtime does not
+  honour, which names the Project, the setting and the Runtime. This includes
+  a network mode the Runtime accepts but does not honour;
+- a network mode the Consumer flake sets that is invalid under the Project's
+  Runtime, which names the Project, the setting and the Runtime.
+
+What a Runtime does not honour is read from spindrift's own declaration
+(`lib.unhonouredSettings`, by runner family), so Katabatic keeps no list of
+its own. A Darwin `system` fails differently, because Katabatic declares a
+Runtime program only for `bwrap` (`runtimes.bwrap`), which runs only on Linux.
+A host `runtime` of `bwrap` fails naming the setting and the Runtimes to
+declare instead; with another host Runtime and no enabled Project, the
+Configuration builds. Any enabled Project fails, before its Consumer flake is
+read, naming the Project and the setting (`projects.<name>.runtime` when that
+is `bwrap`, else the Runtime it has no program for). The ways through are to
+build the Configuration for a Linux system or to disable the Project. A
+disabled Project is not checked.
+
 ### Disabled and failing Projects
 
 Adding or removing a Project is an edit to the Configuration flake, applied
@@ -767,7 +792,9 @@ nothing else.
 One failing Project fails the whole build, rather than being set aside, so
 what is running always matches one lock file. The message names the Project and
 the three ways through: fix the Consumer flake and move its Pin, put the Pin
-back, or disable the Project. One Project's unsupported setting can therefore
+back, or disable the Project. For a Runtime that does not fit, give the
+Project its own Runtime in place of putting the Pin back; on a Darwin system,
+build for a Linux system instead. One Project's unsupported setting can therefore
 block an unrelated Project's change until the operator takes one of them. See
 [ADR 0004](adr/0004-one-failing-project-fails-the-whole-build.md).
 
@@ -796,11 +823,13 @@ spindrift's `mkHarness`:
   launcher's working directory resets `PATH`: spindrift's wrapper sources it
   with every assignment exported. Do not run the launcher from a directory
   someone else controls, such as a Consumer checkout.
-- The Runtime is the Configuration's. The Consumer's own choice is ignored.
+- The Runtime is the Configuration's: the Project's own `runtime`, else the
+  host's. The Consumer's own choice is ignored.
 - The harness revision is the Consumer's commit, so the launcher reports it
   from `--version`.
-- The builder-container fallback is off, and the Consumer's builder image and
-  image attribute name are dropped.
+- The builder-container fallback is off. A bwrap Project whose Consumer sets
+  a builder image fails the build, because bwrap does not honour it; for an
+  oci Project the builder image and image attribute name are dropped for now.
 - Box recipes are kept in the result but not built, so a Box that cannot build
   does not fail building the Configuration.
 
@@ -829,7 +858,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | Field                                | Value                                          |
 | ------------------------------------ | ---------------------------------------------- |
 | `host.pool.size`                     | the `pool.size` option                         |
-| `host.runtime`                       | the `runtime` option                           |
+| `host.runtime`                       | the host's `runtime` option                    |
 | `host.probe.*`                       | the `probe` options, in whole seconds          |
 | `host.backingOff.*`                  | the `backingOff` options: `threshold` is a count, `firstWait` and `ceiling` are whole seconds |
 | `host.lateMergeSweep.*`              | the `lateMergeSweep` options, in whole seconds |
@@ -846,7 +875,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.enabled`            | `true`, or `false` for a disabled Project, whose entry holds nothing else |
 | `projects.<name>.pin`                | the Consumer flake's commit                    |
 | `projects.<name>.driver`             | the Driver the Project runs: the one named by the `driver` option, else the Consumer flake's default Driver |
-| `projects.<name>.runtime`            | the `runtime` option                           |
+| `projects.<name>.runtime`            | the Project's own `runtime` option, else the host's |
 | `projects.<name>.runtimeProgram`     | the entry of the declared bwrap program's directory, which the launcher puts on `PATH` |
 | `projects.<name>.helperPrograms`     | the entries of the declared helper programs' directories it puts there, in order (`pasta`, `sh` by default) |
 | `projects.<name>.launcher`           | the store path of the launcher                 |
@@ -1039,7 +1068,26 @@ evaluated and the description lists it as disabled (`disabled-project-is-not-eva
 default one when `driver` is unset (`driver-default-of-several`), a single
 Driver needs no name (`driver-single-form`), a named Driver is the one built
 (`driver-named`), and a broken Driver nobody runs does not fail the build
-(`driver-unrun-broken-builds`). Two enabled Projects build a harness each
+(`driver-unrun-broken-builds`). A Project that names its own Runtime builds on
+it while the host's stays in `host.runtime` (`runtime-named`), and an unknown
+Runtime fails at the host or on a Project (`runtime-mistyped`,
+`project-runtime-mistyped`), including on a disabled Project
+(`disabled-project-runtime-mistyped`). A `bwrap` Project whose Consumer flake sets
+`extraClosures` fails, as does one that sets a network mode its Runtime does
+not honour or finds invalid, each naming the Project, the setting, the Runtime
+and the fit ways through, and the same Project builds on its own Runtime
+(`unhonoured-setting-consumer`, `unhonoured-setting-own-runtime`,
+`unhonoured-network-mode-consumer`, `invalid-network-mode-consumer`,
+`invalid-network-mode-own-runtime`), and a network mode that is not a string
+fails naming the Project (`non-string-network-mode-consumer`). On a Darwin
+system `bwrap` as the host's Runtime fails (`bwrap-runtime-on-darwin`), and any
+enabled Project fails, whether its Runtime is `bwrap` or another
+(`project-bwrap-runtime-on-darwin`, `project-podman-runtime-on-darwin`),
+while a non-`bwrap` host Runtime with no enabled Project builds
+(`podman-runtime-on-darwin-evaluates`). On Darwin a mistyped
+`runtimes.bwrap.program` still fails (`bwrap-program-mistyped-on-darwin`), and a
+bad Project name is reported before the Darwin failure
+(`bad-project-name-before-darwin-check`). Two enabled Projects build a harness each
 (`two-projects-build`), one Consumer flake under two names is two Projects
 (`one-consumer-under-two-names`), and one failing Project fails the whole
 build (`one-failing-project-fails-the-build`). Every Nix file in the
