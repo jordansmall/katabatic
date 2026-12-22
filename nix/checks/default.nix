@@ -785,6 +785,86 @@ let
       ];
       once = [ "Ways through" ];
     };
+    # Extra proof that only Driver names are read: the declared Drivers' values
+    # are throws. `driver-named-undeclared-consumer` covers a real Consumer.
+    driver-named-undeclared = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj = {
+            flake = stubFlake // {
+              legacyPackages.${system}.spindriftHarnessArguments = {
+                defaultDriver = "claude";
+                drivers = {
+                  claude = throw "claude must not be read";
+                  opencode = throw "opencode must not be read";
+                };
+              };
+            };
+            driver = "gemini";
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "projects.myproj.driver"
+        "'gemini'"
+        "'claude', 'opencode'"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+      once = [ "Ways through" ];
+    };
+    # Hand-written, since spindrift's own module always exports drivers.
+    driver-named-no-drivers = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj = {
+            flake = stubFlake // {
+              legacyPackages.${system}.spindriftHarnessArguments = {
+                defaultDriver = "claude";
+              };
+            };
+            driver = "claude";
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "has no drivers"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+      once = [ "Ways through" ];
+    };
+    # Hand-written, since spindrift's own module always exports an attribute set.
+    driver-drivers-not-attrs = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              defaultDriver = "claude";
+              drivers = [ ];
+            };
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "drivers is not an attribute set, so there is no driver to build the harness from"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+      once = [ "Ways through" ];
+    };
     project-name-dotdot = {
       configuration = ''
         {
@@ -949,9 +1029,10 @@ let
     root = ../..;
     fileset = pkgs.lib.fileset.fileFilter (file: file.hasExt "nix") ../..;
   };
-  # Two Drivers declared by the Consumer flake: `fixturedriver` is its default
-  # and `claude` carries a different credential row.
-  twoDriverConsumer =
+
+  # `twoDriverConsumer` with `extraDrivers` merged over its two Drivers.
+  twoDriverConsumerWith =
+    extraDrivers:
     let
       connectors =
         with import ./fixtures/connectors.nix {
@@ -964,9 +1045,23 @@ let
         drivers = {
           fixturedriver = { };
           claude = { };
-        };
+        }
+        // extraDrivers;
         defaultDriver = "fixturedriver";
       };
+    };
+
+  # Two Drivers declared by the Consumer flake: `fixturedriver` is its default
+  # and `claude` carries a different credential row.
+  twoDriverConsumer = twoDriverConsumerWith { };
+
+  # `twoDriverConsumer` with one Driver whose model setting throws. The
+  # throw sits in that Driver's own arguments, which only a Project running
+  # that Driver forces.
+  twoDriverConsumerBreaking =
+    broken:
+    twoDriverConsumerWith {
+      ${broken}.models.default = throw "the ${broken} driver is broken";
     };
 
   # Runs each jq expression against the built Configuration's description.
@@ -2005,5 +2100,73 @@ in
         # The launcher app is the one setting that differs between the two Drivers.
         ''.projects.demo.settings.DAEMON_APP == ".#claude"''
       ];
+
+  # An entry naming a Driver the real Consumer flake does not declare fails.
+  # The message is matched in an eval-fails build, where there is no flake to
+  # import, so the export's Driver names are spliced in as text, never its values.
+  driver-named-undeclared-consumer =
+    let
+      undeclared = "gemini";
+      export = twoDriverConsumer.legacyPackages.${system}.spindriftHarnessArguments;
+      declared = builtins.attrNames export.drivers;
+      evaluated =
+        builtins.tryEval
+          (configurationFlakeWith { demo.driver = undeclared; } { demo = twoDriverConsumer; })
+          .packages.${system}.default.drvPath;
+      messaged = evalFails {
+        name = "driver-named-undeclared-consumer-message";
+        configuration = ''
+          {
+            pool.size = 2;
+            runtime = "bwrap";
+            projects.myproj = {
+              flake = stubFlake // {
+                legacyPackages.${system}.spindriftHarnessArguments = {
+                  defaultDriver = "${export.defaultDriver}";
+                  drivers = {
+                    ${pkgs.lib.concatMapStringsSep "\n" (
+                      d: ''${d} = throw "${d} must not be read";''
+                    ) declared}
+                  };
+                };
+              };
+              driver = "${undeclared}";
+            };
+          }
+        '';
+        expect = [
+          "myproj"
+          "projects.myproj.driver"
+          "'${undeclared}'"
+          (pkgs.lib.concatMapStringsSep ", " (d: "'${d}'") declared)
+          "fix the Consumer flake and move its Pin"
+          "put the Pin back"
+          "disable the Project"
+        ];
+        once = [ "Ways through" ];
+      };
+    in
+    assert
+      !evaluated.success
+      || throw "a Configuration naming the undeclared Driver '${undeclared}' evaluated";
+    pkgs.linkFarm "driver-named-undeclared-consumer" { inherit messaged; };
+
+  # A Driver the Project does not run is never forced: its broken arguments
+  # fail nothing, whether it is the one left unnamed or the default.
+  driver-unrun-broken-builds =
+    let
+      builds =
+        name: entries: broken: driver:
+        descriptionHolds name
+          (configurationFlakeWith entries { demo = twoDriverConsumerBreaking broken; })
+          .packages.${system}.default
+          [ ''.projects.demo.driver == "${driver}"'' ];
+    in
+    pkgs.linkFarm "driver-unrun-broken-builds" {
+      other-broken-none-named = builds "driver-unrun-broken-other" { } "claude" "fixturedriver";
+      default-broken-other-named = builds "driver-unrun-broken-default" {
+        demo.driver = "claude";
+      } "fixturedriver" "claude";
+    };
 }
 // builtins.mapAttrs (name: case: evalFails ({ inherit name; } // case)) failures
