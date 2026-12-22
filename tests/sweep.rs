@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use katabatic::demand::{Probe, Prober};
 use katabatic::launch::{Host, Project, Run, start, state_dir};
-use katabatic::sweep::{Cause, Sweeper, Swept};
+use katabatic::sweep::{Cause, Sweep, Sweeper, Swept};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -312,4 +313,213 @@ fn control_characters_in_a_carried_skipped_log_message_are_replaced() {
             skipped_logs: vec!["bad\u{FFFD}[31m.log".into()],
         }
     );
+}
+
+fn start_lines(path: &Path) -> usize {
+    fs::read_to_string(path).map_or(0, |text| text.lines().count())
+}
+
+fn wait_for_starts(path: &Path, count: usize) {
+    for _ in 0..500 {
+        if start_lines(path) >= count {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the launcher never reached {count} starts");
+}
+
+/// A fixture whose launcher records each start and then waits for the gate file.
+fn gated(label: &str) -> (Fixture, PathBuf, PathBuf) {
+    let mut fx = Fixture::new(label);
+    let starts = fx.root.join("starts");
+    let gate = fx.root.join("gate");
+    fx.set_var("STAND_IN_STARTS", starts.to_str().unwrap());
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    (fx, starts, gate)
+}
+
+#[test]
+fn a_second_sweep_while_one_runs_is_refused_and_the_launcher_starts_once() {
+    let (fx, starts, gate) = gated("single-flight");
+    let sweeper = Sweeper::new();
+    let (tx, rx) = mpsc::channel();
+    let limit = Duration::from_secs(20);
+    assert_eq!(
+        sweeper
+            .sweep(&fx.host, &fx.project, limit, tx.clone())
+            .unwrap(),
+        Sweep::Started
+    );
+    wait_for_starts(&starts, 1);
+    assert_eq!(
+        sweeper
+            .sweep(&fx.host, &fx.project, limit, tx.clone())
+            .unwrap(),
+        Sweep::AlreadyRunning
+    );
+    fs::write(&gate, "").unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        Swept::Swept {
+            project: "demo".into(),
+            skipped_logs: vec![],
+        }
+    );
+    assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
+    assert_eq!(start_lines(&starts), 1);
+
+    assert_eq!(
+        sweeper.sweep(&fx.host, &fx.project, limit, tx).unwrap(),
+        Sweep::Started
+    );
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(start_lines(&starts), 2);
+}
+
+#[test]
+fn a_sweep_requested_on_receiving_swept_is_never_refused() {
+    let (fx, starts, gate) = gated("resweep");
+    fs::write(&gate, "").unwrap();
+    let sweeper = Sweeper::new();
+    let (tx, rx) = mpsc::channel();
+    let limit = Duration::from_secs(20);
+    for round in 1..=3 {
+        assert_eq!(
+            sweeper
+                .sweep(&fx.host, &fx.project, limit, tx.clone())
+                .unwrap(),
+            Sweep::Started,
+            "round {round}"
+        );
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Swept::Swept { .. }
+        ));
+    }
+    assert_eq!(start_lines(&starts), 3);
+}
+
+#[test]
+fn a_sweep_for_another_project_is_not_refused_by_a_running_one() {
+    let (fx, starts, gate) = gated("two-projects");
+    let sweeper = Sweeper::new();
+    let (tx, rx) = mpsc::channel();
+    let limit = Duration::from_secs(20);
+    sweeper
+        .sweep(&fx.host, &fx.project, limit, tx.clone())
+        .unwrap();
+    wait_for_starts(&starts, 1);
+    let other = Project {
+        name: "other".into(),
+        launcher: fx.project.launcher.clone(),
+        runtime_bin: fx.project.runtime_bin.clone(),
+        helper_bins: vec![],
+        credentials: vec![],
+        secrets_file: None,
+    };
+    assert_eq!(
+        sweeper.sweep(&fx.host, &other, limit, tx).unwrap(),
+        Sweep::Started
+    );
+    fs::write(&gate, "").unwrap();
+    let mut swept = Vec::new();
+    for _ in 0..2 {
+        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Swept::Swept { project, .. } => swept.push(project),
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+    swept.sort();
+    assert_eq!(swept, ["demo", "other"]);
+    assert_eq!(start_lines(&starts), 2);
+}
+
+#[test]
+fn a_start_that_fails_does_not_leave_the_project_marked_running() {
+    let mut fx = Fixture::new("start-error");
+    let launcher = fx.project.launcher.clone();
+    fx.project.launcher = PathBuf::from("stand_in");
+    let sweeper = Sweeper::new();
+    let (tx, rx) = mpsc::channel();
+    let limit = Duration::from_secs(5);
+    assert!(
+        sweeper
+            .sweep(&fx.host, &fx.project, limit, tx.clone())
+            .is_err()
+    );
+    fx.project.launcher = launcher;
+    assert_eq!(
+        sweeper.sweep(&fx.host, &fx.project, limit, tx).unwrap(),
+        Sweep::Started
+    );
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        Swept::Swept {
+            project: "demo".into(),
+            skipped_logs: vec![],
+        }
+    );
+}
+
+#[test]
+fn a_sweep_and_a_probe_for_the_same_project_run_together() {
+    let (mut fx, starts, gate) = gated("with-probe");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#,
+    );
+    let limit = Duration::from_secs(20);
+    let sweeper = Sweeper::new();
+    let prober = Prober::new();
+    let (sweep_tx, sweep_rx) = mpsc::channel();
+    let (probe_tx, probe_rx) = mpsc::channel();
+    assert_eq!(
+        sweeper
+            .sweep(&fx.host, &fx.project, limit, sweep_tx)
+            .unwrap(),
+        Sweep::Started
+    );
+    wait_for_starts(&starts, 1);
+    assert_eq!(
+        prober
+            .probe(&fx.host, &fx.project, limit, probe_tx)
+            .unwrap(),
+        Probe::Started
+    );
+    wait_for_starts(&starts, 2);
+
+    fs::write(&gate, "").unwrap();
+    sweep_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    probe_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(start_lines(&starts), 2);
+}
+
+#[test]
+fn a_probe_running_does_not_refuse_a_sweep_for_the_same_project() {
+    let (fx, starts, gate) = gated("probe-first");
+    let limit = Duration::from_secs(20);
+    let sweeper = Sweeper::new();
+    let prober = Prober::new();
+    let (sweep_tx, sweep_rx) = mpsc::channel();
+    let (probe_tx, probe_rx) = mpsc::channel();
+    assert_eq!(
+        prober
+            .probe(&fx.host, &fx.project, limit, probe_tx)
+            .unwrap(),
+        Probe::Started
+    );
+    wait_for_starts(&starts, 1);
+    assert_eq!(
+        sweeper
+            .sweep(&fx.host, &fx.project, limit, sweep_tx)
+            .unwrap(),
+        Sweep::Started
+    );
+    wait_for_starts(&starts, 2);
+
+    fs::write(&gate, "").unwrap();
+    sweep_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    probe_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(start_lines(&starts), 2);
 }
