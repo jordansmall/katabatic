@@ -1,4 +1,4 @@
-//! Building a Project's Box image through its launcher, outside any Slot.
+//! Makes a Project's Box ready by running its launcher's `build` verb, outside any Slot.
 
 use std::collections::BTreeMap;
 use std::io;
