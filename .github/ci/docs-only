@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Exits 0 iff the change list is non-empty and all documentation. With `<base> <head>`
+# it diffs those commits itself; with no arguments it reads repo-relative paths on stdin.
+set -euo pipefail
+
+if [ "$#" -eq 2 ]; then
+  # --no-renames: a rename is otherwise listed only under its new path, hiding the source.
+  # Captured first so a git failure aborts here and the full check runs.
+  list=$(git diff --name-only --no-renames "$1" "$2")
+else
+  list=$(cat)
+fi
+
+found=0
+while IFS= read -r path || [ -n "$path" ]; do
+  [ -n "$path" ] || continue
+  found=1
+  case "$path" in
+    docs/*) ;;
+    # These trees feed the build, checks and workflow, so any change here runs
+    # the full check, Markdown included (some check fixtures are Markdown).
+    nix/* | src/* | tests/* | examples/* | .github/*) exit 1 ;;
+    *.md) ;;
+    *) exit 1 ;;
+  esac
+done <<<"$list"
+
+[ "$found" -eq 1 ]
