@@ -21,7 +21,9 @@
 //!
 //! `STAND_IN_STDOUT_WAIT_FOR=<path>` holds `STAND_IN_STDOUT` back until that file exists, so a
 //! probe's answer can arrive after something else has happened. It gives up, exiting 1, after
-//! 60 seconds.
+//! 60 seconds. `STAND_IN_STDOUT_THEN=<text>` with `STAND_IN_STDOUT_SWITCH=<path>` prints that text
+//! instead of `STAND_IN_STDOUT` once the file exists, so a test decides which run is the first to
+//! answer differently.
 //!
 //! A launcher started by Katabatic inherits no `STAND_IN_*` variable, so the
 //! variables can come from a script file instead: when `<argv[0]>.script.json`
@@ -120,7 +122,13 @@ fn main() {
         }
     }
 
-    if let Ok(text) = env::var("STAND_IN_STDOUT") {
+    let switched = env::var("STAND_IN_STDOUT_SWITCH").is_ok_and(|path| Path::new(&path).exists());
+    let stdout = if switched {
+        env::var("STAND_IN_STDOUT_THEN")
+    } else {
+        env::var("STAND_IN_STDOUT")
+    };
+    if let Ok(text) = stdout {
         print!("{text}");
         io::stdout().flush().unwrap();
     }
