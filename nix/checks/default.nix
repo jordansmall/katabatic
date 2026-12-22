@@ -1730,6 +1730,72 @@ in
     touch $out
   '';
 
+  ci-docs-only = pkgs.runCommand "ci-docs-only" { nativeBuildInputs = [ pkgs.git ]; } ''
+    status=0
+    expect() {
+      want=$1
+      got=0
+      printf '%s' "$2" | bash ${../../.github/ci/docs-only} || got=$?
+      if [ "$got" -ne "$want" ]; then
+        echo "misclassified (want exit $want, got $got): $2" >&2
+        status=1
+      fi
+    }
+
+    expect 0 $'docs/reference.md\nCHANGELOG.md\ndocs/adr/0001-x.md'
+    for path in \
+      flake.nix \
+      flake.lock \
+      nix/checks/default.nix \
+      Cargo.toml \
+      Cargo.lock \
+      src/main.rs \
+      tests/fixtures/description.json \
+      nix/checks/fixtures/tracker-fragments/fixturetracker/filer-dedup.md \
+      examples/stand_in.rs \
+      .github/workflows/ci.yml \
+      .github/ci/docs-only; do
+      expect 1 "$path"
+    done
+    expect 1 $'docs/reference.md\nsrc/main.rs'
+    expect 1 ""
+
+    # The workflow passes a base and head, so these pin what git reports for them.
+    export HOME=$TMPDIR GIT_CONFIG_NOSYSTEM=1
+    git init -q repo
+    cd repo
+    git config user.name ci
+    git config user.email ci@example.invalid
+    mkdir src nix docs
+    echo 'fn main() {}' > src/lib.rs
+    echo '{ }' > nix/f.nix
+    git add .
+    git commit -qm base
+    expect_range() {
+      want=$1
+      got=0
+      bash ${../../.github/ci/docs-only} HEAD^1 HEAD || got=$?
+      if [ "$got" -ne "$want" ]; then
+        echo "misclassified range (want exit $want, got $got): $2" >&2
+        status=1
+      fi
+    }
+
+    echo '# x' > docs/x.md
+    git add .
+    git commit -qm docs
+    expect_range 0 "docs/x.md added"
+
+    # Identical content, so git's rename detection fires and would list only docs/lib.rs.
+    git mv src/lib.rs docs/lib.rs
+    git commit -qm rename
+    expect_range 1 "src/lib.rs renamed into docs/"
+    cd ..
+
+    [ "$status" -eq 0 ]
+    touch $out
+  '';
+
   nix-lint =
     pkgs.runCommand "nix-lint"
       {
