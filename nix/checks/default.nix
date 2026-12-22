@@ -274,6 +274,83 @@ let
         "is not of type"
       ];
     };
+    check-interval-below-base-interval = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; checkInterval = 30; }'';
+      expect = [
+        "checkInterval"
+        "probe.baseInterval"
+      ];
+    };
+    check-interval-below-base-before-consumer = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          checkInterval = 30;
+          projects.myproj.flake = stubFlake // {
+            legacyPackages = throw "the outputs are broken";
+          };
+        }
+      '';
+      expect = [
+        "checkInterval"
+        "probe.baseInterval"
+      ];
+    };
+    check-interval-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; checkInterval = "often"; }'';
+      expect = [
+        "checkInterval"
+        "is not of type"
+      ];
+    };
+    box-build-concurrency-zero = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; boxBuild.concurrency = 0; }'';
+      expect = [
+        "boxBuild.concurrency"
+        "is not of type"
+      ];
+    };
+    box-build-time-limit-negative = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; boxBuild.timeLimit = -1; }'';
+      expect = [
+        "boxBuild.timeLimit"
+        "is not of type"
+      ];
+    };
+    runtime-check-time-limit-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimeCheck.timeLimit = "slow"; }'';
+      expect = [
+        "runtimeCheck.timeLimit"
+        "is not of type"
+      ];
+    };
+    check-interval-per-project = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; checkInterval = 600; };
+        }
+      '';
+      expect = [
+        "projects.demo.checkInterval"
+        "does not exist"
+      ];
+    };
+    box-build-per-project = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; boxBuild.concurrency = 2; };
+        }
+      '';
+      expect = [
+        "projects.demo.boxBuild"
+        "does not exist"
+      ];
+    };
     secrets-file-relative = {
       configuration = ''{ pool.size = 2; runtime = "bwrap"; secretsFile = "secrets/katabatic.env"; }'';
       expect = [
@@ -562,6 +639,10 @@ let
         "lateMergeSweep.interval"
         "child.abortWait"
         "child.turnBound"
+        "boxBuild.concurrency"
+        "boxBuild.timeLimit"
+        "runtimeCheck.timeLimit"
+        "checkInterval"
       ]
   );
 
@@ -886,6 +967,28 @@ in
           jq .host $tuned/description.json >&2
           exit 1
         }
+        touch $out
+      '';
+
+  check-interval-equals-base-interval =
+    let
+      equal =
+        (fixtures.mkConfigurationFlake {
+          inherit system;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+          hostSettings.checkInterval = 60;
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "check-interval-equals-base-interval"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit equal;
+      }
+      ''
+        jq -e '.host | .checkInterval == 60 and .probe.baseInterval == 60' $equal/description.json >/dev/null
         touch $out
       '';
 

@@ -40,7 +40,11 @@ let
           evaluated.config.secretsFile
         ]
         (
-          if badName != null then
+          # A Hold changes at most once per check interval; keeping that no
+          # shorter than the probe base interval keeps the bound on events.
+          if evaluated.config.checkInterval < evaluated.config.probe.baseInterval then
+            throw "checkInterval (${toString evaluated.config.checkInterval}s) is shorter than probe.baseInterval (${toString evaluated.config.probe.baseInterval}s). Raise checkInterval to at least probe.baseInterval, or lower probe.baseInterval."
+          else if badName != null then
             throw "projects.${builtins.toJSON badName} is not a usable Project name: it must not be empty, '.', '..', or contain '/'. Rename the entry."
           else
             builtins.deepSeq projectNames evaluated.config
