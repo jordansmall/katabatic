@@ -761,6 +761,7 @@ impl Build {
                 "extraVars": {},
                 "eventsRemoval": { "enable": false, "days": 120 },
                 "logRemoval": { "enable": false, "days": 60 },
+                "dashboard": { "listenAddress": "127.0.0.1:8098" },
                 "child": { "abortWait": self.abort_wait, "leftoverCheckInterval": self.leftover_check_interval, "turnBound": self.turn_bound },
                 "gitConfig": git_config,
                 "lateMergeSweep": { "interval": self.sweep_interval.unwrap_or(602), "timeLimit": 302 },

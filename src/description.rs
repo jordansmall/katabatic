@@ -168,6 +168,9 @@ struct RawHost {
     box_build: RawBoxBuild,
     check_interval: u64,
     child: RawChild,
+    // For the Dashboard's `--listen` once a service runs it; Katabatic never reads it.
+    #[serde(rename = "dashboard")]
+    _dashboard: serde::de::IgnoredAny,
     events_removal: RawRemoval,
     git_config: PathBuf,
     late_merge_sweep: RawLateMergeSweep,
