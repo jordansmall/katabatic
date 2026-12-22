@@ -825,6 +825,8 @@ impl Core {
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 self.box_due
                     .retain(|name, _| self.projects.contains_key(name));
+                self.box_absent
+                    .retain(|name| self.projects.contains_key(name));
                 self.box_stale = self
                     .box_building
                     .iter()
@@ -1280,6 +1282,7 @@ impl Core {
                 if self.box_stale.remove(&project) {
                     return self.start_due_builds(at);
                 }
+                self.box_absent.remove(&project);
                 self.last_box_build.insert(
                     project.clone(),
                     BoxBuild {
