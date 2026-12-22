@@ -429,6 +429,30 @@ when nothing was started (the Project is Held).
   know or when the field is absent. Last, the note class: budget
   exhausted (the note starts `budget-exhausted:`), gave up on a model limit
   (`limit-exhausted:`), or none.
+- A `limit_wait` record (spindrift's report of a Child about to sleep out a
+  limit, with `reset_at` omitted for a transient backoff) is decoded by
+  `src/report.rs` into `Record::LimitWait { reset_at }`. The Child sends
+  `WaitBegan { project, slot, reset_at }` when it reads one, claimed or not,
+  unless a wait is already open: a second `limit_wait` begins no second wait.
+  `reset_at` is the RFC 3339 string as reported, `None` when omitted; it is
+  for display, and nothing acts on it.
+- `WaitEnded { project, slot }` is sent when a wait is open and the Child reads
+  any Box-started record, before whatever that record itself sends (`Claimed`,
+  the later-Box `Event`, or nothing for a Box of another issue), or at the
+  Child's exit, just before `Ended`. For a claimed issue that record is the
+  later-Box `Event`, never a second claim. Both messages are sent as the record
+  is read. A Child that waits twice sends two pairs.
+- Every Driver sends that Box-started (`box`) record each time the Child runs
+  its Box again after a wait: `announce` is the first call in the retry
+  closure that both `Dispatch.Run` and `Dispatch.Fix` pass to the
+  `dispatchWithRetry` loop all Drivers share
+  (`cmd/launcher/internal/dispatch/box.go:243-244` and `274-275`), and
+  `report.LimitWait` is called only in `dispatch/retry.go`, just before the
+  sleep. Spindrift's own reference says a run killed mid-wait sends that `box`
+  before it stops. Confirmed by reading the pinned spindrift source, not by
+  running a launcher.
+- The scheduling core ignores `WaitBegan` and `WaitEnded`: nothing Holds the
+  Model account for a wait yet.
 - A Pass log the launcher reports relative to the state directory, its working
   directory, is joined to the state directory and republished; an absolute path
   is kept as it is, and `..` is not confined.
@@ -515,8 +539,13 @@ throughout, and what crosses a Handoff is outside this module.
   already reaped. `Ended` is sent once, after the pipe has closed. The time
   limit counts from the original `start`.
 
-Not built yet (later tickets): when Katabatic decides to stop a Child, and
-waiting out a limit.
+An open wait is carried across a release: `Released` and the Child record that
+crosses a Handoff (`Crossing.waiting`, read as false when absent) carry it, so
+a taken-up Child still sends `WaitEnded`, and a handed Child's
+`Handed.waiting` is passed from it.
+
+Not built yet (later tickets): when Katabatic decides to stop a Child, and the
+core acting on a wait (Holding the Model account).
 
 ## A Box build
 
