@@ -9,8 +9,9 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -52,8 +53,11 @@ enum Input {
     Stop,
     /// The Applied-build link now names another build than it last did, the running one at the
     /// start: the build it names, which may be the running build again. Sent by the link watcher
-    /// at every such change.
-    LinkMoved(PathBuf),
+    /// at every such change, with the number of the read of the link it came from.
+    LinkMoved {
+        named: PathBuf,
+        read: u64,
+    },
     /// A Child an earlier Katabatic left running, which was still alive after the abort wait, is
     /// gone: the id the core knows it by, and the record to remove.
     LeftoverEnded {
@@ -120,6 +124,8 @@ struct Edge {
     held: HashMap<String, events::HeldCause>,
     /// Set by the first request to stop; the core is not called again after it.
     stopping: bool,
+    /// The stops `step` has heard; `stop_unheard` compares it with what the signal handler took.
+    stops_heard: u64,
     /// Probes started and not yet read. Each ends within its time limit, and the program
     /// does not leave while one runs.
     probes: usize,
@@ -170,6 +176,8 @@ struct Edge {
     /// The replacement was cancelled, but probes or sweeps it ended are still out; their results
     /// must not reach the core, so the resume waits for them.
     resuming: bool,
+    /// What the link was last read as naming, by the watcher or by `replace`.
+    link_read: Arc<Mutex<LinkRead>>,
     spindrift_version: String,
     pool_size: u64,
     /// Every configured Project, enabled or not, in name order.
@@ -357,6 +365,7 @@ pub fn run(
         live: HashMap::new(),
         held: HashMap::new(),
         stopping: false,
+        stops_heard: 0,
         probes: 0,
         sweeps_running: 0,
         box_builds_running: 0,
@@ -379,6 +388,10 @@ pub fn run(
             .collect(),
         held_on_route: HashMap::new(),
         asks: HashMap::new(),
+        link_read: Arc::new(Mutex::new(LinkRead {
+            named: build.clone(),
+            reads: 0,
+        })),
         build,
         replacing: None,
         resuming: false,
@@ -442,11 +455,12 @@ pub fn run(
         .canonicalize()
         && named != edge.build
     {
+        locked(&edge.link_read).named.clone_from(&named);
         edge.begin_replacing(named);
     }
     watch_the_link(
         &edge.state_root,
-        edge.replacing.as_deref().unwrap_or(&edge.build),
+        Arc::clone(&edge.link_read),
         settings.applied_build_check_interval,
         &edge.inputs,
     );
@@ -498,27 +512,41 @@ pub fn run(
     Ok(())
 }
 
+/// What the link was last read as naming, shared by the watcher and `replace`. The reads are
+/// numbered so a `LinkMoved` a later read has overtaken can be told from the current one.
+struct LinkRead {
+    named: PathBuf,
+    reads: u64,
+}
+
+fn locked(read: &Mutex<LinkRead>) -> MutexGuard<'_, LinkRead> {
+    read.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Looks at the Applied-build link every `interval` and sends `Input::LinkMoved` each time it
-/// names a build other than the one it last named, `named_at_start` at first: what the link named
-/// when the program began, so a move back to the running build is seen too. A link that cannot be
-/// resolved is not a move.
+/// names a build other than the one last read, by the watcher or by `replace`: a move back to
+/// the running build is seen too, and a build `replace` already resolved is not named again. A
+/// link that cannot be resolved is not a move.
 fn watch_the_link(
     state_root: &Path,
-    named_at_start: &Path,
+    last: Arc<Mutex<LinkRead>>,
     interval: Duration,
     inputs: &Sender<Input>,
 ) {
     let link = state_root.join(crate::state_root::APPLIED);
-    let mut last = named_at_start.to_path_buf();
     let inputs = inputs.clone();
     thread::spawn(move || {
         loop {
             thread::sleep(interval);
+            // Read and sent under the lock, so no read of `replace` falls between them.
+            let mut seen = locked(&last);
             if let Ok(named) = link.canonicalize()
-                && named != last
+                && named != seen.named
             {
-                last.clone_from(&named);
-                if inputs.send(Input::LinkMoved(named)).is_err() {
+                seen.named.clone_from(&named);
+                seen.reads += 1;
+                let read = seen.reads;
+                if inputs.send(Input::LinkMoved { named, read }).is_err() {
                     return;
                 }
             }
@@ -529,11 +557,62 @@ fn watch_the_link(
 /// The write end of the pipe the signal handler pokes; -1 until `watch_for_stop` has set it up.
 static STOP_PIPE: AtomicI32 = AtomicI32::new(-1);
 
+/// Stop signals the handler has taken, so one still on its way to the Edge can be told from none.
+static STOPS_SIGNALLED: AtomicU64 = AtomicU64::new(0);
+
+/// What the Edge does when the link is read as naming a build other than it did before.
+#[derive(Debug, PartialEq)]
+enum LinkMove {
+    /// Stopping: nothing is changed.
+    Ignore,
+    /// The link names the running build and no wait is on.
+    Nothing,
+    /// The link is back on the running build while a wait is on.
+    Cancel,
+    /// A wait is on and not given up: it ends on the build now named.
+    Retarget,
+    /// A new wait begins, after a given-up one or with none before.
+    Begin,
+}
+
+fn link_move(stopping: bool, replacing: bool, resuming: bool, to_running: bool) -> LinkMove {
+    if stopping {
+        return LinkMove::Ignore;
+    }
+    match (replacing, to_running) {
+        (false, true) => LinkMove::Nothing,
+        (true, true) => LinkMove::Cancel,
+        (true, false) if !resuming => LinkMove::Retarget,
+        (true, false) | (false, false) => LinkMove::Begin,
+    }
+}
+
+/// Whether a first stop request has a wait to cancel, and so writes `replacement-cancelled`:
+/// not when the wait was already given up and only waits for what it ended to be reaped.
+fn stop_cancels_wait(replacing: bool, resuming: bool) -> bool {
+    replacing && !resuming
+}
+
+/// Carries a released Child's claim into its record, so a record written for or after a release
+/// keeps what the Child had claimed.
+fn take_claim(record: &mut child_record::Record, child: &child::Released) {
+    if let Some(claim) = &child.claim {
+        record.claimed = true;
+        record.issue = Some(claim.issue.clone());
+    }
+}
+
+/// Whether a stop signal has come that the Edge, having heard `heard` stops, has not yet heard.
+fn stop_unheard(heard: u64) -> bool {
+    STOPS_SIGNALLED.load(Ordering::Acquire) > heard
+}
+
 extern "C" fn on_stop_signal(_: libc::c_int) {
     // SAFETY: only async-signal-safe calls. errno is put back so the interrupted code never
     // sees a failure that was the handler's.
     unsafe {
         let errno = *libc::__errno_location();
+        STOPS_SIGNALLED.fetch_add(1, Ordering::Release);
         let fd = STOP_PIPE.load(Ordering::Relaxed);
         // A full pipe already holds a request that has not been read, so the failure is dropped.
         libc::write(fd, [0_u8].as_ptr().cast(), 1);
@@ -701,7 +780,7 @@ impl Edge {
                 Vec::new()
             }
             Input::Child(message) => self.child_events(message, at),
-            Input::Stop | Input::LinkMoved(_) => Vec::new(),
+            Input::Stop | Input::LinkMoved { .. } => Vec::new(),
             Input::LeftoverEnded {
                 child,
                 file,
@@ -804,21 +883,31 @@ impl Edge {
         self.replacing.as_deref().filter(|_| ready)
     }
 
-    /// The link names `named`, which is not what it named before.
-    fn link_moved(&mut self, core: &mut Core, named: PathBuf) {
-        if self.stopping {
+    /// The link was read as naming `named`, which is not what it named before. Not the case any
+    /// more when a later read, the watcher's or `replace`'s, has come since: that one decides.
+    fn link_moved(&mut self, core: &mut Core, named: PathBuf, read: u64) {
+        if read != locked(&self.link_read).reads {
             return;
         }
         let to_running = named == self.build;
-        match (self.replacing.is_some(), to_running) {
-            (false, true) => {}
-            (true, true) => self.cancel_replacement(),
+        let what = link_move(
+            self.stopping,
+            self.replacing.is_some(),
+            self.resuming,
+            to_running,
+        );
+        if what == LinkMove::Ignore {
+            return;
+        }
+        match what {
+            LinkMove::Ignore | LinkMove::Nothing => {}
+            LinkMove::Cancel => self.cancel_replacement(),
             // The replacement resolves the link itself, so it ends on the last build named.
-            (true, false) if !self.resuming => self.replacing = Some(named),
-            // The core is still stopped; telling it again changes nothing.
-            (true, false) | (false, false) => {
+            LinkMove::Retarget => self.replacing = Some(named),
+            LinkMove::Begin => {
                 self.resuming = false;
                 self.begin_replacing(named);
+                // Harmless when the core is already stopped: it has nothing more to stop.
                 let actions = core.handle(Event::StopStarting {
                     at: self.origin.elapsed(),
                 });
@@ -830,14 +919,34 @@ impl Edge {
     /// The link names the running build again. Written at once; the core hears of it in `resume`,
     /// once no probe or sweep that waiting ended is still out.
     fn cancel_replacement(&mut self) {
-        if self.resuming {
+        let Some(applied) = self.replacing.clone() else {
             return;
-        }
-        let applied = self.replacing.clone().unwrap_or_default();
-        self.emit(&events::Event::ReplacementCancelled {
+        };
+        self.give_up_replacement(&events::Event::ReplacementCancelled {
             running: self.build.to_string_lossy().into_owned(),
             applied: applied.to_string_lossy().into_owned(),
         });
+    }
+
+    /// The build the link names cannot be started. Written at once, and the wait is given up as
+    /// for a cancel; nothing tries again until the link next moves.
+    fn replacement_failed(&mut self, applied: &Path, why: &io::Error) {
+        eprintln!(
+            "katabatic: cannot replace the program with the build at {}: {why}",
+            applied.display()
+        );
+        self.give_up_replacement(&events::Event::ReplacementFailed {
+            running: self.build.to_string_lossy().into_owned(),
+            applied: applied.to_string_lossy().into_owned(),
+            why: why.to_string(),
+        });
+    }
+
+    fn give_up_replacement(&mut self, event: &events::Event) {
+        if self.resuming {
+            return;
+        }
+        self.emit(event);
         self.resuming = true;
     }
 
@@ -853,6 +962,9 @@ impl Edge {
 
     /// One input, as the loop hears it.
     fn step(&mut self, core: &mut Core, input: Input) {
+        if matches!(input, Input::Stop) {
+            self.stops_heard += 1;
+        }
         let discard = self.replacing.is_some() && Edge::of_the_old_build(&input);
         // The state directory report is not the probe's answer; the probe still runs after it.
         if let Input::Reading(reading) = &input
@@ -868,8 +980,8 @@ impl Edge {
         }
         if discard {
             // Heard of only to count it out: the build that asked is going.
-        } else if let Input::LinkMoved(applied) = input {
-            self.link_moved(core, applied);
+        } else if let Input::LinkMoved { named, read } = input {
+            self.link_moved(core, named, read);
         } else if matches!(input, Input::Stop) {
             let first = !self.stopping;
             self.stop();
@@ -899,8 +1011,9 @@ impl Edge {
     /// Comes back, having replaced nothing, when it must wait: a Child had ended, a stop request
     /// came, its records could not be written, or the build takes up no Children and one still
     /// runs. The Children are then supervised here again, and the next input tries once more.
-    /// Otherwise comes back only with the failure to replace, or to supervise a Child again, which
-    /// ends the program.
+    /// A build that cannot be started is given up on (`replacement_failed`), the Children again
+    /// supervised here. Otherwise comes back only with the failure to supervise a Child again or
+    /// to undo the exec's preparation, which ends the program.
     fn replace(
         &mut self,
         core: &mut Core,
@@ -909,18 +1022,34 @@ impl Edge {
         named: &Path,
     ) -> Option<io::Error> {
         // Resolved once: the build probed below is the build executed, whatever the link does next.
-        let build = self
-            .state_root
-            .join(crate::state_root::APPLIED)
-            .canonicalize()
-            .unwrap_or_else(|_| named.to_path_buf());
+        // The watcher's next look must compare with this read, not an older one, and a `LinkMoved`
+        // still queued is made stale by it.
+        let build = {
+            let mut read = locked(&self.link_read);
+            let build = self
+                .state_root
+                .join(crate::state_root::APPLIED)
+                .canonicalize()
+                .unwrap_or_else(|_| named.to_path_buf());
+            read.named.clone_from(&build);
+            read.reads += 1;
+            build
+        };
         // Moved back before the watcher's next look: nothing to be replaced by.
         if build == self.build {
             self.cancel_replacement();
             return None;
         }
-        if !self.live.is_empty() && !self.takes_up_children(&build) {
-            return None;
+        self.replacing = Some(build.clone());
+        if !self.live.is_empty() {
+            match self.takes_up_children(&build) {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(e) => {
+                    self.replacement_failed(&build, &e);
+                    return None;
+                }
+            }
         }
         let keys: Vec<_> = self.live.keys().cloned().collect();
         let mut released = Vec::new();
@@ -964,19 +1093,49 @@ impl Edge {
         }
         // `released` stays open past the exec: its pipes are what the new program takes up.
         let failure = self.replace_itself(lock, &build);
-        drop(released);
-        Some(failure)
+        // Only an exec that failed, or none made for a stop yet to be heard, gets here, and the
+        // Children are still ours.
+        if let Err(e) = lock.close_on_exec() {
+            return Some(e);
+        }
+        if let Err(e) = self.clear_crossings(&released) {
+            return Some(e);
+        }
+        if let Err(e) = self.take_back(released) {
+            return Some(e);
+        }
+        // The stop's own input follows; `stop` cancels the replacement and the drain begins.
+        if let Some(failure) = failure {
+            self.replacement_failed(&build, &failure);
+        }
+        None
+    }
+
+    /// Writes each released Child's record again without the crossing, which names this process
+    /// as the one handing the Child over.
+    fn clear_crossings(&mut self, released: &[((String, u32), child::Released)]) -> io::Result<()> {
+        for (key, child) in released {
+            let Some(record) = self.live.get_mut(key).and_then(|live| live.record.as_mut()) else {
+                continue;
+            };
+            take_claim(record, child);
+            record.crossing = None;
+            child_record::write(&self.state_root, record)?;
+        }
+        Ok(())
     }
 
     /// Whether `build` takes up Children, asked of it once. Says once, when it does not, that the
     /// replacement waits for the Children to end instead. An unanswered probe counts as no for this
-    /// call only, so a later input asks again.
-    fn takes_up_children(&mut self, build: &Path) -> bool {
+    /// call only, so a later input asks again. Fails when the build's program cannot be started to
+    /// ask it, which means it cannot replace this one either; that is not remembered, as the build
+    /// may be mended before the link next moves.
+    fn takes_up_children(&mut self, build: &Path) -> io::Result<bool> {
         if let Some(&answer) = self.takes_up.get(build) {
-            return answer;
+            return Ok(answer);
         }
-        let Some(answer) = crate::state_root::takes_up_children(build) else {
-            return false;
+        let Some(answer) = crate::state_root::ask_takes_up_children(build)? else {
+            return Ok(false);
         };
         if !answer {
             eprintln!(
@@ -986,7 +1145,7 @@ impl Edge {
             );
         }
         self.takes_up.insert(build.to_path_buf(), answer);
-        answer
+        Ok(answer)
     }
 
     /// Writes each Child's record with its crossing, then lets the pipes through an exec.
@@ -1000,10 +1159,7 @@ impl Edge {
                 .get(key)
                 .and_then(|live| live.record.clone())
                 .ok_or_else(|| io::Error::other("a Child has no record"))?;
-            if let Some(claim) = &child.claim {
-                record.claimed = true;
-                record.issue = Some(claim.issue.clone());
-            }
+            take_claim(&mut record, child);
             record.crossing = Some(Box::new(child_record::Crossing::of(child, pid, token)));
             child_record::write(&self.state_root, &record)?;
         }
@@ -1102,30 +1258,26 @@ impl Edge {
     }
 
     /// Replaces this program, in the same process, with the one of `build`, the lock held
-    /// throughout. Returns only the failure to do so.
-    fn replace_itself(&self, lock: &lock::Lock, build: &Path) -> io::Error {
-        let failed = |e: io::Error| {
-            io::Error::new(
-                e.kind(),
-                format!(
-                    "cannot replace the program with the build at {}: {e}",
-                    build.display()
-                ),
-            )
-        };
+    /// throughout. Returns only the failure to do so, or `None` when it did not try, a stop
+    /// signal having come that the Edge has not yet heard: the new build would never stop.
+    fn replace_itself(&self, lock: &lock::Lock, build: &Path) -> Option<io::Error> {
         if let Err(e) = lock.keep_across_exec() {
-            return failed(e);
+            return Some(e);
         }
-        failed(
-            std::process::Command::new(build.join("bin").join("katabatic"))
-                .arg("run")
-                .arg("--state-root")
-                .arg(&self.state_root)
-                .arg("--handoff")
-                .arg(lock.descriptor().to_string())
-                .arg(&self.build)
-                .exec(),
-        )
+        let mut command = std::process::Command::new(build.join("bin").join("katabatic"));
+        command
+            .arg("run")
+            .arg("--state-root")
+            .arg(&self.state_root)
+            .arg("--handoff")
+            .arg(lock.descriptor().to_string())
+            .arg(&self.build);
+        // A signal landing after this check, before the new program installs its handler, is
+        // still lost; the window is the exec itself.
+        if stop_unheard(self.stops_heard) {
+            return None;
+        }
+        Some(exec_or_carry_on(&mut command))
     }
 
     /// A request to stop. The first has Children finish their issues, the second has them abort;
@@ -1134,7 +1286,7 @@ impl Edge {
         if !self.stopping {
             // Stopping always means stopping: a wait to replace ends, and the next start runs
             // the Applied build.
-            if self.replacing.is_some() {
+            if stop_cancels_wait(self.replacing.is_some(), self.resuming) {
                 self.cancel_replacement();
             }
             self.stopping = true;
@@ -2196,6 +2348,16 @@ fn absolute_text(path: &Path) -> String {
         .into_owned()
 }
 
+/// Replaces this process with `command`, returning only the failure to. `exec` puts SIGPIPE back
+/// to its default before it tries, even when it then fails, and the program carries on after a
+/// failed one: a write to a closed pipe must stay an error, not end the process.
+fn exec_or_carry_on(command: &mut std::process::Command) -> io::Error {
+    let failure = command.exec();
+    // SAFETY: `signal` with SIG_IGN installs no handler code.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    failure
+}
+
 /// `reset` on the core's clock, where `at` is `now`; `None` once it has passed, as a past reset
 /// is no wait at all.
 fn on_core_clock(reset: SystemTime, at: Duration, now: SystemTime) -> Option<Duration> {
@@ -2412,6 +2574,80 @@ fn note_name(note: NoteClass) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_signal_is_unheard_until_the_edge_has_heard_it() {
+        let heard = STOPS_SIGNALLED.load(Ordering::Acquire);
+        assert!(!stop_unheard(heard));
+
+        on_stop_signal(libc::SIGTERM);
+
+        assert!(stop_unheard(heard));
+        assert!(!stop_unheard(heard + 1));
+    }
+
+    #[test]
+    fn a_failed_exec_leaves_sigpipe_ignored() {
+        // SAFETY: the zeroed `sigaction` is only written by the call that reads it.
+        let disposition = || unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            assert_eq!(
+                libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut old),
+                0
+            );
+            old.sa_sigaction
+        };
+        assert_eq!(disposition(), libc::SIG_IGN);
+
+        let failure = exec_or_carry_on(&mut std::process::Command::new("/nonexistent/katabatic"));
+
+        assert_eq!(failure.kind(), io::ErrorKind::NotFound);
+        assert_eq!(disposition(), libc::SIG_IGN);
+    }
+
+    #[test]
+    fn a_move_while_a_wait_is_on_but_not_given_up_retargets_it() {
+        assert_eq!(link_move(false, true, false, false), LinkMove::Retarget);
+    }
+
+    #[test]
+    fn a_move_to_another_build_while_resuming_begins_a_new_wait() {
+        assert_eq!(link_move(false, true, true, false), LinkMove::Begin);
+    }
+
+    #[test]
+    fn a_move_to_another_build_with_no_wait_begins_one() {
+        assert_eq!(link_move(false, false, false, false), LinkMove::Begin);
+    }
+
+    #[test]
+    fn a_move_back_to_the_running_build_cancels_a_wait_and_otherwise_does_nothing() {
+        assert_eq!(link_move(false, true, false, true), LinkMove::Cancel);
+        assert_eq!(link_move(false, true, true, true), LinkMove::Cancel);
+        assert_eq!(link_move(false, false, false, true), LinkMove::Nothing);
+    }
+
+    #[test]
+    fn a_move_while_stopping_is_ignored() {
+        for replacing in [false, true] {
+            for resuming in [false, true] {
+                for to_running in [false, true] {
+                    assert_eq!(
+                        link_move(true, replacing, resuming, to_running),
+                        LinkMove::Ignore
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_writes_a_cancel_only_for_a_wait_not_already_given_up() {
+        assert!(stop_cancels_wait(true, false));
+        assert!(!stop_cancels_wait(true, true));
+        assert!(!stop_cancels_wait(false, false));
+        assert!(!stop_cancels_wait(false, true));
+    }
 
     #[test]
     fn a_reset_ahead_is_the_same_distance_ahead_on_the_core_clock() {

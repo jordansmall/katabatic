@@ -36,6 +36,11 @@ impl Lock {
         set_close_on_exec(&self.file, false)
     }
 
+    /// Undoes `keep_across_exec` after an exec that failed, so Children do not inherit the lock.
+    pub fn close_on_exec(&self) -> io::Result<()> {
+        set_close_on_exec(&self.file, true)
+    }
+
     /// Takes over the lock a Handoff left open in descriptor `fd`: the previous program of this
     /// process held it, so it never lapsed. Fails unless `fd` is the lock file of `state_root`.
     /// The descriptor is made close-on-exec again, so Children do not inherit it.

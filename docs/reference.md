@@ -1789,6 +1789,7 @@ forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
 | `stopping` | none | the first request to stop |
 | `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
 | `replacement-cancelled` | `running`, `applied` | after `began-waiting-to-replace-itself`, the link names the running build again: the replacement is off and Children start again. `applied` is the build the program had been waiting for |
+| `replacement-failed` | `running`, `applied`, `why` | the program of the build the link names could not be started: the program carries on as itself and Children start again. Written once; it tries again only when the link next moves, never on an interval. `why` is the error |
 | `replaced` | `old`, `new`, `children` | a program started with a Handoff: build `old` replaced itself with `new`, in the same process. `children` is how many Children the new program took up |
 
 - `?` marks an optional field. `slot` and `child` are numbers; `issue` is the
@@ -1999,8 +2000,13 @@ running one, once:
   Children (below). A Child with no record (its launcher was already gone or
   could not be named when it started, or it has no Child log or build) does:
   the new program could not take it up. If the link cannot be read then, the
-  build named when the wait began is used. An exec that fails exits 1 with
-  `katabatic: cannot replace the program with the build at <build>: <why>`.
+  build named when the wait began is used. An exec that fails (a build whose
+  `bin/katabatic` cannot be started, or that cannot be asked whether it takes up
+  Children, counts the same) leaves this program running as itself: running
+  Children are supervised again with their records brought back, the core is told
+  it may start again, and `replacement-failed` is written once and
+  `katabatic: cannot replace the program with the build at <build>: <why>` goes to
+  stderr. It tries again only when the link next moves, never on an interval.
 - Before the exec each running Child is released (see Releasing a Child and
   taking it up) and its record brought up to date with what the release gave
   back: the report pipe's descriptor, the unread part of a report record, the

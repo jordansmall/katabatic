@@ -319,6 +319,16 @@ pub enum Event {
         /// The build the program had been waiting to be replaced by.
         applied: String,
     },
+    /// The build the link names could not be started, so the program carries on as itself and
+    /// tries again only when the link next moves.
+    ReplacementFailed {
+        /// The build this program runs from.
+        running: String,
+        /// The build the program could not be replaced by.
+        applied: String,
+        /// What went wrong.
+        why: String,
+    },
     /// A program started by a Handoff: Katabatic was replaced by this build, in the same process.
     Replaced {
         /// The build that handed over.
