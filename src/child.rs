@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::launch::{self, Host, Project, Report, Run};
 use crate::report::{self, Record};
-pub use crate::report::{Event, NoteClass, Outcome};
+pub use crate::report::{Event, NoteClass, Outcome, RecoverOutcome};
 use crate::secrets::FileProblem;
 
 /// Keeps names unique when the wall clock repeats a stamp (it can step back).
@@ -351,6 +351,7 @@ pub fn start(
                     why,
                     pr_url,
                     record_id,
+                    recover,
                 }) if claim.as_ref().is_some_and(|c| c.issue == issue) => {
                     settled = Some(Settled {
                         note,
@@ -358,6 +359,7 @@ pub fn start(
                         outcome,
                         pr_url,
                         record_id,
+                        recover,
                     });
                 }
                 _ => {}
@@ -405,6 +407,7 @@ pub fn start(
                 outcome: s.outcome,
                 note: s.note,
                 why: s.why,
+                recover: s.recover,
             }),
         }));
     });
@@ -432,6 +435,7 @@ struct Settled {
     outcome: Option<Outcome>,
     pr_url: Option<String>,
     record_id: Option<String>,
+    recover: Option<RecoverOutcome>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -468,6 +472,9 @@ pub struct Settle {
     pub note: Option<NoteClass>,
     /// The record's note text as the launcher wrote it; absent when empty.
     pub why: Option<String>,
+    /// Read from the settled record's `outcome` field, which the pinned spindrift writes only for a
+    /// recover settle; the Child's kind is not consulted.
+    pub recover: Option<RecoverOutcome>,
 }
 
 /// Why a Child ended without a claim.

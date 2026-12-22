@@ -16,7 +16,7 @@ use crate::child::{self, Child, Message, Stop};
 use crate::demand::{Cause, Probe, Prober, Reading};
 use crate::description::Description;
 use crate::launch::{Host, Project};
-use crate::report::{NoteClass, Outcome, launcher_text};
+use crate::report::{NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
     Action, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE, ForeignClaim, Kind,
     ProjectConfig, Record, Timer,
@@ -720,6 +720,9 @@ fn end_line(child: impl std::fmt::Display, end: &child::End) -> String {
         if let Some(outcome) = settle.outcome {
             field("outcome", outcome_name(outcome));
         }
+        if let Some(recover) = settle.recover {
+            field("recover", recover_name(recover));
+        }
         if let Some(note) = settle.note {
             field("note", note_name(note));
         }
@@ -748,6 +751,14 @@ fn reason_name(reason: child::Reason) -> &'static str {
         child::Reason::ConfigInvalid => "config-invalid",
         child::Reason::StoppedOnRequest => "stopped-on-request",
         child::Reason::Failed => "failed",
+    }
+}
+
+fn recover_name(recover: RecoverOutcome) -> &'static str {
+    match recover {
+        RecoverOutcome::Landed => "landed",
+        RecoverOutcome::Released => "released",
+        RecoverOutcome::Parked => "parked",
     }
 }
 
@@ -1027,6 +1038,7 @@ mod tests {
             outcome: Some(Outcome::Failed),
             note: Some(NoteClass::BudgetExhausted),
             why: Some("spent 12 of 10 passes".into()),
+            recover: None,
         });
         end.pr_url = Some("https://example.test/pr/9".into());
         end.pass_logs = vec![
@@ -1036,6 +1048,24 @@ mod tests {
         assert_eq!(
             end_line(7, &end),
             "child-ended child=7 project=demo issue=42 exit=exited code=0 outcome=failed note=budget-exhausted why=\"spent 12 of 10 passes\" pr=https://example.test/pr/9 log=/state/demo/child.log pass-logs=/state/demo/pass-1.log,/state/demo/pass-2.log stopped-on-request=false"
+        );
+    }
+
+    #[test]
+    fn a_recover_settle_names_the_recover_outcome_after_the_outcome() {
+        let mut end = an_end(child::Exit::Exited {
+            code: Some(0),
+            signal: None,
+        });
+        end.settle = Some(child::Settle {
+            outcome: Some(Outcome::Complete),
+            note: None,
+            why: None,
+            recover: Some(RecoverOutcome::Landed),
+        });
+        assert_eq!(
+            end_line(7, &end),
+            "child-ended child=7 project=demo exit=exited code=0 outcome=complete recover=landed log=/state/demo/child.log stopped-on-request=false"
         );
     }
 }
