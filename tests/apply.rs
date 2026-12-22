@@ -105,6 +105,22 @@ fn a_build_whose_self_check_fails_is_refused_with_its_reason_and_nothing_changes
     assert_eq!(link(&root), Some(previous));
 }
 
+#[test]
+fn a_build_that_reads_neither_its_description_nor_the_records_gives_a_message_for_each() {
+    let (root, previous) = state_root_applied_to("self-check-both");
+    fs::write(root.join("children"), b"not a directory").unwrap();
+    let build = build_with("self-check-both-build", b"not json");
+
+    let output = apply(&build, &root);
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.lines().count(), 2, "{stderr}");
+    assert!(stderr.contains("cannot read the description"), "{stderr}");
+    assert!(stderr.contains("cannot list the Child records"), "{stderr}");
+    assert_eq!(link(&root), Some(previous));
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
