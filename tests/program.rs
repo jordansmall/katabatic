@@ -2558,3 +2558,83 @@ fn a_failed_probe_shows_in_the_status_file_as_failed_with_no_count() {
         assert!(reading["asked"].is_string(), "{kind}: {status}");
     }
 }
+
+/// Every file under `dir` with its contents, and every directory, by path relative to `dir`.
+/// The lock file is read by its metadata alone: opening it in the process that holds the lock
+/// would drop the lock.
+fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn walk(
+        dir: &Path,
+        at: &Path,
+        into: &mut std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>,
+    ) {
+        for entry in fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(dir).unwrap().to_path_buf();
+            if path.is_dir() {
+                into.insert(name, None);
+                walk(dir, &path, into);
+            } else {
+                let seen = if name == Path::new(katabatic::lock::FILE) {
+                    let meta = fs::metadata(&path).unwrap();
+                    format!("{} {:?}", meta.len(), meta.modified().unwrap()).into_bytes()
+                } else {
+                    fs::read(&path).unwrap()
+                };
+                into.insert(name, Some(seen));
+            }
+        }
+    }
+    let mut into = std::collections::BTreeMap::new();
+    walk(dir, dir, &mut into);
+    into
+}
+
+#[test]
+fn a_second_katabatic_on_a_locked_state_root_is_refused_naming_the_holder_and_writes_nothing() {
+    let state_root = std::env::temp_dir().join(format!(
+        "katabatic-program-locked-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _lock = katabatic::lock::acquire(&state_root).unwrap();
+    let before = tree(&state_root);
+
+    let mut run = Build {
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("locked");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    let stderr = run.stderr();
+    assert!(stderr.contains(state_root.to_str().unwrap()), "{stderr:?}");
+    assert!(
+        stderr.contains(&format!("process {}", std::process::id())),
+        "{stderr:?}"
+    );
+    assert_eq!(tree(&state_root), before);
+    let _ = fs::remove_dir_all(&state_root);
+}
+
+#[test]
+fn the_state_root_lock_is_released_when_its_holder_is_killed() {
+    let mut run = Build::default().start("lock-killed");
+    let holder = i32::try_from(run.program.id()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while katabatic::lock::holder(&run.state_root).unwrap() != Some(holder) {
+        assert!(
+            Instant::now() < deadline,
+            "the program never took the lock: {:?}",
+            run.stderr()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    run.program.kill().unwrap();
+    run.program.wait().unwrap();
+
+    assert_eq!(katabatic::lock::holder(&run.state_root).unwrap(), None);
+    katabatic::lock::acquire(&run.state_root).unwrap();
+}

@@ -17,6 +17,7 @@ use crate::demand::{Cause, Probe, Prober, Reading};
 use crate::description::Description;
 use crate::events::{self, Writer, rfc3339};
 use crate::launch::{Host, Project};
+use crate::lock;
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
     self, Action, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE, ForeignClaim,
@@ -120,6 +121,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
             format!("cannot make the state root {state_root:?} absolute: {e}"),
         )
     })?;
+    let _lock = lock::acquire(&state_root)?;
     let writer = Writer::new(&state_root, io::stdout())?;
     let origin = Instant::now();
     let (inputs, receiver) = mpsc::channel();

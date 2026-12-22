@@ -3,6 +3,7 @@ pub mod demand;
 pub mod description;
 pub mod events;
 pub mod launch;
+pub mod lock;
 pub mod program;
 mod report;
 pub mod schedule;
