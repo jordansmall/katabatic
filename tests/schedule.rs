@@ -5076,3 +5076,169 @@ fn a_trial_child_whose_turn_expired_doubles_the_wait_once_and_its_end_counts_not
     );
     assert_eq!(core.status("alpha").unwrap().failures, 4);
 }
+
+#[test]
+fn a_new_configuration_ends_every_backing_off_and_returns_every_failure_count_to_zero() {
+    let both = || vec![project("alpha"), project("beta")];
+    let (mut core, _) = Core::new(config(3, both()), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    let mut beta = started(&core.handle(reading_of("beta", secs(40), work_demand(3))))[0];
+    for at in [50, 60] {
+        beta = started(&ends(&mut core, beta, Ending::Failed, secs(at)))[0];
+    }
+    core.handle(Event::ChildClaimed {
+        child: beta,
+        at: secs(70),
+    });
+    assert_eq!(core.status("beta").unwrap().failures, 2);
+
+    let configured = core.handle(Event::Configured {
+        config: config(3, both()),
+        at: secs(100),
+    });
+
+    assert_eq!(
+        backing_off_ended_records(&configured),
+        vec![Record::BackingOffEnded {
+            project: "alpha".into()
+        }]
+    );
+    let alpha = core.status("alpha").unwrap();
+    assert_eq!(
+        (alpha.failures, alpha.backing_off, alpha.next_trial),
+        (0, false, None)
+    );
+    assert_eq!(core.status("beta").unwrap().failures, 0);
+    let filled = claiming_each(&mut core, configured, secs(101));
+    assert_eq!(starts(&filled).len(), 2);
+    assert!(starts(&filled).iter().all(|(name, _)| name == "alpha"));
+
+    core.handle(reading_of("beta", secs(110), work_demand(10)));
+    for at in [120, 130] {
+        let next = ends(&mut core, beta, Ending::Failed, secs(at));
+        beta = started(&next)[0];
+        core.handle(Event::ChildClaimed {
+            child: beta,
+            at: secs(at + 1),
+        });
+    }
+    assert_eq!(core.status("beta").unwrap().failures, 2);
+    assert!(!core.status("beta").unwrap().backing_off);
+    ends(&mut core, beta, Ending::Failed, secs(140));
+    assert!(core.status("beta").unwrap().backing_off);
+}
+
+#[test]
+fn a_first_wait_above_the_ceiling_is_kept_not_cut_down_to_it() {
+    let cfg = Config {
+        backing_off_first_wait: secs(7200),
+        backing_off_ceiling: secs(3600),
+        ..config(3, vec![project("alpha")])
+    };
+    let (mut core, _) = Core::new(cfg, secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    assert_eq!(core.status("alpha").unwrap().next_trial, Some(secs(7230)));
+    let trial = started(&core.handle(trial_fired(secs(7230))))[0];
+
+    let failed = ends(&mut core, trial, Ending::Failed, secs(7300));
+
+    assert_eq!(
+        trial_timers(&failed),
+        vec![("alpha".to_string(), secs(14500))]
+    );
+}
+
+#[test]
+fn a_trial_child_that_finds_nothing_keeps_the_wait_the_first_time_and_doubles_it_the_second() {
+    let cfg = Config {
+        backing_off_ceiling: secs(3600),
+        ..config(3, vec![project("alpha")])
+    };
+    let (mut core, _) = Core::new(cfg, secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    let first = started(&core.handle(trial_fired(secs(330))))[0];
+    core.handle(Event::ChildFoundNothing {
+        child: first,
+        at: secs(400),
+    });
+    let ended = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(400),
+    });
+
+    assert_eq!(trial_timers(&ended), vec![("alpha".to_string(), secs(700))]);
+    assert_eq!(core.status("alpha").unwrap().failures, 3);
+
+    core.handle(reading("alpha", secs(450), 10));
+    let second = started(&core.handle(trial_fired(secs(700))))[0];
+    core.handle(Event::ChildFoundNothing {
+        child: second,
+        at: secs(800),
+    });
+    let ended = core.handle(Event::ChildEnded {
+        child: second,
+        at: secs(800),
+    });
+
+    assert_eq!(
+        trial_timers(&ended),
+        vec![("alpha".to_string(), secs(1400))]
+    );
+    assert_eq!(core.status("alpha").unwrap().failures, 4);
+}
+
+#[test]
+fn a_trial_child_that_settles_failing_is_followed_by_another_after_twice_the_wait() {
+    let cfg = Config {
+        backing_off_ceiling: secs(3600),
+        ..config(3, vec![project("alpha")])
+    };
+    let (mut core, _) = Core::new(cfg, secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    let trial = started(&core.handle(trial_fired(secs(330))))[0];
+
+    let failed = ends(&mut core, trial, Ending::SettledFailing, secs(400));
+
+    assert_eq!(
+        trial_timers(&failed),
+        vec![("alpha".to_string(), secs(1000))]
+    );
+    assert_eq!(core.status("alpha").unwrap().failures, 4);
+    assert_eq!(core.status("alpha").unwrap().next_trial, Some(secs(1000)));
+}
+
+#[test]
+fn a_new_configuration_during_a_trial_child_leaves_it_running_as_an_ordinary_child() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    let trial = started(&core.handle(trial_fired(secs(330))))[0];
+    core.handle(Event::ChildClaimed {
+        child: trial,
+        at: secs(331),
+    });
+
+    let configured = core.handle(Event::Configured {
+        config: config(3, vec![project("alpha")]),
+        at: secs(340),
+    });
+
+    assert_eq!(
+        backing_off_ended_records(&configured),
+        vec![Record::BackingOffEnded {
+            project: "alpha".into()
+        }]
+    );
+    let status = core.status("alpha").unwrap();
+    assert_eq!(
+        (status.backing_off, status.failures, status.next_trial),
+        (false, 0, None)
+    );
+    let filled = claiming_each(&mut core, configured, secs(341));
+    assert_eq!(started(&filled).len(), 2);
+
+    let done = ends(&mut core, trial, Ending::Complete, secs(400));
+
+    assert_eq!(backing_off_ended_records(&done), vec![]);
+    assert_eq!(trial_timers(&done), vec![]);
+    assert_eq!(started(&done).len(), 1);
+}

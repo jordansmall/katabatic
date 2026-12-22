@@ -159,7 +159,7 @@ pub struct ProjectStatus {
     pub empty_exits: u32,
     /// Consecutive failed Children, counted in the order their endings arrived.
     pub failures: u32,
-    /// The Project starts no Child until one completes.
+    /// The Project starts only Trial Children until a non-recover Child completes.
     pub backing_off: bool,
     /// When the Trial Child may start; set while Backing off with no Trial running.
     pub next_trial: Option<Duration>,
@@ -283,7 +283,8 @@ pub enum Record {
     BackingOff {
         project: String,
     },
-    /// The Project stopped Backing off: a Child completed.
+    /// The Project stopped Backing off: a non-recover Child completed, or a new
+    /// configuration was taken in.
     BackingOffEnded {
         project: String,
     },
@@ -536,6 +537,12 @@ impl Core {
                 self.children
                     .retain(|c| c.ended_at.is_none() || self.projects.contains_key(&c.project));
                 actions.extend(self.enable(&config.projects, at));
+                self.failures.clear();
+                actions.extend(
+                    std::mem::take(&mut self.backing_off)
+                        .into_keys()
+                        .map(|project| Action::WriteEvent(Record::BackingOffEnded { project })),
+                );
                 actions.extend(self.fill_all(at));
                 actions
             }
@@ -1021,6 +1028,8 @@ impl Core {
     /// enabled (it has state), not Held, and has remaining Demand for a kind.
     /// Demand is only ever above zero after a reading, so that covers a Project
     /// whose latest probe gave one: a failed probe clears Demand.
+    /// While Backing off it starts only a Trial Child: once the wait is due, none
+    /// is running, and never recover.
     fn may_start(&self, project: &str, at: Duration) -> Option<Kind> {
         if self.is_held(project) {
             return None;
@@ -1080,8 +1089,9 @@ impl Core {
     }
 
     /// Folds a Child's ending into its Project's failure count; the actions when the count
-    /// newly reaches the threshold. A recover Child's settle counts neither way: it settles
-    /// what an earlier Child left, so its outcome says nothing of the Project's health.
+    /// newly reaches the threshold, when a failure doubles the wait (a re-armed Trial timer),
+    /// or when a `Complete` ends Backing off. A recover Child's settle counts neither way: it
+    /// settles what an earlier Child left, so its outcome says nothing of the Project's health.
     fn count_ending(
         &mut self,
         project: &str,
