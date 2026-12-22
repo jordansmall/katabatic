@@ -449,9 +449,22 @@ let
       ];
     };
     runtime-mistyped = {
-      configuration = ''{ pool.size = 2; runtime = "podman"; }'';
+      configuration = ''{ pool.size = 2; runtime = "lxc"; }'';
       expect = [
         "runtime"
+        "is not of type"
+      ];
+    };
+    project-runtime-mistyped = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; runtime = "lxc"; };
+        }
+      '';
+      expect = [
+        "projects.demo.runtime"
         "is not of type"
       ];
     };
@@ -2099,6 +2112,19 @@ in
         ''.projects.demo.credentials | any(. == {anyOf: ["OPENCODE_AUTH_CONTENT"]}) | not''
         # The launcher app is the one setting that differs between the two Drivers.
         ''.projects.demo.settings.DAEMON_APP == ".#claude"''
+      ];
+
+  # An entry naming a Runtime replaces the host's for that Project alone.
+  runtime-named =
+    descriptionHolds "runtime-named"
+      (configurationFlakeWith { second.runtime = "podman"; } {
+        first = mkDemo { };
+        second = mkDemo { };
+      }).packages.${system}.default
+      [
+        ''.projects.first.runtime == "bwrap"''
+        ''.projects.second.runtime == "podman"''
+        ''.host.runtime == "bwrap"''
       ];
 
   # An entry naming a Driver the real Consumer flake does not declare fails.
