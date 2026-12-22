@@ -188,19 +188,48 @@ pub fn start(
     run: Run,
     reports: Sender<Report>,
 ) -> io::Result<Signaller> {
+    start_with(host, project, run, true, &[], reports)
+}
+
+/// Starts the launcher with no credentials and without reading any Secrets file, host-wide or the
+/// Project's own, so a missing or unusable one never holds the run (no `Report::Held` is sent).
+/// `path_tail` is appended to the launcher's `PATH` after its runtime, helper and Katabatic
+/// directories.
+pub fn start_uncredentialed(
+    host: &Host,
+    project: &Project,
+    run: Run,
+    path_tail: &[PathBuf],
+    reports: Sender<Report>,
+) -> io::Result<Signaller> {
+    start_with(host, project, run, false, path_tail, reports)
+}
+
+fn start_with(
+    host: &Host,
+    project: &Project,
+    run: Run,
+    with_credentials: bool,
+    path_tail: &[PathBuf],
+    reports: Sender<Report>,
+) -> io::Result<Signaller> {
     validate(host, project, &run)?;
-    let credentials = match credentials(host, project) {
-        Ok(credentials) => credentials,
-        Err(Hold { missing, files }) => {
-            let _ = reports.send(Report::Held {
-                project: project.name.clone(),
-                missing,
-                files,
-            });
-            return Ok(Signaller::default());
+    let credentials = if with_credentials {
+        match credentials(host, project) {
+            Ok(credentials) => credentials,
+            Err(Hold { missing, files }) => {
+                let _ = reports.send(Report::Held {
+                    project: project.name.clone(),
+                    missing,
+                    files,
+                });
+                return Ok(Signaller::default());
+            }
         }
+    } else {
+        BTreeMap::new()
     };
-    let env = launcher_env(host, project, &run, credentials)?;
+    let env = launcher_env(host, project, &run, credentials, path_tail)?;
     let (state_dir, directory) = ensure_state_dir(host, &project.name)?;
     let _ = reports.send(Report::StateDirectory {
         project: project.name.clone(),
@@ -392,10 +421,12 @@ fn launcher_env(
     project: &Project,
     run: &Run,
     credentials: BTreeMap<String, String>,
+    path_tail: &[PathBuf],
 ) -> io::Result<BTreeMap<String, String>> {
     let dirs = std::iter::once(&project.runtime_bin)
         .chain(&project.helper_bins)
-        .chain(&host.katabatic_bins);
+        .chain(&host.katabatic_bins)
+        .chain(path_tail);
     let mut path = Vec::new();
     for dir in dirs {
         let dir = dir
