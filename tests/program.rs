@@ -4670,6 +4670,64 @@ fn a_program_that_cannot_write_the_records_keeps_its_children_and_replaces_itsel
 }
 
 #[test]
+fn a_new_program_that_fails_after_taking_up_its_children_exits_non_zero_and_the_next_start_aborts_them()
+ {
+    let mut first = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 3,
+        signals: Some(Signals::ExitOn(2)),
+        ..Build::default()
+    }
+    .start("fail-after-take-up");
+    let log = first.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    first.wait_for_event("child-claimed");
+    // A build whose description cannot be read: the program fails only after it took the Child up.
+    let broken = Build::default().lay_down("fail-after-take-up-broken");
+    fs::write(broken.join("description.json"), "not a description").unwrap();
+    apply(&first.state_root, &broken);
+
+    let status = first.wait_for_exit(Duration::from_secs(10));
+
+    assert_eq!(status.code(), Some(1), "{status}");
+    assert!(process_exists(&child));
+    let log = first.log();
+    assert_eq!(count(&log, "signal "), 0, "{log:?}");
+    let mut second = Build {
+        pool: 1,
+        work_demand: 3,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("fail-after-take-up-restart");
+
+    second.wait_for("a probe", |log| count(log, "start demand") > 0);
+
+    let left = first.log();
+    let ends: Vec<&String> = left
+        .iter()
+        .skip_while(|l| **l != format!("signal TERM {child}"))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            &format!("signal TERM {child}"),
+            &format!("signal INT {child}"),
+            &format!("exit {child}")
+        ],
+        "{left:?}"
+    );
+    assert_eq!(second.events_named("leftover-child-ended").len(), 1);
+    drop(second);
+    fs::remove_dir_all(broken).unwrap();
+}
+
+#[test]
 fn a_stop_request_after_a_replacement_reaches_the_child_that_crossed() {
     let mut run = Build {
         check_interval: Some(1),
