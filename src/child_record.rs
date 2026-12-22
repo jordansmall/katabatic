@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::child::{self, NoteClass, Outcome, RecoverOutcome};
 
-/// Beside `projects/`, `events/`, `status.json`, `katabatic.lock` and `applied`, none of which it
-/// may collide with.
+/// Beside `projects/`, `events/`, `roots/`, `status.json`, `katabatic.lock` and `applied`, none of
+/// which it may collide with.
 pub const DIR: &str = "children";
 
 /// What tells a process apart from a later one with the same id: its start time as the operating

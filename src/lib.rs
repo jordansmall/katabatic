@@ -7,6 +7,7 @@ pub mod events;
 pub mod gc_root;
 pub mod launch;
 pub mod lock;
+pub mod old_roots;
 pub mod program;
 mod report;
 pub mod schedule;
