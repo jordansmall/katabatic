@@ -294,12 +294,16 @@ pub fn start(
             };
             match record {
                 // A later Box is a retry or a fix pass of the same Dispatch, not a second claim.
+                // A recover Child's claim is spindrift's "recover"-phase record (PhaseRecover),
+                // which starts no Box; a Box of another phase before it is no claim.
                 Some(Record::BoxStarted {
                     issue,
+                    phase,
                     record_id,
                     pass_log,
-                    ..
-                }) if claim.is_none() => {
+                }) if claim.is_none()
+                    && (child.kind != Kind::Recover || phase == report::RECOVER_PHASE) =>
+                {
                     // The launcher wrote it relative to the directory it runs in.
                     let pass_log = pass_log.map(|p| state_dir.join(p));
                     pass_logs.extend(pass_log.clone());
