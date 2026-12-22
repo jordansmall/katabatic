@@ -128,6 +128,9 @@ struct Edge {
     /// Box builds started and not yet reported. Each ends within its time limit, and the program
     /// does not leave while one runs: its launcher would outlive the program.
     box_builds_running: usize,
+    /// Leftover Children handed to the core and not yet gone. A replacement skips the settle that
+    /// finds them again, so the new build would run its Children beside them uncounted.
+    leftovers: usize,
     /// When each running probe began. A reading's `at` is the time the edge handles it; this goes
     /// only into `seen`, because a claim made while the probe ran is not in what it saw.
     probe_began: HashMap<String, Duration>,
@@ -345,6 +348,7 @@ pub fn run(
         probes: 0,
         sweeps_running: 0,
         box_builds_running: 0,
+        leftovers: 0,
         probe_began: HashMap::new(),
         failing: HashSet::new(),
         refused: HashSet::new(),
@@ -424,6 +428,7 @@ pub fn run(
         &edge.inputs,
     );
     let handed = handed(&survivors);
+    edge.leftovers = handed.len();
     for (handed, (file, record)) in handed.iter().zip(survivors) {
         watch_a_leftover(
             handed.child,
@@ -697,6 +702,7 @@ impl Edge {
                 file,
                 record,
             } => {
+                self.leftovers = self.leftovers.saturating_sub(1);
                 child_record::forget(&file, &record);
                 self.emit(&leftover_event(Leftover::Ended, &record));
                 vec![
@@ -778,7 +784,8 @@ impl Edge {
     }
 
     /// Whether nothing of this build is left to wait for: no Child holds the starting turn or
-    /// lives, and no probe or sweep runs. Until Children may cross a replacement, all must end.
+    /// lives, no leftover is held, and no probe or sweep runs. Until Children may cross a
+    /// replacement, all must end.
     /// Gives the build the link named when waiting began.
     fn ready_to_replace(&self, core: &Core) -> Option<&Path> {
         let ready = !self.stopping
@@ -786,7 +793,8 @@ impl Edge {
             && self.live.is_empty()
             && self.probes == 0
             && self.sweeps_running == 0
-            && self.box_builds_running == 0;
+            && self.box_builds_running == 0
+            && self.leftovers == 0;
         self.replacing.as_deref().filter(|_| ready)
     }
 
@@ -894,6 +902,12 @@ impl Edge {
             }
             Input::BoxBuildNotStarted(project) => {
                 told.push(self.box_build_not_started(project, at));
+            }
+            // Stopping does not wait for a leftover; one that ends meanwhile is still no longer
+            // there for the next start to find, and the core has nothing to start.
+            Input::LeftoverEnded { file, record, .. } => {
+                child_record::forget(&file, &record);
+                self.emit(&leftover_event(Leftover::Ended, &record));
             }
             _ => {}
         }

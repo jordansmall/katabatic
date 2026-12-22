@@ -1652,6 +1652,143 @@ fn a_child_that_outlasts_the_abort_wait_takes_one_of_two_slots() {
 }
 
 #[test]
+fn a_leftover_child_that_ends_while_the_program_stops_still_loses_its_record() {
+    let (first, leftover) = leave_a_child_behind("left-ends-in-stop", Signals::Ignored, 1);
+    let mut second = Build {
+        pool: 2,
+        work_demand: 3,
+        // The new Child ends on the abort, which only the program's second stop signal sends:
+        // the program stays in its stop for as long as the test wants.
+        signals: Some(Signals::ExitOn(2)),
+        abort_wait: 1,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("left-ends-in-stop-restart");
+    let log = second.wait_for("the new Child's claim", |log| {
+        log.iter()
+            .position(|l| l.starts_with("start dispatch"))
+            .is_some_and(|i| log[i..].iter().any(|l| l.starts_with("report ")))
+    });
+    let own = pid(log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    second.signal_program("TERM");
+    second.wait_for("the drain", |log| {
+        log.contains(&format!("signal TERM {own}"))
+    });
+
+    assert_eq!(
+        unsafe { libc::kill(leftover.parse().unwrap(), libc::SIGKILL) },
+        0
+    );
+    let ended = second.wait_for_event("leftover-child-ended");
+    assert!(second.program.try_wait().unwrap().is_none());
+    second.signal_program("TERM");
+    let status = second.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["project"], "demo");
+    assert_eq!(ended[0]["issue"], "1");
+    assert_eq!(
+        second.events_named("leftover-child-ended").len(),
+        1,
+        "{:?}",
+        second.event_lines()
+    );
+    assert!(second.log().contains(&format!("exit {own}")));
+
+    let asked_before = second.events_named("leftover-child-asked-to-stop").len();
+    let mut third = Build {
+        pool: 1,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("left-ends-in-stop-third");
+    third.wait_for("a probe", |log| count(log, "start demand") > 0);
+    assert_eq!(
+        third.events_named("leftover-child-asked-to-stop").len(),
+        asked_before,
+        "{:?}",
+        third.event_lines()
+    );
+    // A record left behind would be found by the third's start with its Child already gone.
+    assert!(
+        third.events_named("leftover-child-gone").is_empty(),
+        "{:?}",
+        third.event_lines()
+    );
+    assert_eq!(third.events_named("leftover-child-ended").len(), 1);
+}
+
+#[test]
+fn a_leftover_child_that_ends_never_puts_its_project_into_backing_off() {
+    let (first, child) = leave_a_child_behind("left-not-failed", Signals::Ignored, 1);
+    let mut second = Build {
+        pool: 1,
+        work_demand: 3,
+        abort_wait: 1,
+        backing_off_threshold: Some(1),
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("left-not-failed-restart");
+    second.wait_for("a probe", |log| count(log, "start demand") > 0);
+    assert_eq!(
+        unsafe { libc::kill(child.parse().unwrap(), libc::SIGKILL) },
+        0
+    );
+
+    second.wait_for_within("the next Child", Duration::from_secs(4), |log| {
+        count(log, "start dispatch") > 0
+    });
+
+    assert_eq!(second.events_named("leftover-child-ended").len(), 1);
+    assert!(
+        second.events_named("backing-off").is_empty(),
+        "{:?}",
+        second.event_lines()
+    );
+}
+
+#[test]
+fn a_program_holding_a_leftover_child_replaces_itself_only_once_it_is_gone() {
+    let (first, child) = leave_a_child_behind("left-then-replaced", Signals::Ignored, 1);
+    let mut second = Build {
+        pool: 1,
+        work_demand: 3,
+        abort_wait: 1,
+        check_interval: Some(1),
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("left-then-replaced-restart");
+    second.wait_for("a probe", |log| count(log, "start demand") > 0);
+    let next = Build::default().lay_down("left-then-replaced-next");
+    apply(&second.state_root, &next);
+    second.wait_for_event("began-waiting-to-replace-itself");
+
+    // Several check intervals (one second each) with the leftover still alive.
+    thread::sleep(Duration::from_millis(3500));
+
+    assert!(second.events_named("replaced").is_empty());
+    assert!(second.program.try_wait().unwrap().is_none());
+    assert_eq!(
+        unsafe { libc::kill(child.parse().unwrap(), libc::SIGKILL) },
+        0
+    );
+    let replaced = second.wait_for_event("replaced");
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(second.events_named("leftover-child-ended").len(), 1);
+    drop(second);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
 fn a_launcher_started_by_the_program_can_be_stopped_by_the_signals_it_sends() {
     let mut run = Build {
         pool: 1,
