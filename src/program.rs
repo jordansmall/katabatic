@@ -407,7 +407,14 @@ impl Edge {
             Input::Timer(timer) => vec![Event::TimerFired { timer, at }],
             Input::StartFailed(child) => {
                 self.forget(child);
-                vec![Event::ChildNotStarted { child, at }]
+                vec![
+                    Event::ChildEnding {
+                        child,
+                        ending: schedule::Ending::Failed,
+                        at,
+                    },
+                    Event::ChildNotStarted { child, at },
+                ]
             }
             Input::Reading(Reading::Counts {
                 project,
@@ -793,6 +800,7 @@ impl Edge {
                 recover_settled(child, &end, at)
                     .into_iter()
                     .chain(found_nothing)
+                    .chain(ending(&end).map(|ending| Event::ChildEnding { child, ending, at }))
                     .chain([Event::ChildEnded { child, at }])
                     .collect()
             }
@@ -1415,6 +1423,37 @@ fn recover_settled(child: ChildId, end: &child::End, at: Duration) -> Option<Eve
     })
 }
 
+/// What a Child's end tells the core about its Project's failure count. `None` for a Child that
+/// found nothing: the core's found-nothing rule decides whether that counts.
+fn ending(end: &child::End) -> Option<schedule::Ending> {
+    use schedule::Ending;
+    let Some(settle) = end.settle.as_ref() else {
+        return match end.reason {
+            _ if end.stopped_on_request => Some(Ending::Excused),
+            Some(child::Reason::StoppedOnRequest | child::Reason::BoxAbsent) => {
+                Some(Ending::Excused)
+            }
+            Some(child::Reason::NothingToDo | child::Reason::NoneDispatchable) => None,
+            // A clean exit with no claim: the claim was lost or already in flight.
+            _ if end.claim.is_none()
+                && matches!(end.exit, child::Exit::Exited { code: Some(0), .. }) =>
+            {
+                Some(Ending::Excused)
+            }
+            _ => Some(Ending::Failed),
+        };
+    };
+    Some(if settle.outcome == Some(Outcome::Complete) {
+        Ending::Complete
+    } else if end.stopped_on_request {
+        Ending::Excused
+    } else if settle.note.is_some() {
+        Ending::SettledSpent
+    } else {
+        Ending::SettledFailing
+    })
+}
+
 fn core_recover(recover: RecoverOutcome) -> schedule::RecoverOutcome {
     match recover {
         RecoverOutcome::Landed => schedule::RecoverOutcome::Landed,
@@ -1810,6 +1849,135 @@ mod tests {
             child_log: PathBuf::from("/state/demo/child.log"),
             pass_logs: Vec::new(),
             settle: None,
+        }
+    }
+
+    fn settled(outcome: Option<Outcome>, note: Option<NoteClass>) -> child::Settle {
+        child::Settle {
+            outcome,
+            note,
+            why: None,
+            recover: None,
+        }
+    }
+
+    fn exited(code: i32) -> child::Exit {
+        child::Exit::Exited {
+            code: Some(code),
+            signal: None,
+        }
+    }
+
+    #[test]
+    fn a_child_whose_settle_is_complete_ends_complete() {
+        let mut end = an_end(exited(0));
+        end.settle = Some(settled(Some(Outcome::Complete), None));
+        assert_eq!(ending(&end), Some(schedule::Ending::Complete));
+    }
+
+    #[test]
+    fn a_settled_failure_is_a_settled_failing_ending() {
+        let mut end = an_end(exited(1));
+        end.settle = Some(settled(Some(Outcome::Failed), None));
+        assert_eq!(ending(&end), Some(schedule::Ending::SettledFailing));
+    }
+
+    #[test]
+    fn a_settle_with_a_note_class_is_a_settled_spent_ending() {
+        let mut end = an_end(exited(1));
+        end.settle = Some(settled(
+            Some(Outcome::Failed),
+            Some(NoteClass::BudgetExhausted),
+        ));
+        assert_eq!(ending(&end), Some(schedule::Ending::SettledSpent));
+    }
+
+    #[test]
+    fn a_settled_child_stopped_on_request_is_excused_unless_it_completed() {
+        let mut end = an_end(exited(7));
+        end.stopped_on_request = true;
+        end.settle = Some(settled(
+            Some(Outcome::Failed),
+            Some(NoteClass::BudgetExhausted),
+        ));
+        assert_eq!(ending(&end), Some(schedule::Ending::Excused));
+        end.settle = Some(settled(Some(Outcome::Complete), None));
+        assert_eq!(ending(&end), Some(schedule::Ending::Complete));
+    }
+
+    #[test]
+    fn a_child_that_claimed_and_exited_unsettled_failed() {
+        let mut end = an_end(exited(1));
+        end.reason = Some(child::Reason::Failed);
+        assert_eq!(ending(&end), Some(schedule::Ending::Failed));
+    }
+
+    #[test]
+    fn a_child_with_an_invalid_config_and_no_settle_failed() {
+        let mut end = an_end(exited(6));
+        end.reason = Some(child::Reason::ConfigInvalid);
+        assert_eq!(ending(&end), Some(schedule::Ending::Failed));
+    }
+
+    #[test]
+    fn a_child_killed_by_a_signal_or_timed_out_without_a_settle_failed() {
+        let killed = child::Exit::Exited {
+            code: None,
+            signal: Some(9),
+        };
+        let timed_out = child::Exit::TimedOut {
+            time_limit: Duration::from_secs(60),
+        };
+        for exit in [killed, timed_out] {
+            let end = an_end(exit);
+            assert_eq!(ending(&end), Some(schedule::Ending::Failed));
+        }
+    }
+
+    #[test]
+    fn a_settle_with_no_outcome_and_no_note_is_a_settled_failing_ending() {
+        let mut end = an_end(exited(1));
+        end.settle = Some(settled(None, None));
+        assert_eq!(ending(&end), Some(schedule::Ending::SettledFailing));
+    }
+
+    #[test]
+    fn a_child_that_exited_cleanly_with_no_claim_is_excused() {
+        let mut end = an_end(exited(0));
+        end.reason = Some(child::Reason::Failed);
+        assert_eq!(ending(&end), Some(schedule::Ending::Excused));
+    }
+
+    #[test]
+    fn a_child_that_claimed_and_exited_zero_unsettled_failed() {
+        let mut end = an_end(exited(0));
+        end.claim = Some(UNIX_EPOCH);
+        assert_eq!(ending(&end), Some(schedule::Ending::Failed));
+    }
+
+    #[test]
+    fn a_child_that_found_nothing_has_no_ending_for_the_core_to_count() {
+        for (code, reason) in [
+            (2, child::Reason::NothingToDo),
+            (3, child::Reason::NoneDispatchable),
+        ] {
+            let mut end = an_end(exited(code));
+            end.reason = Some(reason);
+            assert_eq!(ending(&end), None, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn a_child_stopped_on_request_or_with_no_box_is_excused_without_a_settle() {
+        let mut stopped = an_end(exited(1));
+        stopped.stopped_on_request = true;
+        stopped.reason = Some(child::Reason::Failed);
+        let mut asked = an_end(exited(7));
+        asked.reason = Some(child::Reason::StoppedOnRequest);
+        let mut no_box = an_end(exited(8));
+        no_box.reason = Some(child::Reason::BoxAbsent);
+        for end in [stopped, asked, no_box] {
+            assert_eq!(ending(&end), Some(schedule::Ending::Excused), "{end:?}");
         }
     }
 
