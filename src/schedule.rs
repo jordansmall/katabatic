@@ -29,6 +29,14 @@ pub enum Kind {
     Work,
 }
 
+/// How a recover Child settled the issue it recovered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoverOutcome {
+    Landed,
+    Released,
+    Parked,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChildId(pub u64);
 
@@ -133,6 +141,14 @@ pub enum Event {
         child: ChildId,
         at: Duration,
     },
+    /// A Child reported a recover settle of `issue`; the core's own kind decides whether it is an
+    /// outcome. The edge sends it just before `ChildEnded`, and also while the program is stopping.
+    RecoverSettled {
+        child: ChildId,
+        issue: String,
+        outcome: RecoverOutcome,
+        at: Duration,
+    },
     ChildEnded {
         child: ChildId,
         at: Duration,
@@ -187,6 +203,12 @@ pub enum Record {
     ForeignClaimsChanged {
         project: String,
         claims: Vec<ForeignClaim>,
+    },
+    /// A recover Child settled `issue` with `outcome`.
+    RecoverOutcome {
+        project: String,
+        issue: String,
+        outcome: RecoverOutcome,
     },
     /// `claims` are the issues the Hold was naming when it ended.
     ForeignClaimEnded {
@@ -438,6 +460,24 @@ impl Core {
                     }
                 }
                 self.fill_all(at)
+            }
+            Event::RecoverSettled {
+                child,
+                issue,
+                outcome,
+                ..
+            } => {
+                // `kind` alone decides: the edge reads a settle for any Child.
+                match self.children.iter().find(|c| c.id == child) {
+                    Some(c) if c.kind == Kind::Recover && c.ended_at.is_none() => {
+                        vec![Action::WriteEvent(Record::RecoverOutcome {
+                            project: c.project.clone(),
+                            issue,
+                            outcome,
+                        })]
+                    }
+                    _ => Vec::new(),
+                }
             }
             Event::ChildEnded { child, at } => {
                 let Some(c) = self.children.iter_mut().find(|c| c.id == child) else {

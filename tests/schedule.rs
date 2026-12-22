@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use katabatic::schedule::{
     Action, ChildId, Config, Core, Demand, Event, ForeignClaim, ForeignClaimHistory, InProgress,
-    Kind, ProjectConfig, ProjectStatus, Record, StateDirectory, Timer,
+    Kind, ProjectConfig, ProjectStatus, Record, RecoverOutcome, StateDirectory, Timer,
 };
 
 fn secs(n: u64) -> Duration {
@@ -2983,4 +2983,137 @@ fn a_running_recover_child_counts_in_its_projects_share_so_the_next_slot_goes_to
     });
 
     assert_eq!(starts(&after), vec![("beta".to_string(), 1)]);
+}
+
+/// Starts and claims the one Child of `kind` that a single unit of Demand calls for.
+fn child_of(core: &mut Core, kind: Kind) -> ChildId {
+    let mut demand = Demand {
+        recover: 0,
+        research: 0,
+        work: 0,
+    };
+    match kind {
+        Kind::Recover => demand.recover = 1,
+        Kind::Research => demand.research = 1,
+        Kind::Work => demand.work = 1,
+    }
+    let actions = core.handle(reading_of("alpha", secs(1), demand));
+    let child = started(&actions)[0];
+    core.handle(Event::ChildClaimed { child, at: secs(2) });
+    child
+}
+
+fn settled(child: ChildId, issue: &str, outcome: RecoverOutcome) -> Event {
+    Event::RecoverSettled {
+        child,
+        issue: issue.into(),
+        outcome,
+        at: secs(10),
+    }
+}
+
+#[test]
+fn a_recover_child_that_settled_landed_writes_one_outcome_naming_its_project_and_issue() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let child = child_of(&mut core, Kind::Recover);
+
+    let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
+
+    assert_eq!(
+        records(&actions),
+        vec![Record::RecoverOutcome {
+            project: "alpha".into(),
+            issue: "7".into(),
+            outcome: RecoverOutcome::Landed,
+        }]
+    );
+}
+
+#[test]
+fn a_recover_child_that_settled_released_or_parked_writes_that_outcome() {
+    for outcome in [RecoverOutcome::Released, RecoverOutcome::Parked] {
+        let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+        let child = child_of(&mut core, Kind::Recover);
+
+        let actions = core.handle(settled(child, "9", outcome));
+
+        assert_eq!(
+            records(&actions),
+            vec![Record::RecoverOutcome {
+                project: "alpha".into(),
+                issue: "9".into(),
+                outcome,
+            }]
+        );
+    }
+}
+
+#[test]
+fn a_recover_child_that_exits_without_settling_writes_no_outcome() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let child = child_of(&mut core, Kind::Recover);
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(10),
+    });
+
+    assert!(
+        !records(&actions)
+            .iter()
+            .any(|r| matches!(r, Record::RecoverOutcome { .. }))
+    );
+}
+
+#[test]
+fn a_research_or_work_child_writes_no_outcome_even_when_a_settle_was_reported() {
+    for kind in [Kind::Research, Kind::Work] {
+        let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+        let child = child_of(&mut core, kind);
+
+        let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
+
+        assert_eq!(records(&actions), vec![]);
+    }
+}
+
+#[test]
+fn after_a_settled_recover_child_ends_its_slot_goes_to_the_next_start() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 1,
+            research: 0,
+            work: 1,
+        },
+    ));
+    let recoverer = started(&first)[0];
+    core.handle(Event::ChildClaimed {
+        child: recoverer,
+        at: secs(2),
+    });
+    core.handle(settled(recoverer, "7", RecoverOutcome::Landed));
+
+    let after = core.handle(Event::ChildEnded {
+        child: recoverer,
+        at: secs(11),
+    });
+
+    assert_eq!(kinds(&after), vec![Kind::Work]);
+}
+
+#[test]
+fn a_settle_arriving_after_the_recover_child_ended_writes_no_outcome() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let child = child_of(&mut core, Kind::Recover);
+    core.handle(Event::ChildEnded {
+        child,
+        at: secs(10),
+    });
+
+    let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
+
+    assert_eq!(records(&actions), vec![]);
 }
