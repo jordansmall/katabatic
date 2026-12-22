@@ -584,6 +584,9 @@ pub struct Core {
     /// When each Project's next Box build falls due; an entry only while no build runs. One
     /// past due waits here, overdue, for a free build place.
     box_due: BTreeMap<String, Duration>,
+    /// The undrawn retry wait a Project's last failed build was given; absent once a build
+    /// passes, a new configuration arrives, or the core starts.
+    box_wait: BTreeMap<String, Duration>,
     last_box_build: BTreeMap<String, BoxBuild>,
     /// Kept apart from `projects` for the same reason as `holds`.
     foreign: BTreeMap<String, BTreeSet<ForeignClaim>>,
@@ -641,6 +644,7 @@ impl Core {
             box_builds: config.box_builds,
             box_order: config.projects.iter().map(|p| p.name.clone()).collect(),
             box_due: BTreeMap::new(),
+            box_wait: BTreeMap::new(),
             last_box_build: BTreeMap::new(),
             foreign: BTreeMap::new(),
             box_held: BTreeSet::new(),
@@ -824,6 +828,8 @@ impl Core {
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 self.box_due
+                    .retain(|name, _| self.projects.contains_key(name));
+                self.box_wait
                     .retain(|name, _| self.projects.contains_key(name));
                 self.box_absent
                     .retain(|name| self.projects.contains_key(name));
@@ -1291,9 +1297,22 @@ impl Core {
                         output: output.clone(),
                     },
                 );
-                // A failure's retry wait and a pass's routine rebuild are both one check
-                // interval. The retry wait is flat on purpose; #98 makes it lengthen.
-                let due = at.saturating_add(self.check_interval);
+                let due = if result == BoxResult::Passed {
+                    self.box_wait.remove(&project);
+                    at.saturating_add(self.check_interval)
+                } else {
+                    // The ceiling bounds the wait but never shortens it below a check interval.
+                    let wait = self
+                        .box_wait
+                        .get(&project)
+                        .map_or(self.check_interval, |last| {
+                            last.saturating_mul(2)
+                                .min(self.backing_off_ceiling)
+                                .max(self.check_interval)
+                        });
+                    self.box_wait.insert(project.clone(), wait);
+                    due_after(&mut *self.source, at, wait)
+                };
                 self.box_due.insert(project.clone(), due);
                 let mut actions = vec![Action::SetTimer {
                     timer: Timer::BoxBuild(project.clone()),

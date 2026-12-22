@@ -6459,6 +6459,135 @@ fn a_failed_build_falls_due_again_one_check_interval_later() {
     );
 }
 
+/// A config whose Backing off ceiling is four check intervals, so a Box wait has room to grow.
+fn roomy_ceiling() -> Config {
+    Config {
+        backing_off_ceiling: secs(3600),
+        ..config(2, vec![project("alpha")])
+    }
+}
+
+/// Ends the Project's build as `result` at `at` and answers when the next one falls due.
+fn next_build_due(core: &mut Core, result: BoxResult, at: Duration) -> Duration {
+    let actions = core.handle(box_built("alpha", result, at));
+    actions
+        .iter()
+        .find_map(|a| match a {
+            Action::SetTimer {
+                timer: Timer::BoxBuild(_),
+                at,
+            } => Some(*at),
+            _ => None,
+        })
+        .expect("the build ending sets the next build's timer")
+}
+
+fn run_a_build_again(core: &mut Core, at: Duration) {
+    core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at,
+    });
+}
+
+#[test]
+fn successive_failed_builds_double_the_wait_up_to_the_ceiling() {
+    let (mut core, _) = unbuilt(roomy_ceiling(), secs(0));
+    let mut at = secs(0);
+    let mut waits = Vec::new();
+
+    for _ in 0..5 {
+        let due = next_build_due(&mut core, BoxResult::Failed, at);
+        waits.push(due - at);
+        at = due;
+        run_a_build_again(&mut core, at);
+    }
+
+    assert_eq!(waits, [900, 1800, 3600, 3600, 3600].map(secs).to_vec());
+}
+
+#[test]
+fn a_build_ended_by_its_time_limit_lengthens_the_wait_as_a_failed_build_does() {
+    let (mut core, _) = unbuilt(roomy_ceiling(), secs(0));
+    let first = next_build_due(&mut core, BoxResult::TimedOut, secs(0));
+    run_a_build_again(&mut core, first);
+
+    let second = next_build_due(&mut core, BoxResult::TimedOut, first);
+
+    assert_eq!((first, second - first), (secs(900), secs(1800)));
+}
+
+#[test]
+fn a_passed_build_returns_the_wait_to_one_check_interval() {
+    let (mut core, _) = unbuilt(roomy_ceiling(), secs(0));
+    let mut at = secs(0);
+    for result in [BoxResult::Failed, BoxResult::Failed, BoxResult::Passed] {
+        at = next_build_due(&mut core, result, at);
+        run_a_build_again(&mut core, at);
+    }
+
+    let due = next_build_due(&mut core, BoxResult::Failed, at);
+
+    assert_eq!(due - at, secs(900));
+}
+
+#[test]
+fn successive_failed_builds_keep_the_project_held_until_one_passes() {
+    let (mut core, _) = unbuilt(roomy_ceiling(), secs(0));
+    let held = Action::WriteEvent(Record::BoxHeld {
+        project: "alpha".to_string(),
+    });
+    let mut at = secs(0);
+    let mut records = Vec::new();
+
+    for result in [BoxResult::Failed, BoxResult::Failed, BoxResult::Passed] {
+        let actions = core.handle(box_built("alpha", result, at));
+        at = actions
+            .iter()
+            .find_map(|a| match a {
+                Action::SetTimer {
+                    timer: Timer::BoxBuild(_),
+                    at,
+                } => Some(*at),
+                _ => None,
+            })
+            .unwrap();
+        records.extend(
+            actions
+                .into_iter()
+                .filter(|a| matches!(a, Action::WriteEvent(_))),
+        );
+        run_a_build_again(&mut core, at);
+    }
+
+    assert!(!records.contains(&held));
+    assert_eq!(
+        records,
+        vec![Action::WriteEvent(Record::BoxHoldEnded {
+            project: "alpha".to_string(),
+            output: "alpha-build.log".to_string()
+        })]
+    );
+}
+
+#[test]
+fn failed_builds_leave_the_failure_count_and_probe_interval_alone() {
+    let (mut core, _) = unbuilt(roomy_ceiling(), secs(0));
+    core.handle(failed_probe("alpha", secs(0)));
+    core.handle(failed_probe("alpha", secs(60)));
+    let before = core.status("alpha").unwrap();
+    let mut at = secs(100);
+
+    for _ in 0..3 {
+        at = next_build_due(&mut core, BoxResult::Failed, at);
+        run_a_build_again(&mut core, at);
+    }
+
+    let after = core.status("alpha").unwrap();
+    assert_eq!(after.failures, before.failures);
+    assert_eq!(after.probe_interval, before.probe_interval);
+    assert_eq!(after.probe_interval, Some(secs(120)));
+}
+
 #[test]
 fn the_check_timer_asks_for_the_build_again() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
