@@ -2773,6 +2773,53 @@ in
       transport = refused "transport" "ext::sh -c touch% /tmp/pwned";
     };
 
+  # A Consumer's git.baseBranch reaches the launcher's `git fetch origin <branch>`
+  # with no `--`, so a leading `-` is an option that runs a Consumer-named command.
+  consumer-base-branch =
+    let
+      branch = "--upload-pack=touch /tmp/pwned;";
+      consumer = mkDemo { git.baseBranch = branch; };
+      export = consumer.legacyPackages.${system}.spindriftHarnessArguments;
+      published = export.drivers.${export.defaultDriver}.defaults.baseBranch;
+      evaluated =
+        builtins.tryEval
+          (configurationFlakeOf { demo = consumer; }).packages.${system}.default.drvPath;
+    in
+    assert published == branch || throw "the Consumer flake did not export git.baseBranch '${branch}'";
+    assert
+      !evaluated.success
+      || throw "a Configuration whose Consumer sets git.baseBranch to '${branch}' evaluated";
+    evalFails {
+      name = "consumer-base-branch-message";
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "${pinnedVersion}";
+              defaultDriver = "${export.defaultDriver}";
+              drivers.${export.defaultDriver} = {
+                nixpkgs = nixpkgs;
+                system = "${system}";
+                driver = "${export.defaultDriver}";
+                defaults.baseBranch = "${published}";
+              };
+            };
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "git.baseBranch"
+        "runs only its own programs on the host"
+        "fix the Consumer flake and move its Pin"
+        "put the Pin back"
+        "disable the Project"
+      ];
+      once = [ "Ways through" ];
+    };
+
   # An oci Project whose Consumer sets nixBuilderImage fails: it names an image
   # for the host's podman, though Katabatic forces builderFallback off and runs
   # none. The flake module never exports the key, so the export is written by
@@ -3020,6 +3067,47 @@ in
       };
     in
     pkgs.linkFarm "non-string-network-mode-consumer" { inherit messaged; };
+
+  # forge.remoteURL and git.baseBranch reach lib.hasPrefix, so a hand-written
+  # export with a non-string must fail with Katabatic's message, not a type error.
+  non-string-forge-settings-consumer =
+    let
+      failing =
+        name: setting: defaults:
+        evalFails {
+          name = "non-string-forge-settings-consumer-${name}";
+          configuration = ''
+            {
+              pool.size = 2;
+              runtime = "bwrap";
+              projects.myproj.flake = stubFlake // {
+                legacyPackages.${system}.spindriftHarnessArguments = {
+                  spindriftVersion = "${pinnedVersion}";
+                  defaultDriver = "claude";
+                  drivers.claude = {
+                    inherit nixpkgs;
+                    system = "${system}";
+                    defaults = ${defaults};
+                  };
+                };
+              };
+            }
+          '';
+          expect = [
+            "Project 'myproj' cannot be built"
+            "${setting} to a value that is not a string"
+            "fix the Consumer flake and move its Pin"
+            "disable the Project"
+          ];
+          once = [ "Ways through" ];
+        };
+    in
+    pkgs.linkFarm "non-string-forge-settings-consumer" {
+      remote-url =
+        failing "remote-url" "defaults.codeForgeRemoteURL (forge.remoteURL)"
+          "{ codeForgeRemoteURL = 5; }";
+      base-branch = failing "base-branch" "defaults.baseBranch (git.baseBranch)" "{ baseBranch = 5; }";
+    };
 
   # The failing Consumer above builds once its Project is given a Runtime that
   # lists and honours the mode.
