@@ -1,11 +1,13 @@
 //! Supervising one Child: a launcher run for a single issue of a Project.
 
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, BufReader, Read};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,6 +18,10 @@ use crate::secrets::FileProblem;
 
 /// Keeps names unique when the wall clock repeats a stamp (it can step back).
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// How often a watcher that waits for the launcher's exit looks for a release: the exit arrives
+/// over a channel, which cannot be waited on together with the wake pipe.
+const RELEASE_POLL: Duration = Duration::from_millis(10);
 
 /// How long Katabatic waits for a Child it asked to abort, unless the `Child` says otherwise.
 pub const ABORT_WAIT: Duration = Duration::from_secs(120);
@@ -108,15 +114,19 @@ pub enum Message {
 #[derive(Debug, Clone, Default)]
 pub struct Stop {
     /// Requests made so far: the launcher counts the signals it gets, so the
-    /// kind sent depends on how many came before. Says nothing of what was delivered.
-    requests: Arc<AtomicU32>,
-    /// Set when the abort signal reached a live launcher; see `Signaller::signal_then`.
-    aborted: Arc<AtomicBool>,
+    /// kind sent depends on how many came before. Says nothing of what was delivered. Held across
+    /// a request's signal and across the release in `Watch::hand_over`, so it sees every request.
+    requests: Arc<Mutex<u32>>,
+    /// When the abort signal reached a live launcher; see `Signaller::signal_then`.
+    aborted: Arc<Mutex<Option<SystemTime>>>,
     launcher: launch::Signaller,
     /// `None` for a Stop that holds no launcher: there is nothing to give up on.
     give_up: Option<GiveUp>,
     /// `None` for a Stop that holds no launcher.
     launched: Option<Launched>,
+    /// `None` for a Stop that holds no launcher; emptied by `release`, shared by every clone so
+    /// that only one of them releases.
+    control: Option<Arc<Mutex<Option<Control>>>>,
 }
 
 /// What the edge needs of a started Child before its `Started` message is heard. It repeats
@@ -136,6 +146,30 @@ struct GiveUp {
     abort_wait: Duration,
 }
 
+impl GiveUp {
+    /// Reports `DidNotStop` if the launcher is still unreaped after `wait`.
+    fn arm(self, launcher: &launch::Signaller, wait: Duration) {
+        let launcher = launcher.clone();
+        // A thread, not a wait here: the caller must not block for the bound.
+        thread::spawn(move || {
+            // Sent under the pid lock, which the waiter takes to clear the pid before its
+            // report: `Ended` can never come before this message. Returns early once the
+            // launcher is reaped, so this thread does not keep the channel open.
+            launcher.after_unless_reaped(wait, || {
+                let _ = self.messages.send(Message::DidNotStop {
+                    project: self.project,
+                    slot: self.slot,
+                    abort_wait: self.abort_wait,
+                });
+            });
+        });
+    }
+}
+
+fn lock_aborted(aborted: &Mutex<Option<SystemTime>>) -> MutexGuard<'_, Option<SystemTime>> {
+    aborted.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Stop {
     /// The Child's log. It exists once `start` has returned: the launcher's output file is
     /// created before the launcher is spawned.
@@ -152,32 +186,21 @@ impl Stop {
     /// (SIGINT); later ones send nothing, as the launcher reads no third signal.
     pub fn request(&self) {
         // A different signal each time: same-kind deliveries can coalesce into one.
-        match self.requests.fetch_add(1, Ordering::SeqCst) {
+        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = *requests;
+        *requests = before.saturating_add(1);
+        match before {
             0 => {
                 self.launcher.signal(libc::SIGTERM);
             }
             1 => {
                 let aborted = &self.aborted;
-                if self
-                    .launcher
-                    .signal_then(libc::SIGINT, || aborted.store(true, Ordering::SeqCst))
-                    && let Some(give_up) = self.give_up.clone()
+                if self.launcher.signal_then(libc::SIGINT, || {
+                    *lock_aborted(aborted) = Some(SystemTime::now());
+                }) && let Some(give_up) = self.give_up.clone()
                 {
-                    let launcher = self.launcher.clone();
-                    // A thread, not a wait here: the caller must not block for the bound.
-                    thread::spawn(move || {
-                        // Sent under the pid lock, which the waiter takes to clear the pid before
-                        // its report: `Ended` can never come before this message. Returns early
-                        // once the launcher is reaped, so this thread does not keep the channel
-                        // open.
-                        launcher.after_unless_reaped(give_up.abort_wait, || {
-                            let _ = give_up.messages.send(Message::DidNotStop {
-                                project: give_up.project,
-                                slot: give_up.slot,
-                                abort_wait: give_up.abort_wait,
-                            });
-                        });
-                    });
+                    let wait = give_up.abort_wait;
+                    give_up.arm(&self.launcher, wait);
                 }
             }
             _ => {}
@@ -200,8 +223,8 @@ pub fn start(
     // Resolved before anything is sent: a failure after `Started` would leave no `Ended` to follow it.
     let state_dir = std::path::absolute(launch::state_dir(host, &project.name))?;
     let child_log = state_dir.join(&output);
-    let log_path = child_log.clone();
     let (read, write) = launch::report_pipe()?;
+    let wake = Wake::new()?;
     let (tx, rx) = mpsc::channel();
     let start = SystemTime::now();
     let launcher = launch::start(
@@ -226,11 +249,11 @@ pub fn start(
             env: BTreeMap::from([("SPINDRIFT_SKIP_LATE_MERGE_SWEEP".into(), "1".into())]),
             report_pipe: Some(write),
         },
-        tx,
+        tx.clone(),
     )?;
     // Held and the state directory report are sent before launch::start returns; a very fast
     // exit may be here too, and is kept. The Child ignores the state directory report.
-    let early = loop {
+    loop {
         match rx.try_recv() {
             Ok(Report::Held { missing, files, .. }) => {
                 let _ = messages.send(Message::Held {
@@ -244,149 +267,485 @@ pub fn start(
             // A start ignores it, so a directory deleted and recreated during the run keeps its
             // earlier stamp in the core; deletion during a run is not handled.
             Ok(Report::StateDirectory { .. }) => {}
-            Ok(report) => break Some(report),
-            Err(_) => break None,
+            Ok(report) => {
+                // Put back for the watcher, which is the one that waits for the exit.
+                let _ = tx.send(report);
+                break;
+            }
+            Err(_) => break,
         }
-    };
-    let requests = Arc::<AtomicU32>::default();
-    let aborted = Arc::<AtomicBool>::default();
-    let seen = Arc::clone(&aborted);
-    let project = project.name.clone();
-    let give_up = Some(GiveUp {
-        messages: messages.clone(),
-        project: project.clone(),
-        slot: child.slot,
-        abort_wait: child.abort_wait,
-    });
+    }
+    drop(tx);
     let _ = messages.send(Message::Started {
-        project: project.clone(),
+        project: project.name.clone(),
         slot: child.slot,
         kind: child.kind,
         start,
         child_log: child_log.clone(),
     });
-    thread::spawn(move || {
-        let mut pass_logs: Vec<PathBuf> = Vec::new();
-        let mut claim: Option<Claim> = None;
-        let mut settled: Option<Settled> = None;
-        let mut reader = BufReader::new(read);
-        let mut buf = Vec::new();
+    let state = Released {
+        pid: launcher.id().expect("a started launcher has a pid"),
+        report_pipe: read.into(),
+        unread: Vec::new(),
+        skipping: false,
+        start,
+        child_log,
+        claim: None,
+        settled: None,
+        pass_logs: Vec::new(),
+        requests: 0,
+        aborted: None,
+        exit: None,
+    };
+    Ok(supervise(
+        &project.name,
+        &child,
+        state,
+        rx,
+        launcher,
+        wake,
+        messages,
+    ))
+}
+
+/// Supervises a Child another supervisor released, from what `Stop::release` gave back alone.
+/// Its records arrive as `Message`s as for a started Child, its stop requests go on counting, and
+/// `Ended` comes once, after the pipe has closed. No `Started` is sent: the first supervisor's
+/// recipient has heard it. The time limit still counts from the Child's original start.
+pub fn take_up(
+    project: &str,
+    child: Child,
+    released: Released,
+    messages: Sender<Message>,
+) -> io::Result<Stop> {
+    // pid 0 or a wrapped negative one would make waitpid and kill address a process group.
+    if !(1..=i32::MAX as u32).contains(&released.pid) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a process id to take up: {}", released.pid),
+        ));
+    }
+    let wake = Wake::new()?;
+    let (tx, rx) = mpsc::channel();
+    let launcher = match &released.exit {
+        Some(exit) => {
+            let _ = tx.send(exit.report(project));
+            launch::Signaller::reaped(released.pid)
+        }
+        None => launch::resume(project, released.pid, child.time_limit, released.start, tx),
+    };
+    Ok(supervise(
+        project, &child, released, rx, launcher, wake, messages,
+    ))
+}
+
+fn supervise(
+    project: &str,
+    child: &Child,
+    state: Released,
+    reports: Receiver<Report>,
+    launcher: launch::Signaller,
+    wake: Wake,
+    messages: Sender<Message>,
+) -> Stop {
+    let requests = Arc::new(Mutex::new(state.requests));
+    let aborted = Arc::new(Mutex::new(state.aborted));
+    let give_up = GiveUp {
+        messages: messages.clone(),
+        project: project.to_string(),
+        slot: child.slot,
+        abort_wait: child.abort_wait,
+    };
+    // The timer of the supervisor that sent the abort stopped at the release, so what is left of
+    // the bound runs here. Not when the launcher was reaped: nothing is left to give up on.
+    // The rest is counted on the wall clock so it can cross the program replacement; a clock step
+    // across a release makes it fire early (forward) or late (back).
+    if let (Some(at), None) = (state.aborted, &state.exit) {
+        let left = at
+            .checked_add(child.abort_wait)
+            .map_or(Duration::MAX, |end| {
+                end.duration_since(SystemTime::now()).unwrap_or_default()
+            });
+        give_up.clone().arm(&launcher, left);
+    }
+    let give_up = Some(give_up);
+    let launched = Launched {
+        child_log: state.child_log.clone(),
+        start: state.start,
+    };
+    let (handover, released) = mpsc::channel();
+    let control = Control {
+        wake: Arc::clone(&wake.write),
+        released,
+    };
+    let watch = Watch {
+        project: project.to_string(),
+        slot: child.slot,
+        kind: child.kind,
+        state_dir: state
+            .child_log
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
+        messages,
+        pipe: File::from(state.report_pipe),
+        wake,
+        handover,
+        reports,
+        launcher: launcher.clone(),
+        requests: Arc::clone(&requests),
+        aborted: Arc::clone(&aborted),
+        buf: state.unread,
+        skipping: state.skipping,
+        start: state.start,
+        child_log: state.child_log,
+        pass_logs: state.pass_logs,
+        claim: state.claim,
+        settled: state.settled,
+    };
+    thread::spawn(move || watch.run());
+    Stop {
+        requests,
+        aborted,
+        launcher,
+        give_up,
+        launched: Some(launched),
+        control: Some(Arc::new(Mutex::new(Some(control)))),
+    }
+}
+
+/// How a released Child is woken: the watcher polls the read end along with the report pipe.
+struct Wake {
+    read: File,
+    /// Shared with the watcher itself, so the read end never sees a hangup when every `Stop` is
+    /// gone: that must not read as a release.
+    write: Arc<File>,
+}
+
+impl Wake {
+    fn new() -> io::Result<Wake> {
+        let (read, write) = launch::report_pipe()?;
+        Ok(Wake {
+            read,
+            write: Arc::new(File::from(write)),
+        })
+    }
+}
+
+/// How a `Stop` reaches its watcher to release the Child.
+#[derive(Debug)]
+struct Control {
+    wake: Arc<File>,
+    released: Receiver<Released>,
+}
+
+enum Fill {
+    Data,
+    Eof,
+    Release,
+}
+
+enum Line {
+    Record(Vec<u8>),
+    /// `MAX_LINE` bytes of a line that goes on; the rest is skipped.
+    TooLong(Vec<u8>),
+}
+
+enum Wait {
+    Report(Report),
+    Release,
+    Gone,
+}
+
+/// Reads the report pipe of one Child, tells what it says, and reports its end.
+struct Watch {
+    project: String,
+    slot: u32,
+    kind: Kind,
+    state_dir: PathBuf,
+    messages: Sender<Message>,
+    pipe: File,
+    wake: Wake,
+    handover: Sender<Released>,
+    reports: Receiver<Report>,
+    launcher: launch::Signaller,
+    requests: Arc<Mutex<u32>>,
+    aborted: Arc<Mutex<Option<SystemTime>>>,
+    /// Bytes read from the pipe and not yet handled as a record.
+    buf: Vec<u8>,
+    skipping: bool,
+    start: SystemTime,
+    child_log: PathBuf,
+    pass_logs: Vec<PathBuf>,
+    claim: Option<Claim>,
+    settled: Option<Settled>,
+}
+
+impl Watch {
+    fn run(mut self) {
+        if let Fill::Release = self.read_records() {
+            return self.hand_over();
+        }
+        let report = match self.next_report() {
+            Wait::Report(report) => report,
+            Wait::Release => return self.hand_over(),
+            Wait::Gone => return,
+        };
+        let Some(exit) = Exit::of(report) else { return };
+        self.end(exit);
+    }
+
+    /// Until the pipe closes (`Fill::Eof`) or a release is asked for.
+    fn read_records(&mut self) -> Fill {
         loop {
-            buf.clear();
-            // Bytes, not lines(): one line that is not UTF-8 must not end the reading of the pipe.
-            match (&mut reader)
-                .take(report::MAX_LINE as u64)
-                .read_until(b'\n', &mut buf)
-            {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-            if buf.len() == report::MAX_LINE && buf.last() != Some(&b'\n') {
-                // Too long to be a record: drop the rest of the line, as spindrift's reader does.
-                note_undecodable(&messages, &project, child.slot, &buf);
-                match reader.skip_until(b'\n') {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => continue,
+            while let Some(line) = self.next_line() {
+                match line {
+                    Line::Record(line) => self.handle(&line),
+                    Line::TooLong(line) => {
+                        // Too long to be a record: drop the rest of the line, as spindrift's
+                        // reader does.
+                        self.note_undecodable(&line);
+                    }
                 }
             }
-            let decoded = std::str::from_utf8(&buf)
-                .map_err(|_| report::Undecodable)
-                .and_then(report::decode);
-            let record = match decoded {
-                Ok(record) => record,
-                Err(report::Undecodable) => {
-                    note_undecodable(&messages, &project, child.slot, &buf);
+            match self.fill() {
+                Fill::Data => {}
+                Fill::Eof => {
+                    // The last line may lack its newline; it is a record all the same.
+                    if !self.skipping && !self.buf.is_empty() {
+                        let line = std::mem::take(&mut self.buf);
+                        self.handle(&line);
+                    }
+                    return Fill::Eof;
+                }
+                Fill::Release => return Fill::Release,
+            }
+        }
+    }
+
+    /// The next complete line in the buffer, if any.
+    fn next_line(&mut self) -> Option<Line> {
+        if self.skipping {
+            let Some(end) = self.buf.iter().position(|&b| b == b'\n') else {
+                self.buf.clear();
+                return None;
+            };
+            self.buf.drain(..=end);
+            self.skipping = false;
+        }
+        let window = self.buf.len().min(report::MAX_LINE);
+        if let Some(end) = self.buf[..window].iter().position(|&b| b == b'\n') {
+            return Some(Line::Record(self.buf.drain(..=end).collect()));
+        }
+        if self.buf.len() >= report::MAX_LINE {
+            self.skipping = true;
+            return Some(Line::TooLong(self.buf.drain(..report::MAX_LINE).collect()));
+        }
+        None
+    }
+
+    /// Waits for more bytes. Polls the wake pipe too, so that a release interrupts the wait
+    /// without a byte of the report pipe being taken.
+    fn fill(&mut self) -> Fill {
+        loop {
+            let mut fds = [
+                libc::pollfd {
+                    fd: self.pipe.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: self.wake.read.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: fds is a valid array of two pollfd for the duration of the call.
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
-            };
-            match record {
-                // A later Box is a retry or a fix pass of the same Dispatch, not a second claim.
-                // A recover Child's claim is spindrift's "recover"-phase record (PhaseRecover),
-                // which starts no Box; a Box of another phase before it is no claim.
-                Some(Record::BoxStarted {
-                    issue,
+                return Fill::Eof;
+            }
+            if fds[1].revents & libc::POLLIN != 0 {
+                return Fill::Release;
+            }
+            if fds[0].revents == 0 {
+                continue;
+            }
+            let mut chunk = [0u8; 4096];
+            match self.pipe.read(&mut chunk) {
+                Ok(0) => return Fill::Eof,
+                Ok(n) => {
+                    self.buf.extend_from_slice(&chunk[..n]);
+                    return Fill::Data;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return Fill::Eof,
+            }
+        }
+    }
+
+    fn release_asked(&self) -> bool {
+        let mut fd = libc::pollfd {
+            fd: self.wake.read.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: fd is a valid pollfd for the duration of the call, which does not block.
+        unsafe { libc::poll(&mut fd, 1, 0) > 0 && fd.revents & libc::POLLIN != 0 }
+    }
+
+    /// The launcher's exit report, once the pipe has closed.
+    fn next_report(&self) -> Wait {
+        loop {
+            if self.release_asked() {
+                return Wait::Release;
+            }
+            match self.reports.recv_timeout(RELEASE_POLL) {
+                Ok(Report::StateDirectory { .. }) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(report) => return Wait::Report(report),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Wait::Gone,
+            }
+        }
+    }
+
+    /// Gives everything back to `Stop::release`, closing nothing.
+    fn hand_over(self) {
+        // Held across the release, so that a request racing it is either counted with its signal
+        // delivered or comes after it; never counted with its signal lost to the cleared pid.
+        let requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        // Clears the pid under the lock the waiter reaps with: the launcher is left unreaped, or
+        // was reaped already and its report is on the way.
+        let unreaped = self.launcher.release();
+        let requests = *requests;
+        let exit = if unreaped {
+            None
+        } else {
+            let exit = self
+                .reports
+                .iter()
+                .find(|r| !matches!(r, Report::StateDirectory { .. }))
+                .and_then(Exit::of);
+            if exit.is_none() {
+                return;
+            }
+            exit
+        };
+        let Some(pid) = self.launcher.id() else {
+            return;
+        };
+        let _ = self.handover.send(Released {
+            pid,
+            report_pipe: self.pipe.into(),
+            unread: self.buf,
+            skipping: self.skipping,
+            start: self.start,
+            child_log: self.child_log,
+            claim: self.claim,
+            settled: self.settled,
+            pass_logs: self.pass_logs,
+            requests,
+            aborted: *lock_aborted(&self.aborted),
+            exit,
+        });
+    }
+
+    fn note_undecodable(&self, raw: &[u8]) {
+        note_undecodable(&self.messages, &self.project, self.slot, raw);
+    }
+
+    fn handle(&mut self, line: &[u8]) {
+        let decoded = std::str::from_utf8(line)
+            .map_err(|_| report::Undecodable)
+            .and_then(report::decode);
+        let record = match decoded {
+            Ok(record) => record,
+            Err(report::Undecodable) => {
+                self.note_undecodable(line);
+                return;
+            }
+        };
+        let (project, slot, kind) = (&self.project, self.slot, self.kind);
+        match record {
+            // A later Box is a retry or a fix pass of the same Dispatch, not a second claim.
+            // A recover Child's claim is spindrift's "recover"-phase record (PhaseRecover),
+            // which starts no Box; a Box of another phase before it is no claim.
+            Some(Record::BoxStarted {
+                issue,
+                phase,
+                record_id,
+                pass_log,
+            }) if self.claim.is_none()
+                && (kind != Kind::Recover || phase == report::RECOVER_PHASE) =>
+            {
+                // The launcher wrote it relative to the directory it runs in.
+                let pass_log = pass_log.map(|p| self.state_dir.join(p));
+                self.pass_logs.extend(pass_log.clone());
+                let at = SystemTime::now();
+                let _ = self.messages.send(Message::Claimed {
+                    project: project.clone(),
+                    slot,
+                    kind,
+                    issue: issue.clone(),
                     phase,
+                    at,
+                    record_id: record_id.clone(),
+                    pass_log,
+                });
+                self.claim = Some(Claim {
+                    issue,
+                    at,
                     record_id,
-                    pass_log,
-                }) if claim.is_none()
-                    && (child.kind != Kind::Recover || phase == report::RECOVER_PHASE) =>
-                {
-                    // The launcher wrote it relative to the directory it runs in.
-                    let pass_log = pass_log.map(|p| state_dir.join(p));
-                    pass_logs.extend(pass_log.clone());
-                    let at = SystemTime::now();
-                    let _ = messages.send(Message::Claimed {
-                        project: project.clone(),
-                        slot: child.slot,
-                        kind: child.kind,
-                        issue: issue.clone(),
-                        phase,
-                        at,
-                        record_id: record_id.clone(),
-                        pass_log,
-                    });
-                    claim = Some(Claim {
-                        issue,
-                        at,
-                        record_id,
-                    });
-                }
-                Some(Record::BoxStarted {
-                    issue,
-                    phase,
-                    pass_log,
-                    ..
-                }) if claim.as_ref().is_some_and(|c| c.issue == issue) => {
-                    let pass_log = pass_log.map(|p| state_dir.join(p));
-                    pass_logs.extend(pass_log.clone());
-                    let _ = messages.send(Message::Event {
-                        project: project.clone(),
-                        slot: child.slot,
-                        event: Event::Box { phase, pass_log },
-                    });
-                }
-                Some(Record::Event(event)) => {
-                    let _ = messages.send(Message::Event {
-                        project: project.clone(),
-                        slot: child.slot,
-                        event,
-                    });
-                }
-                Some(Record::Settled {
-                    issue,
-                    outcome,
+                });
+            }
+            Some(Record::BoxStarted {
+                issue,
+                phase,
+                pass_log,
+                ..
+            }) if self.claim.as_ref().is_some_and(|c| c.issue == issue) => {
+                let pass_log = pass_log.map(|p| self.state_dir.join(p));
+                self.pass_logs.extend(pass_log.clone());
+                let _ = self.messages.send(Message::Event {
+                    project: project.clone(),
+                    slot,
+                    event: Event::Box { phase, pass_log },
+                });
+            }
+            Some(Record::Event(event)) => {
+                let _ = self.messages.send(Message::Event {
+                    project: project.clone(),
+                    slot,
+                    event,
+                });
+            }
+            Some(Record::Settled {
+                issue,
+                outcome,
+                note,
+                why,
+                pr_url,
+                record_id,
+                recover,
+            }) if self.claim.as_ref().is_some_and(|c| c.issue == issue) => {
+                self.settled = Some(Settled {
                     note,
                     why,
+                    outcome,
                     pr_url,
                     record_id,
                     recover,
-                }) if claim.as_ref().is_some_and(|c| c.issue == issue) => {
-                    settled = Some(Settled {
-                        note,
-                        why,
-                        outcome,
-                        pr_url,
-                        record_id,
-                        recover,
-                    });
-                }
-                _ => {}
+                });
             }
+            _ => {}
         }
-        let Some(report) = early.or_else(|| {
-            rx.iter()
-                .find(|r| !matches!(r, Report::StateDirectory { .. }))
-        }) else {
-            return;
-        };
-        let exit = match report {
-            Report::Exited { code, signal, .. } => Exit::Exited { code, signal },
-            Report::TimedOut { time_limit, .. } => Exit::TimedOut { time_limit },
-            Report::Held { .. } => return,
-            Report::StateDirectory { .. } => {
-                unreachable!("state directory reports are skipped above")
-            }
-        };
+    }
+
+    fn end(self, exit: Exit) {
+        let claim = self.claim;
+        let settled = self.settled;
         let reason = match (&exit, &claim) {
             (
                 Exit::Exited {
@@ -398,25 +757,26 @@ pub fn start(
         };
         // Set under the lock the waiter clears the pid with, so before the report this follows:
         // true only if the abort reached a launcher that was still unreaped.
-        let stopped_on_request = matches!(exit, Exit::Exited { .. }) && seen.load(Ordering::SeqCst);
+        let stopped_on_request =
+            matches!(exit, Exit::Exited { .. }) && lock_aborted(&self.aborted).is_some();
         let record_id = settled
             .as_ref()
             .and_then(|s| s.record_id.clone())
             .or_else(|| claim.as_ref().and_then(|c| c.record_id.clone()));
-        let _ = messages.send(Message::Ended(End {
-            project,
-            slot: child.slot,
-            kind: child.kind,
+        let _ = self.messages.send(Message::Ended(End {
+            project: self.project,
+            slot: self.slot,
+            kind: self.kind,
             issue: claim.as_ref().map(|c| c.issue.clone()),
-            start,
+            start: self.start,
             claim: claim.as_ref().map(|c| c.at),
             exit,
             reason,
             stopped_on_request,
             record_id,
             pr_url: settled.as_ref().and_then(|s| s.pr_url.clone()),
-            child_log,
-            pass_logs,
+            child_log: self.child_log,
+            pass_logs: self.pass_logs,
             settle: settled.map(|s| Settle {
                 outcome: s.outcome,
                 note: s.note,
@@ -424,32 +784,72 @@ pub fn start(
                 recover: s.recover,
             }),
         }));
-    });
-    Ok(Stop {
-        requests,
-        aborted,
-        launcher,
-        give_up,
-        launched: Some(Launched {
-            child_log: log_path,
-            start,
-        }),
-    })
+    }
 }
 
-struct Claim {
-    issue: String,
-    at: SystemTime,
-    record_id: Option<String>,
+/// What `Stop::release` gives back of a running Child: enough for `take_up` to supervise it as
+/// one started in-process, with nothing lost and nothing read twice. Dropping one without passing
+/// it to `take_up` closes the pipe and leaves the launcher unreaped (a zombie) until this process
+/// exits; `take_up` refuses a `pid` outside `1..=i32::MAX`.
+#[derive(Debug)]
+pub struct Released {
+    /// The launcher, still this process's child and still unreaped unless `exit` is set.
+    pub pid: u32,
+    /// The read end of the report pipe, left open.
+    pub report_pipe: OwnedFd,
+    /// Bytes read from the pipe and not yet handled as a record.
+    pub unread: Vec<u8>,
+    /// Set when `unread` begins inside a line longer than `report::MAX_LINE`, whose rest is
+    /// being dropped.
+    pub skipping: bool,
+    pub start: SystemTime,
+    pub child_log: PathBuf,
+    pub claim: Option<Claim>,
+    /// The Child's settled record for the claimed issue, if one was read already.
+    pub settled: Option<Settled>,
+    pub pass_logs: Vec<PathBuf>,
+    /// How many stop requests the Child was sent.
+    pub requests: u32,
+    /// When the abort reached the launcher, if it did. A wall-clock time, so that whoever takes
+    /// the Child up can count the rest of the bound on from it.
+    pub aborted: Option<SystemTime>,
+    /// Set when the launcher was reaped before the release: nothing is left to wait for.
+    pub exit: Option<Exit>,
 }
 
-struct Settled {
-    note: Option<NoteClass>,
-    why: Option<String>,
-    outcome: Option<Outcome>,
-    pr_url: Option<String>,
-    record_id: Option<String>,
-    recover: Option<RecoverOutcome>,
+impl Stop {
+    /// Takes the Child away from its watcher, which stops without reading another byte or sending
+    /// `Ended`. `None` for a Stop that holds no launcher and once the Child has ended or been
+    /// released. This Stop is inert afterwards. Blocks while the watcher finishes the record it
+    /// is handling.
+    pub fn release(&self) -> Option<Released> {
+        let control = self
+            .control
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        // A failed write means the watcher is gone, which the receive below reports as `None`.
+        let _ = (&*control.wake).write(&[0]);
+        control.released.recv().ok()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Claim {
+    pub issue: String,
+    pub at: SystemTime,
+    pub record_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Settled {
+    pub note: Option<NoteClass>,
+    pub why: Option<String>,
+    pub outcome: Option<Outcome>,
+    pub pr_url: Option<String>,
+    pub record_id: Option<String>,
+    pub recover: Option<RecoverOutcome>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -535,4 +935,30 @@ fn note_undecodable(messages: &Sender<Message>, project: &str, slot: u32, raw: &
         slot,
         event: Event::undecodable(raw),
     });
+}
+
+impl Exit {
+    /// `None` for a report that is no exit: the launcher was held, which a start has handled.
+    fn of(report: Report) -> Option<Exit> {
+        match report {
+            Report::Exited { code, signal, .. } => Some(Exit::Exited { code, signal }),
+            Report::TimedOut { time_limit, .. } => Some(Exit::TimedOut { time_limit }),
+            Report::Held { .. } | Report::StateDirectory { .. } => None,
+        }
+    }
+
+    fn report(&self, project: &str) -> Report {
+        let project = project.to_string();
+        match *self {
+            Exit::Exited { code, signal } => Report::Exited {
+                project,
+                code,
+                signal,
+            },
+            Exit::TimedOut { time_limit } => Report::TimedOut {
+                project,
+                time_limit,
+            },
+        }
+    }
 }
