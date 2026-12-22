@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -116,9 +116,37 @@ pub struct Signaller {
 struct Pid {
     running: Mutex<Option<u32>>,
     cleared: Condvar,
+    /// The launcher's pid for good, even after `running` is cleared; 0 when nothing was started.
+    id: u32,
 }
 
 impl Signaller {
+    /// For a launcher already reaped, whose exit someone else holds: inert, but still knows its id.
+    pub fn reaped(pid: u32) -> Signaller {
+        Signaller {
+            pid: Arc::new(Pid {
+                id: pid,
+                ..Pid::default()
+            }),
+        }
+    }
+
+    /// The launcher's process id, still known after it is reaped. `None` when nothing was started.
+    pub fn id(&self) -> Option<u32> {
+        Some(self.pid.id).filter(|&id| id != 0)
+    }
+
+    /// Makes the waiter stand down without reaping the launcher, so another supervisor can wait
+    /// for it by its pid. Whether it did: `false` when the launcher was already reaped (or the
+    /// time limit already took it), in which case the waiter's report is sent. A released
+    /// Signaller is inert.
+    pub fn release(&self) -> bool {
+        let mut running = lock(&self.pid.running);
+        let released = running.take().is_some();
+        self.pid.cleared.notify_all();
+        released
+    }
+
     /// Signals the launcher itself, not its process group (the time limit's kill
     /// is the one that takes the group). Whether it was delivered: `false` once
     /// the launcher has been reaped, so a reused pid is never signalled.
@@ -270,7 +298,7 @@ fn start_with(
     let spawned = command.spawn();
     // Our copy must go once the launcher holds its own, or the reader never sees EOF.
     drop(run.report_pipe);
-    let mut child = match spawned {
+    let child = match spawned {
         Ok(child) => child,
         Err(error) => {
             if let Some(path) = &output_path {
@@ -279,27 +307,65 @@ fn start_with(
             return Err(error);
         }
     };
+    // Dropping the handle neither kills nor reaps: the waiter reaps by pid.
+    let pid = child.id();
+    drop(child);
+    Ok(spawn_waiter(
+        &project.name,
+        pid,
+        run.time_limit,
+        run.time_limit,
+        reports,
+    ))
+}
 
-    let name = project.name.clone();
-    let time_limit = run.time_limit;
+/// Waits for a launcher another supervisor released (see `Signaller::release`), reporting as
+/// `start` does. The time limit still counts from `start`, the instant the launcher began.
+pub fn resume(
+    project: &str,
+    pid: u32,
+    time_limit: Duration,
+    start: SystemTime,
+    reports: Sender<Report>,
+) -> Signaller {
+    // Counted on the wall clock (SystemTime) so it can cross the program replacement; a clock step
+    // across a release makes the limit fire early (forward) or late (back).
+    let left = start.checked_add(time_limit).map_or(Duration::MAX, |end| {
+        end.duration_since(SystemTime::now()).unwrap_or_default()
+    });
+    spawn_waiter(project, pid, time_limit, left, reports)
+}
+
+/// `time_limit` is what a timeout reports; `left` is how long the launcher may still run.
+fn spawn_waiter(
+    project: &str,
+    pid: u32,
+    time_limit: Duration,
+    left: Duration,
+    reports: Sender<Report>,
+) -> Signaller {
+    let name = project.to_string();
     let signaller = Signaller {
         pid: Arc::new(Pid {
-            running: Mutex::new(Some(child.id())),
+            running: Mutex::new(Some(pid)),
             cleared: Condvar::new(),
+            id: pid,
         }),
     };
     let waiter_pid = Arc::clone(&signaller.pid);
     thread::spawn(move || {
-        let report = match wait_until(&mut child, time_limit, &waiter_pid) {
-            Ok(Some(status)) => Report::Exited {
+        let report = match wait_until(pid, left, &waiter_pid) {
+            Ok(Waited::Exited(status)) => Report::Exited {
                 project: name,
                 code: status.code(),
                 signal: status.signal(),
             },
-            Ok(None) => Report::TimedOut {
+            Ok(Waited::TimedOut) => Report::TimedOut {
                 project: name,
                 time_limit,
             },
+            // Released: another supervisor waits now, and reports.
+            Ok(Waited::Released) => return,
             // Our Child was reaped elsewhere, so its pid may be reused: no group
             // kill, and the run is reported ended with no known status.
             Err(_) => Report::Exited {
@@ -310,40 +376,76 @@ fn start_with(
         };
         let _ = reports.send(report);
     });
-    Ok(signaller)
+    signaller
 }
 
-/// Waits for the child to exit, or kills its whole process group once
-/// `limit` has passed (`None`). Polls rather than waiting on a second thread
+enum Waited {
+    Exited(ExitStatus),
+    TimedOut,
+    /// The pid was cleared by `Signaller::release` before the launcher was reaped.
+    Released,
+}
+
+/// Reaps `pid` if it has exited; with `block`, waits for it to.
+fn reap(pid: u32, block: bool) -> io::Result<Option<ExitStatus>> {
+    loop {
+        let mut status = 0;
+        // SAFETY: status outlives the call; the pid is our unreaped child.
+        let waited = unsafe {
+            libc::waitpid(
+                pid as i32,
+                &mut status,
+                if block { 0 } else { libc::WNOHANG },
+            )
+        };
+        match waited {
+            0 => return Ok(None),
+            -1 => {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            _ => return Ok(Some(ExitStatus::from_raw(status))),
+        }
+    }
+}
+
+/// Waits for the launcher to exit, or kills its whole process group once
+/// `limit` has passed. Polls rather than waiting on a second thread
 /// so the group is only signalled while the leader is still unreaped: its
 /// pid, and so the group id, cannot have been reused. `pid` is cleared under
 /// its lock in the same step that reaps, so a `Signaller` never sees a reaped pid.
-fn wait_until(child: &mut Child, limit: Duration, pid: &Pid) -> io::Result<Option<ExitStatus>> {
+fn wait_until(id: u32, limit: Duration, pid: &Pid) -> io::Result<Waited> {
     // `None`: the limit is too far off to represent (e.g. Duration::MAX), so never time out.
     let deadline = Instant::now().checked_add(limit);
     loop {
         let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
         {
             let mut guard = lock(&pid.running);
-            match child.try_wait() {
+            // Cleared by someone else: released, not reaped.
+            if guard.is_none() {
+                return Ok(Waited::Released);
+            }
+            match reap(id, false) {
                 Ok(None) => {}
                 reaped => {
                     *guard = None;
                     pid.cleared.notify_all();
-                    return reaped;
+                    return reaped.map(|status| Waited::Exited(status.expect("reaped")));
                 }
             }
             if left.is_some_and(|l| l.is_zero()) {
-                // SAFETY: kill has no memory preconditions; the child is unreaped, so its pid is
-                // ours.
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                // SAFETY: kill has no memory preconditions; the launcher is unreaped, so its pid
+                // is ours.
+                unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
                 // Cleared and unlocked before the wait: a launcher stuck in uninterruptible sleep
                 // must not block a `Signaller`, which signals only while the pid is `Some`.
                 *guard = None;
                 pid.cleared.notify_all();
                 drop(guard);
-                child.wait()?;
-                return Ok(None);
+                reap(id, true)?;
+                return Ok(Waited::TimedOut);
             }
         }
         thread::sleep(left.map_or(POLL_INTERVAL, |l| l.min(POLL_INTERVAL)));
