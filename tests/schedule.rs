@@ -5666,3 +5666,103 @@ fn the_same_events_with_the_same_source_give_the_same_actions() {
     assert!(first.iter().any(|a| matches!(a, Action::SetTimer { .. })));
     assert_eq!(first, story());
 }
+
+fn stop_starting(at: u64) -> Event {
+    Event::StopStarting { at: secs(at) }
+}
+
+#[test]
+fn told_to_start_nothing_new_the_core_starts_no_child_though_slots_are_free_and_demand_remains() {
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 4)))[0];
+
+    assert_eq!(core.handle(stop_starting(2)), vec![]);
+    let claimed = core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(3),
+    });
+    let later = core.handle(reading("alpha", secs(4), 4));
+
+    assert_eq!(started(&claimed), vec![]);
+    assert_eq!(started(&later), vec![]);
+    assert_eq!(core.starting_turn(), None);
+}
+
+#[test]
+fn after_stop_starting_the_holder_keeps_the_turn_until_it_claims() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
+
+    core.handle(stop_starting(2));
+    assert_eq!(core.starting_turn(), Some(first));
+
+    core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(3),
+    });
+    assert_eq!(core.starting_turn(), None);
+}
+
+#[test]
+fn after_stop_starting_the_holder_exiting_frees_the_turn() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
+
+    core.handle(stop_starting(2));
+    let actions = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(3),
+    });
+
+    assert_eq!(started(&actions), vec![]);
+    assert_eq!(core.starting_turn(), None);
+}
+
+#[test]
+fn after_stop_starting_the_turn_bound_frees_the_turn() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
+
+    core.handle(stop_starting(11));
+    let actions = core.handle(turn_timer(first, 130));
+
+    assert_eq!(started(&actions), vec![]);
+    assert_eq!(core.starting_turn(), None);
+}
+
+#[test]
+fn after_stop_starting_a_hold_ending_starts_no_child() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "quota", secs(1)));
+    assert_eq!(started(&core.handle(reading("alpha", secs(2), 2))), vec![]);
+
+    core.handle(stop_starting(3));
+    let actions = core.handle(hold_ended("alpha", "quota", secs(4)));
+
+    assert_eq!(started(&actions), vec![]);
+}
+
+#[test]
+fn after_stop_starting_probes_are_still_asked_for() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(stop_starting(1));
+
+    let reading = core.handle(reading("alpha", secs(2), 2));
+    let due = core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(200),
+    });
+
+    assert_eq!(started(&reading), vec![]);
+    assert!(
+        reading
+            .iter()
+            .any(|a| matches!(a, Action::SetTimer { timer: Timer::Probe(p), .. } if p == "alpha"))
+    );
+    assert_eq!(
+        due,
+        vec![Action::Probe {
+            project: "alpha".to_string()
+        }]
+    );
+}
