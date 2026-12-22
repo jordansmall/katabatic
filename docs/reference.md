@@ -1439,9 +1439,9 @@ katabatic.lib.mkConfiguration {
 | `child.leftoverCheckInterval` | How often Katabatic checks whether a leftover Child (one a dead Katabatic left running past the abort wait) is gone, in seconds. A positive integer, default 5. |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
 | `dashboard.listenAddress` | The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`; a host name, or an address with no port, is refused naming the option. Default `127.0.0.1:8098` (loopback). A non-loopback address serves every Project's logs to anyone who can reach it, unauthenticated. |
-| `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs. Default: Katabatic's nixpkgs `bubblewrap`. |
-| `runtimes.bwrap.helperPrograms` | The packages whose main programs a launcher's `bwrap` runs by bare name, in search-path order. Default, in order: `pasta` (from `passt`) and `sh` (from `dash`). A declared list replaces the default, in the order written. |
-| `nixProgram`             | The package whose main program is the `nix` a Box build runs. Default: Katabatic's nixpkgs `nix`. |
+| `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs, or the absolute location of a `bwrap` on the host as a string. Default: Katabatic's nixpkgs `bubblewrap`. |
+| `runtimes.bwrap.helperPrograms` | The packages whose main programs a launcher's `bwrap` runs by bare name, in search-path order; an entry may instead be the absolute location of a program on the host as a string, reached by its last component. Default, in order: `pasta` (from `passt`) and `sh` (from `dash`). A declared list replaces the default, in the order written. |
+| `nixProgram`             | The package whose main program is the `nix` a Box build runs, or the absolute location of a `nix` on the host as a string. Default: Katabatic's nixpkgs `nix`. |
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
 `logRemoval`, `eventsRemoval`, `checkInterval`, `appliedBuild`, `child`,
@@ -1451,13 +1451,35 @@ option, except that it may set its own `probe.idleCeiling` (and `awakeWindow`
 is set on both). There are no per-Project variables: `projects.<name>.extraVars`
 fails as an unknown option, `projects.demo.extraVars ... does not exist`.
 
-Each of the three program options holds a package. The launcher's search path
+Each of the three program options holds a package or, for a program already on
+the host, its absolute location as a string. The launcher's search path
 links the bwrap program as `bwrap` and the Nix program as `nix`, whatever the
 package's `meta.mainProgram`, which only locates the executable; a helper is
 linked under its own `meta.mainProgram`. A package whose `meta.mainProgram` is
 missing, empty, `.`, `..` or contains `/` (for a helper too), a Nix path
-value, a string (relative or absolute) or any other type fails the build
-naming the option.
+value, a relative path, a path under the Nix store, a string that carries
+store context, a location with an empty, `.` or `..` component (so one
+ending in `/` or spelling the store `/nix//store`), a location holding a
+control character, or any other type fails the build naming the option.
+
+A location reaches the search path the way a package does, through a
+directory in Katabatic's build that holds only a symlink to it, so naming
+`/usr/bin/newuidmap` brings that program and nothing else from `/usr/bin`. The
+link is named `bwrap` or `nix` for those two programs and by the location's
+last component for a helper. The build does not check that a location exists;
+a missing one is for the Runtime check to catch.
+
+A program reached through such a link runs as it would at its location.
+`exec` resolves the symlink and runs the target file, so the setuid and setgid
+bits and the file capabilities applied are the target's, never the link's own
+mode, which Linux ignores. `argv[0]` is the link's name: `bwrap` or `nix`, and
+for a helper the last component of its location. This holds for a setuid
+id-mapping helper such as `newuidmap`. The flake check
+`runner-programs-come-from-katabatic` confirms that the launcher finds the
+link to a location (using `/bin/sh`). It cannot run a setuid helper, because
+the build sandbox has no setuid-root file (the store refuses setuid bits and
+builds run with `no_new_privs`) and no `/etc/subuid`; that part rests on the
+reasoning above.
 
 The lock file's commit for the input (its `rev`) is the Project's Pin. There
 is no State root setting (see Choosing the State root). An option that is
@@ -1754,8 +1776,10 @@ spindrift's `mkHarness`:
   `katabatic-program-<name>`, that holds only that program, so no other tool
   of its package comes with it. The bwrap program is linked there as `bwrap`
   and the Nix program as `nix`, whatever the package's `meta.mainProgram`; a
-  helper is linked under its own `meta.mainProgram`. The Nix program is not on
-  the launcher's search path; only a Box build adds its directory at run time.
+  helper is linked under its own `meta.mainProgram`. A program given as a
+  location on the host is linked the same way, to that location. The Nix
+  program is not on the launcher's search path; only a Box build adds its
+  directory at run time.
   This holds unless a `harness.env` in the launcher's working directory resets
   `PATH`: spindrift's wrapper sources it with every assignment exported. Do
   not run the launcher from a directory someone else controls, such as a
@@ -1817,6 +1841,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `host.child.*`                       | the `child` options, in whole seconds |
 | `host.gitConfig`                     | the store path of the git configuration the result's `gitconfig` links to |
 | `host.nixProgram`                    | the `nixProgram` option's entry, in a directory that holds `nix` only |
+| `host.programLocations`              | the Nix program's search-path entry mapped to the location the operator gave, when it is given as a location; `{}` when it is a package |
 | `spindriftVersion`                   | the version of Katabatic's pinned spindrift    |
 | `katabatic`                          | the store path of the program itself, not the result's wrapper |
 | `host.secretsFile`                   | the `secretsFile` option; absent when it is `null` |
@@ -1828,6 +1853,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.runtime`            | the Project's own `runtime` option, else the host's |
 | `projects.<name>.runtimeProgram`     | the entry of the declared bwrap program's directory, which Katabatic's program puts on a launcher's `PATH` |
 | `projects.<name>.helperPrograms`     | the entries of the declared helper programs' directories it puts there, in order (`pasta`, `sh` by default) |
+| `projects.<name>.programLocations`   | each search-path entry of the bwrap program or a helper given as a location, mapped to the location the operator gave; `{}` when none |
 | `projects.<name>.secretsFile`        | the Project's `secretsFile` option, as its location only, never its contents; absent when it is `null` |
 | `projects.<name>.weight`             | the Project's `weight` option, a positive integer |
 | `projects.<name>.cap`                | the Project's `cap` option; always present on an enabled Project, `null` for no Cap |
@@ -1894,8 +1920,11 @@ path (the same rule as the Runtime program), a credential name that is empty,
 malformed or shadows the base, a `host.extraVars` name that is empty,
 malformed or shadows the base, a `host.extraVars` value containing NUL, and a
 `host.secretsFile`, Project `secretsFile` or `host.gitConfig` that is not an
-absolute path. The reader hands out the host Secrets file and the Nix program
-(`nix_program`) as paths, the host's extra variables, which every launcher
+absolute path, and a `programLocations` location that is not an absolute
+path or whose key is no search-path entry of its own section. The reader hands
+out the host Secrets file and the Nix program (`nix_program`) as paths, the Nix
+program's location (`nix_program_location`), each Project's
+`program_locations`, the host's extra variables, which every launcher
 start is given, each Project's own Secrets file location, which that Project's
 launcher start is given, each Project's ignored settings (`ignored_settings`, a
 list of `IgnoredSetting { setting, not_run }`), the host timings as plain
@@ -2971,8 +3000,10 @@ the description, including a Configuration built with a `revision` and one
 without, the Tracker scope and Issue route under two trackers, and that the
 credential rules include those a Consumer's own Driver row and Connector
 declare, that a backend the harness does not use adds none, and that the
-rules are unique. It checks that `tests/fixtures/description.json`, which
-the reader's tests read, matches what the builder writes with store hashes
+rules are unique. It checks that `tests/fixtures/description.json` and
+`tests/fixtures/description-locations.json`, the second built from a
+Configuration giving its programs as locations, which the reader's tests
+read, match what the builder writes with store hashes
 zeroed and katabatic's own version replaced by `VERSION`; on a mismatch the
 check prints the built document to replace the fixture with. It checks that
 the result holds an executable `bin/katabatic` that reads its own build's
@@ -2990,8 +3021,14 @@ description, each alone in its directory under its expected name: `bwrap` and
 `nix` for those two, the helper's own `meta.mainProgram` for a helper
 (`declared-programs-in-description`). It checks that a package with no
 `meta.mainProgram`, a helper whose `meta.mainProgram` is not a plain file
-name, a Nix path value, a string or a mistyped value fails naming the option
-(`bwrap-program-*`, `bwrap-helper-*`, `nix-program-*`). It checks that none
+name, a Nix path value, a relative path, a path under the Nix store, a
+location with an empty, `.` or `..` component or a control character, or a
+mistyped value fails naming the option (`bwrap-program-*`, `bwrap-helper-*`,
+`nix-program-*`). It checks that a bwrap program, a helper and a Nix program
+given as locations that do not exist build, that the description records each
+location as given, and that each one's search-path directory holds only the
+link to it (`programs-given-as-host-locations-link-only-themselves`). It
+checks that none
 of the three can be set on a Project entry (`bwrap-program-set-on-a-project`,
 `bwrap-helpers-set-on-a-project`, `nix-program-set-on-a-project`). It checks
 that each options error above names what to fix, that unusable Project names fail,
