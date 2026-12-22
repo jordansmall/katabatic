@@ -759,6 +759,55 @@ let
       ];
       once = [ "Ways through" ];
     };
+    # Hand-written: spindrift's own module only publishes its own version.
+    consumer-spindrift-older-series = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "0.39.0";
+              defaultDriver = "claude";
+              drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; };
+            };
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "0.39.0"
+        "0.40.0"
+        "older than Katabatic's"
+        "update its spindrift"
+        "fix the Consumer flake and move its Pin"
+      ];
+      once = [ "Ways through" ];
+    };
+    consumer-spindrift-newer-series = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "0.41.0";
+              defaultDriver = "claude";
+              drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; };
+            };
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "0.41.0"
+        "0.40.0"
+        "newer than Katabatic's"
+        "Katabatic's side has to move"
+        "update Katabatic to one whose spindrift is in the 0.41 series"
+      ];
+      once = [ "Ways through" ];
+    };
     # A `path:` input is a folder of uncommitted work: it has an outPath and no
     # rev. The stub has no export, so the commit check must come first.
     consumer-not-a-commit-path = {
