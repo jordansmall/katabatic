@@ -979,7 +979,7 @@ fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
         "<td>2026-01-03T01:00:01Z</td>",
         "<td>demo</td>",
         "<td>1</td>",
-        "<td>7</td>",
+        "<td><a href=\"/child/demo/7/2026-01-03T01:00:00Z\">7</a></td>",
     ] {
         assert!(row.contains(cell), "{cell}: {row}");
     }
@@ -1528,4 +1528,98 @@ fn an_absent_log_is_pruned_only_once_the_event_is_older_than_the_removal_days() 
         just_outside.contains("/gone/child.log <span class=\"pruned\">pruned</span>"),
         "{just_outside}"
     );
+}
+
+#[test]
+fn the_history_links_a_childs_row_to_its_drill_in() {
+    let response = drill_in_page(&fixture_events_text(), "/events");
+    let body = body_of(&response);
+    assert!(
+        body.contains("<a href=\"/child/demo/7/2026-01-02T03:04:05Z\">7</a>"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_row_of_a_child_that_never_started_is_not_linked() {
+    let response = drill_in_page(&fixture_events_text(), "/events");
+    let body = body_of(&response);
+    assert!(
+        body.contains("<td>child-not-started</td><td>demo</td><td>2</td><td>8</td>"),
+        "{body}"
+    );
+    assert!(!body.contains("/child/demo/8/"), "{body}");
+}
+
+#[test]
+fn a_row_links_to_the_latest_start_of_its_child_id_at_or_before_it() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":0}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T03:01:00Z","event":"child-ended","project":"demo","child":0}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T04:00:00Z","event":"child-started","project":"demo","child":0}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T04:01:00Z","event":"child-ended","project":"demo","child":0}"#,
+        "\n",
+    );
+    let body = body_of(&drill_in_page(lines, "/events")).to_string();
+    let row = |at: &str| {
+        body.lines()
+            .find(|line| line.contains(&format!("<td>{at}</td>")))
+            .unwrap()
+            .to_string()
+    };
+    assert!(row("2026-01-02T03:01:00Z").contains("/child/demo/0/2026-01-02T03:00:00Z"));
+    assert!(row("2026-01-02T04:01:00Z").contains("/child/demo/0/2026-01-02T04:00:00Z"));
+}
+
+#[test]
+fn a_child_not_started_row_is_not_linked_to_an_earlier_runs_child_of_the_same_id() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":8}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-03T03:00:00Z","event":"child-not-started","project":"demo","child":8}"#,
+        "\n",
+    );
+    let body = body_of(&drill_in_page(lines, "/events")).to_string();
+    let row = body
+        .lines()
+        .find(|line| line.contains("<td>child-not-started</td>"))
+        .unwrap();
+    assert!(!row.contains("/child/"), "{row}");
+}
+
+#[test]
+fn a_leftover_row_links_to_the_start_that_wrote_its_child_log() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":3,"childLog":"/logs/a.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T04:00:00Z","event":"child-started","project":"demo","child":3,"childLog":"/logs/b.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T05:00:00Z","event":"leftover-child-ended","project":"demo","child":3,"childLog":"/logs/a.log"}"#,
+        "\n",
+    );
+    let body = body_of(&drill_in_page(lines, "/events")).to_string();
+    let row = body
+        .lines()
+        .find(|line| line.contains("<td>leftover-child-ended</td>"))
+        .unwrap();
+    assert!(row.contains("/child/demo/3/2026-01-02T03:00:00Z"), "{row}");
+}
+
+#[test]
+fn a_leftover_row_without_a_child_log_is_not_linked() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":3,"childLog":"/logs/a.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T05:00:00Z","event":"leftover-child-gone","project":"demo","child":3}"#,
+        "\n",
+    );
+    let body = body_of(&drill_in_page(lines, "/events")).to_string();
+    let row = body
+        .lines()
+        .find(|line| line.contains("<td>leftover-child-gone</td>"))
+        .unwrap();
+    assert!(!row.contains("/child/"), "{row}");
 }

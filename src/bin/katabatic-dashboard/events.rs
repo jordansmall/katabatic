@@ -309,8 +309,82 @@ fn raw_row(line: &str, why: &str) -> String {
 /// The fields that get a column of their own.
 const COLUMNS: [&str; 5] = ["at", "event", "project", "slot", "child"];
 
-fn event_row(fields: &serde_json::Map<String, Value>) -> String {
+/// Every `child-started` as `(project, child id, at, childLog)`, in the order written.
+type Starts = Vec<(String, String, String, Option<String>)>;
+
+fn starts(state_root: &Path) -> Starts {
+    interpreted(state_root)
+        .iter()
+        .filter(|event| text(event, "event") == Some("child-started"))
+        .filter_map(|event| {
+            Some((
+                text(event, "project")?.to_string(),
+                event.get("child").map(plain)?,
+                text(event, "at")?.to_string(),
+                text(event, "childLog").map(str::to_string),
+            ))
+        })
+        .collect()
+}
+
+/// The leftover events that repeat the `childLog` their Child's `child-started` named.
+const LEFTOVER_KINDS: [&str; 3] = [
+    "leftover-child-gone",
+    "leftover-child-asked-to-stop",
+    "leftover-child-ended",
+];
+
+/// The drill-in link for the Child an event belongs to. Ids restart on a fresh run, and a
+/// Child that fails to start still uses one up, so an id alone can name a different Child:
+/// - `child-not-started` is never linked, as that Child has no start.
+/// - a leftover event, written by a later run, is linked to the start whose `childLog` it
+///   repeats, never to a start of the same id by position.
+/// - any other event is linked to its latest start at or before it.
+///
+/// `None` when no such start is known, or when a segment is not plain: the drill-in route
+/// compares its segments as received, so a segment that would need percent-encoding could
+/// not be matched.
+fn child_href(starts: &Starts, fields: &Fields) -> Option<String> {
+    let event = text(fields, "event")?;
+    let (project, child, at) = (
+        text(fields, "project")?,
+        fields.get("child").map(plain)?,
+        text(fields, "at")?,
+    );
+    let same_child =
+        |(p, c, _, _): &&(String, String, String, Option<String>)| p == project && *c == child;
+    let (_, _, started, _) = if event == "child-not-started" {
+        return None;
+    } else if LEFTOVER_KINDS.contains(&event) {
+        let log = text(fields, "childLog")?;
+        starts
+            .iter()
+            .filter(same_child)
+            .find(|(_, _, _, started_log)| started_log.as_deref() == Some(log))?
+    } else {
+        starts
+            .iter()
+            .filter(same_child)
+            .rfind(|(_, _, started, _)| started.as_str() <= at)?
+    };
+    let plain_segment = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~:".contains(&byte))
+    };
+    [project, child.as_str(), started.as_str()]
+        .iter()
+        .all(|segment| plain_segment(segment))
+        .then(|| format!("/child/{project}/{child}/{started}"))
+}
+
+fn event_row(fields: &Fields, starts: &Starts) -> String {
     let cell = |key: &str| escape(&fields.get(key).map(plain).unwrap_or_default());
+    let child = match child_href(starts, fields) {
+        Some(href) => format!("<a href=\"{}\">{}</a>", escape(&href), cell("child")),
+        None => cell("child"),
+    };
     let details: Vec<String> = fields
         .iter()
         .filter(|(key, _)| key.as_str() != "schema" && !COLUMNS.contains(&key.as_str()))
@@ -323,17 +397,17 @@ fn event_row(fields: &serde_json::Map<String, Value>) -> String {
         cell("event"),
         cell("project"),
         cell("slot"),
-        cell("child"),
+        child,
         details.join("<br>")
     )
 }
 
-fn line_row(line: &str) -> String {
+fn line_row(line: &str, starts: &Starts) -> String {
     match serde_json::from_str::<Value>(line) {
         Ok(Value::Object(fields))
             if fields.get("schema").and_then(Value::as_u64) == Some(SCHEMA) =>
         {
-            event_row(&fields)
+            event_row(&fields, starts)
         }
         Ok(_) => raw_row(
             line,
@@ -355,9 +429,10 @@ pub fn render(state_root: &Path) -> String {
         "<table>\n<tr><th>At</th><th>Event</th><th>Project</th><th>Slot</th><th>Child</th>\
          <th>Details</th></tr>\n",
     );
+    let starts = starts(state_root);
     for entry in entries {
         out.push_str(&match entry {
-            Entry::Line(line) => line_row(&line),
+            Entry::Line(line) => line_row(&line, &starts),
             Entry::Raw { shown, why } => raw_row(&shown, &why),
         });
     }
