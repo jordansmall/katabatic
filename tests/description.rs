@@ -123,6 +123,37 @@ fn reading_the_fixture_hands_out_the_project_probe_idle_ceiling() {
     );
 }
 
+#[test]
+fn reading_the_fixture_hands_out_the_awake_windows_and_the_time_zone() {
+    let description = description::read(&fixture()).unwrap();
+    let at = |hour, minute| description::TimeOfDay { hour, minute };
+
+    assert_eq!(description.time_zone.as_deref(), Some("Europe/London"));
+    assert_eq!(
+        description.awake_window,
+        vec![description::Span {
+            start: at(22, 0),
+            end: at(6, 0),
+            days: Some(vec![description::Weekday::Sat]),
+        }]
+    );
+    assert_eq!(
+        description.projects[0].awake_window,
+        vec![
+            description::Span {
+                start: at(9, 0),
+                end: at(17, 30),
+                days: Some(vec![description::Weekday::Mon, description::Weekday::Fri]),
+            },
+            description::Span {
+                start: at(23, 0),
+                end: at(2, 0),
+                days: None,
+            },
+        ]
+    );
+}
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn unique_dir(label: &str) -> PathBuf {
@@ -401,6 +432,12 @@ fn a_missing_field_is_refused_naming_it() {
         (&["projects", "demo"], "launcher"),
         (&["projects", "demo"], "credentials"),
         (&["projects", "demo"], "consumerSpindriftVersion"),
+        (&["projects", "demo"], "probeIdleCeiling"),
+        (&["projects", "demo"], "awakeWindow"),
+        (&["projects", "demo"], "cap"),
+        (&["projects", "demo"], "modelAccount"),
+        (&["host"], "awakeWindow"),
+        (&["host"], "timeZone"),
         (&[], "spindriftVersion"),
     ] {
         let text = fixture_with(|d| {
@@ -761,4 +798,31 @@ fn a_description_without_a_removal_setting_is_refused_naming_it() {
             "{message}"
         );
     }
+}
+
+#[test]
+fn a_malformed_time_of_day_is_refused_naming_it() {
+    for bad in [
+        "24:00", "7:00", "12:60", "noon", "12:5", "+1:00", "12:00:00", "",
+    ] {
+        let host = fixture_with(|d| d["host"]["awakeWindow"][0]["start"] = bad.into());
+        let project = fixture_with(|d| d["projects"]["demo"]["awakeWindow"][1]["end"] = bad.into());
+        for (label, text) in [("host", host), ("project", project)] {
+            let (build, message) = refused("malformed-time-of-day", &text);
+
+            assert!(message.contains(&build.display().to_string()), "{message}");
+            assert!(
+                message.contains(&format!("time of day {bad:?} is not HH:MM")),
+                "{label} {bad:?}: {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_weekday_that_is_not_one_of_the_seven_is_refused_naming_it() {
+    let text = fixture_with(|d| d["host"]["awakeWindow"][0]["days"] = ["monday"].into());
+    let (_, message) = refused("malformed-weekday", &text);
+
+    assert!(message.contains("monday"), "{message}");
 }

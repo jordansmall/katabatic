@@ -67,6 +67,51 @@ let
   # kept in step with BASE_VARS in src/launch.rs by a check.
   launcherBaseVars = import ./launcher-base-vars.nix;
 
+  # One span of the week, shared by the host's and each Project's Awake window.
+  timeOfDay = lib.types.strMatching "([01][0-9]|2[0-3]):[0-5][0-9]" // {
+    description = "time of day as HH:MM, 00:00 to 23:59";
+  };
+  weekday = lib.types.enum [
+    "mon"
+    "tue"
+    "wed"
+    "thu"
+    "fri"
+    "sat"
+    "sun"
+  ];
+  span = lib.types.submodule {
+    options = {
+      start = lib.mkOption {
+        type = timeOfDay;
+        example = "22:00";
+        description = "The time of day the span starts, in the host's `timeZone`.";
+      };
+      end = lib.mkOption {
+        type = timeOfDay;
+        example = "06:00";
+        description = ''
+          The time of day the span ends, in the host's `timeZone`. An `end`
+          earlier than `start` means the span crosses midnight into the next
+          day; an `end` equal to `start` means it lasts a whole 24 hours.
+        '';
+      };
+      days = lib.mkOption {
+        type = lib.types.nullOr (lib.types.nonEmptyListOf weekday);
+        default = null;
+        example = [
+          "mon"
+          "fri"
+        ];
+        description = ''
+          The weekdays on which the span starts; a span that crosses midnight
+          ends on the day after. A day listed twice counts once. Null means it
+          starts on every day.
+        '';
+      };
+    };
+  };
+
   # The timing and limit settings are whole positive numbers, so zero,
   # negatives and the wrong type are refused with the option's path in the
   # message.
@@ -134,6 +179,27 @@ in
     runtimeCheck.timeLimit = seconds 120 "The time limit on a Runtime check";
 
     checkInterval = seconds 300 "The interval between Runtime checks and routine Box rebuilds";
+
+    awakeWindow = lib.mkOption {
+      type = lib.types.listOf span;
+      default = [ ];
+      description = ''
+        The spans of the week in which Katabatic acts for any Project. A
+        Project is awake only inside this and its own `awakeWindow`. Empty
+        means always awake. Needs `timeZone`.
+      '';
+    };
+    timeZone = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*");
+      default = null;
+      example = "Europe/London";
+      description = ''
+        The one time zone, as an IANA name, in which every Awake window is
+        read. Its shape is checked (letters, digits, `_`, `+` and `-`, with
+        components separated by `/`); the name is not checked against the time
+        zone database. Required once any Awake window is declared.
+      '';
+    };
 
     appliedBuild.checkInterval = seconds 2 "The interval at which the running Katabatic checks the Applied-build link";
     appliedBuild.applyWait = seconds 300 "How long Apply waits for the running Katabatic to become the new build";
@@ -330,6 +396,15 @@ in
                 The ceiling, in seconds, the probe interval grows to while this
                 Project stays idle. It may only lengthen the host's
                 `probe.idleCeiling`; null uses the host's.
+              '';
+            };
+            awakeWindow = lib.mkOption {
+              type = lib.types.listOf span;
+              default = [ ];
+              description = ''
+                The spans of the week in which Katabatic acts for this Project,
+                inside the host's `awakeWindow`. Empty means no narrowing of
+                the host's. Needs the host's `timeZone`.
               '';
             };
             enabled = lib.mkOption {

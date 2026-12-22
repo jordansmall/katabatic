@@ -43,6 +43,13 @@ let
     in
     evaluated.config.projects.${n}.enabled && own != null && own < evaluated.config.probe.idleCeiling
   ) null projectNames;
+  # A window is read in the host's one time zone, which has no default: a
+  # zone the operator did not choose would shift the window silently. A
+  # disabled Project's window is never read, so does not require one.
+  hostWindowWithoutZone = evaluated.config.awakeWindow != [ ] && evaluated.config.timeZone == null;
+  projectWindowWithoutZone = lib.findFirst (
+    n: evaluated.config.projects.${n}.enabled && evaluated.config.projects.${n}.awakeWindow != [ ]
+  ) null projectNames;
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
   # Katabatic declares Runtime programs only for bwrap (`runtimes.bwrap`), and
   # bubblewrap and passt do not evaluate on Darwin. So on Darwin no enabled
@@ -100,6 +107,8 @@ let
         evaluated.config.checkInterval
         evaluated.config.logRemoval
         evaluated.config.eventsRemoval
+        evaluated.config.awakeWindow
+        evaluated.config.timeZone
         evaluated.config.appliedBuild
         evaluated.config.child
         evaluated.config.git
@@ -112,6 +121,7 @@ let
         (map (n: evaluated.config.projects.${n}.cap) projectNames)
         (map (n: evaluated.config.projects.${n}.modelAccount) projectNames)
         (map (n: evaluated.config.projects.${n}.probe.idleCeiling) projectNames)
+        (map (n: evaluated.config.projects.${n}.awakeWindow) projectNames)
       ]
       (
         # A Hold changes at most once per check interval; keeping that no
@@ -124,6 +134,10 @@ let
           throw "Project '${idleCeilingTooShort}' cannot be built: projects.${idleCeilingTooShort}.probe.idleCeiling (${
             toString evaluated.config.projects.${idleCeilingTooShort}.probe.idleCeiling
           }s) is shorter than the host's probe.idleCeiling (${toString evaluated.config.probe.idleCeiling}s), and a Project's idle ceiling may only lengthen the host's. Ways through: raise projects.${idleCeilingTooShort}.probe.idleCeiling to at least probe.idleCeiling, remove it, or disable the Project."
+        else if hostWindowWithoutZone then
+          throw "awakeWindow is declared but timeZone is not, so the window would be read in a zone you did not choose. Ways through: set timeZone to a time zone name such as \"Europe/London\", or remove awakeWindow."
+        else if evaluated.config.timeZone == null && projectWindowWithoutZone != null then
+          throw "Project '${projectWindowWithoutZone}' cannot be built: projects.${projectWindowWithoutZone}.awakeWindow is declared but timeZone is not, so the window would be read in a zone you did not choose. Ways through: set timeZone to a time zone name such as \"Europe/London\", remove projects.${projectWindowWithoutZone}.awakeWindow, or disable the Project."
         else
           builtins.seq darwinCheck (builtins.deepSeq projectNames evaluated.config)
       )
@@ -678,6 +692,8 @@ let
         checkInterval
         logRemoval
         eventsRemoval
+        awakeWindow
+        timeZone
         appliedBuild
         child
         ;
@@ -705,6 +721,7 @@ let
           issueTracker = issueTrackerOf p.settings;
           inherit (p) runtime;
           inherit (config.projects.${name}) weight cap modelAccount;
+          inherit (config.projects.${name}) awakeWindow;
           probeIdleCeiling = config.projects.${name}.probe.idleCeiling;
           inherit spindriftVersion runtimeProgram helperPrograms;
         }

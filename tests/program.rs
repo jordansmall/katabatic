@@ -754,6 +754,7 @@ impl Build {
         let program = launcher.to_str().unwrap();
         let mut description = json!({
             "host": {
+                "awakeWindow": [],
                 "backingOff": { "ceiling": self.backing_off_ceiling.unwrap_or(3601), "firstWait": self.backing_off_first_wait.unwrap_or(301), "threshold": self.backing_off_threshold.unwrap_or(4) },
                 "boxBuild": { "concurrency": 3, "timeLimit": 7201 },
                 "checkInterval": self.host_check_interval.unwrap_or(303),
@@ -770,9 +771,11 @@ impl Build {
                 "runtime": "bwrap",
                 "runtimeCheck": { "timeLimit": 124 },
                 "secretsFile": needs_credential.then_some(&secrets),
+                "timeZone": null,
             },
             "katabatic": program,
             "projects": { self.project: {
+                "awakeWindow": [],
                 "consumerSpindriftVersion": "0.40.0",
                 "cap": null,
                 "credentials": if needs_credential { rules.iter().map(|any_of| json!({ "anyOf": any_of })).collect() } else { vec![] },
