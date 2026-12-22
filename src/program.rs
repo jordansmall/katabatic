@@ -1247,6 +1247,8 @@ impl Edge {
                 Action::Probe { project } => self.probe(&project),
                 Action::BuildBox { project } => self.build_box(&project),
                 Action::Sweep { project } => self.sweep(&project),
+                // Nothing runs a Runtime check until the Runtimes and Boxes spec defines one.
+                Action::CheckRuntime { .. } => {}
                 Action::SetTimer { timer, at } => self.set_timer(timer, at),
             }
         }

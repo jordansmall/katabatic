@@ -169,6 +169,7 @@ pub enum Timer {
     Turn(ChildId),
     Sweep(String),
     BoxBuild(String),
+    RuntimeCheck(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -392,6 +393,9 @@ pub enum Action {
     BuildBox {
         project: String,
     },
+    CheckRuntime {
+        project: String,
+    },
     Sweep {
         project: String,
     },
@@ -584,6 +588,8 @@ pub struct Core {
     /// When each Project's next Box build falls due; an entry only while no build runs. One
     /// past due waits here, overdue, for a free build place.
     box_due: BTreeMap<String, Duration>,
+    /// When each enabled Project is next asked for a Runtime check.
+    runtime_due: BTreeMap<String, Duration>,
     /// The undrawn retry wait a Project's last failed build was given; absent once a build
     /// passes, a new configuration arrives, or the core starts.
     box_wait: BTreeMap<String, Duration>,
@@ -644,6 +650,7 @@ impl Core {
             box_builds: config.box_builds,
             box_order: config.projects.iter().map(|p| p.name.clone()).collect(),
             box_due: BTreeMap::new(),
+            runtime_due: BTreeMap::new(),
             box_wait: BTreeMap::new(),
             last_box_build: BTreeMap::new(),
             foreign: BTreeMap::new(),
@@ -737,6 +744,12 @@ impl Core {
                 at: sweep_due,
             });
             self.box_due.insert(p.name.clone(), at);
+            let runtime_due = at.saturating_add(self.check_interval);
+            self.runtime_due.insert(p.name.clone(), runtime_due);
+            actions.push(Action::SetTimer {
+                timer: Timer::RuntimeCheck(p.name.clone()),
+                at: runtime_due,
+            });
             self.last_box_build.remove(&p.name);
             // A Hold kept through a disable has already been recorded as begun.
             if self.box_held.insert(p.name.clone()) {
@@ -827,6 +840,8 @@ impl Core {
                 self.box_order = config.projects.iter().map(|p| p.name.clone()).collect();
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
+                self.runtime_due
+                    .retain(|name, _| self.projects.contains_key(name));
                 self.box_due
                     .retain(|name, _| self.projects.contains_key(name));
                 self.box_absent
@@ -1237,6 +1252,29 @@ impl Core {
                 timer: Timer::BoxBuild(_),
                 at,
             } => self.start_due_builds(at),
+            Event::TimerFired {
+                timer: Timer::RuntimeCheck(project),
+                at,
+            } => {
+                // The core cannot cancel a timer it set, so one from before a disable or a
+                // re-enable fires too; only one at or after the current due is
+                // answered, and answering moves the due on.
+                let due = self.runtime_due.get_mut(&project);
+                let Some(due) = due.filter(|due| !self.stopping && at >= **due) else {
+                    return Vec::new();
+                };
+                *due = at.saturating_add(self.check_interval);
+                let next = *due;
+                vec![
+                    Action::CheckRuntime {
+                        project: project.clone(),
+                    },
+                    Action::SetTimer {
+                        timer: Timer::RuntimeCheck(project),
+                        at: next,
+                    },
+                ]
+            }
             Event::TimerFired {
                 timer: Timer::Turn(child),
                 at,
