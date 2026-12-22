@@ -14,7 +14,7 @@ const USAGE: &str = "usage: katabatic --description <path>\n       \
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let (path, setting) = match args.as_slice() {
+    let (path, setting, handoff) = match args.as_slice() {
         [command, build, rest @ ..] if command == "apply" => match apply_flags(rest) {
             Some(setting) => {
                 return match apply(Path::new(build), setting.as_deref()) {
@@ -46,9 +46,26 @@ fn main() -> ExitCode {
         }
         [flag, path, command, rest @ ..] if flag == "--description" && command == "run" => {
             match rest {
-                [] => (PathBuf::from(path), None),
+                [] => (PathBuf::from(path), None, None),
                 [root_flag, root] if root_flag == "--state-root" => {
-                    (PathBuf::from(path), Some(PathBuf::from(root)))
+                    (PathBuf::from(path), Some(PathBuf::from(root)), None)
+                }
+                [root_flag, root, handoff_flag, fd, old]
+                    if root_flag == "--state-root" && handoff_flag == "--handoff" =>
+                {
+                    let Some(lock) = fd.to_str().and_then(|fd| fd.parse().ok()) else {
+                        eprintln!("{USAGE}");
+                        return ExitCode::from(2);
+                    };
+                    let handoff = program::Handoff {
+                        lock,
+                        old: PathBuf::from(old),
+                    };
+                    (
+                        PathBuf::from(path),
+                        Some(PathBuf::from(root)),
+                        Some(handoff),
+                    )
                 }
                 _ => {
                     eprintln!("{USAGE}");
@@ -61,7 +78,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(&path, setting.as_deref()) {
+    match run(&path, setting.as_deref(), handoff) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("katabatic: {message}");
@@ -101,7 +118,11 @@ fn check(path: &Path, state_root: &Path) -> ExitCode {
 
 /// Runs the build whose description is at `path` against the State root, once a build is Applied
 /// there. Nothing is locked or started before that is known.
-fn run(path: &Path, setting: Option<&Path>) -> Result<(), String> {
+fn run(
+    path: &Path,
+    setting: Option<&Path>,
+    handoff: Option<program::Handoff>,
+) -> Result<(), String> {
     let root = state_root::from_env(setting).map_err(|e| e.to_string())?;
     // A first run needs no preparation, so the root is made before looking for what is Applied.
     std::fs::create_dir_all(&root)
@@ -124,18 +145,23 @@ fn run(path: &Path, setting: Option<&Path>) -> Result<(), String> {
         )
     })?;
     if !belongs_to(path, &applied_build) {
-        let e = std::process::Command::new(applied_build.join("bin").join("katabatic"))
-            .arg("run")
-            .arg("--state-root")
-            .arg(&root)
-            .exec();
+        let mut command = std::process::Command::new(applied_build.join("bin").join("katabatic"));
+        command.arg("run").arg("--state-root").arg(&root);
+        // The lock is still open in this process, so the Applied build must receive the Handoff.
+        if let Some(handoff) = &handoff {
+            command
+                .arg("--handoff")
+                .arg(handoff.lock.to_string())
+                .arg(&handoff.old);
+        }
+        let e = command.exec();
         return Err(format!(
             "cannot start the Applied build at {}: {e}",
             applied_build.display()
         ));
     }
     let description = description::read(path).map_err(|e| e.to_string())?;
-    program::run(&description, root).map_err(|e| e.to_string())
+    program::run(&description, root, applied_build, handoff).map_err(|e| e.to_string())
 }
 
 /// Makes `build` the Applied build of the State root, once the build has vouched for itself.

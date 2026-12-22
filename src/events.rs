@@ -303,6 +303,15 @@ pub enum Event {
         /// The build the link names.
         applied: String,
     },
+    /// A program started by a Handoff: Katabatic was replaced by this build, in the same process.
+    Replaced {
+        /// The build that handed over.
+        old: String,
+        /// The build this program runs from.
+        new: String,
+        /// How many Children crossed the replacement.
+        children: u64,
+    },
 }
 
 /// Why a Project is held, written as the `cause` key followed by that cause's own fields.

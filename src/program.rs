@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::hash::BuildHasher;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -231,15 +232,35 @@ struct Build {
     spindrift_version: String,
 }
 
-/// Runs the program on `description` until it is asked to stop and its Children have ended.
-pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
+/// What a program that replaced itself passes to its successor, which runs in the same process.
+pub struct Handoff {
+    /// The descriptor of the State root lock, left open across the exec.
+    pub lock: RawFd,
+    /// The build that handed over.
+    pub old: PathBuf,
+}
+
+/// Runs the program on `description` until it is asked to stop and its Children have ended. A
+/// start without a `handoff` takes the State root lock and settles what a dead program left; one
+/// with it already holds the lock, and no Child is left. `build` is the build this program runs
+/// from, as `main` resolved and checked it: the Applied-build link is not read again for it, since
+/// it may have moved since.
+pub fn run(
+    description: &Description,
+    state_root: PathBuf,
+    build: PathBuf,
+    handoff: Option<Handoff>,
+) -> io::Result<()> {
     let state_root = std::path::absolute(&state_root).map_err(|e| {
         io::Error::new(
             e.kind(),
             format!("cannot make the state root {state_root:?} absolute: {e}"),
         )
     })?;
-    let _lock = lock::acquire(&state_root)?;
+    let lock = match &handoff {
+        Some(handoff) => lock::Lock::adopt(&state_root, handoff.lock)?,
+        None => lock::acquire(&state_root)?,
+    };
     let writer = Writer::new(&state_root, io::stdout())?;
     let origin = Instant::now();
     let (inputs, receiver) = mpsc::channel();
@@ -307,7 +328,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
             .collect(),
         held_on_route: HashMap::new(),
         asks: HashMap::new(),
-        build: running_build(&state_root),
+        build,
         replacing: None,
         state_root,
         spindrift_version: description.spindrift_version.clone(),
@@ -347,7 +368,18 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
             })
             .collect(),
     };
-    edge.settle_leftovers(settings.child_abort_wait);
+    match handoff {
+        Some(handoff) => {
+            let (old, new) = (&handoff.old, &edge.build);
+            edge.emit(&events::Event::Replaced {
+                old: old.to_string_lossy().into_owned(),
+                new: new.to_string_lossy().into_owned(),
+                // Until a program may replace itself with Children running, none cross.
+                children: 0,
+            });
+        }
+        None => edge.settle_leftovers(settings.child_abort_wait),
+    }
     watch_the_link(
         &edge.state_root,
         &edge.build,
@@ -389,6 +421,9 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
             }
         }
         edge.write_status(&core);
+        if edge.ready_to_replace(&core) {
+            return Err(edge.replace_itself(&lock));
+        }
         if edge.stopping && edge.live.is_empty() && edge.probes == 0 && edge.sweeps_running == 0 {
             break;
         }
@@ -605,6 +640,51 @@ impl Edge {
             applied: applied.to_string_lossy().into_owned(),
         });
         self.replacing = Some(applied);
+    }
+
+    /// Whether nothing of this build is left to wait for: no Child holds the starting turn or
+    /// lives, and no probe or sweep runs. Until Children may cross a replacement, all must end.
+    fn ready_to_replace(&self, core: &Core) -> bool {
+        self.replacing.is_some()
+            && !self.stopping
+            && core.starting_turn().is_none()
+            && self.live.is_empty()
+            && self.probes == 0
+            && self.sweeps_running == 0
+    }
+
+    /// Replaces this program, in the same process, with the one of the build the link names now
+    /// (the one it named when waiting began if it cannot be read), the lock held throughout.
+    /// Returns only the failure to do so.
+    fn replace_itself(&self, lock: &lock::Lock) -> io::Error {
+        let link = self.state_root.join(crate::state_root::APPLIED);
+        let build = link
+            .canonicalize()
+            .ok()
+            .or_else(|| self.replacing.clone())
+            .unwrap_or_default();
+        let failed = |e: io::Error| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "cannot replace the program with the build at {}: {e}",
+                    build.display()
+                ),
+            )
+        };
+        if let Err(e) = lock.keep_across_exec() {
+            return failed(e);
+        }
+        failed(
+            std::process::Command::new(build.join("bin").join("katabatic"))
+                .arg("run")
+                .arg("--state-root")
+                .arg(&self.state_root)
+                .arg("--handoff")
+                .arg(lock.descriptor().to_string())
+                .arg(&self.build)
+                .exec(),
+        )
     }
 
     /// A request to stop. The first has Children finish their issues, the second has them abort;
@@ -1742,22 +1822,6 @@ fn note_name(note: NoteClass) -> &'static str {
         NoteClass::BudgetExhausted => "budget-exhausted",
         NoteClass::LimitGiveUp => "limit-give-up",
     }
-}
-
-/// The build this program runs from: what the Applied-build link names, which `main` has already
-/// made sure is the build of the description it reads. Where the link cannot be resolved, the
-/// directory of this executable.
-fn running_build(state_root: &Path) -> PathBuf {
-    state_root
-        .join(crate::state_root::APPLIED)
-        .canonicalize()
-        .or_else(|_| {
-            let exe = std::env::current_exe()?.canonicalize()?;
-            exe.parent()
-                .map(Path::to_path_buf)
-                .ok_or_else(|| io::Error::other("the executable has no directory"))
-        })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
