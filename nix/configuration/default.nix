@@ -182,6 +182,15 @@ let
       resolved = builtins.seq runtime (
         builtins.addErrorContext "while reading the flake of Project '${name}'. ${waysThrough}" (
           let
+            # A `path:` input, a tarball and a dirty git tree have an outPath
+            # and no `rev` (a dirty tree has only `dirtyRev`), so the Pin is
+            # not a commit. A `rev` that is not a string is no commit either.
+            # Forced before anything else is read from the Consumer.
+            commit =
+              if builtins.isString (project.flake.rev or null) then
+                project.flake.rev
+              else
+                fail "projects.${name}.flake is not a commit: the input is not locked to a commit of the Consumer flake's repository, because it has no rev (for example a path: input, a tarball, or a git tree with uncommitted changes). Commit any work and refer to the repository, for example git+file: for one on the same disk.";
             outputs =
               project.flake.legacyPackages
                 or (fail "its flake has no legacyPackages output, so it does not export spindriftHarnessArguments and is not a spindrift Consumer.");
@@ -220,19 +229,22 @@ let
             rows = spindrift.lib.credentialNames args;
             mode = args.defaults.networkMode or envSchema.networkMode.default;
           in
-          if !builtins.isString mode then
-            fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
-          else
-            builtins.seq args (
-              builtins.deepSeq rows {
-                inherit
-                  driver
-                  args
-                  rows
-                  mode
-                  ;
-              }
-            )
+          builtins.seq commit (
+            if !builtins.isString mode then
+              fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
+            else
+              builtins.seq args (
+                builtins.deepSeq rows {
+                  inherit
+                    commit
+                    driver
+                    args
+                    rows
+                    mode
+                    ;
+                }
+              )
+          )
         )
       );
       inherit (resolved) driver;
@@ -251,7 +263,7 @@ let
         // {
           hostNixpkgs = nixpkgs;
           inherit runtime;
-          revision = project.flake.rev;
+          revision = resolved.commit;
           builderFallback = false;
         }
       );
@@ -344,7 +356,7 @@ let
         settings
         credentials
         ;
-      pin = project.flake.rev;
+      pin = resolved.commit;
       launcher = "${launcher}/bin/launcher";
     };
 
