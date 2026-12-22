@@ -8,6 +8,28 @@
   crate,
 }:
 let
+  # The pin's own version, read as spindrift's flake module reads it, so
+  # moving the pin moves every fixture with it.
+  pinnedVersion =
+    (builtins.fromJSON (builtins.readFile "${spindrift}/.release-please-manifest.json")).".";
+  # spindrift's series rule: same minor before 1.0, same major from 1.0.
+  preOne = pkgs.lib.versions.major pinnedVersion == "0";
+  seriesOf = if preOne then pkgs.lib.versions.majorMinor else pkgs.lib.versions.major;
+  bumpSeries =
+    delta:
+    let
+      part = pkgs.lib.toInt (
+        if preOne then pkgs.lib.versions.minor pinnedVersion else pkgs.lib.versions.major pinnedVersion
+      );
+    in
+    if preOne then "0.${toString (part + delta)}.0" else "${toString (part + delta)}.0.0";
+  olderSeriesVersion = bumpSeries (-1);
+  newerSeriesVersion = bumpSeries 1;
+  newerSeries = seriesOf newerSeriesVersion;
+  inSeriesNewerVersion = "${pkgs.lib.versions.majorMinor pinnedVersion}.${
+    toString (pkgs.lib.toInt (pkgs.lib.versions.patch pinnedVersion) + 1)
+  }";
+
   # `extra` is merged over the Consumer's spindrift options.
   mkDemoAtWith =
     rev: connectorData: extra:
@@ -117,7 +139,7 @@ let
       legacyPackages = consumer.legacyPackages // {
         ${system} = consumer.legacyPackages.${system} // {
           spindriftHarnessArguments = export // {
-            spindriftVersion = "0.40.1";
+            spindriftVersion = "${inSeriesNewerVersion}";
           };
         };
       };
@@ -785,7 +807,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
-              spindriftVersion = "0.39.0";
+              spindriftVersion = "${olderSeriesVersion}";
               defaultDriver = "claude";
               drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; };
             };
@@ -794,8 +816,8 @@ let
       '';
       expect = [
         "myproj"
-        "0.39.0"
-        "0.40.0"
+        "${olderSeriesVersion}"
+        "${pinnedVersion}"
         "older than Katabatic's"
         "update its spindrift"
         "fix the Consumer flake and move its Pin"
@@ -809,7 +831,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
-              spindriftVersion = "0.41.0";
+              spindriftVersion = "${newerSeriesVersion}";
               defaultDriver = "claude";
               drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; };
             };
@@ -818,11 +840,11 @@ let
       '';
       expect = [
         "myproj"
-        "0.41.0"
-        "0.40.0"
+        "${newerSeriesVersion}"
+        "${pinnedVersion}"
         "newer than Katabatic's"
         "Katabatic's side has to move"
-        "update Katabatic to one whose spindrift is in the 0.41 series"
+        "update Katabatic to one whose spindrift is in the ${newerSeries} series"
       ];
       once = [ "Ways through" ];
     };
@@ -836,7 +858,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
-              spindriftVersion = "0.40.1";
+              spindriftVersion = "${inSeriesNewerVersion}";
               defaultDriver = "claude";
               drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; noSuchSetting = true; };
             };
@@ -858,7 +880,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
-              spindriftVersion = "0.40.1";
+              spindriftVersion = "${inSeriesNewerVersion}";
               defaultDriver = "claude";
               drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; defaults.noSuchSetting = true; };
             };
@@ -917,7 +939,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
-              spindriftVersion = "0.40.0";
+              spindriftVersion = "${pinnedVersion}";
               defaultDriver = "claude";
               drivers.claude = throw "the driver is broken";
             };
@@ -944,7 +966,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
-              spindriftVersion = "0.40.0";
+              spindriftVersion = "${pinnedVersion}";
               defaultDriver = "claude";
               drivers.claude = { nixpkgs = nixpkgs.legacyPackages.${system}; driver = "nope"; };
             };
@@ -990,7 +1012,7 @@ let
           runtime = "bwrap";
           projects.good.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
-              spindriftVersion = "0.40.0";
+              spindriftVersion = "${pinnedVersion}";
               defaultDriver = "claude";
               drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; };
             };
@@ -1035,7 +1057,7 @@ let
           pool.size = 2;
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
-            legacyPackages.${system}.spindriftHarnessArguments = { spindriftVersion = "0.40.0"; drivers = { }; };
+            legacyPackages.${system}.spindriftHarnessArguments = { spindriftVersion = "${pinnedVersion}"; drivers = { }; };
           };
         }
       '';
@@ -1054,7 +1076,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
-              spindriftVersion = "0.40.0";
+              spindriftVersion = "${pinnedVersion}";
               defaultDriver = "claude";
               drivers = { };
             };
@@ -1081,7 +1103,7 @@ let
           projects.myproj = {
             flake = stubFlake // {
               legacyPackages.${system}.spindriftHarnessArguments = {
-                spindriftVersion = "0.40.0";
+                spindriftVersion = "${pinnedVersion}";
                 defaultDriver = "claude";
                 drivers = {
                   claude = throw "claude must not be read";
@@ -1113,7 +1135,7 @@ let
           projects.myproj = {
             flake = stubFlake // {
               legacyPackages.${system}.spindriftHarnessArguments = {
-                spindriftVersion = "0.40.0";
+                spindriftVersion = "${pinnedVersion}";
                 defaultDriver = "claude";
               };
             };
@@ -1138,7 +1160,7 @@ let
           runtime = "bwrap";
           projects.myproj.flake = stubFlake // {
             legacyPackages.${system}.spindriftHarnessArguments = {
-              spindriftVersion = "0.40.0";
+              spindriftVersion = "${pinnedVersion}";
               defaultDriver = "claude";
               drivers = [ ];
             };
@@ -2172,12 +2194,12 @@ in
       }
       ''
         d=$newer/description.json
-        jq -e '.projects.demo.consumerSpindriftVersion == "0.40.1"' "$d" >/dev/null || {
+        jq -e '.projects.demo.consumerSpindriftVersion == "${inSeriesNewerVersion}"' "$d" >/dev/null || {
           echo "description.json: the Project does not show its own spindrift version" >&2
           jq .projects.demo "$d" >&2
           exit 1
         }
-        jq -e '.projects.demo.spindriftVersion == "0.40.0" and .spindriftVersion == "0.40.0"' "$d" >/dev/null || {
+        jq -e '.projects.demo.spindriftVersion == "${pinnedVersion}" and .spindriftVersion == "${pinnedVersion}"' "$d" >/dev/null || {
           echo "description.json: Katabatic's spindrift version is missing or changed" >&2
           jq '{spindriftVersion, project: .projects.demo.spindriftVersion}' "$d" >&2
           exit 1
@@ -2481,7 +2503,7 @@ in
             projects.myproj = {
               flake = stubFlake // {
                 legacyPackages.${system}.spindriftHarnessArguments = {
-                  spindriftVersion = "0.40.0";
+                  spindriftVersion = "${pinnedVersion}";
                   defaultDriver = "${export.defaultDriver}";
                   drivers = {
                     ${pkgs.lib.concatMapStringsSep "\n" (
@@ -2528,7 +2550,7 @@ in
             runtime = "bwrap";
             projects.myproj.flake = stubFlake // {
               legacyPackages.${system}.spindriftHarnessArguments = {
-                spindriftVersion = "0.40.0";
+                spindriftVersion = "${pinnedVersion}";
                 defaultDriver = "claude";
                 drivers.claude = {
                   inherit nixpkgs;
@@ -2573,7 +2595,7 @@ in
               runtime = "podman";
               flake = stubFlake // {
                 legacyPackages.${system}.spindriftHarnessArguments = {
-                  spindriftVersion = "0.40.0";
+                  spindriftVersion = "${pinnedVersion}";
                   defaultDriver = "claude";
                   drivers.claude = {
                     inherit nixpkgs;
@@ -2632,7 +2654,7 @@ in
             runtime = "bwrap";
             projects.myproj.flake = stubFlake // {
               legacyPackages.${system}.spindriftHarnessArguments = {
-                spindriftVersion = "0.40.0";
+                spindriftVersion = "${pinnedVersion}";
                 defaultDriver = "claude";
                 drivers.claude = {
                   inherit nixpkgs;
@@ -2674,7 +2696,7 @@ in
             runtime = "bwrap";
             projects.myproj.flake = stubFlake // {
               legacyPackages.${system}.spindriftHarnessArguments = {
-                spindriftVersion = "0.40.0";
+                spindriftVersion = "${pinnedVersion}";
                 defaultDriver = "claude";
                 drivers.claude = {
                   inherit nixpkgs;
