@@ -417,16 +417,25 @@ fn due_after(source: &mut dyn Source, at: Duration, wait: Duration) -> Duration 
     at.saturating_add(lengthened(source, wait))
 }
 
-/// A wait made up to a quarter longer by a draw. Done in u128 nanoseconds so
-/// the arithmetic cannot overflow; saturates at `Duration::MAX`.
+/// A wait made up to a quarter longer by a draw.
 fn lengthened(source: &mut dyn Source, wait: Duration) -> Duration {
     let nanos = wait.as_nanos();
     let extra = nanos / 4 * u128::from(source.draw()) / u128::from(u32::MAX);
-    let total = nanos + extra;
-    let Ok(secs) = u64::try_from(total / 1_000_000_000) else {
+    from_nanos(nanos + extra)
+}
+
+/// A point within `span`, placed by a draw: none of it at the smallest, all of it at the largest.
+fn within(source: &mut dyn Source, span: Duration) -> Duration {
+    from_nanos(span.as_nanos() * u128::from(source.draw()) / u128::from(u32::MAX))
+}
+
+/// Wait arithmetic is done in u128 nanoseconds so it cannot overflow; saturates at
+/// `Duration::MAX`.
+fn from_nanos(nanos: u128) -> Duration {
+    let Ok(secs) = u64::try_from(nanos / 1_000_000_000) else {
         return Duration::MAX;
     };
-    Duration::new(secs, (total % 1_000_000_000) as u32)
+    Duration::new(secs, (nanos % 1_000_000_000) as u32)
 }
 
 pub struct Core {
@@ -512,7 +521,8 @@ impl Core {
                 continue;
             }
             // Readings taken before this enabling are stale.
-            let state = ProjectState {
+            let offset = within(&mut *self.source, self.base_interval);
+            let mut state = ProjectState {
                 has_pull_requests: p.has_pull_requests,
                 weight: p.weight.max(1),
                 read_at: at,
@@ -520,10 +530,20 @@ impl Core {
                 idle_ceiling: p.idle_ceiling,
                 ..ProjectState::default()
             };
+            // A zero draw probes at once.
+            if offset.is_zero() {
+                actions.push(Action::Probe {
+                    project: p.name.clone(),
+                });
+            } else {
+                let due = at.saturating_add(offset);
+                state.next_probe = Some(due);
+                actions.push(Action::SetTimer {
+                    timer: Timer::Probe(p.name.clone()),
+                    at: due,
+                });
+            }
             self.projects.insert(p.name.clone(), state);
-            actions.push(Action::Probe {
-                project: p.name.clone(),
-            });
         }
         actions
     }
