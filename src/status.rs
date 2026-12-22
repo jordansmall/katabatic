@@ -34,6 +34,13 @@ pub struct Katabatic {
     pub build: String,
     pub applied: Applied,
     pub replacement: Option<Replacement>,
+    /// `None` while log removal is disabled.
+    pub log_removal: Option<LogRemoval>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LogRemoval {
+    pub days: u64,
 }
 
 /// What the Applied-build link names, as the program last read it.

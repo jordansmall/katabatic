@@ -37,6 +37,9 @@
       },
       "build": "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-katabatic-1.4.2",
       "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98",
+      "logRemoval": {
+        "days": 14
+      },
       "replacement": {
         "state": "failed",
         "why": "Permission denied (os error 13)"

@@ -207,6 +207,8 @@ struct Edge {
     /// What the link was last read as naming, by the watcher or by `replace`.
     link_read: Arc<Mutex<LinkRead>>,
     spindrift_version: String,
+    /// The configured `logRemoval.days`, `None` while log removal is disabled.
+    log_removal_days: Option<u64>,
     pool_size: u64,
     /// Every configured Project, enabled or not, in name order.
     project_names: Vec<String>,
@@ -434,6 +436,7 @@ pub fn run(
         resuming: false,
         state_root,
         spindrift_version: description.spindrift_version.clone(),
+        log_removal_days: settings.log_removal_age.map(|age| age.as_secs() / 86_400),
         pool_size: description.pool_size,
         project_names: {
             let mut names: Vec<String> = description
@@ -2241,6 +2244,9 @@ impl Edge {
                 build: self.build.to_string_lossy().into_owned(),
                 applied,
                 replacement,
+                log_removal: self
+                    .log_removal_days
+                    .map(|days| status::LogRemoval { days }),
             },
             pool: status::Pool {
                 size: self.pool_size,
