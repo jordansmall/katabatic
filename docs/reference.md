@@ -728,20 +728,30 @@ any, holds the starting turn.
   sake. It fills one Child at a time, as each starting turn ends (see below).
   A Child's exit frees its Slot and fills it the same way, and so does a
   claim. A Project may start a Child when it is enabled, not Held, its latest
-  probe gave a reading, and Demand remains for a kind it may start now (see
-  below). A free Slot, with the starting turn free, goes to the Project that
-  may start a Child and has the lowest running Children divided by its Weight,
-  not only to the Project of the Child that ended. Every Project's Weight is 1
-  for now (declaring others is #100), so that is the fewest running Children.
+  probe gave a reading, it is under its Cap (see below), and Demand remains for
+  a kind it may start now (see below). A free Slot, with the starting turn
+  free, goes to the Project that may start a Child and has the lowest running
+  Children divided by its Weight, not only to the Project of the Child that
+  ended. A Project's Weight is `ProjectConfig.weight`, 1 unless given, so with
+  all at 1 that is the fewest running Children.
   Ties go to the oldest last start, a Project never started being oldest of
   all, then to name order; a Project disabled and enabled again keeps its
-  last start. A Project that gains Demand is first for the next
-  free Slot; nothing is reserved for it and no running Child is stopped. A
-  Project with no Demand takes no share, so the others use the whole Pool. The
+  last start. Weight is a share, not a reservation: nothing is reserved for a
+  Project that gains Demand and no running Child is stopped, so a heavier one
+  catches up only as Slots come free. A Project with no Demand takes no share,
+  so the others use the whole Pool. The
   choice ignores issue priority, kind and External blockers. Whole-program
   runs in `tests/program.rs` show two Projects with deep queues sharing a Pool
   of two with their starts alternating, and only one recover Child running at
   a time though the probe reports more recover Demand.
+- A Project's Cap is `ProjectConfig.cap`, none unless given. A Project with
+  as many running Children as its Cap starts none, however free the Pool is. A
+  Child counts against its Cap from the moment the core emits its `StartChild`
+  until it exits, before its claim included. A Cap of 0 is taken literally and
+  starts nothing. A new configuration (`Configured`) replaces the Cap in force;
+  a lowered one stops no Child, and the Project starts none until its running
+  Children are below it. A Project at its Cap takes no share, so the others
+  use the Slots it leaves.
 - In the Project being filled, the next Child is recover when recover Demand
   remains and no recover Child of the Project is running, otherwise research
   when research Demand remains and no research Child of the Project is running,
@@ -1232,9 +1242,14 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   intervals; at the defaults that is 6 events per 7 minutes.
 - `generated_sequences_never_break_a_rule_of_starting` checks generated
   sequences of events: running Children never exceed the Pool size, a lowered
-  Pool size starts nothing until running Children are below it, at most one
-  Child holds the starting turn, and no Child starts for a Project that is
-  Held, disabled or failing to probe. Cap is not built, so it is not checked.
+  Pool size starts nothing until running Children are below it, no Child starts
+  for a Project that already has as many running Children, unclaimed ones
+  included, as its Cap in force, so a lowered Cap starts nothing until its
+  Project is below it, at most one Child holds the starting turn, and no Child
+  starts for a Project that is Held, disabled or failing to probe. The
+  generator gives each Project no Cap or one from 0 to 3, changes them on
+  reconfiguration, and the test requires that it lowered a Cap under running
+  Children and started Children up to a Cap many times over.
 
 ### A Handoff
 
@@ -2413,7 +2428,7 @@ refuses a build that could not read it):
 - One still alive at the end, a leftover Child, keeps its record and the start
   goes on. It is handed to the scheduling core as a running Child, from its
   record's Project, kind, Slot and claim, so it holds its Slot and counts for
-  its Project against the Pool, the Project's share and (once Cap is built) its
+  its Project against the Pool, the Project's share and its
   Cap. It is never killed and is sent nothing beyond the two stop requests it
   has had. Its report pipe has no reader; its output still goes to its Child
   log. A Slot that two leftovers share stays with the first; the second is
