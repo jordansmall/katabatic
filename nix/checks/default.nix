@@ -3544,11 +3544,25 @@ in
             ];
           };
         }).packages.${system}.default;
+      # /bin/sh is the one host file the build sandbox provides, so these
+      # programs exist for `command -v` to accept.
+      atLocations =
+        (fixtures.mkConfigurationFlake {
+          inherit system;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+          hostSettings.runtimes.bwrap = {
+            program = "/bin/sh";
+            helperPrograms = [ "/bin/sh" ];
+          };
+        }).packages.${system}.default;
     in
     pkgs.runCommand "runner-programs-come-from-katabatic"
       {
         nativeBuildInputs = [ pkgs.jq ];
-        inherit configuration;
+        inherit configuration atLocations;
         inherit (pkgs) bubblewrap passt;
         inherit
           declared
@@ -3595,6 +3609,17 @@ in
           echo "the launcher's own search path holds a sh the declared list omits" >&2
           exit 1
         }
+        # A program given as a location is the one found on the launcher's
+        # search path.
+        path=$(launcherPath "$atLocations")
+        echo "$path"
+        for name in bwrap sh; do
+          found=$(findOn "$path" "$name")
+          [ "$(readlink "$found")" = /bin/sh ] || {
+            echo "the launcher would not run the $name at its location" >&2
+            exit 1
+          }
+        done
         touch $out
       '';
 
