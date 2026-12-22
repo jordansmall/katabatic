@@ -1029,14 +1029,25 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   is due at once. Nothing about readiness is persisted: every start, the one
   after each Apply included, Holds every enabled Project again.
 - At most `box_builds` builds run at once (0 is taken as 1), one per Project,
-  and a free place goes to the first due Project in configuration order. A
-  build takes no Slot and not the starting turn.
+  and a free place goes to the first due Project in this order: a Box not
+  ready whose last build did not fail, or not built since this start; then a
+  Project whose last build failed, once its retry wait is over; then a ready
+  Box whose routine rebuild is due. Within each group a Project with Demand
+  goes first, then configuration order. A build takes no Slot and not the
+  starting turn.
 - A build that passes ends the Hold, and the Demand the Project has is acted
   on at once, as when any Hold ends.
 - A build that fails or times out keeps the Hold and falls due one check
   interval after it ended, by a `Timer::BoxBuild` the core sets. The wait is
   flat; #98 lengthens it. Such a build counts toward no failure count,
   Backing off or probe interval.
+- A ready Box is built again each check interval after its last build ended,
+  so an image lost from the runtime or store paths collected are noticed
+  before a Child finds them missing. The Project is not Held while a routine
+  rebuild runs. One that passes changes nothing and writes no core event (the
+  program's `box-built` line is written for it as for any build); one that
+  fails Holds the Project for its Box and writes `BoxHeld` once, and is
+  retried as any failed build is.
 - A Project a new configuration disables is not built and loses its last
   build, but keeps its Box Hold, as any Hold is kept. Enabled again, it is
   built afresh and writes no second `BoxHeld`. A build still running for it
@@ -1050,8 +1061,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   lines are internal until the Published surfaces spec shapes them.
 - `Core::status` reports `last_box_build` (the latest build's `at`, `result`
   and `output`, whatever its result; `None` before one ends) and
-  `next_box_build` (when the next build falls due; `None` while one runs or
-  once one has passed).
+  `next_box_build` (when the next build falls due, after a pass as well as a
+  failure; `None` only while one runs).
 
 #### Foreign claims
 
