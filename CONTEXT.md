@@ -207,10 +207,10 @@ one).
 **Published surface**:
 Data Katabatic writes for readers outside its own process and promises to
 keep readable: its status file, its Events file, and the machine-readable
-forms of its status and comparison commands. Each carries its own schema
-integer and is pinned by a fixture Katabatic's own writer produces. Anything
-else Katabatic writes is internal, however readable, and what a Project's
-spindrift publishes stays spindrift's.
+forms of its status, comparison and disk commands. Each carries its own
+schema integer and is pinned by a fixture Katabatic's own writer produces.
+Anything else Katabatic writes is internal, however readable, and what a
+Project's spindrift publishes stays spindrift's.
 _Avoid_: API, output, per-project status.
 
 **Child log**:
