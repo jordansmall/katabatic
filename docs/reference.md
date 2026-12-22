@@ -1198,14 +1198,17 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   is sent, and what follows it, is the Lifecycle spec's. The program sends it
   when it begins waiting to replace itself (see The Applied build).
 - `Core::new(config, at, source, handed)` takes the Children a Handoff passes
-  over, each a `Handed`: its `ChildId` from the Katabatic it replaces, Project,
-  kind, Slot, whether it has `claimed`, and whether it is `waiting` (Waiting
-  out a limit). The program passes none.
+  over, each a `Handed`: its `ChildId`, Project, kind, Slot, whether it has
+  `claimed`, and whether it is `waiting` (Waiting out a limit). A start with a
+  Handoff passes none; a start without one passes each leftover Child (see The
+  start without a Handoff), with a fresh id, and a fresh Slot when another
+  leftover holds its own, since a dead Katabatic's ids and Slots can repeat.
 - A handed Child counts against the Pool and its Project's share from the
   start, and a handed recover or research Child keeps a second of its kind
   from starting for its Project. Its later claim, ending and exit are handled
   as any Child's: its exit frees its Slot and its ending counts towards its
-  Project's failures.
+  Project's failures. A leftover's end is told as a Child stopped on request
+  with no outcome, which counts neither way.
 - A handed Child that has not claimed counts as started and unclaimed against
   remaining Demand, but it does not hold the starting turn, and no turn timer
   is set for it. New Children get ids past the highest handed one.
@@ -1728,8 +1731,8 @@ forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
 | `report-line-undecodable` | `project`, `slot`, `child`, `line` | a Child's report line could not be decoded; `line` is clipped |
 | `turn-expired` | `project`, `slot`, `child` | a Child's turn bound expired |
 | `leftover-child-gone` | `project`, `slot`, `child`, `issue`? | at start, a Child an earlier Katabatic left a record of had already gone; its record is removed |
-| `leftover-child-asked-to-stop` | `project`, `slot`, `child`, `issue`? | at start, a Child an earlier Katabatic left running was asked to drain and then abort; nothing is started until it exits or the abort wait passes |
-| `leftover-child-ended` | `project`, `slot`, `child`, `issue`? | such a Child exited during the wait; its record is removed |
+| `leftover-child-asked-to-stop` | `project`, `slot`, `child`, `issue`? | at start, a Child an earlier Katabatic left running was asked to drain and then abort; nothing is started until it exits or the abort wait passes; one still alive then is counted as running until it is gone |
+| `leftover-child-ended` | `project`, `slot`, `child`, `issue`? | such a Child is gone: it exited during the wait, or, held as a leftover, its launcher was found gone, also while the program stops; its record is removed |
 | `held` | `project`, `cause` (`credentials`), `need`, `files` | a Project is Held for credentials |
 | `held` | `project`, `cause` (`foreign-claim`), `issues`, `history`, `stampedAt`? | a Project is Held for a Foreign claim |
 | `held` | `project`, `cause` (`box`) | a Project is Held for its Box; internal until the Published surfaces spec |
@@ -1940,8 +1943,9 @@ running one, once:
   would end it, then reaped, and its result is discarded: the core is not told
   of it. A later kind of launcher follows this rule.
 - Once no Child holds the starting turn, no Child runs (until #187, which lets
-  a Child cross) and nothing of the old build is in flight, it replaces itself
-  in the same process, with the same process id, with the `bin/katabatic` of
+  a Child cross), no leftover Child is held (see The start without a Handoff)
+  and nothing of the old build is in flight, it replaces itself in the same
+  process, with the same process id, with the `bin/katabatic` of
   the build the link names at that moment (not the one it named when the wait
   began), as the `--handoff` form above. The lock's descriptor alone is kept
   open across the exec. If the link cannot be read then, the build named when
@@ -2086,7 +2090,8 @@ of each running Child, for a later Katabatic to find.
   while a Child's record exists.
 - It is removed once the Child's end is handled, a Held end included. A Child
   that did not stop within the abort wait keeps its record, since it may still
-  be running.
+  be running; a leftover's is removed once its launcher is gone (see The start
+  without a Handoff).
 
 #### The start without a Handoff
 
@@ -2109,11 +2114,31 @@ refuses a build that could not read it):
 - It then waits up to `child.abortWait`, starting nothing, and ends early once
   every such launcher has exited. A launcher that exits in the wait has its
   record removed, with `leftover-child-ended`.
-- One still alive at the end keeps its record and the start goes on. What is
-  done with it next is not built (#184).
+- One still alive at the end, a leftover Child, keeps its record and the start
+  goes on. It is handed to the scheduling core as a running Child, from its
+  record's Project, kind, Slot and claim, so it holds its Slot and counts for
+  its Project against the Pool, the Project's share and (once Cap is built) its
+  Cap. It is never killed and is sent nothing beyond the two stop requests it
+  has had. Its report pipe has no reader; its output still goes to its Child
+  log. A Slot that two leftovers share stays with the first; the second is
+  given one past every record's.
+- A leftover is not the program's child, so its exit status cannot be
+  collected. Every `child.leftoverCheckInterval` the program looks whether its
+  launcher is gone (as in the first rule above). When it is, its record is
+  removed, `leftover-child-ended` is written, and the core is told that a
+  Child stopped on request ended, with no outcome: it counts neither for nor
+  against its Project's Backing off, and its Slot is free.
+- The program does not replace itself while a leftover is held (see The
+  Applied build); it does once the last is gone. Stopping does not wait for a
+  leftover and keeps its record, so the next start finds it and asks it to
+  abort again. One that ends while the program stops still loses its record
+  and gets `leftover-child-ended`.
 - A stop signal that arrives during the wait is handled once the wait ends.
 - A claim such a Child left stranded is taken up by a recover Child, through
-  the ordinary probe (see "Stranded claims"). A Child is not re-adopted.
+  the ordinary probe (see "Stranded claims"). A leftover is counted until it
+  is gone, but not re-adopted: nothing of its output or end is read.
+
+See [ADR 0007](adr/0007-a-leftover-child-is-counted-until-it-is-gone.md).
 
 #### The check command
 
