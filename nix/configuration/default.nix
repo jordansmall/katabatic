@@ -12,6 +12,7 @@ let
   inherit (pkgs) lib;
 
   evaluated = lib.evalModules {
+    specialArgs.katabaticPkgs = pkgs;
     modules = [
       ./options.nix
       { config = removeAttrs args [ "system" ]; }
@@ -29,6 +30,11 @@ let
     builtins.seq evaluated.config.runtime (
       builtins.deepSeq
         [
+          # drvPaths, not the packages: a deep walk of a package is not cheap.
+          # Reading them is what runs the options' type checks.
+          (map (p: p.drvPath) (
+            [ evaluated.config.runtimes.bwrap.program ] ++ evaluated.config.runtimes.bwrap.helperPrograms
+          ))
           evaluated.config.probe
           evaluated.config.backingOff
           evaluated.config.lateMergeSweep
@@ -91,20 +97,20 @@ let
       route = settings.ISSUE_ROUTE;
     };
 
-  # Must be the programs the launcher puts on PATH (`runtimeInputs` below).
+  # A directory holding only the package's main program, under that name: the
+  # package's own bin/ would put its other programs (dash's, coreutils') on the
+  # launcher's search path. These are what `runtimeInputs` below puts on PATH.
+  programDir =
+    pkg:
+    pkgs.runCommand "katabatic-program-${lib.strings.sanitizeDerivationName pkg.meta.mainProgram}" { }
+      ''
+        mkdir -p $out/bin
+        ln -s ${lib.getExe pkg} $out/bin/${lib.escapeShellArg pkg.meta.mainProgram}
+      '';
   # Executables, not directories.
-  runtimeProgram = "${pkgs.bubblewrap}/bin/bwrap";
-  # The launcher's pasta runs `sh` by bare name, and a Katabatic search path
-  # holds no shell. The directory holds only `sh`, so no other dash tool or
-  # coreutils lands on the launcher's search path.
-  shell = pkgs.runCommand "katabatic-sh" { } ''
-    mkdir -p $out/bin
-    ln -s ${pkgs.dash}/bin/dash $out/bin/sh
-  '';
-  helperPrograms = [
-    "${pkgs.passt}/bin/pasta"
-    "${shell}/bin/sh"
-  ];
+  programPath = pkg: "${programDir pkg}/bin/${pkg.meta.mainProgram}";
+  runtimeProgram = programPath config.runtimes.bwrap.program;
+  helperPrograms = map programPath config.runtimes.bwrap.helperPrograms;
 
   # One sentence for every Project failure, so an operator always gets the
   # same ways through without reading Katabatic's source.
@@ -167,11 +173,9 @@ let
       # PATH, so a host's own `bwrap` would otherwise run unconfined.
       launcher = pkgs.writeShellApplication {
         name = "launcher";
-        runtimeInputs = [
-          pkgs.bubblewrap
-          pkgs.passt
-          shell
-        ];
+        runtimeInputs = map programDir (
+          [ config.runtimes.bwrap.program ] ++ config.runtimes.bwrap.helperPrograms
+        );
         text = ''
           exec ${harness.spindrift}/bin/spindrift "$@"
         '';

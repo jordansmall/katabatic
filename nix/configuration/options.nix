@@ -1,6 +1,6 @@
 # The Configuration's options, declared once so a NixOS or home-manager
 # wrapper can import this module and reuse them.
-{ lib, ... }:
+{ lib, katabaticPkgs, ... }:
 let
   # A flake input as it arrives locked: an attrset with a store path. The
   # builder reads `rev` and the outputs itself.
@@ -8,6 +8,34 @@ let
     name = "flake";
     description = "a flake input (an attribute set with an outPath and a rev, the Pin)";
     check = x: builtins.isAttrs x && x ? outPath;
+  };
+
+  # `lib.addMetaAttrs` goes through `overrideAttrs`, which would rebuild the
+  # package; this changes only the attribute set.
+  withMainProgram =
+    name: pkg:
+    pkg
+    // {
+      meta = (pkg.meta or { }) // {
+        mainProgram = name;
+      };
+    };
+
+  # `lib.types.package` also takes a store-path string, which has no
+  # `meta.mainProgram` to name the program by.
+  program = lib.mkOptionType {
+    name = "program";
+    description = "a package with `meta.mainProgram` set";
+    check = lib.isDerivation;
+    merge =
+      loc: defs:
+      let
+        pkg = lib.mergeOneOption loc defs;
+      in
+      if pkg.meta.mainProgram or null == null then
+        throw "The option `${lib.showOption loc}` is the package '${pkg.name}', which has no `meta.mainProgram`, so Katabatic cannot tell which of its programs to run. Set `meta.mainProgram` on it (for example with `lib.addMetaAttrs { mainProgram = \"...\"; }`)."
+      else
+        pkg;
   };
 
   # The timing and limit settings are whole positive numbers, so zero,
@@ -70,6 +98,35 @@ in
     runtime = lib.mkOption {
       type = lib.types.enum [ "bwrap" ];
       description = "The Box runtime every Project's harness is built for.";
+    };
+
+    runtimes.bwrap = {
+      program = lib.mkOption {
+        type = program;
+        default = katabaticPkgs.bubblewrap;
+        defaultText = lib.literalExpression "pkgs.bubblewrap";
+        description = "The package whose main program is the `bwrap` every launcher runs.";
+      };
+      helperPrograms = lib.mkOption {
+        type = lib.types.listOf program;
+        # The launcher's pasta runs `sh` by bare name, and a Katabatic search
+        # path holds no shell. spindrift also runs pasta by that name, which
+        # passt's own main program (`passt`) is not.
+        default = [
+          (withMainProgram "pasta" katabaticPkgs.passt)
+          (withMainProgram "sh" (
+            katabaticPkgs.runCommand "katabatic-sh" { } ''
+              mkdir -p $out/bin
+              ln -s ${katabaticPkgs.dash}/bin/dash $out/bin/sh
+            ''
+          ))
+        ];
+        defaultText = lib.literalExpression "[ pasta (from pkgs.passt) sh (from pkgs.dash) ]";
+        description = ''
+          The packages whose main programs a launcher's `bwrap` needs by bare
+          name, in search-path order. A declared list replaces the default.
+        '';
+      };
     };
 
     # Required: with the host's own git configuration hidden from launchers,

@@ -52,8 +52,8 @@
       "driver": "claude",
       "enabled": true,
       "helperPrograms": [
-        "/nix/store/00000000000000000000000000000000-passt-2026_07_16.090d739/bin/pasta",
-        "/nix/store/00000000000000000000000000000000-katabatic-sh/bin/sh"
+        "/nix/store/00000000000000000000000000000000-katabatic-program-pasta/bin/pasta",
+        "/nix/store/00000000000000000000000000000000-katabatic-program-sh/bin/sh"
       ],
       "issueTracker": {
         "name": "github",
@@ -63,7 +63,7 @@
       "launcher": "/nix/store/00000000000000000000000000000000-launcher/bin/launcher",
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "runtime": "bwrap",
-      "runtimeProgram": "/nix/store/00000000000000000000000000000000-bubblewrap-0.13.1/bin/bwrap",
+      "runtimeProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap",
       "settings": {
         "AUTO_FORMAT": "",
         "AUTO_LINT": "",

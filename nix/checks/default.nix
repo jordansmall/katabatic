@@ -682,9 +682,25 @@ in
         check '.projects.demo.runtime == "bwrap"'
         check '.projects.demo.enabled == true'
         check '.projects.demo.spindriftVersion == "'"$spindriftVersion"'"'
-        check '.projects.demo.runtimeProgram == "'"$bubblewrap"'/bin/bwrap"'
         check '.projects.demo.helperPrograms | length == 2'
-        check '.projects.demo.helperPrograms[0] == "'"$passt"'/bin/pasta"'
+        # Each program is alone in its directory, under its own name, and is
+        # Katabatic's own build.
+        program=$(jq -r .projects.demo.runtimeProgram "$d")
+        pasta=$(jq -r '.projects.demo.helperPrograms[0]' "$d")
+        for p in "$program" "$pasta"; do
+          [ "$(ls "$(dirname "$p")")" = "$(basename "$p")" ] || {
+            echo "description.json: '$p' is not alone in its directory" >&2
+            exit 1
+          }
+        done
+        [ "$(basename "$program")" = bwrap ] && [ "$(readlink -f "$program")" = "$(readlink -f "$bubblewrap/bin/bwrap")" ] || {
+          echo "description.json: the runtime program '$program' is not Katabatic's bwrap" >&2
+          exit 1
+        }
+        [ "$(basename "$pasta")" = pasta ] && [ "$(readlink -f "$pasta")" = "$(readlink -f "$passt/bin/pasta")" ] || {
+          echo "description.json: the first helper '$pasta' is not Katabatic's pasta" >&2
+          exit 1
+        }
         # The launcher's pasta runs `sh` by bare name, so the shell is a helper
         # too, alone in its directory so nothing else lands on the search path.
         sh=$(jq -r '.projects.demo.helperPrograms[] | select(endswith("/bin/sh"))' "$d")
@@ -709,6 +725,59 @@ in
         check '.projects.demo | has("credentialNames") | not'
         launcher=$(jq -r .projects.demo.launcher "$d")
         [ -x "$launcher" ] || { echo "launcher $launcher is not an executable" >&2; exit 1; }
+        touch $out
+      '';
+
+  # A declared helper list replaces the default one, so the default pasta and
+  # shell are absent; each program reaches the description under its own name.
+  declared-programs-in-description =
+    let
+      customBwrap = pkgs.writeShellScriptBin "custom-bwrap" "exit 0";
+      customHelper = pkgs.writeShellScriptBin "custom-helper" "exit 0";
+      declared =
+        (fixtures.mkConfigurationFlake {
+          inherit system;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+          hostSettings.runtimes.bwrap = {
+            program = customBwrap;
+            helperPrograms = [ customHelper ];
+          };
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "declared-programs-in-description"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit declared customBwrap customHelper;
+      }
+      ''
+        d=$declared/description.json
+        jq -e '.projects.demo.helperPrograms | length == 1' "$d" >/dev/null || {
+          echo "description.json: expected exactly the declared helper" >&2
+          jq .projects.demo.helperPrograms "$d" >&2
+          exit 1
+        }
+        program=$(jq -r .projects.demo.runtimeProgram "$d")
+        helper=$(jq -r '.projects.demo.helperPrograms[0]' "$d")
+        # Each program is alone in its directory, under its own name.
+        [ "$(basename "$program")" = custom-bwrap ] && [ "$(ls "$(dirname "$program")")" = custom-bwrap ] || {
+          echo "the bwrap program '$program' is not alone in its directory" >&2
+          exit 1
+        }
+        [ "$(basename "$helper")" = custom-helper ] && [ "$(ls "$(dirname "$helper")")" = custom-helper ] || {
+          echo "the helper '$helper' is not alone in its directory" >&2
+          exit 1
+        }
+        [ "$(readlink -f "$program")" = "$customBwrap/bin/custom-bwrap" ] || {
+          echo "the bwrap program is not the declared one" >&2
+          exit 1
+        }
+        [ "$(readlink -f "$helper")" = "$customHelper/bin/custom-helper" ] || {
+          echo "the helper is not the declared one" >&2
+          exit 1
+        }
         touch $out
       '';
 
@@ -1195,11 +1264,11 @@ in
         PROBE
         seen=$(env PATH="$PWD/hostile:$PATH" BASH_ENV="$PWD/probe.sh" "$configuration/projects/demo/launcher")
         echo "$seen"
-        [ "$(echo "$seen" | sed -n 's/^bwrap=//p')" = "$bubblewrap/bin/bwrap" ] || {
+        [ "$(readlink -f "$(echo "$seen" | sed -n 's/^bwrap=//p')")" = "$(readlink -f "$bubblewrap/bin/bwrap")" ] || {
           echo "the launcher would run a bwrap that is not Katabatic's" >&2
           exit 1
         }
-        [ "$(echo "$seen" | sed -n 's/^pasta=//p')" = "$passt/bin/pasta" ] || {
+        [ "$(readlink -f "$(echo "$seen" | sed -n 's/^pasta=//p')")" = "$(readlink -f "$passt/bin/pasta")" ] || {
           echo "the launcher would run a pasta that is not Katabatic's" >&2
           exit 1
         }
