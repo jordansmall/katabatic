@@ -932,7 +932,8 @@ any, holds the starting turn.
   the wait from that failure, at the doubled length. The core sets a
   `SetTimer` for `Timer::Trial(project)` at the end of the wait, lengthened
   (see Lengthened waits), and the
-  status's `next_trial` shows when the next Trial Child may start.
+  status's `next_trial` shows when the next Trial Child may start (the status
+  file's `backingOff.nextTrial`).
 - The Trial Child: when the wait is over, the core starts exactly one Child
   for the Project, research or work by the usual kind order, and never
   recover. It takes a Slot by the ordinary sharing rule, with no priority.
@@ -1274,8 +1275,6 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - A credentials-Held Project and a probe that would not spawn are asked again
   by the program's edge after one probe base interval, with no backoff and
   not lengthened; the core retries neither.
-- The shape of the `backing-off` and `backing-off-ended` events is internal
-  until the Published surfaces spec.
 
 ## The Configuration flake
 
@@ -1924,11 +1923,11 @@ made absolute when the program starts, as for the Events file.
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`; sorted by `child` |
 | `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
-| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `sweepFailing`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
+| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
-  `enabled: false`, `held: []`, `probeFailed: false`, `sweepFailing: false`, `running: 0`, `demand: {}`
-  and a `null` `pin` and `spindriftVersion`. A directory under
+  `enabled: false`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `backingOff: null`, `running: 0`,
+  `demand: {}` and a `null` `pin` and `spindriftVersion`. A directory under
   `<state root>/projects/` that matches no Project is not listed.
 - `held` lists the Holds in the core's order, each in the shape of the `held`
   event's cause and fields: `credentials` with `need` and `files` (names and
@@ -1960,9 +1959,17 @@ made absolute when the program starts, as for the Events file.
   undecodable) until the next answer, the same period as `probe-failed` to
   `probe-recovered`. A rate-limit refusal or a credentials Hold neither sets
   nor clears it.
+- `probeIntervalSeconds` is the probe interval in force, in whole seconds: the
+  gap the latest probe reading timed, or the base interval since a reset. It
+  is `null` while the Project is disabled. A probe already set may still fall
+  due on an older, shorter gap, or at a rate-limit reset past it.
 - `sweepFailing` is true from a failed late-merge sweep (a non-zero exit, a time out,
   missing credentials, or a launcher that would not start) until the next sweep
   succeeds. It is never a Hold. `katabatic status` shows it as `failing to sweep`.
+- `backingOff` is `null` unless the Project is Backing off (see Backing off),
+  else `{failures, nextTrial}`: `failures` is the count of consecutive failed
+  Children, and `nextTrial` is when the next Trial Child may start (RFC 3339
+  UTC to the second), `null` while the Trial Child runs.
 - `externalBlockers` lists the work issues the Project's latest reading holds
   on an External blocker, in the shape of the `external-blockers-changed`
   event's `issues`, `project?` rule included; `[]` before the first reading
