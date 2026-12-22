@@ -1360,6 +1360,7 @@ impl Edge {
         for (record, released) in crossed {
             let kind = kind_from_name(&record.kind);
             let claim = released.claim.as_ref().map(|c| c.at);
+            let waiting = released.waiting;
             let launch = Child {
                 slot: record.slot,
                 kind: launch_kind(kind),
@@ -1380,7 +1381,7 @@ impl Edge {
                 kind,
                 slot: record.slot as usize,
                 claimed: claim.is_some(),
-                waiting: false,
+                waiting,
             });
             let started = stop
                 .start()
@@ -2536,6 +2537,7 @@ fn handed(survivors: &[(PathBuf, child_record::Record)]) -> Vec<Handed> {
                 kind: kind_from_name(&record.kind),
                 slot,
                 claimed: record.claimed,
+                // A leftover is only asked to stop, never supervised, so no `WaitEnded` would follow.
                 waiting: false,
             }
         })
