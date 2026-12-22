@@ -374,20 +374,34 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// `path` is the build's `description.json`; the build is its directory.
-pub fn read(path: &Path) -> Result<Description, Error> {
+fn build_dir(path: &Path) -> PathBuf {
     // A bare filename has an empty parent, which would leave the error naming no build.
-    let build = match path.parent() {
+    match path.parent() {
         Some(dir) if dir.as_os_str().is_empty() => PathBuf::from("."),
         Some(dir) => dir.to_path_buf(),
         None => path.to_path_buf(),
-    };
+    }
+}
+
+/// `path` is the build's `description.json`; the build is its directory.
+pub fn read(path: &Path) -> Result<Description, Error> {
+    match fs::read(path) {
+        Ok(bytes) => parse(path, &bytes),
+        Err(e) => Err(Error {
+            build: build_dir(path),
+            cause: Cause::Io(e),
+        }),
+    }
+}
+
+/// Validates the `bytes` of the `description.json` at `path`, which only names the build in errors.
+pub fn parse(path: &Path, bytes: &[u8]) -> Result<Description, Error> {
+    let build = build_dir(path);
     let fail = |cause| Error {
         build: build.clone(),
         cause,
     };
-    let bytes = fs::read(path).map_err(|e| fail(Cause::Io(e)))?;
-    let raw: Raw = serde_json::from_slice(&bytes).map_err(|e| fail(Cause::Json(e)))?;
+    let raw: Raw = serde_json::from_slice(bytes).map_err(|e| fail(Cause::Json(e)))?;
     let mut raw_projects = BTreeMap::new();
     for (name, value) in raw.projects {
         if launch::bad_project_name(&name) {
