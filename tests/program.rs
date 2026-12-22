@@ -255,6 +255,8 @@ struct Build {
     probe: Option<serde_json::Value>,
     /// Every dispatch Child runs with this environment, in place of claiming and waiting.
     dispatch: Option<serde_json::Value>,
+    /// The recover Child runs with this environment, in place of claiming and holding.
+    recover: Option<serde_json::Value>,
     /// The Project's name, in place of `demo`.
     project: &'static str,
     /// The Secrets file's contents and mode, in place of one without `DEMO_TOKEN` at 0600.
@@ -310,6 +312,7 @@ impl Default for Build {
             gate_first_probe: false,
             probe: None,
             dispatch: None,
+            recover: None,
             project: "demo",
             secrets: None,
             secrets_path: SecretsPath::File,
@@ -366,6 +369,15 @@ impl Build {
             json!([child])
         };
         let dispatch = self.dispatch.as_ref().map_or(dispatch, |env| json!([env]));
+        let recover = self.recover.clone().unwrap_or_else(|| {
+            json!({
+                "STAND_IN_RECORD": root.join("recover-record.json"),
+                "STAND_IN_REPORT": format!("{claim}\n"),
+                "STAND_IN_WAIT_FOR": root.join("recover-gate"),
+                "STAND_IN_REPORT_AFTER": format!("{recover_claim}\n"),
+                "STAND_IN_HANG": "1",
+            })
+        });
         let (demand_runs, dispatch) = if self.claim_during_probe {
             let taken = demand.replace(r#""work":{"ready":1}"#, r#""work":{"ready":0}"#);
             (
@@ -399,13 +411,7 @@ impl Build {
             "runs": {
                 "demand": demand_runs,
                 "research": [child],
-                "recover": [{
-                    "STAND_IN_RECORD": root.join("recover-record.json"),
-                    "STAND_IN_REPORT": format!("{claim}\n"),
-                    "STAND_IN_WAIT_FOR": root.join("recover-gate"),
-                    "STAND_IN_REPORT_AFTER": format!("{recover_claim}\n"),
-                    "STAND_IN_HANG": "1",
-                }],
+                "recover": [recover],
                 "dispatch": dispatch,
             },
         });
@@ -1569,7 +1575,7 @@ fn a_child_that_claims_and_settles_has_an_end_event_with_its_issue_outcome_and_l
 fn a_recover_settle_names_the_recover_outcome() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete","outcome":"landed"}"#;
-    let run = Build {
+    let mut run = Build {
         pool: 1,
         work_demand: 1,
         dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
@@ -1580,6 +1586,31 @@ fn a_recover_settle_names_the_recover_outcome() {
     let ended = &run.wait_for_event("child-ended")[0];
     assert_eq!(ended["recover"], "landed", "{ended:?}");
     assert_eq!(ended["outcome"], "complete", "{ended:?}");
+    // The settle's outcome is read for any Child, but only a recover Child's is an outcome.
+    // Stopped first, so a recover-outcome written just after `child-ended` would be in the file.
+    run.signal_program("TERM");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    let written = run.events_named("recover-outcome");
+    assert!(written.is_empty(), "{written:?}");
+}
+
+#[test]
+fn a_recover_child_that_settles_has_its_recover_outcome_written() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"recover"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete","outcome":"landed"}"#;
+    let run = Build {
+        pool: 1,
+        recover_demand: 1,
+        recover: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
+        ..Build::default()
+    }
+    .start("recover-outcome");
+
+    let outcome = &run.wait_for_event("recover-outcome")[0];
+    assert_eq!(outcome["project"], "demo", "{outcome:?}");
+    assert_eq!(outcome["issue"], "1", "{outcome:?}");
+    assert_eq!(outcome["outcome"], "landed", "{outcome:?}");
 }
 
 fn end_after_settle_note(name: &str, note: &str) -> Value {
