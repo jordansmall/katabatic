@@ -3444,11 +3444,33 @@ fn a_childs_exit_leaves_another_projects_probe_interval_unchanged() {
 }
 
 fn failed_probe(project: &str, at: Duration) -> Event {
+    refused_probe(project, at, None)
+}
+
+fn refused_probe(project: &str, at: Duration, reset: Option<Duration>) -> Event {
     Event::ProbeFailed {
         project: project.to_string(),
         at,
         seen: at,
+        reset,
     }
+}
+
+#[test]
+fn a_refused_probe_with_a_reset_time_puts_the_next_probe_at_that_time() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(failed_probe("alpha", secs(0)));
+    core.handle(failed_probe("alpha", secs(60)));
+
+    let actions = core.handle(refused_probe("alpha", secs(180), Some(secs(4180))));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(4180)));
+    assert_eq!(status.probe_interval, Some(secs(240)));
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(4180),
+    }));
 }
 
 #[test]
@@ -3613,4 +3635,58 @@ fn a_new_configuration_leaves_a_failing_project_failing_and_without_demand() {
     assert_eq!(status.probe_interval, before.probe_interval);
     assert_eq!(status.next_probe, before.next_probe);
     assert_eq!(starts(&actions), vec![]);
+}
+
+#[test]
+fn a_new_configuration_does_not_pull_in_a_rate_limit_wait() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(refused_probe("alpha", secs(0), Some(secs(3600))));
+
+    let actions = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(70),
+    });
+
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(3600)));
+    assert!(!actions.iter().any(|a| matches!(
+        a,
+        Action::SetTimer {
+            timer: Timer::Probe(_),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_refused_probe_with_no_reset_time_is_a_failed_reading() {
+    let (mut refused, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut failed, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    for at in [0, 60] {
+        failed.handle(failed_probe("alpha", secs(at)));
+        refused.handle(refused_probe("alpha", secs(at), None));
+    }
+
+    assert_eq!(refused.status("alpha"), failed.status("alpha"));
+    assert_eq!(refused.status("alpha").unwrap().next_probe, Some(secs(180)));
+}
+
+#[test]
+fn a_refused_probe_whose_reset_time_is_not_after_the_refusal_waits_the_failure_interval() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    for (at, reset, due) in [(100, 100, 160), (160, 90, 280)] {
+        core.handle(refused_probe("alpha", secs(at), Some(secs(reset))));
+        assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(due)));
+    }
+}
+
+#[test]
+fn a_refused_probe_with_a_reset_beyond_the_ceiling_still_waits_for_the_reset() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    core.handle(refused_probe("alpha", secs(0), Some(secs(3600))));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(3600)));
+    assert_eq!(status.probe_interval, Some(secs(60)));
 }
