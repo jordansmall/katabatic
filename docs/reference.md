@@ -2213,11 +2213,17 @@ them all. Every Nix file must also be free of statix and deadnix findings
 `flake-check` job.
 
 The job runs `nix flake check` on x86_64-linux, which builds the checks, and
-then `nix flake check --all-systems --no-build`, which evaluates the outputs
-of every declared system without building them. A change that stops
-aarch64-linux or aarch64-darwin outputs from evaluating therefore fails the
-pull request, though only x86_64-linux is built. The second command also runs
-locally, but only in a store where the x86_64-linux checks have been built,
-since `--no-build` does not put the crate source the Configuration reads into
-the store. On aarch64-darwin a plain `nix flake check` builds no checks, so it
-does not do this.
+then evaluates, without building, the packages, apps, dev shells and formatter
+of aarch64-linux and aarch64-darwin with `nix/eval-other-systems.nix`. A change
+that stops any of those from evaluating fails the pull request, though only
+x86_64-linux is built. The aarch64-linux checks are not evaluated, so a check
+broken only on aarch64-linux does not fail the job; the checks are defined only
+on Linux, and the darwin rules of the Configuration have their own checks on
+x86_64-linux. The Home Manager module and the Configuration library are not
+per-system, so the x86_64-linux checks exercise them. As with `nix flake
+check`, the contents of `legacyPackages` are not evaluated. The same
+evaluation runs locally from the repository root and needs no prior build:
+
+```sh
+nix eval --json --impure --expr 'import ./nix/eval-other-systems.nix (builtins.getFlake (toString ./.))' > /dev/null
+```
