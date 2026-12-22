@@ -1302,6 +1302,53 @@ fn a_demand_changed_event_is_written_only_when_a_reading_differs_from_the_last()
 }
 
 #[test]
+fn an_external_blockers_changed_event_is_written_only_when_the_held_list_differs_from_the_last() {
+    let reading = |held: &str| {
+        let answer = format!(
+            r#"{{"v":1,"kinds":{{"work":{{"ready":1,"held":{held}}},"research":{{"ready":0}},"recover":{{"ready":0}}}},"error":null}}"#
+        );
+        json!({ "STAND_IN_STDOUT": format!("{answer}\n") })
+    };
+    let one = r#"[{"issue":"7","blocker":"other/repo#5","state":"open"}]"#;
+    let two = r#"[{"issue":"7","blocker":"other/repo#5","state":"open"},{"issue":"8","blocker":"other/repo#6","state":"unreadable","error":"tracker said no"}]"#;
+    let mut run = Build {
+        probe_runs: Some(json!([
+            reading("[]"),
+            reading(one),
+            reading(one),
+            reading(two),
+            reading("[]"),
+            reading("[]")
+        ])),
+        ..Build::default()
+    }
+    .start("blockers-gated");
+
+    // The sixth probe repeats the fifth reading, so nothing more is due after it.
+    run.wait_for("a sixth probe", |log| count(log, "start demand") >= 6);
+    let events = run.events_named("external-blockers-changed");
+    let issues: Vec<&serde_json::Value> = events
+        .iter()
+        .map(|e| {
+            assert_eq!(e["project"], "demo", "{e:?}");
+            &e["issues"]
+        })
+        .collect();
+    assert_eq!(
+        issues,
+        [
+            &json!([{"issue":"7","blocker":"other/repo#5","state":"open"}]),
+            &json!([
+                {"issue":"7","blocker":"other/repo#5","state":"open"},
+                {"issue":"8","blocker":"other/repo#6","state":"unreadable","error":"tracker said no"}
+            ]),
+            &json!([]),
+        ],
+        "{events:?}"
+    );
+}
+
+#[test]
 fn a_probe_that_fails_is_reported_with_its_cause_and_the_output_it_kept() {
     let run = Build {
         probe: Some(json!({ "STAND_IN_STDOUT": "no counts here\n", "STAND_IN_EXIT": "3" })),
