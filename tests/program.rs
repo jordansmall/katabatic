@@ -301,6 +301,8 @@ struct Build {
     probe_runs: Option<serde_json::Value>,
     /// Every dispatch Child runs with this environment, in place of claiming and waiting.
     dispatch: Option<serde_json::Value>,
+    /// The dispatch Children run with these environments in turn, the last for every Child after.
+    dispatch_runs: Option<serde_json::Value>,
     /// The recover Child runs with this environment, in place of claiming and holding.
     recover: Option<serde_json::Value>,
     /// The Project's name, in place of `demo`.
@@ -335,6 +337,9 @@ struct Build {
     backing_off_ceiling: Option<u64>,
     /// The host's `backingOff.threshold`, in place of 4.
     backing_off_threshold: Option<u64>,
+    /// The host's `backingOff.firstWait` in seconds, in place of 301. A Trial Child starts that
+    /// long after the failure, lengthened by up to a quarter.
+    backing_off_first_wait: Option<u64>,
     /// No build is Applied: the State root's link is left out.
     nothing_applied: bool,
     /// The link names this build (laid down by `lay_down`) in place of the one being started.
@@ -381,6 +386,7 @@ impl Default for Build {
             probe: None,
             probe_runs: None,
             dispatch: None,
+            dispatch_runs: None,
             recover: None,
             project: "demo",
             secrets: None,
@@ -395,6 +401,7 @@ impl Default for Build {
             switchable_probe: false,
             backing_off_ceiling: None,
             backing_off_threshold: None,
+            backing_off_first_wait: None,
             nothing_applied: false,
             applied: None,
             env: Vec::new(),
@@ -487,6 +494,7 @@ impl Build {
             json!([child])
         };
         let dispatch = self.dispatch.as_ref().map_or(dispatch, |env| json!([env]));
+        let dispatch = self.dispatch_runs.clone().unwrap_or(dispatch);
         let recover = self.recover.clone().unwrap_or_else(|| {
             json!({
                 "STAND_IN_RECORD": root.join("recover-record.json"),
@@ -605,7 +613,7 @@ impl Build {
         let program = launcher.to_str().unwrap();
         let mut description = json!({
             "host": {
-                "backingOff": { "ceiling": self.backing_off_ceiling.unwrap_or(3601), "firstWait": 301, "threshold": self.backing_off_threshold.unwrap_or(4) },
+                "backingOff": { "ceiling": self.backing_off_ceiling.unwrap_or(3601), "firstWait": self.backing_off_first_wait.unwrap_or(301), "threshold": self.backing_off_threshold.unwrap_or(4) },
                 "boxBuild": { "concurrency": 3, "timeLimit": 7201 },
                 "checkInterval": 303,
                 "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
@@ -3268,4 +3276,69 @@ fn a_project_whose_children_keep_failing_starts_no_more_at_the_threshold() {
     run.wait_for("four Children started", |log| started(log).count() >= 4);
     thread::sleep(Duration::from_secs(1));
     assert_eq!(started(&run.log()).count(), 4);
+}
+
+#[test]
+fn a_failing_project_backs_off_gets_one_trial_child_and_shares_again_once_it_completes() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let run = Build {
+        work_demand: 1,
+        backing_off_threshold: Some(2),
+        backing_off_first_wait: Some(3),
+        dispatch_runs: Some(json!([
+            { "STAND_IN_EXIT": "1" },
+            { "STAND_IN_EXIT": "1" },
+            { "STAND_IN_REPORT": format!("{claim}\n{settled}\n") },
+        ])),
+        second_project: Some("other"),
+        // The other Project's Children never end and it adds one per probe.
+        pool: 16,
+        ..Build::default()
+    }
+    .start("backing-off");
+    let demo_starts = |run: &Run| {
+        run.events_named("child-started")
+            .iter()
+            .filter(|e| e["project"] == "demo")
+            .count()
+    };
+
+    let began = run.wait_for_event("backing-off");
+    let observed = Instant::now();
+    assert_eq!(began[0]["project"], "demo", "{began:?}");
+    let other_then = count(&run.log_of("other-log"), "start dispatch");
+
+    // The Trial is due at least the first wait after the second failure, which came before the
+    // event was seen.
+    thread::sleep(Duration::from_millis(2500).saturating_sub(observed.elapsed()));
+    assert_eq!(demo_starts(&run), 2, "{:?}", run.events());
+    assert!(
+        count(&run.log_of("other-log"), "start dispatch") > other_then,
+        "the other Project started nothing while demo backed off: {:?}",
+        run.log_of("other-log")
+    );
+
+    let ended = run.wait_for_event("backing-off-ended");
+    assert_eq!(ended[0]["project"], "demo", "{ended:?}");
+    let before_end = run
+        .events()
+        .iter()
+        .take_while(|e| e["event"] != "backing-off-ended")
+        .filter(|e| e["event"] == "child-started" && e["project"] == "demo")
+        .count();
+    assert_eq!(before_end, 3, "{:?}", run.events());
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while demo_starts(&run) < 4 {
+        assert!(
+            Instant::now() < deadline,
+            "no ordinary start after the Trial: {:?}",
+            run.events()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    for name in ["backing-off", "backing-off-ended"] {
+        assert_eq!(run.events_named(name).len(), 1, "{name}");
+    }
 }
