@@ -247,6 +247,20 @@ let
     pkg: programPath (if builtins.isString pkg then baseNameOf pkg else pkg.meta.mainProgram) pkg
   ) config.runtimes.bwrap.helperPrograms;
   nixProgram = programPath "nix" config.nixProgram;
+  # The location the operator gave for each program given as one, keyed by the
+  # search-path entry it reaches, so status can show where it is. The key is an
+  # attribute name, which cannot carry the store path's context; the same path
+  # is in the description as a value, which does.
+  locationsOf =
+    given: paths:
+    lib.listToAttrs (
+      lib.concatLists (
+        lib.zipListsWith (
+          g: path:
+          lib.optional (builtins.isString g) (lib.nameValuePair (builtins.unsafeDiscardStringContext path) g)
+        ) given paths
+      )
+    );
 
   # One sentence for every Project failure, so an operator always gets the
   # same ways through without reading Katabatic's source.
@@ -698,6 +712,7 @@ let
       inherit (config) dashboard;
       gitConfig = "${gitConfig}";
       inherit nixProgram;
+      programLocations = locationsOf [ config.nixProgram ] [ nixProgram ];
       inherit (config)
         runtime
         extraVars
@@ -742,6 +757,9 @@ let
           inherit (config.projects.${name}) awakeWindow;
           probeIdleCeiling = config.projects.${name}.probe.idleCeiling;
           inherit spindriftVersion runtimeProgram helperPrograms;
+          programLocations = locationsOf (
+            [ config.runtimes.bwrap.program ] ++ config.runtimes.bwrap.helperPrograms
+          ) ([ runtimeProgram ] ++ helperPrograms);
         }
         // lib.optionalAttrs (config.projects.${name}.secretsFile != null) {
           inherit (config.projects.${name}) secretsFile;
