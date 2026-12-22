@@ -627,7 +627,7 @@ such test.
 ## The scheduling core
 
 `src/schedule.rs` decides when to probe a Project and when to start a Child.
-It is a pure state machine: `Core::new(config, at, source)` and
+It is a pure state machine: `Core::new(config, at, source, handed)` and
 `Core::handle(event)` return a list of actions. It never waits, starts a
 process, reads a clock or draws a random number (see Lengthened waits);
 every event carries its own time, a `Duration` since an origin the edge
@@ -651,7 +651,7 @@ any, holds the starting turn.
 - Events in: `Configured`, `Reading` (a Project's Demand and, per kind, its
   in-progress issues), `ChildStarted`, `ChildClaimed`, `ChildNotStarted`,
   `ChildFoundNothing`, `ChildEnding`, `ChildEnded`, `RecoverSettled`,
-  `TimerFired`, `Held` and `HoldEnded`.
+  `TimerFired`, `Held`, `HoldEnded` and `StopStarting` (see A Handoff).
 - Actions out: `Probe`, `SetTimer` (for a probe, a turn or a Trial Child),
   `StartChild` (with its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
   `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
@@ -1047,9 +1047,35 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - The starting turn's bound is a bound on one Child, not a repeated wait, and
   is not lengthened.
 
+### A Handoff
+
+- `Event::StopStarting` tells the core to start nothing new. From then no
+  Child starts, however many Slots are free and however much Demand remains,
+  and nothing clears it. The Child holding the starting turn still keeps it
+  until it claims, exits or its bound expires, and `Core::starting_turn()`
+  reads `None` once no Child holds it. Probes go on as before. When the event
+  is sent, and what follows it, is the Lifecycle spec's; the program never
+  sends it yet.
+- `Core::new(config, at, source, handed)` takes the Children a Handoff passes
+  over, each a `Handed`: its `ChildId` from the Katabatic it replaces, Project,
+  kind, Slot, whether it has `claimed`, and whether it is `waiting` (Waiting
+  out a limit). The program passes none.
+- A handed Child counts against the Pool and its Project's share from the
+  start, and a handed recover or research Child keeps a second of its kind
+  from starting for its Project. Its later claim, ending and exit are handled
+  as any Child's: its exit frees its Slot and its ending counts towards its
+  Project's failures.
+- A handed Child that has not claimed counts as started and unclaimed against
+  remaining Demand, but it does not hold the starting turn, and no turn timer
+  is set for it. New Children get ids past the highest handed one.
+- Nothing else crosses: failure counts, Backing off and probe intervals all
+  begin fresh, and a Project's first probe is spread as at any start.
+
 ### Not yet built
 
 - Nothing is persisted; the core's state is rebuilt at every start.
+- A handed Child's `waiting` is taken in but nothing acts on it until the
+  limited Model account Hold is built.
 - Nothing damps the share across Projects: it follows running Children at
   once.
 - A credentials-Held Project and a probe that would not spawn are asked again
