@@ -1194,7 +1194,8 @@ impl Edge {
             Record::ForeignClaimHeld { .. }
             | Record::ForeignClaimsChanged { .. }
             | Record::ForeignClaimEnded { .. }
-            | Record::BackingOff { .. } => {}
+            | Record::BackingOff { .. }
+            | Record::BackingOffEnded { .. } => {}
             Record::RecoverOutcome {
                 project,
                 issue,
