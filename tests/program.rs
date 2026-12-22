@@ -4001,3 +4001,68 @@ fn the_program_waits_for_a_sweep_still_running_when_it_is_asked_to_stop() {
     fs::write(run.root.join("sweep-gate"), "").unwrap();
     assert!(run.wait_for_exit(Duration::from_secs(10)).success());
 }
+
+/// Makes the one Child record under the State root unreadable to any build's reader without
+/// naming a field: every number in it becomes a string, and its `project` stays.
+fn make_the_record_unreadable(state_root: &Path) {
+    let dir = state_root.join("children");
+    let files: Vec<PathBuf> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let mut record: Value = serde_json::from_slice(&fs::read(&files[0]).unwrap()).unwrap();
+    for field in record.as_object_mut().unwrap().values_mut() {
+        if field.is_number() {
+            *field = Value::String(field.to_string());
+        }
+    }
+    fs::write(&files[0], record.to_string()).unwrap();
+}
+
+#[test]
+fn apply_refuses_a_build_while_a_record_is_unreadable_naming_its_child_and_project_and_changes_nothing()
+ {
+    let applied = Build {
+        pool: 1,
+        work_demand: 1,
+        ..Build::default()
+    }
+    .lay_down("unreadable-record-applied");
+    let _guard = AppliedBuild(applied.clone());
+    let state_root = scratch_dir("unreadable-record-state");
+    apply(&state_root, &applied);
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(state_root.clone()),
+        applied: Some(applied.clone()),
+        ..Build::default()
+    }
+    .start("unreadable-record-run");
+    let claimed = run.wait_for_event("child-claimed");
+    let child = claimed[0]["child"].to_string();
+    let project = claimed[0]["project"].as_str().unwrap().to_owned();
+    make_the_record_unreadable(&state_root);
+    let next = Build::default().lay_down("unreadable-record-next");
+
+    let output = apply_for_real(&state_root, &next);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("Child {child} of Project {project}")),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_link(state_root.join(katabatic::state_root::APPLIED)).unwrap(),
+        applied
+    );
+    assert!(run.program.try_wait().unwrap().is_none());
+    let log = run.log();
+    assert_eq!(count(&log, "signal"), 0, "{log:?}");
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
