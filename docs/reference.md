@@ -797,7 +797,22 @@ the flake of Project '<name>'. Ways through: fix the Consumer flake and move
 its Pin, put the Pin back, or disable the Project.` printed once.
 The cases are:
 
-- a flake with no `legacyPackages.<system>.spindriftHarnessArguments` export;
+- a flake with no `legacyPackages.<system>.spindriftHarnessArguments` export,
+  or an export with no `spindriftVersion`, which fail as `its spindrift is too
+  old to be managed (<what>); update its spindrift.` A flake with no
+  `legacyPackages` output at all says it is not a spindrift Consumer or does
+  not export `spindriftHarnessArguments`;
+- an export whose `spindriftVersion` is outside Katabatic's spindrift's
+  breaking series, which is the same minor before 1.0 and the same major after.
+  Both versions are named. An older one says the Consumer side has to move
+  (`update its spindrift to the <series> series`), a newer one that Katabatic's
+  side has to (`update Katabatic to one whose spindrift is in the <series>
+  series`). A version newer than Katabatic's within the series builds;
+- a driver argument that Katabatic's spindrift `mkHarness` does not take,
+  which names `drivers.<driver>.<key>` and Katabatic's spindrift version. An
+  unknown key inside `defaults` is refused by `mkHarness` itself
+  (`mkHarness: unknown defaults key(s): ...`), as is a key spindrift has
+  removed (`mkHarness: defaults.<key>: <message>`), inside the same context;
 - an export whose `drivers` is missing or not an attribute set, that has no
   `defaultDriver`, or that lacks that driver in `drivers`;
 - a `projects.<name>.driver` naming a Driver the export does not declare in
@@ -946,7 +961,8 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.runtimeProgram`     | the entry of the declared bwrap program's directory, which the launcher puts on `PATH` |
 | `projects.<name>.helperPrograms`     | the entries of the declared helper programs' directories it puts there, in order (`pasta`, `sh` by default) |
 | `projects.<name>.launcher`           | the store path of the launcher                 |
-| `projects.<name>.spindriftVersion`   | the same version as the top-level field        |
+| `projects.<name>.spindriftVersion`   | the same version as the top-level field: the spindrift that built the Project's harness, which is Katabatic's |
+| `projects.<name>.consumerSpindriftVersion` | the `spindriftVersion` of the Consumer flake's export, which is in Katabatic's series and may be newer than the field above |
 | `projects.<name>.settings`           | the harness's resolved settings, read from its own run input rather than derived again; secret-marked settings are withheld |
 | `projects.<name>.issueTracker`       | `name`, the tracker the harness uses; `scope`, its Tracker scope, derived with spindrift's own rule; `route`, the harness's Issue route |
 | `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per credential of the Driver the Project runs with its alternatives kept together, one one-name rule for each of its env files and merges, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
@@ -1273,7 +1289,16 @@ changes (`consumer-not-a-commit-dirty-git`) or a `rev` that is not a string
 (`consumer-not-a-commit-null-rev`). An input at a commit builds with that
 commit as the Pin, which `configuration-builds` asserts of the description's
 `projects.demo.pin`. Moving one Project's Pin changes that Project's Pin in the
-description and no other's (`pin-moves-with-its-own-commit`). Every Nix file in
+description and no other's (`pin-moves-with-its-own-commit`). A Consumer
+flake with no export (`consumer-without-export`) or an export with no
+`spindriftVersion` (`consumer-export-without-version`) fails as too old to be
+managed, one outside the series fails naming the side that has to move, whether
+older (`consumer-spindrift-older-series`) or newer
+(`consumer-spindrift-newer-series`), and one newer within the series builds,
+with its version in `consumerSpindriftVersion`
+(`newer-spindrift-in-series-builds`). A driver argument or a `defaults` key
+that Katabatic's spindrift does not take fails (`consumer-unknown-setting`,
+`consumer-unknown-default-setting`). Every Nix file in
 the repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
 them all. Every Nix file must also be free of statix and deadnix findings
 (`nix-lint`). CI runs the whole flake check on every pull request as the
