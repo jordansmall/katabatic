@@ -903,6 +903,23 @@ in
         "evaluation succeeded; expected it to fail"
         "stand-in stderr"
       ];
+  # A passing rejection check leaves nothing in the build log: the message it
+  # matched belongs there only when a match fails.
+  rejection-pass-is-quiet =
+    let
+      passing = capture (evalFails {
+        name = "rejection-pass-is-quiet-subject";
+        configuration = rejectedConfiguration;
+        expect = [ "pool.size" ];
+      });
+    in
+    pkgs.runCommand "rejection-pass-is-quiet" { inherit passing; } ''
+      [ "$(cat $passing/status)" = 0 ] || { echo "passing check failed" >&2; cat "$passing/log" >&2; exit 1; }
+      for text in pool.size error:; do
+        ! grep -qF -- "$text" "$passing/log" || { echo "passing check logged: $text" >&2; cat "$passing/log" >&2; exit 1; }
+      done
+      touch $out
+    '';
   # The stand-in keeps the repeat count off Nix's own message layout; the
   # message is concatenated so the source excerpt Nix prints does not repeat it.
   rejection-failure-reports-repeated-text =
@@ -921,6 +938,17 @@ in
       [
         "message mentions twice 2 times, expected once"
         "twice twice"
+      ];
+  rejection-failure-reports-absent-once-text =
+    failureLogHolds "rejection-failure-reports-absent-once-text"
+      {
+        configuration = rejectedConfiguration;
+        expect = [ "pool.size" ];
+        once = [ "text the message cannot contain" ];
+      }
+      [
+        "message mentions text the message cannot contain 0 times, expected once"
+        "pool.size"
       ];
 
   configuration-builds =
