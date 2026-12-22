@@ -3,6 +3,7 @@
 # package: the module has to evaluate without either in reach.
 {
   self,
+  nixpkgs,
   pkgs,
   home-manager,
 }:
@@ -17,6 +18,26 @@ let
           home = {
             username = "operator";
             homeDirectory = "/home/operator";
+            stateVersion = "25.11";
+          };
+          services.katabatic.enable = true;
+        }
+        extra
+      ];
+    };
+
+  # A macOS configuration. Its plist cannot be built on a Linux runner, so the
+  # checks read attributes at eval time and run the agent's arguments here.
+  homeForDarwin =
+    extra:
+    home-manager.lib.homeManagerConfiguration {
+      pkgs = nixpkgs.legacyPackages.aarch64-darwin;
+      modules = [
+        self.homeModules.default
+        {
+          home = {
+            username = "operator";
+            homeDirectory = "/Users/operator";
             stateVersion = "25.11";
           };
           services.katabatic.enable = true;
@@ -92,6 +113,63 @@ let
     "^Environment=" # the program reads nothing the supervisor sets
     "^ExecStart=\"?/nix/store"
   ];
+
+  # Runs the launchd agent's ProgramArguments as launchd would (one process,
+  # waited on), with and without a fake Applied build, and checks what it did.
+  # The agent's plist is darwin-only, but /bin/sh runs its arguments here.
+  launchdAgentCheck =
+    { name, root }:
+    let
+      agent =
+        (homeForDarwin {
+          services.katabatic.stateRoot = root;
+        }).config.launchd.agents.katabatic;
+      args = map builtins.unsafeDiscardStringContext agent.config.ProgramArguments;
+    in
+    pkgs.runCommand "home-manager-launchd-agent-${name}" { } ''
+      status=0
+      fail() { echo "FAIL ${name}: $1"; status=1; }
+      ${pkgs.lib.optionalString (!agent.enable) ''fail "the agent is not enabled"''}
+      ${pkgs.lib.optionalString (pkgs.lib.any (a: pkgs.lib.hasInfix "/nix/store" a) args) ''
+        fail "ProgramArguments name a store path"
+      ''}
+      ${pkgs.lib.optionalString
+        (!pkgs.lib.any (pkgs.lib.hasInfix ''exec "$1/applied/bin/katabatic"'') args)
+        ''
+          # Some shells exec a lone last command on their own, so the pid check
+          # below cannot tell; the script itself has to say it.
+          fail "the script must exec Katabatic through the link"
+        ''
+      }
+
+      root=${pkgs.lib.escapeShellArg root}
+      build=$(mktemp -d)
+      mkdir -p "$root" "$build/bin"
+      rm -f "$root/applied"
+      cat > "$build/bin/katabatic" <<'FAKE'
+      #!${pkgs.runtimeShell}
+      echo "$$" > "$(dirname "$0")/pid"
+      for a in "$@"; do printf '%s\n' "$a"; done > "$(dirname "$0")/argv"
+      FAKE
+      chmod +x "$build/bin/katabatic"
+
+      ${pkgs.lib.escapeShellArgs args} && code=0 || code=$?
+      [ "$code" -eq 0 ] || fail "without the Applied-build link, the agent must exit 0, not $code"
+      [ ! -e "$build/bin/pid" ] || fail "without the Applied-build link, the agent ran Katabatic"
+
+      ln -s "$build" "$root/applied"
+      ${pkgs.lib.escapeShellArgs args} &
+      launched=$!
+      wait "$launched" || fail "with the link, the agent exited non-zero"
+      printf '%s\n' run --state-root "$root" > "$build/want"
+      cmp -s "$build/want" "$build/bin/argv" || fail "Katabatic must be run as: run --state-root <root>"
+      [ "$(cat "$build/bin/pid" 2>/dev/null)" = "$launched" ] \
+        || fail "Katabatic must replace the launched process, so a stop signal reaches it alone"
+
+      [ "$status" -eq 0 ] || exit 1
+      touch $out
+    '';
+
 in
 {
   home-manager-default-state-root = unitCheck {
@@ -148,6 +226,34 @@ in
           "/srv/a\rb"
         ]
       }
+      [ "$status" -eq 0 ] || exit 1
+      touch $out
+    '';
+
+  home-manager-launchd-agent-runs-through-link = launchdAgentCheck {
+    name = "runs-through-link";
+    root = "/tmp/katabatic-check/state";
+  };
+
+  home-manager-launchd-agent-state-root-with-space = launchdAgentCheck {
+    name = "state-root-with-space";
+    root = "/tmp/katabatic-check/it's 100% a state root";
+  };
+
+  # Each platform gets its own supervisor and not the other's.
+  home-manager-launchd-agent-only-on-darwin =
+    let
+      linux = (homeFor { }).config;
+      darwin = (homeForDarwin { }).config;
+    in
+    pkgs.runCommand "home-manager-launchd-agent-only-on-darwin" { } ''
+      status=0
+      ${pkgs.lib.optionalString (linux.launchd.agents ? katabatic) ''
+        echo "FAIL launchd-agent-only-on-darwin: a Linux home defines a launchd agent"; status=1
+      ''}
+      ${pkgs.lib.optionalString (darwin.systemd.user.services ? katabatic) ''
+        echo "FAIL launchd-agent-only-on-darwin: a macOS home defines a systemd unit"; status=1
+      ''}
       [ "$status" -eq 0 ] || exit 1
       touch $out
     '';

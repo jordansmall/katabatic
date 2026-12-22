@@ -75,5 +75,19 @@ in
       };
       Install.WantedBy = [ "default.target" ];
     };
+
+    launchd.agents.katabatic = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+      enable = true;
+      config.ProgramArguments = [
+        "/bin/sh"
+        "-c"
+        # The State root is argv, never script text, so it needs no quoting. `exec`
+        # makes Katabatic the launched process, so launchd's stop signal reaches it
+        # and not a shell. A clean exit without the link is not restarted.
+        ''[ -e "$1/applied" ] || exit 0; exec "$1/applied/bin/katabatic" run --state-root "$1"''
+        "katabatic"
+        cfg.stateRoot
+      ];
+    };
   };
 }

@@ -4177,5 +4177,12 @@ in
       )
     );
 }
-// import ./home-manager.nix { inherit self pkgs home-manager; }
+// import ./home-manager.nix {
+  inherit
+    self
+    nixpkgs
+    pkgs
+    home-manager
+    ;
+}
 // builtins.mapAttrs (name: case: evalFails ({ inherit name; } // case)) failures
