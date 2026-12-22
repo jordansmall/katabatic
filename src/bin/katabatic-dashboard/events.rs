@@ -2,12 +2,15 @@
 //! ignores the rest, so a writer that adds a field or an event kind does not break it.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 use crate::logs;
 use crate::pages::escape;
+use crate::status::{self, Reading};
 
 /// How many of the most recent lines the page shows.
 const LIMIT: usize = 200;
@@ -161,6 +164,8 @@ struct ChildFacts {
     issue: Option<String>,
     pr_url: Option<String>,
     child_log: Option<String>,
+    /// The `at` of the newest event of this Child that names the Child log.
+    child_log_at: Option<String>,
     pass_logs: Vec<String>,
 }
 
@@ -199,6 +204,9 @@ fn child_facts(state_root: &Path, project: &str, child: &str, started: &str) -> 
         if matches!(kind, "child-started" | "child-ended") && facts.child_log.is_none() {
             facts.child_log = text(&event, "childLog").map(str::to_string);
         }
+        if facts.child_log.is_some() && text(&event, "childLog") == facts.child_log.as_deref() {
+            facts.child_log_at = text(&event, "at").map(str::to_string);
+        }
         if matches!(kind, "box-started" | "child-ended") {
             for path in pass_logs(&event) {
                 if !facts.pass_logs.iter().any(|known| known == path) {
@@ -231,7 +239,18 @@ pub fn render_child(
         None => "none".into(),
     };
     let shown = |value: &Option<String>| value.as_deref().map_or("none".into(), escape);
-    let log_link = |path: &str| {
+    let removal_days = match status::read(state_root) {
+        Reading::Decoded(status) => status.katabatic.log_removal.map(|removal| removal.days),
+        _ => None,
+    };
+    let log_link = |path: &str, removable_at: Option<&str>| {
+        if matches!(fs::metadata(path), Err(error) if error.kind() == ErrorKind::NotFound) {
+            let pruned = removal_days
+                .zip(removable_at)
+                .is_some_and(|(days, at)| older_than(at, days));
+            let word = if pruned { "pruned" } else { "missing" };
+            return format!("{} <span class=\"{word}\">{word}</span>", escape(path));
+        }
         format!(
             "<a href=\"{}\">{}</a>",
             escape(&logs::url(path)),
@@ -241,7 +260,11 @@ pub fn render_child(
     let passes = if facts.pass_logs.is_empty() {
         "none".into()
     } else {
-        let links: Vec<String> = facts.pass_logs.iter().map(|path| log_link(path)).collect();
+        let links: Vec<String> = facts
+            .pass_logs
+            .iter()
+            .map(|path| log_link(path, None))
+            .collect();
         links.join("<br>")
     };
     Some(format!(
@@ -254,7 +277,13 @@ pub fn render_child(
         escape(started),
         shown(&facts.note),
         shown(&facts.issue),
-        facts.child_log.as_deref().map_or("none".into(), log_link),
+        facts
+            .child_log
+            .as_deref()
+            .map_or("none".into(), |path| log_link(
+                path,
+                facts.child_log_at.as_deref()
+            )),
     ))
 }
 
@@ -344,4 +373,52 @@ pub fn named_logs(state_root: &Path) -> Vec<String> {
         paths.extend(pass_logs(&event).into_iter().map(str::to_string));
     }
     paths
+}
+
+/// Whether `at`, in the writer's `YYYY-MM-DDTHH:MM:SSZ` form, is more than `days` days before
+/// now. A time that does not parse, or lies in the future, is not old.
+fn older_than(at: &str, days: u64) -> bool {
+    let Some(then) = unix_seconds(at) else {
+        return false;
+    };
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return false;
+    };
+    let age = i128::from(now.as_secs()) - i128::from(then);
+    age > i128::from(days) * 86_400
+}
+
+fn unix_seconds(at: &str) -> Option<i64> {
+    let bytes = at.as_bytes();
+    let shape = b"dddd-dd-ddTdd:dd:ddZ";
+    if bytes.len() != shape.len()
+        || !bytes.iter().zip(shape).all(|(byte, want)| {
+            if *want == b'd' {
+                byte.is_ascii_digit()
+            } else {
+                byte == want
+            }
+        })
+    {
+        return None;
+    }
+    let number = |from: usize, to: usize| at[from..to].parse::<i64>().ok();
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    // Days from civil, counting March as the first month so the leap day ends the year.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
