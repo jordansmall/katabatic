@@ -1755,3 +1755,272 @@ fn a_new_core_has_no_foreign_claim_hold_and_starts_on_its_first_reading_with_non
     assert!(!status.held.contains(&"foreign-claim".to_string()));
     assert_eq!(status.foreign_claims, vec![]);
 }
+
+fn untraced_reading(
+    project: &str,
+    at: Duration,
+    seen: Duration,
+    work: usize,
+    issues: &[&str],
+) -> Event {
+    Event::Reading {
+        project: project.to_string(),
+        at,
+        seen,
+        demand: Demand { research: 0, work },
+        in_progress: BTreeMap::from([(Kind::Work, untraced(issues))]),
+    }
+}
+
+#[test]
+fn a_reading_taken_while_a_child_was_started_and_unclaimed_keeps_its_counts_but_not_its_lists() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+
+    let actions = core.handle(untraced_reading("alpha", secs(5), secs(3), 2, &["7"]));
+
+    assert_eq!(records(&actions), vec![]);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(status.foreign_claims, vec![]);
+    // Its Demand of 2 was taken: the first claim frees the turn for a start.
+    let claimed = core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(6),
+    });
+    assert_eq!(starts(&claimed).len(), 1);
+}
+
+/// A Core whose Child was started at 10s and has not yet claimed.
+fn with_child_started_at_ten() -> (Core, ChildId) {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading_seen(
+        "alpha",
+        secs(10),
+        secs(1),
+        Demand {
+            research: 0,
+            work: 1,
+        },
+    )))[0];
+    (core, child)
+}
+
+fn assert_not_held_and_untouched(core: &Core, actions: &[Action]) {
+    assert_eq!(records(actions), vec![]);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(status.foreign_claims, vec![]);
+}
+
+#[test]
+fn a_reading_that_began_before_the_child_started_loses_its_lists() {
+    let (mut core, _) = with_child_started_at_ten();
+
+    let actions = core.handle(untraced_reading("alpha", secs(12), secs(5), 1, &["7"]));
+
+    assert_not_held_and_untouched(&core, &actions);
+}
+
+#[test]
+fn a_reading_that_ended_after_the_child_claimed_loses_its_lists() {
+    let (mut core, child) = with_child_started_at_ten();
+    core.handle(Event::ChildClaimed {
+        child,
+        at: secs(12),
+    });
+
+    let actions = core.handle(untraced_reading("alpha", secs(14), secs(11), 1, &["7"]));
+
+    assert_not_held_and_untouched(&core, &actions);
+}
+
+#[test]
+fn a_reading_that_overlapped_a_child_that_exited_without_claiming_loses_its_lists() {
+    let (mut core, child) = with_child_started_at_ten();
+    core.handle(Event::ChildEnded {
+        child,
+        at: secs(12),
+    });
+
+    let actions = core.handle(untraced_reading("alpha", secs(14), secs(11), 0, &["7"]));
+
+    assert_not_held_and_untouched(&core, &actions);
+}
+
+#[test]
+fn a_child_whose_turn_expired_unclaimed_keeps_discarding_lists_until_it_claims() {
+    let (mut core, child) = with_child_started_at_ten();
+    core.handle(turn_timer(child, 130));
+
+    let first = core.handle(untraced_reading("alpha", secs(140), secs(135), 1, &["7"]));
+    let second = core.handle(untraced_reading("alpha", secs(200), secs(190), 1, &["7"]));
+    assert_not_held_and_untouched(&core, &first);
+    assert_not_held_and_untouched(&core, &second);
+
+    core.handle(Event::ChildClaimed {
+        child,
+        at: secs(210),
+    });
+    let after = core.handle(untraced_reading("alpha", secs(230), secs(220), 1, &["7"]));
+    assert_eq!(records(&after).len(), 1);
+    assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
+}
+
+#[test]
+fn a_reading_wholly_before_a_child_started_is_used_in_full() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+
+    // The Child its own fill starts does not discard it.
+    let actions = core.handle(untraced_reading("alpha", secs(2), secs(1), 1, &["7"]));
+
+    assert_eq!(records(&actions).len(), 1);
+    assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
+}
+
+#[test]
+fn a_reading_delivered_late_that_was_answered_before_a_child_started_is_used_in_full() {
+    let (mut core, _) = with_child_started_at_ten();
+
+    let actions = core.handle(untraced_reading("alpha", secs(9), secs(5), 1, &["7"]));
+
+    assert_eq!(records(&actions).len(), 1);
+    assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
+}
+
+#[test]
+fn a_reading_wholly_after_a_child_claimed_or_exited_is_used_in_full() {
+    let (mut core, child) = with_child_started_at_ten();
+    core.handle(Event::ChildClaimed {
+        child,
+        at: secs(12),
+    });
+
+    let actions = core.handle(untraced_reading("alpha", secs(13), secs(12), 0, &["7"]));
+
+    assert_eq!(records(&actions).len(), 1);
+    assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
+
+    let (mut core, child) = with_child_started_at_ten();
+    core.handle(Event::ChildEnded {
+        child,
+        at: secs(12),
+    });
+
+    let actions = core.handle(untraced_reading("alpha", secs(13), secs(12), 0, &["7"]));
+
+    assert_eq!(records(&actions).len(), 1);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, vec!["foreign-claim"]);
+    assert_eq!(status.foreign_claims, vec![claim("7", Kind::Work)]);
+}
+
+#[test]
+fn a_child_started_at_the_moment_a_reading_was_answered_still_discards_its_lists() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading_seen(
+        "alpha",
+        secs(1),
+        secs(1),
+        Demand {
+            research: 0,
+            work: 2,
+        },
+    )))[0];
+    // The claim starts the second Child at 5s, the very moment the reading is answered.
+    let claimed = core.handle(Event::ChildClaimed {
+        child: first,
+        at: secs(5),
+    });
+    assert_eq!(starts(&claimed).len(), 1);
+
+    let actions = core.handle(untraced_reading("alpha", secs(5), secs(5), 2, &["7"]));
+
+    assert_not_held_and_untouched(&core, &actions);
+}
+
+#[test]
+fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_releases_it() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let a = started(&core.handle(reading("alpha", secs(1), 2)))[0];
+    core.handle(Event::ChildClaimed {
+        child: a,
+        at: secs(2),
+    });
+    // A exits at 10s and its Slot starts B in the same turn.
+    let exited = core.handle(Event::ChildEnded {
+        child: a,
+        at: secs(10),
+    });
+    let b = started(&exited)[0];
+    // Delivered late: answered at 9s, before B started, and seen after A claimed.
+    // A Hold blocks every start, so only a late reading Holds beside a mid-claim Child.
+    let held = core.handle(untraced_reading("alpha", secs(9), secs(5), 1, &["7"]));
+    assert_eq!(records(&held).len(), 1);
+    assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
+
+    let discarded = core.handle(reading_seen(
+        "alpha",
+        secs(12),
+        secs(11),
+        Demand {
+            research: 0,
+            work: 1,
+        },
+    ));
+
+    assert_eq!(records(&discarded), vec![]);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, vec!["foreign-claim"]);
+    assert_eq!(status.foreign_claims, vec![claim("7", Kind::Work)]);
+
+    core.handle(Event::ChildClaimed {
+        child: b,
+        at: secs(13),
+    });
+    let released = core.handle(reading_seen(
+        "alpha",
+        secs(15),
+        secs(14),
+        Demand {
+            research: 0,
+            work: 1,
+        },
+    ));
+
+    assert_eq!(
+        records(&released),
+        vec![Record::ForeignClaimEnded {
+            project: "alpha".into(),
+            claims: vec![claim("7", Kind::Work)],
+        }]
+    );
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(status.foreign_claims, vec![]);
+}
+
+#[test]
+fn a_discarded_reading_naming_another_issue_leaves_the_held_names_unchanged() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let a = started(&core.handle(reading("alpha", secs(1), 2)))[0];
+    core.handle(Event::ChildClaimed {
+        child: a,
+        at: secs(2),
+    });
+    // A exits at 10s and its Slot starts B in the same turn.
+    core.handle(Event::ChildEnded {
+        child: a,
+        at: secs(10),
+    });
+    // Delivered late, as above, to Hold on "7" while B is mid-claim.
+    core.handle(untraced_reading("alpha", secs(9), secs(5), 1, &["7"]));
+
+    // B has not claimed, so "8" is not trusted.
+    let discarded = core.handle(untraced_reading("alpha", secs(12), secs(11), 1, &["8"]));
+
+    assert_eq!(records(&discarded), vec![]);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, vec!["foreign-claim"]);
+    assert_eq!(status.foreign_claims, vec![claim("7", Kind::Work)]);
+}

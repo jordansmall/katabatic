@@ -177,6 +177,7 @@ struct Child {
     project: String,
     kind: Kind,
     slot: usize,
+    started_at: Duration,
     claimed_at: Option<Duration>,
     ended_at: Option<Duration>,
 }
@@ -281,6 +282,14 @@ impl Core {
                         || c.ended_at.is_none()
                         || c.claimed_at.or(c.ended_at).is_some_and(|t| t > seen)
                 });
+                // A Child between its start and its claim or exit may hold an issue
+                // the lists do not yet show. Judged before this reading's own `fill`,
+                // which may start one.
+                let overlapped = self.children.iter().any(|c| {
+                    c.project == project
+                        && c.started_at <= at
+                        && c.claimed_at.or(c.ended_at).is_none_or(|t| t > seen)
+                });
                 let claims: BTreeSet<ForeignClaim> = in_progress
                     .iter()
                     .flat_map(|(kind, groups)| {
@@ -292,6 +301,7 @@ impl Core {
                     .collect();
                 let mut actions = Vec::new();
                 let record = match self.foreign.get(&project) {
+                    _ if overlapped => None,
                     None if !claims.is_empty() => Some(Record::ForeignClaimHeld {
                         project: project.clone(),
                         claims: claims.iter().cloned().collect(),
@@ -306,10 +316,12 @@ impl Core {
                     }),
                     _ => None,
                 };
-                if claims.is_empty() {
-                    self.foreign.remove(&project);
-                } else {
-                    self.foreign.insert(project.clone(), claims);
+                if !overlapped {
+                    if claims.is_empty() {
+                        self.foreign.remove(&project);
+                    } else {
+                        self.foreign.insert(project.clone(), claims);
+                    }
                 }
                 actions.extend(record.map(Action::WriteEvent));
                 actions.extend(self.fill(&project, at));
@@ -536,6 +548,7 @@ impl Core {
                 project: project.to_string(),
                 kind,
                 slot,
+                started_at: at,
                 claimed_at: None,
                 ended_at: None,
             });
