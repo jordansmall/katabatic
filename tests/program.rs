@@ -3796,3 +3796,89 @@ fn a_recorded_child_whose_process_is_gone_is_removed_with_an_event_naming_it_and
     let log = first.log();
     assert_eq!(count(&log, "signal "), 0, "{log:?}");
 }
+
+/// The real `katabatic apply`, as a separate process, in place of the `apply` helper's bare link.
+fn apply_for_real(state_root: &Path, build: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .arg("apply")
+        .arg(build)
+        .arg("--state-root")
+        .arg(state_root)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_start_after_apply_runs_the_build_apply_made_the_applied_one() {
+    let applied = Build {
+        pool: 1,
+        work_demand: 1,
+        ..Build::default()
+    }
+    .lay_down("applied-by-apply");
+    let _guard = AppliedBuild(applied.clone());
+    let state_root = scratch_dir("applied-by-apply-state");
+
+    let output = apply_for_real(&state_root, &applied);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(state_root.clone()),
+        nothing_applied: true,
+        ..Build::default()
+    }
+    .start("started-after-apply");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let log = fs::read_to_string(applied.join("log")).unwrap_or_default();
+        if log.lines().any(|l| l.starts_with("start dispatch")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(run.log().is_empty(), "{:?}", run.log());
+    drop(run);
+    fs::remove_dir_all(state_root).unwrap();
+}
+
+#[test]
+fn apply_while_a_katabatic_runs_moves_the_link_names_it_and_leaves_it_and_its_lock_alone() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        ..Build::default()
+    }
+    .start("apply-while-running");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let running = i32::try_from(run.program.id()).unwrap();
+    let child = pid(run
+        .log()
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap())
+    .to_string();
+    let next = Build::default().lay_down("apply-while-running-next");
+
+    let output = apply_for_real(&run.state_root, &next);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(&format!("process {running}")), "{stdout}");
+    assert_eq!(
+        fs::read_link(run.state_root.join(katabatic::state_root::APPLIED)).unwrap(),
+        next.canonicalize().unwrap()
+    );
+    assert_eq!(
+        katabatic::lock::holder(&run.state_root).unwrap(),
+        Some(running)
+    );
+    assert!(run.program.try_wait().unwrap().is_none());
+    let log = run.log();
+    assert_eq!(count(&log, "signal"), 0, "{log:?}");
+    assert_eq!(count(&log, &format!("exit {child}")), 0, "{log:?}");
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
