@@ -1527,9 +1527,23 @@ let
   # passes to spindrift).
   runInputFn = ''
     input() {
-      sed -n 's|.*--input \([^ ]*\).*|\1|p' \
-        "$(grep -o '/nix/store/[^ ]*/bin/spindrift' "$1/projects/demo/launcher")"
+      sed -n 's|.*--input \([^ ]*\).*|\1|p' "$1/projects/demo/launcher"
     }
+  '';
+
+  # Shell function: prints the search path the program gives the launcher of
+  # the Project `demo` in the Configuration `$1`, in the program's order:
+  # runtime, helpers, then Katabatic's own directory. The Nix program is the
+  # Box build's alone, so it is not on it. This mirrors the program's order
+  # rather than observing it: tests/description.rs and tests/box_build.rs
+  # pin the order the program builds.
+  launcherPathFn = ''
+    launcherPath() {
+      jq -r '.projects.demo.runtimeProgram, .projects.demo.helperPrograms[], .katabatic' "$1/description.json" |
+        while read -r p; do dirname "$p"; done | paste -sd:
+    }
+    # What `command -v` finds on the search path `$1`.
+    findOn() { (PATH=$1; command -v "$2"); }
   '';
 
   customBwrap = pkgs.writeShellScriptBin "custom-bwrap" "exit 0";
@@ -2256,6 +2270,26 @@ in
         check '.projects.demo | has("credentialNames") | not'
         launcher=$(jq -r .projects.demo.launcher "$d")
         [ -x "$launcher" ] || { echo "launcher $launcher is not an executable" >&2; exit 1; }
+        # Spindrift's own program, not a Katabatic script: the launcher's
+        # search path comes only from the program.
+        [ "$(basename "$launcher")" = spindrift ] || { echo "launcher $launcher is not spindrift's program" >&2; exit 1; }
+        # It runs spindrift's launcher binary itself, not a further script.
+        grep -qE '^exec /nix/store/[^/ ]*-spindrift-launcher-[^/ ]*/bin/launcher ' "$launcher" || {
+          echo "launcher $launcher does not exec spindrift's launcher binary" >&2
+          exit 1
+        }
+        [ "$(readlink "$configuration/projects/demo/launcher")" = "$launcher" ] || {
+          echo "projects/demo/launcher does not link to the description's launcher" >&2
+          exit 1
+        }
+        # Only the program builds the launcher's search path: spindrift's own
+        # wrapper adds its tools, never the runtime's or a helper's directory.
+        for p in $(jq -r '.projects.demo | .runtimeProgram, .helperPrograms[]' "$d"); do
+          if grep -qF "$(dirname "$p")" "$launcher"; then
+            echo "launcher $launcher puts $(dirname "$p") on PATH" >&2
+            exit 1
+          fi
+        done
         touch $out
       '';
 
@@ -2875,9 +2909,8 @@ in
   host-programs-ignore-consumer-overlay =
     pkgs.runCommand "host-programs-ignore-consumer-overlay" { inherit configuration overlaid; }
       ''
-        # The result's launcher wraps spindrift's, which wraps the binary.
-        spindrift() { grep -o '/nix/store/[^ ]*/bin/spindrift' "$1/projects/demo/launcher"; }
-        binary() { grep -o '/nix/store/[^ ]*/bin/launcher' "$(spindrift "$1")"; }
+        # The result's launcher is spindrift's, which wraps the binary.
+        binary() { grep -o '/nix/store/[^ ]*/bin/launcher' "$1/projects/demo/launcher"; }
         recipe() { readlink "$1/projects/demo/box-recipes/$2"; }
 
         # The overlay must reach the Box, or the comparisons below prove nothing.
@@ -2986,9 +3019,8 @@ in
       '';
 
   # The launcher must run bwrap, pasta and pasta's shell from Katabatic's
-  # nixpkgs even when the host's PATH offers others. A BASH_ENV `exec` function
-  # stands in for the final exec, so the real wrapper script runs and we see the
-  # PATH it would hand to the launcher.
+  # nixpkgs. The program builds the launcher's whole search path from the
+  # description and never passes the host's, so that path is what is read.
   runner-programs-come-from-katabatic =
     let
       declaredPasta = pkgs.writeShellScriptBin "pasta" "exit 0";
@@ -3021,63 +3053,40 @@ in
           ;
       }
       ''
-        mkdir hostile empty
-        for p in bwrap pasta sh custom-helper-a; do
-          printf '#!/bin/sh\nexit 0\n' > hostile/$p
-          chmod +x hostile/$p
-        done
-        cat > probe.sh <<'PROBE'
-        exec() {
-          echo "bwrap=$(command -v bwrap)"
-          echo "pasta=$(command -v pasta)"
-          echo "sh=$(command -v sh)"
-          echo "nix=$(command -v nix)"
-          echo "helper=$(command -v custom-helper-a)"
-          exit 0
-        }
-        PROBE
-        seen=$(env PATH="$PWD/hostile:$PATH" BASH_ENV="$PWD/probe.sh" "$configuration/projects/demo/launcher")
-        echo "$seen"
-        [ "$(readlink -f "$(echo "$seen" | sed -n 's/^bwrap=//p')")" = "$(readlink -f "$bubblewrap/bin/bwrap")" ] || {
+        ${launcherPathFn}
+        sh=$(jq -r '.projects.demo.helperPrograms[] | select(endswith("/bin/sh"))' "$configuration/description.json")
+        path=$(launcherPath "$configuration")
+        echo "$path"
+        [ "$(readlink -f "$(findOn "$path" bwrap)")" = "$(readlink -f "$bubblewrap/bin/bwrap")" ] || {
           echo "the launcher would run a bwrap that is not Katabatic's" >&2
           exit 1
         }
-        [ "$(readlink -f "$(echo "$seen" | sed -n 's/^pasta=//p')")" = "$(readlink -f "$passt/bin/pasta")" ] || {
+        [ "$(readlink -f "$(findOn "$path" pasta)")" = "$(readlink -f "$passt/bin/pasta")" ] || {
           echo "the launcher would run a pasta that is not Katabatic's" >&2
           exit 1
         }
-        sh=$(jq -r '.projects.demo.helperPrograms[] | select(endswith("/bin/sh"))' "$configuration/description.json")
-        [ "$(echo "$seen" | sed -n 's/^sh=//p')" = "$sh" ] || {
+        [ "$(findOn "$path" sh)" = "$sh" ] || {
           echo "the launcher's pasta would run a sh that is not Katabatic's" >&2
           exit 1
         }
-        # Nothing on the search path but what the launcher adds: no host shell
-        # to fall back on.
-        alone=$(env PATH="$PWD/empty" BASH_ENV="$PWD/probe.sh" "$configuration/projects/demo/launcher")
-        echo "$alone"
-        [ "$(echo "$alone" | sed -n 's/^sh=//p')" = "$sh" ] || {
-          echo "the launcher's own search path has no Katabatic sh" >&2
-          exit 1
-        }
-        # The Nix program is the Box build's alone, so no launcher's search path holds a nix.
-        [ -z "$(echo "$alone" | sed -n 's/^nix=//p')" ] || {
+        # launcherPath leaves out the Nix program's directory, so this proves
+        # only that no runtime, helper or Katabatic directory holds a nix.
+        [ -z "$(findOn "$path" nix)" ] || {
           echo "the launcher's own search path holds a nix" >&2
           exit 1
         }
         # A declared bwrap program and helper list are what the launcher finds
         # in place of the defaults, whatever the declared packages are called.
-        seen=$(env PATH="$PWD/hostile:$PATH" BASH_ENV="$PWD/probe.sh" "$declared/projects/demo/launcher")
-        echo "$seen"
-        for want in bwrap=$customBwrap/bin/custom-bwrap pasta=$declaredPasta/bin/pasta helper=$customHelperA/bin/custom-helper-a; do
-          [ "$(readlink -f "$(echo "$seen" | sed -n "s/^''${want%%=*}=//p")")" = "$(readlink -f "''${want#*=}")" ] || {
+        path=$(launcherPath "$declared")
+        echo "$path"
+        for want in bwrap=$customBwrap/bin/custom-bwrap pasta=$declaredPasta/bin/pasta custom-helper-a=$customHelperA/bin/custom-helper-a; do
+          [ "$(readlink -f "$(findOn "$path" "''${want%%=*}")")" = "$(readlink -f "''${want#*=}")" ] || {
             echo "the launcher would not run the declared ''${want%%=*}" >&2
             exit 1
           }
         done
         # The declared list omits the default shell, so none is added.
-        alone=$(env PATH="$PWD/empty" BASH_ENV="$PWD/probe.sh" "$declared/projects/demo/launcher")
-        echo "$alone"
-        [ -z "$(echo "$alone" | sed -n 's/^sh=//p')" ] || {
+        [ -z "$(findOn "$path" sh)" ] || {
           echo "the launcher's own search path holds a sh the declared list omits" >&2
           exit 1
         }
@@ -3087,27 +3096,22 @@ in
   # The pinned launcher starts pasta as `pasta <flags> -- sh -c <trampoline> _
   # <filter> bwrap <args>`, and pasta execvp's that command with the
   # launcher's own PATH. pasta cannot run in the Nix sandbox (no /dev/net/tun,
-  # no /proc mount), so `env` makes the same execvp: Katabatic's PATH and
-  # nothing else, so no host `sh` can stand in. The shell step must start and
-  # then find bwrap.
+  # no /proc mount), so `env` makes the same execvp: the PATH the program
+  # builds and nothing else, so no host `sh` can stand in. The shell step must
+  # start and then find bwrap.
   pasta-chain-reaches-bwrap =
     pkgs.runCommand "pasta-chain-reaches-bwrap"
       {
+        nativeBuildInputs = [ pkgs.jq ];
         inherit configuration;
       }
       ''
-        cat > probe.sh <<'PROBE'
-        exec() {
-          echo "$PATH"
-          exit 0
-        }
-        PROBE
-        mkdir empty
-        launcherPath=$(env PATH="$PWD/empty" BASH_ENV="$PWD/probe.sh" "$configuration/projects/demo/launcher")
+        ${launcherPathFn}
+        path=$(launcherPath "$configuration")
         : > filter
         # bwrap.go: pastaFilterTrampoline, with seccompFilterFD 3.
         trampoline='f=$1; shift; exec "$@" 3<"$f"'
-        seen=$(env -i PATH="$launcherPath" \
+        seen=$(env -i PATH="$path" \
           sh -c "$trampoline" _ filter bwrap --version 2>&1) || {
           echo "$seen" >&2
           echo "the shell step pasta runs did not reach bwrap" >&2
