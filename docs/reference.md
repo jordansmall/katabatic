@@ -438,6 +438,16 @@ dev shells set.
 `cargo test` builds it. A narrower run needs it built first:
 `cargo build --examples && cargo test --test launch` (or `--test demand`).
 
+Each Published surface has a directory of committed fixtures under
+`tests/fixtures/`; `tests/fixtures/events/` holds the Events file of one
+UTC day, `2026-01-02.jsonl`, with one line of every shape. A test in
+`tests/surfaces.rs` drives the real writer into a scratch directory and
+compares every file with the fixture directory, both ways. A difference fails
+the test and prints the file to replace the fixture with, or says to delete a
+fixture the writer no longer produces. Katabatic's own version is masked as
+`VERSION` before comparing. A later surface adds a fixture directory and one
+such test.
+
 ## The scheduling core
 
 `src/schedule.rs` decides when to probe a Project and when to start a Child.
@@ -619,13 +629,12 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   other than Katabatic working the queue, with the stamp's time when the core
   knows one. Nothing is persisted, so after a restart a Hold on the same
   directory is `Other` with its stamp's time.
-- Each reading writes at most one record, none when the set is unchanged:
-  `held project=… cause=foreign-claim issues=kind:issue,… history=…` when the
-  first appears, where the history is `already-in-progress`, or
-  `not-katabatic` followed by `stamped-at=<unix seconds>` when stamped;
-  `foreign-claims-changed project=… issues=…` when the set changes
-  while Held, and `hold-ended project=… cause=foreign-claim issues=…` (the
-  issues that ended) when none remain. In the core these are
+- Each reading writes at most one event, none when the set is unchanged: a
+  `held` event with `cause` `foreign-claim` when the first appears, carrying
+  `issues` and the `history`, `already-in-progress` or `not-katabatic`, with
+  `stampedAt` when stamped; a `foreign-claims-changed` event when the set
+  changes while Held, and a `hold-ended` event with `cause` `foreign-claim`
+  and `issues` (the issues that ended) when none remain. In the core these are
   `ForeignClaimHeld`, `ForeignClaimsChanged` and `ForeignClaimEnded`.
 
 #### Stranded claims
@@ -915,44 +924,87 @@ runs it. `src/program.rs` is the edge around the scheduling core.
   abort wait.
 - Each event it gives the core carries the time since the program started. It
   fires the timers the core sets.
-- Each core record and edge report is one stdout line:
+- Each core record and edge report is an event: one line in the Events file,
+  `<state root>/events/<YYYY-MM-DD>.jsonl`, and the same line on stdout.
+- The file is named for the UTC date of the event's `at`. A new date starts a
+  new file, old files are kept, and the `events` directory is created at the
+  first write. Each line is written to the file, then to stdout. The state
+  root is made absolute when the program starts, so the location does not
+  depend on the working directory. A state root that cannot be made absolute,
+  such as an empty one, stops the program with a `katabatic: ...` line and
+  exit code 1.
+- A failed write is reported on stderr as `katabatic: cannot write the Events
+  file: ...` or `katabatic: cannot write to stdout: ...`, once until that
+  target next takes a line, and the program goes on. A line the file took only
+  part of is cut back off it, so the file holds only whole lines.
+- A line is one JSON object, with keys in this order: `schema`, `at`, `event`,
+  then the event's fields. `schema` is the Events file's own plain integer
+  marker, currently `1` (not spindrift's `series`). It is bumped only when an
+  event or field is renamed or removed, changes type or changes meaning, never
+  for an addition. `at` is the time in UTC as RFC 3339 to the second, such as
+  `2026-01-02T03:04:05Z`. `event` is the name below. Field names are camelCase.
+- An optional field that is absent is omitted, never `null`. A reader ignores
+  fields it does not know and events it does not know.
+- Every event about a Project, Slot or Child carries `project`; those about a
+  Slot or Child carry `slot`, and those about a Child carry `child`, its
+  number. Paths are absolute. A value from a launcher or the file system
+  (`why`, `message`, `class`, `error`) is clipped and escaped as a probe's
+  message has always been; JSON escaping keeps every event on one line. No
+  credential value is written: a Hold names variables, files and line numbers
+  only.
+- `katabatic: ...` lines on stderr are not events.
+- Each event is written once, when it happens, with these exceptions:
+  `demand-changed`, `probe-failed` and `probe-rate-limited` are written once
+  per probe that gave that answer, not only when the answer differs from the
+  last.
 
-| Line | When |
-| ---- | ---- |
-| `demand project=<name> research=<n> work=<n> recover=<n>` | a probe read the Project's Demand |
-| `probe-failed project=<name> cause=<exited\|timed-out\|undecodable> [code=<n>] [signal=<n>] [class=<class>] [message=<text>] [time-limit=<secs>s] [output=<path>]` | a probe got no answer; `output` is the file that kept what it printed |
-| `rate-limited project=<name> [reset=<time>] output=<path>` | a probe was refused for the rate limit; `reset` is when it lifts |
-| `child-started child=<id> project=<name> kind=<research\|work> slot=<n> log=<path>` | a Child is started; `log` is the Child log |
-| `claimed child=<id> project=<name> issue=<issue> [pass-log=<path>] after=<secs>s` | a Child claimed an issue, `after` its start |
-| `child-ended child=<id> project=<name> [issue=<issue>] exit=<exited\|timed-out> [code=<n>] [reason=<r>] [signal=<n>] [time-limit=<secs>s] [outcome=<o>] [recover=<landed\|released\|parked>] [note=<n>] [why=<text>] [pr=<url>] log=<path> [pass-logs=<p1>,<p2>,...] stopped-on-request=<true\|false>` | a Child ended, also while the program is stopping |
-| `turn-expired child=<id>` | a Child's turn bound expired |
-| `pool-resized from=<a> to=<b>` | the Pool size changed |
-| `held project=<name> cause=credentials [need=<alt>\|<alt>...]... [file=<path> problem=<absent\|unreadable\|readable-by-other\|malformed> [line=<n>]]...` | a Project is Held: one `need=` per unmet rule (its alternatives together), one `file=` group per unusable Secrets file; never a value |
-| `hold-ended project=<name> cause=credentials` | that Hold ended |
-| `stopping` | the first request to stop |
+| Event | Fields | When |
+| ----- | ------ | ---- |
+| `child-started` | `project`, `slot`, `child`, `kind` (`research`, `work`), `childLog`, `pin`, `spindriftVersion`, `configurationRevision`? | a Child is started; `childLog` is the Child log and `pin` the Pin it runs |
+| `child-not-started` | `project`, `slot`, `child`, `kind`, `why` (`held`, `launch-failed`), `error`? | a Child was not started: its Project was Held for credentials, or the launcher could not be run, when `error` is the io error |
+| `child-claimed` | `project`, `slot`, `child`, `issue`, `recordId`? | a Child claimed an issue |
+| `box-started` | `project`, `slot`, `child`, `issue`, `phase`?, `passLog`? | a Child started a Box of its claimed issue, the first one included; `passLog` is that Box's Pass log |
+| `child-ended` | `project`, `slot`, `child`, `issue`?, `exit` (`exited`, `timed-out`), `code`?, `signal`?, `reason`?, `timeLimitSeconds`?, `outcome`?, `recover`?, `note`?, `why`?, `prUrl`?, `childLog`, `passLogs`, `stoppedOnRequest` | a Child ended, also while the program is stopping |
+| `report-line-undecodable` | `project`, `slot`, `child`, `line` | a Child's report line could not be decoded; `line` is clipped |
+| `turn-expired` | `project`, `slot`, `child` | a Child's turn bound expired |
+| `held` | `project`, `cause` (`credentials`), `need`, `files` | a Project is Held for credentials |
+| `held` | `project`, `cause` (`foreign-claim`), `issues`, `history`, `stampedAt`? | a Project is Held for a Foreign claim |
+| `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`), `issues`? | a Hold ended; `issues` is sent for a Foreign claim only |
+| `foreign-claims-changed` | `project`, `issues` | the Foreign claims changed while the Project stays Held for them |
+| `pool-resized` | `from`, `to` | the Pool size changed |
+| `demand-changed` | `project`, `research`, `work`, `recover` | a probe read the Project's Demand |
+| `probe-failed` | `project`, `cause` (`exited`, `timed-out`, `undecodable`), `code`?, `signal`?, `class`?, `message`?, `timeLimitSeconds`?, `output`? | a probe got no answer; `output` is the file that kept what it printed |
+| `probe-rate-limited` | `project`, `reset`? (RFC 3339), `output` | a probe was refused for the rate limit; `reset` is when it lifts |
+| `stopping` | none | the first request to stop |
 
+- `?` marks an optional field. `slot` and `child` are numbers; `issue` is the
+  issue's id as text.
 - On `child-ended`, `issue` is present only when the Child claimed one and
   `reason` only when it exited with a code and made no claim (`nothing-to-do`,
   `none-dispatchable`, `box-absent`, `config-invalid`, `stopped-on-request` or
   `failed`). `outcome` (`complete`, `failed`, `ambiguous`, `recoverable`) and
   `note` (`budget-exhausted`, `limit-give-up`) come from the Child's settled
-  record, `pr` from it too. `recover` (`landed`, `released`, `parked`), right
-  after `outcome`, is present when that record carries a recognised recover
-  outcome, which a recover Child's settle does. `why` is that record's note
-  text, present when the note is not empty, escaped and clipped like a probe's
-  `message` so the line stays one line; it appears with or without a `note`.
-  `pass-logs` lists every Pass log in order as one value; `stopped-on-request`
-  is true when the launcher was still running when the abort reached it. No
-  line carries a credential value.
+  record, `prUrl` from it too. `recover` (`landed`, `released`, `parked`) is
+  present when that record carries a recognised recover outcome, which a
+  recover Child's settle does. `why` is that record's note text, present when
+  the note is not empty, with or without a `note`. `passLogs` lists every Pass
+  log in order and is present, empty if there is none; `stoppedOnRequest` is
+  true when the launcher was still running when the abort reached it.
+- On `held` for credentials, `need` has one entry per unmet rule, itself the
+  list of variable names of which any one meets it. `files` has one entry per
+  unusable Secrets file: `path` and `problem` (`absent`, `unreadable`,
+  `readable-by-other`, `malformed`), and `line` for a malformed one.
+- On `held` for a Foreign claim, `issues` lists each as `{kind, issue}`.
+  `history` is `already-in-progress` or `not-katabatic` (the core's
+  `AlreadyInProgress` and `Other`), and `stampedAt` is the state directory's
+  stamp when there is one.
 - On `probe-failed`, `class` and `message` are present only when the probe
   exited and its output held a record with an `error`; they are the launcher's
-  words, clipped to 4096 bytes and then escaped (every control, bidi and
-  line-separator character, and backslash) so the line stays one line. A probe
-  that left no such record has neither.
-- A value that holds whitespace, `=`, a quote or a control character is written
-  as a JSON string.
+  words, clipped to 4096 bytes. A probe that left no such record has neither.
+- `box-started` is written for each Box: the first at the claim, from the
+  Claimed message, and later ones as the Child reports them.
 - Other failures go to stderr as `katabatic: ...` lines; a failed probe is a
-  `probe-failed` line on stdout.
+  `probe-failed` event.
 - A Child's `Started`, `Claimed` and `Ended` become the core's `ChildStarted`,
   `ChildClaimed` and `ChildEnded`. A start refused for credentials becomes
   `Held`, then `ChildNotStarted`; an io error starting a Child becomes
@@ -968,15 +1020,15 @@ runs it. `src/program.rs` is the edge around the scheduling core.
 
 #### Stopping
 
-SIGTERM or SIGINT stops the program. The first prints `stopping`, starts
+SIGTERM or SIGINT stops the program. The first writes the `stopping` event, starts
 nothing more (the core is no longer consulted) and sends each live Child its
 first stop request, the drain. Each later signal sends the next request; the
 second is the abort, and only then does `abort_wait` bound the wait: after a single
 SIGTERM a draining Child keeps the program running, unbounded, until it ends. The
 program exits 0 once no Child is live and no probe is
 in flight. A Child that reports `DidNotStop` is no longer waited for. While
-stopping, claims and ends are still printed, but a probe's reading heard then
-prints nothing. The
+stopping, claims, Boxes, reports and ends are still written as events, but a
+probe's reading heard then writes none. The
 signals are caught by a handler, not blocked, because a launcher inherits a
 blocked signal mask.
 
