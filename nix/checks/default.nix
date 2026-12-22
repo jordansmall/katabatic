@@ -943,6 +943,20 @@ let
     }).packages.${system}.default;
 in
 {
+  nix-format =
+    let
+      # Only Nix files, so edits to anything else do not rerun the check.
+      nixSrc = pkgs.lib.fileset.toSource {
+        root = ../..;
+        fileset = pkgs.lib.fileset.fileFilter (file: file.hasExt "nix") ../..;
+      };
+    in
+    pkgs.runCommand "nix-format" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
+      cd ${nixSrc}
+      find . -type f -name '*.nix' -print0 | sort -z | xargs -0 nixfmt --check
+      touch $out
+    '';
+
   rejection-failure-reports-missing-text =
     failureLogHolds "rejection-failure-reports-missing-text"
       {
