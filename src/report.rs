@@ -17,6 +17,9 @@ const SERIES: RangeInclusive<u64> = 1..=1;
 /// The most a report line may hold, newline included: spindrift's `report.MaxLine`.
 pub const MAX_LINE: usize = 4096;
 
+/// The phase of the record that claims a recover Child's issue (spindrift's `PhaseRecover`).
+pub const RECOVER_PHASE: &str = "recover";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
     /// A Box began on an issue (the first one is the claim).

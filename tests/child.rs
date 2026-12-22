@@ -198,6 +198,10 @@ fn fixture_box() -> String {
     fixture_line(&[("event", "box"), ("issue", "4242"), ("phase", "initial")])
 }
 
+fn fixture_recover_box() -> String {
+    fixture_line(&[("event", "box"), ("phase", "recover")])
+}
+
 fn fixture_settled() -> String {
     fixture_line(&[("event", "settled"), ("issue", "4242")])
 }
@@ -653,7 +657,11 @@ fn a_line_of_exactly_the_maximum_is_still_read() {
 }
 
 fn ended_without_claim(fx: &Fixture) -> child::End {
-    let rx = fx.start(Kind::Work);
+    ended_without_claim_as(fx, Kind::Work)
+}
+
+fn ended_without_claim_as(fx: &Fixture, kind: Kind) -> child::End {
+    let rx = fx.start(kind);
     assert!(matches!(next(&rx), Message::Started { .. }));
     let Message::Ended(end) = next(&rx) else {
         panic!("expected Ended straight after Started");
@@ -674,6 +682,52 @@ fn an_exit_with_nothing_to_do_and_no_claim_is_reported_as_that_reason() {
             signal: None
         }
     );
+    assert_eq!(end.reason, Some(Reason::NothingToDo));
+}
+
+#[test]
+fn a_recover_childs_claim_is_sent_at_the_recover_phase_record_not_when_it_exits() {
+    let mut fx = Fixture::new("recover-claim");
+    let gate = fx.root.join("gate");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_recover_box()));
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    let rx = fx.start(Kind::Recover);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    let Message::Claimed {
+        kind,
+        issue,
+        record_id,
+        pass_log,
+        ..
+    } = next(&rx)
+    else {
+        panic!("expected Claimed after Started");
+    };
+    assert_eq!(
+        (kind, issue.as_str(), record_id, pass_log),
+        (Kind::Recover, "4243", None, None)
+    );
+    fs::write(&gate, "").unwrap();
+}
+
+#[test]
+fn a_recover_child_that_reports_nothing_ends_without_a_claim() {
+    let mut fx = Fixture::new("recover-nothing");
+    fx.set_var("STAND_IN_EXIT", "2");
+    let end = ended_without_claim_as(&fx, Kind::Recover);
+    assert_eq!(end.issue, None);
+    assert_eq!(end.claim, None);
+    assert_eq!(end.reason, Some(Reason::NothingToDo));
+}
+
+#[test]
+fn a_recover_child_that_reports_only_a_box_of_another_phase_ends_without_a_claim() {
+    let mut fx = Fixture::new("recover-other-phase");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_EXIT", "2");
+    let end = ended_without_claim_as(&fx, Kind::Recover);
+    assert_eq!(end.issue, None);
+    assert_eq!(end.claim, None);
     assert_eq!(end.reason, Some(Reason::NothingToDo));
 }
 
