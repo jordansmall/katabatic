@@ -79,3 +79,40 @@ fn a_second_writer_on_the_same_day_appends() {
     assert_eq!(text.lines().count(), 2);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_written_time_parses_back_to_the_same_second() {
+    // The epoch, a leap day, the end of a year, and the year 2100 (not a leap year).
+    for secs in [
+        0,
+        951_782_400,
+        1_709_208_000,
+        1_767_323_045,
+        1_798_761_599,
+        4_107_542_400,
+    ] {
+        let time = UNIX_EPOCH + Duration::from_secs(secs);
+        let text = katabatic::events::rfc3339(time).unwrap();
+        assert_eq!(
+            katabatic::events::parse_rfc3339(&text),
+            Some(time),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn text_that_is_not_a_written_time_does_not_parse() {
+    for text in [
+        "",
+        "yesterday",
+        "2026-01-02 03:04:05Z",
+        "2026-13-02T03:04:05Z",
+        "2026-02-30T03:04:05Z",
+        "2026-01-02T24:04:05Z",
+        "2026-01-02T03:04:05",
+        "2026-01-02T03:04:05+01:00",
+    ] {
+        assert_eq!(katabatic::events::parse_rfc3339(text), None, "{text}");
+    }
+}
