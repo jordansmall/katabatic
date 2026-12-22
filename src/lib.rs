@@ -9,6 +9,7 @@ pub mod launch;
 pub mod lock;
 pub mod old_roots;
 pub mod program;
+pub mod removal;
 mod report;
 pub mod schedule;
 pub mod secrets;
