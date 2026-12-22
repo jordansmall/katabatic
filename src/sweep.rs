@@ -55,12 +55,14 @@ pub enum Swept {
     Swept {
         project: String,
         skipped_logs: Vec<String>,
+        late_merges: Vec<String>,
     },
     Failed {
         project: String,
         cause: Cause,
         output: Option<PathBuf>,
         skipped_logs: Vec<String>,
+        late_merges: Vec<String>,
     },
 }
 
@@ -188,9 +190,45 @@ fn skipped_logs(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Mirrors spindrift's `fmt.Fprintf(w, "reconcile: recorded %d late merge(s): %s\n", ...)`
+/// (cmd/launcher/reconcile_cmd.go at the pinned rev), whose list is Record IDs,
+/// `kind:issue@time`, joined by ", ". The issue is the field between the first
+/// `:` and the last `@` (the time holds `:` but no `@`); an entry of any other shape is dropped.
+fn late_merges(path: &Path) -> Vec<String> {
+    const MARKER: &str = "reconcile: recorded ";
+    let Ok(file) = File::open(path) else {
+        return vec![];
+    };
+    BufReader::new(file)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|bytes| {
+            let line = String::from_utf8_lossy(&bytes).into_owned();
+            let (_, ids) = line
+                .trim_end_matches('\r')
+                .strip_prefix(MARKER)?
+                .split_once(" late merge(s): ")?;
+            Some(ids.split(", ").filter_map(issue_of).collect::<Vec<_>>())
+        })
+        .flatten()
+        .collect()
+}
+
+fn issue_of(record_id: &str) -> Option<String> {
+    let (_, rest) = record_id.split_once(':')?;
+    let (issue, _) = rest.rsplit_once('@')?;
+    (!issue.is_empty()).then(|| {
+        issue
+            .chars()
+            .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+            .collect()
+    })
+}
+
 /// `None` for a report that is not the sweep's answer.
 fn swept_for(report: Report, path: PathBuf) -> Option<Swept> {
     let skipped_logs = skipped_logs(&path);
+    let late_merges = late_merges(&path);
     Some(match report {
         Report::Exited {
             project,
@@ -201,6 +239,7 @@ fn swept_for(report: Report, path: PathBuf) -> Option<Swept> {
             Swept::Swept {
                 project,
                 skipped_logs,
+                late_merges,
             }
         }
         Report::Exited {
@@ -212,6 +251,7 @@ fn swept_for(report: Report, path: PathBuf) -> Option<Swept> {
             cause: Cause::Exited { code, signal },
             output: Some(path),
             skipped_logs,
+            late_merges,
         },
         Report::TimedOut {
             project,
@@ -221,6 +261,7 @@ fn swept_for(report: Report, path: PathBuf) -> Option<Swept> {
             cause: Cause::TimedOut { time_limit },
             output: Some(path),
             skipped_logs,
+            late_merges,
         },
         Report::Held {
             project,
@@ -231,6 +272,7 @@ fn swept_for(report: Report, path: PathBuf) -> Option<Swept> {
             cause: Cause::MissingCredentials { missing, files },
             output: None,
             skipped_logs: vec![],
+            late_merges: vec![],
         },
         Report::StateDirectory { .. } => return None,
     })
