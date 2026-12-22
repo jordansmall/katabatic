@@ -11,6 +11,7 @@ use katabatic::child::{
     self, Child, Event, Exit, Kind, Message, NoteClass, Outcome, Reason, RecoverOutcome, Settle,
     Stop,
 };
+use katabatic::child_record;
 use katabatic::launch::{Host, Project};
 use serde_json::Value;
 
@@ -574,6 +575,66 @@ fn a_child_released_while_waiting_and_taken_up_reports_the_waits_end() {
     assert!(matches!(next(&second), Message::Ended(_)));
     assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
     assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn a_child_released_while_waiting_reports_the_waits_end_after_its_crossing_is_written_and_read() {
+    let mut fx = Fixture::new("take-up-waiting-crossed");
+    let gate = fx.root.join("gate");
+    let box_line = fixture_box();
+    fx.set_var(
+        "STAND_IN_REPORT",
+        &format!("{box_line}\n{}\n", fixture_limit_wait(false)),
+    );
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    fx.set_var("STAND_IN_REPORT_AFTER", &format!("{box_line}\n"));
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&first), Message::Started { .. }));
+    assert!(matches!(next(&first), Message::Claimed { .. }));
+    assert!(matches!(next(&first), Message::WaitBegan { .. }));
+
+    let released = stop.release().expect("a running Child can be released");
+    let record = child_record::Record {
+        id: 1,
+        project: fx.project.name.clone(),
+        kind: "work".to_string(),
+        slot: 1,
+        build: fx.root.clone(),
+        launcher_pid: released.pid,
+        launcher_token: child_record::Token(0),
+        started_at: 0,
+        claimed: true,
+        issue: None,
+        log: released.child_log.clone(),
+        pin: String::new(),
+        spindrift_version: String::new(),
+        configuration_revision: None,
+        crossing: Some(Box::new(child_record::Crossing::of(
+            &released,
+            std::process::id(),
+            child_record::Token(0),
+        ))),
+    };
+    let written = serde_json::to_string(&record).unwrap();
+    let mut read: child_record::Record = serde_json::from_str(&written).unwrap();
+    let crossing = *read.crossing.take().unwrap();
+    let second = take_up_released(&fx, read.released(crossing, released.report_pipe));
+    fs::write(&gate, "").unwrap();
+
+    assert_eq!(
+        next(&second),
+        Message::WaitEnded {
+            project: "demo".to_string(),
+            slot: 1,
+        }
+    );
+    assert!(matches!(
+        next(&second),
+        Message::Event {
+            event: Event::Box { .. },
+            ..
+        }
+    ));
 }
 
 #[test]

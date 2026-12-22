@@ -74,6 +74,9 @@ pub struct Crossing {
     pub requests: u32,
     pub aborted: Option<SystemTime>,
     pub exit: Option<ExitRecord>,
+    /// Whether a `WaitBegan` was sent and its `WaitEnded` not yet.
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 /// `child::Claim`, which is not itself a Serde type.
@@ -235,7 +238,7 @@ impl Record {
                 record_id: s.record_id,
                 recover: s.recover,
             }),
-            waiting: false,
+            waiting: crossing.waiting,
             pass_logs: crossing.pass_logs,
             requests: crossing.requests,
             aborted: crossing.aborted,
@@ -278,6 +281,7 @@ impl Crossing {
                 child::Exit::Exited { code, signal } => ExitRecord::Exited { code, signal },
                 child::Exit::TimedOut { time_limit } => ExitRecord::TimedOut { time_limit },
             }),
+            waiting: released.waiting,
         }
     }
 
@@ -667,6 +671,7 @@ mod tests {
             exit: Some(ExitRecord::TimedOut {
                 time_limit: Duration::new(3600, 5),
             }),
+            waiting: true,
         }
     }
 
@@ -691,7 +696,7 @@ mod tests {
                 record_id: Some("r-2".into()),
                 recover: Some(RecoverOutcome::Landed),
             }),
-            waiting: false,
+            waiting: true,
             pass_logs: vec!["/logs/pass-1.log".into()],
             requests: 2,
             aborted: Some(stamp(1_700_000_100, 999_999_999)),
@@ -727,6 +732,7 @@ mod tests {
         assert_eq!(after.requests, before.requests);
         assert_eq!(after.aborted, before.aborted);
         assert_eq!(after.exit, before.exit);
+        assert!(after.waiting);
     }
 
     #[test]
@@ -750,6 +756,14 @@ mod tests {
         let read = read_all(&root);
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].1, r);
+    }
+
+    #[test]
+    fn a_crossing_written_without_waiting_reads_as_not_waiting() {
+        let mut json = serde_json::to_value(full_crossing()).unwrap();
+        json.as_object_mut().unwrap().remove("waiting");
+        let crossing: Crossing = serde_json::from_value(json).unwrap();
+        assert!(!crossing.waiting);
     }
 
     #[test]
