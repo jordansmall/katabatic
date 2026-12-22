@@ -726,10 +726,36 @@ let
       '';
       expect = [
         "myproj"
+        "too old to be managed"
+        "not a spindrift Consumer"
+        "update its spindrift"
         "spindriftHarnessArguments"
         "fix the Consumer flake and move its Pin"
         "put the Pin back"
         "disable the Project"
+      ];
+      once = [ "Ways through" ];
+    };
+    # spindrift's flake module always publishes its version, so an export
+    # without one predates what Katabatic can manage.
+    consumer-export-without-version = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              defaultDriver = "claude";
+              drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; };
+            };
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "too old to be managed"
+        "update its spindrift"
+        "fix the Consumer flake and move its Pin"
       ];
       once = [ "Ways through" ];
     };
