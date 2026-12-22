@@ -540,3 +540,35 @@ fn a_description_without_a_nix_program_is_refused_naming_it() {
 
     assert!(message.contains("nixProgram"), "{message}");
 }
+
+#[test]
+fn a_disabled_project_is_accepted_and_handed_out_to_nobody() {
+    let text = fixture_with(|d| d["projects"]["off"] = serde_json::json!({ "enabled": false }));
+    let build = unique_dir("disabled-project");
+    let path = build.join("description.json");
+    fs::write(&path, text).unwrap();
+
+    let description = description::read(&path).unwrap();
+
+    let names: Vec<_> = description.projects.iter().map(|p| &p.name[..]).collect();
+    assert_eq!(names, ["demo"]);
+}
+
+#[test]
+fn a_disabled_project_with_other_fields_is_refused_naming_the_field() {
+    let text = fixture_with(|d| {
+        d["projects"]["off"] = serde_json::json!({ "enabled": false, "pin": "abc" })
+    });
+    let (build, message) = refused("disabled-with-fields", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("unknown field `pin`"), "{message}");
+}
+
+#[test]
+fn a_disabled_project_still_needs_a_usable_name() {
+    let text = fixture_with(|d| d["projects"]["a/b"] = serde_json::json!({ "enabled": false }));
+    let (_, message) = refused("disabled-bad-name", &text);
+
+    assert!(message.contains("a/b"), "{message}");
+}
