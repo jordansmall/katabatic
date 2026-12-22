@@ -1422,6 +1422,7 @@ katabatic.lib.mkConfiguration {
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
 | `child.leftoverCheckInterval` | How often Katabatic checks whether a leftover Child (one a dead Katabatic left running past the abort wait) is gone, in seconds. A positive integer, default 5. |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
+| `dashboard.listenAddress` | The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`; a host name, or an address with no port, is refused naming the option. Default `127.0.0.1:8098` (loopback). A non-loopback address serves every Project's logs to anyone who can reach it, unauthenticated. |
 | `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs. Default: Katabatic's nixpkgs `bubblewrap`. |
 | `runtimes.bwrap.helperPrograms` | The packages whose main programs a launcher's `bwrap` runs by bare name, in search-path order. Default, in order: `pasta` (from `passt`) and `sh` (from `dash`). A declared list replaces the default, in the order written. |
 | `nixProgram`             | The package whose main program is the `nix` a Box build runs. Default: Katabatic's nixpkgs `nix`. |
@@ -1765,6 +1766,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | Field                                | Value                                          |
 | ------------------------------------ | ---------------------------------------------- |
 | `host.pool.size`                     | the `pool.size` option                         |
+| `host.dashboard.listenAddress`       | the `dashboard.listenAddress` option           |
 | `host.runtime`                       | the host's `runtime` option                    |
 | `host.probe.*`                       | the `probe` options, in whole seconds          |
 | `host.backingOff.*`                  | the `backingOff` options: `threshold` is a count, `firstWait` and `ceiling` are whole seconds |
@@ -2700,6 +2702,44 @@ unchanged. There is no time limit.
   checkout with an empty environment, it exits 0; it creates
   `.spindrift/dispatch-records.db` there and warns on stderr that, without a
   checkout, it cannot fill reverts or churn.
+
+#### The Dashboard
+
+`katabatic-dashboard --state-root <dir> [--listen <ip:port>]` is a program of
+its own in the same build, so Katabatic itself never holds a network listener.
+It is a read-only view of one State root. The `dashboard.listenAddress` option
+is the address it is to be given as `--listen`; nothing runs it yet, and the
+home-manager module does not start it.
+
+- `--listen` defaults to `127.0.0.1:8098` (spindrift's own Dashboard uses
+  8099, so the two can run side by side). A malformed address exits 1, naming
+  `dashboard.listenAddress`; any other bad usage prints the usage line on
+  stderr and exits 2. Once bound it prints `katabatic-dashboard: serving
+  <addr>` on stdout. A non-loopback address also prints a warning on stderr at
+  start that it is serving every Project's logs unauthenticated.
+- It answers `GET` and `HEAD` only (`405` for another method, with `Allow`),
+  and `404` for a path that is not below. It is a plain HTTP server on the
+  standard library, one thread per connection and at most 32 at once; a
+  connection beyond that is answered `503`.
+- `/` shows the Pool and each Slot with its Project and Child (kind and
+  issue). `/projects` shows one row per Project with the facts the status file
+  holds: whether it is enabled, the causes it is Held for, probe and sweep state,
+  Backing off, running Children, Children of an older build, Demand, External
+  blockers, `heldOnRoute`, `pin` and `spindriftVersion`. `/events` shows the recent
+  history, newest first, at most 200 lines, from
+  `<state root>/events/YYYY-MM-DD.jsonl`.
+- It reads only the status file and the Events files, afresh on every request.
+  It holds no state and writes nothing, never starts, stops or schedules
+  anything, never calls the stats passthrough, and shows no cost. It serves no
+  log file yet.
+- It reads the files by their Published surfaces and ignores a field it does
+  not know. A status file or an Events line whose `schema` is not the marker
+  it was built for (`1`), or that does not parse, is shown as written with
+  why, not interpreted, and so is an Events file or `events/` directory that
+  cannot be read. With no status file, the pages say Katabatic may not
+  have run yet.
+- There is no authentication and no per-Project visibility: anyone who can
+  reach the address sees every Project.
 
 #### Stopping
 
