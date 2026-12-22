@@ -2760,7 +2760,8 @@ On Linux, enabled, it sets up the systemd user unit `katabatic.service`,
   configuration rather than reach systemd altered.
 
 The module names no Katabatic package and no build of the Configuration
-flake, so switching the home-manager configuration never Applies anything. The
+flake, so switching the home-manager configuration never Applies anything (on
+macOS a switch can still restart Katabatic, as described below). The
 program comes only from the Applied build, and the module puts no program on
 the search path. The operator Applies a build with
 `<build>/bin/katabatic apply <build> --state-root <state root>` and asks for
@@ -2770,8 +2771,7 @@ option description says the same.
 
 The unit starts at boot only when lingering is enabled for the user
 (`loginctl enable-linger <user>`). That is the operator's act; the module does
-not enable it. On macOS the module sets up nothing yet (a launchd user agent
-is a later ticket).
+not enable it.
 
 Not verified (#183): what systemd does with a crashed unit's Children. Under
 `KillMode=process` it sends the stop signal only to the main process and
@@ -2779,6 +2779,95 @@ leaves the rest of the control group alone. When the main process dies, the
 remaining processes stay in the unit's cgroup. Whether the next start of the
 unit then finds and ends them as "The start without a Handoff" describes has
 not been tested: no check runs systemd.
+
+On macOS, enabled, it sets up the launchd user agent
+`org.nix-community.home.katabatic` in the `gui` domain, with these
+properties:
+
+- `ProgramArguments` is `/bin/sh -c` with a script that exits 0 when
+  `<state root>/applied` does not exist and otherwise `exec`s
+  `<state root>/applied/bin/katabatic run --state-root <state root>`. The
+  State root is passed to the script as an argument, not written into the
+  script text, so it needs no quoting. `exec` makes Katabatic the job's
+  process, so a stop signal reaches it and not a shell. Going through the
+  link means a restart always runs the Applied build.
+- `KeepAlive` is `SuccessfulExit=false`: the agent is restarted only after a
+  failure. A clean exit 0, as after a stop or from the gate above, is not
+  restarted. launchd throttles respawns (its default is 10 seconds between
+  starts), so an Applied build that keeps crashing at once does not spin.
+- `RunAtLoad` and `LimitLoadToSessionType=Aqua`: the agent starts at login
+  at the screen, not on an SSH login.
+- `AbandonProcessGroup`: when Katabatic ends, launchd does not kill what is
+  left of the job's process group. A launcher runs in its own process group
+  anyway (see "Ending a run"), but a Child must not be ended by the
+  supervisor.
+- `ExitTimeOut=0`: launchd's default is 20 seconds between its stop signal
+  and SIGKILL. Zero is no limit, as a drain has none.
+- No `UserName` and no `EnvironmentVariables`: nothing runs as root, no
+  account is created and the program reads nothing the supervisor sets.
+- The State root restriction above (no `"`, `\`, `$` or line break) applies
+  here too, though the agent would take such a root as an argument.
+
+With no Applied-build link the start exits 0 without running anything, so
+installing the module before the first Apply is harmless. That exit is not
+retried: after the first Apply the operator starts the agent with
+`launchctl kickstart gui/$(id -u)/org.nix-community.home.katabatic`
+(otherwise it starts at the next login).
+
+Standalone home-manager, the shape the flake checks build, rewrites the
+arguments in the installed plist to
+`/bin/sh -c "/bin/wait4path /nix/store && exec /bin/sh <certificate wrapper>
+<the arguments above>"`. Under nix-darwin with no `NIX_SSL_CERT_FILE` set
+there is no certificate wrapper; no check covers that shape. `/bin/wait4path` waits for the Nix store, so the link
+gate does not run before the store is mounted. The wrapper is a script in the
+store that sets `NIX_SSL_CERT_FILE` unless `NIX_SSL_CERT_FILE` or
+`SSL_CERT_FILE` is already set. Both `exec`, so Katabatic and every Child
+inherit `NIX_SSL_CERT_FILE`, and a Child built from nixpkgs (git, curl) uses
+it. The systemd unit sets no environment. Katabatic itself reads nothing the
+supervisor sets.
+
+The installed plist names the wrapper's store path, which the systemd unit's
+`ExecStart` does not. A `home-manager switch` that changes the plist, as a
+nixpkgs or home-manager bump that changes the wrapper does, boots the agent out
+and bootstraps it again. That stops Katabatic as an ordinary first stop request
+(SIGTERM, the drain; see "Stopping"). A switch that leaves the plist as it
+was leaves Katabatic running.
+
+No launch daemon is defined or exported: an unattended Mac, one that runs
+Katabatic with nobody logged in, is not supported in v1.
+
+The program has no macOS special case. What follows comes from launchd and
+the session, not from Katabatic:
+
+- Katabatic stops at logout and starts again only at the next login at the
+  screen, not on an SSH login.
+- A logout reaches Katabatic as an ordinary first stop request (SIGTERM, the
+  drain; see "Stopping"). The session then ends Katabatic and its Children,
+  and the next start is "The start without a Handoff", which picks up those
+  Children's issues as Stranded claims.
+- Katabatic never starts, stops or configures the Runtime's virtual machine.
+- It takes no power assertion and does not detect sleep. A Child cut short by
+  sleep is an ordinary failure.
+
+Not verified: what launchd does at the points below, because no check runs
+launchd. The operator tries logout and a crash on a real Mac.
+
+- How launchd handles a crashed agent's remaining processes under
+  `AbandonProcessGroup`.
+- Whether a stop signals only the job's process and not its process group.
+- How long launchd waits between its stop signal and a kill at logout,
+  whether `ExitTimeOut` applies then, and whether a Child's abort fits in it.
+- That the start gate is a shell guard and not a launchd condition. launchd
+  has no start precondition, and `KeepAlive` `PathState` is ORed with
+  `SuccessfulExit`, so it would not gate a start.
+- That on macOS 26 and later a switch that changes the plist waits for the
+  drain, which with `ExitTimeOut=0` lasts until every Child has finished, and
+  then starts Katabatic again. This is read from home-manager's
+  `bootout --wait`; if it holds, the switch blocks that long.
+- Whether, before macOS 26, a switch that changes the plist starts the agent
+  again while the old job is still draining. `bootout` does not wait there,
+  and home-manager sleeps a second and bootstraps; whether that bootstrap
+  succeeds is untested.
 
 ### Flake checks
 
@@ -2944,6 +3033,22 @@ root containing `%` must reach the unit as `%%`
 (`home-manager-state-root-with-percent`), and one containing `"`, `\`, `$` or
 a line break must fail the configuration
 (`home-manager-state-root-rejects-systemd-syntax`).
+The macOS agent is built from an aarch64-darwin home-manager configuration
+evaluated on Linux, as no check has a darwin builder. The agent's arguments
+are run as launchd would run them, against a temporary State root: without the
+Applied-build link they must exit 0 and run nothing, and with it they must
+leave one process that is Katabatic, run as `run --state-root <root>`, for a
+plain root and for one with a space, a quote and a `%`
+(`home-manager-launchd-agent-runs-through-link`,
+`home-manager-launchd-agent-state-root-with-space`). The plist home-manager
+renders is parsed and must hold exactly the keys above, with the label and the
+`gui` domain, and a wrong, a missing or an extra key fails it. Its one store
+path must be home-manager's certificate wrapper, which must `exec` exactly the
+module's arguments (`home-manager-launchd-agent-plist`). The darwin
+configuration defines no systemd unit and the Linux one no agent
+(`home-manager-launchd-agent-only-on-darwin`). The flake exports nothing that
+defines a launch daemon, and the darwin configuration writes nothing under
+`LaunchDaemons` (`home-manager-no-launch-daemon`).
 The starter template is checked: filled in, it builds
 (`template-filled-in-builds`); unfilled, it fails naming `pool.size`
 (`template-unfilled-names-pool-size`); and it carries exactly one comment
