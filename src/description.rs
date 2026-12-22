@@ -94,6 +94,12 @@ pub struct Project {
     pub ignored_settings: Vec<IgnoredSetting>,
     /// Where the Project's own Secrets file is, never its content.
     pub secrets_file: Option<PathBuf>,
+    /// The Project's relative claim on the Pool.
+    pub weight: u64,
+    /// The most Children the Project may have running at once; None means no Cap.
+    pub cap: Option<u64>,
+    /// The label of the Model account the Project draws on; None means the host's one Model account.
+    pub model_account: Option<String>,
 }
 
 /// A Consumer setting Katabatic does not honour.

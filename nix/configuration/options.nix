@@ -298,6 +298,31 @@ in
                 it when null.
               '';
             };
+            weight = lib.mkOption {
+              type = lib.types.ints.positive;
+              default = 1;
+              description = ''
+                The Project's relative claim on the Pool: a Project with twice
+                the Weight is owed twice the share of Slots.
+              '';
+            };
+            cap = lib.mkOption {
+              type = lib.types.nullOr lib.types.ints.positive;
+              default = null;
+              description = ''
+                The most Children the Project may have running at once, however
+                free the Pool is. Null means no Cap.
+              '';
+            };
+            modelAccount = lib.mkOption {
+              type = lib.types.nullOr lib.types.nonEmptyStr;
+              default = null;
+              example = "team-b";
+              description = ''
+                A label naming the Model account the Project draws on, not a
+                credential. Null means the host's one Model account.
+              '';
+            };
             enabled = lib.mkOption {
               type = lib.types.bool;
               default = true;
