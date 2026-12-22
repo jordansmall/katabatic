@@ -309,6 +309,7 @@ struct Build {
     /// How the dispatch Children take SIGTERM and SIGINT; they hold mid-issue after the claim.
     signals: Option<Signals>,
     abort_wait: u64,
+    leftover_check_interval: u64,
     /// One work issue; the second probe's answer is held until `probe-gate`, the Child's claim
     /// until `claim-gate`, and the third probe finds the issue taken.
     claim_during_probe: bool,
@@ -425,6 +426,7 @@ impl Default for Build {
             missing_credential: false,
             signals: None,
             abort_wait: 5,
+            leftover_check_interval: 1,
             claim_during_probe: false,
             claim_gated: false,
             gate_first_probe: false,
@@ -697,7 +699,7 @@ impl Build {
                 "checkInterval": self.host_check_interval.unwrap_or(303),
                 "appliedBuild": { "checkInterval": self.check_interval.unwrap_or(3) },
                 "extraVars": {},
-                "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
+                "child": { "abortWait": self.abort_wait, "leftoverCheckInterval": self.leftover_check_interval, "turnBound": self.turn_bound },
                 "gitConfig": git_config,
                 "lateMergeSweep": { "interval": self.sweep_interval.unwrap_or(602), "timeLimit": 302 },
                 "nixProgram": program,

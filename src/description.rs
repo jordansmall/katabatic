@@ -49,6 +49,9 @@ pub struct HostSettings {
     pub late_merge_sweep_interval: Duration,
     pub late_merge_sweep_time_limit: Duration,
     pub child_abort_wait: Duration,
+    /// How often to check whether a leftover Child, one a dead Katabatic left running past the
+    /// abort wait, is gone.
+    pub child_leftover_check_interval: Duration,
     /// How long a Child may hold the starting turn before it passes on.
     pub child_turn_bound: Duration,
     /// How many Box builds run at once.
@@ -200,6 +203,7 @@ struct RawRuntimeCheck {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawChild {
     abort_wait: u64,
+    leftover_check_interval: u64,
     turn_bound: u64,
 }
 
@@ -343,6 +347,7 @@ impl RawHost {
             late_merge_sweep_interval: secs(self.late_merge_sweep.interval),
             late_merge_sweep_time_limit: secs(self.late_merge_sweep.time_limit),
             child_abort_wait: secs(self.child.abort_wait),
+            child_leftover_check_interval: secs(self.child.leftover_check_interval),
             child_turn_bound: secs(self.child.turn_bound),
             box_build_concurrency: self.box_build.concurrency,
             box_build_time_limit: secs(self.box_build.time_limit),

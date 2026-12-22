@@ -1271,6 +1271,7 @@ katabatic.lib.mkConfiguration {
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
 | `appliedBuild.checkInterval` | The interval at which the running Katabatic checks the Applied-build link (see The Applied build), in seconds. A positive integer, default 2. |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
+| `child.leftoverCheckInterval` | How often Katabatic checks whether a leftover Child (one a dead Katabatic left running past the abort wait) is gone, in seconds. A positive integer, default 5. |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
 | `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs. Default: Katabatic's nixpkgs `bubblewrap`. |
 | `runtimes.bwrap.helperPrograms` | The packages whose main programs a launcher's `bwrap` runs by bare name, in search-path order. Default, in order: `pasta` (from `passt`) and `sh` (from `dash`). A declared list replaces the default, in the order written. |

@@ -123,6 +123,7 @@ in
 
     child = {
       abortWait = seconds 120 "How long to wait for an aborting Child";
+      leftoverCheckInterval = seconds 5 "How often to check whether a leftover Child is gone";
       turnBound = seconds 120 "How long a Child may hold the starting turn before it passes on";
     };
 
