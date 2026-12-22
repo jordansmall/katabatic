@@ -1,0 +1,146 @@
+{
+  "schema": 1,
+  "running": false,
+  "ageSeconds": 3723,
+  "status": {
+    "at": "2026-01-02T03:04:05Z",
+    "children": [
+      {
+        "child": 7,
+        "claimed": null,
+        "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98",
+        "issue": null,
+        "kind": "work",
+        "pin": "0123456789abcdef0123456789abcdef01234567",
+        "project": "demo",
+        "slot": 0,
+        "spindriftVersion": "1.4.2",
+        "started": "2026-01-02T03:04:03Z"
+      },
+      {
+        "child": 8,
+        "claimed": "2026-01-02T03:01:30Z",
+        "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98",
+        "issue": "42",
+        "kind": "work",
+        "pin": "0123456789abcdef0123456789abcdef01234567",
+        "project": "demo",
+        "slot": 1,
+        "spindriftVersion": "1.4.2",
+        "started": "2026-01-02T03:00:00Z"
+      }
+    ],
+    "katabatic": {
+      "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98",
+      "spindriftVersion": "1.4.2"
+    },
+    "pool": {
+      "size": 3,
+      "slots": [
+        {
+          "child": 7,
+          "project": "demo",
+          "slot": 0,
+          "state": "busy"
+        },
+        {
+          "child": 8,
+          "project": "demo",
+          "slot": 1,
+          "state": "busy"
+        },
+        {
+          "slot": 2,
+          "state": "idle"
+        }
+      ],
+      "startingTurn": {
+        "child": 7,
+        "since": "2026-01-02T03:04:03Z"
+      }
+    },
+    "projects": [
+      {
+        "demand": {
+          "recover": {
+            "asked": "2026-01-02T03:04:00Z",
+            "count": 0,
+            "failed": false
+          },
+          "research": {
+            "asked": "2026-01-02T03:04:00Z",
+            "count": 2,
+            "failed": false
+          },
+          "work": {
+            "asked": "2026-01-02T03:04:00Z",
+            "count": 5,
+            "failed": false
+          }
+        },
+        "enabled": true,
+        "held": [],
+        "name": "demo",
+        "pin": "0123456789abcdef0123456789abcdef01234567",
+        "probeFailed": false,
+        "running": 2,
+        "spindriftVersion": "1.4.2"
+      },
+      {
+        "demand": {
+          "recover": {
+            "asked": "2026-01-02T03:04:01Z",
+            "count": null,
+            "failed": true
+          },
+          "research": {
+            "asked": "2026-01-02T03:04:01Z",
+            "count": null,
+            "failed": true
+          },
+          "work": {
+            "asked": "2026-01-02T03:04:01Z",
+            "count": null,
+            "failed": true
+          }
+        },
+        "enabled": true,
+        "held": [
+          {
+            "cause": "credentials",
+            "files": [
+              {
+                "path": "/etc/katabatic/locked.env",
+                "problem": "absent"
+              }
+            ],
+            "need": [
+              [
+                "ANTHROPIC_API_KEY"
+              ],
+              [
+                "CLAUDE_CODE_OAUTH_TOKEN"
+              ]
+            ]
+          }
+        ],
+        "name": "locked",
+        "pin": "0123456789abcdef0123456789abcdef01234567",
+        "probeFailed": true,
+        "running": 0,
+        "spindriftVersion": "1.4.2"
+      },
+      {
+        "demand": {},
+        "enabled": false,
+        "held": [],
+        "name": "quiet",
+        "pin": null,
+        "probeFailed": false,
+        "running": 0,
+        "spindriftVersion": null
+      }
+    ],
+    "schema": 1
+  }
+}
