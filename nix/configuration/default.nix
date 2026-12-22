@@ -128,6 +128,9 @@ let
   # One sentence for every Project failure, so an operator always gets the
   # same ways through without reading Katabatic's source.
   waysThrough = "Ways through: fix the Consumer flake and move its Pin, put the Pin back, or disable the Project.";
+  # A Project's Runtime can disagree with its Consumer flake without the flake
+  # or the Pin being broken, so the Runtime is the first way through.
+  fitWaysThrough = "Ways through: give the Project its own Runtime, change the Consumer flake and move its Pin, or disable the Project.";
 
   projectOf =
     name: project:
@@ -198,12 +201,38 @@ let
           builderFallback = false;
         }
       );
+      # What the Runtime's runner family ignores is spindrift's declaration,
+      # read here, not listed by Katabatic. A setting is set when its raw
+      # driver argument is non-null: the flake module omits null structural
+      # arguments, and a `defaults.<key>` is an env knob another family owns.
+      # Thrown outside the read's context, so `waysThrough` does not stack on
+      # `fitWaysThrough`.
+      fit =
+        let
+          family = (import "${spindrift}/lib/runners/index.nix" { }).forRuntime runtime;
+          unhonoured = spindrift.lib.unhonouredSettings.${family.name};
+          ignored = builtins.filter (
+            s: lib.attrByPath (lib.splitString "." s) null resolved.args != null
+          ) unhonoured.settings;
+          mode = resolved.args.defaults.networkMode or null;
+          unfit =
+            what:
+            throw "Project '${name}' cannot be built: its Consumer flake sets ${what}, which its Runtime '${runtime}' does not honour (spindrift's runner family ${family.name} ignores it). ${fitWaysThrough}";
+        in
+        if ignored != [ ] then
+          unfit (builtins.head ignored)
+        else if mode != null && builtins.elem mode (unhonoured.networkModes.${runtime} or [ ]) then
+          unfit "NETWORK_MODE=${mode}"
+        else
+          null;
       # Forced here, not left lazy, so a Consumer whose harness cannot be
       # evaluated fails with the Project named rather than at first use. The
       # read is forced first so a read failure never gets both contexts.
       harness = builtins.seq resolved (
-        builtins.addErrorContext "while building the harness of Project '${name}'. ${waysThrough}" (
-          builtins.deepSeq (map (d: d.drvPath) ([ built.spindrift ] ++ lib.attrValues built.boxRecipes)) built
+        builtins.seq fit (
+          builtins.addErrorContext "while building the harness of Project '${name}'. ${waysThrough}" (
+            builtins.deepSeq (map (d: d.drvPath) ([ built.spindrift ] ++ lib.attrValues built.boxRecipes)) built
+          )
         )
       );
       # mkHarness takes no bwrap or pasta path and its launcher finds both on
