@@ -49,6 +49,19 @@ in
       timeLimit = seconds 300 "The time limit on a late-merge sweep";
     };
 
+    boxBuild = {
+      concurrency = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 1;
+        description = "How many Box builds run at once.";
+      };
+      timeLimit = seconds 7200 "The time limit on a Box build";
+    };
+
+    runtimeCheck.timeLimit = seconds 120 "The time limit on a Runtime check";
+
+    checkInterval = seconds 300 "The interval between Runtime checks and routine Box rebuilds";
+
     child = {
       abortWait = seconds 120 "How long to wait for an aborting Child";
       turnBound = seconds 120 "How long a Child may hold the starting turn before it passes on";

@@ -32,6 +32,9 @@ let
           evaluated.config.probe
           evaluated.config.backingOff
           evaluated.config.lateMergeSweep
+          evaluated.config.boxBuild
+          evaluated.config.runtimeCheck
+          evaluated.config.checkInterval
           evaluated.config.child
           evaluated.config.git
           evaluated.config.secretsFile
@@ -232,6 +235,9 @@ let
         probe
         backingOff
         lateMergeSweep
+        boxBuild
+        runtimeCheck
+        checkInterval
         child
         ;
     }

@@ -347,12 +347,15 @@ impl Build {
         let description = json!({
             "host": {
                 "backingOff": { "ceiling": 3601, "firstWait": 301, "threshold": 4 },
+                "boxBuild": { "concurrency": 3, "timeLimit": 7201 },
+                "checkInterval": 303,
                 "child": { "abortWait": self.abort_wait, "turnBound": self.turn_bound },
                 "gitConfig": git_config,
                 "lateMergeSweep": { "interval": 602, "timeLimit": 302 },
                 "pool": { "size": self.pool },
                 "probe": { "baseInterval": 1, "idleCeiling": 601, "timeLimit": 30 },
                 "runtime": "bwrap",
+                "runtimeCheck": { "timeLimit": 124 },
                 "secretsFile": needs_credential.then_some(&secrets),
             },
             "katabatic": program,

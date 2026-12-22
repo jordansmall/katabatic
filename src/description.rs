@@ -45,6 +45,12 @@ pub struct HostSettings {
     pub child_abort_wait: Duration,
     /// How long a Child may hold the starting turn before it passes on.
     pub child_turn_bound: Duration,
+    /// How many Box builds run at once.
+    pub box_build_concurrency: u64,
+    pub box_build_time_limit: Duration,
+    pub runtime_check_time_limit: Duration,
+    /// The interval between Runtime checks and routine Box rebuilds.
+    pub check_interval: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -96,12 +102,15 @@ struct Raw {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawHost {
     backing_off: RawBackingOff,
+    box_build: RawBoxBuild,
+    check_interval: u64,
     child: RawChild,
     git_config: PathBuf,
     late_merge_sweep: RawLateMergeSweep,
     pool: RawPool,
     probe: RawProbe,
     runtime: String,
+    runtime_check: RawRuntimeCheck,
     secrets_file: Option<PathBuf>,
 }
 
@@ -111,6 +120,19 @@ struct RawBackingOff {
     ceiling: u64,
     first_wait: u64,
     threshold: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawBoxBuild {
+    concurrency: u64,
+    time_limit: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawRuntimeCheck {
+    time_limit: u64,
 }
 
 #[derive(Deserialize)]
@@ -240,6 +262,10 @@ impl RawHost {
             late_merge_sweep_time_limit: secs(self.late_merge_sweep.time_limit),
             child_abort_wait: secs(self.child.abort_wait),
             child_turn_bound: secs(self.child.turn_bound),
+            box_build_concurrency: self.box_build.concurrency,
+            box_build_time_limit: secs(self.box_build.time_limit),
+            runtime_check_time_limit: secs(self.runtime_check.time_limit),
+            check_interval: secs(self.check_interval),
         }
     }
 }
