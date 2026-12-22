@@ -1810,7 +1810,7 @@ impl Edge {
             }
             Message::Flush => Vec::new(),
             // The core does not act on a wait yet.
-            Message::WaitBegan { .. } => Vec::new(),
+            Message::WaitBegan { .. } | Message::WaitEnded { .. } => Vec::new(),
             Message::Event {
                 project,
                 slot,

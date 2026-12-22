@@ -115,6 +115,12 @@ pub enum Message {
         slot: u32,
         reset_at: Option<String>,
     },
+    /// The Child's wait for a limit ended: its next Box began, or it exited. Only ever follows a
+    /// `WaitBegan`.
+    WaitEnded {
+        project: String,
+        slot: u32,
+    },
     /// Sent by the edge to itself, never by a Child: heard after every message sent before it,
     /// which is how the edge knows it has handled all a released Child's watcher queued.
     Flush,
@@ -307,6 +313,7 @@ pub fn start(
         child_log,
         claim: None,
         settled: None,
+        waiting: false,
         pass_logs: Vec::new(),
         requests: 0,
         aborted: None,
@@ -417,6 +424,7 @@ fn supervise(
         pass_logs: state.pass_logs,
         claim: state.claim,
         settled: state.settled,
+        waiting: state.waiting,
     };
     thread::spawn(move || watch.run());
     Stop {
@@ -494,6 +502,8 @@ struct Watch {
     pass_logs: Vec<PathBuf>,
     claim: Option<Claim>,
     settled: Option<Settled>,
+    /// A `WaitBegan` was sent and its `WaitEnded` not yet.
+    waiting: bool,
 }
 
 impl Watch {
@@ -660,6 +670,7 @@ impl Watch {
             child_log: self.child_log,
             claim: self.claim,
             settled: self.settled,
+            waiting: self.waiting,
             pass_logs: self.pass_logs,
             requests,
             aborted: *lock_aborted(&self.aborted),
@@ -683,6 +694,10 @@ impl Watch {
             }
         };
         let (project, slot, kind) = (&self.project, self.slot, self.kind);
+        // Whichever arm it falls in, even one that reports nothing: the Child is running again.
+        if matches!(record, Some(Record::BoxStarted { .. })) {
+            end_wait(&mut self.waiting, &self.messages, project, slot);
+        }
         match record {
             // A later Box is a retry or a fix pass of the same Dispatch, not a second claim.
             // A recover Child's claim is spindrift's "recover"-phase record (PhaseRecover),
@@ -729,7 +744,10 @@ impl Watch {
                     event: Event::Box { phase, pass_log },
                 });
             }
-            Some(Record::LimitWait { reset_at }) => {
+            // The open wait stays as it began: a second record must not leave a `WaitBegan`
+            // with no `WaitEnded` to pair with.
+            Some(Record::LimitWait { reset_at }) if !self.waiting => {
+                self.waiting = true;
                 let _ = self.messages.send(Message::WaitBegan {
                     project: project.clone(),
                     slot,
@@ -765,7 +783,8 @@ impl Watch {
         }
     }
 
-    fn end(self, exit: Exit) {
+    fn end(mut self, exit: Exit) {
+        end_wait(&mut self.waiting, &self.messages, &self.project, self.slot);
         let claim = self.claim;
         let settled = self.settled;
         let reason = match (&exit, &claim) {
@@ -829,6 +848,8 @@ pub struct Released {
     pub claim: Option<Claim>,
     /// The Child's settled record for the claimed issue, if one was read already.
     pub settled: Option<Settled>,
+    /// A `WaitBegan` was sent and its `WaitEnded` not yet.
+    pub waiting: bool,
     pub pass_logs: Vec<PathBuf>,
     /// How many stop requests the Child was sent.
     pub requests: u32,
@@ -982,5 +1003,15 @@ impl Exit {
                 time_limit,
             },
         }
+    }
+}
+
+/// Sends `WaitEnded` if a wait is open, and closes it.
+fn end_wait(waiting: &mut bool, messages: &Sender<Message>, project: &str, slot: u32) {
+    if std::mem::take(waiting) {
+        let _ = messages.send(Message::WaitEnded {
+            project: project.to_string(),
+            slot,
+        });
     }
 }
