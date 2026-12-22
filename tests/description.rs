@@ -50,6 +50,8 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     assert_eq!(host.check_interval, secs(303));
     assert_eq!(host.applied_build_check_interval, secs(3));
     assert_eq!(host.applied_build_apply_wait, secs(305));
+    assert_eq!(host.log_removal_age, Some(secs(7 * 86_400)));
+    assert_eq!(host.events_removal_age, None);
 
     assert_eq!(description.projects.len(), 1);
     let demo = &description.projects[0];
@@ -703,4 +705,40 @@ fn a_project_without_a_secrets_file_hands_out_none() {
 
     let description = description::read(&path).unwrap();
     assert_eq!(description.projects[0].launch_project().secrets_file, None);
+}
+
+#[test]
+fn a_removal_setting_is_an_age_only_when_enabled() {
+    let build = unique_dir("removal-enabled");
+    let path = build.join("description.json");
+    fs::write(
+        &path,
+        fixture_with(|d| {
+            d["host"]["eventsRemoval"] = serde_json::json!({ "enable": true, "days": 120 });
+            d["host"]["logRemoval"]["enable"] = false.into();
+        }),
+    )
+    .unwrap();
+    let host = description::read(&path).unwrap().host_settings;
+
+    assert_eq!(
+        host.events_removal_age,
+        Some(Duration::from_secs(120 * 86_400))
+    );
+    assert_eq!(host.log_removal_age, None);
+}
+
+#[test]
+fn a_description_without_a_removal_setting_is_refused_naming_it() {
+    for field in ["logRemoval", "eventsRemoval"] {
+        let text = fixture_with(|d| {
+            d["host"].as_object_mut().unwrap().remove(field);
+        });
+        let (_, message) = refused("no-removal", &text);
+
+        assert!(
+            message.contains(&format!("missing field `{field}`")),
+            "{message}"
+        );
+    }
 }

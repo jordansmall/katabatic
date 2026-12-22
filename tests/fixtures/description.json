@@ -19,6 +19,10 @@
       "leftoverCheckInterval": 4,
       "turnBound": 123
     },
+    "eventsRemoval": {
+      "days": 121,
+      "enable": false
+    },
     "extraVars": {
       "HTTPS_PROXY": "http://proxy.internal:3128",
       "TZ": "UTC"
@@ -27,6 +31,10 @@
     "lateMergeSweep": {
       "interval": 602,
       "timeLimit": 302
+    },
+    "logRemoval": {
+      "days": 7,
+      "enable": true
     },
     "nixProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-nix/bin/nix",
     "pool": {

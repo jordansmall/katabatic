@@ -64,6 +64,11 @@ pub struct HostSettings {
     pub applied_build_check_interval: Duration,
     /// How long Apply waits for the running Katabatic to become the new build.
     pub applied_build_apply_wait: Duration,
+    /// Files older than this are removed from the Child logs, the kept output of failed probes,
+    /// sweeps and Box builds; `None` removes nothing.
+    pub log_removal_age: Option<Duration>,
+    /// Files older than this are removed from the Events files; `None` removes nothing.
+    pub events_removal_age: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -163,8 +168,10 @@ struct RawHost {
     box_build: RawBoxBuild,
     check_interval: u64,
     child: RawChild,
+    events_removal: RawRemoval,
     git_config: PathBuf,
     late_merge_sweep: RawLateMergeSweep,
+    log_removal: RawRemoval,
     nix_program: PathBuf,
     pool: RawPool,
     probe: RawProbe,
@@ -172,6 +179,13 @@ struct RawHost {
     runtime_check: RawRuntimeCheck,
     secrets_file: Option<PathBuf>,
     extra_vars: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawRemoval {
+    enable: bool,
+    days: u64,
 }
 
 #[derive(Deserialize)]
@@ -358,7 +372,16 @@ impl RawHost {
             check_interval: secs(self.check_interval),
             applied_build_check_interval: secs(self.applied_build.check_interval),
             applied_build_apply_wait: secs(self.applied_build.apply_wait),
+            log_removal_age: self.log_removal.age(),
+            events_removal_age: self.events_removal.age(),
         }
+    }
+}
+
+impl RawRemoval {
+    fn age(&self) -> Option<Duration> {
+        self.enable
+            .then(|| Duration::from_secs(self.days.saturating_mul(86_400)))
     }
 }
 

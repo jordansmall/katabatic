@@ -77,6 +77,22 @@ let
       inherit default;
       description = "${description}, in seconds.";
     };
+
+  # Age-based removal is a switch and a whole positive number of days, so a
+  # zero, negative or mistyped value is refused with the option's path in the
+  # message, as the timing settings are.
+  removal = defaultDays: what: {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether ${what} older than `days` are removed. Off by default, which removes nothing.";
+    };
+    days = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = defaultDays;
+      description = "How many days old ${what} must be to be removed when `enable` is set. Age is judged from the file's modification time.";
+    };
+  };
 in
 {
   options = {
@@ -121,6 +137,9 @@ in
 
     appliedBuild.checkInterval = seconds 2 "The interval at which the running Katabatic checks the Applied-build link";
     appliedBuild.applyWait = seconds 300 "How long Apply waits for the running Katabatic to become the new build";
+
+    logRemoval = removal 60 "Child logs and the kept output of failed probes, sweeps and Box builds";
+    eventsRemoval = removal 120 "Events files";
 
     child = {
       abortWait = seconds 120 "How long to wait for an aborting Child";

@@ -755,6 +755,8 @@ impl Build {
                 "checkInterval": self.host_check_interval.unwrap_or(303),
                 "appliedBuild": { "applyWait": self.apply_wait.unwrap_or(305), "checkInterval": self.check_interval.unwrap_or(3) },
                 "extraVars": {},
+                "eventsRemoval": { "enable": false, "days": 120 },
+                "logRemoval": { "enable": false, "days": 60 },
                 "child": { "abortWait": self.abort_wait, "leftoverCheckInterval": self.leftover_check_interval, "turnBound": self.turn_bound },
                 "gitConfig": git_config,
                 "lateMergeSweep": { "interval": self.sweep_interval.unwrap_or(602), "timeLimit": 302 },
