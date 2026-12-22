@@ -406,7 +406,26 @@ struct EmptyRuns {
     latest_claim: Option<Duration>,
 }
 
+/// Where the core gets a random amount. Each draw is read as a fraction of
+/// `u32::MAX`: 0 is the smallest, `u32::MAX` the largest.
+pub trait Source {
+    fn draw(&mut self) -> u32;
+}
+
+/// A wait made up to a quarter longer by a draw. Done in u128 nanoseconds so
+/// the arithmetic cannot overflow; saturates at `Duration::MAX`.
+fn lengthened(source: &mut dyn Source, wait: Duration) -> Duration {
+    let nanos = wait.as_nanos();
+    let extra = nanos / 4 * u128::from(source.draw()) / u128::from(u32::MAX);
+    let total = nanos + extra;
+    let Ok(secs) = u64::try_from(total / 1_000_000_000) else {
+        return Duration::MAX;
+    };
+    Duration::new(secs, (total % 1_000_000_000) as u32)
+}
+
 pub struct Core {
+    source: Box<dyn Source>,
     base_interval: Duration,
     idle_ceiling: Duration,
     backing_off_ceiling: Duration,
@@ -447,8 +466,9 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(config: Config, at: Duration) -> (Core, Vec<Action>) {
+    pub fn new(config: Config, at: Duration, source: Box<dyn Source>) -> (Core, Vec<Action>) {
         let mut core = Core {
+            source,
             base_interval: config.base_interval,
             idle_ceiling: config.idle_ceiling,
             backing_off_ceiling: config.backing_off_ceiling,
@@ -574,7 +594,7 @@ impl Core {
                     state.interval = self.base_interval;
                     state.growing = false;
                 }
-                let next = at.saturating_add(state.interval);
+                let next = at.saturating_add(lengthened(&mut *self.source, state.interval));
                 state.recover = demand.recover;
                 state.research = demand.research;
                 state.work = demand.work;

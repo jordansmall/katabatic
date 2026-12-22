@@ -3,8 +3,29 @@ use std::time::Duration;
 
 use katabatic::schedule::{
     Action, ChildId, Config, Core, Demand, Ending, Event, ForeignClaim, ForeignClaimHistory,
-    InProgress, Kind, ProjectConfig, ProjectStatus, Record, RecoverOutcome, StateDirectory, Timer,
+    InProgress, Kind, ProjectConfig, ProjectStatus, Record, RecoverOutcome, Source, StateDirectory,
+    Timer,
 };
+
+struct Fixed(u32);
+
+impl Source for Fixed {
+    fn draw(&mut self) -> u32 {
+        self.0
+    }
+}
+
+fn core_at(config: Config, at: Duration) -> (Core, Vec<Action>) {
+    core_drawing(config, at, Fixed(0))
+}
+
+fn core_drawing(
+    config: Config,
+    at: Duration,
+    source: impl Source + 'static,
+) -> (Core, Vec<Action>) {
+    Core::new(config, at, Box::new(source))
+}
 
 fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -35,7 +56,7 @@ fn config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
 
 #[test]
 fn starting_with_one_enabled_project_probes_it() {
-    let (_core, actions) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (_core, actions) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     assert_eq!(
         actions,
@@ -117,7 +138,7 @@ fn held(project: &str, cause: &str, at: Duration) -> Event {
 
 #[test]
 fn a_stale_reading_leaves_the_named_stranded_claims_unchanged() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let reading_seen_naming = |at, seen, issue| Event::Reading {
         project: "alpha".into(),
         at,
@@ -140,7 +161,7 @@ fn a_stale_reading_leaves_the_named_stranded_claims_unchanged() {
 
 #[test]
 fn stranded_claims_sort_by_issue_text_then_kind_and_repeat_an_issue_once_per_kind() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading_with(
         "alpha",
         secs(1),
@@ -172,7 +193,7 @@ fn stranded_claims_sort_by_issue_text_then_kind_and_repeat_an_issue_once_per_kin
 
 #[test]
 fn disabling_a_project_drops_its_stranded_claims_while_a_child_still_runs() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let children = started(&core.handle(reading_with(
         "alpha",
         secs(1),
@@ -222,7 +243,7 @@ fn kinds(actions: &[Action]) -> Vec<Kind> {
 
 #[test]
 fn a_reading_with_more_work_than_the_pool_holds_fills_the_pool_and_no_further() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading("alpha", secs(1), 5));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -235,7 +256,7 @@ fn a_reading_with_more_work_than_the_pool_holds_fills_the_pool_and_no_further() 
 
 #[test]
 fn a_reading_with_less_work_than_free_slots_starts_only_that_many() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(reading("alpha", secs(1), 1));
 
@@ -244,7 +265,7 @@ fn a_reading_with_less_work_than_free_slots_starts_only_that_many() {
 
 #[test]
 fn after_a_reading_the_next_probe_is_timed_one_base_interval_on() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(reading("alpha", secs(10), 0));
 
@@ -256,8 +277,35 @@ fn after_a_reading_the_next_probe_is_timed_one_base_interval_on() {
 }
 
 #[test]
+fn a_probe_after_a_reading_waits_a_quarter_longer_at_the_largest_draw() {
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(u32::MAX));
+
+    let actions = core.handle(reading("alpha", secs(10), 0));
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(85),
+    }));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(85)));
+}
+
+#[test]
+fn an_endless_wait_stays_endless_at_the_largest_draw() {
+    let mut endless = config(2, vec![project("alpha")]);
+    endless.base_interval = Duration::MAX;
+    let (mut core, _) = core_drawing(endless, secs(0), Fixed(u32::MAX));
+
+    let actions = core.handle(reading("alpha", secs(10), 0));
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: Duration::MAX,
+    }));
+}
+
+#[test]
 fn a_reading_stamped_near_the_end_of_time_times_the_next_probe_at_the_end_of_time() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(reading("alpha", Duration::MAX - secs(1), 0));
 
@@ -269,7 +317,7 @@ fn a_reading_stamped_near_the_end_of_time_times_the_next_probe_at_the_end_of_tim
 
 #[test]
 fn status_counts_the_children_a_reading_started() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     assert_eq!(core.status("alpha").unwrap().running, 0);
 
     let first = core.handle(reading("alpha", secs(1), 2));
@@ -303,7 +351,7 @@ fn claiming_each(core: &mut Core, mut actions: Vec<Action>, from: Duration) -> V
 
 #[test]
 fn a_child_started_and_not_yet_claimed_counts_against_the_pool() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
     let second = started(&core.handle(Event::ChildClaimed {
         child: first,
@@ -326,7 +374,7 @@ fn a_child_started_and_not_yet_claimed_counts_against_the_pool() {
 
 #[test]
 fn a_reading_after_the_started_children_claimed_counts_only_what_is_left() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = core.handle(reading("alpha", secs(1), 2));
     claiming_each(&mut core, first, secs(2));
 
@@ -337,7 +385,7 @@ fn a_reading_after_the_started_children_claimed_counts_only_what_is_left() {
 
 #[test]
 fn a_second_reading_while_started_children_are_unclaimed_starts_nothing_more() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 2));
 
     let actions = core.handle(reading("alpha", secs(61), 2));
@@ -347,7 +395,7 @@ fn a_second_reading_while_started_children_are_unclaimed_starts_nothing_more() {
 
 #[test]
 fn a_childs_exit_frees_its_slot_and_the_slot_is_filled_while_demand_remains() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
     core.handle(Event::ChildClaimed {
         child: first,
@@ -364,7 +412,7 @@ fn a_childs_exit_frees_its_slot_and_the_slot_is_filled_while_demand_remains() {
 
 #[test]
 fn a_childs_exit_with_the_demand_used_up_starts_nothing() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildClaimed {
         child: first,
@@ -382,7 +430,7 @@ fn a_childs_exit_with_the_demand_used_up_starts_nothing() {
 
 #[test]
 fn a_child_claimed_after_a_reading_still_counts_once_it_has_ended() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildClaimed {
         child: first,
@@ -401,7 +449,7 @@ fn a_child_claimed_after_a_reading_still_counts_once_it_has_ended() {
 
 #[test]
 fn a_reading_older_than_the_latest_one_starts_nothing() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildClaimed {
         child: first,
@@ -421,7 +469,7 @@ fn a_reading_older_than_the_latest_one_starts_nothing() {
 
 #[test]
 fn a_fired_probe_timer_runs_a_probe_and_the_status_shows_it_in_flight() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 0));
 
     let actions = core.handle(Event::TimerFired {
@@ -440,7 +488,7 @@ fn a_fired_probe_timer_runs_a_probe_and_the_status_shows_it_in_flight() {
 
 #[test]
 fn a_probe_timer_set_by_an_older_reading_does_nothing() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 0));
     core.handle(reading("alpha", secs(4), 0));
 
@@ -467,7 +515,7 @@ fn a_probe_timer_set_by_an_older_reading_does_nothing() {
 
 #[test]
 fn a_probe_timer_firing_while_a_probe_is_in_flight_does_nothing() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 0));
     let fire = || Event::TimerFired {
         timer: Timer::Probe("alpha".to_string()),
@@ -480,7 +528,7 @@ fn a_probe_timer_firing_while_a_probe_is_in_flight_does_nothing() {
 
 #[test]
 fn a_repeated_end_report_keeps_the_childs_first_exit_time() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     for at in [4, 9] {
         core.handle(Event::ChildEnded {
@@ -496,7 +544,7 @@ fn a_repeated_end_report_keeps_the_childs_first_exit_time() {
 
 #[test]
 fn a_claim_stamped_after_the_childs_end_is_ignored() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildEnded {
         child: first,
@@ -514,7 +562,7 @@ fn a_claim_stamped_after_the_childs_end_is_ignored() {
 
 #[test]
 fn a_raised_pool_size_starts_children_into_the_new_slots_when_the_configuration_is_taken_in() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = core.handle(reading("alpha", secs(1), 5));
     claiming_each(&mut core, first, secs(2));
 
@@ -533,7 +581,7 @@ fn a_raised_pool_size_starts_children_into_the_new_slots_when_the_configuration_
 
 #[test]
 fn a_lowered_pool_size_stops_no_child_and_starts_none_until_running_children_are_below_it() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = core.handle(reading("alpha", secs(1), 10));
     let children = started(&claiming_each(&mut core, first, secs(2)));
     let lowered = core.handle(Event::Configured {
@@ -562,7 +610,7 @@ fn a_disabled_project_is_never_probed_and_never_started_for() {
         weight: 1,
         idle_ceiling: None,
     };
-    let (mut core, boot) = Core::new(config(2, vec![disabled]), secs(0));
+    let (mut core, boot) = core_at(config(2, vec![disabled]), secs(0));
     assert_eq!(boot, vec![]);
 
     let read = core.handle(reading("beta", secs(1), 3));
@@ -577,7 +625,7 @@ fn a_disabled_project_is_never_probed_and_never_started_for() {
 
 #[test]
 fn each_started_child_is_followed_by_its_record() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(reading("alpha", secs(1), 1));
 
@@ -604,7 +652,7 @@ fn each_started_child_is_followed_by_its_record() {
 #[test]
 fn another_projects_reading_does_not_forget_a_child_its_own_latest_reading_predates() {
     let two = || config(4, vec![project("alpha"), project("beta")]);
-    let (mut core, _) = Core::new(two(), secs(0));
+    let (mut core, _) = core_at(two(), secs(0));
     let b = started(&core.handle(reading("beta", secs(3), 1)))[0];
     core.handle(Event::ChildClaimed {
         child: b,
@@ -626,7 +674,7 @@ fn another_projects_reading_does_not_forget_a_child_its_own_latest_reading_preda
 
 #[test]
 fn a_project_enabled_by_a_new_configuration_is_probed() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(Event::Configured {
         config: config(2, vec![project("alpha"), project("beta")]),
@@ -650,7 +698,7 @@ fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for(
         weight: 1,
         idle_ceiling: None,
     };
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 1));
     let reconfigured = core.handle(Event::Configured {
         config: config(4, vec![disabled]),
@@ -677,7 +725,7 @@ fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
         weight: 1,
         idle_ceiling: None,
     };
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
     core.handle(Event::Configured {
         config: config(2, vec![disabled]),
@@ -701,7 +749,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
         weight: 1,
         idle_ceiling: None,
     };
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::Configured {
         config: config(2, vec![disabled]),
@@ -743,7 +791,7 @@ fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing()
         weight: 1,
         idle_ceiling: None,
     };
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildClaimed {
         child: first,
@@ -770,7 +818,7 @@ fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing()
 
 #[test]
 fn a_reading_taken_before_the_core_started_starts_nothing() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(10));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(10));
 
     let actions = core.handle(reading("alpha", secs(5), 1));
 
@@ -779,7 +827,7 @@ fn a_reading_taken_before_the_core_started_starts_nothing() {
 
 #[test]
 fn a_project_listed_twice_in_one_configuration_is_probed_once() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(Event::Configured {
         config: config(2, vec![project("alpha"), project("beta"), project("beta")]),
@@ -796,7 +844,7 @@ fn a_project_listed_twice_in_one_configuration_is_probed_once() {
 
 #[test]
 fn a_project_listed_twice_at_start_is_probed_once() {
-    let (_, actions) = Core::new(config(2, vec![project("alpha"), project("alpha")]), secs(0));
+    let (_, actions) = core_at(config(2, vec![project("alpha"), project("alpha")]), secs(0));
 
     assert_eq!(
         actions,
@@ -808,7 +856,7 @@ fn a_project_listed_twice_at_start_is_probed_once() {
 
 #[test]
 fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::Configured {
         config: config(
@@ -839,7 +887,7 @@ fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
 
 #[test]
 fn a_claim_delivered_after_a_later_reading_starts_the_child_the_reading_was_waiting_on() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     let waiting = core.handle(reading("alpha", secs(6), 1));
     assert_eq!(starts(&waiting), vec![]);
@@ -854,7 +902,7 @@ fn a_claim_delivered_after_a_later_reading_starts_the_child_the_reading_was_wait
 
 #[test]
 fn with_several_free_slots_one_child_is_started_and_the_next_only_when_it_claims() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
 
     let first = started(&core.handle(reading("alpha", secs(1), 3)));
     assert_eq!(first.len(), 1);
@@ -868,7 +916,7 @@ fn with_several_free_slots_one_child_is_started_and_the_next_only_when_it_claims
 
 #[test]
 fn two_equal_projects_alternate_starts_in_a_pool_of_one() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
     core.handle(reading("beta", secs(2), 5));
     core.handle(Event::ChildClaimed {
@@ -909,7 +957,7 @@ fn two_equal_projects_alternate_starts_in_a_pool_of_one() {
 
 #[test]
 fn a_project_disabled_and_enabled_again_keeps_its_last_start_when_shares_tie() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let a1 = started(&core.handle(reading("alpha", secs(1), 5)))[0];
     core.handle(reading("beta", secs(2), 5));
     core.handle(Event::ChildClaimed {
@@ -954,7 +1002,7 @@ fn a_project_disabled_and_enabled_again_keeps_its_last_start_when_shares_tie() {
 
 #[test]
 fn of_two_projects_with_nothing_running_the_one_that_never_started_goes_first() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
     core.handle(reading("beta", secs(2), 5));
     core.handle(Event::ChildClaimed {
@@ -972,7 +1020,7 @@ fn of_two_projects_with_nothing_running_the_one_that_never_started_goes_first() 
 
 #[test]
 fn two_projects_with_deep_queues_settle_at_two_running_children_each_in_a_pool_of_four() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha"), project("beta")]), secs(0));
     let first = core.handle(reading("beta", secs(1), 9));
     let second = core.handle(reading("alpha", secs(2), 9));
 
@@ -999,7 +1047,7 @@ fn two_projects_with_deep_queues_settle_at_two_running_children_each_in_a_pool_o
 
 #[test]
 fn a_project_that_gains_demand_gets_the_next_free_slot_and_no_running_child_is_stopped() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
     let a1 = started(&core.handle(reading("alpha", secs(1), 9)))[0];
     let a2 = started(&core.handle(Event::ChildClaimed {
         child: a1,
@@ -1026,7 +1074,7 @@ fn a_project_that_gains_demand_gets_the_next_free_slot_and_no_running_child_is_s
 
 #[test]
 fn a_project_with_no_demand_gets_no_slot_and_the_other_uses_the_whole_pool() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha"), project("beta")]), secs(0));
     let idle = core.handle(reading("alpha", secs(1), 0));
     assert_eq!(starts(&idle), vec![]);
     let busy = core.handle(reading("beta", secs(2), 9));
@@ -1040,7 +1088,7 @@ fn a_project_with_no_demand_gets_no_slot_and_the_other_uses_the_whole_pool() {
 
 #[test]
 fn a_held_project_with_fewer_running_children_is_passed_over_for_the_next_project() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
     let first = started(&core.handle(reading("beta", secs(1), 9)))[0];
     core.handle(held("alpha", "quota", secs(2)));
     core.handle(reading("alpha", secs(3), 9));
@@ -1055,7 +1103,7 @@ fn a_held_project_with_fewer_running_children_is_passed_over_for_the_next_projec
 
 #[test]
 fn a_project_with_no_kind_to_start_now_passes_the_slot_on_though_its_share_is_lowest() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha"), project("beta")]), secs(0));
     let researching = core.handle(reading_of(
         "alpha",
         secs(1),
@@ -1083,7 +1131,7 @@ fn a_project_with_no_kind_to_start_now_passes_the_slot_on_though_its_share_is_lo
 
 #[test]
 fn a_freed_slot_stays_empty_when_no_project_may_start_a_child() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
     core.handle(held("beta", "quota", secs(1)));
     core.handle(reading("beta", secs(2), 9));
     let first = core.handle(reading("alpha", secs(3), 1));
@@ -1099,7 +1147,7 @@ fn a_freed_slot_stays_empty_when_no_project_may_start_a_child() {
 
 #[test]
 fn a_child_that_exits_without_claiming_ends_the_turn_and_the_next_start_follows_at_once() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)));
 
     let actions = core.handle(Event::ChildEnded {
@@ -1112,7 +1160,7 @@ fn a_child_that_exits_without_claiming_ends_the_turn_and_the_next_start_follows_
 
 #[test]
 fn the_status_reading_names_the_child_in_its_starting_turn_until_it_claims() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     assert_eq!(core.starting_turn(), None);
 
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -1127,7 +1175,7 @@ fn the_status_reading_names_the_child_in_its_starting_turn_until_it_claims() {
 
 #[test]
 fn two_projects_with_demand_never_have_children_between_start_and_claim_together() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha"), project("beta")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)));
     let beside = core.handle(reading("beta", secs(2), 2));
     assert_eq!(first.len(), 1);
@@ -1144,7 +1192,7 @@ fn two_projects_with_demand_never_have_children_between_start_and_claim_together
 
 #[test]
 fn a_claimed_child_exiting_while_another_holds_the_turn_starts_nothing() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 4)))[0];
     let second = started(&core.handle(Event::ChildClaimed {
         child: first,
@@ -1162,7 +1210,7 @@ fn a_claimed_child_exiting_while_another_holds_the_turn_starts_nothing() {
 
 #[test]
 fn each_start_sets_a_turn_timer_one_bound_after_its_start() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(reading("alpha", secs(10), 3));
     let first = started(&actions)[0];
@@ -1184,7 +1232,7 @@ fn each_start_sets_a_turn_timer_one_bound_after_its_start() {
 
 #[test]
 fn a_slow_probe_does_not_eat_the_turn_bound_of_the_child_it_starts() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(reading_seen(
         "alpha",
@@ -1206,7 +1254,7 @@ fn a_slow_probe_does_not_eat_the_turn_bound_of_the_child_it_starts() {
 
 #[test]
 fn a_claim_made_while_the_probe_ran_is_not_counted_as_seen_by_its_reading() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 1)))[0];
     core.handle(Event::ChildClaimed {
         child: first,
@@ -1236,7 +1284,7 @@ fn turn_timer(child: ChildId, at: u64) -> Event {
 
 #[test]
 fn a_child_that_neither_claims_nor_exits_within_the_bound_loses_the_turn_and_keeps_its_slot() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
 
     let actions = core.handle(turn_timer(first, 130));
@@ -1251,7 +1299,7 @@ fn a_child_that_neither_claims_nor_exits_within_the_bound_loses_the_turn_and_kee
 
 #[test]
 fn an_expired_turn_is_recorded_once_for_the_child() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
 
     let actions = core.handle(turn_timer(first, 130));
@@ -1263,7 +1311,7 @@ fn an_expired_turn_is_recorded_once_for_the_child() {
 
 #[test]
 fn a_turn_timer_firing_after_its_child_claimed_does_nothing() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
     let second = started(&core.handle(Event::ChildClaimed {
         child: first,
@@ -1278,7 +1326,7 @@ fn a_turn_timer_firing_after_its_child_claimed_does_nothing() {
 
 #[test]
 fn a_child_whose_turn_expired_and_who_then_claims_or_exits_does_not_end_the_next_turn() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 4)))[0];
     let second = started(&core.handle(turn_timer(first, 130)))[0];
 
@@ -1299,7 +1347,7 @@ fn a_child_whose_turn_expired_and_who_then_claims_or_exits_does_not_end_the_next
 
 #[test]
 fn a_claim_frees_the_turn_with_the_next_start_in_the_same_actions_and_no_timer_needed() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
 
     let actions = core.handle(Event::ChildClaimed {
@@ -1312,7 +1360,7 @@ fn a_claim_frees_the_turn_with_the_next_start_in_the_same_actions_and_no_timer_n
 
 #[test]
 fn a_turn_bound_taken_in_by_a_new_configuration_times_the_next_start() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(Event::Configured {
         config: Config {
             turn_bound: secs(30),
@@ -1332,7 +1380,7 @@ fn a_turn_bound_taken_in_by_a_new_configuration_times_the_next_start() {
 
 #[test]
 fn a_child_that_could_not_be_started_frees_its_slot_and_the_next_start_follows_at_once() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
 
     let actions = core.handle(Event::ChildNotStarted {
@@ -1347,7 +1395,7 @@ fn a_child_that_could_not_be_started_frees_its_slot_and_the_next_start_follows_a
 
 #[test]
 fn a_child_that_could_not_be_started_does_not_use_up_the_demand_it_was_started_for() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
 
     let actions = core.handle(Event::ChildNotStarted {
@@ -1361,7 +1409,7 @@ fn a_child_that_could_not_be_started_does_not_use_up_the_demand_it_was_started_f
 
 #[test]
 fn a_report_of_an_unknown_child_not_started_does_nothing() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
 
     let actions = core.handle(Event::ChildNotStarted {
@@ -1375,7 +1423,7 @@ fn a_report_of_an_unknown_child_not_started_does_nothing() {
 
 #[test]
 fn a_turn_timer_of_a_child_that_could_not_be_started_does_not_end_the_next_turn() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
     let next = started(&core.handle(Event::ChildNotStarted {
         child: first,
@@ -1390,7 +1438,7 @@ fn a_turn_timer_of_a_child_that_could_not_be_started_does_not_end_the_next_turn(
 
 #[test]
 fn a_child_that_could_not_be_started_after_losing_the_turn_leaves_the_next_childs_turn_alone() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 4)))[0];
     let second = started(&core.handle(turn_timer(first, 130)))[0];
 
@@ -1405,7 +1453,7 @@ fn a_child_that_could_not_be_started_after_losing_the_turn_leaves_the_next_child
 
 #[test]
 fn a_not_started_report_for_a_child_that_already_claimed_does_not_free_its_demand() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildClaimed {
         child: first,
@@ -1423,7 +1471,7 @@ fn a_not_started_report_for_a_child_that_already_claimed_does_not_free_its_deman
 
 #[test]
 fn a_probe_is_asked_for_while_a_started_child_holds_the_turn() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let holder = started(&core.handle(reading("alpha", secs(1), 1)))[0];
 
     let actions = core.handle(Event::TimerFired {
@@ -1449,7 +1497,7 @@ fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
         weight: 1,
         idle_ceiling: None,
     };
-    let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha"), project("beta")]), secs(0));
     let holder = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(reading("beta", secs(2), 1));
 
@@ -1471,7 +1519,7 @@ fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
 
 #[test]
 fn a_project_with_research_and_work_demand_starts_research_first_then_work() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_of(
         "alpha",
@@ -1492,7 +1540,7 @@ fn a_project_with_research_and_work_demand_starts_research_first_then_work() {
 
 #[test]
 fn a_project_with_recover_research_and_work_demand_starts_recover_then_research_then_work() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_of(
         "alpha",
@@ -1513,7 +1561,7 @@ fn a_project_with_recover_research_and_work_demand_starts_recover_then_research_
 
 #[test]
 fn while_a_recover_child_runs_no_second_recover_child_starts_whatever_recover_remains() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_of(
         "alpha",
@@ -1531,7 +1579,7 @@ fn while_a_recover_child_runs_no_second_recover_child_starts_whatever_recover_re
 
 #[test]
 fn when_the_recover_child_exits_and_recover_demand_remains_the_next_start_is_recover() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = core.handle(reading_of(
         "alpha",
         secs(1),
@@ -1554,7 +1602,7 @@ fn when_the_recover_child_exits_and_recover_demand_remains_the_next_start_is_rec
 
 #[test]
 fn a_project_whose_readings_report_no_recover_demand_never_has_a_recover_child_started() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_of(
         "alpha",
@@ -1588,7 +1636,7 @@ fn a_project_whose_readings_report_no_recover_demand_never_has_a_recover_child_s
 
 #[test]
 fn while_a_research_child_runs_further_starts_are_work_whatever_research_remains() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_of(
         "alpha",
@@ -1609,7 +1657,7 @@ fn while_a_research_child_runs_further_starts_are_work_whatever_research_remains
 
 #[test]
 fn when_the_research_child_exits_and_research_demand_remains_the_next_start_is_research() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = core.handle(reading_of(
         "alpha",
         secs(1),
@@ -1632,7 +1680,7 @@ fn when_the_research_child_exits_and_research_demand_remains_the_next_start_is_r
 
 #[test]
 fn a_project_with_only_research_demand_never_has_two_research_children_running() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_of(
         "alpha",
@@ -1661,7 +1709,7 @@ fn a_project_with_only_research_demand_never_has_two_research_children_running()
 
 #[test]
 fn a_project_with_no_demand_of_either_kind_starts_nothing() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(reading_of(
         "alpha",
@@ -1678,7 +1726,7 @@ fn a_project_with_no_demand_of_either_kind_starts_nothing() {
 
 #[test]
 fn children_of_one_kind_started_and_unclaimed_do_not_reduce_the_other_kinds_demand() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let work = started(&core.handle(reading_of(
         "alpha",
         secs(1),
@@ -1716,7 +1764,7 @@ fn children_of_one_kind_started_and_unclaimed_do_not_reduce_the_other_kinds_dema
 
 #[test]
 fn a_project_whose_research_is_running_passes_a_freed_slot_to_the_next_project() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
     let alpha = core.handle(reading_of(
         "alpha",
         secs(1),
@@ -1741,7 +1789,7 @@ fn a_project_whose_research_is_running_passes_a_freed_slot_to_the_next_project()
 
 #[test]
 fn a_held_project_with_demand_and_a_free_slot_starts_nothing() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "quota", secs(1)));
 
     let actions = core.handle(reading("alpha", secs(2), 3));
@@ -1751,7 +1799,7 @@ fn a_held_project_with_demand_and_a_free_slot_starts_nothing() {
 
 #[test]
 fn a_held_project_is_still_probed() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "quota", secs(1)));
 
     let actions = core.handle(reading("alpha", secs(2), 1));
@@ -1774,7 +1822,7 @@ fn a_held_project_is_still_probed() {
 
 #[test]
 fn a_child_running_when_its_project_is_held_keeps_running_and_its_exit_frees_its_slot() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let first = core.handle(reading("alpha", secs(1), 2));
     let child = started(&first)[0];
     core.handle(Event::ChildClaimed { child, at: secs(2) });
@@ -1790,7 +1838,7 @@ fn a_child_running_when_its_project_is_held_keeps_running_and_its_exit_frees_its
 
 #[test]
 fn a_project_held_for_two_causes_starts_again_only_when_both_have_ended() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "quota", secs(1)));
     core.handle(held("alpha", "credentials", secs(1)));
     core.handle(reading("alpha", secs(2), 1));
@@ -1804,7 +1852,7 @@ fn a_project_held_for_two_causes_starts_again_only_when_both_have_ended() {
 
 #[test]
 fn the_same_cause_reported_twice_and_ended_once_releases_the_project() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "quota", secs(1)));
     core.handle(held("alpha", "quota", secs(2)));
     core.handle(reading("alpha", secs(3), 1));
@@ -1816,7 +1864,7 @@ fn the_same_cause_reported_twice_and_ended_once_releases_the_project() {
 
 #[test]
 fn a_second_project_with_demand_is_started_for_while_the_first_is_held() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
     core.handle(held("alpha", "quota", secs(1)));
     core.handle(reading("alpha", secs(2), 2));
 
@@ -1827,7 +1875,7 @@ fn a_second_project_with_demand_is_started_for_while_the_first_is_held() {
 
 #[test]
 fn a_hold_survives_the_project_being_disabled_and_enabled_again() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "credential", secs(1)));
     core.handle(Event::Configured {
         config: config(2, vec![disabled("alpha")]),
@@ -1847,7 +1895,7 @@ fn a_hold_survives_the_project_being_disabled_and_enabled_again() {
 
 #[test]
 fn a_hold_reported_before_the_project_is_enabled_still_holds_it() {
-    let (mut core, _) = Core::new(
+    let (mut core, _) = core_at(
         config(2, vec![project("alpha"), disabled("gamma")]),
         secs(0),
     );
@@ -1866,7 +1914,7 @@ fn a_hold_reported_before_the_project_is_enabled_still_holds_it() {
 
 #[test]
 fn a_held_project_with_research_demand_starts_no_research_child() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "quota", secs(1)));
 
     let actions = core.handle(reading_of(
@@ -1885,7 +1933,7 @@ fn a_held_project_with_research_demand_starts_no_research_child() {
 
 #[test]
 fn a_project_released_while_another_holds_the_starting_turn_starts_once_the_turn_frees() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha"), project("beta")]), secs(0));
     core.handle(held("beta", "quota", secs(1)));
     core.handle(reading("beta", secs(2), 1));
     let holder = started(&core.handle(reading("alpha", secs(3), 1)))[0];
@@ -1903,7 +1951,7 @@ fn a_project_released_while_another_holds_the_starting_turn_starts_once_the_turn
 
 #[test]
 fn the_status_lists_each_cause_a_project_is_held_for_until_released() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
 
     core.handle(held("alpha", "quota", secs(1)));
@@ -1922,7 +1970,7 @@ fn the_status_lists_each_cause_a_project_is_held_for_until_released() {
 
 #[test]
 fn an_untraced_issue_of_any_kind_holds_the_project_and_is_named() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(reading_with(
         "alpha",
@@ -1954,7 +2002,7 @@ fn an_untraced_issue_of_any_kind_holds_the_project_and_is_named() {
 
 #[test]
 fn a_later_reading_with_no_untraced_issue_ends_the_hold_and_fills_at_once() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading_with(
         "alpha",
         secs(1),
@@ -1972,7 +2020,7 @@ fn a_later_reading_with_no_untraced_issue_ends_the_hold_and_fills_at_once() {
 
 #[test]
 fn live_and_stranded_issues_neither_hold_the_project_nor_are_foreign_claims() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let groups = InProgress {
         untraced: vec![],
         live: vec!["4".into()],
@@ -1994,7 +2042,7 @@ fn live_and_stranded_issues_neither_hold_the_project_nor_are_foreign_claims() {
 
 #[test]
 fn a_stranded_issue_is_named_in_status_with_its_kind_without_holding_or_recording() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let groups = InProgress {
         untraced: vec![],
         live: vec![],
@@ -2021,7 +2069,7 @@ fn a_stranded_issue_is_named_in_status_with_its_kind_without_holding_or_recordin
 
 #[test]
 fn a_stranded_claim_is_taken_up_only_on_a_project_whose_forge_has_pull_requests() {
-    let (mut core, _) = Core::new(
+    let (mut core, _) = core_at(
         config(
             2,
             vec![
@@ -2073,7 +2121,7 @@ fn stranded_issues(core: &Core) -> Vec<String> {
 
 #[test]
 fn a_later_clean_reading_removes_a_stranded_issue_from_status_and_neither_reading_records() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_with(
         "alpha",
@@ -2091,7 +2139,7 @@ fn a_later_clean_reading_removes_a_stranded_issue_from_status_and_neither_readin
 
 #[test]
 fn a_reading_whose_lists_were_discarded_leaves_the_named_stranded_claims_unchanged() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     core.handle(Event::Reading {
         project: "alpha".into(),
         at: secs(10),
@@ -2123,7 +2171,7 @@ fn a_reading_whose_lists_were_discarded_leaves_the_named_stranded_claims_unchang
 
 #[test]
 fn a_project_with_stranded_claims_still_starts_its_children_for_work_demand() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(reading_with(
         "alpha",
@@ -2139,7 +2187,7 @@ fn a_project_with_stranded_claims_still_starts_its_children_for_work_demand() {
 
 #[test]
 fn a_new_configuration_without_pull_requests_leaves_stranded_claims_to_the_operator() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading_with(
         "alpha",
         secs(1),
@@ -2176,7 +2224,7 @@ fn a_new_configuration_without_pull_requests_leaves_stranded_claims_to_the_opera
 
 #[test]
 fn a_stale_reading_with_an_untraced_issue_changes_nothing() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading_seen(
         "alpha",
         secs(5),
@@ -2225,7 +2273,7 @@ fn claim(issue: &str, kind: Kind) -> ForeignClaim {
 
 #[test]
 fn an_untraced_issue_writes_one_held_record_naming_it_and_the_same_set_again_writes_none() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_with(
         "alpha",
@@ -2265,7 +2313,7 @@ fn state_directory(project: &str, directory: StateDirectory, at: Duration) -> Ev
 
 #[test]
 fn a_claim_on_the_first_clean_reading_after_the_directory_was_created_is_already_in_progress() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let told = core.handle(state_directory(
         "alpha",
         StateDirectory::Created {
@@ -2298,7 +2346,7 @@ fn a_claim_on_the_first_clean_reading_after_the_directory_was_created_is_already
 
 #[test]
 fn a_stamped_report_after_creation_still_leaves_the_first_hold_already_in_progress() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(state_directory(
         "alpha",
         StateDirectory::Created {
@@ -2329,7 +2377,7 @@ fn a_stamped_report_after_creation_still_leaves_the_first_hold_already_in_progre
 
 #[test]
 fn a_different_untraced_set_while_held_writes_a_changed_record_and_stays_held() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading_with(
         "alpha",
         secs(1),
@@ -2363,7 +2411,7 @@ fn a_different_untraced_set_while_held_writes_a_changed_record_and_stays_held() 
 
 #[test]
 fn a_reading_with_none_writes_an_ended_record_naming_the_old_issues_and_starts_the_demand() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading_with(
         "alpha",
         secs(1),
@@ -2390,7 +2438,7 @@ fn a_reading_with_none_writes_an_ended_record_naming_the_old_issues_and_starts_t
 
 #[test]
 fn a_project_held_for_a_foreign_claim_starts_nothing_and_its_childs_end_frees_the_slot() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let first = core.handle(reading("alpha", secs(1), 2));
     let child = started(&first)[0];
     core.handle(Event::ChildClaimed { child, at: secs(2) });
@@ -2412,7 +2460,7 @@ fn a_project_held_for_a_foreign_claim_starts_nothing_and_its_childs_end_frees_th
 
 #[test]
 fn a_foreign_claim_ending_first_leaves_the_edge_cause_holding_until_it_ends() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "credentials", secs(1)));
     core.handle(reading_with(
         "alpha",
@@ -2434,7 +2482,7 @@ fn a_foreign_claim_ending_first_leaves_the_edge_cause_holding_until_it_ends() {
 
 #[test]
 fn an_edge_cause_ending_first_leaves_the_foreign_claim_holding_until_it_ends() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "credentials", secs(1)));
     core.handle(reading_with(
         "alpha",
@@ -2456,7 +2504,7 @@ fn an_edge_cause_ending_first_leaves_the_foreign_claim_holding_until_it_ends() {
 
 #[test]
 fn another_project_with_demand_is_started_for_while_the_first_is_held_for_a_foreign_claim() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
     core.handle(reading_with(
         "alpha",
         secs(1),
@@ -2471,7 +2519,7 @@ fn another_project_with_demand_is_started_for_while_the_first_is_held_for_a_fore
 
 #[test]
 fn a_new_core_has_no_foreign_claim_hold_and_starts_on_its_first_reading_with_none() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let status = core.status("alpha").unwrap();
     assert!(!status.held.contains(&"foreign-claim".to_string()));
     assert_eq!(status.foreign_claims, vec![]);
@@ -2506,7 +2554,7 @@ fn untraced_reading(
 
 #[test]
 fn a_reading_taken_while_a_child_was_started_and_unclaimed_keeps_its_counts_but_not_its_lists() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
 
     let actions = core.handle(untraced_reading("alpha", secs(5), secs(3), 2, &["7"]));
@@ -2525,7 +2573,7 @@ fn a_reading_taken_while_a_child_was_started_and_unclaimed_keeps_its_counts_but_
 
 /// A Core whose Child was started at 10s and has not yet claimed.
 fn with_child_started_at_ten() -> (Core, ChildId) {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let child = started(&core.handle(reading_seen(
         "alpha",
         secs(10),
@@ -2602,7 +2650,7 @@ fn a_child_whose_turn_expired_unclaimed_keeps_discarding_lists_until_it_claims()
 
 #[test]
 fn a_reading_wholly_before_a_child_started_is_used_in_full() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
 
     // The Child its own fill starts does not discard it.
     let actions = core.handle(untraced_reading("alpha", secs(2), secs(1), 1, &["7"]));
@@ -2650,7 +2698,7 @@ fn a_reading_wholly_after_a_child_claimed_or_exited_is_used_in_full() {
 
 #[test]
 fn a_child_started_at_the_moment_a_reading_was_answered_still_discards_its_lists() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading_seen(
         "alpha",
         secs(1),
@@ -2675,7 +2723,7 @@ fn a_child_started_at_the_moment_a_reading_was_answered_still_discards_its_lists
 
 #[test]
 fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_releases_it() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let a = started(&core.handle(reading("alpha", secs(1), 2)))[0];
     core.handle(Event::ChildClaimed {
         child: a,
@@ -2738,7 +2786,7 @@ fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_release
 
 #[test]
 fn a_discarded_reading_naming_another_issue_leaves_the_held_names_unchanged() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let a = started(&core.handle(reading("alpha", secs(1), 2)))[0];
     core.handle(Event::ChildClaimed {
         child: a,
@@ -2763,7 +2811,7 @@ fn a_discarded_reading_naming_another_issue_leaves_the_held_names_unchanged() {
 
 #[test]
 fn a_claim_after_a_clean_reading_following_creation_carries_the_created_stamp_time() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(state_directory(
         "alpha",
         StateDirectory::Created {
@@ -2794,7 +2842,7 @@ fn a_claim_after_a_clean_reading_following_creation_carries_the_created_stamp_ti
 
 #[test]
 fn a_claim_in_a_directory_that_was_already_stamped_carries_that_stamp_time() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(state_directory(
         "alpha",
         StateDirectory::Stamped {
@@ -2824,7 +2872,7 @@ fn a_claim_in_a_directory_that_was_already_stamped_carries_that_stamp_time() {
 
 #[test]
 fn a_claim_in_a_directory_without_a_stamp_has_no_stamp_time() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(state_directory("alpha", StateDirectory::Unstamped, secs(0)));
 
     let actions = core.handle(reading_with(
@@ -2848,7 +2896,7 @@ fn a_claim_in_a_directory_without_a_stamp_has_no_stamp_time() {
 
 #[test]
 fn the_history_lasts_while_the_claims_change_and_is_gone_when_the_hold_ends() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(state_directory(
         "alpha",
         StateDirectory::Created {
@@ -2878,7 +2926,7 @@ fn the_history_lasts_while_the_claims_change_and_is_gone_when_the_hold_ends() {
 
 #[test]
 fn a_project_disabled_and_reenabled_before_its_first_reading_still_holds_as_already_in_progress() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(state_directory(
         "alpha",
         StateDirectory::Created {
@@ -2912,7 +2960,7 @@ fn a_project_disabled_and_reenabled_before_its_first_reading_still_holds_as_alre
 
 #[test]
 fn a_recover_child_holds_the_starting_turn_until_it_claims_and_nothing_else_starts_meanwhile() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_of(
         "alpha",
@@ -2946,7 +2994,7 @@ fn a_recover_child_holds_the_starting_turn_until_it_claims_and_nothing_else_star
 
 #[test]
 fn a_running_recover_child_fills_the_pool_so_another_project_starts_only_when_it_ends() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let first = core.handle(reading_of(
         "alpha",
         secs(1),
@@ -2974,7 +3022,7 @@ fn a_running_recover_child_fills_the_pool_so_another_project_starts_only_when_it
 
 #[test]
 fn a_running_recover_child_counts_in_its_projects_share_so_the_next_slot_goes_to_the_other() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
     let first = core.handle(reading_of(
         "alpha",
         secs(1),
@@ -3035,7 +3083,7 @@ fn settled(child: ChildId, issue: &str, outcome: RecoverOutcome) -> Event {
 
 #[test]
 fn a_recover_child_that_settled_landed_writes_one_outcome_naming_its_project_and_issue() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let child = child_of(&mut core, Kind::Recover);
 
     let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
@@ -3053,7 +3101,7 @@ fn a_recover_child_that_settled_landed_writes_one_outcome_naming_its_project_and
 #[test]
 fn a_recover_child_that_settled_released_or_parked_writes_that_outcome() {
     for outcome in [RecoverOutcome::Released, RecoverOutcome::Parked] {
-        let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+        let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
         let child = child_of(&mut core, Kind::Recover);
 
         let actions = core.handle(settled(child, "9", outcome));
@@ -3071,7 +3119,7 @@ fn a_recover_child_that_settled_released_or_parked_writes_that_outcome() {
 
 #[test]
 fn a_recover_child_that_exits_without_settling_writes_no_outcome() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let child = child_of(&mut core, Kind::Recover);
 
     let actions = core.handle(Event::ChildEnded {
@@ -3089,7 +3137,7 @@ fn a_recover_child_that_exits_without_settling_writes_no_outcome() {
 #[test]
 fn a_research_or_work_child_writes_no_outcome_even_when_a_settle_was_reported() {
     for kind in [Kind::Research, Kind::Work] {
-        let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+        let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
         let child = child_of(&mut core, kind);
 
         let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
@@ -3100,7 +3148,7 @@ fn a_research_or_work_child_writes_no_outcome_even_when_a_settle_was_reported() 
 
 #[test]
 fn after_a_settled_recover_child_ends_its_slot_goes_to_the_next_start() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = core.handle(reading_of(
         "alpha",
         secs(1),
@@ -3127,7 +3175,7 @@ fn after_a_settled_recover_child_ends_its_slot_goes_to_the_next_start() {
 
 #[test]
 fn a_settle_arriving_after_the_recover_child_ended_writes_no_outcome() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let child = child_of(&mut core, Kind::Recover);
     core.handle(Event::ChildEnded {
         child,
@@ -3154,7 +3202,7 @@ fn next_probes_after_idle_readings(core: &mut Core, count: usize) -> Vec<Duratio
 
 #[test]
 fn successive_empty_readings_space_the_probes_out_to_the_idle_ceiling() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     let gaps = next_probes_after_idle_readings(&mut core, 8);
 
@@ -3166,7 +3214,7 @@ fn successive_empty_readings_space_the_probes_out_to_the_idle_ceiling() {
 
 #[test]
 fn a_reading_with_demand_returns_the_probe_interval_to_the_base() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let idle = next_probes_after_idle_readings(&mut core, 3);
     assert_eq!(idle, [60, 120, 240].map(secs).to_vec());
 
@@ -3193,7 +3241,7 @@ fn a_project_with_a_longer_idle_ceiling_of_its_own_keeps_backing_off_past_the_ho
         idle_ceiling: Some(secs(1800)),
         ..project("alpha")
     };
-    let (mut core, _) = Core::new(config(2, vec![patient]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![patient]), secs(0));
 
     let gaps = next_probes_after_idle_readings(&mut core, 7);
 
@@ -3205,7 +3253,7 @@ fn a_project_with_a_longer_idle_ceiling_of_its_own_keeps_backing_off_past_the_ho
 
 #[test]
 fn an_idle_ceiling_shorter_than_the_base_interval_is_taken_as_the_base() {
-    let (mut core, _) = Core::new(
+    let (mut core, _) = core_at(
         Config {
             idle_ceiling: secs(30),
             ..config(2, vec![project("alpha")])
@@ -3220,7 +3268,7 @@ fn an_idle_ceiling_shorter_than_the_base_interval_is_taken_as_the_base() {
 
 #[test]
 fn the_status_shows_the_probe_interval_in_force() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let interval = |core: &Core| core.status("alpha").unwrap().probe_interval;
     assert_eq!(interval(&core), Some(secs(60)));
 
@@ -3236,7 +3284,7 @@ fn the_status_shows_the_probe_interval_in_force() {
 
 #[test]
 fn a_child_of_the_project_exiting_returns_the_probe_interval_to_the_base() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(reading("alpha", secs(61), 0));
     core.handle(reading("alpha", secs(121), 0));
@@ -3259,7 +3307,7 @@ fn a_child_of_the_project_exiting_returns_the_probe_interval_to_the_base() {
 
 #[test]
 fn a_child_of_the_project_exiting_pulls_a_far_off_probe_in_to_one_base_interval() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(reading("alpha", secs(61), 0));
     core.handle(reading("alpha", secs(121), 0));
@@ -3280,7 +3328,7 @@ fn a_child_of_the_project_exiting_pulls_a_far_off_probe_in_to_one_base_interval(
 
 #[test]
 fn a_repeated_end_of_a_child_leaves_the_probe_interval_alone() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     // Readings that predate the exit, so the ended Child is still remembered.
     let unseen_idle = |at| {
@@ -3312,7 +3360,7 @@ fn a_repeated_end_of_a_child_leaves_the_probe_interval_alone() {
 
 #[test]
 fn a_child_of_the_project_exiting_during_its_probe_sets_no_timer() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(reading("alpha", secs(61), 0));
     let fired = core.handle(Event::TimerFired {
@@ -3340,7 +3388,7 @@ fn a_child_of_the_project_exiting_during_its_probe_sets_no_timer() {
 
 #[test]
 fn a_child_being_started_for_the_project_leaves_its_probe_interval_at_the_base() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let beta_child = started(&core.handle(reading("beta", secs(1), 1)))[0];
     core.handle(reading("alpha", secs(2), 0));
     core.handle(reading("alpha", secs(62), 0));
@@ -3364,7 +3412,7 @@ fn a_child_being_started_for_the_project_leaves_its_probe_interval_at_the_base()
 #[test]
 fn a_new_configuration_returns_every_projects_probe_interval_to_the_new_base() {
     let both = || vec![project("alpha"), project("beta")];
-    let (mut core, _) = Core::new(config(2, both()), secs(0));
+    let (mut core, _) = core_at(config(2, both()), secs(0));
     for name in ["alpha", "beta"] {
         core.handle(reading(name, secs(1), 0));
         core.handle(reading(name, secs(61), 0));
@@ -3388,7 +3436,7 @@ fn a_new_configuration_returns_every_projects_probe_interval_to_the_new_base() {
 
 #[test]
 fn a_new_configuration_pulls_a_far_off_probe_in_to_one_new_base_interval() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 0));
     core.handle(reading("alpha", secs(61), 0));
     assert!(core.status("alpha").unwrap().next_probe > Some(secs(130)));
@@ -3427,7 +3475,7 @@ fn a_new_configuration_pulls_a_far_off_probe_in_to_one_new_base_interval() {
 
 #[test]
 fn a_childs_exit_leaves_another_projects_probe_interval_unchanged() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
     let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(reading("beta", secs(2), 0));
     core.handle(reading("beta", secs(62), 0));
@@ -3464,7 +3512,7 @@ fn refused_probe(project: &str, at: Duration, reset: Option<Duration>) -> Event 
 
 #[test]
 fn a_refused_probe_with_a_reset_time_puts_the_next_probe_at_that_time() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(failed_probe("alpha", secs(0)));
     core.handle(failed_probe("alpha", secs(60)));
 
@@ -3481,7 +3529,7 @@ fn a_refused_probe_with_a_reset_time_puts_the_next_probe_at_that_time() {
 
 #[test]
 fn successive_failed_probes_space_the_next_probes_out_to_the_backing_off_ceiling() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let mut at = secs(0);
 
     let gaps: Vec<Duration> = (0..6)
@@ -3499,7 +3547,7 @@ fn successive_failed_probes_space_the_next_probes_out_to_the_backing_off_ceiling
 
 #[test]
 fn a_reading_after_failed_probes_puts_the_next_probe_one_base_interval_on() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(failed_probe("alpha", secs(0)));
     core.handle(failed_probe("alpha", secs(60)));
     core.handle(failed_probe("alpha", secs(180)));
@@ -3516,7 +3564,7 @@ fn a_reading_after_failed_probes_puts_the_next_probe_one_base_interval_on() {
 
 #[test]
 fn a_child_exiting_while_the_latest_probe_failed_leaves_the_probe_interval_alone() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(failed_probe("alpha", secs(61)));
     core.handle(failed_probe("alpha", secs(121)));
@@ -3547,7 +3595,7 @@ fn a_child_exiting_while_the_latest_probe_failed_leaves_the_probe_interval_alone
 
 #[test]
 fn a_project_whose_latest_probe_failed_starts_nothing_until_a_success_reports_demand() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let child = started(&core.handle(reading("alpha", secs(1), 2)))[0];
     core.handle(failed_probe("alpha", secs(61)));
 
@@ -3563,7 +3611,7 @@ fn a_project_whose_latest_probe_failed_starts_nothing_until_a_success_reports_de
 
 #[test]
 fn a_failed_probe_leaves_a_running_child_alone() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 1));
 
     let actions = core.handle(failed_probe("alpha", secs(61)));
@@ -3580,7 +3628,7 @@ fn a_failed_probe_leaves_a_running_child_alone() {
 
 #[test]
 fn the_status_shows_a_project_failing_to_probe_without_holding_it() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 1));
     assert!(!core.status("alpha").unwrap().probe_failing);
 
@@ -3595,7 +3643,7 @@ fn the_status_shows_a_project_failing_to_probe_without_holding_it() {
 
 #[test]
 fn a_held_project_whose_probe_fails_shows_both_and_ending_the_hold_leaves_it_failing() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "quota", secs(1)));
     core.handle(failed_probe("alpha", secs(2)));
 
@@ -3611,7 +3659,7 @@ fn a_held_project_whose_probe_fails_shows_both_and_ending_the_hold_leaves_it_fai
 
 #[test]
 fn one_projects_failed_probe_leaves_what_is_started_for_another_unchanged() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
     core.handle(reading("beta", secs(2), 1));
     core.handle(failed_probe("beta", secs(3)));
@@ -3626,7 +3674,7 @@ fn one_projects_failed_probe_leaves_what_is_started_for_another_unchanged() {
 
 #[test]
 fn a_new_configuration_leaves_a_failing_project_failing_and_without_demand() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(failed_probe("alpha", secs(0)));
     core.handle(failed_probe("alpha", secs(60)));
     let before = core.status("alpha").unwrap();
@@ -3645,7 +3693,7 @@ fn a_new_configuration_leaves_a_failing_project_failing_and_without_demand() {
 
 #[test]
 fn a_new_configuration_does_not_pull_in_a_rate_limit_wait() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(refused_probe("alpha", secs(0), Some(secs(3600))));
 
     let actions = core.handle(Event::Configured {
@@ -3665,8 +3713,8 @@ fn a_new_configuration_does_not_pull_in_a_rate_limit_wait() {
 
 #[test]
 fn a_refused_probe_with_no_reset_time_is_a_failed_reading() {
-    let (mut refused, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
-    let (mut failed, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut refused, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let (mut failed, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     for at in [0, 60] {
         failed.handle(failed_probe("alpha", secs(at)));
         refused.handle(refused_probe("alpha", secs(at), None));
@@ -3678,7 +3726,7 @@ fn a_refused_probe_with_no_reset_time_is_a_failed_reading() {
 
 #[test]
 fn a_refused_probe_whose_reset_time_is_not_after_the_refusal_waits_the_failure_interval() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     for (at, reset, due) in [(100, 100, 160), (160, 90, 280)] {
         core.handle(refused_probe("alpha", secs(at), Some(secs(reset))));
@@ -3688,7 +3736,7 @@ fn a_refused_probe_whose_reset_time_is_not_after_the_refusal_waits_the_failure_i
 
 #[test]
 fn a_refused_probe_with_a_reset_beyond_the_ceiling_still_waits_for_the_reset() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
     core.handle(refused_probe("alpha", secs(0), Some(secs(3600))));
 
@@ -3699,7 +3747,7 @@ fn a_refused_probe_with_a_reset_beyond_the_ceiling_still_waits_for_the_reset() {
 
 #[test]
 fn a_work_child_that_finds_nothing_leaves_no_work_child_started_on_the_old_reading() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)));
 
     core.handle(Event::ChildFoundNothing {
@@ -3716,7 +3764,7 @@ fn a_work_child_that_finds_nothing_leaves_no_work_child_started_on_the_old_readi
 
 /// Starts one work Child, which finds nothing and exits at 10s, with the reading of 1s still holding Demand.
 fn core_with_work_spent() -> Core {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)));
     core.handle(Event::ChildFoundNothing {
         child: first[0],
@@ -3770,7 +3818,7 @@ fn a_new_configuration_does_not_allow_work_children_again() {
 
 #[test]
 fn an_empty_recover_start_stops_recover_children_and_leaves_research_and_work_alone() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let demand = Demand {
         recover: 2,
         research: 1,
@@ -3820,7 +3868,7 @@ fn a_work_child_that_finds_nothing_leaves_research_children_starting() {
 
 #[test]
 fn a_claim_after_a_found_nothing_report_keeps_the_kind_open() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)));
     core.handle(Event::ChildFoundNothing {
         child: first[0],
@@ -3841,7 +3889,7 @@ fn a_claim_after_a_found_nothing_report_keeps_the_kind_open() {
 
 #[test]
 fn a_child_that_finds_nothing_doubles_the_probe_interval_on_its_exit_without_a_new_probe() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)));
     core.handle(Event::ChildFoundNothing {
         child: first[0],
@@ -3879,7 +3927,7 @@ fn an_empty_reading_after_a_found_nothing_exit_doubles_the_interval_again() {
 
 #[test]
 fn a_plain_exit_still_returns_the_probe_interval_to_the_base() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)));
     core.handle(Event::ChildEnded {
         child: first[0],
@@ -3945,7 +3993,7 @@ fn a_recover_child_that_finds_nothing_leaves_the_count_unchanged_and_its_claim_d
 
 #[test]
 fn a_claim_stamped_after_its_childs_exit_does_not_reset_the_count() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)));
     core.handle(Event::ChildFoundNothing {
         child: first[0],
@@ -3966,7 +4014,7 @@ fn a_claim_stamped_after_its_childs_exit_does_not_reset_the_count() {
 
 #[test]
 fn a_claim_stamped_before_a_later_found_nothing_exit_does_not_reset_the_count() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let earlier = started(&core.handle(reading("alpha", secs(1), 3)));
     let later = started(&core.handle(Event::ChildEnded {
         child: earlier[0],
@@ -3992,7 +4040,7 @@ fn a_claim_stamped_before_a_later_found_nothing_exit_does_not_reset_the_count() 
 
 #[test]
 fn a_late_claim_between_two_found_nothing_exits_leaves_only_the_later_one_counted() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let a = started(&core.handle(reading("alpha", secs(1), 3)));
     core.handle(Event::ChildFoundNothing {
         child: a[0],
@@ -4024,7 +4072,7 @@ fn a_late_claim_between_two_found_nothing_exits_leaves_only_the_later_one_counte
 
 #[test]
 fn a_found_nothing_exit_stamped_before_a_claim_already_seen_is_not_counted() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let a = started(&core.handle(reading("alpha", secs(1), 3)));
     let b = started(&core.handle(Event::TimerFired {
         timer: Timer::Turn(a[0]),
@@ -4049,7 +4097,7 @@ fn a_found_nothing_exit_stamped_before_a_claim_already_seen_is_not_counted() {
 
 #[test]
 fn a_found_nothing_exit_leaves_a_failing_projects_probe_interval_alone() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)));
     core.handle(failed_probe("alpha", secs(61)));
     let interval = core.status("alpha").unwrap().probe_interval;
@@ -4070,7 +4118,7 @@ fn a_found_nothing_exit_leaves_a_failing_projects_probe_interval_alone() {
 
 #[test]
 fn a_found_nothing_report_for_a_child_that_claimed_does_not_spend_its_kind() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)));
     core.handle(Event::ChildClaimed {
         child: first[0],
@@ -4115,7 +4163,7 @@ fn found_nothing_exits_double_the_probe_interval_only_up_to_the_ceiling() {
         backing_off_threshold: 10,
         ..config(5, vec![project("alpha")])
     };
-    let (mut core, _) = Core::new(config, secs(0));
+    let (mut core, _) = core_at(config, secs(0));
     let mut children = started(&core.handle(reading("alpha", secs(1), 5)));
     while children.len() < 5 {
         let last = *children.last().unwrap();
@@ -4155,7 +4203,7 @@ fn ends(core: &mut Core, child: ChildId, ending: Ending, at: Duration) -> Vec<Ac
 #[test]
 fn a_project_whose_children_fail_three_times_in_a_row_starts_nothing_more_and_writes_one_backing_off_record()
  {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let mut next = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     for at in [10, 20] {
         let actions = ends(&mut core, next, Ending::Failed, secs(at));
@@ -4190,7 +4238,7 @@ fn backing_off_records(actions: &[Action]) -> Vec<Record> {
 
 #[test]
 fn failures_of_different_kinds_add_up_to_backing_off() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     core.handle(Event::ChildClaimed {
         child: first,
@@ -4235,7 +4283,7 @@ fn ending_each(
 
 #[test]
 fn a_complete_between_failures_returns_the_count_to_zero() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
 
     let (actions, _) = ending_each(
@@ -4259,7 +4307,7 @@ fn a_complete_between_failures_returns_the_count_to_zero() {
 
 #[test]
 fn spent_excused_and_unmarked_ends_between_failures_leave_the_run_unbroken_and_unadvanced() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let (_, last) = ending_each(
         &mut core,
@@ -4293,7 +4341,7 @@ fn spent_excused_and_unmarked_ends_between_failures_leave_the_run_unbroken_and_u
 
 #[test]
 fn a_child_running_as_its_project_starts_backing_off_is_left_alone_and_its_complete_ends_it() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let first_failing = started(&core.handle(Event::ChildClaimed {
         child: runner,
@@ -4333,7 +4381,7 @@ fn a_child_running_as_its_project_starts_backing_off_is_left_alone_and_its_compl
 
 #[test]
 fn one_project_backing_off_changes_nothing_for_another() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let (_, next) = ending_each(&mut core, first, &[Ending::Failed; 3]);
     assert_eq!(next, None);
@@ -4350,7 +4398,7 @@ fn one_project_backing_off_changes_nothing_for_another() {
 
 #[test]
 fn a_project_backing_off_is_still_probed() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     ending_each(&mut core, first, &[Ending::Failed; 3]);
     assert!(core.status("alpha").unwrap().backing_off);
@@ -4371,7 +4419,7 @@ fn a_project_backing_off_is_still_probed() {
 
 #[test]
 fn a_further_failure_while_backing_off_grows_the_count_and_writes_no_second_record() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let failing = started(&core.handle(Event::ChildClaimed {
         child: runner,
@@ -4397,7 +4445,7 @@ fn recover_demand(n: usize) -> Demand {
 
 #[test]
 fn a_recover_child_that_settled_counts_neither_way_but_one_that_failed_counts() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading_of("alpha", secs(1), recover_demand(10))))[0];
 
     let (actions, last) = ending_each(
@@ -4424,7 +4472,7 @@ fn a_recover_child_that_settled_counts_neither_way_but_one_that_failed_counts() 
 
 #[test]
 fn a_recover_complete_does_not_end_backing_off() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let demand = Demand {
         work: 10,
         ..recover_demand(1)
@@ -4450,7 +4498,7 @@ fn a_backing_off_threshold_of_zero_is_taken_as_one() {
         backing_off_threshold: 0,
         ..config(1, vec![project("alpha")])
     };
-    let (mut core, _) = Core::new(config, secs(0));
+    let (mut core, _) = core_at(config, secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     assert!(!core.status("alpha").unwrap().backing_off);
     assert_eq!(core.status("alpha").unwrap().failures, 0);
@@ -4469,7 +4517,7 @@ fn a_backing_off_threshold_of_zero_is_taken_as_one() {
 
 #[test]
 fn a_recover_child_that_finds_nothing_twice_never_counts_and_leaves_the_run_unbroken() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading_of("alpha", secs(1), recover_demand(10))))[0];
     let (_, last) = ending_each(&mut core, first, &[Ending::Failed, Ending::Failed]);
     let mut recover = last.expect("a recover Child started");
@@ -4513,7 +4561,7 @@ fn not_started(core: &mut Core, child: ChildId, failed: bool, at: Duration) -> V
 
 #[test]
 fn a_child_that_could_not_be_started_counts_as_a_failure() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let mut next = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     for at in [2, 3] {
         let actions = not_started(&mut core, next, true, secs(at));
@@ -4535,7 +4583,7 @@ fn a_child_that_could_not_be_started_counts_as_a_failure() {
 
 #[test]
 fn a_child_given_back_without_an_ending_counts_neither_way() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let mut next = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     for at in [2, 3, 4, 5] {
         let actions = not_started(&mut core, next, false, secs(at));
@@ -4549,7 +4597,7 @@ fn a_child_given_back_without_an_ending_counts_neither_way() {
 
 #[test]
 fn three_starting_turns_expiring_in_a_row_put_a_project_into_backing_off() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let mut holder = started(&core.handle(reading("alpha", secs(10), 10)))[0];
     for at in [130, 250] {
         let actions = core.handle(turn_timer(holder, at));
@@ -4570,7 +4618,7 @@ fn three_starting_turns_expiring_in_a_row_put_a_project_into_backing_off() {
 
 #[test]
 fn an_expired_child_that_later_fails_is_not_counted_a_second_time() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let expired = started(&core.handle(reading("alpha", secs(10), 10)))[0];
     let second = started(&core.handle(turn_timer(expired, 130)))[0];
     assert_eq!(core.status("alpha").unwrap().failures, 1);
@@ -4589,7 +4637,7 @@ fn an_expired_child_that_later_fails_is_not_counted_a_second_time() {
 
 #[test]
 fn an_expired_child_that_then_finds_nothing_a_second_time_in_a_row_is_not_counted_again() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
     let second = finds_nothing_then_reads(&mut core, first, 10).unwrap();
     core.handle(turn_timer(second, 190));
@@ -4611,7 +4659,7 @@ fn an_expired_child_that_then_finds_nothing_a_second_time_in_a_row_is_not_counte
 
 #[test]
 fn an_expired_child_that_later_completes_still_returns_the_count_to_zero() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let expired = started(&core.handle(reading("alpha", secs(10), 10)))[0];
     core.handle(turn_timer(expired, 130));
     assert_eq!(core.status("alpha").unwrap().failures, 1);
@@ -4623,7 +4671,7 @@ fn an_expired_child_that_later_completes_still_returns_the_count_to_zero() {
 
 #[test]
 fn an_expired_child_that_later_ends_unmarked_or_settled_spent_changes_nothing() {
-    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 10)))[0];
     let second = started(&core.handle(turn_timer(first, 130)))[0];
     core.handle(turn_timer(second, 250));
@@ -4655,7 +4703,7 @@ fn finds_nothing_then_reads(core: &mut Core, child: ChildId, at: u64) -> Option<
 
 #[test]
 fn found_nothing_a_second_time_in_a_row_counts_as_a_failure_and_the_first_does_not() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
 
     let second = finds_nothing_then_reads(&mut core, first, 10).unwrap();
@@ -4670,7 +4718,7 @@ fn found_nothing_a_second_time_in_a_row_counts_as_a_failure_and_the_first_does_n
 
 #[test]
 fn repeated_found_nothing_after_a_failed_child_puts_the_project_into_backing_off() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let failed = started(&core.handle(reading("alpha", secs(1), 5)))[0];
     let first = started(&ends(&mut core, failed, Ending::Failed, secs(5)))[0];
     let second = finds_nothing_then_reads(&mut core, first, 10).unwrap();
@@ -4700,7 +4748,7 @@ fn repeated_found_nothing_after_a_failed_child_puts_the_project_into_backing_off
 
 #[test]
 fn a_claim_by_another_child_between_two_found_nothing_exits_leaves_both_uncounted() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
     let claiming = started(&core.handle(Event::ChildClaimed {
         child: first,
@@ -4733,7 +4781,7 @@ fn a_claim_by_another_child_between_two_found_nothing_exits_leaves_both_uncounte
 
 #[test]
 fn a_failed_probe_between_failures_changes_the_count_neither_way() {
-    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let second = started(&ends(&mut core, first, Ending::Failed, secs(10)))[0];
 
@@ -4782,7 +4830,7 @@ fn trial_timers(actions: &[Action]) -> Vec<(String, Duration)> {
 
 #[test]
 fn entering_backing_off_sets_a_trial_timer_one_first_wait_after_the_failure() {
-    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
 
     let third = backing_off_alpha(&mut core, work_demand(10));
 
@@ -4799,7 +4847,7 @@ fn trial_fired(at: Duration) -> Event {
 
 #[test]
 fn once_the_wait_is_over_one_trial_child_starts_and_no_second_while_it_runs() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     backing_off_alpha(&mut core, work_demand(10));
 
     let fired = core.handle(trial_fired(secs(330)));
@@ -4815,7 +4863,7 @@ fn once_the_wait_is_over_one_trial_child_starts_and_no_second_while_it_runs() {
 
 #[test]
 fn nothing_starts_before_the_wait_is_over() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     backing_off_alpha(&mut core, work_demand(10));
 
     assert_eq!(started(&core.handle(trial_fired(secs(329)))), vec![]);
@@ -4828,7 +4876,7 @@ fn nothing_starts_before_the_wait_is_over() {
 
 #[test]
 fn the_trial_child_is_research_while_research_demand_remains_never_recover() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     backing_off_alpha(
         &mut core,
         Demand {
@@ -4845,7 +4893,7 @@ fn the_trial_child_is_research_while_research_demand_remains_never_recover() {
 
 #[test]
 fn the_trial_child_is_work_when_no_research_demand_remains_never_recover() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     backing_off_alpha(
         &mut core,
         Demand {
@@ -4862,7 +4910,7 @@ fn the_trial_child_is_work_when_no_research_demand_remains_never_recover() {
 
 #[test]
 fn a_backing_off_project_with_only_recover_demand_starts_nothing_at_the_wait() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     backing_off_alpha(
         &mut core,
         Demand {
@@ -4881,7 +4929,7 @@ fn a_failed_trial_child_is_followed_by_another_after_twice_the_first_wait() {
         backing_off_ceiling: secs(3600),
         ..config(3, vec![project("alpha")])
     };
-    let (mut core, _) = Core::new(cfg, secs(0));
+    let (mut core, _) = core_at(cfg, secs(0));
     backing_off_alpha(&mut core, work_demand(10));
     let trial = started(&core.handle(trial_fired(secs(330))))[0];
 
@@ -4903,7 +4951,7 @@ fn the_wait_stops_growing_at_the_backing_off_ceiling() {
         backing_off_ceiling: secs(900),
         ..config(3, vec![project("alpha")])
     };
-    let (mut core, _) = Core::new(cfg, secs(0));
+    let (mut core, _) = core_at(cfg, secs(0));
     backing_off_alpha(&mut core, work_demand(50));
     let mut now = secs(330);
 
@@ -4922,7 +4970,7 @@ fn the_wait_stops_growing_at_the_backing_off_ceiling() {
 #[test]
 fn a_trial_child_that_counts_neither_way_is_followed_by_another_after_the_same_wait() {
     for ending in [Ending::SettledSpent, Ending::Excused] {
-        let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+        let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
         backing_off_alpha(&mut core, work_demand(10));
         let trial = started(&core.handle(trial_fired(secs(330))))[0];
 
@@ -4946,7 +4994,7 @@ fn backing_off_ended_records(actions: &[Action]) -> Vec<Record> {
 
 #[test]
 fn a_trial_child_that_completes_ends_backing_off_and_the_project_fills_its_slots_again() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     backing_off_alpha(&mut core, work_demand(10));
     let trial = started(&core.handle(trial_fired(secs(330))))[0];
 
@@ -4970,7 +5018,7 @@ fn a_trial_child_that_completes_ends_backing_off_and_the_project_fills_its_slots
 #[test]
 fn a_trial_child_waits_its_turn_behind_a_project_with_fewer_children_running() {
     let projects = vec![project("alpha"), project("beta"), project("gamma")];
-    let (mut core, _) = Core::new(config(2, projects), secs(0));
+    let (mut core, _) = core_at(config(2, projects), secs(0));
     let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let failing = started(&core.handle(Event::ChildClaimed {
         child: runner,
@@ -4996,7 +5044,7 @@ fn a_trial_child_waits_its_turn_behind_a_project_with_fewer_children_running() {
 
 #[test]
 fn a_held_project_starts_no_trial_child_at_the_wait_and_one_when_the_hold_ends() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     backing_off_alpha(&mut core, work_demand(10));
     core.handle(held("alpha", "someone", secs(100)));
 
@@ -5015,7 +5063,7 @@ fn a_failure_during_the_wait_from_an_earlier_child_doubles_it_and_restarts_it() 
         backing_off_ceiling: secs(3600),
         ..config(2, vec![project("alpha")])
     };
-    let (mut core, _) = Core::new(cfg, secs(0));
+    let (mut core, _) = core_at(cfg, secs(0));
     let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let failing = started(&core.handle(Event::ChildClaimed {
         child: runner,
@@ -5042,7 +5090,7 @@ fn a_trial_child_that_could_not_be_started_and_failed_is_followed_by_another_aft
         backing_off_ceiling: secs(3600),
         ..config(3, vec![project("alpha")])
     };
-    let (mut core, _) = Core::new(cfg, secs(0));
+    let (mut core, _) = core_at(cfg, secs(0));
     backing_off_alpha(&mut core, work_demand(10));
     let trial = started(&core.handle(trial_fired(secs(330))))[0];
 
@@ -5059,7 +5107,7 @@ fn a_trial_child_whose_turn_expired_doubles_the_wait_once_and_its_end_counts_not
         backing_off_ceiling: secs(3600),
         ..config(3, vec![project("alpha")])
     };
-    let (mut core, _) = Core::new(cfg, secs(0));
+    let (mut core, _) = core_at(cfg, secs(0));
     backing_off_alpha(&mut core, work_demand(10));
     let trial = started(&core.handle(trial_fired(secs(330))))[0];
 
@@ -5080,7 +5128,7 @@ fn a_trial_child_whose_turn_expired_doubles_the_wait_once_and_its_end_counts_not
 #[test]
 fn a_new_configuration_ends_every_backing_off_and_returns_every_failure_count_to_zero() {
     let both = || vec![project("alpha"), project("beta")];
-    let (mut core, _) = Core::new(config(3, both()), secs(0));
+    let (mut core, _) = core_at(config(3, both()), secs(0));
     backing_off_alpha(&mut core, work_demand(10));
     let mut beta = started(&core.handle(reading_of("beta", secs(40), work_demand(3))))[0];
     for at in [50, 60] {
@@ -5135,7 +5183,7 @@ fn a_first_wait_above_the_ceiling_is_kept_not_cut_down_to_it() {
         backing_off_ceiling: secs(3600),
         ..config(3, vec![project("alpha")])
     };
-    let (mut core, _) = Core::new(cfg, secs(0));
+    let (mut core, _) = core_at(cfg, secs(0));
     backing_off_alpha(&mut core, work_demand(10));
     assert_eq!(core.status("alpha").unwrap().next_trial, Some(secs(7230)));
     let trial = started(&core.handle(trial_fired(secs(7230))))[0];
@@ -5154,7 +5202,7 @@ fn a_trial_child_that_finds_nothing_keeps_the_wait_the_first_time_and_doubles_it
         backing_off_ceiling: secs(3600),
         ..config(3, vec![project("alpha")])
     };
-    let (mut core, _) = Core::new(cfg, secs(0));
+    let (mut core, _) = core_at(cfg, secs(0));
     backing_off_alpha(&mut core, work_demand(10));
     let first = started(&core.handle(trial_fired(secs(330))))[0];
     core.handle(Event::ChildFoundNothing {
@@ -5193,7 +5241,7 @@ fn a_trial_child_that_settles_failing_is_followed_by_another_after_twice_the_wai
         backing_off_ceiling: secs(3600),
         ..config(3, vec![project("alpha")])
     };
-    let (mut core, _) = Core::new(cfg, secs(0));
+    let (mut core, _) = core_at(cfg, secs(0));
     backing_off_alpha(&mut core, work_demand(10));
     let trial = started(&core.handle(trial_fired(secs(330))))[0];
 
@@ -5209,7 +5257,7 @@ fn a_trial_child_that_settles_failing_is_followed_by_another_after_twice_the_wai
 
 #[test]
 fn a_new_configuration_during_a_trial_child_leaves_it_running_as_an_ordinary_child() {
-    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     backing_off_alpha(&mut core, work_demand(10));
     let trial = started(&core.handle(trial_fired(secs(330))))[0];
     core.handle(Event::ChildClaimed {

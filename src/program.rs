@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
+use std::hash::BuildHasher;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,29 @@ enum Input {
     StartFailed(ChildId),
     /// The program was asked to stop: one SIGTERM or SIGINT.
     Stop,
+}
+
+/// The core's source of random amounts. `RandomState` carries per-process random
+/// keys, so no extra crate is needed (ADR 0003).
+struct Drawn {
+    keys: std::collections::hash_map::RandomState,
+    count: u64,
+}
+
+impl Drawn {
+    fn new() -> Drawn {
+        Drawn {
+            keys: std::collections::hash_map::RandomState::new(),
+            count: 0,
+        }
+    }
+}
+
+impl schedule::Source for Drawn {
+    fn draw(&mut self) -> u32 {
+        self.count = self.count.wrapping_add(1);
+        (self.keys.hash_one(self.count) >> 32) as u32
+    }
 }
 
 struct Edge {
@@ -292,7 +316,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
             })
             .collect(),
     };
-    let (mut core, first) = Core::new(config, origin.elapsed());
+    let (mut core, first) = Core::new(config, origin.elapsed(), Box::new(Drawn::new()));
     edge.carry_out(first);
     edge.write_status(&core);
     while let Ok(input) = receiver.recv() {
