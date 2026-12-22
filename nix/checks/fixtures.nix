@@ -53,6 +53,8 @@
       katabatic,
       system,
       projects,
+      # Entry options beyond `flake`, by Project name (e.g. `driver`).
+      projectEntries ? { },
       # Projects the Configuration declares with `enabled = false`.
       disabledProjects ? { },
       pool,
@@ -91,7 +93,7 @@
             git
             ;
           projects =
-            builtins.mapAttrs (_: flake: { inherit flake; }) projects
+            builtins.mapAttrs (name: flake: { inherit flake; } // (projectEntries.${name} or { })) projects
             // builtins.mapAttrs (_: flake: {
               inherit flake;
               enabled = false;
