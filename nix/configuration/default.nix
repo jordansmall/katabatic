@@ -275,9 +275,9 @@ let
                 fail "its Consumer flake names spindrift's local backend as its ${role} (${setting} = \"local\"), which Katabatic does not run; run spindrift from a checkout instead."
               else
                 null;
-            localCheck = builtins.deepSeq [
-              (refuseLocal "Issue Tracker" "issueTracker" "issues.tracker")
-            ] null;
+            localCheck = builtins.seq (refuseLocal "Issue Tracker" "issueTracker" "issues.tracker") (
+              refuseLocal "Code Forge" "codeForge" "forge.backend"
+            );
           in
           builtins.seq commit (
             builtins.seq seriesCheck (
