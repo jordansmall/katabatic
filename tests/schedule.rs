@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use katabatic::schedule::{
-    Action, ChildId, Config, Core, Demand, Event, Kind, ProjectConfig, ProjectStatus, Record, Timer,
+    Action, ChildId, Config, Core, Demand, Event, ForeignClaim, InProgress, Kind, ProjectConfig,
+    ProjectStatus, Record, Timer,
 };
 
 fn secs(n: u64) -> Duration {
@@ -60,6 +62,29 @@ fn reading_seen(project: &str, at: Duration, seen: Duration, demand: Demand) -> 
         at,
         seen,
         demand,
+        in_progress: BTreeMap::new(),
+    }
+}
+
+fn reading_with(
+    project: &str,
+    at: Duration,
+    work: usize,
+    in_progress: Vec<(Kind, InProgress)>,
+) -> Event {
+    Event::Reading {
+        project: project.to_string(),
+        at,
+        seen: at,
+        demand: Demand { research: 0, work },
+        in_progress: in_progress.into_iter().collect(),
+    }
+}
+
+fn untraced(issues: &[&str]) -> InProgress {
+    InProgress {
+        untraced: issues.iter().map(|i| i.to_string()).collect(),
+        ..InProgress::default()
     }
 }
 
@@ -578,6 +603,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
         Some(ProjectStatus {
             running: 1,
             held: vec![],
+            foreign_claims: vec![],
             next_probe: None
         })
     );
@@ -1300,13 +1326,13 @@ fn a_child_running_when_its_project_is_held_keeps_running_and_its_exit_frees_its
 fn a_project_held_for_two_causes_starts_again_only_when_both_have_ended() {
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
     core.handle(held("alpha", "quota", secs(1)));
-    core.handle(held("alpha", "foreign-claim", secs(1)));
+    core.handle(held("alpha", "credentials", secs(1)));
     core.handle(reading("alpha", secs(2), 1));
 
     let first = core.handle(hold_ended("alpha", "quota", secs(3)));
     assert_eq!(starts(&first), vec![]);
 
-    let second = core.handle(hold_ended("alpha", "foreign-claim", secs(4)));
+    let second = core.handle(hold_ended("alpha", "credentials", secs(4)));
     assert_eq!(starts(&second), vec![("alpha".to_string(), 0)]);
 }
 
@@ -1414,15 +1440,318 @@ fn the_status_lists_each_cause_a_project_is_held_for_until_released() {
     assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
 
     core.handle(held("alpha", "quota", secs(1)));
-    core.handle(held("alpha", "foreign-claim", secs(2)));
+    core.handle(held("alpha", "credentials", secs(2)));
     assert_eq!(
         core.status("alpha").unwrap().held,
-        vec!["foreign-claim", "quota"]
+        vec!["credentials", "quota"]
     );
 
-    core.handle(hold_ended("alpha", "foreign-claim", secs(3)));
+    core.handle(hold_ended("alpha", "credentials", secs(3)));
     assert_eq!(core.status("alpha").unwrap().held, vec!["quota"]);
 
     core.handle(hold_ended("alpha", "quota", secs(4)));
     assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
+}
+
+#[test]
+fn an_untraced_issue_of_any_kind_holds_the_project_and_is_named() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![
+            (Kind::Work, untraced(&["7"])),
+            (Kind::Research, untraced(&["3"])),
+        ],
+    ));
+
+    assert_eq!(started(&actions), vec![]);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, vec!["foreign-claim".to_string()]);
+    assert_eq!(
+        status.foreign_claims,
+        vec![
+            ForeignClaim {
+                issue: "3".into(),
+                kind: Kind::Research
+            },
+            ForeignClaim {
+                issue: "7".into(),
+                kind: Kind::Work
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_later_reading_with_no_untraced_issue_ends_the_hold_and_fills_at_once() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    let actions = core.handle(reading_with("alpha", secs(2), 1, vec![]));
+
+    assert_eq!(started(&actions).len(), 1);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(status.foreign_claims, vec![]);
+}
+
+#[test]
+fn live_and_stranded_issues_neither_hold_the_project_nor_are_foreign_claims() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let groups = InProgress {
+        untraced: vec![],
+        live: vec!["4".into()],
+        stranded: vec!["5".into()],
+    };
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![(Kind::Work, groups)],
+    ));
+
+    assert_eq!(started(&actions).len(), 1);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(status.foreign_claims, vec![]);
+}
+
+#[test]
+fn a_stale_reading_with_an_untraced_issue_changes_nothing() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading_seen(
+        "alpha",
+        secs(5),
+        secs(5),
+        Demand {
+            research: 0,
+            work: 0,
+        },
+    ));
+    let before = core.status("alpha");
+
+    let stale = Event::Reading {
+        project: "alpha".into(),
+        at: secs(6),
+        seen: secs(3),
+        demand: Demand {
+            research: 0,
+            work: 1,
+        },
+        in_progress: BTreeMap::from([(Kind::Work, untraced(&["7"]))]),
+    };
+    let actions = core.handle(stale);
+
+    assert_eq!(actions, vec![]);
+    assert_eq!(core.status("alpha"), before);
+}
+
+fn records(actions: &[Action]) -> Vec<Record> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::WriteEvent(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn claim(issue: &str, kind: Kind) -> ForeignClaim {
+    ForeignClaim {
+        issue: issue.into(),
+        kind,
+    }
+}
+
+#[test]
+fn an_untraced_issue_writes_one_held_record_naming_it_and_the_same_set_again_writes_none() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+    let second = core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        records(&first),
+        vec![Record::ForeignClaimHeld {
+            project: "alpha".into(),
+            claims: vec![claim("7", Kind::Work)],
+        }]
+    );
+    assert_eq!(records(&second), vec![]);
+}
+
+#[test]
+fn a_different_untraced_set_while_held_writes_a_changed_record_and_stays_held() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![
+            (Kind::Work, untraced(&["8"])),
+            (Kind::Research, untraced(&["3"])),
+        ],
+    ));
+
+    assert_eq!(
+        records(&actions),
+        vec![Record::ForeignClaimsChanged {
+            project: "alpha".into(),
+            claims: vec![claim("3", Kind::Research), claim("8", Kind::Work)],
+        }]
+    );
+    assert_eq!(started(&actions), vec![]);
+    assert_eq!(
+        core.status("alpha").unwrap().held,
+        vec!["foreign-claim".to_string()]
+    );
+}
+
+#[test]
+fn a_reading_with_none_writes_an_ended_record_naming_the_old_issues_and_starts_the_demand() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![
+            (Kind::Work, untraced(&["7"])),
+            (Kind::Research, untraced(&["3"])),
+        ],
+    ));
+
+    let actions = core.handle(reading_with("alpha", secs(2), 1, vec![]));
+
+    assert_eq!(
+        records(&actions)[0],
+        Record::ForeignClaimEnded {
+            project: "alpha".into(),
+            claims: vec![claim("3", Kind::Research), claim("7", Kind::Work)],
+        }
+    );
+    assert_eq!(started(&actions).len(), 1);
+    let none = core.handle(reading_with("alpha", secs(3), 0, vec![]));
+    assert_eq!(records(&none), vec![]);
+}
+
+#[test]
+fn a_project_held_for_a_foreign_claim_starts_nothing_and_its_childs_end_frees_the_slot() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let first = core.handle(reading("alpha", secs(1), 2));
+    let child = started(&first)[0];
+    core.handle(Event::ChildClaimed { child, at: secs(2) });
+    core.handle(reading("beta", secs(3), 1));
+
+    core.handle(reading_with(
+        "alpha",
+        secs(4),
+        2,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+
+    let ended = core.handle(Event::ChildEnded { child, at: secs(5) });
+
+    assert_eq!(starts(&ended), vec![("beta".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().running, 0);
+}
+
+#[test]
+fn a_foreign_claim_ending_first_leaves_the_edge_cause_holding_until_it_ends() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "credentials", secs(1)));
+    core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    let first = core.handle(reading_with("alpha", secs(3), 1, vec![]));
+    assert_eq!(starts(&first), vec![]);
+    assert_eq!(
+        core.status("alpha").unwrap().held,
+        vec!["credentials".to_string()]
+    );
+
+    let second = core.handle(hold_ended("alpha", "credentials", secs(4)));
+    assert_eq!(starts(&second), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn an_edge_cause_ending_first_leaves_the_foreign_claim_holding_until_it_ends() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "credentials", secs(1)));
+    core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    let first = core.handle(hold_ended("alpha", "credentials", secs(3)));
+    assert_eq!(starts(&first), vec![]);
+    assert_eq!(
+        core.status("alpha").unwrap().held,
+        vec!["foreign-claim".to_string()]
+    );
+
+    let second = core.handle(reading_with("alpha", secs(4), 1, vec![]));
+    assert_eq!(starts(&second), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn another_project_with_demand_is_started_for_while_the_first_is_held_for_a_foreign_claim() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    core.handle(reading_with(
+        "alpha",
+        secs(1),
+        2,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    let actions = core.handle(reading("beta", secs(2), 1));
+
+    assert_eq!(starts(&actions), vec![("beta".to_string(), 0)]);
+}
+
+#[test]
+fn a_new_core_has_no_foreign_claim_hold_and_starts_on_its_first_reading_with_none() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let status = core.status("alpha").unwrap();
+    assert!(!status.held.contains(&"foreign-claim".to_string()));
+    assert_eq!(status.foreign_claims, vec![]);
+
+    let actions = core.handle(reading_with("alpha", secs(1), 1, vec![]));
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+    let status = core.status("alpha").unwrap();
+    assert!(!status.held.contains(&"foreign-claim".to_string()));
+    assert_eq!(status.foreign_claims, vec![]);
 }

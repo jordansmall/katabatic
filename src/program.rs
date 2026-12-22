@@ -2,7 +2,7 @@
 //! modules report and the timers it sets into the core's events, and carries out the core's
 //! actions. It decides nothing itself.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
@@ -18,7 +18,8 @@ use crate::description::Description;
 use crate::launch::{Host, Project};
 use crate::report::{NoteClass, Outcome, launcher_text};
 use crate::schedule::{
-    Action, ChildId, Config, Core, Demand, Event, Kind, ProjectConfig, Record, Timer,
+    Action, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE, ForeignClaim, Kind,
+    ProjectConfig, Record, Timer,
 };
 use crate::secrets::FileProblem;
 
@@ -248,6 +249,7 @@ impl Edge {
                         research: usize::try_from(research).unwrap_or(usize::MAX),
                         work: usize::try_from(work).unwrap_or(usize::MAX),
                     },
+                    in_progress: BTreeMap::new(),
                 });
                 events
             }
@@ -565,10 +567,10 @@ impl Edge {
 
 impl Edge {
     fn write_record(&self, record: &Record) {
-        let kind = |kind: &Kind| match kind {
-            Kind::Research => "research",
-            Kind::Work => "work",
-        };
+        if let Some(line) = foreign_claim_line(record) {
+            print_line(&line);
+            return;
+        }
         let line = match record {
             Record::ChildStarted {
                 child,
@@ -587,14 +589,52 @@ impl Edge {
                     "child-started child={} project={} kind={} slot={slot}{log}",
                     child.0,
                     value(project),
-                    kind(k)
+                    kind_name(k)
                 )
             }
             Record::TurnExpired { child } => format!("turn-expired child={}", child.0),
             Record::PoolResized { from, to } => format!("pool-resized from={from} to={to}"),
+            Record::ForeignClaimHeld { .. }
+            | Record::ForeignClaimsChanged { .. }
+            | Record::ForeignClaimEnded { .. } => return,
         };
         print_line(&line);
     }
+}
+
+fn kind_name(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Research => "research",
+        Kind::Work => "work",
+    }
+}
+
+fn foreign_claim_line(record: &Record) -> Option<String> {
+    let issues = |claims: &[ForeignClaim]| {
+        let list: Vec<String> = claims
+            .iter()
+            .map(|c| format!("{}:{}", kind_name(&c.kind), c.issue))
+            .collect();
+        value(&list.join(","))
+    };
+    Some(match record {
+        Record::ForeignClaimHeld { project, claims } => format!(
+            "held project={} cause={FOREIGN_CLAIM_CAUSE} issues={}",
+            value(project),
+            issues(claims)
+        ),
+        Record::ForeignClaimsChanged { project, claims } => format!(
+            "foreign-claims-changed project={} issues={}",
+            value(project),
+            issues(claims)
+        ),
+        Record::ForeignClaimEnded { project, claims } => format!(
+            "hold-ended project={} cause={FOREIGN_CLAIM_CAUSE} issues={}",
+            value(project),
+            issues(claims)
+        ),
+        _ => return None,
+    })
 }
 
 fn print_line(line: &str) {
@@ -796,6 +836,50 @@ fn rfc3339(time: SystemTime) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_foreign_claim_record_is_written_as_a_hold_a_change_or_a_hold_ended() {
+        let claims = vec![
+            ForeignClaim {
+                issue: "7".into(),
+                kind: Kind::Research,
+            },
+            ForeignClaim {
+                issue: "9".into(),
+                kind: Kind::Work,
+            },
+        ];
+        let line = |record| foreign_claim_line(&record);
+        let project = || "demo".to_string();
+        let issues = "issues=research:7,work:9";
+        let held = Record::ForeignClaimHeld {
+            project: project(),
+            claims: claims.clone(),
+        };
+        let changed = Record::ForeignClaimsChanged {
+            project: project(),
+            claims: claims.clone(),
+        };
+        let ended = Record::ForeignClaimEnded {
+            project: project(),
+            claims,
+        };
+        assert_eq!(
+            line(held),
+            Some(format!("held project=demo cause=foreign-claim {issues}"))
+        );
+        assert_eq!(
+            line(changed),
+            Some(format!("foreign-claims-changed project=demo {issues}"))
+        );
+        assert_eq!(
+            line(ended),
+            Some(format!(
+                "hold-ended project=demo cause=foreign-claim {issues}"
+            ))
+        );
+        assert_eq!(line(Record::TurnExpired { child: ChildId(1) }), None);
+    }
 
     #[test]
     fn a_value_is_bare_unless_it_could_be_misread_in_a_line() {
