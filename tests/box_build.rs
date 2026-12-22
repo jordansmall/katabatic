@@ -87,7 +87,16 @@ impl Fixture {
 
     fn build_within(&self, time_limit: Duration) -> BoxBuilt {
         let (tx, rx) = mpsc::channel();
-        box_build::build(&self.host, &self.project, &self.nix_dir(), time_limit, tx).unwrap();
+        let (directories, _) = mpsc::channel();
+        box_build::build(
+            &self.host,
+            &self.project,
+            &self.nix_dir(),
+            time_limit,
+            tx,
+            directories,
+        )
+        .unwrap();
         rx.recv_timeout(Duration::from_secs(10))
             .expect("no message from the build")
     }
@@ -276,12 +285,14 @@ fn a_nix_dir_that_is_not_a_plain_absolute_path_is_refused_before_anything_starts
     let bad = ["nix-bin", "/nix/a:/nix/b"];
     for nix_dir in bad {
         let (tx, rx) = mpsc::channel();
+        let (directories, _) = mpsc::channel();
         let result = box_build::build(
             &fx.host,
             &fx.project,
             Path::new(nix_dir),
             Duration::from_secs(5),
             tx,
+            directories,
         );
 
         assert!(result.is_err(), "{nix_dir:?} was accepted");
@@ -292,4 +303,28 @@ fn a_nix_dir_that_is_not_a_plain_absolute_path_is_refused_before_anything_starts
     }
     assert!(!starts.exists(), "the launcher was started");
     assert!(!fx.root.join("record.json").exists());
+}
+
+#[test]
+fn a_launcher_that_cannot_be_spawned_fails_the_start_but_still_reports_the_fresh_state_directory() {
+    let mut fx = Fixture::new("no-launcher");
+    fx.project.launcher = fx.root.join("no-such-launcher");
+    let (tx, rx) = mpsc::channel();
+    let (directories, directories_rx) = mpsc::channel();
+
+    let result = box_build::build(
+        &fx.host,
+        &fx.project,
+        &fx.nix_dir(),
+        Duration::from_secs(5),
+        tx,
+        directories,
+    );
+
+    assert!(result.is_err());
+    let (project, _) = directories_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("the state directory was not reported");
+    assert_eq!(project, "demo");
+    assert!(rx.try_recv().is_err());
 }

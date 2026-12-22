@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::box_build::{self, BoxBuilt};
 use crate::child::{self, Child, Message, Stop};
 use crate::child_record::{self, Leftover};
 use crate::demand::{BlockerState, Cause, Held, Probe, Prober, Reading};
@@ -23,8 +24,8 @@ use crate::launch::{Host, Project};
 use crate::lock;
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
-    self, Action, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE, ForeignClaim,
-    ForeignClaimHistory, Kind, ProjectConfig, Record, Timer,
+    self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
+    ForeignClaim, ForeignClaimHistory, Kind, ProjectConfig, Record, StateDirectory, Timer,
 };
 use crate::secrets::FileProblem;
 use crate::status;
@@ -43,6 +44,10 @@ enum Input {
     Swept(Swept),
     /// `Sweeper::sweep` failed outright, so no `Swept` will ever come for it.
     SweepNotStarted(String),
+    /// A Box build ended.
+    BoxBuilt(BoxBuilt),
+    /// `box_build::build` failed outright, so no report will ever come for the build.
+    BoxBuildNotStarted(String),
     /// The program was asked to stop: one SIGTERM or SIGINT.
     Stop,
     /// The Applied-build link names a build other than the running one: the build it names. Sent
@@ -96,6 +101,10 @@ struct Edge {
     sweeper: Sweeper,
     sweep_time_limit: Duration,
     sweeps: Sender<Swept>,
+    nix_dir: PathBuf,
+    box_build_time_limit: Duration,
+    box_builds: Sender<BoxBuilt>,
+    directories: Sender<(String, StateDirectory)>,
     /// A Child's messages name it by Project and Slot, the core's events by id.
     live: HashMap<(String, u32), Live>,
     /// The Projects the edge has reported Held for "credentials" and not yet ended, with what
@@ -109,6 +118,9 @@ struct Edge {
     /// Sweeps started and not yet reported. Each ends within its time limit, and the program
     /// does not leave while one runs: its launcher would outlive the program.
     sweeps_running: usize,
+    /// Box builds started and not yet reported. Each ends within its time limit, and the program
+    /// does not leave while one runs: its launcher would outlive the program.
+    box_builds_running: usize,
     /// When each running probe began. A reading's `at` is the time the edge handles it; this goes
     /// only into `seen`, because a claim made while the probe ran is not in what it saw.
     probe_began: HashMap<String, Duration>,
@@ -269,9 +281,15 @@ pub fn run(
     let (messages, message_rx) = mpsc::channel();
     let (readings, reading_rx) = mpsc::channel();
     let (sweeps, sweep_rx) = mpsc::channel();
+    let (box_builds, box_build_rx) = mpsc::channel();
+    let (directories, directory_rx) = mpsc::channel();
     forward(message_rx, &inputs, Input::Child);
     forward(reading_rx, &inputs, Input::Reading);
     forward(sweep_rx, &inputs, Input::Swept);
+    forward(box_build_rx, &inputs, Input::BoxBuilt);
+    forward(directory_rx, &inputs, |(project, directory)| {
+        Input::Reading(Reading::StateDirectory { project, directory })
+    });
 
     let settings = &description.host_settings;
     let mut edge = Edge {
@@ -306,11 +324,20 @@ pub fn run(
         sweeper: Sweeper::new(),
         sweep_time_limit: settings.late_merge_sweep_time_limit,
         sweeps,
+        nix_dir: description
+            .nix_program
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
+        box_build_time_limit: settings.box_build_time_limit,
+        box_builds,
+        directories,
         live: HashMap::new(),
         held: HashMap::new(),
         stopping: false,
         probes: 0,
         sweeps_running: 0,
+        box_builds_running: 0,
         probe_began: HashMap::new(),
         failing: HashSet::new(),
         refused: HashSet::new(),
@@ -402,6 +429,9 @@ pub fn run(
         if matches!(input, Input::Swept(_)) {
             edge.sweeps_running = edge.sweeps_running.saturating_sub(1);
         }
+        if matches!(input, Input::BoxBuilt(_) | Input::BoxBuildNotStarted(_)) {
+            edge.box_builds_running = edge.box_builds_running.saturating_sub(1);
+        }
         if discard {
             // Heard of only to count it out: the build that asked is going.
         } else if let Input::LinkMoved(applied) = input {
@@ -413,7 +443,15 @@ pub fn run(
                 edge.carry_out(actions);
             }
         } else if matches!(input, Input::Stop) {
+            let first = !edge.stopping;
             edge.stop();
+            if first {
+                // Without this the core would start what a passing Box build frees.
+                let actions = core.handle(Event::StopStarting {
+                    at: edge.origin.elapsed(),
+                });
+                edge.carry_out(actions);
+            }
         } else if edge.stopping {
             for event in edge.follow(input) {
                 let actions = core.handle(event);
@@ -429,7 +467,12 @@ pub fn run(
         if let Some(named) = edge.ready_to_replace(&core) {
             return Err(edge.replace_itself(&lock, named));
         }
-        if edge.stopping && edge.live.is_empty() && edge.probes == 0 && edge.sweeps_running == 0 {
+        if edge.stopping
+            && edge.live.is_empty()
+            && edge.probes == 0
+            && edge.sweeps_running == 0
+            && edge.box_builds_running == 0
+        {
             break;
         }
     }
@@ -635,6 +678,44 @@ impl Edge {
             Input::Swept(Swept::Failed { project, .. }) | Input::SweepNotStarted(project) => {
                 vec![Event::SweepFailed { project, at }]
             }
+            Input::BoxBuilt(built) => vec![self.box_built(built, at)],
+            Input::BoxBuildNotStarted(project) => vec![self.box_build_not_started(project, at)],
+        }
+    }
+
+    /// Prints the `box-built` line for a build that ended and returns what the core is told.
+    fn box_built(&mut self, built: BoxBuilt, at: Duration) -> Event {
+        let (result, name) = match built.result {
+            box_build::Outcome::Passed => (BoxResult::Passed, "passed"),
+            box_build::Outcome::Failed { .. } => (BoxResult::Failed, "failed"),
+            box_build::Outcome::TimedOut { .. } => (BoxResult::TimedOut, "timed-out"),
+        };
+        let output = absolute_text(&built.output);
+        self.emit(&events::Event::BoxBuilt {
+            project: built.project.clone(),
+            result: name.into(),
+            output: output.clone(),
+        });
+        Event::BoxBuilt {
+            project: built.project,
+            result,
+            output,
+            at,
+        }
+    }
+
+    /// A build that never started counts as failed, with no output file.
+    fn box_build_not_started(&mut self, project: String, at: Duration) -> Event {
+        self.emit(&events::Event::BoxBuilt {
+            project: project.clone(),
+            result: "failed".into(),
+            output: String::new(),
+        });
+        Event::BoxBuilt {
+            project,
+            result: BoxResult::Failed,
+            output: String::new(),
+            at,
         }
     }
 
@@ -670,7 +751,8 @@ impl Edge {
             && core.starting_turn().is_none()
             && self.live.is_empty()
             && self.probes == 0
-            && self.sweeps_running == 0;
+            && self.sweeps_running == 0
+            && self.box_builds_running == 0;
         self.replacing.as_deref().filter(|_| ready)
     }
 
@@ -717,7 +799,7 @@ impl Edge {
     }
 
     /// What is heard once stopping: only the ends of what is already running are followed. The core
-    /// is told of a recover settle alone, so it can write the outcome; nothing starts.
+    /// is told of a recover settle and a build end, so it can write the outcome; nothing starts.
     fn follow(&mut self, input: Input) -> Vec<Event> {
         let at = self.origin.elapsed();
         let mut told = Vec::new();
@@ -772,6 +854,13 @@ impl Edge {
                 event,
             }) => self.reported(&project, slot, event),
             Input::StartFailed(child) => self.forget(child),
+            // The core is told so the status file shows the build's end; it asks for no build now.
+            Input::BoxBuilt(built) => {
+                told.push(self.box_built(built, at));
+            }
+            Input::BoxBuildNotStarted(project) => {
+                told.push(self.box_build_not_started(project, at));
+            }
             _ => {}
         }
         told
@@ -1105,8 +1194,7 @@ impl Edge {
                     slot,
                 } => self.start_child(child, &project, kind, slot),
                 Action::Probe { project } => self.probe(&project),
-                // The edge does not yet carry out a Box build.
-                Action::BuildBox { .. } => {}
+                Action::BuildBox { project } => self.build_box(&project),
                 Action::Sweep { project } => self.sweep(&project),
                 Action::SetTimer { timer, at } => self.set_timer(timer, at),
             }
@@ -1302,6 +1390,33 @@ impl Edge {
         }
     }
 
+    fn build_box(&mut self, project: &str) {
+        // Counted either way, so the decrement on the fed-back input balances.
+        self.box_builds_running += 1;
+        let started =
+            self.projects.get(project).is_some_and(|launch_project| {
+                match box_build::build(
+                    &self.host,
+                    launch_project,
+                    &self.nix_dir,
+                    self.box_build_time_limit,
+                    self.box_builds.clone(),
+                    self.directories.clone(),
+                ) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        eprintln!("katabatic: cannot build the Box of {project}: {e}");
+                        false
+                    }
+                }
+            });
+        if !started {
+            let _ = self
+                .inputs
+                .send(Input::BoxBuildNotStarted(project.to_string()));
+        }
+    }
+
     fn set_timer(&self, timer: Timer, at: Duration) {
         let Some(due) = self.origin.checked_add(at) else {
             return;
@@ -1436,6 +1551,7 @@ impl Edge {
                     &status.foreign_claims,
                     status.foreign_claim_hold?,
                 )),
+                BOX_CAUSE => Some(events::HeldCause::Box),
                 _ => None,
             })
             .collect()
@@ -1484,7 +1600,7 @@ impl Edge {
     }
 
     fn write_record(&mut self, record: &Record) {
-        if let Some(event) = foreign_claim_event(record) {
+        if let Some(event) = hold_event(record) {
             self.emit(&event);
             return;
         }
@@ -1542,6 +1658,7 @@ impl Edge {
                     to: u64::try_from(*to).unwrap_or(u64::MAX),
                 });
             }
+            // Reported through `hold_event` above.
             Record::ForeignClaimHeld { .. }
             | Record::ForeignClaimsChanged { .. }
             | Record::ForeignClaimEnded { .. }
@@ -1599,8 +1716,8 @@ fn foreign_claim_cause(claims: &[ForeignClaim], history: ForeignClaimHistory) ->
     }
 }
 
-/// The event a foreign-claim record is reported as; `None` for any other record.
-fn foreign_claim_event(record: &Record) -> Option<events::Event> {
+/// The event a Hold record, foreign claim or Box, is reported as; `None` for any other record.
+fn hold_event(record: &Record) -> Option<events::Event> {
     Some(match record {
         Record::ForeignClaimHeld {
             project,
@@ -1618,6 +1735,16 @@ fn foreign_claim_event(record: &Record) -> Option<events::Event> {
             project: project.clone(),
             cause: events::HoldEndedCause::ForeignClaim {
                 issues: claimed_issues(claims),
+            },
+        },
+        Record::BoxHeld { project } => events::Event::Held {
+            project: project.clone(),
+            cause: events::HeldCause::Box,
+        },
+        Record::BoxHoldEnded { project, output } => events::Event::HoldEnded {
+            project: project.clone(),
+            cause: events::HoldEndedCause::Box {
+                output: output.clone(),
             },
         },
         _ => return None,
@@ -2033,7 +2160,7 @@ mod tests {
     }
 
     fn held_with(history: ForeignClaimHistory) -> Option<events::Event> {
-        foreign_claim_event(&Record::ForeignClaimHeld {
+        hold_event(&Record::ForeignClaimHeld {
             project: "demo".into(),
             claims: vec![ForeignClaim {
                 issue: "8".into(),
@@ -2098,17 +2225,14 @@ mod tests {
             claims,
         };
         assert_eq!(
-            json_of(&foreign_claim_event(&changed).unwrap()),
+            json_of(&hold_event(&changed).unwrap()),
             r#"{"event":"foreign-claims-changed","project":"demo","issues":[{"kind":"research","issue":"7"},{"kind":"work","issue":"9"}]}"#
         );
         assert_eq!(
-            json_of(&foreign_claim_event(&ended).unwrap()),
+            json_of(&hold_event(&ended).unwrap()),
             r#"{"event":"hold-ended","project":"demo","cause":"foreign-claim","issues":[{"kind":"research","issue":"7"},{"kind":"work","issue":"9"}]}"#
         );
-        assert_eq!(
-            foreign_claim_event(&Record::TurnExpired { child: ChildId(1) }),
-            None
-        );
+        assert_eq!(hold_event(&Record::TurnExpired { child: ChildId(1) }), None);
     }
 
     #[test]

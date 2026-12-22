@@ -241,6 +241,13 @@ pub enum Event {
         #[serde(flatten)]
         cause: HoldEndedCause,
     },
+    /// A Box build ended. Internal until the Published surfaces spec shapes it.
+    BoxBuilt {
+        project: String,
+        /// `passed`, `failed` or `timed-out`.
+        result: String,
+        output: String,
+    },
     ForeignClaimsChanged {
         project: String,
         issues: Vec<ClaimedIssue>,
@@ -335,6 +342,7 @@ pub enum HeldCause {
         #[serde(skip_serializing_if = "Option::is_none")]
         stamped_at: Option<String>,
     },
+    Box,
 }
 
 /// What ended a hold, written as the `cause` key followed by that cause's own fields.
@@ -342,7 +350,13 @@ pub enum HeldCause {
 #[serde(tag = "cause", rename_all = "kebab-case")]
 pub enum HoldEndedCause {
     Credentials,
-    ForeignClaim { issues: Vec<ClaimedIssue> },
+    ForeignClaim {
+        issues: Vec<ClaimedIssue>,
+    },
+    /// `output` is the file of the build that passed.
+    Box {
+        output: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
