@@ -24,6 +24,7 @@ pub const ABORT_WAIT: Duration = Duration::from_secs(120);
 pub enum Kind {
     Research,
     Work,
+    Recover,
 }
 
 impl Kind {
@@ -33,6 +34,16 @@ impl Kind {
         match self {
             Kind::Research => "research",
             Kind::Work => "dispatch",
+            Kind::Recover => "recover",
+        }
+    }
+
+    /// Arguments after the shared one-issue flags.
+    fn extra_arguments(self) -> &'static [&'static str] {
+        match self {
+            Kind::Research | Kind::Work => &[],
+            // The Demand probe counts Stranded claims, so the Child must adopt them too.
+            Kind::Recover => &["--include-stranded"],
         }
     }
 }
@@ -205,8 +216,10 @@ pub fn start(
                 "--continuous-dispatch=0",
                 "--no-build",
             ]
+            .into_iter()
+            .chain(child.kind.extra_arguments().iter().copied())
             .map(String::from)
-            .to_vec(),
+            .collect(),
             time_limit: child.time_limit,
             output: Some(output),
             env: BTreeMap::from([("SPINDRIFT_SKIP_LATE_MERGE_SWEEP".into(), "1".into())]),
