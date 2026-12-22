@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::description::Description;
+use crate::status_command::escape_controls;
 
 /// The machine-readable form's own format marker.
 pub const SCHEMA: u64 = 1;
@@ -57,13 +58,18 @@ struct Leftover {
     bytes: u64,
 }
 
-/// The machine-readable report of `state_root` against the Projects of `description`, enabled or
-/// disabled. Sizes are apparent bytes of regular files; symlinks are never followed.
-pub fn machine(description: &Description, state_root: &Path) -> Result<String, Error> {
+/// Measures `state_root` against the Projects of `description`, enabled or disabled. Sizes are
+/// apparent bytes of regular files; symlinks are never followed.
+fn measure(description: &Description, state_root: &Path) -> Result<Report, Error> {
     match fs::metadata(state_root) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(Error::Missing(state_root.to_path_buf())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
             return Err(Error::Missing(state_root.to_path_buf()));
         }
         Err(e) => return Err(Error::Read(state_root.to_path_buf(), e)),
@@ -98,15 +104,63 @@ pub fn machine(description: &Description, state_root: &Path) -> Result<String, E
     }
     leftovers.sort_by(|a, b| a.name.cmp(&b.name));
 
-    let mut text = serde_json::to_string_pretty(&Report {
+    Ok(Report {
         schema: SCHEMA,
         projects,
         events_bytes: size(&state_root.join("events"))?,
         leftovers,
     })
-    .expect("names and integers always serialize");
+}
+
+/// The machine-readable report.
+pub fn machine(description: &Description, state_root: &Path) -> Result<String, Error> {
+    let mut text = serde_json::to_string_pretty(&measure(description, state_root)?)
+        .expect("names and integers always serialize");
     text.push('\n');
     Ok(text)
+}
+
+/// The same measurement for an operator. Names are data from disk, so every line is escaped.
+pub fn human(description: &Description, state_root: &Path) -> Result<String, Error> {
+    let report = measure(description, state_root)?;
+    let mut lines = vec!["Projects".to_string()];
+    for p in &report.projects {
+        lines.push(format!(
+            "  {}: Katabatic {}, spindrift {}",
+            p.name,
+            readable(p.katabatic_bytes),
+            readable(p.spindrift_bytes)
+        ));
+    }
+    lines.push(format!("Events files: {}", readable(report.events_bytes)));
+    if !report.leftovers.is_empty() {
+        lines.push("Leftovers".to_string());
+        for l in &report.leftovers {
+            lines.push(format!(
+                "  {} (matches no Project): {}",
+                l.name,
+                readable(l.bytes)
+            ));
+        }
+    }
+    let lines: Vec<String> = lines.iter().map(|l| escape_controls(l)).collect();
+    Ok(lines.join("\n") + "\n")
+}
+
+/// Whole bytes below 1 KiB, else one decimal in the largest unit that keeps the number under 1024.
+fn readable(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    // At or above 1023.95, `{:.1}` would print "1024.0", so move up a unit instead.
+    while value >= 1023.95 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
 }
 
 /// Katabatic's and everything else's bytes in a Project's state directory.
