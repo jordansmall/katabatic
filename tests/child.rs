@@ -352,6 +352,174 @@ fn a_child_released_after_its_claim_and_taken_up_reports_its_settle_and_end_once
     assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
+/// Releases `stop`'s Child and has a new supervisor take it up, returning that supervisor's channel.
+fn release_and_take_up(fx: &Fixture, stop: &Stop) -> Receiver<Message> {
+    let released = stop.release().expect("a running Child can be released");
+    take_up_released(fx, released)
+}
+
+fn take_up_released(fx: &Fixture, released: child::Released) -> Receiver<Message> {
+    let (tx, rx) = mpsc::channel();
+    let _taken = child::take_up(
+        &fx.project.name,
+        Child {
+            slot: 1,
+            kind: Kind::Work,
+            time_limit: Duration::from_secs(30),
+            abort_wait: child::ABORT_WAIT,
+        },
+        released,
+        tx,
+    )
+    .unwrap();
+    rx
+}
+
+#[test]
+fn a_child_released_before_its_claim_reports_its_claim_after_it_is_taken_up() {
+    let mut fx = Fixture::new("take-up-early");
+    let gate = fx.root.join("gate");
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    fx.set_var("STAND_IN_REPORT_AFTER", &format!("{}\n", fixture_box()));
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&first), Message::Started { .. }));
+
+    let second = release_and_take_up(&fx, &stop);
+    fs::write(&gate, "").unwrap();
+
+    let Message::Claimed {
+        issue, pass_log, ..
+    } = next(&second)
+    else {
+        panic!("expected Claimed from the new supervisor");
+    };
+    assert_eq!(issue, "4242");
+    let pass_log = pass_log.expect("the fixture's Box has a pass log");
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended after Claimed");
+    };
+    assert_eq!(end.issue.as_deref(), Some("4242"));
+    assert_eq!(end.pass_logs, vec![pass_log]);
+    assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn a_record_half_written_at_the_release_is_reported_once_whole_after_the_take_up() {
+    let mut fx = Fixture::new("take-up-midway");
+    let gate = fx.root.join("gate");
+    let at_gate = fx.root.join("at-gate");
+    let box_line = fixture_box();
+    let (head, tail) = box_line.split_at(box_line.len() / 2);
+    fx.set_var("STAND_IN_REPORT", head);
+    fx.set_var("STAND_IN_AT_GATE", at_gate.to_str().unwrap());
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    fx.set_var("STAND_IN_REPORT_AFTER", &format!("{tail}\n"));
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&first), Message::Started { .. }));
+    wait_for_file(&at_gate);
+    // The first supervisor's reader has to have taken the half record from the pipe by now.
+    thread::sleep(Duration::from_millis(300));
+
+    let released = stop.release().expect("a running Child can be released");
+    // Else the half could still be in the pipe, and the test would not cover the handoff.
+    assert_eq!(released.unread, head.as_bytes());
+    let second = take_up_released(&fx, released);
+    fs::write(&gate, "").unwrap();
+
+    let Message::Claimed {
+        issue, record_id, ..
+    } = next(&second)
+    else {
+        panic!("expected the whole record as Claimed, first");
+    };
+    assert_eq!(issue, "4242");
+    assert_eq!(record_id.as_deref(), Some(fixture_record_id().as_str()));
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended after the one Claimed");
+    };
+    assert_eq!(end.issue.as_deref(), Some("4242"));
+    assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn the_rest_of_an_over_long_line_is_still_dropped_after_the_take_up() {
+    let mut fx = Fixture::new("take-up-skipping");
+    let gate = fx.root.join("gate");
+    let box_line = fixture_box();
+    let other = box_line.replace(r#""issue":"4242""#, r#""issue":"9999""#);
+    let oversized = padded_to(&other, 4200);
+    // Cut past the maximum, so the first supervisor clips the line before the rest is written.
+    let (head, rest) = oversized.split_at(4100);
+    fx.set_var("STAND_IN_REPORT", head);
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    fx.set_var("STAND_IN_REPORT_AFTER", &format!("{rest}\n{box_line}\n"));
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&first), Message::Started { .. }));
+    // The clipped line is reported once the reader has begun skipping, so the release finds it so.
+    assert_eq!(
+        next(&first),
+        event(Event::Undecodable {
+            line: oversized[..4096].to_string()
+        })
+    );
+
+    let released = stop.release().expect("a running Child can be released");
+    assert!(released.skipping);
+    let second = take_up_released(&fx, released);
+    fs::write(&gate, "").unwrap();
+
+    // The tail of the line is no record; the one after it is.
+    let Message::Claimed { issue, .. } = next(&second) else {
+        panic!("expected Claimed first: the tail of the over-long line is not reported again");
+    };
+    assert_eq!(issue, "4242");
+    assert!(matches!(next(&second), Message::Ended(_)));
+    assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+fn wait_for_file(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_child_log_holds_everything_the_stand_in_wrote_in_order_across_the_release() {
+    let mut fx = Fixture::new("take-up-log");
+    let gate = fx.root.join("gate");
+    let at_gate = fx.root.join("at-gate");
+    fx.set_var("STAND_IN_STDOUT", "before the release\n");
+    fx.set_var("STAND_IN_AT_GATE", at_gate.to_str().unwrap());
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    fx.set_var("STAND_IN_STDOUT_AFTER", "after the take-up\n");
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    let Message::Started { child_log, .. } = next(&first) else {
+        panic!("expected Started first");
+    };
+    wait_for_file(&at_gate);
+
+    let second = release_and_take_up(&fx, &stop);
+    fs::write(&gate, "").unwrap();
+
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended from the new supervisor");
+    };
+    assert_eq!(end.child_log, child_log);
+    assert_eq!(
+        fs::read_to_string(&child_log).unwrap(),
+        "before the release\nafter the take-up\n"
+    );
+}
+
 #[test]
 fn the_childs_stdout_and_stderr_are_in_the_file_started_named() {
     let mut fx = Fixture::new("log");

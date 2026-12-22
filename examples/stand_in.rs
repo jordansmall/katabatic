@@ -25,6 +25,12 @@
 //! instead of `STAND_IN_STDOUT` once the file exists, so a test decides which run is the first to
 //! answer differently.
 //!
+//! `STAND_IN_AT_GATE=<path>` creates that file once `STAND_IN_REPORT` is written, just before the
+//! `STAND_IN_WAIT_FOR` gate, so a test knows how far the stand-in has got before it acts.
+//!
+//! `STAND_IN_STDOUT_AFTER=<text>` is printed once the `STAND_IN_WAIT_FOR` gate opens, before
+//! `STAND_IN_REPORT_AFTER`.
+//!
 //! `STAND_IN_DESCENDANT=<path>` starts a sleeping copy of itself right after the record is written
 //! and writes that copy's pid to the file, so a test can check that ending the launcher's process
 //! group left nothing behind.
@@ -160,10 +166,22 @@ fn main() {
         write_report(text.as_bytes());
     }
 
+    if let Ok(path) = env::var("STAND_IN_AT_GATE") {
+        // Atomic like the record, so a test that sees the file knows the report above is written.
+        let tmp = format!("{path}.tmp");
+        fs::write(&tmp, "").unwrap();
+        fs::rename(&tmp, &path).unwrap();
+    }
+
     if let Ok(path) = env::var("STAND_IN_WAIT_FOR") {
         while !Path::new(&path).exists() {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    if let Ok(text) = env::var("STAND_IN_STDOUT_AFTER") {
+        print!("{text}");
+        io::stdout().flush().unwrap();
     }
 
     if let Ok(text) = env::var("STAND_IN_REPORT_AFTER") {
