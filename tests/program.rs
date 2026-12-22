@@ -7265,3 +7265,52 @@ fn a_failed_sweep_writes_its_late_merges_before_its_sweep_failed_event() {
     let recorded = run.events_named("late-merge-recorded");
     assert_eq!(recorded[0]["issue"], "12", "{recorded:?}");
 }
+
+#[test]
+fn a_successful_sweep_keeps_no_output_and_the_status_file_shows_when_it_ended() {
+    let mut run = Build {
+        sweep_interval: Some(1),
+        ..Build::default()
+    }
+    .start("sweep-last");
+    let status = run.wait_for_status("a sweep that ended", |s| {
+        !s["projects"][0]["lastSweep"].is_null()
+    });
+    let last = &status["projects"][0]["lastSweep"];
+    assert_eq!(last["succeeded"], true, "{last:?}");
+    assert_eq!(last["skippedLogs"], json!([]), "{last:?}");
+    let ended = last["ended"].as_str().unwrap();
+    assert!(
+        katabatic::events::parse_rfc3339(ended).is_some(),
+        "{ended:?}"
+    );
+    // Stopped first: at a 1s interval the next sweep's live output file could be listed.
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+    let kept: Vec<String> = fs::read_dir(run.state_root.join("projects").join("demo"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("katabatic-late-merge-sweep"))
+        .collect();
+    assert!(kept.is_empty(), "kept: {kept:?}");
+}
+
+#[test]
+fn a_sweep_that_skipped_an_unreadable_log_names_it_in_the_status_file() {
+    let skipped = json!({
+        "STAND_IN_STDERR": "    ?? skipping unreadable log: open /state/logs/run-123.log: permission denied\n",
+    });
+    let run = Build {
+        sweep_interval: Some(1),
+        sweep_runs: Some(json!([skipped])),
+        ..Build::default()
+    }
+    .start("sweep-skipped-log");
+    let status = run.wait_for_status("a sweep that ended", |s| {
+        !s["projects"][0]["lastSweep"].is_null()
+    });
+    assert_eq!(
+        status["projects"][0]["lastSweep"]["skippedLogs"],
+        json!(["open /state/logs/run-123.log: permission denied"]),
+    );
+}

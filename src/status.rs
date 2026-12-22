@@ -140,6 +140,17 @@ pub struct OlderBuildChild {
     pub build: String,
 }
 
+/// How a Project's latest late-merge sweep ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastSweep {
+    /// When the program heard the result.
+    pub ended: String,
+    pub succeeded: bool,
+    /// The unreadable Pass logs the sweep warned it skipped, in the order it wrote them.
+    pub skipped_logs: Vec<String>,
+}
+
 /// A Project that starts only Trial Children until a Child completes its issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +173,8 @@ pub struct ProjectStatus {
     pub probe_interval_seconds: Option<u64>,
     /// The latest late-merge sweep failed. The Project is not Held for it.
     pub sweep_failing: bool,
+    /// `None` until the Project's first sweep ends.
+    pub last_sweep: Option<LastSweep>,
     /// `None` unless the Project is Backing off.
     pub backing_off: Option<BackingOffStatus>,
     pub running: u64,

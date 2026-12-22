@@ -169,6 +169,8 @@ struct Edge {
     failing: HashSet<String>,
     /// Projects whose latest sweep failed, so only a change in how sweeps go is reported.
     sweep_failing: HashSet<String>,
+    /// Stamped when the result arrives, so a status pass never recomputes it.
+    last_sweeps: HashMap<String, status::LastSweep>,
     /// Projects whose latest probe was refused for the rate limit.
     refused: HashSet<String>,
     /// Each Project's latest counts as (research, work, recover), absent before the first reading.
@@ -404,6 +406,7 @@ pub fn run(
         probe_began: HashMap::new(),
         failing: HashSet::new(),
         sweep_failing: HashSet::new(),
+        last_sweeps: HashMap::new(),
         refused: HashSet::new(),
         demand: HashMap::new(),
         blockers: HashMap::new(),
@@ -883,9 +886,10 @@ impl Edge {
             }
             Input::Swept(Swept::Swept {
                 project,
+                skipped_logs,
                 late_merges,
-                ..
             }) => {
+                self.record_sweep(&project, true, skipped_logs);
                 self.emit_late_merges(&project, late_merges);
                 if self.sweep_failing.remove(&project) {
                     self.emit(&events::Event::SweepRecovered {
@@ -897,9 +901,11 @@ impl Edge {
             Input::Swept(Swept::Failed {
                 project,
                 output,
+                skipped_logs,
                 late_merges,
                 ..
             }) => {
+                self.record_sweep(&project, false, skipped_logs);
                 self.emit_late_merges(&project, late_merges);
                 if self.sweep_failing.insert(project.clone()) {
                     self.emit(&sweep_failed_event(&project, output.as_deref()));
@@ -907,6 +913,7 @@ impl Edge {
                 vec![Event::SweepFailed { project, at }]
             }
             Input::SweepNotStarted(project) => {
+                self.record_sweep(&project, false, Vec::new());
                 if self.sweep_failing.insert(project.clone()) {
                     self.emit(&sweep_failed_event(&project, None));
                 }
@@ -915,6 +922,17 @@ impl Edge {
             Input::BoxBuilt(built) => vec![self.box_built(built, at)],
             Input::BoxBuildNotStarted(project) => vec![self.box_build_not_started(project, at)],
         }
+    }
+
+    fn record_sweep(&mut self, project: &str, succeeded: bool, skipped_logs: Vec<String>) {
+        self.last_sweeps.insert(
+            project.to_owned(),
+            status::LastSweep {
+                ended: rfc3339(SystemTime::now()).unwrap_or_default(),
+                succeeded,
+                skipped_logs,
+            },
+        );
     }
 
     /// One `late-merge-recorded` per issue, ahead of the sweep's own outcome: each is a new fact,
@@ -2217,6 +2235,7 @@ impl Edge {
                             .as_ref()
                             .and_then(|s| s.probe_interval.map(|i| i.as_secs())),
                         sweep_failing: scheduled.as_ref().is_some_and(|s| s.sweep_failing),
+                        last_sweep: self.last_sweeps.get(name).cloned(),
                         backing_off: scheduled.and_then(|s| {
                             s.backing_off.then(|| status::BackingOffStatus {
                                 failures: s.failures,
