@@ -11,11 +11,13 @@ let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
 
+  runners = import "${spindrift}/lib/runners/index.nix" { };
+
   evaluated = lib.evalModules {
     specialArgs = {
       katabaticPkgs = pkgs;
       # Read from the pin so the enum follows spindrift's own list.
-      spindriftRuntimes = (import "${spindrift}/lib/runners/index.nix" { }).runtimes;
+      spindriftRuntimes = runners.runtimes;
     };
     modules = [
       ./options.nix
@@ -179,16 +181,31 @@ let
               drivers.${driver}
                 or (fail "its spindriftHarnessArguments export has no driver '${driver}' in drivers.");
             rows = spindrift.lib.credentialNames args;
+            mode = args.defaults.networkMode or envSchema.networkMode.default;
           in
-          builtins.seq args (builtins.deepSeq rows { inherit driver args rows; })
+          if !builtins.isString mode then
+            fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
+          else
+            builtins.seq args (
+              builtins.deepSeq rows {
+                inherit
+                  driver
+                  args
+                  rows
+                  mode
+                  ;
+              }
+            )
         )
       );
       inherit (resolved) driver;
       # Forced before the Consumer is read, so a mistyped entry is reported as such.
       runtime = if project.runtime != null then project.runtime else config.runtime;
       # The export's own nixpkgs is the Consumer's, for its Box; the host
-      # programs must come from Katabatic's. Image build knobs are dropped:
-      # no runtime in this Configuration builds an image.
+      # programs must come from Katabatic's. The image knobs are dropped before
+      # mkHarness: a bwrap Project's set `nixBuilderImage` has already failed
+      # the Runtime fit check, and an oci Project's drop is deliberate for now
+      # (how oci handles image settings is sibling issue #73).
       built = spindrift.lib.mkHarness (
         removeAttrs resolved.args [
           "nixBuilderImage"
@@ -209,19 +226,21 @@ let
       # `fitWaysThrough`.
       fit =
         let
-          family = (import "${spindrift}/lib/runners/index.nix" { }).forRuntime runtime;
+          family = runners.forRuntime runtime;
           unhonoured = spindrift.lib.unhonouredSettings.${family.name};
           ignored = builtins.filter (
             s: lib.attrByPath (lib.splitString "." s) null resolved.args != null
           ) unhonoured.settings;
-          mode = resolved.args.defaults.networkMode or null;
+          inherit (resolved) mode;
           unfit =
             what:
             throw "Project '${name}' cannot be built: its Consumer flake sets ${what}, which its Runtime '${runtime}' does not honour (spindrift's runner family ${family.name} ignores it). ${fitWaysThrough}";
         in
         if ignored != [ ] then
           unfit (builtins.head ignored)
-        else if mode != null && builtins.elem mode (unhonoured.networkModes.${runtime} or [ ]) then
+        else if !builtins.elem mode family.networkModes then
+          throw "Project '${name}' cannot be built: its Consumer flake sets NETWORK_MODE=${mode}, which is invalid under its Runtime '${runtime}' (${runners.unsupportedNetworkModeMessage family mode}). ${fitWaysThrough}"
+        else if builtins.elem mode (unhonoured.networkModes.${runtime} or [ ]) then
           unfit "NETWORK_MODE=${mode}"
         else
           null;
