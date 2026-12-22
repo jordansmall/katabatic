@@ -8,11 +8,27 @@ use katabatic::{description, lock, program, state_root, status_command};
 
 const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> run [--state-root <dir>]\n       \
-                     katabatic status [--json] --state-root <dir>";
+                     katabatic status [--json] --state-root <dir>\n       \
+                     katabatic apply <build> [--state-root <dir>]";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let (path, setting) = match args.as_slice() {
+        [command, build, rest @ ..] if command == "apply" => match apply_flags(rest) {
+            Some(setting) => {
+                return match apply(Path::new(build), setting.as_deref()) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(message) => {
+                        eprintln!("katabatic: {message}");
+                        ExitCode::from(1)
+                    }
+                };
+            }
+            None => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
         [command, rest @ ..] if command == "status" => match status_flags(rest) {
             Some((root, json)) => return status(Path::new(root), json),
             None => {
@@ -95,6 +111,53 @@ fn run(path: &Path, setting: Option<&Path>) -> Result<(), String> {
     }
     let description = description::read(path).map_err(|e| e.to_string())?;
     program::run(&description, root).map_err(|e| e.to_string())
+}
+
+/// Makes `build` the Applied build of the State root, once the build has vouched for itself.
+/// Nothing is created or changed before the self-check passes.
+fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
+    let _root = state_root::from_env(setting).map_err(|e| e.to_string())?;
+    let build = given
+        .canonicalize()
+        .ok()
+        .filter(|build| build.join("description.json").is_file());
+    let Some(build) = build else {
+        return Err(format!(
+            "{} holds no build description (description.json)",
+            given.display()
+        ));
+    };
+    self_check(&build)
+}
+
+/// Runs the build's own program with no arguments, which reads its description and does nothing
+/// else.
+fn self_check(build: &Path) -> Result<(), String> {
+    let program = build.join("bin").join("katabatic");
+    let output = std::process::Command::new(&program)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run the build's {}: {e}", program.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = stderr.trim();
+    let reason = reason.strip_prefix("katabatic: ").unwrap_or(reason);
+    Err(format!(
+        "{} failed its self-check ({}): {reason}",
+        build.display(),
+        output.status
+    ))
+}
+
+/// The State root setting from `apply`'s arguments after the build: none, or `--state-root <dir>`.
+fn apply_flags(args: &[OsString]) -> Option<Option<PathBuf>> {
+    match args {
+        [] => Some(None),
+        [root_flag, root] if root_flag == "--state-root" => Some(Some(PathBuf::from(root))),
+        _ => None,
+    }
 }
 
 /// Whether the description at `path` is in `build`'s directory. The program's own executable is
