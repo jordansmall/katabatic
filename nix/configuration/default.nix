@@ -679,6 +679,7 @@ let
   description = {
     host = {
       pool.size = config.pool.size;
+      inherit (config) dashboard;
       gitConfig = "${gitConfig}";
       inherit nixProgram;
       inherit (config)

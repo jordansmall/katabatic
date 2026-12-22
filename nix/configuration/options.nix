@@ -146,6 +146,26 @@ in
       description = "How many Boxes the pool runs at once.";
     };
 
+    # The Dashboard does not read the description; this is the value its
+    # `--listen` is to be given once a service runs it. The pattern mirrors
+    # Rust's `SocketAddr` (no host names, port required, octets and port in
+    # range, a numeric IPv6 scope); bracket classes stand in for `\.` and
+    # `\]`, which Nix's regex dialect rejects.
+    dashboard.listenAddress = lib.mkOption {
+      type =
+        let
+          octet = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])";
+          port = "([0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
+        in
+        lib.types.strMatching "(${octet}([.]${octet}){3}|[[][0-9a-fA-F:.]+(%[0-9]+)?[]]):${port}";
+      default = "127.0.0.1:8098";
+      description = ''
+        The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`.
+        Loopback by default; a non-loopback address serves every Project's
+        logs to anyone who can reach it, unauthenticated.
+      '';
+    };
+
     probe = {
       baseInterval = seconds 60 "The base interval between probes of a Project's Demand";
       idleCeiling = seconds 600 "The ceiling the probe interval grows to while a Project stays idle";

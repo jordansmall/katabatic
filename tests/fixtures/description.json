@@ -28,6 +28,9 @@
       "leftoverCheckInterval": 4,
       "turnBound": 123
     },
+    "dashboard": {
+      "listenAddress": "127.0.0.1:8098"
+    },
     "eventsRemoval": {
       "days": 121,
       "enable": false
