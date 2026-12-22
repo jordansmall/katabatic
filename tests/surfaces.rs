@@ -297,6 +297,12 @@ fn produce_events() -> PathBuf {
             issues: blocked_sample(),
         },
         Event::PoolResized { from: 2, to: 3 },
+        Event::BackingOff {
+            project: s(project),
+        },
+        Event::BackingOffEnded {
+            project: s(project),
+        },
         Event::DemandChanged {
             project: s(project),
             research: 1,
