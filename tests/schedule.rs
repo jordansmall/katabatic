@@ -97,6 +97,81 @@ fn held(project: &str, cause: &str, at: Duration) -> Event {
     }
 }
 
+#[test]
+fn a_stale_reading_leaves_the_named_stranded_claims_unchanged() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    let reading_seen_naming = |at, seen, issue| Event::Reading {
+        project: "alpha".into(),
+        at,
+        seen,
+        demand: Demand {
+            research: 0,
+            work: 0,
+        },
+        in_progress: BTreeMap::from([(Kind::Work, stranded_group(&[issue]))]),
+    };
+    core.handle(reading_seen_naming(secs(10), secs(5), "5"));
+    assert_eq!(stranded_issues(&core), vec!["5".to_string()]);
+
+    let stale = core.handle(reading_seen_naming(secs(12), secs(3), "6"));
+
+    assert_eq!(stranded_issues(&core), vec!["5".to_string()]);
+    assert_eq!(records(&stale), vec![]);
+}
+
+#[test]
+fn stranded_claims_sort_by_issue_text_then_kind_and_repeat_an_issue_once_per_kind() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading_with(
+        "alpha",
+        secs(1),
+        0,
+        vec![
+            (Kind::Research, stranded_group(&["5", "10"])),
+            (Kind::Work, stranded_group(&["5", "7"])),
+        ],
+    ));
+
+    let claims: Vec<(String, Kind)> = core
+        .status("alpha")
+        .unwrap()
+        .stranded_claims
+        .into_iter()
+        .map(|c| (c.issue, c.kind))
+        .collect();
+
+    assert_eq!(
+        claims,
+        vec![
+            ("10".to_string(), Kind::Research),
+            ("5".to_string(), Kind::Research),
+            ("5".to_string(), Kind::Work),
+            ("7".to_string(), Kind::Work),
+        ]
+    );
+}
+
+#[test]
+fn disabling_a_project_drops_its_stranded_claims_while_a_child_still_runs() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let children = started(&core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![(Kind::Work, stranded_group(&["5"]))],
+    )));
+    assert_eq!(children.len(), 1);
+    assert_eq!(stranded_issues(&core), vec!["5".to_string()]);
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(2),
+    });
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.running, 1);
+    assert_eq!(status.stranded_claims, vec![]);
+}
+
 fn hold_ended(project: &str, cause: &str, at: Duration) -> Event {
     Event::HoldEnded {
         project: project.to_string(),
@@ -1594,6 +1669,86 @@ fn a_stranded_claim_is_taken_up_only_on_a_project_whose_forge_has_pull_requests(
     let recover = |name: &str| core.status(name).unwrap().stranded_claims[0].recover;
     assert!(recover("alpha"));
     assert!(!recover("beta"));
+}
+
+fn stranded_group(issues: &[&str]) -> InProgress {
+    InProgress {
+        stranded: issues.iter().map(|i| i.to_string()).collect(),
+        ..InProgress::default()
+    }
+}
+
+fn stranded_issues(core: &Core) -> Vec<String> {
+    let status = core.status("alpha").unwrap();
+    status
+        .stranded_claims
+        .iter()
+        .map(|c| c.issue.clone())
+        .collect()
+}
+
+#[test]
+fn a_later_clean_reading_removes_a_stranded_issue_from_status_and_neither_reading_records() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_with(
+        "alpha",
+        secs(1),
+        0,
+        vec![(Kind::Work, stranded_group(&["5"]))],
+    ));
+    assert_eq!(stranded_issues(&core), vec!["5".to_string()]);
+    let second = core.handle(reading("alpha", secs(2), 0));
+
+    assert_eq!(stranded_issues(&core), Vec::<String>::new());
+    assert_eq!(records(&first), vec![]);
+    assert_eq!(records(&second), vec![]);
+}
+
+#[test]
+fn a_reading_whose_lists_were_discarded_leaves_the_named_stranded_claims_unchanged() {
+    let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
+    core.handle(Event::Reading {
+        project: "alpha".into(),
+        at: secs(10),
+        seen: secs(1),
+        demand: Demand {
+            research: 0,
+            work: 1,
+        },
+        in_progress: BTreeMap::from([(Kind::Work, stranded_group(&["5"]))]),
+    });
+    assert_eq!(stranded_issues(&core), vec!["5".to_string()]);
+
+    let discarded = core.handle(Event::Reading {
+        project: "alpha".into(),
+        at: secs(12),
+        seen: secs(5),
+        demand: Demand {
+            research: 0,
+            work: 1,
+        },
+        in_progress: BTreeMap::from([(Kind::Work, stranded_group(&["6"]))]),
+    });
+
+    assert_eq!(stranded_issues(&core), vec!["5".to_string()]);
+    assert_eq!(records(&discarded), vec![]);
+}
+
+#[test]
+fn a_project_with_stranded_claims_still_starts_its_children_for_work_demand() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(1),
+        1,
+        vec![(Kind::Work, stranded_group(&["5"]))],
+    ));
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+    assert_eq!(stranded_issues(&core), vec!["5".to_string()]);
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
 }
 
 #[test]
