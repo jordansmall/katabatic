@@ -6922,3 +6922,163 @@ fn no_build_is_asked_once_starting_has_stopped() {
 
     assert!(!actions.contains(&build_box("alpha")));
 }
+
+fn asked_builds(actions: &[Action]) -> Vec<Action> {
+    actions
+        .iter()
+        .filter(|a| matches!(a, Action::BuildBox { .. }))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn with_one_build_at_a_time_a_box_not_ready_goes_before_a_failed_build_before_a_routine_rebuild() {
+    let all_at_once = Config {
+        box_builds: 3,
+        ..config(
+            3,
+            vec![project("rebuild"), project("failed"), project("blocker")],
+        )
+    };
+    let (mut core, _) = unbuilt(all_at_once, secs(0));
+    core.handle(box_built("rebuild", BoxResult::Passed, secs(1)));
+    core.handle(box_built("failed", BoxResult::Failed, secs(2)));
+    core.handle(Event::Configured {
+        config: config(
+            3,
+            vec![
+                project("rebuild"),
+                project("failed"),
+                project("fresh"),
+                project("blocker"),
+            ],
+        ),
+        at: secs(3),
+    });
+    core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("rebuild".to_string()),
+        at: secs(901),
+    });
+    core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("failed".to_string()),
+        at: secs(902),
+    });
+
+    let first = core.handle(box_built("blocker", BoxResult::Passed, secs(1000)));
+    let second = core.handle(box_built("fresh", BoxResult::Passed, secs(1001)));
+    let third = core.handle(box_built("failed", BoxResult::Failed, secs(1002)));
+
+    assert_eq!(asked_builds(&first), vec![build_box("fresh")]);
+    assert_eq!(asked_builds(&second), vec![build_box("failed")]);
+    assert_eq!(asked_builds(&third), vec![build_box("rebuild")]);
+}
+
+#[test]
+fn within_a_group_a_project_with_demand_is_built_before_one_without_and_the_rest_keep_configuration_order()
+ {
+    let names = ["alpha", "beta", "gamma", "delta", "blocker"];
+    let all_at_once = Config {
+        box_builds: 5,
+        ..config(3, names.iter().map(|n| project(n)).collect())
+    };
+    let (mut core, _) = unbuilt(all_at_once, secs(0));
+    for name in &names[..4] {
+        core.handle(box_built(name, BoxResult::Passed, secs(1)));
+    }
+    core.handle(reading("gamma", secs(2), 1));
+    core.handle(reading("delta", secs(2), 1));
+    core.handle(Event::Configured {
+        config: config(3, names.iter().map(|n| project(n)).collect()),
+        at: secs(3),
+    });
+    for name in &names[..4] {
+        core.handle(Event::TimerFired {
+            timer: Timer::BoxBuild(name.to_string()),
+            at: secs(901),
+        });
+    }
+
+    let first = core.handle(box_built("blocker", BoxResult::Passed, secs(1000)));
+    let second = core.handle(box_built("gamma", BoxResult::Passed, secs(1001)));
+    let third = core.handle(box_built("delta", BoxResult::Passed, secs(1002)));
+    let fourth = core.handle(box_built("alpha", BoxResult::Passed, secs(1003)));
+
+    assert_eq!(asked_builds(&first), vec![build_box("gamma")]);
+    assert_eq!(asked_builds(&second), vec![build_box("delta")]);
+    assert_eq!(asked_builds(&third), vec![build_box("alpha")]);
+    assert_eq!(asked_builds(&fourth), vec![build_box("beta")]);
+}
+
+#[test]
+fn within_the_box_not_ready_group_a_project_with_demand_is_built_first() {
+    let (mut core, _) = unbuilt(config(3, vec![project("blocker")]), secs(0));
+    let names = ["blocker", "alpha", "beta", "gamma", "delta"];
+    core.handle(Event::Configured {
+        config: config(3, names.iter().map(|n| project(n)).collect()),
+        at: secs(1),
+    });
+    core.handle(reading("gamma", secs(2), 1));
+    core.handle(reading("delta", secs(2), 1));
+
+    let first = core.handle(box_built("blocker", BoxResult::Passed, secs(10)));
+    let second = core.handle(box_built("gamma", BoxResult::Passed, secs(11)));
+    let third = core.handle(box_built("delta", BoxResult::Passed, secs(12)));
+    let fourth = core.handle(box_built("alpha", BoxResult::Passed, secs(13)));
+
+    assert_eq!(asked_builds(&first), vec![build_box("gamma")]);
+    assert_eq!(asked_builds(&second), vec![build_box("delta")]);
+    assert_eq!(asked_builds(&third), vec![build_box("alpha")]);
+    assert_eq!(asked_builds(&fourth), vec![build_box("beta")]);
+}
+
+#[test]
+fn within_the_failed_group_a_project_with_demand_is_built_first() {
+    let names = ["alpha", "beta", "gamma", "delta", "blocker"];
+    let all_at_once = Config {
+        box_builds: 5,
+        ..config(3, names.iter().map(|n| project(n)).collect())
+    };
+    let (mut core, _) = unbuilt(all_at_once, secs(0));
+    for name in &names[..4] {
+        core.handle(box_built(name, BoxResult::Failed, secs(1)));
+    }
+    core.handle(reading("gamma", secs(2), 1));
+    core.handle(reading("delta", secs(2), 1));
+    core.handle(Event::Configured {
+        config: config(3, names.iter().map(|n| project(n)).collect()),
+        at: secs(3),
+    });
+
+    let first = core.handle(box_built("blocker", BoxResult::Passed, secs(1000)));
+    let second = core.handle(box_built("gamma", BoxResult::Failed, secs(1001)));
+    let third = core.handle(box_built("delta", BoxResult::Failed, secs(1002)));
+    let fourth = core.handle(box_built("alpha", BoxResult::Failed, secs(1003)));
+
+    assert_eq!(asked_builds(&first), vec![build_box("gamma")]);
+    assert_eq!(asked_builds(&second), vec![build_box("delta")]);
+    assert_eq!(asked_builds(&third), vec![build_box("alpha")]);
+    assert_eq!(asked_builds(&fourth), vec![build_box("beta")]);
+}
+
+#[test]
+fn a_project_whose_rebuild_is_running_is_asked_for_no_second_build_while_a_place_is_free() {
+    let two_places = Config {
+        box_builds: 2,
+        ..config(2, vec![project("alpha"), project("beta")])
+    };
+    let (mut core, _) = unbuilt(two_places, secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
+    let rebuild = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(901),
+    });
+    assert_eq!(rebuild, vec![build_box("alpha")]);
+
+    let other_ended = core.handle(box_built("beta", BoxResult::Passed, secs(905)));
+    assert_eq!(asked_builds(&other_ended), vec![]);
+    let again = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(906),
+    });
+    assert_eq!(again, vec![]);
+}

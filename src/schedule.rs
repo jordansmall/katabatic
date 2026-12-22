@@ -133,6 +133,14 @@ pub enum BoxResult {
     TimedOut,
 }
 
+/// The groups of the Box build queue, in the order they are served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum BuildGroup {
+    NotReady,
+    Failed,
+    Routine,
+}
+
 /// A Box build that has ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoxBuild {
@@ -726,31 +734,56 @@ impl Core {
         actions
     }
 
-    /// Asks for each build that is due while a build place is free: the first Project in
-    /// configuration order whose build is due gets the next place, one build per Project. A
-    /// build never takes a Slot or the starting turn, so nothing here looks at either.
+    /// Asks for each build that is due while a build place is free, one build per Project. The
+    /// next place goes to the first Project in this order: a Box not ready whose last build did
+    /// not fail, or not yet built since the start; then a Project whose last build failed; then
+    /// a ready Box whose routine rebuild is due. Within each group a Project with Demand comes
+    /// first, then configuration order. A build never takes a Slot or the starting turn, so
+    /// nothing here looks at either.
     fn start_due_builds(&mut self, at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
         if self.stopping {
             return actions;
         }
-        for name in &self.box_order {
-            if self.box_building.len() >= self.box_builds.max(1) {
+        while self.box_building.len() < self.box_builds.max(1) {
+            let next = self
+                .box_order
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| {
+                    !self.box_building.contains(*name)
+                        && self.projects.contains_key(*name)
+                        && self.box_due.get(*name).is_some_and(|due| at >= *due)
+                })
+                .min_by_key(|(index, name)| {
+                    let demanded = self
+                        .projects
+                        .get(*name)
+                        .is_some_and(|state| state.recover + state.research + state.work > 0);
+                    (self.build_group(name), !demanded, *index)
+                })
+                .map(|(_, name)| name.clone());
+            let Some(name) = next else {
                 break;
-            }
-            if self.box_building.contains(name)
-                || !self.projects.contains_key(name)
-                || !self.box_due.get(name).is_some_and(|due| at >= *due)
-            {
-                continue;
-            }
-            self.box_due.remove(name);
+            };
+            self.box_due.remove(&name);
             self.box_building.insert(name.clone());
-            actions.push(Action::BuildBox {
-                project: name.clone(),
-            });
+            actions.push(Action::BuildBox { project: name });
         }
         actions
+    }
+
+    /// Where a due build stands in the queue; a lower group goes first. Ordered so that a group
+    /// can be added ahead of the first.
+    fn build_group(&self, project: &str) -> BuildGroup {
+        if !self.box_held.contains(project) {
+            return BuildGroup::Routine;
+        }
+        match self.last_box_build.get(project) {
+            Some(build) if build.result != BoxResult::Passed => BuildGroup::Failed,
+            // Only a Project never built: a passing build ends any Hold.
+            _ => BuildGroup::NotReady,
+        }
     }
 
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
