@@ -50,8 +50,9 @@ enum Input {
     BoxBuildNotStarted(String),
     /// The program was asked to stop: one SIGTERM or SIGINT.
     Stop,
-    /// The Applied-build link names a build other than the running one: the build it names. Sent
-    /// once, by the link watcher.
+    /// The Applied-build link now names another build than it last did, the running one at the
+    /// start: the build it names, which may be the running build again. Sent by the link watcher
+    /// at every such change.
     LinkMoved(PathBuf),
     /// A Child an earlier Katabatic left running, which was still alive after the abort wait, is
     /// gone: the id the core knows it by, and the record to remove.
@@ -162,9 +163,13 @@ struct Edge {
     state_root: PathBuf,
     /// The Applied build this program runs from, which a Child's record names.
     build: PathBuf,
-    /// The build the link named when the program began waiting to replace itself; from then on
-    /// the edge starts no launcher of the running build. Never set back.
+    /// The build the link names, from when the program began waiting to replace itself; while it
+    /// is set the edge starts no launcher of the running build. Cleared only once a cancelled
+    /// replacement has been handed to the core as `ResumeStarting`.
     replacing: Option<PathBuf>,
+    /// The replacement was cancelled, but probes or sweeps it ended are still out; their results
+    /// must not reach the core, so the resume waits for them.
+    resuming: bool,
     spindrift_version: String,
     pool_size: u64,
     /// Every configured Project, enabled or not, in name order.
@@ -376,6 +381,7 @@ pub fn run(
         asks: HashMap::new(),
         build,
         replacing: None,
+        resuming: false,
         state_root,
         spindrift_version: description.spindrift_version.clone(),
         pool_size: description.pool_size,
@@ -440,7 +446,7 @@ pub fn run(
     }
     watch_the_link(
         &edge.state_root,
-        &edge.build,
+        edge.replacing.as_deref().unwrap_or(&edge.build),
         settings.applied_build_check_interval,
         &edge.inputs,
     );
@@ -472,6 +478,10 @@ pub fn run(
         {
             return Err(failure);
         }
+        if edge.resuming && !edge.stopping && edge.probes == 0 && edge.sweeps_running == 0 {
+            edge.resume(&mut core);
+            edge.write_status(&core);
+        }
         if edge.stopping
             && edge.live.is_empty()
             && edge.probes == 0
@@ -488,20 +498,29 @@ pub fn run(
     Ok(())
 }
 
-/// Looks at the Applied-build link every `interval` and sends `Input::LinkMoved` once, when it
-/// names a build other than `running`. A link that cannot be resolved is not a move.
-fn watch_the_link(state_root: &Path, running: &Path, interval: Duration, inputs: &Sender<Input>) {
+/// Looks at the Applied-build link every `interval` and sends `Input::LinkMoved` each time it
+/// names a build other than the one it last named, `named_at_start` at first: what the link named
+/// when the program began, so a move back to the running build is seen too. A link that cannot be
+/// resolved is not a move.
+fn watch_the_link(
+    state_root: &Path,
+    named_at_start: &Path,
+    interval: Duration,
+    inputs: &Sender<Input>,
+) {
     let link = state_root.join(crate::state_root::APPLIED);
-    let running = running.to_path_buf();
+    let mut last = named_at_start.to_path_buf();
     let inputs = inputs.clone();
     thread::spawn(move || {
         loop {
             thread::sleep(interval);
             if let Ok(named) = link.canonicalize()
-                && named != running
+                && named != last
             {
-                let _ = inputs.send(Input::LinkMoved(named));
-                return;
+                last.clone_from(&named);
+                if inputs.send(Input::LinkMoved(named)).is_err() {
+                    return;
+                }
             }
         }
     });
@@ -774,6 +793,7 @@ impl Edge {
     /// Gives the build the link named when waiting began.
     fn ready_to_replace(&self, core: &Core) -> Option<&Path> {
         let ready = !self.stopping
+            && !self.resuming
             && core.starting_turn().is_none()
             // A Child with no record has nothing for the new program to take it up from.
             && self.live.values().all(|live| live.record.is_some())
@@ -782,6 +802,53 @@ impl Edge {
             && self.box_builds_running == 0
             && self.leftovers == 0;
         self.replacing.as_deref().filter(|_| ready)
+    }
+
+    /// The link names `named`, which is not what it named before.
+    fn link_moved(&mut self, core: &mut Core, named: PathBuf) {
+        if self.stopping {
+            return;
+        }
+        let to_running = named == self.build;
+        match (self.replacing.is_some(), to_running) {
+            (false, true) => {}
+            (true, true) => self.cancel_replacement(),
+            // The replacement resolves the link itself, so it ends on the last build named.
+            (true, false) if !self.resuming => self.replacing = Some(named),
+            // The core is still stopped; telling it again changes nothing.
+            (true, false) | (false, false) => {
+                self.resuming = false;
+                self.begin_replacing(named);
+                let actions = core.handle(Event::StopStarting {
+                    at: self.origin.elapsed(),
+                });
+                self.carry_out(actions);
+            }
+        }
+    }
+
+    /// The link names the running build again. Written at once; the core hears of it in `resume`,
+    /// once no probe or sweep that waiting ended is still out.
+    fn cancel_replacement(&mut self) {
+        if self.resuming {
+            return;
+        }
+        let applied = self.replacing.clone().unwrap_or_default();
+        self.emit(&events::Event::ReplacementCancelled {
+            running: self.build.to_string_lossy().into_owned(),
+            applied: applied.to_string_lossy().into_owned(),
+        });
+        self.resuming = true;
+    }
+
+    /// Takes back the wait: launchers may start again, and the core starts what is due.
+    fn resume(&mut self, core: &mut Core) {
+        self.resuming = false;
+        self.replacing = None;
+        let actions = core.handle(Event::ResumeStarting {
+            at: self.origin.elapsed(),
+        });
+        self.carry_out(actions);
     }
 
     /// One input, as the loop hears it.
@@ -802,13 +869,7 @@ impl Edge {
         if discard {
             // Heard of only to count it out: the build that asked is going.
         } else if let Input::LinkMoved(applied) = input {
-            if !self.stopping && self.replacing.is_none() {
-                self.begin_replacing(applied);
-                let actions = core.handle(Event::StopStarting {
-                    at: self.origin.elapsed(),
-                });
-                self.carry_out(actions);
-            }
+            self.link_moved(core, applied);
         } else if matches!(input, Input::Stop) {
             let first = !self.stopping;
             self.stop();
@@ -853,6 +914,11 @@ impl Edge {
             .join(crate::state_root::APPLIED)
             .canonicalize()
             .unwrap_or_else(|_| named.to_path_buf());
+        // Moved back before the watcher's next look: nothing to be replaced by.
+        if build == self.build {
+            self.cancel_replacement();
+            return None;
+        }
         if !self.live.is_empty() && !self.takes_up_children(&build) {
             return None;
         }

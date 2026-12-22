@@ -311,6 +311,14 @@ pub enum Event {
         /// The build the link names.
         applied: String,
     },
+    /// The link names the running build again, so the replacement it waited for is off and the
+    /// program starts Children again.
+    ReplacementCancelled {
+        /// The build this program runs from.
+        running: String,
+        /// The build the program had been waiting to be replaced by.
+        applied: String,
+    },
     /// A program started by a Handoff: Katabatic was replaced by this build, in the same process.
     Replaced {
         /// The build that handed over.

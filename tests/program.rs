@@ -4849,6 +4849,72 @@ fn an_apply_while_a_child_holds_the_starting_turn_replaces_nothing_until_it_clai
 }
 
 #[test]
+fn a_second_apply_during_the_wait_ends_on_the_build_it_names() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("replace-twice");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let second = Build::default().lay_down("replace-twice-second");
+    let third = Build::default().lay_down("replace-twice-third");
+    apply(&run.state_root, &second);
+    run.wait_for_event("began-waiting-to-replace-itself");
+    apply(&run.state_root, &third);
+    // Two check intervals, each a second: the watcher has seen the move by now.
+    thread::sleep(Duration::from_millis(2500));
+    assert!(run.events_named("replaced").is_empty());
+
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    let replaced = run.wait_for_event("replaced");
+
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    let third_named = third.canonicalize().unwrap();
+    assert_eq!(replaced[0]["new"], json!(third_named.to_str().unwrap()));
+    drop(run);
+    fs::remove_dir_all(second).unwrap();
+    fs::remove_dir_all(third).unwrap();
+}
+
+#[test]
+fn moving_the_link_back_to_the_running_build_cancels_the_replacement_and_children_start_again() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("replace-cancelled");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let running = run.program.id();
+    let next = Build::default().lay_down("replace-cancelled-next");
+    let old = run.root.canonicalize().unwrap();
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+    apply(&run.state_root, &old);
+
+    let cancelled = run.wait_for_event("replacement-cancelled");
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    run.wait_for("more dispatch Children", |log| {
+        count(log, "start dispatch") > 1
+    });
+
+    assert_eq!(cancelled.len(), 1, "{cancelled:?}");
+    assert_eq!(cancelled[0]["running"], json!(old.to_str().unwrap()));
+    let next_named = next.canonicalize().unwrap();
+    assert_eq!(cancelled[0]["applied"], json!(next_named.to_str().unwrap()));
+    assert!(run.events_named("replaced").is_empty());
+    assert_eq!(run.program.id(), running);
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
 fn a_turn_that_runs_out_its_bound_ends_the_wait_and_the_child_crosses_unclaimed() {
     let mut run = Build {
         check_interval: Some(1),
