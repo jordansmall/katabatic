@@ -219,3 +219,97 @@ fn a_project_missing_credentials_is_a_failed_sweep_with_no_output_and_the_launch
     );
     assert!(!fx.root.join("record.json").exists());
 }
+
+const SKIP_PREFIX: &str = "    ?? skipping unreadable log: ";
+
+#[test]
+fn a_skipped_log_warning_is_carried_with_the_project_it_was_swept_for() {
+    let mut fx = Fixture::new("skipped");
+    fx.set_var(
+        "STAND_IN_STDERR",
+        &format!("{SKIP_PREFIX}open /state/logs/run-123.log: permission denied\n"),
+    );
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        "reconcile: recorded 1 late merge(s): #12\n",
+    );
+    assert_eq!(
+        fx.sweep(),
+        Swept::Swept {
+            project: "demo".into(),
+            skipped_logs: vec!["open /state/logs/run-123.log: permission denied".into()],
+        }
+    );
+}
+
+#[test]
+fn several_skipped_log_warnings_are_carried_in_the_order_they_were_written() {
+    let mut fx = Fixture::new("skipped-several");
+    fx.set_var(
+        "STAND_IN_STDERR",
+        &format!(
+            "{SKIP_PREFIX}open /state/logs/run-123.log: permission denied\n\
+             {SKIP_PREFIX}parse /state/logs/run-9.log: unexpected end of file\n"
+        ),
+    );
+    assert_eq!(
+        fx.sweep(),
+        Swept::Swept {
+            project: "demo".into(),
+            skipped_logs: vec![
+                "open /state/logs/run-123.log: permission denied".into(),
+                "parse /state/logs/run-9.log: unexpected end of file".into(),
+            ],
+        }
+    );
+}
+
+#[test]
+fn a_failed_sweep_still_carries_the_skipped_log_warnings_written_before_it_failed() {
+    let mut fx = Fixture::new("skipped-failed");
+    fx.set_var(
+        "STAND_IN_STDERR",
+        &format!(
+            "{SKIP_PREFIX}open /state/logs/run-123.log: permission denied\n\
+             reconcile: could not reach the forge\n"
+        ),
+    );
+    fx.set_var("STAND_IN_EXIT", "1");
+    let Swept::Failed {
+        project,
+        cause,
+        skipped_logs,
+        ..
+    } = fx.sweep()
+    else {
+        panic!("expected a failed sweep");
+    };
+    assert_eq!(project, "demo");
+    assert_eq!(
+        cause,
+        Cause::Exited {
+            code: Some(1),
+            signal: None
+        }
+    );
+    assert_eq!(
+        skipped_logs,
+        vec!["open /state/logs/run-123.log: permission denied".to_string()]
+    );
+}
+
+#[test]
+fn control_characters_in_a_carried_skipped_log_message_are_replaced() {
+    let mut fx = Fixture::new("skipped-control");
+    fx.set_var(
+        "STAND_IN_STDERR",
+        &format!("{SKIP_PREFIX}bad\x1b[31m.log\n"),
+    );
+    assert_eq!(
+        fx.sweep(),
+        Swept::Swept {
+            project: "demo".into(),
+            skipped_logs: vec!["bad\u{FFFD}[31m.log".into()],
+        }
+    );
+}
