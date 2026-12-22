@@ -210,6 +210,17 @@ let
                 export.spindriftVersion
               else
                 tooOld "its spindriftHarnessArguments export has no spindriftVersion";
+            # spindrift's breaking series: the same minor before 1.0, the same
+            # major after (its VERSIONING.md).
+            seriesOf =
+              v: if lib.versions.major v == "0" then lib.versions.majorMinor v else lib.versions.major v;
+            seriesCheck =
+              if seriesOf consumerVersion == seriesOf spindriftVersion then
+                null
+              else if lib.versionOlder consumerVersion spindriftVersion then
+                fail "its spindrift ${consumerVersion} is older than Katabatic's ${spindriftVersion} and outside its breaking series, so the Consumer side has to move: update its spindrift to the ${seriesOf spindriftVersion} series."
+              else
+                fail "its spindrift ${consumerVersion} is newer than Katabatic's ${spindriftVersion} and outside its breaking series, so Katabatic's side has to move: update Katabatic to one whose spindrift is in the ${seriesOf consumerVersion} series.";
             drivers =
               let
                 d =
@@ -240,7 +251,7 @@ let
             mode = args.defaults.networkMode or envSchema.networkMode.default;
           in
           builtins.seq commit (
-            builtins.seq consumerVersion (
+            builtins.seq seriesCheck (
               if !builtins.isString mode then
                 fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
               else
@@ -248,6 +259,7 @@ let
                   builtins.deepSeq rows {
                     inherit
                       commit
+                      consumerVersion
                       driver
                       args
                       rows
