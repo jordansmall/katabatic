@@ -71,6 +71,10 @@
             }
           );
 
+          # nixfmt-tree walks the tree when given no paths; spindrift's plain
+          # nixfmt would read stdin under a bare `nix fmt`.
+          formatter = pkgs.lib.mkForce pkgs.nixfmt-tree;
+
           spindrift = {
             forge.repoSlug = "jordansmall/katabatic";
             git.merge.policy = "immediate";
