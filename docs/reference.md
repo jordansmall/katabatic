@@ -1352,6 +1352,35 @@ different scopes or instances, and a disabled Project takes no part.
 A Project entry cannot change its Consumer flake's Issue route or scope, so one
 Consumer flake under two names, both enabled, fails here.
 
+### Consumer settings Katabatic ignores
+
+Some settings in a Consumer flake's export are the host's to decide, or belong
+to spindrift programs Katabatic does not run. The build neither fails on them
+nor changes what the host does: the Project still runs the host's (or its own
+entry's) Runtime and the host's Pool size, and the settings still appear in
+`settings`. The description's `ignoredSettings` for the Project lists each one
+the Consumer flake set (non-null in the export), named by its path in the
+exported harness arguments, as the Runtime fit check names settings:
+
+- `runtime`.
+- `defaults.maxParallel` and `defaults.maxJobs`, because the Pool size is the
+  host's.
+- `defaults.continuousDispatch`, because Katabatic runs one Box per launcher
+  start with `--continuous-dispatch=0`.
+- `defaults.researchReservation`.
+- Every `defaults.daemon*` key: the awake window and the Daemon's settings.
+  For a Project on a Driver other than the export's default, `daemonApp` and
+  `daemonSelfApp` are left out, because spindrift's flake module writes them
+  itself and they are not the Consumer's.
+- Every `defaults.butler*` and `defaults.security*` key, with `notRun` true,
+  because Katabatic runs no butler or Security sweep. The others have `notRun`
+  false.
+
+Of spindrift's concurrency settings, only these keys are the host's:
+`defaults.overlapGate` reaches the harness and is honoured, so it is not listed.
+The prefixes cover a later spindrift's keys that are named with them. A Project
+that sets none has `[]`, and a disabled Project has no list.
+
 ### What building does
 
 For each Project, the builder reads the `spindriftHarnessArguments` export
@@ -1441,6 +1470,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.spindriftVersion`   | the same version as the top-level field: the spindrift that built the Project's harness, which is Katabatic's |
 | `projects.<name>.consumerSpindriftVersion` | the `spindriftVersion` of the Consumer flake's export, which is in Katabatic's series and may be newer than the field above |
 | `projects.<name>.settings`           | the harness's resolved settings, read from its own run input rather than derived again; secret-marked settings are withheld |
+| `projects.<name>.ignoredSettings`    | on an enabled Project, the Consumer settings Katabatic ignores that its Consumer flake set, a list sorted by `setting` of `{ setting, notRun }`, `[]` when none; see Consumer settings Katabatic ignores |
 | `projects.<name>.issueTracker`       | `name`, the tracker the harness uses; `scope`, its Tracker scope, derived with spindrift's own rule; `route`, the harness's Issue route |
 | `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per credential of the Driver the Project runs with its alternatives kept together, one one-name rule for each of its env files and merges, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
 
@@ -1490,10 +1520,11 @@ malformed or shadows the base, a `host.extraVars` value containing NUL, and a
 `host.secretsFile`, Project `secretsFile` or `host.gitConfig` that is not an
 absolute path. The reader hands out the host Secrets file and the Nix program
 (`nix_program`) as paths, the host's extra variables, which every launcher
-start is given, each Project's own Secrets file location, which that
-Project's launcher start is given, the host timings as plain values, the
-durations as `Duration`s and the Backing off threshold and Box build
-concurrency as counts.
+start is given, each Project's own Secrets file location, which that Project's
+launcher start is given, each Project's ignored settings (`ignored_settings`, a
+list of `IgnoredSetting { setting, not_run }`), the host timings as plain
+values, the durations as `Duration`s and the Backing off threshold and Box
+build concurrency as counts.
 Running a build, below, uses the Pool size, the probe interval and time limit,
 `child.turnBound`, `child.abortWait`, `secretsFile`, `extraVars` and each
 Project's enabled flag and `secretsFile`; the other timings, the Box build
@@ -1921,19 +1952,26 @@ that starts with `-` or `ext::`, `git.baseBranch` to a value that starts with
 (`consumer-registry-routes-file`, `consumer-forge-remote-url`,
 `consumer-base-branch`, `consumer-nix-builder-image`). The same Consumer
 builds with an empty routes file (`consumer-empty-registry-routes-file-builds`).
-A Consumer flake with several Drivers runs its default one when `driver` is unset (`driver-default-of-several`), a
-single Driver needs no name
-(`driver-single-form`), a named Driver is the one built
-(`driver-named`), and a broken Driver nobody runs does not fail the build
-(`driver-unrun-broken-builds`). A Project that names its own Runtime builds on
-it while the host's stays in `host.runtime` (`runtime-named`), and an unknown
-Runtime fails at the host or on a Project (`runtime-mistyped`,
-`project-runtime-mistyped`), including on a disabled Project
-(`disabled-project-runtime-mistyped`). A `bwrap` Project whose Consumer flake sets
-`extraClosures` fails, as does one that sets a network mode its Runtime does
-not honour or finds invalid, each naming the Project, the setting, the Runtime
-and the fit ways through, and the same Project builds on its own Runtime
-(`unhonoured-setting-consumer`, `unhonoured-setting-own-runtime`,
+A Consumer flake with several Drivers runs its default one when `driver` is
+unset (`driver-default-of-several`), a single Driver needs no name
+(`driver-single-form`), a named Driver is the one built (`driver-named`), and a
+broken Driver nobody runs does not fail the build
+(`driver-unrun-broken-builds`). A Consumer flake that sets each kind of ignored
+setting builds with each listed, the butler and Security ones as not run
+(`ignored-settings-recorded`), and its Project keeps the host's Runtime and
+Pool size (`ignored-settings-not-honoured`); one that sets none lists nothing
+(`ignored-settings-none`), and the Daemon app names spindrift writes for a
+non-default Driver are not listed (`driver-named`), while a Consumer's own
+Daemon app on its default Driver is listed
+(`ignored-settings-default-driver-daemon-app`). A Project that names its own
+Runtime builds on it while the host's stays in `host.runtime`
+(`runtime-named`), and an unknown Runtime fails at the host or on a Project
+(`runtime-mistyped`, `project-runtime-mistyped`), including on a disabled
+Project (`disabled-project-runtime-mistyped`). A `bwrap` Project whose Consumer
+flake sets `extraClosures` fails, as does one that sets a network mode its
+Runtime does not honour or finds invalid, each naming the Project, the setting,
+the Runtime and the fit ways through, and the same Project builds on its own
+Runtime (`unhonoured-setting-consumer`, `unhonoured-setting-own-runtime`,
 `unhonoured-network-mode-consumer`, `invalid-network-mode-consumer`,
 `invalid-network-mode-own-runtime`), and a network mode that is not a string
 fails naming the Project (`non-string-network-mode-consumer`), as does a
