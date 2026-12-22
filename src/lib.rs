@@ -4,6 +4,7 @@ pub mod child_record;
 pub mod demand;
 pub mod description;
 pub mod events;
+pub mod gc_root;
 pub mod launch;
 pub mod lock;
 pub mod program;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
 
-use katabatic::{description, lock, program, state_root, status_command};
+use katabatic::{description, gc_root, lock, program, state_root, status_command};
 
 const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> run [--state-root <dir>]\n       \
@@ -131,13 +131,34 @@ fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
     std::fs::create_dir_all(&root)
         .map_err(|e| format!("cannot create the State root {}: {e}", root.display()))?;
     // Through the link itself: its target may be relative to the State root.
-    if root
+    let already_applied = root
         .join(state_root::APPLIED)
         .canonicalize()
         .ok()
         .as_deref()
-        == Some(build.as_path())
-    {
+        == Some(build.as_path());
+    if !already_applied {
+        move_link(&root, &build)?;
+    }
+    let link = root.join(state_root::APPLIED);
+    // Even when the link already names the build: an earlier Apply may have moved it and then
+    // failed to register, and registering again is harmless.
+    if gc_root::in_store(&build) {
+        gc_root::register(&link, &build).map_err(|why| {
+            let state = if already_applied {
+                "already points to"
+            } else {
+                "now points to"
+            };
+            format!(
+                "the Applied link at {} {state} {}, but could not be registered as a \
+                 garbage-collector root: {why}",
+                link.display(),
+                build.display()
+            )
+        })?;
+    }
+    if already_applied {
         println!(
             "{} is already the Applied build at {}: nothing changed",
             build.display(),
@@ -145,8 +166,6 @@ fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
         );
         return Ok(());
     }
-    move_link(&root, &build)?;
-    // Slice 3 registers the link with the garbage collector here, once it has moved.
 
     // Only asked, never locked: a running Katabatic keeps its lock and is told nothing.
     let running = lock::holder(&root).map_err(|e| {
