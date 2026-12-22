@@ -91,10 +91,11 @@ when it was written.
 
 The launcher's effective `PATH` holds, in order, the programs of spindrift's
 own wrapper (`git`, coreutils and `sqlite3`, its `runtimeInputs`,
-`lib/mkHarness.nix:1767-1771`), then those of the Project launcher (the
-declared bwrap program and helper programs: `bwrap`, `pasta` and `sh` by
-default), then the `PATH` from the table above. Inside a Box, `PATH` is set by
-bwrap to the Box's own agent environment
+`lib/mkHarness.nix:1767-1771`), then the `PATH` from the table above, which
+only Katabatic's program sets. The declared bwrap program and helper programs
+come first in that `PATH`; by default these are `bwrap`, `pasta` and `sh`.
+Inside a
+Box, `PATH` is set by bwrap to the Box's own agent environment
 (`--setenv PATH <agentEnv>/bin`, `bwrap.go:634`), so what a Child runs inside
 its Box (its toolchain's `nix develop`, `bash`, its own `git`) never comes
 from this search path. Only `pasta` inherits the launcher's `PATH`, to exec
@@ -1636,12 +1637,15 @@ spindrift's `mkHarness`:
 - Katabatic's own spindrift and nixpkgs build every host program, so a
   Consumer's overlays and package set never reach one. The Consumer's nixpkgs
   builds only the Box.
-- The Project's launcher is a wrapper that puts the declared bwrap program
-  and helper programs ahead of the host's `PATH`, in that order, so a `bwrap`
-  the host happens to have is not the one that runs. By default these are
-  `bwrap`, `pasta` and a `sh` from Katabatic's nixpkgs; the `sh` is there
-  because the launcher's `pasta` runs `sh` by bare name. Each program reaches
-  the search path through a directory in Katabatic's build,
+- The Project's launcher is spindrift's own launcher program, with no
+  Katabatic wrapper around it. Only Katabatic's program sets a launcher's
+  search path (see [The environment](#the-environment)): it puts the declared
+  bwrap program and helper programs ahead of Katabatic's own directories, in
+  that order. It builds that search path from nothing and never passes on the
+  host's `PATH`, so a `bwrap` the host happens to have is not the one that runs.
+  By default these are `bwrap`, `pasta` and a `sh` from Katabatic's nixpkgs;
+  the `sh` is there because the launcher's `pasta` runs `sh` by bare name.
+  Each program reaches the search path through a directory in Katabatic's build,
   `katabatic-program-<name>`, that holds only that program, so no other tool
   of its package comes with it. The bwrap program is linked there as `bwrap`
   and the Nix program as `nix`, whatever the package's `meta.mainProgram`; a
@@ -1677,7 +1681,9 @@ projects/<name>/box-recipes/<KEY>
 `gitconfig` is a link to the git configuration every launcher gets as
 `GIT_CONFIG_GLOBAL`: a `user` section holding exactly `git.name` and
 `git.email`. It is written when the Configuration builds, never when a
-launcher starts. `launcher` is a link to the Project's spindrift launcher.
+launcher starts. `launcher` is a link to spindrift's own launcher program for
+the Project, not a script of Katabatic's; only Katabatic's program sets a
+launcher's search path.
 Each `<KEY>` is a link to the `.drv` of one Box recipe the harness defines,
 such as `AGENT_ENV_DRV`; the result's closure holds the `.drv` but not its
 output.
@@ -1710,10 +1716,10 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `projects.<name>.pin`                | the Consumer flake's commit                    |
 | `projects.<name>.driver`             | the Driver the Project runs: the one named by the `driver` option, else the Consumer flake's default Driver |
 | `projects.<name>.runtime`            | the Project's own `runtime` option, else the host's |
-| `projects.<name>.runtimeProgram`     | the entry of the declared bwrap program's directory, which the launcher puts on `PATH` |
+| `projects.<name>.runtimeProgram`     | the entry of the declared bwrap program's directory, which Katabatic's program puts on a launcher's `PATH` |
 | `projects.<name>.helperPrograms`     | the entries of the declared helper programs' directories it puts there, in order (`pasta`, `sh` by default) |
 | `projects.<name>.secretsFile`        | the Project's `secretsFile` option, as its location only, never its contents; absent when it is `null` |
-| `projects.<name>.launcher`           | the store path of the launcher                 |
+| `projects.<name>.launcher`           | the store path of spindrift's own launcher program, `<harness spindrift>/bin/spindrift`; only Katabatic's program sets its search path |
 | `projects.<name>.spindriftVersion`   | the same version as the top-level field: the spindrift that built the Project's harness, which is Katabatic's |
 | `projects.<name>.consumerSpindriftVersion` | the `spindriftVersion` of the Consumer flake's export, which is in Katabatic's series and may be newer than the field above |
 | `projects.<name>.settings`           | the harness's resolved settings, read from its own run input rather than derived again; secret-marked settings are withheld |
