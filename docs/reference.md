@@ -462,13 +462,16 @@ any, holds the starting turn.
 
 - Events in: `Configured`, `Reading` (a Project's Demand and, per kind, its
   in-progress issues), `ChildStarted`, `ChildClaimed`, `ChildNotStarted`,
-  `ChildEnded`, `TimerFired`, `Held` and `HoldEnded`.
+  `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held` and `HoldEnded`.
 - Actions out: `Probe`, `SetTimer` (for a probe or a turn), `StartChild` (with
   its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
   `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
   emitted when a new configuration changes the Pool size, so the log shows
-  each Pool size change, `TurnExpired`, or one of the three Foreign claim
-  records (see Foreign claims).
+  each Pool size change, `TurnExpired`, `RecoverOutcome` (a recover Child's
+  settle, answering `RecoverSettled`, which the edge sends just before
+  `ChildEnded`, or on its own while the program is stopping; any other
+  kind's settle writes nothing), or one of the three
+  Foreign claim records (see Foreign claims).
 - The Pool size and the turn bound (`Config.turn_bound`) are required in the
   configuration; there is no default in the core.
 
@@ -964,6 +967,7 @@ runs it. `src/program.rs` is the edge around the scheduling core.
 | `child-not-started` | `project`, `slot`, `child`, `kind`, `why` (`held`, `launch-failed`), `error`? | a Child was not started: its Project was Held for credentials, or the launcher could not be run, when `error` is the io error |
 | `child-claimed` | `project`, `slot`, `child`, `issue`, `recordId`? | a Child claimed an issue |
 | `box-started` | `project`, `slot`, `child`, `issue`, `phase`?, `passLog`? | a Child started a Box of its claimed issue, the first one included; `passLog` is that Box's Pass log |
+| `recover-outcome` | `project`, `issue`, `outcome` (`landed`, `released`, `parked`) | a recover Child settled its issue; written right after that Child's `child-ended` |
 | `child-ended` | `project`, `slot`, `child`, `issue`?, `exit` (`exited`, `timed-out`), `code`?, `signal`?, `reason`?, `timeLimitSeconds`?, `outcome`?, `recover`?, `note`?, `why`?, `prUrl`?, `childLog`, `passLogs`, `stoppedOnRequest` | a Child ended, also while the program is stopping |
 | `report-line-undecodable` | `project`, `slot`, `child`, `line` | a Child's report line could not be decoded; `line` is clipped |
 | `turn-expired` | `project`, `slot`, `child` | a Child's turn bound expired |
