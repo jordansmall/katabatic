@@ -32,7 +32,8 @@ returning the outcome to its caller.
   already existed with a stamp; or `Unstamped`, when it existed with no stamp
   or one that does not parse. A probe hands it to the core as
   `Event::StateDirectory` before its reading, even when its launcher fails to
-  start; a Child's start and a Box build ignore it.
+  start; a Child's start ignores it, and a Box build forwards it to the core
+  as a probe does (see [A Box build](#a-box-build)).
 - A Project name must be a single path component (not empty, `.` or `..`,
   and without `/`), and the launcher must be an absolute path. Anything else
   is refused before anything is created.
@@ -516,9 +517,21 @@ Project, the directory of the Nix program, a time limit, a
 `Sender<BoxBuilt>` and a `Sender` for what the launch found or made of the
 state directory (the build may be the start that creates it), and returns once
 the launcher has started. It is not a
-Child and takes no Slot. When to build is the scheduling core's decision, and
-reading these facts from a built configuration is not wired yet; the module
-builds once when asked. `DEFAULT_TIME_LIMIT` is 2 hours, passed in as a value.
+Child and takes no Slot. When to build is the scheduling core's decision (see
+The Box Hold); the module builds once when asked. `DEFAULT_TIME_LIMIT` is 2
+hours, passed in as a value.
+
+The program carries out the core's `BuildBox` actions with it. The Nix
+program's directory is that of the description's `nixProgram`, the time limit
+is `boxBuild.timeLimit`, and the core is given `boxBuild.concurrency` and the
+check interval from the description. Each build's end is fed back to the core
+as `BoxBuilt`, and the program writes one `box-built` line for it, with the
+Project, the `result` (`passed`, `failed` or `timed-out`) and the `output`
+file. A build that cannot be started is reported on stderr and counts as
+failed: it is fed back and written the same way, with an empty `output`. The
+state directory report of the launch is forwarded to the core as a probe's is,
+so a build that creates the directory tells the core it is fresh. The program
+does not leave while a build runs.
 
 - The launcher is run, through the launch module, as `build` alone, in the
   Project's state directory. No image attribute name and no freshness check
@@ -654,6 +667,7 @@ came in a row with no claim by the Project's Children between
 and their claims do not reset it, and neither does a claim the core ignores as
 stamped after its Child's end. A claim drops only the exits stamped at or
 before it, and an exit stamped before a claim already seen is not counted).
+It reports `last_box_build` and `next_box_build` (see The Box Hold).
 It also reports `failures`, the Project's count of consecutive failed Children,
 `backing_off` and `next_trial`, when the next Trial Child may start (empty
 while one runs or when it is not Backing off; see Backing off).
@@ -663,12 +677,12 @@ any, holds the starting turn.
 ### Events and actions
 
 - Events in: `Configured`, `Reading` (a Project's Demand and, per kind, its
-  in-progress issues), `ChildStarted`, `ChildClaimed`, `ChildNotStarted`,
+  in-progress issues), `BoxBuilt`, `ChildStarted`, `ChildClaimed`, `ChildNotStarted`,
   `ChildFoundNothing`, `ChildEnding`, `ChildEnded`, `RecoverSettled`,
   `TimerFired`, `Held`, `HoldEnded`, `Swept`, `SweepFailed` and `StopStarting`
   (see A Handoff).
-- Actions out: `Probe`, `Sweep`, `SetTimer` (for a probe, a sweep, a turn or a
-  Trial Child),
+- Actions out: `Probe`, `Sweep`, `BuildBox`, `SetTimer` (for a probe, a sweep,
+  a turn, a Trial Child or a Box build),
   `StartChild` (with its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
   `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
   emitted when a new configuration changes the Pool size, so the log shows
@@ -677,8 +691,8 @@ any, holds the starting turn.
   `ChildEnded`, or on its own while the program is stopping; any other
   kind's settle writes nothing), `BackingOff` and `BackingOffEnded` (see
   Backing off; the program writes them as the `backing-off` and
-  `backing-off-ended` events), or one of the three Foreign claim records (see
-  Foreign claims).
+  `backing-off-ended` events), `BoxHeld` and `BoxHoldEnded` (see The Box
+  Hold), or one of the three Foreign claim records (see Foreign claims).
 - The Pool size and the turn bound (`Config.turn_bound`) are required in the
   configuration; there is no default in the core.
 
@@ -998,14 +1012,46 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - When the last cause ends, the Demand the Project has is acted on at once,
   with no trial step first.
 - Other Projects are unaffected and are started for as usual.
-- The status lists each cause in `held` (the Foreign claim as `foreign-claim`),
-  and none once all have ended.
+- The status lists each cause in `held` (the Foreign claim as `foreign-claim`,
+  the Box as `box`), and none once all have ended.
 - No command releases a Project from Held; only `HoldEnded` does.
 - Holds are not persisted: they start empty at every start of Katabatic. A
-  hold is kept while its Project is disabled and applies again once it is
-  enabled; a `Held` for a Project not yet enabled holds it once it is.
-  While such a Project has no running Children, `status` returns `None`, so
-  its causes are not listed until it is enabled.
+  hold an edge reported is kept while its Project is disabled and applies
+  again once it is enabled; a `Held` for a Project not yet enabled holds it
+  once it is. While such a Project has no running Children, `status` returns
+  `None`, so its causes are not listed until it is enabled. The Box Hold is
+  the core's own and is not kept (see The Box Hold).
+
+#### The Box Hold
+
+- At every start, and for each Project a new configuration enables, the core
+  Holds the Project for its Box (cause `box`, `BOX_CAUSE`) and its Box build
+  is due at once. Nothing about readiness is persisted: every start, the one
+  after each Apply included, Holds every enabled Project again.
+- At most `box_builds` builds run at once (0 is taken as 1), one per Project,
+  and a free place goes to the first due Project in configuration order. A
+  build takes no Slot and not the starting turn.
+- A build that passes ends the Hold, and the Demand the Project has is acted
+  on at once, as when any Hold ends.
+- A build that fails or times out keeps the Hold and falls due one check
+  interval after it ended, by a `Timer::BoxBuild` the core sets. The wait is
+  flat; #98 lengthens it. Such a build counts toward no failure count,
+  Backing off or probe interval.
+- A Project a new configuration disables is not built and loses its last
+  build, but keeps its Box Hold, as any Hold is kept. Enabled again, it is
+  built afresh and writes no second `BoxHeld`. A build still running for it
+  keeps its place and releases nothing: its end changes no Hold, and the
+  Project is not built again until it ends.
+- The core writes one record when the Hold begins (`BoxHeld`) and one when it
+  ends (`BoxHoldEnded`, carrying the passed build's `output`). The program
+  writes them as the `held` and `hold-ended` lines with `cause` `box`; the
+  `hold-ended` line carries `output`. A failed build ends no Hold and writes
+  no `hold-ended`; its `box-built` line shows it (see A Box build). These
+  lines are internal until the Published surfaces spec shapes them.
+- `Core::status` reports `last_box_build` (the latest build's `at`, `result`
+  and `output`, whatever its result; `None` before one ends) and
+  `next_box_build` (when the next build falls due; `None` while one runs or
+  once one has passed).
 
 #### Foreign claims
 
@@ -1616,8 +1662,9 @@ build concurrency as counts.
 Running a build, below, uses the Pool size, the probe interval and time limit,
 `child.turnBound`, `child.abortWait`, `appliedBuild.checkInterval`,
 `secretsFile`, `extraVars` and each
-Project's enabled flag and `secretsFile`; the other timings, the Box build
-settings, the Runtime check time limit and `checkInterval` are not used yet.
+Project's enabled flag and `secretsFile`, and for Box builds `nixProgram`,
+`boxBuild.timeLimit`, `boxBuild.concurrency` and `checkInterval`; the other
+timings and the Runtime check time limit are not used yet.
 
 ### Running a build
 
@@ -1684,7 +1731,9 @@ forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
 | `leftover-child-ended` | `project`, `slot`, `child`, `issue`? | such a Child exited during the wait; its record is removed |
 | `held` | `project`, `cause` (`credentials`), `need`, `files` | a Project is Held for credentials |
 | `held` | `project`, `cause` (`foreign-claim`), `issues`, `history`, `stampedAt`? | a Project is Held for a Foreign claim |
-| `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`), `issues`? | a Hold ended; `issues` is sent for a Foreign claim only |
+| `held` | `project`, `cause` (`box`) | a Project is Held for its Box; internal until the Published surfaces spec |
+| `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`, `box`), `issues`?, `output`? | a Hold ended; `issues` is sent for a Foreign claim only, `output` for a Box only |
+| `box-built` | `project`, `result` (`passed`, `failed`, `timed-out`), `output` | a Box build ended, or could not be started (`failed`, empty `output`); internal until the Published surfaces spec |
 | `foreign-claims-changed` | `project`, `issues` | the Foreign claims changed while the Project stays Held for them |
 | `external-blockers-changed` | `project`, `issues` | the Project's External blockers differ from the last reading's; no earlier reading counts as empty |
 | `pool-resized` | `from`, `to` | the Pool size changed |
@@ -1805,7 +1854,8 @@ made absolute when the program starts, as for the Events file.
   `<state root>/projects/` that matches no Project is not listed.
 - `held` lists the Holds in the core's order, each in the shape of the `held`
   event's cause and fields: `credentials` with `need` and `files` (names and
-  paths only), `foreign-claim` with `issues`, `history` and `stampedAt`?.
+  paths only), `foreign-claim` with `issues`, `history` and `stampedAt`?,
+  `box` with no other field.
 - `running` is the number of the Project's live Children.
 - `demand` is `{}` before the Project's first ask. After it, it has `recover`,
   `research` and `work`, each `{count, asked, failed}`. `asked` is when the
