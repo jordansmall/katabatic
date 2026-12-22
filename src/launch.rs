@@ -245,6 +245,41 @@ pub fn start_uncredentialed(
     start_with(host, project, run, false, path_tail, reports)
 }
 
+/// Runs the launcher with `args` and waits for it, with no credentials and no Secrets file read.
+/// Unlike a start, its stdout and stderr are this process's own, so what it prints passes through
+/// unchanged, and it has no time limit and no process group of its own, so an operator's Ctrl-C
+/// reaches it; the same Ctrl-C also ends Katabatic while it waits, so the exit code is then lost.
+pub fn run_attached(host: &Host, project: &Project, args: &[String]) -> io::Result<ExitStatus> {
+    let run = Run {
+        args: args.to_vec(),
+        time_limit: Duration::MAX,
+        output: None,
+        env: BTreeMap::new(),
+        report_pipe: None,
+    };
+    validate(host, project, &run)?;
+    let env = launcher_env(host, project, &run, BTreeMap::new(), &[])?;
+    // Not created here: the program's first probe must still find it missing and report `Created`.
+    let state_dir = state_dir(host, &project.name);
+    if !state_dir.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "Project {:?} has no state directory at {} yet: it has never been started",
+                project.name,
+                state_dir.display()
+            ),
+        ));
+    }
+    Command::new(&project.launcher)
+        .args(&run.args)
+        .current_dir(&state_dir)
+        .env_clear()
+        .envs(&env)
+        .stdin(Stdio::null())
+        .status()
+}
+
 fn start_with(
     host: &Host,
     project: &Project,
