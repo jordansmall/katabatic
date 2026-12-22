@@ -24,7 +24,9 @@ returning the outcome to its caller.
   spindrift's live under `.spindrift/`.
 - Katabatic never deletes a state directory, a disabled or removed Project's
   included, and does not touch any directory under `projects/` that matches
-  no Project.
+  no Project. It does remove old logs from the state directory of a Project in
+  the description when `logRemoval` is enabled (see
+  [Removing old files](#removing-old-files)).
 - Each start that gets past the credential check and creates or finds its
   state directory sends a `StateDirectory` report before the launcher is
   spawned: `Created` with the stamp time it wrote, when it created the
@@ -554,8 +556,8 @@ does not leave while a build runs.
   launcher run gets it.
 - The launcher's stdout and stderr go to
   `katabatic-box-build-<nanos>-<seq>.log` in the state directory, kept on every
-  result, a pass included. Removing old files is the Published surfaces
-  pruning, not done here.
+  result, a pass included. Old ones are removed only when `logRemoval` is
+  enabled (see [Removing old files](#removing-old-files)).
 - One `BoxBuilt { project, output, result }` arrives later on the channel,
   with `result` `Passed` (exit 0), `Failed { code, signal }` (any other end)
   or `TimedOut { time_limit }`. At the time limit the whole process group is
@@ -1327,6 +1329,10 @@ katabatic.lib.mkConfiguration {
 | `boxBuild.concurrency`   | How many Box builds run at once. A positive integer, a count rather than seconds, default 1. |
 | `boxBuild.timeLimit`     | The time limit on a Box build, in seconds. A positive integer, default 7200 (2 hours). |
 | `runtimeCheck.timeLimit` | The time limit on a Runtime check, in seconds. A positive integer, default 120 (2 minutes). |
+| `logRemoval.enable`      | Whether Katabatic removes old logs from its Projects' state directories (see [Removing old files](#removing-old-files)). A bool, default `false`. |
+| `logRemoval.days`        | How old a log must be before it is removed, in days. A positive integer, default 60. |
+| `eventsRemoval.enable`   | Whether Katabatic removes old Events files. A bool, default `false`. |
+| `eventsRemoval.days`     | How old an Events file must be before it is removed, in days. A positive integer, default 120. |
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
 | `appliedBuild.checkInterval` | The interval at which the running Katabatic checks the Applied-build link (see The Applied build), in seconds. A positive integer, default 2. |
 | `appliedBuild.applyWait` | How long Apply waits for the running Katabatic to become the new build, in seconds. A positive integer, default 300 (5 minutes). |
@@ -1338,8 +1344,8 @@ katabatic.lib.mkConfiguration {
 | `nixProgram`             | The package whose main program is the `nix` a Box build runs. Default: Katabatic's nixpkgs `nix`. |
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
-`checkInterval`, `appliedBuild`, `child`, `runtimes.bwrap`, `nixProgram` and
-`extraVars` options are host-wide: they are set once at the top level, and a Project entry
+`logRemoval`, `eventsRemoval`, `checkInterval`, `appliedBuild`, `child`,
+`runtimes.bwrap`, `nixProgram` and `extraVars` options are host-wide: they are set once at the top level, and a Project entry
 has no such option. There are no per-Project variables: `projects.<name>.extraVars`
 fails as an unknown option, `projects.demo.extraVars ... does not exist`.
 
@@ -1657,6 +1663,8 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `host.lateMergeSweep.*`              | the `lateMergeSweep` options, in whole seconds |
 | `host.boxBuild.*`                    | the `boxBuild` options: `concurrency` is a count, `timeLimit` is whole seconds |
 | `host.runtimeCheck.timeLimit`        | the `runtimeCheck.timeLimit` option, in whole seconds |
+| `host.logRemoval.*`                  | the `logRemoval` options: `enable` is a bool, `days` is a count of days |
+| `host.eventsRemoval.*`               | the `eventsRemoval` options, as for `logRemoval` |
 | `host.checkInterval`                 | the `checkInterval` option, in whole seconds   |
 | `host.appliedBuild.checkInterval`    | the `appliedBuild.checkInterval` option, in whole seconds |
 | `host.appliedBuild.applyWait`        | the `appliedBuild.applyWait` option, in whole seconds |
@@ -1771,8 +1779,9 @@ program skips a leading `--description <path>` before these two forms.
 - Each core record and edge report is an event: one line in the Events file,
   `<state root>/events/<YYYY-MM-DD>.jsonl`, and the same line on stdout.
 - The file is named for the UTC date of the event's `at`. A new date starts a
-  new file, old files are kept, and the `events` directory is created at the
-  first write. Each line is written to the file, then to stdout. The state
+  new file, old files are kept unless `eventsRemoval` is enabled (see
+  [Removing old files](#removing-old-files)), and the `events` directory is
+  created at the first write. Each line is written to the file, then to stdout. The state
   root is made absolute when the program starts, so the location does not
   depend on the working directory. A state root that cannot be made absolute
   stops the program with a `katabatic: ...` line and exit code 1.
@@ -1912,6 +1921,31 @@ program skips a leading `--description <path>` before these two forms.
   Holds the Project. The recover count goes to the core with the others.
 - A probe that yields no reading is asked again after one probe base interval,
   with no backoff. This stands in for the core's retry until #90.
+
+#### Removing old files
+
+Both removals are off by default and set once for the host (`logRemoval`,
+`eventsRemoval`, each with `enable` and `days`). `src/removal.rs` does the
+work; it takes the time from its caller.
+
+- Log removal looks only in `<state root>/projects/<name>` of each Project in
+  the description, enabled or not. It removes regular files named
+  `katabatic-child-*.log`, `katabatic-demand-*.log`,
+  `katabatic-late-merge-sweep-*.log` or `katabatic-box-build-*.log` whose
+  modification time is more than `logRemoval.days` old, and never the Child log
+  of a Child that has a record under `<state root>/children/`. While any record
+  there cannot be read, no log is removed.
+- Events removal removes `<state root>/events/<YYYY-MM-DD>.jsonl` files more
+  than `eventsRemoval.days` old.
+- Nothing else is touched: not the state directory stamp, a Pass log, a Local
+  trace, an outbox bundle, the records database or any other spindrift file, a
+  `projects/` directory that matches no Project, or a Runtime's image store.
+- The Events file Writer runs the removal, as of that event's time, when an
+  event starts that UTC day's file, including the first event after a restart
+  or Handoff on a new day. Reopening a day's existing file, and later writes
+  that day, remove nothing. It runs even if the file cannot be made.
+- A file that cannot be removed is reported on stderr as `katabatic: cannot
+  remove <path>: <error>`, and the removal goes on.
 
 #### The status file
 
@@ -2600,7 +2634,11 @@ of the three can be set on a Project entry (`bwrap-program-set-on-a-project`,
 that each options error above names what to fix, that unusable Project names fail,
 that the host timing and limit settings' defaults reach the description, that
 changing one leaves the others at their defaults, and that a mistyped, zero or
-negative value, or one set on a Project entry, fails naming the setting, that a
+negative value, or one set on a Project entry, fails naming the setting, that
+`logRemoval` and `eventsRemoval` do the same, a mistyped switch or a zero,
+negative or mistyped `days` failing naming the option
+(`logRemoval-days-zero`, `-days-negative`, `-days-wrong-type`,
+`-enable-wrong-type`, and the same for `eventsRemoval`), that a
 `checkInterval` below `probe.baseInterval` fails naming both and an equal one
 builds, and
 that the host Secrets file reaches the description and a relative, Nix path,
