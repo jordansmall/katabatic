@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use katabatic::schedule::{
     Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
-    ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, ProjectConfig, ProjectStatus,
-    Record, RecoverOutcome, Source, StateDirectory, Timer,
+    ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, Matched, ProjectConfig,
+    ProjectStatus, Record, RecoverOutcome, Source, StateDirectory, Timer,
 };
 
 struct Fixed(u32);
@@ -8393,4 +8393,198 @@ fn a_child_of_a_sibling_on_another_scope_that_claimed_an_issue_does_not_subtract
         core.status("alpha").unwrap().foreign_claims,
         vec![claim("7", Kind::Work)]
     );
+}
+
+fn claims_matched(actions: &[Action]) -> Vec<Record> {
+    records(actions)
+        .into_iter()
+        .filter(|r| matches!(r, Record::ClaimsMatched { .. }))
+        .collect()
+}
+
+fn matched(issue: &str, sibling: &str) -> Matched {
+    Matched {
+        issue: issue.into(),
+        sibling: sibling.into(),
+    }
+}
+
+#[test]
+fn an_issue_in_one_projects_lists_that_a_sibling_traces_is_matched_without_a_hold() {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    core.handle(reading_with(
+        "beta",
+        secs(1),
+        0,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(2),
+        0,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        claims_matched(&actions),
+        vec![Record::ClaimsMatched {
+            project: "alpha".into(),
+            matched: vec![matched("7", "beta")],
+        }]
+    );
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
+}
+
+#[test]
+fn a_match_that_stays_is_not_written_again_by_either_project() {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    core.handle(reading_with(
+        "beta",
+        secs(1),
+        0,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+    core.handle(reading_with(
+        "alpha",
+        secs(2),
+        0,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    let alpha_again = core.handle(reading_with(
+        "alpha",
+        secs(3),
+        0,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+    let beta_again = core.handle(reading_with(
+        "beta",
+        secs(4),
+        3,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+
+    assert_eq!(claims_matched(&alpha_again), vec![]);
+    assert_eq!(claims_matched(&beta_again), vec![]);
+}
+
+#[test]
+fn an_issue_both_projects_trace_is_written_once_whichever_reads_second() {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    let first = core.handle(reading_with(
+        "beta",
+        secs(1),
+        0,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+    let second = core.handle(reading_with(
+        "alpha",
+        secs(2),
+        0,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+    let third = core.handle(reading_with(
+        "beta",
+        secs(3),
+        2,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+
+    assert_eq!(claims_matched(&first), vec![]);
+    assert_eq!(claims_matched(&second).len(), 1);
+    assert_eq!(claims_matched(&third), vec![]);
+}
+
+#[test]
+fn a_match_is_written_again_after_it_stops_and_starts_being_matched() {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    core.handle(reading_with(
+        "beta",
+        secs(1),
+        0,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+    core.handle(reading_with(
+        "alpha",
+        secs(2),
+        0,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+    core.handle(reading_with(
+        "alpha",
+        secs(3),
+        0,
+        vec![(Kind::Work, untraced(&[]))],
+    ));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(4),
+        0,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        claims_matched(&actions),
+        vec![Record::ClaimsMatched {
+            project: "alpha".into(),
+            matched: vec![matched("7", "beta")],
+        }]
+    );
+}
+
+#[test]
+fn a_running_siblings_claimed_issue_in_the_lists_is_matched() {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    let child = started(&core.handle(reading("beta", secs(1), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        child,
+        at: secs(2),
+        issue: "7".into(),
+    });
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(3),
+        0,
+        vec![(Kind::Work, untraced(&["7", "8"]))],
+    ));
+
+    assert_eq!(
+        claims_matched(&actions),
+        vec![Record::ClaimsMatched {
+            project: "alpha".into(),
+            matched: vec![matched("7", "beta")],
+        }]
+    );
+}
+
+#[test]
+fn projects_on_different_scopes_never_match() {
+    let (mut core, _) = core_at(
+        config(
+            2,
+            vec![
+                on_scope("acme/app", project("alpha")),
+                on_scope("acme/site", project("beta")),
+            ],
+        ),
+        secs(0),
+    );
+    core.handle(reading_with(
+        "beta",
+        secs(1),
+        0,
+        vec![(Kind::Work, live_group(&["7"]))],
+    ));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(2),
+        0,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(claims_matched(&actions), vec![]);
 }

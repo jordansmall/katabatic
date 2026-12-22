@@ -2469,7 +2469,8 @@ impl Edge {
             | Record::ForeignClaimsChanged { .. }
             | Record::ForeignClaimEnded { .. }
             | Record::BoxHeld { .. }
-            | Record::BoxHoldEnded { .. } => {}
+            | Record::BoxHoldEnded { .. }
+            | Record::ClaimsMatched { .. } => {}
             Record::BackingOff { project } => self.emit(&events::Event::BackingOff {
                 project: project.clone(),
             }),

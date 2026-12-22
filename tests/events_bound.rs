@@ -90,6 +90,7 @@ fn kind_name(record: &Record) -> &'static str {
         Record::ForeignClaimEnded { .. } => "ForeignClaimEnded",
         Record::BoxHeld { .. } => "BoxHeld",
         Record::BoxHoldEnded { .. } => "BoxHoldEnded",
+        Record::ClaimsMatched { .. } => "ClaimsMatched",
     }
 }
 
