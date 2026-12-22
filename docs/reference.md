@@ -445,7 +445,9 @@ Each Published surface has a directory of committed fixtures under
 `tests/fixtures/`; `tests/fixtures/events/` holds the Events file of one
 UTC day, `2026-01-02.jsonl`, with one line of every shape, and
 `tests/fixtures/status/` holds the status file, `status.json`, produced the
-same way. A test in `tests/surfaces.rs` drives the real writer into a scratch
+same way; `tests/fixtures/status-command/` holds the `status.json` that
+`katabatic status --json` prints, produced by the real writer and the real
+command. A test in `tests/surfaces.rs` drives the real writer into a scratch
 directory and compares every file with the fixture directory, both ways. A difference fails
 the test and prints the file to replace the fixture with, or says to delete a
 fixture the writer no longer produces. Katabatic's own version is masked as
@@ -970,7 +972,9 @@ Published surface.
 `katabatic --description <path>` reads the `description.json` at `<path>`. It
 exits 0 when it can read it, printing nothing; it evaluates no Nix and starts
 no process. With no arguments or any other arguments it prints
-`usage: katabatic --description <path> [--state-root <dir>]` and exits 2. When it cannot read the
+`usage: katabatic --description <path> [--state-root <dir>]`, with a second
+line for `katabatic status [--json] --state-root <dir>` (see The status
+command), and exits 2. When it cannot read the
 description it exits 1 with
 
 ```
@@ -1004,6 +1008,8 @@ above, then runs the build until it is asked to stop. The result's
 `bin/katabatic` forwards its arguments, so `bin/katabatic --state-root <dir>`
 runs it. `src/program.rs` is the edge around the scheduling core.
 
+- Before it writes anything, it takes the State root lock (see below). A
+  second Katabatic on the same State root exits 1 and writes nothing.
 - The edge builds the core's `Config` from the description: the Pool size, the
   probe base interval, `probe.idleCeiling` as the idle ceiling,
   `child.turnBound` as the turn bound and each Project's enabled flag. A
@@ -1170,6 +1176,48 @@ made absolute when the program starts, as for the Events file.
   undecodable) until the next answer, the same period as `probe-failed` to
   `probe-recovered`. A rate-limit refusal or a credentials Hold neither sets
   nor clears it.
+
+#### The State root lock
+
+`<state root>/katabatic.lock` makes one Katabatic own a State root.
+
+- Katabatic takes it at start, creating the State root if it is not there and
+  before it writes the Events file, the status file or anything else, and
+  holds it for the life of the program. It is a POSIX record lock (`fcntl`
+  `F_SETLK`, a write lock on the whole file). The operating system drops it
+  when the process dies, so a crash leaves no stale lock.
+- A second Katabatic on the same State root exits 1 with
+  `katabatic: the state root <path> is in use by another Katabatic (process <pid>)`
+  and writes nothing.
+- The file's contents are empty and unused. The holder is found with
+  `F_GETLK`, which names the process without taking the lock. Nothing else in
+  Katabatic opens the file while the lock is held, since closing any
+  descriptor to it would drop the lock. Children do not inherit it.
+- Keeping the lock across a Handoff is not built yet (Lifecycle).
+
+#### The status command
+
+`katabatic status [--json] --state-root <dir>` (`--json` may also follow the
+dir) reports the status file of the State root. It works whether or not a
+Katabatic is running and writes nothing. It never takes the State root lock;
+it only asks who holds it.
+
+- The human form is rendered for a person and is not a Published surface. It
+  shows whether Katabatic is running (with its process id, or a note that the
+  holder is outside this PID namespace), when the status file was written and
+  how long ago, the Pool with each Slot and the starting turn, and each
+  Project.
+- `--json` is a Published surface: one pretty-printed document,
+  `{"schema": 1, "running": bool, "ageSeconds": int, "status": <document>}`.
+  `schema` is this form's own integer marker, currently `1`, independent of
+  the status file's. `status` is the status file's document unchanged, but
+  its nested keys come out sorted, so it equals the file as a JSON value and
+  not byte for byte. `ageSeconds` is how long before now the document's `at`
+  says it was written; a time in the future counts as `0`.
+- With no status file, both forms print `katabatic: no status file at <path>`
+  on stderr and exit 1. An unreadable or malformed status file or a failed
+  lock check also prints `katabatic: <reason>` and exits 1. Otherwise both
+  exit 0, running or not.
 
 #### Stopping
 
