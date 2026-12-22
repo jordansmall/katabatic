@@ -157,6 +157,8 @@ pub struct ProjectStatus {
     pub probe_interval: Option<Duration>,
     /// The latest probe failed. The Project is not Held for it.
     pub probe_failing: bool,
+    /// The latest sweep failed. The Project is not Held for it.
+    pub sweep_failing: bool,
     /// Found-nothing exits in a row with no claim by the Project's Children
     /// between, leaving recover Children out.
     pub empty_exits: u32,
@@ -250,6 +252,16 @@ pub enum Event {
         directory: StateDirectory,
         at: Duration,
     },
+    /// A sweep the core asked for ran to success.
+    Swept {
+        project: String,
+        at: Duration,
+    },
+    /// The edge reports a sweep that failed, including one that could not be started.
+    SweepFailed {
+        project: String,
+        at: Duration,
+    },
     /// From then the core starts no Child; the current starting turn still ends as usual. When
     /// it is sent, and what follows, is the Lifecycle spec's: the core only offers it.
     StopStarting {
@@ -334,6 +346,10 @@ struct ProjectState {
     read_at: Duration,
     next_probe: Option<Duration>,
     next_sweep: Option<Duration>,
+    /// A sweep was asked for and its result has not come back.
+    sweeping: bool,
+    /// The latest sweep failed; only a sweep that succeeds ends it.
+    sweep_failing: bool,
     /// The interval in force: the gap the latest reading timed, or the base since a
     /// reset. A probe already set may stay due on an older, shorter gap.
     interval: Duration,
@@ -972,21 +988,25 @@ impl Core {
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
                 };
+                // Once starting has stopped, no new sweep is asked for.
+                if self.stopping {
+                    return Vec::new();
+                }
                 // The core cannot cancel a timer it set, so an early or stale one fires too.
                 if !state.next_sweep.is_some_and(|due| at >= due) {
                     return Vec::new();
                 }
                 let due = due_after(&mut *self.source, at, self.sweep_interval);
                 state.next_sweep = Some(due);
-                vec![
-                    Action::Sweep {
-                        project: project.clone(),
-                    },
-                    Action::SetTimer {
-                        timer: Timer::Sweep(project),
-                        at: due,
-                    },
-                ]
+                let timer = Action::SetTimer {
+                    timer: Timer::Sweep(project.clone()),
+                    at: due,
+                };
+                if state.sweeping {
+                    return vec![timer];
+                }
+                state.sweeping = true;
+                vec![Action::Sweep { project }, timer]
             }
             // Early or stale, the timer is harmless: the start gate compares `at` with the due time.
             Event::TimerFired {
@@ -1028,6 +1048,20 @@ impl Core {
                 self.stamps.insert(project.clone(), stamp);
                 if matches!(directory, StateDirectory::Created { .. }) {
                     self.fresh.insert(project);
+                }
+                Vec::new()
+            }
+            Event::Swept { project, .. } => {
+                if let Some(state) = self.projects.get_mut(&project) {
+                    state.sweeping = false;
+                    state.sweep_failing = false;
+                }
+                Vec::new()
+            }
+            Event::SweepFailed { project, .. } => {
+                if let Some(state) = self.projects.get_mut(&project) {
+                    state.sweeping = false;
+                    state.sweep_failing = true;
                 }
                 Vec::new()
             }
@@ -1085,6 +1119,7 @@ impl Core {
             next_probe: state.and_then(|s| s.next_probe),
             probe_interval: state.map(|s| s.interval),
             probe_failing: state.is_some_and(|s| s.failing),
+            sweep_failing: state.is_some_and(|s| s.sweep_failing),
             empty_exits: self.empty_exits.get(project).map_or(0, |runs| {
                 u32::try_from(runs.exits.len()).unwrap_or(u32::MAX)
             }),

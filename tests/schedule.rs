@@ -778,6 +778,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             next_probe: None,
             probe_interval: None,
             probe_failing: false,
+            sweep_failing: false,
             empty_exits: 0,
             failures: 0,
             backing_off: false,
@@ -6000,4 +6001,217 @@ fn sweep_timer(project: &str, at: Duration) -> Action {
         timer: Timer::Sweep(project.to_string()),
         at,
     }
+}
+
+fn sweep_fires(core: &mut Core, project: &str, at: u64) -> Vec<Action> {
+    core.handle(Event::TimerFired {
+        timer: Timer::Sweep(project.to_string()),
+        at: secs(at),
+    })
+}
+
+fn sweeps(actions: &[Action]) -> usize {
+    actions
+        .iter()
+        .filter(|a| matches!(a, Action::Sweep { .. }))
+        .count()
+}
+
+#[test]
+fn a_sweep_still_running_when_the_next_falls_due_does_not_lead_to_a_second_being_asked_for() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    assert_eq!(sweeps(&sweep_fires(&mut core, "alpha", 600)), 1);
+
+    let overlapping = sweep_fires(&mut core, "alpha", 1200);
+
+    assert_eq!(sweeps(&overlapping), 0);
+    assert!(overlapping.contains(&sweep_timer("alpha", secs(1800))));
+    core.handle(Event::Swept {
+        project: "alpha".to_string(),
+        at: secs(1300),
+    });
+    assert_eq!(sweeps(&sweep_fires(&mut core, "alpha", 1800)), 1);
+}
+
+#[test]
+fn the_wait_between_sweeps_is_lengthened_by_a_draw() {
+    let draws = Draws {
+        // The leading 0 is the first probe's spread draw in `enable`, taken before the sweep's.
+        values: vec![0, u32::MAX, u32::MAX],
+        next: 0,
+    };
+    let (mut core, started) = core_drawing(config(2, vec![project("alpha")]), secs(0), draws);
+
+    // The largest draw adds a quarter to the 600s interval, at the start and after each firing.
+    assert!(started.contains(&sweep_timer("alpha", secs(750))));
+    assert!(sweep_fires(&mut core, "alpha", 750).contains(&sweep_timer("alpha", secs(1500))));
+}
+
+#[test]
+fn a_new_sweep_interval_does_not_move_a_sweep_already_set_and_applies_from_the_next_due() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let shorter = Config {
+        sweep_interval: secs(100),
+        ..config(2, vec![project("alpha")])
+    };
+
+    let configured = core.handle(Event::Configured {
+        config: shorter,
+        at: secs(50),
+    });
+
+    assert!(!configured.iter().any(|a| matches!(
+        a,
+        Action::SetTimer {
+            timer: Timer::Sweep(_),
+            ..
+        }
+    )));
+    assert_eq!(sweeps(&sweep_fires(&mut core, "alpha", 150)), 0);
+    let due = sweep_fires(&mut core, "alpha", 600);
+    assert_eq!(sweeps(&due), 1);
+    assert!(due.contains(&sweep_timer("alpha", secs(700))));
+}
+
+#[test]
+fn the_result_of_a_sweep_of_a_project_disabled_meanwhile_is_dropped() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    sweep_fires(&mut core, "alpha", 600);
+    let disabled = ProjectConfig {
+        enabled: false,
+        ..project("alpha")
+    };
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled]),
+        at: secs(700),
+    });
+
+    assert_eq!(core.handle(sweep_failed("alpha", 710)), vec![]);
+
+    assert!(core.status("alpha").is_none());
+    core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(800),
+    });
+    assert!(!core.status("alpha").unwrap().sweep_failing);
+}
+
+fn sweep_failed(project: &str, at: u64) -> Event {
+    Event::SweepFailed {
+        project: project.to_string(),
+        at: secs(at),
+    }
+}
+
+#[test]
+fn a_failed_sweep_leaves_the_projects_starts_and_failure_count_unchanged_and_shows_in_the_status() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 10)))[0];
+    let before = core.status("alpha").unwrap();
+    sweep_fires(&mut core, "alpha", 600);
+
+    let actions = core.handle(sweep_failed("alpha", 610));
+
+    assert_eq!(actions, vec![]);
+    let status = core.status("alpha").unwrap();
+    assert!(status.sweep_failing);
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(
+        ProjectStatus {
+            sweep_failing: false,
+            ..status
+        },
+        before
+    );
+    assert_eq!(core.starting_turn(), Some(child));
+    core.handle(Event::Swept {
+        project: "alpha".to_string(),
+        at: secs(1210),
+    });
+    assert!(!core.status("alpha").unwrap().sweep_failing);
+}
+
+#[test]
+fn the_sweep_after_a_failed_one_is_still_asked_for_on_the_interval() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    sweep_fires(&mut core, "alpha", 600);
+    core.handle(sweep_failed("alpha", 601));
+
+    let actions = sweep_fires(&mut core, "alpha", 1200);
+
+    assert_eq!(sweeps(&actions), 1);
+    assert!(actions.contains(&sweep_timer("alpha", secs(1800))));
+}
+
+#[test]
+fn a_sweep_is_asked_for_while_a_started_child_holds_the_turn() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let holder = started(&core.handle(reading("alpha", secs(1), 2)))[0];
+
+    let actions = sweep_fires(&mut core, "alpha", 600);
+
+    assert_eq!(sweeps(&actions), 1);
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(core.starting_turn(), Some(holder));
+}
+
+#[test]
+fn a_sweep_is_asked_for_while_every_slot_is_busy() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+    core.handle(Event::ChildClaimed { child, at: secs(2) });
+
+    let actions = sweep_fires(&mut core, "alpha", 600);
+
+    assert_eq!(sweeps(&actions), 1);
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+}
+
+#[test]
+fn a_sweep_is_asked_for_while_the_project_is_held() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "quota", secs(1)));
+
+    let actions = sweep_fires(&mut core, "alpha", 600);
+
+    assert_eq!(sweeps(&actions), 1);
+    assert_eq!(core.status("alpha").unwrap().held, vec!["quota"]);
+}
+
+#[test]
+fn a_sweep_is_asked_for_while_the_project_is_backing_off() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let mut next = started(&core.handle(reading("alpha", secs(1), 10)))[0];
+    for at in [10, 20] {
+        next = started(&ends(&mut core, next, Ending::Failed, secs(at)))[0];
+    }
+    ends(&mut core, next, Ending::Failed, secs(30));
+    assert!(core.status("alpha").unwrap().backing_off);
+
+    let actions = sweep_fires(&mut core, "alpha", 600);
+
+    assert_eq!(sweeps(&actions), 1);
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(core.status("alpha").unwrap().failures, 3);
+}
+
+#[test]
+fn a_sweep_is_asked_for_whether_or_not_the_project_has_demand() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+    core.handle(reading("beta", secs(1), 3));
+
+    assert_eq!(sweeps(&sweep_fires(&mut core, "alpha", 600)), 1);
+    assert_eq!(sweeps(&sweep_fires(&mut core, "beta", 600)), 1);
+}
+
+#[test]
+fn no_sweep_is_asked_for_once_starting_has_stopped() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: secs(5) });
+
+    let actions = sweep_fires(&mut core, "alpha", 600);
+
+    assert_eq!(sweeps(&actions), 0);
 }
