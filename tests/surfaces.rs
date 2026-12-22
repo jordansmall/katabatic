@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, Writer};
+use katabatic::status::{
+    self, ChildStatus, DemandReading, Katabatic, Pool, ProjectStatus, Slot, SlotState,
+    StartingTurn, Status,
+};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -376,4 +380,155 @@ fn the_crate_version_is_masked_before_comparing() {
         )),
         "{message}"
     );
+}
+
+fn sample_status() -> Status {
+    let pin = "0123456789abcdef0123456789abcdef01234567";
+    let revision = "fedcba9876543210fedcba9876543210fedcba98";
+    let reading = |count, asked: &str, failed| DemandReading {
+        count,
+        asked: s(asked),
+        failed,
+    };
+    Status {
+        katabatic: Katabatic {
+            spindrift_version: s("1.4.2"),
+            configuration_revision: some(revision),
+        },
+        pool: Pool {
+            size: 2,
+            slots: vec![
+                Slot {
+                    slot: 1,
+                    state: SlotState::Busy,
+                    project: some("demo"),
+                    child: Some(7),
+                },
+                Slot {
+                    slot: 2,
+                    state: SlotState::Idle,
+                    project: None,
+                    child: None,
+                },
+            ],
+            starting_turn: Some(StartingTurn {
+                child: 7,
+                since: s("2026-01-02T03:04:05Z"),
+            }),
+        },
+        children: vec![ChildStatus {
+            child: 7,
+            project: s("demo"),
+            slot: 1,
+            kind: s("work"),
+            issue: some("42"),
+            started: s("2026-01-02T03:00:00Z"),
+            claimed: some("2026-01-02T03:01:30Z"),
+            pin: s(pin),
+            spindrift_version: s("1.4.2"),
+            configuration_revision: some(revision),
+        }],
+        projects: vec![
+            ProjectStatus {
+                name: s("demo"),
+                enabled: true,
+                held: Vec::new(),
+                probe_failed: false,
+                running: 1,
+                demand: BTreeMap::from([
+                    (
+                        s("recover"),
+                        reading(Some(0), "2026-01-02T03:04:00Z", false),
+                    ),
+                    (
+                        s("research"),
+                        reading(Some(2), "2026-01-02T03:04:00Z", false),
+                    ),
+                    (s("work"), reading(Some(5), "2026-01-02T03:04:00Z", false)),
+                ]),
+                pin: s(pin),
+                spindrift_version: s("1.4.2"),
+            },
+            ProjectStatus {
+                name: s("locked"),
+                enabled: true,
+                held: vec![HeldCause::Credentials {
+                    need: vec![
+                        vec![s("ANTHROPIC_API_KEY")],
+                        vec![s("CLAUDE_CODE_OAUTH_TOKEN")],
+                    ],
+                    files: vec![CredentialFile {
+                        path: s("/etc/katabatic/locked.env"),
+                        problem: s("absent"),
+                        line: None,
+                    }],
+                }],
+                probe_failed: true,
+                running: 0,
+                demand: BTreeMap::from([(s("work"), reading(None, "2026-01-02T03:04:01Z", true))]),
+                pin: s(pin),
+                spindrift_version: s("1.4.2"),
+            },
+            ProjectStatus {
+                name: s("quiet"),
+                enabled: false,
+                held: Vec::new(),
+                probe_failed: false,
+                running: 0,
+                demand: BTreeMap::new(),
+                pin: s(pin),
+                spindrift_version: s("1.4.2"),
+            },
+        ],
+    }
+}
+
+/// Drive the real writer into a scratch state root and return that root.
+fn produce_status() -> PathBuf {
+    let root = scratch("status");
+    // 2026-01-02T03:04:05Z
+    let at = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
+    status::write(&root, at, &sample_status()).unwrap();
+    root
+}
+
+#[test]
+fn the_status_file_matches_its_fixture() {
+    let produced = produce_status();
+    let result = check("status", &produced);
+    let _ = fs::remove_dir_all(&produced);
+    if let Err(message) = result {
+        panic!("{message}");
+    }
+}
+
+#[test]
+fn writing_the_status_again_replaces_the_document_whole() {
+    let root = scratch("status-twice");
+    let mut status = sample_status();
+    let first = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
+    status::write(&root, first, &status).unwrap();
+
+    status.projects.truncate(1);
+    status.pool.starting_turn = None;
+    status::write(&root, first + Duration::from_secs(9), &status).unwrap();
+
+    let found = files(&root);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["status.json"]);
+    let document: serde_json::Value = serde_json::from_str(&found["status.json"]).unwrap();
+    assert_eq!(document["at"], "2026-01-02T03:04:14Z");
+    assert_eq!(document["projects"].as_array().unwrap().len(), 1);
+    assert!(document["pool"]["startingTurn"].is_null());
+}
+
+#[test]
+fn a_status_before_the_epoch_is_refused() {
+    let root = scratch("status-early");
+    let at = UNIX_EPOCH - Duration::from_secs(1);
+    let error = status::write(&root, at, &sample_status()).unwrap_err();
+    let found = files(&root);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(found.is_empty());
 }

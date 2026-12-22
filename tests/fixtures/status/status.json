@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "at": "2026-01-02T03:04:05Z",
+  "katabatic": {
+    "spindriftVersion": "1.4.2",
+    "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98"
+  },
+  "pool": {
+    "size": 2,
+    "slots": [
+      {
+        "slot": 1,
+        "state": "busy",
+        "project": "demo",
+        "child": 7
+      },
+      {
+        "slot": 2,
+        "state": "idle"
+      }
+    ],
+    "startingTurn": {
+      "child": 7,
+      "since": "2026-01-02T03:04:05Z"
+    }
+  },
+  "children": [
+    {
+      "child": 7,
+      "project": "demo",
+      "slot": 1,
+      "kind": "work",
+      "issue": "42",
+      "started": "2026-01-02T03:00:00Z",
+      "claimed": "2026-01-02T03:01:30Z",
+      "pin": "0123456789abcdef0123456789abcdef01234567",
+      "spindriftVersion": "1.4.2",
+      "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98"
+    }
+  ],
+  "projects": [
+    {
+      "name": "demo",
+      "enabled": true,
+      "held": [],
+      "probeFailed": false,
+      "running": 1,
+      "demand": {
+        "recover": {
+          "count": 0,
+          "asked": "2026-01-02T03:04:00Z",
+          "failed": false
+        },
+        "research": {
+          "count": 2,
+          "asked": "2026-01-02T03:04:00Z",
+          "failed": false
+        },
+        "work": {
+          "count": 5,
+          "asked": "2026-01-02T03:04:00Z",
+          "failed": false
+        }
+      },
+      "pin": "0123456789abcdef0123456789abcdef01234567",
+      "spindriftVersion": "1.4.2"
+    },
+    {
+      "name": "locked",
+      "enabled": true,
+      "held": [
+        {
+          "cause": "credentials",
+          "need": [
+            [
+              "ANTHROPIC_API_KEY"
+            ],
+            [
+              "CLAUDE_CODE_OAUTH_TOKEN"
+            ]
+          ],
+          "files": [
+            {
+              "path": "/etc/katabatic/locked.env",
+              "problem": "absent"
+            }
+          ]
+        }
+      ],
+      "probeFailed": true,
+      "running": 0,
+      "demand": {
+        "work": {
+          "count": null,
+          "asked": "2026-01-02T03:04:01Z",
+          "failed": true
+        }
+      },
+      "pin": "0123456789abcdef0123456789abcdef01234567",
+      "spindriftVersion": "1.4.2"
+    },
+    {
+      "name": "quiet",
+      "enabled": false,
+      "held": [],
+      "probeFailed": false,
+      "running": 0,
+      "demand": {},
+      "pin": "0123456789abcdef0123456789abcdef01234567",
+      "spindriftVersion": "1.4.2"
+    }
+  ]
+}
