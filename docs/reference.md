@@ -1952,7 +1952,9 @@ macOS ([ADR 0006](adr/0006-the-state-root-follows-xdg-on-macos-too.md)).
 
 `<state root>/applied` is a symbolic link to the Applied build: the directory
 holding its `description.json` and `bin/katabatic`. The run form only reads it;
-Apply moves it. The Configuration flake and the Secrets
+Apply moves it. It roots only the Applied build; an older build that still has
+a running Child is rooted under `roots/` (see Roots of older builds). The
+Configuration flake and the Secrets
 files stay where the operator keeps them, and nothing under the State root is a
 copy of them.
 
@@ -2171,12 +2173,53 @@ prints the usage and exits 2. Every refusal below exits 1.
 #### Going back
 
 Going back is Applying an earlier build: `katabatic apply <earlier build>`.
-Katabatic keeps no list of earlier builds, and the garbage-collector root
-covers only the Applied build, so Nix may collect the others. An earlier build
-that Nix has collected is built again from the Configuration flake's history
-first; Apply then takes the new path like any other. A build from before The
-check command answers the self-check with its usage message, so Apply refuses
-it.
+Katabatic keeps no list of earlier builds, and the Applied link's
+garbage-collector root covers only the Applied build. An older build that still
+has a running Child is rooted as well (see Roots of older builds); Nix may
+collect any other. An earlier build that Nix has collected is built again from
+the Configuration flake's history first; Apply then takes the new path like
+any other. A build from before The check command answers the self-check with
+its usage message, so Apply refuses it.
+
+#### Roots of older builds
+
+`src/old_roots.rs`, kept up to date by the running Katabatic. Internal, not a
+Published surface. It keeps a build whose Children are still running from being
+collected after Apply has moved the link off it.
+
+- `<state root>/roots/` holds one symbolic link for each build other than the
+  Applied build (the target of the `applied` link) that still has a Child
+  Katabatic holds a record for: one taken up across a Handoff, a leftover after
+  a death, or one that did not stop within the abort wait. The link's target is
+  the build. Its name is the build's absolute path without the leading `/`,
+  with `%` written `%25`, `/` written `%2F` and any other byte that is not
+  printable ASCII written `%XX` in upper-case hex.
+- At start the program makes `roots/` hold exactly that set, removing a link an
+  earlier Katabatic left that no longer belongs. It does so again whenever the
+  set changes: a Child starts or ends, a leftover ends, or the Applied link
+  moves. A build's root goes once its last Child, leftovers included, is gone.
+- A build that is the Applied build is rooted by the Applied link alone. Applying
+  back to an older build that has a running Child therefore removes its root,
+  and the build it replaced gets one while it has Children.
+- A build in the Nix store is also registered as a garbage-collector root, as
+  Apply registers the Applied link (see Apply):
+  `nix-store --add-root <link> --indirect --realise <build>`, run with the
+  `nixProgram` the build's own description names. A build outside the store
+  (a fixture) gets the link only.
+- A root that cannot be made or registered prints
+  `katabatic: cannot root <build>: <why>` on standard error. The roots are tried
+  again at the next change, and also once `appliedBuild.checkInterval` has
+  passed since a try that failed, however idle the program; never at every
+  step, as each try may run Nix. A failure is printed again only when it
+  differs from the last one printed. The other failures are
+  `katabatic: cannot make <dir>: <error>`,
+  `katabatic: cannot remove <link>: <error>` and
+  `katabatic: cannot read <dir>: <error>`; none stops the program.
+- A Child with no record (no launcher, or no build) is not rooted. Nor is a
+  leftover whose record this build cannot read or parse: its build is unknown,
+  so it is reported and skipped. Katabatic removes no generation itself, and a
+  Box's own store paths are rooted elsewhere: spindrift's launcher holds the
+  lock of its generation.
 
 #### The State root lock
 
