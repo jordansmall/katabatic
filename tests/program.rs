@@ -4028,6 +4028,190 @@ fn a_program_waiting_to_replace_itself_starts_no_launcher_of_its_build() {
 }
 
 #[test]
+fn a_program_with_no_child_replaces_itself_with_the_applied_build_in_the_same_process() {
+    let mut run = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("replace-idle");
+    run.wait_for("a first probe", |log| count(log, "start demand") >= 1);
+    let next = Build::default().lay_down("replace-idle-next");
+    apply(&run.state_root, &next);
+
+    let waiting = run.wait_for_event("began-waiting-to-replace-itself");
+    let replaced = run.wait_for_event("replaced");
+
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    let old = run.root.canonicalize().unwrap();
+    let new = next.canonicalize().unwrap();
+    assert_eq!(replaced[0]["old"], json!(old.to_str().unwrap()));
+    assert_eq!(replaced[0]["new"], json!(new.to_str().unwrap()));
+    assert_eq!(replaced[0]["children"], json!(0));
+    let lines = run.event_lines();
+    let position = |name: &str| {
+        lines
+            .iter()
+            .position(|l| l.contains(&format!("\"event\":\"{name}\"")))
+            .unwrap()
+    };
+    assert!(
+        position("began-waiting-to-replace-itself") < position("replaced"),
+        "{lines:?}"
+    );
+    assert!(run.stdout().contains("\"event\":\"replaced\""));
+    // The new build's launcher is probed, and the process is the one that was started.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(next.join("log"))
+        .unwrap_or_default()
+        .contains("start demand")
+    {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(run.program.try_wait().unwrap().is_none());
+    assert_eq!(
+        katabatic::lock::holder(&run.state_root).unwrap(),
+        Some(i32::try_from(run.program.id()).unwrap())
+    );
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_second_katabatic_is_still_refused_after_the_program_replaced_itself() {
+    let mut run = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("replace-lock");
+    run.wait_for("a first probe", |log| count(log, "start demand") >= 1);
+    let next = Build::default().lay_down("replace-lock-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+    let running = run.program.id();
+
+    let second = Command::new(next.join("bin").join("katabatic"))
+        .arg("run")
+        .arg("--state-root")
+        .arg(&run.state_root)
+        .env_clear()
+        .output()
+        .unwrap();
+
+    assert_eq!(second.status.code(), Some(1), "{second:?}");
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(stderr.contains(&format!("process {running}")), "{stderr}");
+    assert!(run.program.try_wait().unwrap().is_none());
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn a_handoff_naming_a_descriptor_that_is_not_the_lock_file_is_refused() {
+    let build = Build::default().lay_down("handoff-bad-fd");
+    let state_root = build.join("state");
+    apply(&state_root, &build);
+
+    // Descriptor 0 is the standard input, not the lock file.
+    let output = Command::new(build.join("bin").join("katabatic"))
+        .args(["run", "--state-root"])
+        .arg(&state_root)
+        .args(["--handoff", "0"])
+        .arg(&build)
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("handoff descriptor 0"), "{stderr}");
+    assert!(stderr.contains("katabatic.lock"), "{stderr}");
+    assert!(katabatic::lock::holder(&state_root).unwrap().is_none());
+    fs::remove_dir_all(build).unwrap();
+}
+
+#[test]
+fn a_handoff_naming_the_lock_file_this_process_does_not_hold_is_refused() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let mut holder = Build::default().start("handoff-unheld-lock");
+    let holder_pid = i32::try_from(holder.program.id()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while katabatic::lock::holder(&holder.state_root).unwrap() != Some(holder_pid) {
+        assert!(
+            Instant::now() < deadline,
+            "the program never took the lock: {:?}",
+            holder.stderr()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // Opening the lock file takes no lock, so the forged descriptor names the right file only.
+    let forged = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(holder.state_root.join("katabatic.lock"))
+        .unwrap();
+    let forged_fd = forged.as_raw_fd();
+    let build = holder.root.clone();
+    let mut command = Command::new(build.join("bin").join("katabatic"));
+    command
+        .args(["run", "--state-root"])
+        .arg(&holder.state_root)
+        .args(["--handoff", "7"])
+        .arg(&build)
+        .env_clear()
+        .stdin(Stdio::null());
+    // SAFETY: only `dup2`, which is async-signal-safe, runs between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(forged_fd, 7) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let out_path = build.join("second-stdout");
+    let err_path = build.join("second-stderr");
+    command
+        .stdout(fs::File::create(&out_path).unwrap())
+        .stderr(fs::File::create(&err_path).unwrap());
+    let mut second = command.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = second.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            second.kill().unwrap();
+            second.wait().unwrap();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = fs::read_to_string(&out_path).unwrap();
+    let stderr = fs::read_to_string(&err_path).unwrap();
+
+    let status = status.unwrap_or_else(|| {
+        panic!("the second program ran beside the holder: {stdout:?} {stderr:?}")
+    });
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(!stdout.contains("replaced"), "{stdout}");
+    assert!(
+        stderr.contains(&format!("process {holder_pid}")),
+        "{stderr}"
+    );
+    assert_eq!(
+        katabatic::lock::holder(&holder.state_root).unwrap(),
+        Some(holder_pid)
+    );
+    assert!(holder.program.try_wait().unwrap().is_none());
+}
+
+#[test]
 fn a_sweep_falls_due_on_its_interval_and_runs_the_launchers_late_merges_verb() {
     let mut run = Build {
         sweep_interval: Some(1),

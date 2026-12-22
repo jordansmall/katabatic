@@ -11,7 +11,8 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// The lock file's name, under the State root.
@@ -20,7 +21,73 @@ pub const FILE: &str = "katabatic.lock";
 /// The State root lock, held until this is dropped or the process ends.
 #[derive(Debug)]
 pub struct Lock {
-    _file: File,
+    file: File,
+}
+
+impl Lock {
+    /// The descriptor holding the lock, for a Handoff to pass on.
+    pub fn descriptor(&self) -> RawFd {
+        self.file.as_raw_fd()
+    }
+
+    /// Lets the descriptor, and so the lock, survive an `exec` of this process. Only this one
+    /// descriptor may: reopening the lock file anywhere would drop the lock.
+    pub fn keep_across_exec(&self) -> io::Result<()> {
+        set_close_on_exec(&self.file, false)
+    }
+
+    /// Takes over the lock a Handoff left open in descriptor `fd`: the previous program of this
+    /// process held it, so it never lapsed. Fails unless `fd` is the lock file of `state_root`.
+    /// The descriptor is made close-on-exec again, so Children do not inherit it.
+    pub fn adopt(state_root: &Path, fd: RawFd) -> io::Result<Lock> {
+        let path = state_root.join(FILE);
+        let wrong = |why: String| {
+            io::Error::other(format!(
+                "handoff descriptor {fd} is not the lock file {}: {why}",
+                path.display()
+            ))
+        };
+        // SAFETY: `stat` is plain data, and all zeros is a valid value of every field.
+        let mut held: libc::stat = unsafe { mem::zeroed() };
+        // SAFETY: `held` is a valid `stat`; a descriptor that is not open only makes this fail.
+        if unsafe { libc::fstat(fd, &mut held) } != 0 {
+            return Err(wrong(io::Error::last_os_error().to_string()));
+        }
+        let named = std::fs::metadata(&path).map_err(|e| wrong(e.to_string()))?;
+        if (held.st_dev as u64, held.st_ino as u64) != (named.dev(), named.ino()) {
+            return Err(wrong("it names another file".into()));
+        }
+        // SAFETY: `fd` is open and, as the Handoff's contract says, ours alone from here on.
+        let file = unsafe { File::from_raw_fd(fd) };
+        // Naming the lock file proves nothing: another process may hold the lock. Re-taking a
+        // lock this process holds is a no-op; a refusal must not close `fd` on the way out.
+        if let Err(error) = set_lock(&file) {
+            let refusal = refusal(state_root, &file, error);
+            mem::forget(file);
+            return Err(refusal);
+        }
+        set_close_on_exec(&file, true)?;
+        Ok(Lock { file })
+    }
+}
+
+fn set_close_on_exec(file: &File, on: bool) -> io::Result<()> {
+    let fd = file.as_raw_fd();
+    // SAFETY: the descriptor is open for both calls.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let flags = if on {
+        flags | libc::FD_CLOEXEC
+    } else {
+        flags & !libc::FD_CLOEXEC
+    };
+    // SAFETY: as above.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, flags) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// A whole-file write-lock request, or a probe for one.
@@ -52,28 +119,40 @@ pub fn acquire(state_root: &Path) -> io::Result<Lock> {
         .create(true)
         .truncate(false)
         .open(state_root.join(FILE))?;
+    match set_lock(&file) {
+        Ok(()) => Ok(Lock { file }),
+        Err(error) => Err(refusal(state_root, &file, error)),
+    }
+}
+
+/// Takes the whole-file write lock on `file` without waiting.
+fn set_lock(file: &File) -> io::Result<()> {
     let request = whole_file();
     // SAFETY: `request` is a valid `flock` and the descriptor is open for the call.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &request) } == 0 {
-        return Ok(Lock { _file: file });
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &request) } == -1 {
+        return Err(io::Error::last_os_error());
     }
-    let error = io::Error::last_os_error();
+    Ok(())
+}
+
+/// The error for a failed `set_lock`: naming the holder when another process holds the lock.
+fn refusal(state_root: &Path, file: &File, error: io::Error) -> io::Error {
     if !matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) {
-        return Err(error);
+        return error;
     }
-    let holder = match conflicting(&file) {
+    let holder = match conflicting(file) {
         Ok(Some(0)) => "a process outside this PID namespace".to_string(),
         Ok(Some(pid)) => format!("process {pid}"),
         // The holder may have died between the two calls.
         _ => "a process that could not be identified".to_string(),
     };
-    Err(io::Error::new(
+    io::Error::new(
         io::ErrorKind::WouldBlock,
         format!(
             "the state root {} is in use by another Katabatic ({holder})",
             state_root.display()
         ),
-    ))
+    )
 }
 
 /// The pid of the process holding the State root lock, or `None` when it is free or was never
