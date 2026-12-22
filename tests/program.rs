@@ -4849,6 +4849,68 @@ fn an_apply_while_a_child_holds_the_starting_turn_replaces_nothing_until_it_clai
 }
 
 #[test]
+fn a_stop_request_during_the_wait_cancels_the_replacement_and_the_next_start_runs_the_applied_build()
+ {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        signals: Some(Signals::ExitOn(1)),
+        ..Build::default()
+    }
+    .start("stop-during-wait");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let next = Build {
+        pool: 1,
+        work_demand: 1,
+        ..Build::default()
+    }
+    .lay_down("stop-during-wait-next");
+    let state_root = run.state_root.clone();
+    apply(&state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+
+    run.signal_program("TERM");
+
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    let lines = run.event_lines();
+    let position = |name: &str| {
+        lines
+            .iter()
+            .position(|l| l.contains(&format!("\"event\":\"{name}\"")))
+    };
+    let cancelled = run.events_named("replacement-cancelled");
+    assert_eq!(cancelled.len(), 1, "{lines:?}");
+    assert_eq!(
+        cancelled[0]["applied"],
+        json!(next.canonicalize().unwrap().to_str().unwrap())
+    );
+    assert_eq!(run.events_named("stopping").len(), 1, "{lines:?}");
+    assert!(position("replacement-cancelled") < position("stopping"));
+    assert!(run.events_named("replaced").is_empty());
+    drop(run);
+
+    let again = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(state_root.clone()),
+        nothing_applied: true,
+        ..Build::default()
+    }
+    .start("stop-during-wait-again");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while count(&log_in(&next), "start dispatch") == 0 {
+        assert!(Instant::now() < deadline, "{:?}", again.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(again.log().is_empty(), "{:?}", again.log());
+    drop(again);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
 fn a_second_apply_during_the_wait_ends_on_the_build_it_names() {
     let mut run = Build {
         check_interval: Some(1),
