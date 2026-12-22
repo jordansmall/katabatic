@@ -22,8 +22,17 @@ returning the outcome to its caller.
   history Katabatic holds.
 - Katabatic's own files in a state directory start with `katabatic-`;
   spindrift's live under `.spindrift/`.
-- Katabatic never deletes a state directory and does not touch any directory
-  under `projects/` that matches no Project.
+- Katabatic never deletes a state directory, a disabled or removed Project's
+  included, and does not touch any directory under `projects/` that matches
+  no Project.
+- Each start that gets past the credential check and creates or finds its
+  state directory sends a `StateDirectory` report before the launcher is
+  spawned: `Created` with the stamp time it wrote, when it created the
+  directory; `Stamped` with the stamp's `created_at_unix`, when the directory
+  already existed with a stamp; or `Unstamped`, when it existed with no stamp
+  or one that does not parse. A probe hands it to the core as
+  `Event::StateDirectory` before its reading, even when its launcher fails to
+  start; a Child's start ignores it.
 - A Project name must be a single path component (not empty, `.` or `..`,
   and without `/`), and the launcher must be an absolute path. Anything else
   is refused before anything is created.
@@ -542,9 +551,19 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   core has none.
 - The status lists the Foreign claims in `foreign_claims` (issue and kind,
   sorted), empty when there are none.
+- The Hold carries the state directory's history, fixed when it begins and
+  shown in the status as `foreign_claim_hold` while it lasts. A Hold that
+  begins at the first clean reading after the core was told the directory was
+  `Created` is `AlreadyInProgress`: the issues were already in progress when
+  Katabatic began managing the Project. Every other Hold is `Other`, something
+  other than Katabatic working the queue, with the stamp's time when the core
+  knows one. Nothing is persisted, so after a restart a Hold on the same
+  directory is `Other` with its stamp's time.
 - Each reading writes at most one record, none when the set is unchanged:
-  `held project=… cause=foreign-claim issues=kind:issue,…` when the first
-  appears, `foreign-claims-changed project=… issues=…` when the set changes
+  `held project=… cause=foreign-claim issues=kind:issue,… history=…` when the
+  first appears, where the history is `already-in-progress`, or
+  `not-katabatic` followed by `stamped-at=<unix seconds>` when stamped;
+  `foreign-claims-changed project=… issues=…` when the set changes
   while Held, and `hold-ended project=… cause=foreign-claim issues=…` (the
   issues that ended) when none remain. In the core these are
   `ForeignClaimHeld`, `ForeignClaimsChanged` and `ForeignClaimEnded`.
