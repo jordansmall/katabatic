@@ -7,6 +7,8 @@ use std::time::Duration;
 pub struct ProjectConfig {
     pub name: String,
     pub enabled: bool,
+    /// Whether the Project's Code Forge has pull requests.
+    pub has_pull_requests: bool,
 }
 
 pub struct Config {
@@ -52,6 +54,16 @@ pub struct ForeignClaim {
     pub kind: Kind,
 }
 
+/// An issue claimed with a Local trace but no launcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StrandedClaim {
+    pub issue: String,
+    pub kind: Kind,
+    /// Whether a recover Child will take the claim up. False when the Code Forge
+    /// has no pull requests, which leaves the operator to relabel it.
+    pub recover: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Timer {
     Probe(String),
@@ -65,6 +77,9 @@ pub struct ProjectStatus {
     pub held: Vec<String>,
     /// The Project's Foreign claims, sorted; empty when it has none.
     pub foreign_claims: Vec<ForeignClaim>,
+    /// The Project's Stranded claims, sorted; empty when it has none. They
+    /// never Hold the Project.
+    pub stranded_claims: Vec<StrandedClaim>,
     /// `None` before the first reading, while a probe is in flight, or while the Project is disabled.
     pub next_probe: Option<Duration>,
 }
@@ -166,10 +181,12 @@ pub enum Action {
 
 #[derive(Default)]
 struct ProjectState {
+    has_pull_requests: bool,
     research: usize,
     work: usize,
     read_at: Duration,
     next_probe: Option<Duration>,
+    stranded: BTreeSet<(String, Kind)>,
 }
 
 struct Child {
@@ -216,14 +233,17 @@ impl Core {
     }
 
     /// Probes each enabled Project not yet known, once however often it is listed.
+    /// A known Project only has its Code Forge flag refreshed.
     fn enable(&mut self, projects: &[ProjectConfig], at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
         for p in projects.iter().filter(|p| p.enabled) {
-            if self.projects.contains_key(&p.name) {
+            if let Some(known) = self.projects.get_mut(&p.name) {
+                known.has_pull_requests = p.has_pull_requests;
                 continue;
             }
             // Readings taken before this enabling are stale.
             let state = ProjectState {
+                has_pull_requests: p.has_pull_requests,
                 read_at: at,
                 ..ProjectState::default()
             };
@@ -299,6 +319,12 @@ impl Core {
                         })
                     })
                     .collect();
+                let stranded: BTreeSet<(String, Kind)> = in_progress
+                    .iter()
+                    .flat_map(|(kind, groups)| {
+                        groups.stranded.iter().map(|issue| (issue.clone(), *kind))
+                    })
+                    .collect();
                 let mut actions = Vec::new();
                 let record = match self.foreign.get(&project) {
                     _ if overlapped => None,
@@ -317,6 +343,7 @@ impl Core {
                     _ => None,
                 };
                 if !overlapped {
+                    state.stranded = stranded;
                     if claims.is_empty() {
                         self.foreign.remove(&project);
                     } else {
@@ -445,6 +472,16 @@ impl Core {
                 .foreign
                 .get(project)
                 .map_or_else(Vec::new, |claims| claims.iter().cloned().collect()),
+            stranded_claims: state.map_or_else(Vec::new, |s| {
+                s.stranded
+                    .iter()
+                    .map(|(issue, kind)| StrandedClaim {
+                        issue: issue.clone(),
+                        kind: *kind,
+                        recover: s.has_pull_requests,
+                    })
+                    .collect()
+            }),
             next_probe: state.and_then(|s| s.next_probe),
         })
     }
