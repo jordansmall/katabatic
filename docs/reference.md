@@ -217,12 +217,16 @@ answer arrives later as one `Reading` per probe on the readings channel:
 - `RateLimited { reset, output }` is a launcher that exited 4 with a record
   whose error class is `rate_limited`. `reset` is read from spindrift's
   `YYYY-MM-DDTHH:MM:SSZ` and is `None` when absent or unreadable. The class
-  without exit 4 is an ordinary failed ask.
+  without exit 4 is an ordinary failed ask. The program treats it as a failed
+  probe whose next probe waits for `reset` (see A failing probe, under
+  Probing in the scheduling core).
 - `CouldNotAsk { cause, output }` is a probe that got no answer, never an
   empty count. The cause is `Exited` (a non-zero exit, or a signal),
   `TimedOut` (the time limit passed and the process group was killed),
   `Held` (the Project is Held, so nothing started) or `Undecodable` (exit 0
-  but no version 1 record with counts).
+  but no version 1 record with counts). The program treats every cause but
+  `Held` as a failed probe, which the core retries more slowly each time. A
+  Held Project is asked again after one base interval, with no backoff.
 
 The launcher's stdout and stderr go to one file in the state directory,
 `katabatic-demand-<nanos>-<seq>.log`, readable by its owner only. The answer
@@ -240,6 +244,59 @@ before that reading is sent, so a caller that probes on receiving a reading
 is never refused. A start refused with an error frees it too.
 
 A probe fills no Slot and takes no starting turn.
+
+### Rate-limit refusals by Issue Tracker
+
+Read from spindrift's code at the pinned rev `dda6afe9`, not run. Paths are
+relative to the spindrift repo. The Demand verb exits 4 with error class
+`rate_limited` when the error its reads return matches `forge.ErrRateLimit`
+under `errors.Is`, and puts the reset in the record's `error.reset` when the
+error is a `*forge.RateLimitError` with a non-zero `Reset`
+(`cmd/launcher/demand.go:114-129`, `classifyDemand`). Any other read failure,
+authentication included, exits with the tracker class and no reset.
+
+- The three remote Issue Trackers (`github`, `forgejo`, `jira`) all read
+  through a Connector that `connectorcall.Classify` wraps
+  (`cmd/launcher/internal/connectortracker/connectortracker.go:869`). A call
+  classed `RateLimited` becomes a `*forge.RateLimitError` that carries the
+  call's `Reset` (`cmd/launcher/internal/connectorcall/connectorcall.go:65-70`).
+  The wrapping survives the Demand verb's reads: the paths traced use `%w`,
+  and `noteRouted` returns its error unchanged
+  (`cmd/launcher/internal/connectorrecord/connectorrecord.go:96-113`).
+- The host, not the Connector, decides what is a rate limit. On a 403 or 429,
+  `X-RateLimit-Remaining: 0`, a `Retry-After` header or a "secondary rate
+  limit" body is one, and a bare 429 is one. The host overrides the guest's
+  class and sets the `Reset` from `Retry-After` (seconds or an HTTP date),
+  else from `X-RateLimit-Reset` once `X-RateLimit-Remaining` is 0, capped at
+  one hour from now (`cmd/launcher/internal/connectorhost/network.go:389-453`,
+  `cmd/launcher/internal/connectorhost/connectorhost.go:412-417`). This is the
+  same for every Connector, so the three share it. A response naming no reset
+  gives none; a reset already past is passed on as read.
+- `github`: the Connector also reclasses a 403 with those signals itself
+  (`connectors/github/reads.go:49-54`), and a 429 maps to `RateLimited`
+  (`sdk/connector/errors.go:27-28`). Result: exit 4, with a reset when a
+  header gives one.
+- `forgejo`: no rate-limit code of its own; it reads through the SDK's
+  `SendJSON`, which maps a 429 to `RateLimited` (`sdk/connector/json.go:57`,
+  `sdk/connector/errors.go:27-28`), and the host reads the headers as above.
+  Result: exit 4, with a reset when a header gives one.
+- `jira`: the same as `forgejo`, through `SendJSON`
+  (`connectors/jira/reads.go:62`). Result: exit 4, with a reset when a header
+  gives one.
+- `local`: reads a directory in the process, so it has no remote limit and
+  never refuses.
+
+Two gaps. Neither costs safety, since any failure is a failed probe that
+starts nothing, but each loses the refusal or its reset:
+
+- A listing read once per label keeps the other labels' results when some
+  labels fail, and returns an error only when all fail, and then only the last
+  one (`cmd/launcher/internal/forge/issuetracker.go:196-218`). A rate limit
+  that hits some labels but not all is logged to stderr and gives a smaller
+  count, not a refusal. One that hits every label is a refusal only if the
+  last label's failure was the limit.
+- A 403 with none of the signals above is not read as a rate limit: a plain
+  failure with the tracker class, an exit other than 4 and no reset.
 
 ## The late-merge sweep
 
@@ -462,7 +519,8 @@ return a list of actions. It never waits, starts a process or reads a clock;
 every event carries its own time, a `Duration` since an origin the edge
 chooses. `Core::status(project)` reports a Project's running Children, the
 causes it is Held for (`held`, sorted; empty when it is not Held), when its
-next probe is due and the probe interval in force (`probe_interval`).
+next probe is due, the probe interval in force (`probe_interval`) and whether
+its latest probe failed (`probe_failing`).
 `Core::starting_turn()` reports which Child, if
 any, holds the starting turn.
 
@@ -570,8 +628,9 @@ any, holds the starting turn.
 - A reading with Demand times the next probe one base interval on and returns
   the interval to the base.
 - A Child of the Project exiting returns its interval to the base, and so does
-  a Child being started for it. A repeated `ChildEnded` for a Child already
-  ended resets nothing. `ChildNotStarted` is not an exit and resets nothing.
+  a Child being started for it, unless the Project's probe is failing (see
+  A failing probe). A repeated `ChildEnded` for a Child already ended resets
+  nothing. `ChildNotStarted` is not an exit and resets nothing.
 - A reset at time `t` also pulls in a next probe due later than `t` plus one
   base interval: it is set again for `t` plus the base, with a new `SetTimer`.
   The older timer still fires and does nothing. A probe already due sooner, or
@@ -589,6 +648,36 @@ any, holds the starting turn.
   no earlier than the time the timer was set for; one stamped earlier is taken
   for an older reading's and does nothing, so no new timer is set.
 
+### A failing probe
+
+- A probe that got no answer (`CouldNotAsk`, but for `Held`) or was refused for
+  the rate limit (`RateLimited`) reaches the core as `ProbeFailed { project,
+  at, seen, reset }`. `seen` is as in `Reading`: a failure older than the
+  Project's latest reading is dropped.
+- While the latest reading failed, the Project has no Demand of any kind, so
+  no Child of any kind is started for it. A Child started on an older reading
+  could miss a Foreign claim that a working probe would have shown; a failing
+  probe starts nothing, so none is missed. Running Children are left alone.
+- The Project is not Held for it: `held` stays empty and `probe_failing` is
+  true. A Hold the Project already has is unchanged.
+- The first failure times the next probe one base interval on. Each further
+  failure in a row doubles the interval, up to the Backing off ceiling
+  (`backing_off_ceiling`, from the host's `backingOff.ceiling`, default 1
+  hour). With a base of 60 seconds and a ceiling of 3600, the gaps run 60,
+  120, 240, 480, 960, 1920, 3600, 3600.
+- Only a reading with counts returns the interval to the base and ends the
+  failure. A Child of the Project starting or exiting meanwhile does not.
+- A rate-limit refusal sets the next probe at its `reset`, whatever the
+  interval and even past the ceiling; the interval still doubles. A refusal
+  with no reset, or a reset not after the refusal's `at`, waits the failure
+  interval as any failed probe does.
+- The program puts the wall-clock reset onto the core's clock
+  (`on_core_clock`) before it sends `ProbeFailed`.
+- A failed probe does not count toward Backing off; nothing counts yet (#92).
+- A credentials-Held Project and a probe that would not spawn are not failed
+  probes to the core: the program asks again after one base interval
+  (`reprobe_later`), with no backoff.
+
 ### A new configuration
 
 - Raising the Pool size opens Slots at once: each enabled Project is filled
@@ -596,9 +685,11 @@ any, holds the starting turn.
 - Lowering it starts nothing until the running Children number fewer than the
   new size, and stops none. No scheduling rule ever stops a Child.
 - A Project newly enabled is probed. A reading taken before the configuration
-  that enabled it is ignored. Every Project's probe interval returns to the new
-  base, and a next probe due later than one new base interval on is pulled in
-  to it (see Probing).
+  that enabled it is ignored. Every other Project's probe interval returns to
+  the new base, and a next probe due later than one new base interval on is
+  pulled in to it (see Probing). A Project whose probe is failing stays
+  failing and keeps its interval and next probe, including a rate-limit wait,
+  until a reading with counts.
 
 ### Disabled Projects
 
@@ -709,9 +800,9 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - Nothing is persisted; the core's state is rebuilt at every start.
 - Nothing damps the share across Projects: it follows running Children at
   once.
-- A probe that never returns a reading leaves its Project unprobed, since
-  nothing in the core retries it yet (#90). The program's edge asks again
-  after one probe base interval, with no backoff.
+- A credentials-Held Project and a probe that would not spawn are asked again
+  by the program's edge after one probe base interval, with no backoff; the
+  core retries neither.
 - No failure count is kept from turn expiries yet; the `TurnExpired` record is
   what a later ticket builds it from.
 
