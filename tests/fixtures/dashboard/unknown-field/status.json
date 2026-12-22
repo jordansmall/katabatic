@@ -84,7 +84,15 @@
     {
       "name": "demo",
       "enabled": true,
-      "held": [],
+      "held": [
+        {
+          "cause": "sleeping-on-it",
+          "until": "later"
+        }
+      ],
+      "futureProjectField": {
+        "added": "later"
+      },
       "probeFailed": false,
       "probeIntervalSeconds": 8,
       "sweepFailing": false,
