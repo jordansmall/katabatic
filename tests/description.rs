@@ -447,6 +447,25 @@ fn the_launch_project_carries_the_secrets_file_the_description_names() {
 }
 
 #[test]
+fn the_project_hands_out_the_consumer_settings_katabatic_ignores() {
+    let description = description::read(&fixture()).unwrap();
+
+    assert_eq!(
+        description.projects[0].ignored_settings,
+        vec![
+            description::IgnoredSetting {
+                setting: "defaults.butlerChores".to_owned(),
+                not_run: true,
+            },
+            description::IgnoredSetting {
+                setting: "runtime".to_owned(),
+                not_run: false,
+            },
+        ]
+    );
+}
+
+#[test]
 fn a_description_without_a_secrets_file_hands_out_none() {
     let build = unique_dir("no-secrets-file");
     let path = build.join("description.json");
