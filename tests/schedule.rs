@@ -717,6 +717,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             next_probe: None,
             probe_interval: None,
             probe_failing: false,
+            empty_exits: 0,
         })
     );
 
@@ -3831,4 +3832,306 @@ fn a_claim_after_a_found_nothing_report_keeps_the_kind_open() {
     });
 
     assert_eq!(kinds(&actions), vec![Kind::Work]);
+}
+
+#[test]
+fn a_child_that_finds_nothing_doubles_the_probe_interval_on_its_exit_without_a_new_probe() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)));
+    core.handle(Event::ChildFoundNothing {
+        child: first[0],
+        at: secs(10),
+    });
+
+    let actions = core.handle(Event::ChildEnded {
+        child: first[0],
+        at: secs(10),
+    });
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.probe_interval, Some(secs(120)));
+    assert_eq!(status.next_probe, Some(secs(61)));
+    assert!(!actions.iter().any(|a| matches!(
+        a,
+        Action::SetTimer {
+            timer: Timer::Probe(_),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn an_empty_reading_after_a_found_nothing_exit_doubles_the_interval_again() {
+    let mut core = core_with_work_spent();
+
+    core.handle(reading("alpha", secs(70), 0));
+
+    assert_eq!(
+        core.status("alpha").unwrap().probe_interval,
+        Some(secs(240))
+    );
+}
+
+#[test]
+fn a_plain_exit_still_returns_the_probe_interval_to_the_base() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 1)));
+    core.handle(Event::ChildEnded {
+        child: first[0],
+        at: secs(10),
+    });
+    core.handle(reading("alpha", secs(70), 0));
+
+    assert_eq!(core.status("alpha").unwrap().probe_interval, Some(secs(60)));
+}
+
+#[test]
+fn found_nothing_exits_in_a_row_are_counted_and_a_claim_resets_the_count() {
+    let empty_exits = |core: &Core| core.status("alpha").unwrap().empty_exits;
+    let mut core = core_with_work_spent();
+    assert_eq!(empty_exits(&core), 1);
+
+    let again = started(&core.handle(reading("alpha", secs(70), 2)));
+    core.handle(Event::ChildFoundNothing {
+        child: again[0],
+        at: secs(80),
+    });
+    core.handle(Event::ChildEnded {
+        child: again[0],
+        at: secs(80),
+    });
+    assert_eq!(empty_exits(&core), 2);
+
+    let third = started(&core.handle(reading("alpha", secs(130), 2)));
+    core.handle(Event::ChildClaimed {
+        child: third[0],
+        at: secs(131),
+    });
+    assert_eq!(empty_exits(&core), 0);
+}
+
+#[test]
+fn a_recover_child_that_finds_nothing_leaves_the_count_unchanged_and_its_claim_does_not_reset_it() {
+    let empty_exits = |core: &Core| core.status("alpha").unwrap().empty_exits;
+    let mut core = core_with_work_spent();
+    let demand = Demand {
+        recover: 1,
+        research: 0,
+        work: 0,
+    };
+    let recover = started(&core.handle(reading_of("alpha", secs(70), demand.clone())));
+    core.handle(Event::ChildFoundNothing {
+        child: recover[0],
+        at: secs(80),
+    });
+    core.handle(Event::ChildEnded {
+        child: recover[0],
+        at: secs(80),
+    });
+    assert_eq!(empty_exits(&core), 1);
+
+    let recover = started(&core.handle(reading_of("alpha", secs(130), demand)));
+    core.handle(Event::ChildClaimed {
+        child: recover[0],
+        at: secs(131),
+    });
+    assert_eq!(empty_exits(&core), 1);
+}
+
+#[test]
+fn a_claim_stamped_after_its_childs_exit_does_not_reset_the_count() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)));
+    core.handle(Event::ChildFoundNothing {
+        child: first[0],
+        at: secs(10),
+    });
+    core.handle(Event::ChildEnded {
+        child: first[0],
+        at: secs(10),
+    });
+
+    core.handle(Event::ChildClaimed {
+        child: first[0],
+        at: secs(11),
+    });
+
+    assert_eq!(core.status("alpha").unwrap().empty_exits, 1);
+}
+
+#[test]
+fn a_claim_stamped_before_a_later_found_nothing_exit_does_not_reset_the_count() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let earlier = started(&core.handle(reading("alpha", secs(1), 3)));
+    let later = started(&core.handle(Event::ChildEnded {
+        child: earlier[0],
+        at: secs(10),
+    }));
+    core.handle(Event::ChildFoundNothing {
+        child: later[0],
+        at: secs(20),
+    });
+    core.handle(Event::ChildEnded {
+        child: later[0],
+        at: secs(20),
+    });
+    assert_eq!(core.status("alpha").unwrap().empty_exits, 1);
+
+    core.handle(Event::ChildClaimed {
+        child: earlier[0],
+        at: secs(5),
+    });
+
+    assert_eq!(core.status("alpha").unwrap().empty_exits, 1);
+}
+
+#[test]
+fn a_late_claim_between_two_found_nothing_exits_leaves_only_the_later_one_counted() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let a = started(&core.handle(reading("alpha", secs(1), 3)));
+    core.handle(Event::ChildFoundNothing {
+        child: a[0],
+        at: secs(10),
+    });
+    core.handle(Event::ChildEnded {
+        child: a[0],
+        at: secs(10),
+    });
+    let b = started(&core.handle(reading("alpha", secs(11), 3)));
+    core.handle(Event::ChildFoundNothing {
+        child: b[0],
+        at: secs(20),
+    });
+    core.handle(Event::ChildEnded {
+        child: b[0],
+        at: secs(20),
+    });
+    let y = started(&core.handle(reading("alpha", secs(21), 3)));
+    assert_eq!(core.status("alpha").unwrap().empty_exits, 2);
+
+    core.handle(Event::ChildClaimed {
+        child: y[0],
+        at: secs(15),
+    });
+
+    assert_eq!(core.status("alpha").unwrap().empty_exits, 1);
+}
+
+#[test]
+fn a_found_nothing_exit_stamped_before_a_claim_already_seen_is_not_counted() {
+    let (mut core, _) = Core::new(config(3, vec![project("alpha")]), secs(0));
+    let a = started(&core.handle(reading("alpha", secs(1), 3)));
+    let b = started(&core.handle(Event::TimerFired {
+        timer: Timer::Turn(a[0]),
+        at: secs(2),
+    }));
+    core.handle(Event::ChildClaimed {
+        child: a[0],
+        at: secs(30),
+    });
+
+    core.handle(Event::ChildFoundNothing {
+        child: b[0],
+        at: secs(25),
+    });
+    core.handle(Event::ChildEnded {
+        child: b[0],
+        at: secs(25),
+    });
+
+    assert_eq!(core.status("alpha").unwrap().empty_exits, 0);
+}
+
+#[test]
+fn a_found_nothing_exit_leaves_a_failing_projects_probe_interval_alone() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)));
+    core.handle(failed_probe("alpha", secs(61)));
+    let interval = core.status("alpha").unwrap().probe_interval;
+    core.handle(Event::ChildFoundNothing {
+        child: first[0],
+        at: secs(70),
+    });
+
+    core.handle(Event::ChildEnded {
+        child: first[0],
+        at: secs(70),
+    });
+
+    let status = core.status("alpha").unwrap();
+    assert!(status.probe_failing);
+    assert_eq!(status.probe_interval, interval);
+}
+
+#[test]
+fn a_found_nothing_report_for_a_child_that_claimed_does_not_spend_its_kind() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)));
+    core.handle(Event::ChildClaimed {
+        child: first[0],
+        at: secs(5),
+    });
+    core.handle(Event::ChildFoundNothing {
+        child: first[0],
+        at: secs(10),
+    });
+
+    let actions = core.handle(Event::ChildEnded {
+        child: first[0],
+        at: secs(10),
+    });
+
+    assert_eq!(kinds(&actions), vec![Kind::Work]);
+    assert_eq!(core.status("alpha").unwrap().empty_exits, 0);
+}
+
+#[test]
+fn a_probe_taken_at_the_exit_time_does_not_allow_work_children() {
+    let mut core = core_with_work_spent();
+
+    let actions = core.handle(reading_seen(
+        "alpha",
+        secs(12),
+        secs(10),
+        Demand {
+            recover: 0,
+            research: 0,
+            work: 2,
+        },
+    ));
+
+    assert_eq!(started(&actions), vec![]);
+}
+
+#[test]
+fn found_nothing_exits_double_the_probe_interval_only_up_to_the_ceiling() {
+    let (mut core, _) = Core::new(config(5, vec![project("alpha")]), secs(0));
+    let mut children = started(&core.handle(reading("alpha", secs(1), 5)));
+    while children.len() < 5 {
+        let last = *children.last().unwrap();
+        children.extend(started(&core.handle(Event::TimerFired {
+            timer: Timer::Turn(last),
+            at: secs(2),
+        })));
+    }
+    for child in &children {
+        core.handle(Event::ChildFoundNothing {
+            child: *child,
+            at: secs(10),
+        });
+    }
+
+    let mut intervals = Vec::new();
+    for child in children {
+        core.handle(Event::ChildEnded {
+            child,
+            at: secs(10),
+        });
+        intervals.push(core.status("alpha").unwrap().probe_interval);
+    }
+
+    assert_eq!(
+        intervals,
+        [120, 240, 480, 600, 600].map(|n| Some(secs(n))).to_vec()
+    );
 }

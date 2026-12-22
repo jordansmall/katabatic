@@ -131,6 +131,9 @@ pub struct ProjectStatus {
     pub probe_interval: Option<Duration>,
     /// The latest probe failed. The Project is not Held for it.
     pub probe_failing: bool,
+    /// Found-nothing exits in a row with no claim by the Project's Children
+    /// between, leaving recover Children out.
+    pub empty_exits: u32,
 }
 
 pub enum Event {
@@ -293,6 +296,12 @@ struct ProjectState {
 }
 
 impl ProjectState {
+    fn ceiling(&self, host: Duration, base: Duration) -> Duration {
+        self.idle_ceiling
+            .map_or(host, |own| own.max(host))
+            .max(base)
+    }
+
     /// Returns the new due time when a probe set further off than `at + base`
     /// is pulled in; the core cannot cancel the older timer, which then fires
     /// to no effect.
@@ -322,6 +331,13 @@ struct Child {
     found_nothing: bool,
 }
 
+/// See `Core::empty_exits`.
+#[derive(Default)]
+struct EmptyRuns {
+    exits: Vec<Duration>,
+    latest_claim: Option<Duration>,
+}
+
 pub struct Core {
     base_interval: Duration,
     idle_ceiling: Duration,
@@ -336,6 +352,11 @@ pub struct Core {
     /// Per Project, when it last started a Child. Survives disabling, like `holds`;
     /// kept here, not read off the Children, because a reading prunes ended ones.
     last_starts: BTreeMap<String, Duration>,
+    /// Per Project, the counted found-nothing exits and the latest claim seen, recover
+    /// Children left out. Events may arrive out of stamp order, so a claim drops only the
+    /// exits stamped at or before it, and an exit stamped at or before a seen claim is
+    /// not counted. Survives disabling, like `last_starts`.
+    empty_exits: BTreeMap<String, EmptyRuns>,
     /// Kept apart from `projects` for the same reason as `holds`.
     foreign: BTreeMap<String, BTreeSet<ForeignClaim>>,
     /// How each current Foreign claim Hold began; has an entry exactly when `foreign` does.
@@ -363,6 +384,7 @@ impl Core {
             projects: BTreeMap::new(),
             holds: BTreeMap::new(),
             last_starts: BTreeMap::new(),
+            empty_exits: BTreeMap::new(),
             foreign: BTreeMap::new(),
             foreign_history: BTreeMap::new(),
             stamps: BTreeMap::new(),
@@ -451,10 +473,7 @@ impl Core {
                 if seen < state.read_at {
                     return Vec::new();
                 }
-                let ceiling = state
-                    .idle_ceiling
-                    .map_or(self.idle_ceiling, |own| own.max(self.idle_ceiling))
-                    .max(self.base_interval);
+                let ceiling = state.ceiling(self.idle_ceiling, self.base_interval);
                 if state.failing {
                     state.failing = false;
                     state.interval = self.base_interval;
@@ -602,6 +621,11 @@ impl Core {
                     if c.ended_at.is_none_or(|ended| at <= ended) {
                         c.claimed_at.get_or_insert(at);
                         c.found_nothing = false;
+                        if c.kind != Kind::Recover {
+                            let runs = self.empty_exits.entry(c.project.clone()).or_default();
+                            runs.exits.retain(|exit| *exit > at);
+                            runs.latest_claim = runs.latest_claim.max(Some(at));
+                        }
                     }
                 }
                 self.fill_all(at)
@@ -640,13 +664,30 @@ impl Core {
                 let project = c.project.clone();
                 let spent_kind =
                     (first_end && std::mem::take(&mut c.found_nothing)).then_some(c.kind);
+                if spent_kind.is_some_and(|kind| kind != Kind::Recover) {
+                    let runs = self.empty_exits.entry(project.clone()).or_default();
+                    if runs.latest_claim.is_none_or(|claim| at > claim) {
+                        runs.exits.push(at);
+                    }
+                }
                 if let Some((kind, state)) = spent_kind.zip(self.projects.get_mut(&project)) {
                     state.spent.insert(kind, at);
                 }
                 if self.starting == Some(child) {
                     self.starting = None;
                 }
-                let mut actions = if first_end {
+                let mut actions = if spent_kind.is_some() {
+                    // Counts as an empty reading, but the probe already set
+                    // stays due.
+                    if let Some(state) = self.projects.get_mut(&project)
+                        && !state.failing
+                    {
+                        let ceiling = state.ceiling(self.idle_ceiling, self.base_interval);
+                        state.interval = state.interval.saturating_mul(2).min(ceiling);
+                        state.growing = true;
+                    }
+                    Vec::new()
+                } else if first_end {
                     self.reset_interval(&project, at)
                 } else {
                     Vec::new()
@@ -771,6 +812,9 @@ impl Core {
             next_probe: state.and_then(|s| s.next_probe),
             probe_interval: state.map(|s| s.interval),
             probe_failing: state.is_some_and(|s| s.failing),
+            empty_exits: self.empty_exits.get(project).map_or(0, |runs| {
+                u32::try_from(runs.exits.len()).unwrap_or(u32::MAX)
+            }),
         })
     }
 
