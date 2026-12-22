@@ -1401,3 +1401,20 @@ fn no_line_printed_while_probing_claiming_and_ending_holds_a_credential_value() 
     assert!(!out.contains(SECRET), "{out:?}");
     assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
 }
+
+#[test]
+fn an_untraced_work_issue_in_a_reading_holds_the_project_on_a_foreign_claim() {
+    let record = r#"{"v":1,"kinds":{"work":{"ready":0,"in_progress":{"unmarked":["8"],"marked_locked":[],"marked_free":[]}},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n") })),
+        ..Build::default()
+    }
+    .start("foreign-claim");
+
+    let out = run.wait_for_output("held ");
+    assert!(
+        out.lines()
+            .any(|l| l == "held project=demo cause=foreign-claim issues=work:8"),
+        "{out:?}"
+    );
+}

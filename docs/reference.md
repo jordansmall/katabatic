@@ -482,7 +482,8 @@ any, holds the starting turn.
 - A `Reading` carries `in_progress`, one `InProgress` per issue-backed kind
   (a missing kind has none): `untraced` (no Local trace), `live` (a Local
   trace and a live launcher) and `stranded` (a Local trace and no launcher),
-  each a plain list of issue ids. The program's edge passes none until #62.
+  each a plain list of issue ids. The program's edge passes each probe's
+  lists unchanged.
 - A Foreign claim is an untraced issue of any kind. The core Holds the Project
   for the cause `foreign-claim` itself, with no `Held` event: a reading with
   at least one untraced issue makes it, a reading with none ends it. It
