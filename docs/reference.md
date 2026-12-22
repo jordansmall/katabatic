@@ -454,8 +454,9 @@ when nothing was started (the Project is Held).
   sleep. Spindrift's own reference says a run killed mid-wait sends that `box`
   before it stops. Confirmed by reading the pinned spindrift source, not by
   running a launcher.
-- The scheduling core ignores `WaitBegan` and `WaitEnded`: nothing Holds the
-  Model account for a wait yet.
+- The edge passes `WaitBegan` and `WaitEnded` to the scheduling core whether or
+  not the Child has claimed, so a wait before the claim still limits its Model
+  account; only a claimed Child's wait is written as an event.
 - A Pass log the launcher reports relative to the state directory, its working
   directory, is joined to the state directory and republished; an absolute path
   is kept as it is, and `..` is not confined.
@@ -547,8 +548,7 @@ crosses a Handoff (`Crossing.waiting`, read as false when absent) carry it, so
 a taken-up Child still sends `WaitEnded`, and a handed Child's
 `Handed.waiting` is passed from it.
 
-Not built yet (later tickets): when Katabatic decides to stop a Child, and the
-core acting on a wait (Holding the Model account).
+Not built yet (later tickets): when Katabatic decides to stop a Child.
 
 ## A Box build
 
@@ -1072,7 +1072,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   with no trial step first.
 - Other Projects are unaffected and are started for as usual.
 - The status lists each cause in `held` (the Foreign claim as `foreign-claim`,
-  the Box as `box`), and none once all have ended.
+  the Box as `box`, the Model account as `model-account`), and none once all
+  have ended.
 - No command releases a Project from Held; only `HoldEnded` does.
 - Holds are not persisted: they start empty at every start of Katabatic. A
   hold an edge reported is kept while its Project is disabled and applies
@@ -1148,6 +1149,41 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   and `output`, whatever its result; `None` before one ends) and
   `next_box_build` (when the next build falls due, after a pass as well as a
   failure; `None` only while one runs).
+
+#### The Model account Hold
+
+- Each Project has one Model account: its `model_account`, absent meaning the
+  host's, which every Project naming none shares. The name is a label.
+- A Model account is limited while at least one running Child of a Project on
+  it is Waiting out a limit (`Event::WaitingOutALimit { child, at, reset }`).
+  Every Project on it is then Held for `model-account`
+  (`MODEL_ACCOUNT_CAUSE`): nothing of any kind starts, recover and Trial Child
+  included. Probes and sweeps continue, running Children finish, and a Backing
+  off wait keeps running.
+- A Child's account is the one its Project had when it started, kept in its
+  record across a Handoff: a Child handed to a new core keeps it even if the
+  new description moves or removes its Project, and is Waiting out a limit
+  from the start, so that account does not look released because Katabatic
+  was replaced.
+- The account is released at once, with no trial step, when the last waiting
+  Child stops waiting (`Event::WaitingOutALimitEnded`: it runs its Box again)
+  or exits.
+- A waiting Child keeps its Slot and issue, and counts against the Pool, its
+  Project's share and its Cap.
+- The core never ends a wait and never reads the reset; it is carried for the
+  status only.
+- A waiting Child handed to a new core limits its account from the start, and
+  `Core::new` asks for the limited record.
+- The core writes one `ModelAccountLimited` record when an account becomes
+  limited and one `ModelAccountReleased` when it is released, however many
+  Children wait, ahead of any start it unblocks.
+- After a Handoff the new Katabatic records `model-account-limited` again for a
+  limit still in force, so the event log can show two limited events for one
+  ongoing limit.
+- A second report that a Child began waiting out a limit, for a Child already
+  waiting, is ignored, including any new reset time it carries.
+- The status lists `model-account` in `held` for every Project on the account,
+  and each Project's own waiting Children, with their reset, in `waiting`.
 
 #### Foreign claims
 
@@ -1359,8 +1395,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   Box-started record or its exit ends it as for any Child. The new program
   writes `waiting-out-a-limit-ended` when a crossed Child's wait ends, and no
   `waiting-out-a-limit` again for that wait; a leftover after a start without a
-  Handoff is always handed as not waiting. Nothing yet acts on a crossed
-  wait; see Not yet built (#101). Nothing else crosses: failure
+  Handoff is always handed as not waiting. A crossed wait limits
+  its Model account as any wait does, with no reset shown. Nothing else crosses: failure
   counts, Backing off, Holds and probe intervals all begin fresh, and a
   Project's first probe is spread as at any start.
 
@@ -1368,14 +1404,14 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 
 - The core's state is rebuilt at every start; nothing of it is persisted. The
   edge's Child records (see "Child records") are the only state read back.
-- A handed Child's `waiting` is taken in but nothing acts on it until the
-  limited Model account Hold is built.
+- A handed Child's `waiting` is taken in and limits its Project's Model account
+  as any wait does; the reset it reported is not handed, so it shows none.
 - A Project's declared Weight, Cap, Model account, Awake windows (the host's
   or a Project's) and idle ceiling are checked at build and carried in the
-  description and the reader, and nothing more. The core honours a Weight, a
-  Cap and an idle ceiling, but the edge still gives every Project a Weight of
-  1, no Cap and no idle ceiling of its own, and has no Model account or Awake
-  window to give.
+  description and the reader. The core honours a Weight, a Cap and an idle
+  ceiling, but the edge still gives every Project a Weight of 1, no Cap and no
+  idle ceiling of its own, and has no Awake window to give. It does give the
+  core each Project's Model account.
 - Nothing damps the share across Projects: it follows running Children at
   once.
 - A credentials-Held Project and a probe that would not spawn are asked again
@@ -2033,6 +2069,8 @@ program skips a leading `--description <path>` before these three forms.
 | `held` | `project`, `cause` (`credentials`), `need`, `files` | a Project is Held for credentials |
 | `held` | `project`, `cause` (`foreign-claim`), `issues`, `history`, `stampedAt`? | a Project is Held for a Foreign claim |
 | `held` | `project`, `cause` (`box`) | a Project is Held for its Box; internal until the Published surfaces spec |
+| `model-account-limited` | `account`? | a Child began Waiting out a limit of this Model account, which had none waiting before; `account` is the name the description gives, absent for the host's own; every Project on it is Held, and the status lists the cause `model-account` |
+| `model-account-released` | `account`? | the last Child waiting out a limit of this Model account stopped waiting or ended; its Projects are no longer Held for it |
 | `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`, `box`), `issues`?, `output`? | a Hold ended; `issues` is sent for a Foreign claim only, `output` for a Box only |
 | `box-built` | `project`, `result` (`passed`, `failed`, `timed-out`), `output` | a Box build ended, or could not be started (`failed`, empty `output`); internal until the Published surfaces spec |
 | `foreign-claims-changed` | `project`, `issues` | the Foreign claims changed while the Project stays Held for them |
@@ -2183,7 +2221,7 @@ made absolute when the program starts, as for the Events file.
 | ------ | ------ |
 | `katabatic` | `spindriftVersion`; `configurationRevision`, `null` for a dirty build; `build`, the build this program runs from; `applied`, `{build, at}`, the build the Applied-build link named when the program last read it and when the link first named it (its own modification time, unchanged when Nix re-creates the link with the same target); `replacement`, `null` or `{state}` with `state` `waiting` (waiting to replace itself), `waiting-for-turn` (the same, with a Child holding the starting turn) or `failed` (the build `applied` names could not be started, `why` says why; it stays until the link names another build); `logRemoval`, `null` while log removal is disabled, else `{days}`, the configured `logRemoval.days` |
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
-| `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`; sorted by `child` |
+| `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`, `waiting` (`null`, or `{reset}` while the Child waits out a limit, `reset` being the time it reported, as reported and unchecked, or `null` when it reported none); sorted by `child` |
 | `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
 | `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
@@ -2617,8 +2655,10 @@ of each running Child, for a later Katabatic to find.
   `work`), the Slot, the Applied build, the launcher's process id and the
   start time the operating system reports for it, the start time (seconds
   since the Unix epoch), whether the claim is made and the issue, the Child
-  log, the Pin, the spindrift version and the Configuration revision (absent
-  for a dirty tree).
+  log, the Pin, the spindrift version, the Model account it started under
+  (written as `null` for the host's; a record with no such field, written
+  before it existed, also reads as the host's) and the
+  Configuration revision (absent for a dirty tree).
 - While the Child is handed across a Handoff, the record also holds what the
   new program needs to take it up (see The Applied build): who handed it over,
   its report pipe's descriptor, the unread part of a report record, and the
