@@ -2523,6 +2523,7 @@ in
         check '.projects.demo.settings.REPO_SLUG == "example/demo"'
         check '.projects.demo.settings.ISSUE_TRACKER == "github"'
         check '.projects.demo.issueTracker == {name: "github", scope: "example/demo", route: ""}'
+        check '.projects.demo.hasPullRequests == true'
         # The default claude Driver's one rule, alternatives kept together, then
         # the backend the harness uses as tracker and forge (GitHub). Forgejo is
         # registered but unused, so its credential is not needed.
@@ -2765,6 +2766,33 @@ in
         check $routed '.projects.demo.issueTracker == {name: "github", scope: "example/demo", route: "label=orders-api"}'
         check $onJira '.projects.demo.issueTracker == {name: "jira", scope: "ENG", route: "component=billing,label=orders-api"}'
         check $onConnector '.projects.demo.issueTracker == {name: "fixturetracker", scope: "example/demo", route: ""}'
+        touch $out
+      '';
+
+  # Whether a Project's Code Forge has pull requests is spindrift's own fact
+  # for the forge it runs: GitHub has them, a bare git remote does not.
+  code-forge-pull-requests =
+    let
+      onGithub = configurationOf (mkDemo { });
+      onGit = configurationOf (mkDemoWith [ ] { forge.backend = "git"; });
+      onConnector = configurationOf (
+        mkDemoWith (
+          with import ./fixtures/connectors.nix {
+            inherit spindrift;
+            inherit (pkgs) lib;
+          }; [ forge ]) { forge.backend = "fixtureforge"; }
+      );
+    in
+    pkgs.runCommand "code-forge-pull-requests"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit onGithub onGit onConnector;
+      }
+      ''
+        check() { jq -e "$2" "$1/description.json" >/dev/null || { echo "description.json: expected $2" >&2; cat "$1/description.json" >&2; exit 1; }; }
+        check $onGithub '.projects.demo.hasPullRequests == true'
+        check $onGit '.projects.demo.hasPullRequests == false'
+        check $onConnector '.projects.demo.hasPullRequests == true'
         touch $out
       '';
 

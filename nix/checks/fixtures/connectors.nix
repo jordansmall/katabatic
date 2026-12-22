@@ -66,4 +66,38 @@ in
       };
     };
   };
+
+  # A third-party Code Forge row: no first-party row owns its name, so the
+  # description must still say whether it has pull requests.
+  forge = {
+    name = "fixtureforge";
+    module = stubWasm;
+    routes = [
+      {
+        method = "GET";
+        host = "fixtureforge.invalid";
+        path = "/api/v1/repos/{repo}";
+      }
+    ];
+    axes = [ "forge" ];
+    displayName = "Fixture forge";
+    gitRemote = "https://fixtureforge.invalid";
+    fragments = {
+      name = "fixtureforge";
+      dir = ./forge-fragments;
+      shipped = {
+        "fix-ci-read.md" = [ "fixtureforge" ];
+      };
+    };
+    knobs = {
+      fixtureforgeToken = {
+        env = "FIXTUREFORGE_TOKEN";
+        group = "dispatch";
+        secret = true;
+        doc = "API token of the fixture forge Connector's backend row";
+        flakeOption = false;
+        boxEnv = false;
+      };
+    };
+  };
 }
