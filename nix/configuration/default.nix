@@ -153,6 +153,7 @@ let
   # first-party row owns (a Connector's tracker) has no row, as in mkHarness.
   trackerScope = import "${spindrift}/lib/tracker-scope.nix" { inherit lib; };
   backends = import "${spindrift}/lib/backends/default.nix";
+  connectorNames = import "${spindrift}/lib/connector-names.nix";
 
   issueTrackerOf =
     settings:
@@ -169,6 +170,18 @@ let
       };
       route = settings.ISSUE_ROUTE;
     };
+
+  # Whether the Code Forge has pull requests, as spindrift's own
+  # outboxRelayCapable (not relayCapable: git relays bundles but has none). A
+  # name with no first-party row is a Connector forge, which mkHarness has
+  # already accepted and gives core's one descriptor, as mkHarness does.
+  hasPullRequestsOf =
+    settings:
+    let
+      name = settings.CODE_FORGE;
+      row = lib.findFirst (r: r.name == name) (connectorNames.thirdPartyForgeRow name) backends;
+    in
+    row.outboxRelayCapable or false;
 
   # The instance a scope is read on (a Jira site, a Forgejo host), from
   # whichever of the row's knobs name a base URL, as written (`raw`) and as
@@ -720,6 +733,7 @@ let
             credentials
             ;
           issueTracker = issueTrackerOf p.settings;
+          hasPullRequests = hasPullRequestsOf p.settings;
           inherit (p) runtime;
           inherit (config.projects.${name}) weight cap modelAccount;
           inherit (config.projects.${name}) awakeWindow;

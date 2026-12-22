@@ -6,5 +6,13 @@
     "credentialEnv": "FIXTURETRACKER_TOKEN",
     "baseEnv": "SPINDRIFT_FIXTURETRACKER_BASE_URL",
     "axes": ["tracker"]
+  },
+  "fixtureforge": {
+    "routes": [
+      { "method": "GET", "host": "fixtureforge.invalid", "path": "/api/v1/repos/{repo}" }
+    ],
+    "credentialEnv": "FIXTUREFORGE_TOKEN",
+    "gitRemote": "https://fixtureforge.invalid",
+    "axes": ["forge"]
   }
 }
