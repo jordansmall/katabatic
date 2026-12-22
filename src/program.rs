@@ -277,6 +277,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         idle_ceiling: settings.probe_idle_ceiling,
         backing_off_ceiling: settings.backing_off_ceiling,
         turn_bound: settings.child_turn_bound,
+        backing_off_threshold: u32::try_from(settings.backing_off_threshold).unwrap_or(u32::MAX),
         projects: description
             .projects
             .iter()
@@ -1183,7 +1184,8 @@ impl Edge {
             }
             Record::ForeignClaimHeld { .. }
             | Record::ForeignClaimsChanged { .. }
-            | Record::ForeignClaimEnded { .. } => {}
+            | Record::ForeignClaimEnded { .. }
+            | Record::BackingOff { .. } => {}
             Record::RecoverOutcome {
                 project,
                 issue,
