@@ -4002,9 +4002,11 @@ fn the_program_waits_for_a_sweep_still_running_when_it_is_asked_to_stop() {
     assert!(run.wait_for_exit(Duration::from_secs(10)).success());
 }
 
-/// Makes the one Child record under the State root unreadable to any build's reader without
-/// naming a field: every number in it becomes a string, and its `project` stays.
-fn make_the_record_unreadable(state_root: &Path) {
+/// Makes every Child record under the State root unreadable to any build's reader without naming
+/// a field: every number in it becomes a string, and its `project` stays. Returns how many.
+/// Holds only while Katabatic leaves a running Child's record alone after `child-claimed`; a later
+/// rewrite would undo the damage before Apply reads it.
+fn make_the_records_unreadable(state_root: &Path) -> usize {
     let dir = state_root.join("children");
     let files: Vec<PathBuf> = fs::read_dir(&dir)
         .unwrap()
@@ -4012,14 +4014,16 @@ fn make_the_record_unreadable(state_root: &Path) {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .collect();
-    assert_eq!(files.len(), 1, "{files:?}");
-    let mut record: Value = serde_json::from_slice(&fs::read(&files[0]).unwrap()).unwrap();
-    for field in record.as_object_mut().unwrap().values_mut() {
-        if field.is_number() {
-            *field = Value::String(field.to_string());
+    for file in &files {
+        let mut record: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        for field in record.as_object_mut().unwrap().values_mut() {
+            if field.is_number() {
+                *field = Value::String(field.to_string());
+            }
         }
+        fs::write(file, record.to_string()).unwrap();
     }
-    fs::write(&files[0], record.to_string()).unwrap();
+    files.len()
 }
 
 #[test]
@@ -4045,7 +4049,7 @@ fn apply_refuses_a_build_while_a_record_is_unreadable_naming_its_child_and_proje
     let claimed = run.wait_for_event("child-claimed");
     let child = claimed[0]["child"].to_string();
     let project = claimed[0]["project"].as_str().unwrap().to_owned();
-    make_the_record_unreadable(&state_root);
+    assert_eq!(make_the_records_unreadable(&state_root), 1);
     let next = Build::default().lay_down("unreadable-record-next");
 
     let output = apply_for_real(&state_root, &next);
@@ -4064,5 +4068,190 @@ fn apply_refuses_a_build_while_a_record_is_unreadable_naming_its_child_and_proje
     let log = run.log();
     assert_eq!(count(&log, "signal"), 0, "{log:?}");
     drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn apply_refuses_with_one_message_per_unreadable_record_each_naming_its_child_and_project() {
+    let applied = Build {
+        pool: 2,
+        work_demand: 1,
+        second_project: Some("other"),
+        ..Build::default()
+    }
+    .lay_down("two-unreadable-applied");
+    let _guard = AppliedBuild(applied.clone());
+    let state_root = scratch_dir("two-unreadable-state");
+    apply(&state_root, &applied);
+    let run = Build {
+        pool: 2,
+        work_demand: 1,
+        second_project: Some("other"),
+        state_root: Some(state_root.clone()),
+        applied: Some(applied.clone()),
+        ..Build::default()
+    }
+    .start("two-unreadable-run");
+    let mut claimed = Vec::new();
+    for project in ["demo", "other"] {
+        let events = run.wait_for_event_where("child-claimed", |e| e["project"] == project);
+        assert_eq!(events.len(), 1, "{events:?}");
+        claimed.push((events[0]["child"].to_string(), project));
+    }
+    assert_eq!(make_the_records_unreadable(&state_root), 2);
+    let next = Build::default().lay_down("two-unreadable-next");
+
+    let output = apply_for_real(&state_root, &next);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("cannot read the record of").count(),
+        2,
+        "{stderr}"
+    );
+    for (child, project) in claimed {
+        let lines: Vec<&str> = stderr
+            .lines()
+            .filter(|l| l.contains(&format!("Child {child} of Project {project} (")))
+            .collect();
+        assert_eq!(lines.len(), 1, "{stderr}");
+    }
+    assert_eq!(
+        fs::read_link(state_root.join(katabatic::state_root::APPLIED)).unwrap(),
+        applied
+    );
+    drop(run);
+    fs::remove_dir_all(next).unwrap();
+}
+
+/// Everything observable about each path under `root`, keyed by its path relative to the root:
+/// file type, permissions, mtime, bytes (or a symlink's target).
+fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+    use std::os::unix::fs::MetadataExt;
+    fn walk(root: &Path, dir: &Path, into: &mut std::collections::BTreeMap<PathBuf, String>) {
+        let meta = fs::symlink_metadata(dir).unwrap();
+        let kind = meta.file_type();
+        let content = if kind.is_symlink() {
+            format!("-> {}", fs::read_link(dir).unwrap().display())
+        } else if kind.is_file() {
+            format!("{:?}", fs::read(dir).unwrap())
+        } else {
+            String::new()
+        };
+        let relative = dir.strip_prefix(root).unwrap().to_path_buf();
+        into.insert(
+            relative,
+            format!(
+                "{kind:?} mode {:o} mtime {}.{:09} {content}",
+                meta.mode(),
+                meta.mtime(),
+                meta.mtime_nsec()
+            ),
+        );
+        if kind.is_dir() {
+            for entry in fs::read_dir(dir).unwrap() {
+                walk(root, &entry.unwrap().path(), into);
+            }
+        }
+    }
+    let mut paths = std::collections::BTreeMap::new();
+    walk(root, root, &mut paths);
+    paths
+}
+
+#[test]
+fn apply_with_katabatic_stopped_reads_a_left_record_refuses_when_it_cannot_and_changes_nothing() {
+    let (first, _pid) = leave_a_child_behind("stopped-unreadable", Signals::Ignored, 30);
+    let claimed = first.wait_for_event("child-claimed");
+    let child = claimed[0]["child"].to_string();
+    let project = claimed[0]["project"].as_str().unwrap().to_owned();
+    assert_eq!(make_the_records_unreadable(&first.state_root), 1);
+    let applied = fs::read_link(first.state_root.join(katabatic::state_root::APPLIED)).unwrap();
+    let next = Build::default().lay_down("stopped-unreadable-next");
+    let before = snapshot(&first.state_root);
+    assert!(
+        before.keys().any(|p| p.starts_with("children/")),
+        "{before:?}"
+    );
+
+    let output = apply_for_real(&first.state_root, &next);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("cannot read the record of").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("Child {child} of Project {project} (")),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_link(first.state_root.join(katabatic::state_root::APPLIED)).unwrap(),
+        applied
+    );
+    assert_eq!(snapshot(&first.state_root), before);
+    drop(first);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn apply_with_katabatic_stopped_refuses_when_the_records_cannot_be_listed_and_changes_nothing() {
+    let (first, _pid) = leave_a_child_behind("stopped-unlistable", Signals::Ignored, 30);
+    first.wait_for_event("child-claimed");
+    let applied = fs::read_link(first.state_root.join(katabatic::state_root::APPLIED)).unwrap();
+    let next = Build::default().lay_down("stopped-unlistable-next");
+    let children = first.state_root.join("children");
+    fs::rename(&children, first.state_root.join("children-moved")).unwrap();
+    fs::write(&children, "not a directory").unwrap();
+    let before = snapshot(&first.state_root);
+
+    let output = apply_for_real(&first.state_root, &next);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("cannot list the Child records").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(stderr.contains(&children.display().to_string()), "{stderr}");
+    assert_eq!(
+        fs::read_link(first.state_root.join(katabatic::state_root::APPLIED)).unwrap(),
+        applied
+    );
+    assert_eq!(snapshot(&first.state_root), before);
+    drop(first);
+    fs::remove_dir_all(next).unwrap();
+}
+
+#[test]
+fn apply_with_katabatic_stopped_and_a_readable_left_record_moves_the_link_and_nothing_else() {
+    let (first, _pid) = leave_a_child_behind("stopped-readable", Signals::Ignored, 30);
+    let next = Build::default().lay_down("stopped-readable-next");
+    let link = PathBuf::from(katabatic::state_root::APPLIED);
+    let mut before = snapshot(&first.state_root);
+    assert!(
+        before.keys().any(|p| p.starts_with("children/")),
+        "{before:?}"
+    );
+
+    let output = apply_for_real(&first.state_root, &next);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        fs::read_link(first.state_root.join(&link)).unwrap(),
+        next.canonicalize().unwrap()
+    );
+    let mut after = snapshot(&first.state_root);
+    // The link itself, and the State root's own mtime, which moving the link changes.
+    for paths in [&mut before, &mut after] {
+        paths.remove(&link);
+        paths.remove(Path::new(""));
+    }
+    assert_eq!(after, before);
+    drop(first);
     fs::remove_dir_all(next).unwrap();
 }
