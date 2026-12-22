@@ -267,25 +267,38 @@ let
                 }, which Katabatic's spindrift ${spindriftVersion} does not know.";
             rows = spindrift.lib.credentialNames args;
             mode = args.defaults.networkMode or envSchema.networkMode.default;
+            # Katabatic runs no spindrift local backend. `key` is the schema key
+            # in the export's defaults, present only when the Consumer sets it.
+            refuseLocal =
+              role: key: setting:
+              if (args.defaults.${key} or envSchema.${key}.default) == "local" then
+                fail "its Consumer flake names spindrift's local backend as its ${role} (${setting} = \"local\"), which Katabatic does not run; run spindrift from a checkout instead."
+              else
+                null;
+            localCheck = builtins.deepSeq [
+              (refuseLocal "Issue Tracker" "issueTracker" "issues.tracker")
+            ] null;
           in
           builtins.seq commit (
             builtins.seq seriesCheck (
               builtins.seq unknownCheck (
-                if !builtins.isString mode then
-                  fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
-                else
-                  builtins.seq args (
-                    builtins.deepSeq rows {
-                      inherit
-                        commit
-                        consumerVersion
-                        driver
-                        args
-                        rows
-                        mode
-                        ;
-                    }
-                  )
+                builtins.seq localCheck (
+                  if !builtins.isString mode then
+                    fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
+                  else
+                    builtins.seq args (
+                      builtins.deepSeq rows {
+                        inherit
+                          commit
+                          consumerVersion
+                          driver
+                          args
+                          rows
+                          mode
+                          ;
+                      }
+                    )
+                )
               )
             )
           )
