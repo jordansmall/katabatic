@@ -243,17 +243,33 @@ impl Drop for Run {
         let _ = fs::write(self.release_path(), "");
         // A stand-in that hangs ignores the release, so kill whatever the log shows still running.
         for name in ["log", "other-log"] {
-            let log = self.log_of(name);
-            for start in log.iter().filter(|l| l.starts_with("start ")) {
-                if !log.contains(&format!("exit {}", pid(start))) {
-                    let _ = Command::new("kill")
-                        .arg("-9")
-                        .arg(pid(start))
-                        .stderr(Stdio::null())
-                        .status();
-                }
-            }
+            kill_unexited(&self.log_of(name));
         }
+    }
+}
+
+fn kill_unexited(log: &[String]) {
+    for start in log.iter().filter(|l| l.starts_with("start ")) {
+        if !log.contains(&format!("exit {}", pid(start))) {
+            let _ = Command::new("kill")
+                .arg("-9")
+                .arg(pid(start))
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// A build laid down as the Applied one, which the program under test runs from, so `Run::drop`
+/// does not reach its stand-ins. Declare it before the `Run` so the program is killed first.
+struct AppliedBuild(PathBuf);
+
+impl Drop for AppliedBuild {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0.join("release"), "");
+        let log = fs::read_to_string(self.0.join("log")).unwrap_or_default();
+        kill_unexited(&log.lines().map(String::from).collect::<Vec<_>>());
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -321,6 +337,8 @@ struct Build {
     backing_off_threshold: Option<u64>,
     /// No build is Applied: the State root's link is left out.
     nothing_applied: bool,
+    /// The link names this build (laid down by `lay_down`) in place of the one being started.
+    applied: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -373,6 +391,7 @@ impl Default for Build {
             backing_off_ceiling: None,
             backing_off_threshold: None,
             nothing_applied: false,
+            applied: None,
         }
     }
 }
@@ -403,7 +422,8 @@ fn apply(state_root: &Path, build: &Path) {
 }
 
 impl Build {
-    fn start(&self, label: &str) -> Run {
+    /// Lays the build down in a fresh directory, wrapper included, without starting it.
+    fn lay_down(&self, label: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -622,6 +642,12 @@ impl Build {
         }
         let description_path = root.join("description.json");
         fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
+        write_wrapper(&root);
+        root
+    }
+
+    fn start(&self, label: &str) -> Run {
+        let root = self.lay_down(label);
 
         let state_root = self
             .state_root
@@ -633,10 +659,10 @@ impl Build {
             Stdio::from(fs::File::create(root.join("stdout")).unwrap())
         };
         let stderr = fs::File::create(root.join("stderr")).unwrap();
-        let wrapper = write_wrapper(&root);
+        let wrapper = root.join("bin").join("katabatic");
         // An empty State root is a setting the program must refuse; there is nowhere to link.
         if !self.nothing_applied && !state_root.as_os_str().is_empty() {
-            apply(&state_root, &root);
+            apply(&state_root, self.applied.as_ref().unwrap_or(&root));
         }
         let mut command = Command::new(wrapper);
         command
@@ -1996,6 +2022,147 @@ fn with_nothing_applied_it_exits_saying_a_build_must_be_applied_and_starts_no_la
     assert!(stderr.contains("must be Applied first"), "{stderr:?}");
     assert!(run.log().is_empty(), "{:?}", run.log());
     assert!(!run.state_root.join(katabatic::lock::FILE).exists());
+}
+
+#[test]
+fn started_from_a_build_that_is_not_applied_it_keeps_its_pid_and_runs_as_the_applied_build() {
+    let applied = Build {
+        pool: 1,
+        work_demand: 1,
+        ..Build::default()
+    }
+    .lay_down("applied-build");
+    let _guard = AppliedBuild(applied.clone());
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        applied: Some(applied.clone()),
+        ..Build::default()
+    }
+    .start("unapplied-build");
+
+    let applied_log = || -> Vec<String> {
+        fs::read_to_string(applied.join("log"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while count(&applied_log(), "start dispatch") == 0 {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    let pid = i32::try_from(run.program.id()).unwrap();
+    assert_eq!(katabatic::lock::holder(&run.state_root).unwrap(), Some(pid));
+    assert!(run.log().is_empty(), "{:?}", run.log());
+}
+
+#[test]
+fn with_an_applied_link_that_names_nothing_it_exits_saying_the_build_cannot_be_found() {
+    let scratch = std::env::temp_dir().join(format!(
+        "katabatic-program-dangling-link-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let state_root = scratch.join("state");
+    fs::create_dir_all(&state_root).unwrap();
+    symlink(
+        scratch.join("no-such-build"),
+        state_root.join(katabatic::state_root::APPLIED),
+    )
+    .unwrap();
+    let mut run = Build {
+        state_root: Some(state_root.clone()),
+        nothing_applied: true,
+        ..Build::default()
+    }
+    .start("dangling-link");
+
+    let status = run.program.wait().unwrap();
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    let stderr = run.stderr();
+    assert!(stderr.starts_with("katabatic: "), "{stderr:?}");
+    assert!(
+        stderr.contains("cannot find the Applied build"),
+        "{stderr:?}"
+    );
+    assert!(run.log().is_empty(), "{:?}", run.log());
+    assert!(!state_root.join(katabatic::lock::FILE).exists());
+    drop(run);
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+#[test]
+fn with_an_applied_build_that_has_no_executable_it_exits_saying_it_cannot_be_started() {
+    let applied = Build::default().lay_down("applied-without-executable");
+    fs::remove_file(applied.join("bin").join("katabatic")).unwrap();
+    let mut run = Build {
+        applied: Some(applied.clone()),
+        ..Build::default()
+    }
+    .start("unapplied-build-without-target");
+
+    let status = run.program.wait().unwrap();
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    let stderr = run.stderr();
+    assert!(stderr.starts_with("katabatic: "), "{stderr:?}");
+    assert!(
+        stderr.contains("cannot start the Applied build"),
+        "{stderr:?}"
+    );
+    assert!(run.log().is_empty(), "{:?}", run.log());
+    assert!(!run.state_root.join(katabatic::lock::FILE).exists());
+    drop(run);
+    fs::remove_dir_all(applied).unwrap();
+}
+
+#[test]
+fn a_relative_applied_link_is_taken_from_the_state_root_not_the_working_directory() {
+    let applied = Build {
+        pool: 1,
+        work_demand: 1,
+        ..Build::default()
+    }
+    .lay_down("relative-applied-build");
+    let _guard = AppliedBuild(applied.clone());
+    let state_root = std::env::temp_dir().join(format!(
+        "katabatic-program-relative-link-state-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&state_root).unwrap();
+    // The State root and the build are both directly in the temp directory, so one step up from
+    // the State root reaches the build, while from the test's working directory it reaches nothing.
+    let relative = Path::new("..").join(applied.file_name().unwrap());
+    assert_eq!(state_root.parent(), applied.parent());
+    symlink(&relative, state_root.join(katabatic::state_root::APPLIED)).unwrap();
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(state_root.clone()),
+        nothing_applied: true,
+        ..Build::default()
+    }
+    .start("relative-link-unapplied-build");
+
+    let applied_log = || -> Vec<String> {
+        fs::read_to_string(applied.join("log"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while count(&applied_log(), "start dispatch") == 0 {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    let pid = i32::try_from(run.program.id()).unwrap();
+    assert_eq!(katabatic::lock::holder(&state_root).unwrap(), Some(pid));
+    assert!(run.log().is_empty(), "{:?}", run.log());
+    drop(run);
+    fs::remove_dir_all(state_root).unwrap();
 }
 
 #[test]
