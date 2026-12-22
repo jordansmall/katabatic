@@ -316,7 +316,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
             })
             .collect(),
     };
-    let (mut core, first) = Core::new(config, origin.elapsed(), Box::new(Drawn::new()));
+    let (mut core, first) = Core::new(config, origin.elapsed(), Box::new(Drawn::new()), Vec::new());
     edge.carry_out(first);
     edge.write_status(&core);
     while let Ok(input) = receiver.recv() {

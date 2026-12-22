@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use katabatic::schedule::{
     Action, ChildId, Config, Core, Demand, Ending, Event, ForeignClaim, ForeignClaimHistory,
-    InProgress, Kind, ProjectConfig, ProjectStatus, Record, RecoverOutcome, Source, StateDirectory,
-    Timer,
+    Handed, InProgress, Kind, ProjectConfig, ProjectStatus, Record, RecoverOutcome, Source,
+    StateDirectory, Timer,
 };
 
 struct Fixed(u32);
@@ -24,7 +24,11 @@ fn core_drawing(
     at: Duration,
     source: impl Source + 'static,
 ) -> (Core, Vec<Action>) {
-    Core::new(config, at, Box::new(source))
+    Core::new(config, at, Box::new(source), Vec::new())
+}
+
+fn core_handed(config: Config, at: Duration, handed: Vec<Handed>) -> (Core, Vec<Action>) {
+    Core::new(config, at, Box::new(Fixed(0)), handed)
 }
 
 fn secs(n: u64) -> Duration {
@@ -5765,4 +5769,156 @@ fn after_stop_starting_probes_are_still_asked_for() {
             project: "alpha".to_string()
         }]
     );
+}
+
+fn handed(id: u64, project: &str, kind: Kind, slot: usize, claimed: bool) -> Handed {
+    Handed {
+        child: ChildId(id),
+        project: project.to_string(),
+        kind,
+        slot,
+        claimed,
+        waiting: false,
+    }
+}
+
+#[test]
+fn a_core_created_with_a_full_pool_of_handed_children_starts_nothing_until_one_exits() {
+    let (mut core, _) = core_handed(
+        config(2, vec![project("alpha")]),
+        secs(0),
+        vec![
+            handed(0, "alpha", Kind::Work, 0, true),
+            handed(1, "alpha", Kind::Work, 1, true),
+        ],
+    );
+
+    let full = core.handle(reading("alpha", secs(1), 4));
+    let freed = core.handle(Event::ChildEnded {
+        child: ChildId(0),
+        at: secs(2),
+    });
+
+    assert_eq!(started(&full), vec![]);
+    assert_eq!(starts(&freed), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_handed_childs_failure_is_counted_for_its_project_and_its_exit_frees_the_slot() {
+    let (mut core, _) = core_handed(
+        config(2, vec![project("alpha")]),
+        secs(0),
+        vec![handed(4, "alpha", Kind::Work, 1, true)],
+    );
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+
+    ends(&mut core, ChildId(4), Ending::Failed, secs(1));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.running, 0);
+    assert_eq!(status.failures, 1);
+}
+
+#[test]
+fn a_project_with_handed_children_is_behind_an_equal_project_with_none_when_a_slot_comes_free() {
+    let (mut core, _) = core_handed(
+        config(2, vec![project("alpha"), project("beta")]),
+        secs(0),
+        vec![
+            handed(0, "alpha", Kind::Work, 0, true),
+            handed(1, "alpha", Kind::Work, 1, true),
+        ],
+    );
+    core.handle(reading("alpha", secs(1), 4));
+    core.handle(reading("beta", secs(1), 4));
+
+    let freed = core.handle(Event::ChildEnded {
+        child: ChildId(0),
+        at: secs(2),
+    });
+
+    assert_eq!(starts(&freed), vec![("beta".to_string(), 0)]);
+}
+
+#[test]
+fn a_handed_research_child_prevents_a_second_research_child_for_its_project() {
+    let (mut core, _) = core_handed(
+        config(3, vec![project("alpha")]),
+        secs(0),
+        vec![handed(0, "alpha", Kind::Research, 0, true)],
+    );
+
+    let actions = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 0,
+            research: 2,
+            work: 1,
+        },
+    ));
+    core.handle(Event::ChildClaimed {
+        child: started(&actions)[0],
+        at: secs(1),
+    });
+    let research_only = core.handle(reading_of(
+        "alpha",
+        secs(2),
+        Demand {
+            recover: 0,
+            research: 2,
+            work: 0,
+        },
+    ));
+
+    assert_eq!(kinds(&actions), vec![Kind::Work]);
+    assert_eq!(kinds(&research_only), vec![]);
+}
+
+#[test]
+fn an_unclaimed_handed_child_counts_as_started_for_remaining_demand_and_holds_no_turn() {
+    let (mut core, _) = core_handed(
+        config(3, vec![project("alpha"), project("beta")]),
+        secs(0),
+        vec![handed(0, "alpha", Kind::Work, 0, false)],
+    );
+    assert_eq!(core.starting_turn(), None);
+
+    let covered = core.handle(reading_of("alpha", secs(1), work_demand(1)));
+    let other = core.handle(reading_of("beta", secs(1), work_demand(1)));
+
+    assert_eq!(started(&covered), vec![]);
+    assert_eq!(starts(&other), vec![("beta".to_string(), 1)]);
+}
+
+#[test]
+fn a_new_core_with_handed_children_begins_with_no_failures_no_backing_off_and_the_base_interval() {
+    let (mut core, _) = core_handed(
+        config(3, vec![project("alpha")]),
+        secs(0),
+        vec![handed(0, "alpha", Kind::Work, 0, true)],
+    );
+    core.handle(reading("alpha", secs(1), 0));
+
+    let status = core.status("alpha").unwrap();
+
+    assert_eq!(status.failures, 0);
+    assert!(!status.backing_off);
+    assert_eq!(status.probe_interval, Some(secs(60)));
+}
+
+#[test]
+fn a_child_started_after_a_handover_does_not_reuse_a_handed_id() {
+    let (mut core, _) = core_handed(
+        config(4, vec![project("alpha")]),
+        secs(0),
+        vec![
+            handed(7, "alpha", Kind::Work, 0, true),
+            handed(3, "alpha", Kind::Work, 1, true),
+        ],
+    );
+
+    let new = started(&core.handle(reading("alpha", secs(1), 4)))[0];
+
+    assert!(new > ChildId(7));
 }

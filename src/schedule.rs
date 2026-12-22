@@ -443,6 +443,21 @@ fn from_nanos(nanos: u128) -> Duration {
     Duration::new(secs, (nanos % 1_000_000_000) as u32)
 }
 
+/// A Child already running, handed over by the Katabatic this core replaces.
+/// `child` is the id the old core gave it: the edge reports its claim and end by it.
+/// `waiting` is whether it is Waiting out a limit; nothing acts on it until the
+/// limited Model account Hold is built.
+/// The caller gives each Handed Child its own `child` and its own `slot`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handed {
+    pub child: ChildId,
+    pub project: String,
+    pub kind: Kind,
+    pub slot: usize,
+    pub claimed: bool,
+    pub waiting: bool,
+}
+
 pub struct Core {
     source: Box<dyn Source>,
     base_interval: Duration,
@@ -487,7 +502,12 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(config: Config, at: Duration, source: Box<dyn Source>) -> (Core, Vec<Action>) {
+    pub fn new(
+        config: Config,
+        at: Duration,
+        source: Box<dyn Source>,
+        handed: Vec<Handed>,
+    ) -> (Core, Vec<Action>) {
         let mut core = Core {
             source,
             base_interval: config.base_interval,
@@ -512,6 +532,38 @@ impl Core {
             starting: None,
             stopping: false,
         };
+        debug_assert!(
+            handed.iter().enumerate().all(|(i, h)| handed[..i]
+                .iter()
+                .all(|e| e.child != h.child && e.slot != h.slot)),
+            "handed Children share an id or a Slot"
+        );
+        // Handed ids stay in use, so new ones start past them.
+        core.next_child = handed
+            .iter()
+            .map(|h| {
+                h.child
+                    .0
+                    .checked_add(1)
+                    .expect("handed id leaves room for new ones")
+            })
+            .max()
+            .unwrap_or(0);
+        core.children = handed
+            .into_iter()
+            .map(|h| Child {
+                id: h.child,
+                project: h.project,
+                kind: h.kind,
+                slot: h.slot,
+                started_at: at,
+                claimed_at: h.claimed.then_some(at),
+                ended_at: None,
+                found_nothing: false,
+                ending: None,
+                expired: false,
+            })
+            .collect();
         let probes = core.enable(&config.projects, at);
         (core, probes)
     }
