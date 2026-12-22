@@ -2118,6 +2118,7 @@ impl Edge {
                     })
                 })
                 .collect(),
+            leftovers: Vec::new(),
             projects: self
                 .project_names
                 .iter()
@@ -2131,6 +2132,7 @@ impl Edge {
                         probe_failed: self.failing.contains(name),
                         sweep_failing: core.status(name).is_some_and(|s| s.sweep_failing),
                         running: running as u64,
+                        older_build_children: Vec::new(),
                         demand: self.demand_readings(name),
                         external_blockers: self.blockers.get(name).cloned().unwrap_or_default(),
                         held_on_route: self.held_on_route.get(name).copied().unwrap_or(0),
