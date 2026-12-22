@@ -110,6 +110,10 @@ pub const FOREIGN_CLAIM_CAUSE: &str = "foreign-claim";
 /// The hold cause for a Project whose Box is not yet made ready; the core raises it itself.
 pub const BOX_CAUSE: &str = "box";
 
+/// The hold cause for a Project whose Model account has a Child waiting out a limit; the core
+/// raises it itself.
+pub const MODEL_ACCOUNT_CAUSE: &str = "model-account";
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ForeignClaim {
     pub issue: String,
@@ -190,6 +194,14 @@ pub enum Timer {
     RuntimeCheck(String),
 }
 
+/// A Child waiting out a limit of its Model account. `reset` is the time it reported, for
+/// display only: nothing compares it with a clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingChild {
+    pub child: ChildId,
+    pub reset: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectStatus {
     pub running: usize,
@@ -226,6 +238,8 @@ pub struct ProjectStatus {
     pub last_box_build: Option<BoxBuild>,
     /// When the next Box build falls due; `None` while a build runs.
     pub next_box_build: Option<Duration>,
+    /// The Project's running Children waiting out a limit, in start order.
+    pub waiting: Vec<WaitingChild>,
 }
 
 pub enum Event {
@@ -422,6 +436,15 @@ pub enum Record {
         project: String,
         matched: Vec<Matched>,
     },
+    /// A Child began waiting out a limit of this Model account, which had none waiting before;
+    /// `None` is the host's. Every Project on it is Held.
+    ModelAccountLimited {
+        account: Option<String>,
+    },
+    /// The last Child waiting out a limit of this Model account stopped waiting or ended.
+    ModelAccountReleased {
+        account: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -601,8 +624,7 @@ fn from_nanos(nanos: u128) -> Duration {
 
 /// A Child already running, handed over by the Katabatic this core replaces.
 /// `child` is the id the old core gave it: the edge reports its claim and end by it.
-/// `waiting` is whether it is Waiting out a limit; nothing acts on it until the
-/// limited Model account Hold is built.
+/// `waiting` is whether it is Waiting out a limit; its Model account is limited from the start.
 /// The caller gives each Handed Child its own `child` and its own `slot`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handed {
@@ -770,13 +792,14 @@ impl Core {
                     .iter()
                     .find(|p| p.name == h.project)
                     .and_then(|p| p.model_account.clone()),
-                waiting: false,
+                waiting: h.waiting,
                 reset: None,
                 project: h.project,
             })
             .collect();
         let mut actions = core.enable(&config.projects, at);
         actions.extend(core.start_due_builds(at));
+        let actions = core.with_account_records(&BTreeSet::new(), actions);
         (core, actions)
     }
 
@@ -1053,6 +1076,12 @@ impl Core {
     }
 
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
+        let before = self.limited_accounts();
+        let actions = self.handle_event(event);
+        self.with_account_records(&before, actions)
+    }
+
+    fn handle_event(&mut self, event: Event) -> Vec<Action> {
         match event {
             Event::Configured { config, at } => {
                 let mut actions = Vec::new();
@@ -1735,8 +1764,20 @@ impl Core {
                 if self.foreign.contains_key(project) {
                     causes.insert(FOREIGN_CLAIM_CAUSE.into());
                 }
+                if self.account_limited(project) {
+                    causes.insert(MODEL_ACCOUNT_CAUSE.into());
+                }
                 causes.into_iter().collect()
             },
+            waiting: self
+                .children
+                .iter()
+                .filter(|c| c.project == project && c.ended_at.is_none() && c.waiting)
+                .map(|c| WaitingChild {
+                    child: c.id,
+                    reset: c.reset.clone(),
+                })
+                .collect(),
             foreign_claims: self
                 .foreign
                 .get(project)
@@ -2046,6 +2087,38 @@ impl Core {
             timer: Timer::Trial(project.to_string()),
             at: back_off.due,
         }]
+    }
+
+    /// The Model accounts with a Child waiting out a limit.
+    fn limited_accounts(&self) -> BTreeSet<Option<String>> {
+        self.children
+            .iter()
+            .filter(|c| c.ended_at.is_none() && c.waiting)
+            .map(|c| c.account.clone())
+            .collect()
+    }
+
+    /// `actions` led by one Record per account that became limited or released since `before`.
+    /// Leading, so a release is written before the Children it lets start.
+    fn with_account_records(
+        &self,
+        before: &BTreeSet<Option<String>>,
+        actions: Vec<Action>,
+    ) -> Vec<Action> {
+        let after = self.limited_accounts();
+        let released = before
+            .difference(&after)
+            .cloned()
+            .map(|account| Record::ModelAccountReleased { account });
+        let limited = after
+            .difference(before)
+            .cloned()
+            .map(|account| Record::ModelAccountLimited { account });
+        released
+            .chain(limited)
+            .map(Action::WriteEvent)
+            .chain(actions)
+            .collect()
     }
 
     /// Whether a running Child of the Project's Model account is waiting out a limit.
