@@ -63,6 +63,34 @@ let
       description = "absolute path outside the Nix store, as a string naming the file by its location on the host";
     };
 
+  # A program already on the host, named by where it is. Like secretsFilePath it
+  # is a string that no store path or Nix path can reach, so the store never
+  # holds it. A helper is linked under the location's last component, so no
+  # component may be empty, `.` or `..` (which also catches a store path spelled
+  # `/nix//store/...`), and no control character may reach a link name or
+  # search-path entry. Nothing checks that the program exists.
+  hostLocation =
+    lib.types.addCheck (lib.types.strMatching "/.*") (
+      s:
+      !(lib.hasPrefix "${builtins.storeDir}/" s)
+      && !(builtins.hasContext s)
+      && builtins.match "[^[:cntrl:]]*" s != null
+      && !(builtins.any (
+        c:
+        builtins.elem c [
+          ""
+          "."
+          ".."
+        ]
+      ) (lib.drop 1 (lib.splitString "/" s)))
+    )
+    // {
+      description = "absolute location of a program on the host, outside the Nix store, as a string with no control character and no empty, `.` or `..` component";
+    };
+
+  # A package, or the location on the host of a program that no package gives.
+  programOrLocation = lib.types.either program hostLocation;
+
   # Names the launcher always sets, so an extra variable may not take one;
   # kept in step with BASE_VARS in src/launch.rs by a check.
   launcherBaseVars = import ./launcher-base-vars.nix;
@@ -240,13 +268,13 @@ in
 
     runtimes.bwrap = {
       program = lib.mkOption {
-        type = program;
+        type = programOrLocation;
         default = katabaticPkgs.bubblewrap;
         defaultText = lib.literalExpression "pkgs.bubblewrap";
-        description = "The package whose main program is the `bwrap` every launcher runs.";
+        description = "The package whose main program is the `bwrap` every launcher runs, or the absolute location of a `bwrap` on the host as a string. A location is not checked when the Configuration is built.";
       };
       helperPrograms = lib.mkOption {
-        type = lib.types.listOf program;
+        type = lib.types.listOf programOrLocation;
         # The launcher's pasta runs `sh` by bare name, and a Katabatic search
         # path holds no shell. spindrift also runs pasta by that name, which
         # passt's own main program (`passt`) is not.
@@ -262,16 +290,18 @@ in
         defaultText = lib.literalExpression "[ pasta (from pkgs.passt) sh (from pkgs.dash) ]";
         description = ''
           The packages whose main programs a launcher's `bwrap` needs by bare
-          name, in search-path order. A declared list replaces the default.
+          name, in search-path order. An entry may instead be the absolute
+          location of a program on the host as a string, reached by its last
+          component. A declared list replaces the default.
         '';
       };
     };
 
     nixProgram = lib.mkOption {
-      type = program;
+      type = programOrLocation;
       default = katabaticPkgs.nix;
       defaultText = lib.literalExpression "pkgs.nix";
-      description = "The package whose main program is the `nix` a Box build runs.";
+      description = "The package whose main program is the `nix` a Box build runs, or the absolute location of a `nix` on the host as a string. A location is not checked when the Configuration is built.";
     };
 
     # Required: with the host's own git configuration hidden from launchers,
