@@ -2274,6 +2274,99 @@ in
       }).packages.${system}.default
       [ ''.projects.demo.runtime == "podman"'' ];
 
+  # A network mode the Runtime's family does not list at all is invalid under
+  # it. Spindrift's own throw names the family and lands in the harness
+  # context, so Katabatic fails it first, naming the Runtime.
+  invalid-network-mode-consumer =
+    let
+      loopbackConsumer = mkDemoWith [ ] { infra.network.mode = "no-host-loopback"; };
+      evaluated =
+        builtins.tryEval
+          (configurationFlakeOf { demo = loopbackConsumer; }).packages.${system}.default.drvPath;
+      # oci lists and honours the mode on podman, so the option is real.
+      onPodman =
+        builtins.tryEval
+          (configurationFlakeWith { demo.runtime = "podman"; } { demo = loopbackConsumer; })
+          .packages.${system}.default.drvPath;
+      messaged = evalFails {
+        name = "invalid-network-mode-consumer-message";
+        configuration = ''
+          {
+            pool.size = 2;
+            runtime = "bwrap";
+            projects.myproj.flake = stubFlake // {
+              legacyPackages.${system}.spindriftHarnessArguments = {
+                defaultDriver = "claude";
+                drivers.claude = {
+                  inherit nixpkgs;
+                  system = "${system}";
+                  defaults.networkMode = "no-host-loopback";
+                };
+              };
+            };
+          }
+        '';
+        expect = [
+          "myproj"
+          "NETWORK_MODE=no-host-loopback"
+          "bwrap"
+          "give the Project its own Runtime"
+          "change the Consumer flake and move its Pin"
+          "disable the Project"
+        ];
+        once = [ "Ways through" ];
+      };
+    in
+    assert
+      !evaluated.success
+      || throw "a bwrap Project whose Consumer sets NETWORK_MODE=no-host-loopback evaluated";
+    assert
+      onPodman.success
+      || throw "a podman Project whose Consumer sets NETWORK_MODE=no-host-loopback did not evaluate";
+    pkgs.linkFarm "invalid-network-mode-consumer" { inherit messaged; };
+
+  # A Consumer export whose networkMode is not a string fails with the Project
+  # named, in the read's own context.
+  non-string-network-mode-consumer =
+    let
+      messaged = evalFails {
+        name = "non-string-network-mode-consumer-message";
+        configuration = ''
+          {
+            pool.size = 2;
+            runtime = "bwrap";
+            projects.myproj.flake = stubFlake // {
+              legacyPackages.${system}.spindriftHarnessArguments = {
+                defaultDriver = "claude";
+                drivers.claude = {
+                  inherit nixpkgs;
+                  system = "${system}";
+                  defaults.networkMode = 5;
+                };
+              };
+            };
+          }
+        '';
+        expect = [
+          "Project 'myproj' cannot be built"
+          "defaults.networkMode to a value that is not a string"
+          "fix the Consumer flake and move its Pin"
+          "disable the Project"
+        ];
+        once = [ "Ways through" ];
+      };
+    in
+    pkgs.linkFarm "non-string-network-mode-consumer" { inherit messaged; };
+
+  # The failing Consumer above builds once its Project is given a Runtime that
+  # lists and honours the mode.
+  invalid-network-mode-own-runtime =
+    descriptionHolds "invalid-network-mode-own-runtime"
+      (configurationFlakeWith { demo.runtime = "podman"; } {
+        demo = mkDemoWith [ ] { infra.network.mode = "no-host-loopback"; };
+      }).packages.${system}.default
+      [ ''.projects.demo.runtime == "podman"'' ];
+
   # A Driver the Project does not run is never forced: its broken arguments
   # fail nothing, whether it is the one left unnamed or the default.
   driver-unrun-broken-builds =
