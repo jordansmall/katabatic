@@ -265,6 +265,24 @@ struct ProjectState {
     stranded: BTreeSet<(String, Kind)>,
 }
 
+impl ProjectState {
+    /// Returns the new due time when a probe set further off than `at + base`
+    /// is pulled in; the core cannot cancel the older timer, which then fires
+    /// to no effect.
+    fn reset_interval(&mut self, base: Duration, at: Duration) -> Option<Duration> {
+        self.interval = base;
+        self.growing = false;
+        let soon = at.saturating_add(base);
+        match self.next_probe {
+            Some(due) if soon < due => {
+                self.next_probe = Some(soon);
+                Some(soon)
+            }
+            _ => None,
+        }
+    }
+}
+
 struct Child {
     id: ChildId,
     project: String,
@@ -370,6 +388,14 @@ impl Core {
                 self.turn_bound = config.turn_bound;
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
+                for (name, state) in self.projects.iter_mut() {
+                    if let Some(due) = state.reset_interval(self.base_interval, at) {
+                        actions.push(Action::SetTimer {
+                            timer: Timer::Probe(name.clone()),
+                            at: due,
+                        });
+                    }
+                }
                 // Running Children of a removed Project still hold their Slots.
                 self.children
                     .retain(|c| c.ended_at.is_none() || self.projects.contains_key(&c.project));
@@ -521,15 +547,24 @@ impl Core {
                 let Some(c) = self.children.iter_mut().find(|c| c.id == child) else {
                     return Vec::new();
                 };
+                // A repeated or late copy must not pull a probe in long after the exit.
+                let first_end = c.ended_at.is_none();
                 c.ended_at.get_or_insert(at);
+                let project = c.project.clone();
                 if self.starting == Some(child) {
                     self.starting = None;
                 }
+                let mut actions = if first_end {
+                    self.reset_interval(&project, at)
+                } else {
+                    Vec::new()
+                };
                 // A disabled Project's ended Child can never be counted again.
                 let projects = &self.projects;
                 self.children
                     .retain(|c| c.ended_at.is_none() || projects.contains_key(&c.project));
-                self.fill_all(at)
+                actions.extend(self.fill_all(at));
+                actions
             }
             Event::ChildNotStarted { child, at } => {
                 let Some(index) = self.children.iter().position(|c| c.id == child) else {
@@ -755,6 +790,19 @@ impl Core {
         }
     }
 
+    fn reset_interval(&mut self, project: &str, at: Duration) -> Vec<Action> {
+        let due = self
+            .projects
+            .get_mut(project)
+            .and_then(|state| state.reset_interval(self.base_interval, at));
+        due.map(|at| Action::SetTimer {
+            timer: Timer::Probe(project.to_string()),
+            at,
+        })
+        .into_iter()
+        .collect()
+    }
+
     fn is_held(&self, project: &str) -> bool {
         self.holds.contains_key(project) || self.foreign.contains_key(project)
     }
@@ -781,7 +829,7 @@ impl Core {
             claimed_at: None,
             ended_at: None,
         });
-        vec![
+        let mut actions = vec![
             Action::StartChild {
                 child,
                 project: project.to_string(),
@@ -798,6 +846,9 @@ impl Core {
                 timer: Timer::Turn(child),
                 at: at.saturating_add(self.turn_bound),
             },
-        ]
+        ];
+        // Explicit so the rule survives Demand no longer coming only from the latest reading.
+        actions.extend(self.reset_interval(project, at));
+        actions
     }
 }
