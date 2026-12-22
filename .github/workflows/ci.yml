@@ -41,11 +41,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      # On pull_request HEAD is the merge commit, whose first parent is the
+      # base tip, so depth 2 is enough to diff exactly the change list.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # The job still runs for a docs-only change, with its work skipped,
+      # because the merge gate waits on a required check that must report.
+      - name: Skip if only documentation changed
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: |
+          # Run the base branch's classifier: a PR must not be judged by its own.
+          if git show HEAD^1:.github/ci/docs-only > "$RUNNER_TEMP/docs-only" &&
+            bash "$RUNNER_TEMP/docs-only" HEAD^1 HEAD; then
+            echo "docs-only=true" >> "$GITHUB_OUTPUT"
+            echo "Only documentation changed, so the flake check is skipped."
+          fi
 
       - uses: cachix/install-nix-action@v32
+        if: steps.scope.outputs.docs-only != 'true'
 
       - name: Flake checks
+        if: steps.scope.outputs.docs-only != 'true'
         run: nix flake check --print-build-logs
 
       # Runners can only build x86_64-linux, so the other declared systems are
@@ -53,6 +72,7 @@ jobs:
       # since they repeat the x86_64-linux checks built above, so a check broken
       # only on aarch64-linux does not fail here.
       - name: Evaluate the other declared systems
+        if: steps.scope.outputs.docs-only != 'true'
         run: >-
           nix eval --json --impure --expr
           'import ./nix/eval-other-systems.nix (builtins.getFlake (toString ./.))'
