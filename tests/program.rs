@@ -5005,6 +5005,70 @@ fn a_fresh_project_is_held_for_its_box_and_its_first_child_starts_after_the_buil
 }
 
 #[test]
+fn a_child_that_exits_box_absent_is_followed_by_a_build_and_then_a_new_child_start() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch_runs: Some(json!([
+            { "STAND_IN_EXIT": "8" },
+            { "STAND_IN_WAIT_FOR": "@ROOT@/release" },
+        ])),
+        ..Build::default()
+    }
+    .start("box-absent-exit");
+
+    let log = run.wait_for("a second Child start", |log| {
+        count(log, "start dispatch") >= 2
+    });
+    assert_eq!(count(&log, "start build"), 2, "{log:?}");
+    let first_child = log
+        .iter()
+        .position(|l| l.starts_with("start dispatch"))
+        .unwrap();
+    let rebuild = log
+        .iter()
+        .rposition(|l| l.starts_with("start build"))
+        .unwrap();
+    let second_child = log
+        .iter()
+        .rposition(|l| l.starts_with("start dispatch"))
+        .unwrap();
+    assert!(first_child < rebuild && rebuild < second_child, "{log:?}");
+
+    let names: Vec<String> = run
+        .events()
+        .iter()
+        .filter(|e| e["project"] == "demo")
+        .filter(|e| {
+            matches!(
+                e["event"].as_str().unwrap(),
+                "child-started" | "child-ended" | "box-built" | "held" | "hold-ended"
+            )
+        })
+        .map(|e| e["event"].as_str().unwrap().to_string())
+        .collect();
+    let ended_at = names.iter().position(|n| n == "child-ended").unwrap();
+    assert_eq!(
+        names[ended_at..(ended_at + 5).min(names.len())],
+        [
+            "child-ended",
+            "held",
+            "box-built",
+            "hold-ended",
+            "child-started"
+        ],
+        "{:?}",
+        run.event_lines()
+    );
+    let ended = run.events_named("child-ended");
+    assert_eq!(ended[0]["reason"], "box-absent", "{ended:?}");
+
+    run.release();
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+}
+
+#[test]
 fn a_failed_box_build_leaves_the_project_held_with_no_child_until_a_later_build_passes() {
     let mut run = Build {
         pool: 1,

@@ -1148,9 +1148,12 @@ impl Edge {
                     Some(child::Reason::NothingToDo | child::Reason::NoneDispatchable)
                 )
                 .then_some(Event::ChildFoundNothing { child, at });
+                let box_absent = (end.reason == Some(child::Reason::BoxAbsent))
+                    .then_some(Event::ChildBoxAbsent { child, at });
                 recover_settled(child, &end, at)
                     .into_iter()
                     .chain(found_nothing)
+                    .chain(box_absent)
                     .chain(ending(&end).map(|ending| Event::ChildEnding { child, ending, at }))
                     .chain([Event::ChildEnded { child, at }])
                     .collect()
