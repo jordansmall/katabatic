@@ -559,6 +559,7 @@ fn a_disabled_project_is_accepted_and_handed_out_to_nobody() {
 
     let names: Vec<_> = description.projects.iter().map(|p| &p.name[..]).collect();
     assert_eq!(names, ["demo"]);
+    assert_eq!(description.disabled, ["off"]);
 }
 
 #[test]
