@@ -1,0 +1,20 @@
+{"schema":1,"at":"2026-01-02T03:04:05Z","event":"child-started","project":"demo","slot":1,"child":7,"kind":"work","childLog":"/var/lib/katabatic/projects/demo/logs/child-7.log","pin":"0123456789abcdef0123456789abcdef01234567","spindriftVersion":"1.4.2","configurationRevision":"fedcba9876543210fedcba9876543210fedcba98"}
+{"schema":1,"at":"2026-01-02T03:04:06Z","event":"child-not-started","project":"demo","slot":2,"child":8,"kind":"research","why":"held"}
+{"schema":1,"at":"2026-01-02T03:04:07Z","event":"child-not-started","project":"demo","slot":2,"child":9,"kind":"research","why":"launch-failed","error":"No such file or directory (os error 2)"}
+{"schema":1,"at":"2026-01-02T03:04:08Z","event":"child-claimed","project":"demo","slot":1,"child":7,"issue":"152","recordId":"rec-152"}
+{"schema":1,"at":"2026-01-02T03:04:09Z","event":"box-started","project":"demo","slot":1,"child":7,"issue":"152","phase":"implement","passLog":"/var/lib/katabatic/projects/demo/logs/pass-1.log"}
+{"schema":1,"at":"2026-01-02T03:04:10Z","event":"child-ended","project":"demo","slot":1,"child":7,"issue":"152","exit":"exited","code":0,"outcome":"complete","recover":"landed","note":"budget-exhausted","why":"pull request opened","prUrl":"https://github.com/example/demo/pull/153","childLog":"/var/lib/katabatic/projects/demo/logs/child-7.log","passLogs":["/var/lib/katabatic/projects/demo/logs/pass-1.log"],"stoppedOnRequest":false}
+{"schema":1,"at":"2026-01-02T03:04:11Z","event":"child-ended","project":"demo","slot":3,"child":10,"exit":"exited","code":0,"reason":"nothing-to-do","childLog":"/var/lib/katabatic/projects/demo/logs/child-10.log","passLogs":[],"stoppedOnRequest":false}
+{"schema":1,"at":"2026-01-02T03:04:12Z","event":"child-ended","project":"demo","slot":2,"child":9,"exit":"timed-out","signal":9,"timeLimitSeconds":3600,"childLog":"/var/lib/katabatic/projects/demo/logs/child-9.log","passLogs":[],"stoppedOnRequest":true}
+{"schema":1,"at":"2026-01-02T03:04:13Z","event":"report-line-undecodable","project":"demo","slot":1,"child":7,"line":"{\"series\":"}
+{"schema":1,"at":"2026-01-02T03:04:14Z","event":"turn-expired","project":"demo","slot":1,"child":7}
+{"schema":1,"at":"2026-01-02T03:04:15Z","event":"held","project":"demo","cause":"credentials","need":[["GITHUB_TOKEN"],["GH_TOKEN","GITHUB_PAT"]],"files":[{"path":"/var/lib/katabatic/projects/demo/credentials/absent.env","problem":"absent"},{"path":"/var/lib/katabatic/projects/demo/credentials/bad.env","problem":"malformed","line":3}]}
+{"schema":1,"at":"2026-01-02T03:04:16Z","event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"152"},{"kind":"research","issue":"153"}],"history":"not-katabatic","stampedAt":"2026-01-01T00:00:00Z"}
+{"schema":1,"at":"2026-01-02T03:04:17Z","event":"hold-ended","project":"demo","cause":"credentials"}
+{"schema":1,"at":"2026-01-02T03:04:18Z","event":"hold-ended","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"152"}]}
+{"schema":1,"at":"2026-01-02T03:04:19Z","event":"foreign-claims-changed","project":"demo","issues":[{"kind":"work","issue":"154"}]}
+{"schema":1,"at":"2026-01-02T03:04:20Z","event":"pool-resized","from":2,"to":3}
+{"schema":1,"at":"2026-01-02T03:04:21Z","event":"demand-changed","project":"demo","research":1,"work":2,"recover":0}
+{"schema":1,"at":"2026-01-02T03:04:22Z","event":"probe-failed","project":"demo","cause":"exited","code":1,"class":"auth","message":"token expired","output":"/var/lib/katabatic/projects/demo/katabatic-probe-1.log"}
+{"schema":1,"at":"2026-01-02T03:04:23Z","event":"probe-rate-limited","project":"demo","reset":"2026-01-02T04:00:00Z","output":"/var/lib/katabatic/projects/demo/katabatic-probe-2.log"}
+{"schema":1,"at":"2026-01-02T03:04:24Z","event":"stopping"}
