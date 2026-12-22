@@ -1132,6 +1132,11 @@ impl Edge {
     /// `Stop::request` itself sends nothing after that.
     fn stop(&mut self) {
         if !self.stopping {
+            // Stopping always means stopping: a wait to replace ends, and the next start runs
+            // the Applied build.
+            if self.replacing.is_some() {
+                self.cancel_replacement();
+            }
             self.stopping = true;
             self.emit(&events::Event::Stopping);
         }
