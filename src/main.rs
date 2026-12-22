@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
@@ -66,14 +67,44 @@ fn run(path: &Path, setting: Option<&Path>) -> Result<(), String> {
         .map_err(|e| format!("cannot create the State root {}: {e}", root.display()))?;
     let applied = state_root::applied(&root)
         .map_err(|e| format!("cannot read what is Applied at {}: {e}", root.display()))?;
-    if applied.is_none() {
+    let Some(applied) = applied else {
         return Err(format!(
             "nothing is Applied at {}: a build must be Applied first",
             root.display()
         ));
+    };
+    // Before this program's own description is read: the Applied build must run even when this
+    // one's description is unreadable, and nothing is locked or started yet to undo.
+    // Through the link itself, so a relative target is taken from the State root, not the cwd.
+    let applied_build = root.join(state_root::APPLIED).canonicalize().map_err(|e| {
+        format!(
+            "cannot find the Applied build at {}: {e}",
+            applied.display()
+        )
+    })?;
+    if !belongs_to(path, &applied_build) {
+        let e = std::process::Command::new(applied_build.join("bin").join("katabatic"))
+            .arg("run")
+            .arg("--state-root")
+            .arg(&root)
+            .exec();
+        return Err(format!(
+            "cannot start the Applied build at {}: {e}",
+            applied_build.display()
+        ));
     }
     let description = description::read(path).map_err(|e| e.to_string())?;
     program::run(&description, root).map_err(|e| e.to_string())
+}
+
+/// Whether the description at `path` is in `build`'s directory. The program's own executable is
+/// no use for this: under Nix it is the shared store binary, not the build's result.
+fn belongs_to(path: &Path, build: &Path) -> bool {
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    dir.unwrap_or(Path::new("."))
+        .canonicalize()
+        .ok()
+        .is_some_and(|dir| dir == build)
 }
 
 /// Reports the status file; never takes the State root lock, only looks at who holds it.
