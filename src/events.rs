@@ -1,0 +1,345 @@
+//! The Events file: one JSON object per line, appended to `<state root>/events/<date>.jsonl`.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+
+/// The Events file's own format marker, carried on every line.
+pub const SCHEMA: u64 = 1;
+
+/// Year, month, day and seconds into the day, in UTC; `None` before the epoch. Written by hand
+/// because no date crate is a dependency.
+fn civil(time: SystemTime) -> Option<(i64, i64, i64, i64)> {
+    let secs = i64::try_from(time.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from a day count, shifted to start the year on 1 March so a leap day ends it.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    Some((year, month, day, rest))
+}
+
+/// `time` as `YYYY-MM-DDTHH:MM:SSZ`, dropping the fraction; `None` before the epoch.
+pub fn rfc3339(time: SystemTime) -> Option<String> {
+    let (year, month, day, rest) = civil(time)?;
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    ))
+}
+
+fn date(time: SystemTime) -> Option<String> {
+    let (year, month, day, _) = civil(time)?;
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+/// One thing the program reports. Value words (`kind`, `why`, `exit`, `reason`, `outcome`, ...)
+/// are the words the text log already uses; paths are absolute and lossily converted to text, and
+/// no credential value is ever a field, only names, paths and line numbers.
+///
+/// A field that is `None` is left out of the line, never written as `null`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "event",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum Event {
+    ChildStarted {
+        project: String,
+        slot: u32,
+        child: u64,
+        /// `research` or `work`.
+        kind: String,
+        child_log: String,
+        pin: String,
+        spindrift_version: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        configuration_revision: Option<String>,
+    },
+    ChildNotStarted {
+        project: String,
+        slot: u32,
+        child: u64,
+        kind: String,
+        /// `held` or `launch-failed`.
+        why: String,
+        /// Only for `launch-failed`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ChildClaimed {
+        project: String,
+        slot: u32,
+        child: u64,
+        issue: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        record_id: Option<String>,
+    },
+    /// One per Box: the first from the Claimed message, later ones from the Child's Box events.
+    BoxStarted {
+        project: String,
+        slot: u32,
+        child: u64,
+        issue: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        phase: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pass_log: Option<String>,
+    },
+    ChildEnded {
+        project: String,
+        slot: u32,
+        child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue: Option<String>,
+        /// `exited` or `timed-out`.
+        exit: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_limit_seconds: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        outcome: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recover: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pr_url: Option<String>,
+        child_log: String,
+        /// Always present, empty when the Child announced none.
+        pass_logs: Vec<String>,
+        stopped_on_request: bool,
+    },
+    /// `line` is already clipped.
+    ReportLineUndecodable {
+        project: String,
+        slot: u32,
+        child: u64,
+        line: String,
+    },
+    TurnExpired {
+        project: String,
+        slot: u32,
+        child: u64,
+    },
+    Held {
+        project: String,
+        #[serde(flatten)]
+        cause: HeldCause,
+    },
+    HoldEnded {
+        project: String,
+        #[serde(flatten)]
+        cause: HoldEndedCause,
+    },
+    ForeignClaimsChanged {
+        project: String,
+        issues: Vec<ClaimedIssue>,
+    },
+    PoolResized {
+        from: u64,
+        to: u64,
+    },
+    DemandChanged {
+        project: String,
+        research: u64,
+        work: u64,
+        recover: u64,
+    },
+    ProbeFailed {
+        project: String,
+        /// `exited`, `timed-out` or `undecodable`.
+        cause: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        class: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_limit_seconds: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
+    ProbeRateLimited {
+        project: String,
+        /// RFC 3339.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reset: Option<String>,
+        output: String,
+    },
+    /// The first request to stop.
+    Stopping,
+}
+
+/// Why a Project is held, written as the `cause` key followed by that cause's own fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "cause",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum HeldCause {
+    Credentials {
+        /// Alternatives of credential names, any one of which would meet the rule.
+        need: Vec<Vec<String>>,
+        files: Vec<CredentialFile>,
+    },
+    ForeignClaim {
+        issues: Vec<ClaimedIssue>,
+        /// `already-in-progress` or `not-katabatic`.
+        history: String,
+        /// RFC 3339.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stamped_at: Option<String>,
+    },
+}
+
+/// What ended a hold, written as the `cause` key followed by that cause's own fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "cause", rename_all = "kebab-case")]
+pub enum HoldEndedCause {
+    Credentials,
+    ForeignClaim { issues: Vec<ClaimedIssue> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CredentialFile {
+    pub path: String,
+    /// `absent`, `unreadable`, `readable-by-other` or `malformed`.
+    pub problem: String,
+    /// Only for `malformed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClaimedIssue {
+    pub kind: String,
+    pub issue: String,
+}
+
+#[derive(Serialize)]
+struct Line<'a> {
+    schema: u64,
+    at: String,
+    #[serde(flatten)]
+    event: &'a Event,
+}
+
+/// Appends each event to the day's file under `<state root>/events/` and to `out`.
+pub struct Writer<W: Write> {
+    events_dir: PathBuf,
+    out: W,
+    /// The file for the date last written, kept open across lines.
+    current: Option<(String, File)>,
+}
+
+impl<W: Write> Writer<W> {
+    /// Absolutizes `state_root` now so a later change of working directory cannot move the files.
+    pub fn new(state_root: &Path, out: W) -> io::Result<Self> {
+        Ok(Writer {
+            events_dir: std::path::absolute(state_root)?.join("events"),
+            out,
+            current: None,
+        })
+    }
+
+    /// Writes `event` as of `at`: the line goes to the file named for `at`'s UTC date first, then
+    /// to the sink; both are flushed.
+    pub fn write(&mut self, at: SystemTime, event: &Event) -> io::Result<()> {
+        let (Some(stamp), Some(date)) = (rfc3339(at), date(at)) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "event time is before the Unix epoch",
+            ));
+        };
+        let mut line = serde_json::to_vec(&Line {
+            schema: SCHEMA,
+            at: stamp,
+            event,
+        })
+        .map_err(io::Error::other)?;
+        line.push(b'\n');
+
+        // A file that cannot be written still leaves the line on stdout.
+        let filed = self.file_line(date, &line);
+        self.out.write_all(&line)?;
+        self.out.flush()?;
+        filed
+    }
+
+    fn file_line(&mut self, date: String, line: &[u8]) -> io::Result<()> {
+        let file = match &mut self.current {
+            Some((open, file)) if *open == date => file,
+            current => {
+                fs::create_dir_all(&self.events_dir)?;
+                let file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.events_dir.join(format!("{date}.jsonl")))?;
+                &mut current.insert((date, file)).1
+            }
+        };
+        let before = file.metadata()?.len();
+        let written = file.write_all(line).and_then(|()| file.flush());
+        if written.is_err() {
+            // A short write leaves a fragment the next line would be appended to. Best effort:
+            // the file may be unwritable for the same reason the line was.
+            let _ = file.set_len(before);
+        }
+        written
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_time_is_written_as_rfc_3339_in_utc_to_the_whole_second() {
+        let at = |secs, nanos| UNIX_EPOCH + Duration::new(secs, nanos);
+        assert_eq!(rfc3339(at(0, 0)), Some("1970-01-01T00:00:00Z".into()));
+        assert_eq!(
+            rfc3339(at(1_782_036_000, 999_999_999)),
+            Some("2026-06-21T10:00:00Z".into())
+        );
+        // A leap day, and a year boundary.
+        assert_eq!(
+            rfc3339(at(951_782_400, 0)),
+            Some("2000-02-29T00:00:00Z".into())
+        );
+        assert_eq!(
+            rfc3339(at(1_767_225_599, 0)),
+            Some("2025-12-31T23:59:59Z".into())
+        );
+        assert_eq!(rfc3339(UNIX_EPOCH - Duration::from_secs(1)), None);
+    }
+}

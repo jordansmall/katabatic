@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::child::{self, Child, Message, Stop};
 use crate::demand::{Cause, Probe, Prober, Reading};
 use crate::description::Description;
+use crate::events::rfc3339;
 use crate::launch::{Host, Project};
 use crate::report::{NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::schedule::{
@@ -851,37 +852,10 @@ fn value(text: &str) -> String {
     }
 }
 
-/// `time` as `YYYY-MM-DDTHH:MM:SSZ`, dropping the fraction; `None` before the epoch. Written by
-/// hand because no date crate is a dependency.
-fn rfc3339(time: SystemTime) -> Option<String> {
-    let secs = i64::try_from(time.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
-    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Civil date from a day count, shifted to start the year on 1 March so a leap day ends it.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_from_march = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
-    let month = if month_from_march < 10 {
-        month_from_march + 3
-    } else {
-        month_from_march - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    Some(format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::UNIX_EPOCH;
 
     fn held_with(history: ForeignClaimHistory) -> Option<String> {
         foreign_claim_line(&Record::ForeignClaimHeld {
@@ -990,26 +964,6 @@ mod tests {
         assert_eq!(value("a\nb"), r#""a\nb""#);
         assert!(value("a\u{85}b").starts_with('"'));
         assert!(value("a\u{a0}b").starts_with('"'));
-    }
-
-    #[test]
-    fn a_time_is_written_as_rfc_3339_in_utc_to_the_whole_second() {
-        let at = |secs, nanos| UNIX_EPOCH + Duration::new(secs, nanos);
-        assert_eq!(rfc3339(at(0, 0)), Some("1970-01-01T00:00:00Z".into()));
-        assert_eq!(
-            rfc3339(at(1_782_036_000, 999_999_999)),
-            Some("2026-06-21T10:00:00Z".into())
-        );
-        // A leap day, and a year boundary.
-        assert_eq!(
-            rfc3339(at(951_782_400, 0)),
-            Some("2000-02-29T00:00:00Z".into())
-        );
-        assert_eq!(
-            rfc3339(at(1_767_225_599, 0)),
-            Some("2025-12-31T23:59:59Z".into())
-        );
-        assert_eq!(rfc3339(UNIX_EPOCH - Duration::from_secs(1)), None);
     }
 
     #[test]
