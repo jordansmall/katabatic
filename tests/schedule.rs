@@ -34,19 +34,29 @@ fn core_handed(config: Config, at: Duration, handed: Vec<Handed>) -> (Core, Vec<
 /// Most stories are not about the Box: a started core has every Project's build pass at once,
 /// and the Box's own actions are left out of what it returned.
 fn built((mut core, first): (Core, Vec<Action>), at: Duration) -> (Core, Vec<Action>) {
-    let projects: Vec<String> = first
-        .iter()
-        .filter_map(|a| match a {
-            Action::BuildBox { project } => Some(project.clone()),
-            _ => None,
-        })
-        .collect();
-    let mut actions: Vec<Action> = first.into_iter().filter(|a| !is_box_action(a)).collect();
-    for project in projects {
-        let released = core.handle(box_built(&project, BoxResult::Passed, at));
-        actions.extend(released.into_iter().filter(|a| !is_box_action(a)));
-    }
+    let actions = passing_builds(&mut core, first, at);
     (core, actions)
+}
+
+/// Answers each asked build with a pass, and those the passes ask for in turn, returning every
+/// action but the Box's own.
+fn passing_builds(core: &mut Core, first: Vec<Action>, at: Duration) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let mut pending = first;
+    while !pending.is_empty() {
+        let mut next = Vec::new();
+        for action in pending {
+            match action {
+                Action::BuildBox { project } => {
+                    next.extend(core.handle(box_built(&project, BoxResult::Passed, at)))
+                }
+                other if is_box_action(&other) => {}
+                other => actions.push(other),
+            }
+        }
+        pending = next;
+    }
+    actions
 }
 
 fn is_box_action(action: &Action) -> bool {
@@ -60,18 +70,7 @@ fn is_box_action(action: &Action) -> bool {
 /// A configuration taken in with every newly enabled Project's build passing at once.
 fn configured(core: &mut Core, config: Config, at: Duration) -> Vec<Action> {
     let first = core.handle(Event::Configured { config, at });
-    let mut actions: Vec<Action> = first
-        .iter()
-        .filter(|a| !is_box_action(a))
-        .cloned()
-        .collect();
-    for action in &first {
-        if let Action::BuildBox { project } = action {
-            let released = core.handle(box_built(project, BoxResult::Passed, at));
-            actions.extend(released.into_iter().filter(|a| !is_box_action(a)));
-        }
-    }
-    actions
+    passing_builds(core, first, at)
 }
 
 fn secs(n: u64) -> Duration {
@@ -6423,7 +6422,11 @@ fn a_passing_build_releases_the_project_and_its_waiting_demand_is_acted_on() {
 
 #[test]
 fn a_failed_or_timed_out_build_leaves_the_project_held_and_records_nothing() {
-    let (mut core, _) = unbuilt(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let both_at_once = Config {
+        box_builds: 2,
+        ..config(2, vec![project("alpha"), project("beta")])
+    };
+    let (mut core, _) = unbuilt(both_at_once, secs(0));
     core.handle(reading("alpha", secs(1), 1));
     core.handle(reading("beta", secs(1), 1));
 
@@ -6579,4 +6582,213 @@ fn failed_builds_count_toward_no_failure_streak_backoff_or_probe_interval() {
     assert_eq!(after.failures, 0);
     assert!(!after.backing_off);
     assert_eq!(after.probe_interval, before.probe_interval);
+}
+
+#[test]
+fn only_as_many_builds_run_as_allowed_and_the_next_goes_to_the_first_project_configured() {
+    let (mut core, actions) = unbuilt(
+        config(2, vec![project("zeta"), project("alpha"), project("mid")]),
+        secs(0),
+    );
+    let asked = |actions: &[Action]| -> Vec<Action> {
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::BuildBox { .. }))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(asked(&actions), vec![build_box("zeta")]);
+
+    let after_first = core.handle(box_built("zeta", BoxResult::Passed, secs(5)));
+    assert_eq!(asked(&after_first), vec![build_box("alpha")]);
+
+    let after_second = core.handle(box_built("alpha", BoxResult::Failed, secs(6)));
+    assert_eq!(asked(&after_second), vec![build_box("mid")]);
+}
+
+#[test]
+fn a_build_that_falls_due_while_another_runs_waits_overdue_and_is_asked_when_it_ends() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let waiting = core.status("beta").unwrap();
+    assert_eq!(waiting.next_box_build, Some(secs(0)));
+    core.handle(box_built("alpha", BoxResult::Failed, secs(2)));
+
+    let early = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(902),
+    });
+    assert_eq!(early, vec![]);
+    assert_eq!(
+        core.status("alpha").unwrap().next_box_build,
+        Some(secs(902))
+    );
+
+    let ended = core.handle(box_built("beta", BoxResult::Passed, secs(950)));
+    assert!(ended.contains(&build_box("alpha")));
+    assert_eq!(core.status("alpha").unwrap().next_box_build, None);
+}
+
+#[test]
+fn a_build_is_asked_while_a_child_holds_the_turn_and_takes_no_slot() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let started = core.handle(reading("alpha", secs(1), 2));
+    assert_eq!(starts(&started), vec![("alpha".to_string(), 0)]);
+
+    let actions = core.handle(Event::Configured {
+        config: config(1, vec![project("alpha"), project("beta")]),
+        at: secs(2),
+    });
+    assert!(actions.contains(&build_box("beta")));
+
+    let released = core.handle(box_built("beta", BoxResult::Passed, secs(3)));
+    assert_eq!(starts(&released), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+    assert_eq!(core.status("beta").unwrap().running, 0);
+}
+
+#[test]
+fn a_build_from_before_a_disable_ends_without_releasing_the_project_enabled_again() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(2),
+    });
+    let again = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+    assert!(
+        again
+            .iter()
+            .all(|a| !matches!(a, Action::WriteEvent(Record::BoxHeld { .. })))
+    );
+    assert!(!again.contains(&build_box("alpha")));
+
+    let stale = core.handle(box_built("alpha", BoxResult::Passed, secs(4)));
+    assert_eq!(
+        stale
+            .iter()
+            .filter(|a| matches!(a, Action::WriteEvent(Record::BoxHoldEnded { .. })))
+            .count(),
+        0
+    );
+    assert!(stale.contains(&build_box("alpha")));
+    assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
+
+    let fresh = core.handle(box_built("alpha", BoxResult::Passed, secs(5)));
+    assert!(fresh.contains(&Action::WriteEvent(Record::BoxHoldEnded {
+        project: "alpha".to_string(),
+        output: "alpha-build.log".to_string()
+    })));
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
+}
+
+#[test]
+fn a_project_enabled_again_while_its_old_build_runs_has_no_next_build_until_it_ends() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(1),
+    });
+    core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(2),
+    });
+    assert_eq!(core.status("alpha").unwrap().next_box_build, None);
+
+    let stale = core.handle(box_built("alpha", BoxResult::Passed, secs(3)));
+    assert!(stale.contains(&build_box("alpha")));
+}
+
+#[test]
+fn a_project_disabled_in_the_configuration_gets_no_build_at_start() {
+    let (_core, actions) = unbuilt(config(2, vec![disabled("alpha"), project("beta")]), secs(0));
+
+    let asked: Vec<&Action> = actions
+        .iter()
+        .filter(|a| matches!(a, Action::BuildBox { .. }))
+        .collect();
+    assert_eq!(asked, vec![&build_box("beta")]);
+}
+
+#[test]
+fn a_project_disabled_while_its_build_waits_is_never_asked_and_records_nothing() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha"), project("beta")]), secs(0));
+
+    let disabling = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha"), disabled("beta")]),
+        at: secs(1),
+    });
+    assert!(
+        disabling
+            .iter()
+            .all(|a| !matches!(a, Action::WriteEvent(_) | Action::BuildBox { .. }))
+    );
+
+    let ended = core.handle(box_built("alpha", BoxResult::Failed, secs(2)));
+    assert!(!ended.contains(&build_box("beta")));
+    let timer = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("beta".to_string()),
+        at: secs(902),
+    });
+    assert!(!timer.contains(&build_box("beta")));
+    assert_eq!(core.status("beta"), None);
+}
+
+#[test]
+fn a_project_disabled_and_enabled_again_while_held_records_one_hold() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    core.handle(Event::Configured {
+        config: config(2, vec![project("alpha"), disabled("beta")]),
+        at: secs(1),
+    });
+
+    let again = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha"), project("beta")]),
+        at: secs(2),
+    });
+    assert!(
+        again
+            .iter()
+            .all(|a| !matches!(a, Action::WriteEvent(Record::BoxHeld { .. })))
+    );
+
+    let ended = core.handle(box_built("alpha", BoxResult::Passed, secs(3)));
+    assert!(ended.contains(&build_box("beta")));
+    let released = core.handle(box_built("beta", BoxResult::Passed, secs(4)));
+    assert_eq!(
+        released,
+        vec![Action::WriteEvent(Record::BoxHoldEnded {
+            project: "beta".to_string(),
+            output: "beta-build.log".to_string()
+        })]
+    );
+}
+
+#[test]
+fn a_build_still_running_for_a_disabled_project_keeps_its_place_until_it_ends() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha"), project("beta")]), secs(0));
+
+    let disabling = core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha"), project("beta")]),
+        at: secs(1),
+    });
+    assert!(!disabling.contains(&build_box("beta")));
+
+    let ended = core.handle(box_built("alpha", BoxResult::Passed, secs(2)));
+    assert_eq!(ended, vec![build_box("beta")]);
+}
+
+#[test]
+fn no_build_is_asked_once_starting_has_stopped() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Failed, secs(1)));
+    core.handle(Event::StopStarting { at: secs(2) });
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(901),
+    });
+
+    assert!(!actions.contains(&build_box("alpha")));
 }
