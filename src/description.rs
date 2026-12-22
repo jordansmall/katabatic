@@ -22,7 +22,7 @@ pub struct Description {
     pub katabatic: PathBuf,
     /// The git configuration file in the build result, which every launcher reads in place of git's own.
     pub git_config: PathBuf,
-    /// The `nix` a Box build runs; never on a launcher's search path.
+    /// The `nix` a Box build runs; its directory reaches a Box build's search path only.
     pub nix_program: PathBuf,
     /// Absent when the Configuration flake was built from a dirty tree.
     pub revision: Option<String>,

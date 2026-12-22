@@ -32,7 +32,7 @@ returning the outcome to its caller.
   already existed with a stamp; or `Unstamped`, when it existed with no stamp
   or one that does not parse. A probe hands it to the core as
   `Event::StateDirectory` before its reading, even when its launcher fails to
-  start; a Child's start ignores it.
+  start; a Child's start and a Box build ignore it.
 - A Project name must be a single path component (not empty, `.` or `..`,
   and without `/`), and the launcher must be an absolute path. Anything else
   is refused before anything is created.
@@ -44,7 +44,7 @@ exactly:
 
 | Variable              | Value                                                              |
 | --------------------- | ------------------------------------------------------------------ |
-| `PATH`                | the Runtime program's directory, then each helper program's directory, then Katabatic's own program directories, in that order |
+| `PATH`                | the Runtime program's directory, then each helper program's directory, then Katabatic's own program directories, in that order; a Box build adds the Nix program's directory last (see [A Box build](#a-box-build)) |
 | `HOME`                | the home directory of the account Katabatic runs as, from the account database |
 | `USER`                | that account's login name                                          |
 | `XDG_RUNTIME_DIR`     | `/run/user/<uid>`                                                  |
@@ -117,18 +117,19 @@ or a Child on the bwrap Runtime, and who holds it (paths are under
 `nix` is left out on purpose: a failure only prints a warning
 (`generation.go:225-227`) and the start goes on, and adding `nix` would bring
 a large toolset onto the search path. The `nixProgram` option below is not
-this `nix`: it reaches no launcher's search path, and only a future Box build
-will use it.
+this `nix`: its directory reaches the search path of a Box build only (see
+[A Box build](#a-box-build)), never of a probe, a sweep or a Child.
 
-A Katabatic start never reaches `launcher build`'s `nix` and `nix-store`
-(`bwrap.go:1813,1817,1837,2184`; Children run with `--no-build`, see
-`src/child.rs:206`), continuous dispatch (off, `--continuous-dispatch=0`),
-`gh` (quickstart only) or `podman` (another Runtime), so the search path
-holds none of them.
+A probe, sweep or Child start never reaches `launcher build`'s `nix` and
+`nix-store` (`bwrap.go:1813,1817,1837,2184`; Children run with `--no-build`,
+see `src/child.rs:206`), continuous dispatch (off,
+`--continuous-dispatch=0`), `gh` (quickstart only) or `podman` (another
+Runtime), so their search path holds none of them.
 
 ### Credentials
 
-Credentials reach a launcher only from Secrets files. A start is given up to
+Credentials reach a launcher only from Secrets files, and a Box build's start
+(see [A Box build](#a-box-build)) reads none. Every other start is given up to
 two: the host-wide one (`Host.secrets_file`), offered to every Project, and the
 Project's own (`Project.secrets_file`). Both are optional. A Project declares
 its credential rules (`Project.credentials`). A rule lists alternative names,
@@ -160,7 +161,7 @@ reaches only the next start.
 
 #### The Hold
 
-After validation, every start checks its credentials. If a configured file
+After validation, every start but a Box build's checks its credentials. If a configured file
 is absent, unreadable, readable by other or malformed, or a rule has no
 alternative supplied by a usable file, the Project is Held for that start.
 Katabatic sends `Report::Held { project, missing, files }` on the reports
@@ -450,6 +451,67 @@ when nothing was started (the Project is Held).
 
 Not built yet (later tickets): when Katabatic decides to stop a Child, and
 waiting out a limit.
+
+## A Box build
+
+`src/box_build.rs` makes a Project's Box ready by running its launcher's
+`build` verb, outside any Slot. `box_build::build` takes the Host, the
+Project, the directory of the Nix program, a time limit and a
+`Sender<BoxBuilt>`, and returns once the launcher has started. It is not a
+Child and takes no Slot. When to build is the scheduling core's decision, and
+reading these facts from a built configuration is not wired yet; the module
+builds once when asked. `DEFAULT_TIME_LIMIT` is 2 hours, passed in as a value.
+
+- The launcher is run, through the launch module, as `build` alone, in the
+  Project's state directory. No image attribute name and no freshness check
+  are passed, so spindrift's defaults apply.
+- The start is uncredentialed (`launch::start_uncredentialed`): no Secrets
+  file is read, host-wide or the Project's own, and no credential is sent, so
+  a missing or unusable Secrets file never Holds a Box build. Validation and
+  the base environment are those of any start.
+- The Nix program's directory is appended to `PATH` after the Runtime
+  program's, the helper programs' and Katabatic's own directories. No other
+  launcher run gets it.
+- The launcher's stdout and stderr go to
+  `katabatic-box-build-<nanos>-<seq>.log` in the state directory, kept on every
+  result, a pass included. Removing old files is the Published surfaces
+  pruning, not done here.
+- One `BoxBuilt { project, output, result }` arrives later on the channel,
+  with `result` `Passed` (exit 0), `Failed { code, signal }` (any other end)
+  or `TimedOut { time_limit }`. At the time limit the whole process group is
+  killed. A caller treats a timed-out build as failed.
+
+Answers read from spindrift's code at the pinned rev `dda6afe9`, not run.
+Paths are under `cmd/launcher/`; `bwrap.go` and `generation.go` are under
+`internal/runner/bwrap/`.
+
+- **Programs run by name.** With the host pre-build skipped (below), the verb
+  runs `nix` alone (`nix build <drv>^* --no-link`, `bwrap.go:2184`). It also
+  runs `sqlite3` for the store database snapshot, only with nix-in-box on
+  (`generation.go:399`, past the gate at `bwrap.go:1912`), and the host
+  pre-build's `git`, `nix` and `nix-store` (`bwrap.go:1737,1813,1817`), off
+  unless the Consumer sets it. spindrift's wrapper puts `git`, coreutils and
+  `sqlite3` on its own `PATH` (`lib/mkHarness.nix:1767-1774`), so the Nix
+  program's directory is all a launcher's search path lacks.
+- **No credential to read the configuration.** Knob loading has no error
+  path, and a Secret comes from the environment and may be empty
+  (`internal/inputdoc/loadknobs_gen.go:13`, `resolve.go:278`), so the verb
+  starts without any.
+- **No Katabatic GC root.** spindrift roots the store paths a Box of a bwrap
+  generation needs with out-links under
+  `<state dir>/.spindrift/nix-gcroots/<generation>/` (`generation.go:62,185`,
+  registered at `bwrap.go:1909`), so Katabatic keeps no root of its own on a
+  Box. A root is registered only for a non-empty generation label. The label
+  comes from the image tag (`ClosureGeneration`, `generation.go:246`) and is
+  empty only for a tag that is not a usable path component; spindrift then
+  warns and falls back to the flat path, which has no roots. Registration is
+  best-effort: when the out-link `nix build` fails, spindrift only warns
+  (`generation.go:222`), so such a Box stays unrooted until a later build
+  re-roots it.
+- **The host pre-build never runs.** spindrift's bwrap build skips it with a
+  warning when its working directory is not a checkout (`bwrap.go:1737-1745`),
+  and a state directory is not one. Nothing is done about it beyond recording
+  that.
 
 ## The stand-in launcher
 
@@ -1027,11 +1089,12 @@ spindrift's `mkHarness`:
   `katabatic-program-<name>`, that holds only that program, so no other tool
   of its package comes with it. The bwrap program is linked there as `bwrap`
   and the Nix program as `nix`, whatever the package's `meta.mainProgram`; a
-  helper is linked under its own `meta.mainProgram`. The Nix program reaches
-  no launcher's search path. This holds unless a `harness.env` in the
-  launcher's working directory resets `PATH`: spindrift's wrapper sources it
-  with every assignment exported. Do not run the launcher from a directory
-  someone else controls, such as a Consumer checkout.
+  helper is linked under its own `meta.mainProgram`. The Nix program is not on
+  the launcher's search path; only a Box build adds its directory at run time.
+  This holds unless a `harness.env` in the launcher's working directory resets
+  `PATH`: spindrift's wrapper sources it with every assignment exported. Do
+  not run the launcher from a directory someone else controls, such as a
+  Consumer checkout.
 - The Runtime is the Configuration's: the Project's own `runtime`, else the
   host's. The Consumer's own choice is ignored.
 - The harness revision is the Consumer's commit, so the launcher reports it
