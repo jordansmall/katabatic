@@ -62,6 +62,7 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     assert_eq!(demo.issue_tracker.name, "github");
     assert_eq!(demo.issue_tracker.scope, "example/demo");
     assert_eq!(demo.issue_tracker.route, "");
+    assert!(demo.has_pull_requests);
 
     let launch = demo.launch_project();
     assert_eq!(launch.name, "demo");
@@ -825,4 +826,30 @@ fn a_weekday_that_is_not_one_of_the_seven_is_refused_naming_it() {
     let (_, message) = refused("malformed-weekday", &text);
 
     assert!(message.contains("monday"), "{message}");
+}
+
+#[test]
+fn a_project_without_the_pull_request_fact_is_refused_naming_the_project() {
+    let text = fixture_with(|d| {
+        d["projects"]["demo"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hasPullRequests");
+    });
+    let (build, message) = refused("no-pull-requests", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("\"demo\""), "{message}");
+    assert!(message.contains("hasPullRequests"), "{message}");
+}
+
+#[test]
+fn a_project_with_a_non_boolean_pull_request_fact_is_refused_naming_the_project() {
+    let text = fixture_with(|d| {
+        d["projects"]["demo"]["hasPullRequests"] = Value::from("yes");
+    });
+    let (build, message) = refused("non-boolean-pull-requests", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("\"demo\""), "{message}");
 }

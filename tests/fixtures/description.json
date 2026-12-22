@@ -99,6 +99,7 @@
       ],
       "driver": "claude",
       "enabled": true,
+      "hasPullRequests": true,
       "helperPrograms": [
         "/nix/store/00000000000000000000000000000000-katabatic-program-pasta/bin/pasta",
         "/nix/store/00000000000000000000000000000000-katabatic-program-sh/bin/sh"
