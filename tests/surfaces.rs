@@ -339,6 +339,26 @@ fn produce_events() -> PathBuf {
         Event::SweepRecovered {
             project: s(project),
         },
+        Event::WaitingOutALimit {
+            project: s(project),
+            slot: 1,
+            child: 7,
+            issue: s("152"),
+            reset: some("2026-01-02T04:00:00Z"),
+        },
+        Event::WaitingOutALimit {
+            project: s(project),
+            slot: 2,
+            child: 9,
+            issue: s("153"),
+            reset: None,
+        },
+        Event::WaitingOutALimitEnded {
+            project: s(project),
+            slot: 1,
+            child: 7,
+            issue: s("152"),
+        },
         Event::Stopping,
     ];
     // 2026-01-02T03:04:05Z, then a second per event.

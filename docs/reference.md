@@ -1904,6 +1904,8 @@ program skips a leading `--description <path>` before these three forms.
 | `child-not-started` | `project`, `slot`, `child`, `kind`, `why` (`held`, `launch-failed`), `error`? | a Child was not started: its Project was Held for credentials, or the launcher could not be run, when `error` is the io error |
 | `child-claimed` | `project`, `slot`, `child`, `issue`, `recordId`? | a Child claimed an issue |
 | `box-started` | `project`, `slot`, `child`, `issue`, `phase`?, `passLog`? | a Child started a Box of its claimed issue, the first one included; `passLog` is that Box's Pass log |
+| `waiting-out-a-limit` | `project`, `slot`, `child`, `issue`, `reset`? | a Child began Waiting out a limit; `reset` is what it reported as the limit's reset, written as given and unchecked, when it reported one; a wait before the Child has claimed is not reported, nor is its end |
+| `waiting-out-a-limit-ended` | `project`, `slot`, `child`, `issue` | a Child stopped Waiting out a limit |
 | `recover-outcome` | `project`, `issue`, `outcome` (`landed`, `released`, `parked`) | a recover Child settled its issue; written right after that Child's `child-ended` |
 | `child-ended` | `project`, `slot`, `child`, `issue`?, `exit` (`exited`, `timed-out`), `code`?, `signal`?, `reason`?, `timeLimitSeconds`?, `outcome`?, `recover`?, `note`?, `why`?, `prUrl`?, `childLog`, `passLogs`, `stoppedOnRequest` | a Child ended, also while the program is stopping |
 | `report-line-undecodable` | `project`, `slot`, `child`, `line` | a Child's report line could not be decoded; `line` is clipped |

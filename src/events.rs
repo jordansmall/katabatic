@@ -182,6 +182,24 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         pass_log: Option<String>,
     },
+    /// A Child began Waiting out a limit; not written again until that wait has ended.
+    WaitingOutALimit {
+        project: String,
+        slot: u32,
+        child: u64,
+        issue: String,
+        /// What the Child reported as its limit's reset, written as given and
+        /// not checked to be a time; only when it reported one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reset: Option<String>,
+    },
+    /// A Child stopped Waiting out a limit: its next Box-started record or its exit.
+    WaitingOutALimitEnded {
+        project: String,
+        slot: u32,
+        child: u64,
+        issue: String,
+    },
     /// A recover Child settled `issue`; written right after that Child's `child-ended`.
     RecoverOutcome {
         project: String,
