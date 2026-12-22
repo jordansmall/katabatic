@@ -90,6 +90,7 @@ pub enum Message {
         slot: u32,
         kind: Kind,
         issue: String,
+        phase: String,
         at: SystemTime,
         record_id: Option<String>,
         /// Absolute; `None` for a Box that has no pass log.
@@ -319,6 +320,7 @@ pub fn start(
                         slot: child.slot,
                         kind: child.kind,
                         issue: issue.clone(),
+                        phase,
                         at,
                         record_id: record_id.clone(),
                         pass_log,

@@ -21,10 +21,16 @@ fn main() -> ExitCode {
     };
     match description::read(&path) {
         Ok(description) => {
-            if let Some(state_root) = state_root {
-                program::run(&description, state_root);
+            let Some(state_root) = state_root else {
+                return ExitCode::SUCCESS;
+            };
+            match program::run(&description, state_root) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("katabatic: {e}");
+                    ExitCode::from(1)
+                }
             }
-            ExitCode::SUCCESS
         }
         Err(e) => {
             eprintln!("katabatic: {e}");

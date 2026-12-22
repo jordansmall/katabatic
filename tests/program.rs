@@ -76,7 +76,7 @@ impl Run {
         files
             .iter()
             .flat_map(|file| {
-                let text = fs::read_to_string(file).unwrap_or_default();
+                let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{file:?}: {e}"));
                 text.lines().map(String::from).collect::<Vec<_>>()
             })
             .collect()
@@ -100,9 +100,19 @@ impl Run {
     /// Polls the Events files until an event called `name` is there, for a bounded time, and
     /// returns every event of that name.
     fn wait_for_event(&self, name: &str) -> Vec<Value> {
+        self.wait_for_event_where(name, |_| true)
+    }
+
+    /// Like `wait_for_event`, but only events `wanted` accepts count: a state root a second run
+    /// shares still holds the first run's events.
+    fn wait_for_event_where(&self, name: &str, wanted: impl Fn(&Value) -> bool) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let found = self.events_named(name);
+            let found: Vec<Value> = self
+                .events_named(name)
+                .into_iter()
+                .filter(|e| wanted(e))
+                .collect();
             if !found.is_empty() {
                 return found;
             }
@@ -194,20 +204,12 @@ impl Run {
         }
     }
 
-    /// Polls the program's output until it has a line starting `prefix`, for a bounded time.
-    fn wait_for_output(&self, prefix: &str) -> String {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let out = self.stdout();
-            if out.lines().any(|l| l.starts_with(prefix)) {
-                return out;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "gave up waiting for {prefix:?}: {out:?}"
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
+    /// Asserts `secret` is in neither output stream nor any byte of the Events files.
+    fn assert_no_secret(&self, secret: &str) {
+        let filed = self.event_lines().join("\n");
+        assert!(!filed.contains(secret), "{filed:?}");
+        assert!(!self.stdout().contains(secret), "{:?}", self.stdout());
+        assert!(!self.stderr().contains(secret), "{:?}", self.stderr());
     }
 }
 
@@ -269,6 +271,8 @@ struct Build {
     removed: bool,
     /// The Configuration's revision, in place of none (a dirty build).
     revision: Option<&'static str>,
+    /// The program's stdout is a pipe whose reader has already gone.
+    stdout_closed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -311,6 +315,7 @@ impl Default for Build {
             disabled: false,
             removed: false,
             revision: None,
+            stdout_closed: false,
         }
     }
 }
@@ -478,9 +483,13 @@ impl Build {
             .state_root
             .clone()
             .unwrap_or_else(|| root.join("state"));
-        let stdout = fs::File::create(root.join("stdout")).unwrap();
+        let stdout = if self.stdout_closed {
+            Stdio::piped()
+        } else {
+            Stdio::from(fs::File::create(root.join("stdout")).unwrap())
+        };
         let stderr = fs::File::create(root.join("stderr")).unwrap();
-        let program = Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        let mut program = Command::new(env!("CARGO_BIN_EXE_katabatic"))
             .arg("--description")
             .arg(&description_path)
             .arg("--state-root")
@@ -491,6 +500,7 @@ impl Build {
             .stderr(stderr)
             .spawn()
             .unwrap();
+        drop(program.stdout.take());
         Run {
             root,
             state_root,
@@ -706,29 +716,26 @@ fn a_project_with_a_missing_credential_starts_nothing_until_the_secrets_file_is_
     }
     .start("held");
 
-    run.wait_for_output("held ");
+    run.wait_for_event("held");
     // Past two probe intervals, so a program that never asked again would be seen not to start.
     thread::sleep(Duration::from_millis(2500));
     let log = run.log();
     assert_eq!(count(&log, "start "), 0, "{log:?}");
-    let out = run.stdout();
-    assert!(
-        out.lines()
-            .any(|l| l == "held project=demo cause=credentials need=DEMO_TOKEN"),
-        "{out:?}"
-    );
-    assert_eq!(out.matches("held project=demo").count(), 1, "{out:?}");
+    let held = run.events_named("held");
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0]["project"], "demo", "{held:?}");
+    assert_eq!(held[0]["cause"], "credentials", "{held:?}");
+    assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
+    assert_eq!(held[0]["files"], json!([]), "{held:?}");
 
     write_secrets(&run.root.join("secrets"), "OTHER=y\nDEMO_TOKEN=x\n");
     run.wait_for("a Child after the fix", |log| {
         count(log, "start dispatch") >= 1
     });
-    let out = run.wait_for_output("hold-ended ");
-    assert!(
-        out.lines()
-            .any(|l| l == "hold-ended project=demo cause=credentials"),
-        "{out:?}"
-    );
+    let ended = run.wait_for_event("hold-ended");
+    assert_eq!(ended[0]["project"], "demo", "{ended:?}");
+    assert_eq!(ended[0]["cause"], "credentials", "{ended:?}");
+    assert!(ended[0].get("issues").is_none(), "{ended:?}");
 }
 
 #[test]
@@ -741,14 +748,15 @@ fn a_secrets_file_readable_by_other_is_named_with_that_problem_and_no_value() {
     }
     .start("readable-by-other");
 
-    let out = run.wait_for_output("held ");
-    let want = format!(
-        "held project=demo cause=credentials need=DEMO_TOKEN file={} problem=readable-by-other",
-        run.root.join("secrets").display()
+    let held = run.wait_for_event("held");
+    assert_eq!(held[0]["cause"], "credentials", "{held:?}");
+    assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
+    assert_eq!(
+        held[0]["files"],
+        json!([{ "path": run.root.join("secrets"), "problem": "readable-by-other" }]),
+        "{held:?}"
     );
-    assert!(out.lines().any(|l| l == want), "{want}\n{out:?}");
-    assert!(!out.contains(SECRET), "{out:?}");
-    assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
+    run.assert_no_secret(SECRET);
 }
 
 #[test]
@@ -761,12 +769,13 @@ fn a_secrets_file_that_was_never_created_is_named_as_absent() {
     }
     .start("absent");
 
-    let out = run.wait_for_output("held ");
-    let want = format!(
-        "held project=demo cause=credentials need=DEMO_TOKEN file={} problem=absent",
-        run.root.join("secrets").display()
+    let held = run.wait_for_event("held");
+    assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
+    assert_eq!(
+        held[0]["files"],
+        json!([{ "path": run.root.join("secrets"), "problem": "absent" }]),
+        "{held:?}"
     );
-    assert!(out.lines().any(|l| l == want), "{want}\n{out:?}");
 }
 
 #[test]
@@ -779,12 +788,13 @@ fn a_secrets_path_that_cannot_be_read_as_a_file_is_named_as_unreadable() {
     }
     .start("unreadable");
 
-    let out = run.wait_for_output("held ");
-    let want = format!(
-        "held project=demo cause=credentials need=DEMO_TOKEN file={} problem=unreadable",
-        run.root.join("secrets").display()
+    let held = run.wait_for_event("held");
+    assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
+    assert_eq!(
+        held[0]["files"],
+        json!([{ "path": run.root.join("secrets"), "problem": "unreadable" }]),
+        "{held:?}"
     );
-    assert!(out.lines().any(|l| l == want), "{want}\n{out:?}");
 }
 
 #[test]
@@ -798,14 +808,14 @@ fn an_unmet_rule_is_named_with_its_alternatives_together_and_no_value() {
     }
     .start("unmet-rule");
 
-    let out = run.wait_for_output("held ");
-    assert!(
-        out.lines()
-            .any(|l| l == "held project=demo cause=credentials need=DEMO_TOKEN|DEMO_KEY"),
-        "{out:?}"
+    let held = run.wait_for_event("held");
+    assert_eq!(
+        held[0]["need"],
+        json!([["DEMO_TOKEN", "DEMO_KEY"]]),
+        "{held:?}"
     );
-    assert!(!out.contains(SECRET), "{out:?}");
-    assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
+    assert_eq!(held[0]["files"], json!([]), "{held:?}");
+    run.assert_no_secret(SECRET);
 }
 
 #[test]
@@ -819,14 +829,13 @@ fn two_unmet_rules_are_two_need_fields_and_no_value() {
     }
     .start("two-rules");
 
-    let out = run.wait_for_output("held ");
-    assert!(
-        out.lines()
-            .any(|l| l == "held project=demo cause=credentials need=DEMO_TOKEN need=OTHER_TOKEN"),
-        "{out:?}"
+    let held = run.wait_for_event("held");
+    assert_eq!(
+        held[0]["need"],
+        json!([["DEMO_TOKEN"], ["OTHER_TOKEN"]]),
+        "{held:?}"
     );
-    assert!(!out.contains(SECRET), "{out:?}");
-    assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
+    run.assert_no_secret(SECRET);
 }
 
 #[test]
@@ -839,12 +848,13 @@ fn a_bad_secrets_file_alone_holds_a_project_that_declares_no_credentials() {
     }
     .start("files-only");
 
-    let out = run.wait_for_output("held ");
-    let want = format!(
-        "held project=demo cause=credentials file={} problem=absent",
-        run.root.join("secrets").display()
+    let held = run.wait_for_event("held");
+    assert_eq!(held[0]["need"], json!([]), "{held:?}");
+    assert_eq!(
+        held[0]["files"],
+        json!([{ "path": run.root.join("secrets"), "problem": "absent" }]),
+        "{held:?}"
     );
-    assert!(out.lines().any(|l| l == want), "{want}\n{out:?}");
 }
 
 #[test]
@@ -857,15 +867,15 @@ fn a_malformed_secrets_file_is_named_with_its_line_number_and_never_the_line() {
     }
     .start("malformed");
 
-    let out = run.wait_for_output("held ");
-    let want = format!(
-        "held project=demo cause=credentials need=DEMO_TOKEN file={} problem=malformed line=2",
-        run.root.join("secrets").display()
+    let held = run.wait_for_event("held");
+    assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
+    assert_eq!(
+        held[0]["files"],
+        json!([{ "path": run.root.join("secrets"), "problem": "malformed", "line": 2 }]),
+        "{held:?}"
     );
-    assert!(out.lines().any(|l| l == want), "{want}\n{out:?}");
-    assert!(!out.contains(SECRET), "{out:?}");
-    assert!(!out.contains("no equals here"), "{out:?}");
-    assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
+    run.assert_no_secret(SECRET);
+    run.assert_no_secret("no equals here");
 }
 
 #[test]
@@ -883,18 +893,15 @@ fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts
     write_secrets(&run.root.join("secrets"), "OTHER=y\n");
     run.release_probe();
 
-    run.wait_for_output("held ");
+    run.wait_for_event("held");
     // Past two probe intervals, so a program that kept refilling or probing would show it.
     thread::sleep(Duration::from_millis(2500));
     let log = run.log();
     assert_eq!(count(&log, "start dispatch"), 0, "{log:?}");
-    let out = run.stdout();
-    assert!(
-        out.lines()
-            .any(|l| l == "held project=demo cause=credentials need=DEMO_TOKEN"),
-        "{out:?}"
-    );
-    assert_eq!(out.matches("held project=demo").count(), 1, "{out:?}");
+    let held = run.events_named("held");
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0]["cause"], "credentials", "{held:?}");
+    assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
     // The refused start is the only one: the hold is known before the Slot is given back. A
     // Child held before it starts has no log to name, so it is never reported as started.
     let started = run.events_named("child-started");
@@ -908,12 +915,8 @@ fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts
     run.wait_for("a Child after the fix", |log| {
         count(log, "start dispatch") >= 1
     });
-    let out = run.wait_for_output("hold-ended ");
-    assert!(
-        out.lines()
-            .any(|l| l == "hold-ended project=demo cause=credentials"),
-        "{out:?}"
-    );
+    let ended = run.wait_for_event("hold-ended");
+    assert_eq!(ended[0]["cause"], "credentials", "{ended:?}");
 }
 
 #[test]
@@ -1121,28 +1124,28 @@ fn a_launcher_started_by_the_program_can_be_stopped_by_the_signals_it_sends() {
 }
 
 #[test]
-fn each_demand_reading_is_printed_once_with_its_counts() {
+fn each_demand_reading_is_a_demand_changed_event_with_its_counts() {
     let mut run = Build {
         research_demand: 1,
         work_demand: 2,
         ..Build::default()
     }
-    .start("demand-line");
+    .start("demand-event");
 
-    run.wait_for_output("demand ");
-    let log = run.wait_for("a second probe", |log| count(log, "start demand") >= 2);
-    let out = run.stdout();
-    let lines: Vec<&str> = out.lines().filter(|l| l.starts_with("demand ")).collect();
+    run.wait_for_event("demand-changed");
+    run.wait_for("a second probe", |log| count(log, "start demand") >= 2);
+    let events = run.events_named("demand-changed");
+    let log = run.log();
+    for event in &events {
+        assert_eq!(event["project"], "demo", "{event:?}");
+        assert_eq!(event["research"], 1, "{event:?}");
+        assert_eq!(event["work"], 2, "{event:?}");
+        assert_eq!(event["recover"], 0, "{event:?}");
+    }
+    // One per reading, so never more events than probes.
     assert!(
-        lines
-            .iter()
-            .all(|l| *l == "demand project=demo research=1 work=2 recover=0"),
-        "{out:?}"
-    );
-    // A reading is printed once, so never more lines than probes.
-    assert!(
-        lines.len() <= count(&log, "start demand"),
-        "{out:?} {log:?}"
+        events.len() <= count(&log, "start demand"),
+        "{events:?} {log:?}"
     );
 }
 
@@ -1154,14 +1157,12 @@ fn a_probe_that_fails_is_reported_with_its_cause_and_the_output_it_kept() {
     }
     .start("probe-failed");
 
-    let out = run.wait_for_output("probe-failed ");
-    let line = out
-        .lines()
-        .find(|l| l.starts_with("probe-failed "))
-        .unwrap();
-    let kept = line
-        .strip_prefix("probe-failed project=demo cause=exited code=3 output=")
-        .unwrap_or_else(|| panic!("{line:?}"));
+    let failed = run.wait_for_event("probe-failed");
+    assert_eq!(failed[0]["project"], "demo", "{failed:?}");
+    assert_eq!(failed[0]["cause"], "exited", "{failed:?}");
+    assert_eq!(failed[0]["code"], 3, "{failed:?}");
+    assert!(failed[0].get("class").is_none(), "{failed:?}");
+    let kept = failed[0]["output"].as_str().unwrap();
     assert_eq!(
         fs::read_to_string(kept).unwrap().trim_end(),
         "no counts here"
@@ -1178,21 +1179,17 @@ fn a_probe_that_exits_with_an_error_record_is_reported_with_its_class_and_messag
     }
     .start("probe-error-record");
 
-    let out = run.wait_for_output("probe-failed ");
-    let line = out
-        .lines()
-        .find(|l| l.starts_with("probe-failed "))
-        .unwrap();
-    let kept = line
-        .strip_prefix(
-            "probe-failed project=demo cause=exited code=3 class=git-identity message=\"no git name\" output=",
-        )
-        .unwrap_or_else(|| panic!("{line:?}"));
+    let failed = run.wait_for_event("probe-failed");
+    assert_eq!(failed[0]["cause"], "exited", "{failed:?}");
+    assert_eq!(failed[0]["code"], 3, "{failed:?}");
+    assert_eq!(failed[0]["class"], "git-identity", "{failed:?}");
+    assert_eq!(failed[0]["message"], "no git name", "{failed:?}");
+    let kept = failed[0]["output"].as_str().unwrap();
     assert!(fs::read_to_string(kept).unwrap().contains("no git name"));
 }
 
 #[test]
-fn a_launcher_message_with_control_characters_stays_on_one_clipped_line() {
+fn a_launcher_message_with_control_characters_stays_on_one_clipped_event() {
     let long = "z".repeat(10_000);
     let record = json!({
         "v": 1,
@@ -1205,14 +1202,15 @@ fn a_launcher_message_with_control_characters_stays_on_one_clipped_line() {
     }
     .start("probe-error-controls");
 
-    let out = run.wait_for_output("probe-failed ");
-    let line = out
-        .lines()
-        .find(|l| l.starts_with("probe-failed "))
+    let failed = run.wait_for_event("probe-failed");
+    let message = failed[0]["message"].as_str().unwrap();
+    assert!(message.starts_with(r"a\nb\u{1b}[31mcz"), "{message:?}");
+    assert!(failed[0]["output"].is_string(), "{failed:?}");
+    let line = run
+        .event_lines()
+        .into_iter()
+        .find(|l| l.contains(r#""event":"probe-failed""#))
         .unwrap();
-    let message = line.split_once(" message=").unwrap().1;
-    assert!(message.starts_with(r"a\nb\u{1b}[31mcz"), "{line:?}");
-    assert!(line.contains(" output="), "{line:?}");
     assert!(!line.contains('\u{1b}'), "{line:?}");
     assert!(line.len() < 4 * 1024 + 512, "{} bytes", line.len());
 }
@@ -1227,35 +1225,26 @@ fn a_rate_limited_probe_is_reported_with_its_reset_and_the_output_it_kept() {
     }
     .start("rate-limited");
 
-    let out = run.wait_for_output("rate-limited ");
-    let line = out
-        .lines()
-        .find(|l| l.starts_with("rate-limited "))
-        .unwrap();
-    let kept = line
-        .strip_prefix("rate-limited project=demo reset=2026-12-21T10:00:00Z output=")
-        .unwrap_or_else(|| panic!("{line:?}"));
+    let limited = run.wait_for_event("probe-rate-limited");
+    assert_eq!(limited[0]["project"], "demo", "{limited:?}");
+    assert_eq!(limited[0]["reset"], "2026-12-21T10:00:00Z", "{limited:?}");
+    let kept = limited[0]["output"].as_str().unwrap();
     assert!(fs::read_to_string(kept).unwrap().contains("rate_limited"));
-    assert!(!out.contains("probe-failed"), "{out:?}");
+    assert!(run.events_named("probe-failed").is_empty());
 }
 
 #[test]
-fn a_path_with_a_space_in_a_line_is_written_as_a_json_string() {
+fn a_probe_output_path_with_a_space_in_it_is_the_absolute_path_unchanged() {
     let run = Build {
         probe: Some(json!({ "STAND_IN_STDOUT": "x\n", "STAND_IN_EXIT": "3" })),
         ..Build::default()
     }
     .start("a path with spaces");
 
-    let out = run.wait_for_output("probe-failed ");
-    let line = out
-        .lines()
-        .find(|l| l.starts_with("probe-failed "))
-        .unwrap();
-    let kept = line
-        .strip_prefix("probe-failed project=demo cause=exited code=3 output=")
-        .unwrap();
-    let kept: PathBuf = serde_json::from_str(kept).unwrap_or_else(|_| panic!("{line:?}"));
+    let failed = run.wait_for_event("probe-failed");
+    let kept = PathBuf::from(failed[0]["output"].as_str().unwrap());
+    assert!(kept.is_absolute(), "{kept:?}");
+    assert!(kept.to_string_lossy().contains(' '), "{kept:?}");
     assert!(kept.exists(), "{kept:?}");
 }
 
@@ -1331,19 +1320,19 @@ fn the_events_file_holds_exactly_the_json_lines_the_program_printed() {
 
     let filed = run.event_lines();
     assert!(!filed.is_empty());
-    // Until every report is an event, the key=value lines share stdout; slice 3b makes this
-    // `run.stdout().lines()` with no filter.
-    let printed: Vec<String> = run
-        .stdout()
-        .lines()
-        .filter(|l| l.starts_with('{'))
-        .map(String::from)
-        .collect();
+    let printed: Vec<String> = run.stdout().lines().map(String::from).collect();
     assert_eq!(filed, printed);
-    for event in run.events() {
+    for line in &printed {
+        let event: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
+        assert!(event.is_object(), "{line:?}");
         assert_eq!(event["schema"], 1, "{event:?}");
         assert!(event["at"].is_string(), "{event:?}");
     }
+    // The demand readings came from probes, not Children: every kind of report shares the stream.
+    assert!(
+        !run.events_named("demand-changed").is_empty(),
+        "{printed:?}"
+    );
 }
 
 #[test]
@@ -1368,7 +1357,7 @@ fn a_claim_is_an_event_with_its_issue_and_record_id() {
 }
 
 #[test]
-fn a_claim_is_followed_by_its_first_box_with_the_pass_log_and_no_phase() {
+fn a_claim_is_followed_by_its_first_box_with_the_phase_and_pass_log() {
     let run = Build {
         work_demand: 1,
         ..Build::default()
@@ -1379,7 +1368,7 @@ fn a_claim_is_followed_by_its_first_box_with_the_pass_log_and_no_phase() {
     assert_eq!(boxes.len(), 1, "{boxes:?}");
     let first = &boxes[0];
     assert_eq!(first["issue"], "1", "{first:?}");
-    assert!(first.get("phase").is_none(), "{first:?}");
+    assert_eq!(first["phase"], "initial", "{first:?}");
     let pass_log = first["passLog"].as_str().unwrap();
     assert!(
         Path::new(pass_log).is_absolute() && pass_log.ends_with("/pass-1.log"),
@@ -1422,6 +1411,46 @@ fn a_further_box_the_child_reports_is_a_second_box_started() {
         "{boxes:?}"
     );
     assert_eq!(boxes[1]["child"], boxes[0]["child"], "{boxes:?}");
+}
+
+#[test]
+fn a_stdout_that_cannot_be_written_is_named_once_and_the_events_file_is_still_written() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let again = r#"{"v":1,"event":"box","issue":"1","phase":"fix","pass_log":"pass-2.log"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{again}\n") })),
+        stdout_closed: true,
+        ..Build::default()
+    }
+    .start("stdout-closed");
+
+    run.wait_for_event("box-started");
+    run.wait_for_event_where("box-started", |e| e["phase"] == "fix");
+    let stderr = run.stderr();
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("cannot write"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{stderr:?}");
+    assert!(lines[0].contains("stdout"), "{stderr:?}");
+    assert!(!lines[0].contains("Events file"), "{stderr:?}");
+}
+
+#[test]
+fn an_empty_state_root_is_refused_with_a_message_and_a_failing_exit() {
+    let mut run = Build {
+        state_root: Some(PathBuf::new()),
+        ..Build::default()
+    }
+    .start("empty-state-root");
+
+    let status = run.program.wait().unwrap();
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    let stderr = run.stderr();
+    assert!(stderr.starts_with("katabatic: "), "{stderr:?}");
+    assert!(!stderr.contains("panicked"), "{stderr:?}");
 }
 
 #[test]
@@ -1569,7 +1598,7 @@ fn a_project_name_that_needs_quoting_is_the_project_of_every_event_that_names_it
 }
 
 #[test]
-fn a_project_name_that_needs_quoting_is_quoted_on_the_hold_lines() {
+fn a_project_name_that_needs_quoting_is_the_project_of_the_hold_events() {
     let run = Build {
         work_demand: 1,
         missing_credential: true,
@@ -1578,21 +1607,12 @@ fn a_project_name_that_needs_quoting_is_quoted_on_the_hold_lines() {
     }
     .start("quoted-hold");
 
-    let out = run.wait_for_output("held ");
-    assert!(
-        out.lines()
-            .any(|l| l == r#"held project="my app" cause=credentials need=DEMO_TOKEN"#),
-        "{out:?}"
-    );
+    let held = run.wait_for_event("held");
+    assert_eq!(held[0]["project"], "my app", "{held:?}");
 
     write_secrets(&run.root.join("secrets"), "OTHER=y\nDEMO_TOKEN=x\n");
-    let out = run.wait_for_output("hold-ended ");
-    assert!(
-        out.lines()
-            .any(|l| l == r#"hold-ended project="my app" cause=credentials"#),
-        "{out:?}"
-    );
-    assert!(!out.contains("project=my app"), "{out:?}");
+    let ended = run.wait_for_event("hold-ended");
+    assert_eq!(ended[0]["project"], "my app", "{ended:?}");
 }
 
 #[test]
@@ -1715,10 +1735,8 @@ fn nothing_the_program_reports_holds_a_credential_value() {
     for name in ["child-started", "child-claimed", "box-started"] {
         assert!(!run.events_named(name).is_empty(), "{name}");
     }
-    let out = run.wait_for_output("demand ");
-    assert!(!out.contains(SECRET), "{out:?}");
-    assert!(!run.event_lines().join("\n").contains(SECRET));
-    assert!(!run.stderr().contains(SECRET), "{:?}", run.stderr());
+    run.wait_for_event("demand-changed");
+    run.assert_no_secret(SECRET);
 }
 
 #[test]
@@ -1730,12 +1748,16 @@ fn an_untraced_work_issue_in_a_reading_holds_the_project_on_a_foreign_claim() {
     }
     .start("foreign-claim");
 
-    let out = run.wait_for_output("held ");
-    assert!(
-        out.lines().any(|l| l
-            == "held project=demo cause=foreign-claim issues=work:8 history=already-in-progress"),
-        "{out:?}"
+    let held = run.wait_for_event("held");
+    assert_eq!(held[0]["project"], "demo", "{held:?}");
+    assert_eq!(held[0]["cause"], "foreign-claim", "{held:?}");
+    assert_eq!(
+        held[0]["issues"],
+        json!([{ "kind": "work", "issue": "8" }]),
+        "{held:?}"
     );
+    assert_eq!(held[0]["history"], "already-in-progress", "{held:?}");
+    assert!(held[0].get("stampedAt").is_none(), "{held:?}");
 }
 
 #[test]
@@ -1747,17 +1769,23 @@ fn a_second_run_on_the_same_state_root_calls_the_hold_not_katabatics_and_gives_t
         ..Build::default()
     };
     let mut first = build(None).start("history-first");
-    first.wait_for_output("held ");
+    first.wait_for_event("held");
     first.signal_program("TERM");
     first.wait_for_exit(Duration::from_secs(10));
 
+    // The second run shares the state root, so the first run's Events file is read too.
     let second = build(Some(first.root.join("state"))).start("history-second");
-    let out = second.wait_for_output("held ");
+    let held = second.wait_for_event_where("held", |e| e["history"] == "not-katabatic");
+    assert_eq!(held[0]["cause"], "foreign-claim", "{held:?}");
+    assert_eq!(
+        held[0]["issues"],
+        json!([{ "kind": "work", "issue": "8" }]),
+        "{held:?}"
+    );
+    let stamped = held[0]["stampedAt"].as_str().unwrap();
     assert!(
-        out.lines().any(|l| l.starts_with(
-            "held project=demo cause=foreign-claim issues=work:8 history=not-katabatic stamped-at="
-        )),
-        "{out:?}"
+        stamped.len() == 20 && stamped.ends_with('Z') && stamped.contains('T'),
+        "{held:?}"
     );
 }
 
@@ -1766,7 +1794,7 @@ fn a_disabled_or_removed_projects_state_directory_is_still_there_after_a_new_con
     let mut enabled = Build::default().start("state-kept-enabled");
     let state_root = enabled.root.join("state");
     let directory = state_root.join("projects").join("demo");
-    enabled.wait_for_output("demand ");
+    enabled.wait_for_event("demand-changed");
     enabled.signal_program("TERM");
     enabled.wait_for_exit(Duration::from_secs(10));
     let stamp = directory.join("katabatic-stamp.json");
