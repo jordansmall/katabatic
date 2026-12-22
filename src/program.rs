@@ -309,6 +309,7 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         turn_bound: settings.child_turn_bound,
         backing_off_threshold: u32::try_from(settings.backing_off_threshold).unwrap_or(u32::MAX),
         backing_off_first_wait: settings.backing_off_first_wait,
+        sweep_interval: settings.late_merge_sweep_interval,
         projects: description
             .projects
             .iter()
@@ -934,6 +935,8 @@ impl Edge {
                     slot,
                 } => self.start_child(child, &project, kind, slot),
                 Action::Probe { project } => self.probe(&project),
+                // The edge runs no sweep yet; a later slice does.
+                Action::Sweep { .. } => {}
                 Action::SetTimer { timer, at } => self.set_timer(timer, at),
             }
         }

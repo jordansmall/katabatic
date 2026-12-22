@@ -54,6 +54,7 @@ fn config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
         turn_bound: secs(120),
         backing_off_threshold: 3,
         backing_off_first_wait: secs(300),
+        sweep_interval: secs(600),
         projects,
     }
 }
@@ -64,9 +65,12 @@ fn starting_with_one_enabled_project_probes_it() {
 
     assert_eq!(
         actions,
-        vec![Action::Probe {
-            project: "alpha".to_string()
-        }]
+        vec![
+            Action::Probe {
+                project: "alpha".to_string()
+            },
+            sweep_timer("alpha", secs(600)),
+        ]
     );
 }
 
@@ -687,9 +691,12 @@ fn a_project_enabled_by_a_new_configuration_is_probed() {
 
     assert_eq!(
         actions,
-        vec![Action::Probe {
-            project: "beta".to_string()
-        }]
+        vec![
+            Action::Probe {
+                project: "beta".to_string()
+            },
+            sweep_timer("beta", secs(605)),
+        ]
     );
 }
 
@@ -840,9 +847,12 @@ fn a_project_listed_twice_in_one_configuration_is_probed_once() {
 
     assert_eq!(
         actions,
-        vec![Action::Probe {
-            project: "beta".to_string()
-        }]
+        vec![
+            Action::Probe {
+                project: "beta".to_string()
+            },
+            sweep_timer("beta", secs(605)),
+        ]
     );
 }
 
@@ -852,9 +862,12 @@ fn a_project_listed_twice_at_start_is_probed_once() {
 
     assert_eq!(
         actions,
-        vec![Action::Probe {
-            project: "alpha".to_string()
-        }]
+        vec![
+            Action::Probe {
+                project: "alpha".to_string()
+            },
+            sweep_timer("alpha", secs(600)),
+        ]
     );
 }
 
@@ -5482,15 +5495,15 @@ impl Source for Draws {
 #[test]
 fn two_consecutive_waits_of_the_same_kind_draw_separately() {
     let draws = Draws {
-        values: vec![0, u32::MAX, 0],
+        values: vec![0, 0, u32::MAX, 0],
         next: 0,
     };
     let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), draws);
 
     let gaps = next_probes_after_idle_readings(&mut core, 2);
 
-    // The start takes the first draw. Declared waits are 60s then 120s; the first gets the
-    // largest draw, the second none.
+    // The start takes two draws, the probe offset and the sweep jitter. Declared waits are 60s
+    // then 120s; the first gets the largest draw, the second none.
     assert_eq!(gaps, [75, 120].map(secs).to_vec());
 }
 
@@ -5580,15 +5593,23 @@ fn first_probe_timer(project: &str, at: Duration) -> Action {
 #[test]
 fn after_a_start_the_first_probes_fall_at_the_points_the_source_dictates() {
     let projects = vec![project("alpha"), project("beta"), project("gamma")];
+    // Each Project draws its probe offset, then its sweep jitter.
+    let draws = Draws {
+        values: vec![u32::MAX / 3, 0, u32::MAX / 3 * 2, 0, u32::MAX, 0],
+        next: 0,
+    };
 
-    let (core, actions) = core_drawing(config(2, projects), secs(100), thirds());
+    let (core, actions) = core_drawing(config(2, projects), secs(100), draws);
 
     assert_eq!(
         actions,
         vec![
             first_probe_timer("alpha", secs(120)),
+            sweep_timer("alpha", secs(700)),
             first_probe_timer("beta", secs(140)),
+            sweep_timer("beta", secs(700)),
             first_probe_timer("gamma", secs(160)),
+            sweep_timer("gamma", secs(700)),
         ]
     );
     assert_eq!(core.status("beta").unwrap().next_probe, Some(secs(140)));
@@ -5613,9 +5634,10 @@ fn a_first_probe_timer_probes_its_project_when_due_and_not_before() {
 
 #[test]
 fn after_a_new_configuration_the_first_probes_of_new_projects_are_spread_the_same_way() {
-    // The start takes the first draw and the already known alpha the second.
+    // The start takes two draws (alpha's probe and sweep), the already known alpha one more,
+    // and each new Project a probe draw then a sweep draw.
     let draws = Draws {
-        values: vec![0, 0, u32::MAX / 3, u32::MAX / 3 * 2],
+        values: vec![0, 0, 0, u32::MAX / 3, 0, u32::MAX / 3 * 2, 0],
         next: 0,
     };
     let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), draws);
@@ -5627,7 +5649,15 @@ fn after_a_new_configuration_the_first_probes_of_new_projects_are_spread_the_sam
 
     let timers: Vec<_> = actions
         .into_iter()
-        .filter(|a| matches!(a, Action::SetTimer { .. }))
+        .filter(|a| {
+            matches!(
+                a,
+                Action::SetTimer {
+                    timer: Timer::Probe(_),
+                    ..
+                }
+            )
+        })
         .collect();
     assert_eq!(
         timers,
@@ -5921,4 +5951,53 @@ fn a_child_started_after_a_handover_does_not_reuse_a_handed_id() {
     let new = started(&core.handle(reading("alpha", secs(1), 4)))[0];
 
     assert!(new > ChildId(7));
+}
+
+#[test]
+fn a_project_is_swept_one_sweep_interval_after_it_is_enabled_and_not_before() {
+    let (mut core, actions) = core_at(config(2, vec![project("alpha")]), secs(10));
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Sweep("alpha".to_string()),
+        at: secs(610),
+    }));
+    let early = core.handle(Event::TimerFired {
+        timer: Timer::Sweep("alpha".to_string()),
+        at: secs(609),
+    });
+    assert!(early.is_empty());
+    let due = core.handle(Event::TimerFired {
+        timer: Timer::Sweep("alpha".to_string()),
+        at: secs(610),
+    });
+    assert!(due.contains(&Action::Sweep {
+        project: "alpha".to_string()
+    }));
+}
+
+#[test]
+fn a_sweep_asks_the_next_one_interval_after_the_firing() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(Event::TimerFired {
+        timer: Timer::Sweep("alpha".to_string()),
+        at: secs(650),
+    });
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Sweep("alpha".to_string()),
+        at: secs(1250),
+    }));
+    let again = core.handle(Event::TimerFired {
+        timer: Timer::Sweep("alpha".to_string()),
+        at: secs(1249),
+    });
+    assert!(again.is_empty());
+}
+
+fn sweep_timer(project: &str, at: Duration) -> Action {
+    Action::SetTimer {
+        timer: Timer::Sweep(project.to_string()),
+        at,
+    }
 }
