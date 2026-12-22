@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::logs;
 use crate::pages::escape;
 
 /// How many of the most recent lines the page shows.
@@ -230,11 +231,18 @@ pub fn render_child(
         None => "none".into(),
     };
     let shown = |value: &Option<String>| value.as_deref().map_or("none".into(), escape);
+    let log_link = |path: &str| {
+        format!(
+            "<a href=\"{}\">{}</a>",
+            escape(&logs::url(path)),
+            escape(path)
+        )
+    };
     let passes = if facts.pass_logs.is_empty() {
         "none".into()
     } else {
-        let escaped: Vec<String> = facts.pass_logs.iter().map(|path| escape(path)).collect();
-        escaped.join("<br>")
+        let links: Vec<String> = facts.pass_logs.iter().map(|path| log_link(path)).collect();
+        links.join("<br>")
     };
     Some(format!(
         "<h1>Child {} of {}, started {}</h1>\n<dl>\n<dt>Outcome</dt><dd>{outcome}</dd>\n\
@@ -246,7 +254,7 @@ pub fn render_child(
         escape(started),
         shown(&facts.note),
         shown(&facts.issue),
-        shown(&facts.child_log),
+        facts.child_log.as_deref().map_or("none".into(), log_link),
     ))
 }
 
@@ -326,4 +334,14 @@ pub fn render(state_root: &Path) -> String {
     }
     out.push_str("</table>");
     out
+}
+
+/// Every log path any event names: the only files the Dashboard serves.
+pub fn named_logs(state_root: &Path) -> Vec<String> {
+    let mut paths = Vec::new();
+    for event in interpreted(state_root) {
+        paths.extend(text(&event, "childLog").map(str::to_string));
+        paths.extend(pass_logs(&event).into_iter().map(str::to_string));
+    }
+    paths
 }
