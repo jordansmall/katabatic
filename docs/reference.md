@@ -482,6 +482,9 @@ any, holds the starting turn.
 
 ### Disabled Projects
 
+The operator disables a Project with `projects.<name>.enabled = false`; see
+[Disabled and failing Projects](#disabled-and-failing-projects).
+
 - A disabled Project is never probed and never started for. The core holds no
   state for it, so a reading or timer for it does nothing.
 - A Project disabled by a new configuration keeps the Children it already
@@ -607,6 +610,7 @@ katabatic.lib.mkConfiguration {
 | `secretsFile`            | The host-wide Secrets file, offered to every Project: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path or any other type fails the evaluation as `secretsFile ... is not of type`; a path value would copy the file into the store. The description omits it when `null`. |
 | `revision`               | The Configuration flake's own revision; an operator passes `self.rev or null`. Optional, default `null`. A dirty tree has no `rev`, and the description then omits it. |
 | `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must have a `rev`. `projects` itself defaults to none. |
+| `projects.<name>.enabled` | Whether the Project is evaluated, built and checked. A bool, default `true`. A disabled Project's Consumer flake is never read, so it has no harness and no `projects/<name>` in the result, and the description lists it by name as disabled. |
 | `probe.baseInterval`     | The base interval between probes of a Project's Demand, in seconds. A positive integer, default 60 (1 minute). |
 | `probe.idleCeiling`      | The ceiling the probe interval grows to while a Project stays idle, in seconds. A positive integer, default 600 (10 minutes). |
 | `probe.timeLimit`        | The time limit on a Demand probe, in seconds. A positive integer, default 120 (2 minutes). |
@@ -661,6 +665,25 @@ and a harness that fails to evaluate; the last carries `while building the
 harness of Project '<name>'` with the same sentence instead. A Consumer flake
 whose outputs or export throw gets the reading context. Name errors come
 before any Consumer is read.
+
+### Disabled and failing Projects
+
+Adding or removing a Project is an edit to the Configuration flake, applied
+like any other change. A Project is its name, so one Consumer flake under two
+names is two Projects, each with its own harness.
+
+`projects.<name>.enabled = false` is the way past a Project that does not
+build. A disabled Project's Consumer flake is never read, so it is not
+evaluated, built or checked; the result holds nothing under `projects/<name>`,
+and the description lists it as `projects.<name> = { enabled = false; }` and
+nothing else.
+
+One failing Project fails the whole build, rather than being set aside, so
+what is running always matches one lock file. The message names the Project and
+the three ways through: fix the Consumer flake and move its Pin, put the Pin
+back, or disable the Project. One Project's unsupported setting can therefore
+block an unrelated Project's change until the operator takes one of them. See
+[ADR 0004](adr/0004-one-failing-project-fails-the-whole-build.md).
 
 ### What building does
 
@@ -733,7 +756,7 @@ Katabatic's own nixpkgs, with this build's own `description.json`.
 | `katabatic`                          | the store path of the program itself, not the result's wrapper |
 | `host.secretsFile`                   | the `secretsFile` option; absent when it is `null` |
 | `revision`                           | the `revision` option; absent when it is `null` |
-| `projects.<name>.enabled`            | always `true` for now                          |
+| `projects.<name>.enabled`            | `true`, or `false` for a disabled Project, whose entry holds nothing else |
 | `projects.<name>.pin`                | the Consumer flake's commit                    |
 | `projects.<name>.driver`             | the Consumer flake's default Driver            |
 | `projects.<name>.runtime`            | the `runtime` option                           |
@@ -773,14 +796,16 @@ katabatic: cannot read the description of the build at <dir>: <why>
 
 where `<dir>` is the directory holding the file. The reader refuses a file
 that is missing or not valid JSON, a missing or unknown field at any level,
-and a value of the wrong type. It also refuses what starting a launcher would
-refuse later: a Project name that is not a single safe path component, a
-`launcher` that is not an absolute path, a `katabatic`, `runtimeProgram` or
-`helperPrograms` entry that is not an absolute path to a file in a directory
-without `:`, a `host.nixProgram` that is not an absolute path (the same rule
-as the Runtime program), a credential name that is empty, malformed or shadows
-the base, and a `host.secretsFile` or `host.gitConfig` that is not an absolute
-path. The reader hands out the host Secrets file and the Nix program
+and a value of the wrong type. A Project entry of `{ "enabled": false }` is
+accepted, and any other field on a disabled entry is refused; the Project is
+left out of what the program schedules. It also refuses what starting a
+launcher would refuse later: a Project name that is not a single safe path
+component, a `launcher` that is not an absolute path, a `katabatic`,
+`runtimeProgram` or `helperPrograms` entry that is not an absolute path to a
+file in a directory without `:`, a `host.nixProgram` that is not an absolute
+path (the same rule as the Runtime program), a credential name that is empty,
+malformed or shadows the base, and a `host.secretsFile` or `host.gitConfig`
+that is not an absolute path. The reader hands out the host Secrets file and the Nix program
 (`nix_program`) as paths, the host timings as plain values, the durations as
 `Duration`s and the Backing off threshold and Box build concurrency as counts.
 Running a build, below, uses the Pool size, the probe interval and time limit,
@@ -917,4 +942,10 @@ fail without them. It
 checks that each Consumer failure above (no export, no `defaultDriver`, a
 `defaultDriver` missing from `drivers`, a throwing harness, throwing outputs
 or export, credential names that throw) names the Project and the ways
-through. CI runs it on every pull request as the `flake-check` job.
+through. A disabled Project's Consumer flake is not evaluated and the
+description lists it as disabled (`disabled-project-is-not-evaluated`,
+`disabled-project-in-description`). Two enabled Projects build a harness each
+(`two-projects-build`), one Consumer flake under two names is two Projects
+(`one-consumer-under-two-names`), and one failing Project fails the whole
+build (`one-failing-project-fails-the-build`). CI runs it on every pull
+request as the `flake-check` job.
