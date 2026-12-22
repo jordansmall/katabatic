@@ -32,40 +32,75 @@ let
   badName = lib.findFirst (
     n: n == "" || n == "." || n == ".." || lib.hasInfix "/" n
   ) null projectNames;
+  isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+  # Katabatic declares Runtime programs only for bwrap (`runtimes.bwrap`), and
+  # bubblewrap and passt do not evaluate on Darwin. So on Darwin no enabled
+  # Project can be built, whatever its Runtime, and this fails before a
+  # Consumer flake is read. A disabled Project is never built, so is not checked.
+  darwinCheck =
+    let
+      others = lib.filter (r: r != "bwrap") runners.runtimes;
+      hostRuntime = evaluated.config.runtime;
+      enabledNames = lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames;
+      onLinuxOnly = "bwrap runs only on Linux and this Configuration is for ${system}";
+    in
+    if !isDarwin then
+      null
+    else if hostRuntime == "bwrap" then
+      throw "runtime is 'bwrap': ${onLinuxOnly}. Ways through: build this Configuration for a Linux system, or declare another Runtime (${lib.concatStringsSep ", " others}) in `runtime`."
+    else if enabledNames != [ ] then
+      let
+        n = builtins.head enabledNames;
+        r = evaluated.config.projects.${n}.runtime;
+        effective = if r != null then r else hostRuntime;
+      in
+      throw "Project '${n}' cannot be built: ${
+        if r == "bwrap" then
+          "projects.${n}.runtime is 'bwrap': ${onLinuxOnly}"
+        else
+          "its Runtime '${effective}' has no Runtime program on ${system}, because Katabatic declares one only for bwrap (`runtimes.bwrap`), which runs only on Linux"
+      }. Ways through: build this Configuration for a Linux system, or disable the Project."
+    else
+      null;
   config = builtins.seq evaluated.config.pool.size (
-    builtins.seq evaluated.config.runtime (
-      builtins.deepSeq
-        [
-          # drvPaths, not the packages: a deep walk of a package is not cheap.
-          # Reading them is what runs the options' type checks.
-          (map (p: p.drvPath) (
-            [
-              evaluated.config.runtimes.bwrap.program
-              evaluated.config.nixProgram
-            ]
-            ++ evaluated.config.runtimes.bwrap.helperPrograms
-          ))
-          evaluated.config.probe
-          evaluated.config.backingOff
-          evaluated.config.lateMergeSweep
-          evaluated.config.boxBuild
-          evaluated.config.runtimeCheck
-          evaluated.config.checkInterval
-          evaluated.config.child
-          evaluated.config.git
-          evaluated.config.secretsFile
-        ]
-        (
-          # A Hold changes at most once per check interval; keeping that no
-          # shorter than the probe base interval keeps the bound on events.
-          if evaluated.config.checkInterval < evaluated.config.probe.baseInterval then
-            throw "checkInterval (${toString evaluated.config.checkInterval}s) is shorter than probe.baseInterval (${toString evaluated.config.probe.baseInterval}s). Raise checkInterval to at least probe.baseInterval, or lower probe.baseInterval."
-          else if badName != null then
-            throw "projects.${builtins.toJSON badName} is not a usable Project name: it must not be empty, '.', '..', or contain '/'. Rename the entry."
-          else
-            builtins.deepSeq projectNames evaluated.config
-        )
-    )
+    builtins.deepSeq
+      [
+        # drvPaths, not the packages: a deep walk of a package is not cheap.
+        # Reading them is what runs the options' type checks. bwrap's are
+        # skipped on Darwin, where they do not evaluate.
+        (map (p: p.drvPath) (
+          [ evaluated.config.nixProgram ]
+          ++ lib.optionals (!isDarwin) (
+            [ evaluated.config.runtimes.bwrap.program ] ++ evaluated.config.runtimes.bwrap.helperPrograms
+          )
+        ))
+        # On Darwin they are only forced to WHNF, which runs the option's type
+        # check without the platform error a drvPath would raise.
+        (lib.optionals isDarwin (
+          map (p: builtins.seq p null) (
+            [ evaluated.config.runtimes.bwrap.program ] ++ evaluated.config.runtimes.bwrap.helperPrograms
+          )
+        ))
+        evaluated.config.probe
+        evaluated.config.backingOff
+        evaluated.config.lateMergeSweep
+        evaluated.config.boxBuild
+        evaluated.config.runtimeCheck
+        evaluated.config.checkInterval
+        evaluated.config.child
+        evaluated.config.git
+        evaluated.config.secretsFile
+      ]
+      (
+        # A Hold changes at most once per check interval; keeping that no
+        # shorter than the probe base interval keeps the bound on events.
+        if evaluated.config.checkInterval < evaluated.config.probe.baseInterval then
+          throw "checkInterval (${toString evaluated.config.checkInterval}s) is shorter than probe.baseInterval (${toString evaluated.config.probe.baseInterval}s). Raise checkInterval to at least probe.baseInterval, or lower probe.baseInterval."
+        else if badName != null then
+          throw "projects.${builtins.toJSON badName} is not a usable Project name: it must not be empty, '.', '..', or contain '/'. Rename the entry."
+        else
+          builtins.seq darwinCheck (builtins.deepSeq projectNames evaluated.config)
+      )
   );
 
   spindriftVersion =
