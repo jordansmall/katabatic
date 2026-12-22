@@ -647,6 +647,13 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   changes while Held, and a `hold-ended` event with `cause` `foreign-claim`
   and `issues` (the issues that ended) when none remain. In the core these are
   `ForeignClaimHeld`, `ForeignClaimsChanged` and `ForeignClaimEnded`.
+- Whole-program runs in `tests/program.rs`, with the stand-in as the probe,
+  show a Foreign claim Holding only its own Project while a Project on another
+  Issue Tracker scope keeps starting Children, one `held` and one `hold-ended`
+  for the Hold, and a Child starting once the probe stops reporting the issue.
+  An issue reported in a traced group (`marked_locked`, as a launcher run by
+  hand from the Project's own state directory leaves) does not Hold. A Hold on
+  a fresh state root has the history `already-in-progress`.
 
 #### Stranded claims
 
