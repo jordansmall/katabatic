@@ -1,5 +1,6 @@
 pub mod box_build;
 pub mod child;
+pub mod child_record;
 pub mod demand;
 pub mod description;
 pub mod events;
