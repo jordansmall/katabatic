@@ -181,7 +181,11 @@ impl Driver {
                 let mut actions = self.core.handle(Event::ChildStarted { child, at });
                 if trial {
                     self.tally.trials += 1;
-                    actions.extend(self.core.handle(Event::ChildClaimed { child, at }));
+                    actions.extend(self.core.handle(Event::ChildClaimed {
+                        issue: "1".into(),
+                        child,
+                        at,
+                    }));
                     actions.extend(self.ending(child, Ending::Complete));
                 } else {
                     actions.extend(self.ending(child, Ending::Failed));
@@ -631,7 +635,11 @@ impl Edge {
         match self.rng.below(5) {
             0 => {
                 if let Some(child) = self.random_child(true) {
-                    self.send(Event::ChildClaimed { child, at });
+                    self.send(Event::ChildClaimed {
+                        issue: "1".into(),
+                        child,
+                        at,
+                    });
                 }
             }
             1 => {

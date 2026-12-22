@@ -420,7 +420,11 @@ fn claiming_each(core: &mut Core, mut actions: Vec<Action>, from: Duration) -> V
     let mut at = from;
     let mut latest = actions.clone();
     while let Some(&child) = started(&latest).first() {
-        latest = core.handle(Event::ChildClaimed { child, at });
+        latest = core.handle(Event::ChildClaimed {
+            issue: "1".into(),
+            child,
+            at,
+        });
         at += secs(1);
         actions.extend(latest.clone());
     }
@@ -432,6 +436,7 @@ fn a_child_started_and_not_yet_claimed_counts_against_the_pool() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
     let second = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(2),
     }))[0];
@@ -476,6 +481,7 @@ fn a_childs_exit_frees_its_slot_and_the_slot_is_filled_while_demand_remains() {
     let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(2),
     });
@@ -493,6 +499,7 @@ fn a_childs_exit_with_the_demand_used_up_starts_nothing() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(3),
     });
@@ -511,6 +518,7 @@ fn a_child_claimed_after_a_reading_still_counts_once_it_has_ended() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(3),
     });
@@ -530,6 +538,7 @@ fn a_reading_older_than_the_latest_one_starts_nothing() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(3),
     });
@@ -629,6 +638,7 @@ fn a_claim_stamped_after_the_childs_end_is_ignored() {
         at: secs(4),
     });
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(6),
     });
@@ -761,6 +771,7 @@ fn a_project_with_a_cap_of_one_runs_recover_research_and_work_one_at_a_time_in_t
         let claimed = core.handle(Event::ChildClaimed {
             child,
             at: secs(at),
+            issue: at.to_string(),
         });
         assert_eq!(starts(&claimed), vec![]);
         latest = core.handle(Event::ChildEnded {
@@ -829,6 +840,7 @@ fn another_projects_reading_does_not_forget_a_child_its_own_latest_reading_preda
     let (mut core, _) = core_at(two(), secs(0));
     let b = started(&core.handle(reading("beta", secs(3), 1)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: b,
         at: secs(5),
     });
@@ -983,6 +995,7 @@ fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing()
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(3),
     });
@@ -1092,6 +1105,7 @@ fn a_claim_delivered_after_a_later_reading_starts_the_child_the_reading_was_wait
     assert_eq!(starts(&waiting), vec![]);
 
     let actions = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(4),
     });
@@ -1107,6 +1121,7 @@ fn with_several_free_slots_one_child_is_started_and_the_next_only_when_it_claims
     assert_eq!(first.len(), 1);
 
     let second = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first[0],
         at: secs(5),
     }));
@@ -1119,6 +1134,7 @@ fn two_equal_projects_alternate_starts_in_a_pool_of_one() {
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
     core.handle(reading("beta", secs(2), 5));
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(3),
     });
@@ -1130,6 +1146,7 @@ fn two_equal_projects_alternate_starts_in_a_pool_of_one() {
     assert_eq!(starts(&after_alpha), vec![("beta".to_string(), 0)]);
     let second = started(&after_alpha)[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: second,
         at: secs(5),
     });
@@ -1142,6 +1159,7 @@ fn two_equal_projects_alternate_starts_in_a_pool_of_one() {
     assert_eq!(starts(&after_beta), vec![("alpha".to_string(), 0)]);
     let third = started(&after_beta)[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: third,
         at: secs(7),
     });
@@ -1160,6 +1178,7 @@ fn a_project_disabled_and_enabled_again_keeps_its_last_start_when_shares_tie() {
     let a1 = started(&core.handle(reading("alpha", secs(1), 5)))[0];
     core.handle(reading("beta", secs(2), 5));
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: a1,
         at: secs(3),
     });
@@ -1168,6 +1187,7 @@ fn a_project_disabled_and_enabled_again_keeps_its_last_start_when_shares_tie() {
         at: secs(4),
     }))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: b1,
         at: secs(5),
     });
@@ -1177,6 +1197,7 @@ fn a_project_disabled_and_enabled_again_keeps_its_last_start_when_shares_tie() {
         at: secs(6),
     }))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: a2,
         at: secs(7),
     });
@@ -1205,6 +1226,7 @@ fn of_two_projects_with_nothing_running_the_one_that_never_started_goes_first() 
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
     core.handle(reading("beta", secs(2), 5));
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(3),
     });
@@ -1340,10 +1362,12 @@ fn a_project_that_gains_demand_gets_the_next_free_slot_and_no_running_child_is_s
     let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
     let a1 = started(&core.handle(reading("alpha", secs(1), 9)))[0];
     let a2 = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: a1,
         at: secs(2),
     }))[0];
     let full = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: a2,
         at: secs(3),
     });
@@ -1384,6 +1408,7 @@ fn a_held_project_with_fewer_running_children_is_passed_over_for_the_next_projec
     core.handle(reading("alpha", secs(3), 9));
 
     let actions = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(4),
     });
@@ -1426,7 +1451,11 @@ fn a_freed_slot_stays_empty_when_no_project_may_start_a_child() {
     core.handle(reading("beta", secs(2), 9));
     let first = core.handle(reading("alpha", secs(3), 1));
     let child = started(&first)[0];
-    core.handle(Event::ChildClaimed { child, at: secs(4) });
+    core.handle(Event::ChildClaimed {
+        issue: "1".into(),
+        child,
+        at: secs(4),
+    });
 
     let actions = core.handle(Event::ChildEnded { child, at: secs(5) });
 
@@ -1457,6 +1486,7 @@ fn the_status_reading_names_the_child_in_its_starting_turn_until_it_claims() {
     assert_eq!(core.starting_turn(), Some(first));
 
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(2),
     });
@@ -1472,6 +1502,7 @@ fn two_projects_with_demand_never_have_children_between_start_and_claim_together
     assert_eq!(starts(&beside), vec![]);
 
     let actions = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first[0],
         at: secs(3),
     });
@@ -1485,6 +1516,7 @@ fn a_claimed_child_exiting_while_another_holds_the_turn_starts_nothing() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 4)))[0];
     let second = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(2),
     }))[0];
@@ -1505,6 +1537,7 @@ fn each_start_sets_a_turn_timer_one_bound_after_its_start() {
     let actions = core.handle(reading("alpha", secs(10), 3));
     let first = started(&actions)[0];
     let next = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(20),
     });
@@ -1547,6 +1580,7 @@ fn a_claim_made_while_the_probe_ran_is_not_counted_as_seen_by_its_reading() {
     let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 1)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(20),
     });
@@ -1612,6 +1646,7 @@ fn a_turn_timer_firing_after_its_child_claimed_does_nothing() {
     let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
     let second = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(20),
     }))[0];
@@ -1629,6 +1664,7 @@ fn a_child_whose_turn_expired_and_who_then_claims_or_exits_does_not_end_the_next
     let second = started(&expires(&mut core, first, 130))[0];
 
     let claimed = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(140),
     });
@@ -1649,6 +1685,7 @@ fn a_claim_frees_the_turn_with_the_next_start_in_the_same_actions_and_no_timer_n
     let first = started(&core.handle(reading("alpha", secs(10), 3)))[0];
 
     let actions = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(11),
     });
@@ -1754,6 +1791,7 @@ fn a_not_started_report_for_a_child_that_already_claimed_does_not_free_its_deman
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(2),
     });
@@ -1810,6 +1848,7 @@ fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
     assert_eq!(core.starting_turn(), Some(holder));
 
     let claimed = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: holder,
         at: secs(4),
     });
@@ -2125,7 +2164,11 @@ fn a_child_running_when_its_project_is_held_keeps_running_and_its_exit_frees_its
     let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let first = core.handle(reading("alpha", secs(1), 2));
     let child = started(&first)[0];
-    core.handle(Event::ChildClaimed { child, at: secs(2) });
+    core.handle(Event::ChildClaimed {
+        issue: "1".into(),
+        child,
+        at: secs(2),
+    });
     core.handle(reading("beta", secs(3), 1));
 
     let on_hold = core.handle(held("alpha", "quota", secs(4)));
@@ -2238,6 +2281,7 @@ fn a_project_released_while_another_holds_the_starting_turn_starts_once_the_turn
     assert_eq!(starts(&released), vec![]);
 
     let freed = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: holder,
         at: secs(5),
     });
@@ -2738,7 +2782,11 @@ fn a_project_held_for_a_foreign_claim_starts_nothing_and_its_childs_end_frees_th
     let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
     let first = core.handle(reading("alpha", secs(1), 2));
     let child = started(&first)[0];
-    core.handle(Event::ChildClaimed { child, at: secs(2) });
+    core.handle(Event::ChildClaimed {
+        issue: "1".into(),
+        child,
+        at: secs(2),
+    });
     core.handle(reading("beta", secs(3), 1));
 
     core.handle(reading_with(
@@ -2862,6 +2910,7 @@ fn a_reading_taken_while_a_child_was_started_and_unclaimed_keeps_its_counts_but_
     assert_eq!(status.foreign_claims, vec![]);
     // Its Demand of 2 was taken: the first claim frees the turn for a start.
     let claimed = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(6),
     });
@@ -2904,6 +2953,7 @@ fn a_reading_that_began_before_the_child_started_loses_its_lists() {
 fn a_reading_that_ended_after_the_child_claimed_loses_its_lists() {
     let (mut core, child) = with_child_started_at_ten();
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child,
         at: secs(12),
     });
@@ -2937,6 +2987,7 @@ fn a_child_whose_turn_expired_unclaimed_keeps_discarding_lists_until_it_claims()
     assert_not_held_and_untouched(&core, &second);
 
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child,
         at: secs(210),
     });
@@ -2970,6 +3021,7 @@ fn a_reading_delivered_late_that_was_answered_before_a_child_started_is_used_in_
 fn a_reading_wholly_after_a_child_claimed_or_exited_is_used_in_full() {
     let (mut core, child) = with_child_started_at_ten();
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child,
         at: secs(12),
     });
@@ -3008,6 +3060,7 @@ fn a_child_started_at_the_moment_a_reading_was_answered_still_discards_its_lists
     )))[0];
     // The claim starts the second Child at 5s, the very moment the reading is answered.
     let claimed = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(5),
     });
@@ -3023,6 +3076,7 @@ fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_release
     let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let a = started(&core.handle(reading("alpha", secs(1), 2)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: a,
         at: secs(2),
     });
@@ -3055,6 +3109,7 @@ fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_release
     assert_eq!(status.foreign_claims, vec![claim("7", Kind::Work)]);
 
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: b,
         at: secs(13),
     });
@@ -3086,6 +3141,7 @@ fn a_discarded_reading_naming_another_issue_leaves_the_held_names_unchanged() {
     let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let a = started(&core.handle(reading("alpha", secs(1), 2)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: a,
         at: secs(2),
     });
@@ -3283,6 +3339,7 @@ fn a_recover_child_holds_the_starting_turn_until_it_claims_and_nothing_else_star
     assert_eq!(starts(&later), vec![]);
 
     let after = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: recoverer,
         at: secs(6),
     });
@@ -3303,6 +3360,7 @@ fn a_running_recover_child_fills_the_pool_so_another_project_starts_only_when_it
     ));
     let recoverer = started(&first)[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: recoverer,
         at: secs(2),
     });
@@ -3334,11 +3392,13 @@ fn a_running_recover_child_counts_in_its_projects_share_so_the_next_slot_goes_to
     // Beta has never started, so it gets this slot whether or not recover counts
     // in alpha's share; only the final assertion tells the two apart.
     let second = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: recoverer,
         at: secs(3),
     });
     let worker = started(&second)[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: worker,
         at: secs(4),
     });
@@ -3365,7 +3425,11 @@ fn child_of(core: &mut Core, kind: Kind) -> ChildId {
     }
     let actions = core.handle(reading_of("alpha", secs(1), demand));
     let child = started(&actions)[0];
-    core.handle(Event::ChildClaimed { child, at: secs(2) });
+    core.handle(Event::ChildClaimed {
+        issue: "1".into(),
+        child,
+        at: secs(2),
+    });
     child
 }
 
@@ -3457,6 +3521,7 @@ fn after_a_settled_recover_child_ends_its_slot_goes_to_the_next_start() {
     ));
     let recoverer = started(&first)[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: recoverer,
         at: secs(2),
     });
@@ -4176,6 +4241,7 @@ fn an_empty_recover_start_stops_recover_children_and_leaves_research_and_work_al
     assert_eq!(kinds(&actions), vec![Kind::Research]);
 
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: started(&actions)[0],
         at: secs(6),
     });
@@ -4213,6 +4279,7 @@ fn a_claim_after_a_found_nothing_report_keeps_the_kind_open() {
         at: secs(10),
     });
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first[0],
         at: secs(11),
     });
@@ -4295,6 +4362,7 @@ fn found_nothing_exits_in_a_row_are_counted_and_a_claim_resets_the_count() {
 
     let third = started(&core.handle(reading("alpha", secs(140), 2)));
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: third[0],
         at: secs(141),
     });
@@ -4323,6 +4391,7 @@ fn a_recover_child_that_finds_nothing_leaves_the_count_unchanged_and_its_claim_d
 
     let recover = started(&core.handle(reading_of("alpha", secs(130), demand)));
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: recover[0],
         at: secs(131),
     });
@@ -4343,6 +4412,7 @@ fn a_claim_stamped_after_its_childs_exit_does_not_reset_the_count() {
     });
 
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first[0],
         at: secs(11),
     });
@@ -4369,6 +4439,7 @@ fn a_claim_stamped_before_a_later_found_nothing_exit_does_not_reset_the_count() 
     assert_eq!(core.status("alpha").unwrap().empty_exits, 1);
 
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: earlier[0],
         at: secs(5),
     });
@@ -4401,6 +4472,7 @@ fn a_late_claim_between_two_found_nothing_exits_leaves_only_the_later_one_counte
     assert_eq!(core.status("alpha").unwrap().empty_exits, 2);
 
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: y[0],
         at: secs(15),
     });
@@ -4414,6 +4486,7 @@ fn a_found_nothing_exit_stamped_before_a_claim_already_seen_is_not_counted() {
     let a = started(&core.handle(reading("alpha", secs(1), 3)));
     let b = started(&expires(&mut core, a[0], 2));
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: a[0],
         at: secs(30),
     });
@@ -4456,6 +4529,7 @@ fn a_found_nothing_report_for_a_child_that_claimed_does_not_spend_its_kind() {
     let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)));
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first[0],
         at: secs(5),
     });
@@ -4651,11 +4725,13 @@ fn failures_of_different_kinds_add_up_to_backing_off() {
     let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(2),
     });
     let second = started(&ends(&mut core, first, Ending::SettledFailing, secs(10)))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: second,
         at: secs(11),
     });
@@ -4754,6 +4830,7 @@ fn a_child_running_as_its_project_starts_backing_off_is_left_alone_and_its_compl
     let (mut core, _) = core_at(short_gap_config(2, vec![project("alpha")]), secs(0));
     let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let first_failing = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: runner,
         at: secs(2),
     }))[0];
@@ -4836,6 +4913,7 @@ fn a_further_failure_while_backing_off_grows_the_count_and_writes_no_second_reco
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let failing = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: runner,
         at: secs(2),
     }))[0];
@@ -4893,6 +4971,7 @@ fn a_recover_complete_does_not_end_backing_off() {
     };
     let runner = started(&core.handle(reading_of("alpha", secs(1), demand)))[0];
     let failing = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: runner,
         at: secs(2),
     }))[0];
@@ -5169,6 +5248,7 @@ fn a_claim_by_another_child_between_two_found_nothing_exits_leaves_both_uncounte
     let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
     let claiming = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(2),
     }))[0];
@@ -5182,6 +5262,7 @@ fn a_claim_by_another_child_between_two_found_nothing_exits_leaves_both_uncounte
     });
     let other = started(&core.handle(reading("alpha", secs(70), 5)))[0];
     let again = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: other,
         at: secs(71),
     }))[0];
@@ -5439,6 +5520,7 @@ fn a_trial_child_waits_its_turn_behind_a_project_with_fewer_children_running() {
     let (mut core, _) = core_at(config(2, projects), secs(0));
     let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let failing = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: runner,
         at: secs(2),
     }))[0];
@@ -5452,6 +5534,7 @@ fn a_trial_child_waits_its_turn_behind_a_project_with_fewer_children_running() {
     assert_eq!(starts(&freed), vec![("beta".to_string(), 1)]);
     let beta_child = started(&freed)[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: beta_child,
         at: secs(341),
     });
@@ -5484,6 +5567,7 @@ fn a_failure_during_the_wait_from_an_earlier_child_doubles_it_and_restarts_it() 
     let (mut core, _) = core_at(cfg, secs(0));
     let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let failing = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: runner,
         at: secs(2),
     }))[0];
@@ -5553,6 +5637,7 @@ fn a_new_configuration_ends_every_backing_off_and_returns_every_failure_count_to
         beta = started(&ends(&mut core, beta, Ending::Failed, secs(at)))[0];
     }
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: beta,
         at: secs(70),
     });
@@ -5587,6 +5672,7 @@ fn a_new_configuration_ends_every_backing_off_and_returns_every_failure_count_to
         let next = ends(&mut core, beta, Ending::Failed, secs(at));
         beta = started(&next)[0];
         core.handle(Event::ChildClaimed {
+            issue: "1".into(),
             child: beta,
             at: secs(at + 1),
         });
@@ -5682,6 +5768,7 @@ fn a_new_configuration_during_a_trial_child_leaves_it_running_as_an_ordinary_chi
     backing_off_alpha(&mut core, work_demand(10));
     let trial = started(&core.handle(trial_fired(secs(330))))[0];
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: trial,
         at: secs(331),
     });
@@ -6084,6 +6171,7 @@ fn told_to_start_nothing_new_the_core_starts_no_child_though_slots_are_free_and_
 
     assert_eq!(core.handle(stop_starting(2)), vec![]);
     let claimed = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(3),
     });
@@ -6103,6 +6191,7 @@ fn after_stop_starting_the_holder_keeps_the_turn_until_it_claims() {
     assert_eq!(core.starting_turn(), Some(first));
 
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: first,
         at: secs(3),
     });
@@ -6180,6 +6269,7 @@ fn handed(id: u64, project: &str, kind: Kind, slot: usize, claimed: bool) -> Han
         kind,
         slot,
         claimed,
+        issue: None,
         waiting: false,
     }
 }
@@ -6260,6 +6350,7 @@ fn a_handed_research_child_prevents_a_second_research_child_for_its_project() {
         },
     ));
     core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: started(&actions)[0],
         at: secs(1),
     });
@@ -6530,7 +6621,11 @@ fn a_sweep_is_asked_for_while_a_started_child_holds_the_turn() {
 fn a_sweep_is_asked_for_while_every_slot_is_busy() {
     let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let child = started(&core.handle(reading("alpha", secs(1), 5)))[0];
-    core.handle(Event::ChildClaimed { child, at: secs(2) });
+    core.handle(Event::ChildClaimed {
+        issue: "1".into(),
+        child,
+        at: secs(2),
+    });
 
     let actions = sweep_fires(&mut core, "alpha", 600);
 
@@ -8029,6 +8124,7 @@ fn told_to_start_again_a_trial_wait_still_running_has_a_timer_again() {
     let (mut core, _) = core_at(short_gap_config(2, vec![project("alpha")]), secs(0));
     let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
     let first_failing = started(&core.handle(Event::ChildClaimed {
+        issue: "1".into(),
         child: runner,
         at: secs(2),
     }))[0];
@@ -8083,6 +8179,30 @@ fn a_sibling_on_the_same_scope_tracing_an_issue_live_means_no_foreign_claim_on_i
         0,
         vec![(Kind::Work, live_group(&["7"]))],
     ));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(2),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(started(&actions).len(), 1);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(status.foreign_claims, vec![]);
+}
+
+#[test]
+fn a_handed_sibling_child_that_claimed_an_issue_means_no_foreign_claim_on_it() {
+    let (mut core, _) = core_handed(
+        same_scope_pair(),
+        secs(0),
+        vec![Handed {
+            issue: Some("7".to_string()),
+            ..handed(0, "beta", Kind::Work, 0, true)
+        }],
+    );
 
     let actions = core.handle(reading_with(
         "alpha",
@@ -8181,6 +8301,85 @@ fn a_disabled_sibling_no_longer_subtracts_what_it_traced() {
             ],
         ),
         at: secs(2),
+    });
+
+    core.handle(reading_with(
+        "alpha",
+        secs(3),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(
+        core.status("alpha").unwrap().foreign_claims,
+        vec![claim("7", Kind::Work)]
+    );
+}
+
+#[test]
+fn a_sibling_on_the_same_scope_whose_running_child_claimed_an_issue_means_no_foreign_claim_on_it() {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    let child = started(&core.handle(reading("beta", secs(1), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        child,
+        at: secs(2),
+        issue: "7".into(),
+    });
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(3),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(started(&actions).len(), 1);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, Vec::<String>::new());
+    assert_eq!(status.foreign_claims, vec![]);
+}
+
+#[test]
+fn a_sibling_whose_child_claimed_an_issue_and_ended_no_longer_subtracts_it() {
+    let (mut core, _) = core_at(same_scope_pair(), secs(0));
+    let child = started(&core.handle(reading("beta", secs(1), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        child,
+        at: secs(2),
+        issue: "7".into(),
+    });
+    core.handle(Event::ChildEnded { child, at: secs(3) });
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(4),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(started(&actions), vec![]);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, vec!["foreign-claim".to_string()]);
+    assert_eq!(status.foreign_claims, vec![claim("7", Kind::Work)]);
+}
+
+#[test]
+fn a_child_of_a_sibling_on_another_scope_that_claimed_an_issue_does_not_subtract_it() {
+    let (mut core, _) = core_at(
+        config(
+            2,
+            vec![
+                on_scope("acme/app", project("alpha")),
+                on_scope("acme/site", project("beta")),
+            ],
+        ),
+        secs(0),
+    );
+    let child = started(&core.handle(reading("beta", secs(1), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        child,
+        at: secs(2),
+        issue: "7".into(),
     });
 
     core.handle(reading_with(

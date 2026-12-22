@@ -1362,6 +1362,7 @@ impl Edge {
         for (record, released) in crossed {
             let kind = kind_from_name(&record.kind);
             let claim = released.claim.as_ref().map(|c| c.at);
+            let issue = released.claim.as_ref().map(|c| c.issue.clone());
             let waiting = released.waiting;
             let launch = Child {
                 slot: record.slot,
@@ -1383,6 +1384,7 @@ impl Edge {
                 kind,
                 slot: record.slot as usize,
                 claimed: claim.is_some(),
+                issue,
                 waiting,
             });
             let started = stop
@@ -1747,7 +1749,11 @@ impl Edge {
                     pass_log.as_deref(),
                 );
                 id(self, &project, slot)
-                    .map(|child| Event::ChildClaimed { child, at })
+                    .map(|child| Event::ChildClaimed {
+                        child,
+                        at,
+                        issue: issue.clone(),
+                    })
                     .into_iter()
                     .collect()
             }
@@ -2539,6 +2545,7 @@ fn handed(survivors: &[(PathBuf, child_record::Record)]) -> Vec<Handed> {
                 kind: kind_from_name(&record.kind),
                 slot,
                 claimed: record.claimed,
+                issue: record.issue.clone(),
                 // A leftover is only asked to stop, never supervised, so no `WaitEnded` would follow.
                 waiting: false,
             }
@@ -3576,7 +3583,7 @@ mod tests {
             launcher_token: child_record::Token(99),
             started_at: 1_700_000_000,
             claimed,
-            issue: None,
+            issue: claimed.then(|| format!("issue-{id}")),
             log: "/logs/child.log".into(),
             pin: "abc123".into(),
             spindrift_version: "1.2.3".into(),
@@ -3623,7 +3630,7 @@ mod tests {
     }
 
     #[test]
-    fn a_leftover_carries_its_kind_project_and_claim_and_an_unknown_kind_is_work() {
+    fn a_leftover_carries_its_kind_project_claim_and_issue_and_an_unknown_kind_is_work() {
         let survivors = [
             leftover(1, "alpha", "recover", 0, true),
             leftover(2, "beta", "research", 1, false),
@@ -3640,6 +3647,8 @@ mod tests {
         assert_eq!(projects, ["alpha", "beta", "gamma", "delta"]);
         let claimed: Vec<_> = handed.iter().map(|h| h.claimed).collect();
         assert_eq!(claimed, [true, false, true, false]);
+        let issues: Vec<_> = handed.iter().map(|h| h.issue.as_deref()).collect();
+        assert_eq!(issues, [Some("issue-1"), None, Some("issue-3"), None]);
         assert!(handed.iter().all(|h| !h.waiting));
     }
 }
