@@ -4,6 +4,15 @@
       "applyWait": 305,
       "checkInterval": 3
     },
+    "awakeWindow": [
+      {
+        "days": [
+          "sat"
+        ],
+        "end": "06:00",
+        "start": "22:00"
+      }
+    ],
     "backingOff": {
       "ceiling": 3601,
       "firstWait": 301,
@@ -49,11 +58,27 @@
     "runtimeCheck": {
       "timeLimit": 124
     },
-    "secretsFile": "/run/secrets/katabatic.env"
+    "secretsFile": "/run/secrets/katabatic.env",
+    "timeZone": "Europe/London"
   },
   "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-VERSION/bin/katabatic",
   "projects": {
     "demo": {
+      "awakeWindow": [
+        {
+          "days": [
+            "mon",
+            "fri"
+          ],
+          "end": "17:30",
+          "start": "09:00"
+        },
+        {
+          "days": null,
+          "end": "02:00",
+          "start": "23:00"
+        }
+      ],
       "cap": 2,
       "consumerSpindriftVersion": "0.40.0",
       "credentials": [

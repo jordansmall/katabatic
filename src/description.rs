@@ -30,6 +30,10 @@ pub struct Description {
     pub secrets_file: Option<PathBuf>,
     /// Non-secret variables every launcher starts with, on top of the base.
     pub extra_vars: BTreeMap<String, String>,
+    /// The spans of the week in which Katabatic acts for any Project; empty means always awake.
+    pub awake_window: Vec<Span>,
+    /// The zone every Awake window is read in; the builder requires it once any window is declared.
+    pub time_zone: Option<String>,
     /// The enabled Projects, in name order.
     pub projects: Vec<Project>,
     /// The names of the disabled Projects, in name order: all the description says of them.
@@ -97,18 +101,79 @@ pub struct Project {
     /// The Project's relative claim on the Pool.
     pub weight: u64,
     /// The most Children the Project may have running at once; None means no Cap.
+    #[serde(deserialize_with = "present")]
     pub cap: Option<u64>,
     /// The label of the Model account the Project draws on; None means the host's one Model account.
+    #[serde(deserialize_with = "present")]
     pub model_account: Option<String>,
     /// A longer idle ceiling for the Project's Demand probe than the host's; None means the host's applies.
-    #[serde(default, deserialize_with = "optional_seconds")]
+    #[serde(deserialize_with = "optional_seconds")]
     pub probe_idle_ceiling: Option<Duration>,
+    /// The spans of the week in which Katabatic acts for the Project, inside the host's; empty adds no limit.
+    pub awake_window: Vec<Span>,
+}
+
+/// An `Option` the builder always emits: serde would otherwise read a missing key as `None`.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(deserializer)
 }
 
 fn optional_seconds<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Duration>, D::Error> {
     Ok(Option::<u64>::deserialize(deserializer)?.map(Duration::from_secs))
+}
+
+/// A span of the week, in the host's time zone.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Span {
+    pub start: TimeOfDay,
+    /// Earlier than `start` means the span crosses midnight into the next day; equal to `start` means a whole 24 hours.
+    pub end: TimeOfDay,
+    /// The days the span starts on, so a span crossing midnight ends on the day after; a day listed twice counts once; None means every day.
+    pub days: Option<Vec<Weekday>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Weekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+/// A time of day, read from the description's `HH:MM`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeOfDay {
+    pub hour: u8,
+    pub minute: u8,
+}
+
+impl<'de> Deserialize<'de> for TimeOfDay {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let digits = |s: &str| {
+            (s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| s.parse::<u8>().ok())
+                .flatten()
+        };
+        text.split_once(':')
+            .and_then(|(hour, minute)| Some((digits(hour)?, digits(minute)?)))
+            .filter(|&(hour, minute)| hour < 24 && minute < 60)
+            .map(|(hour, minute)| TimeOfDay { hour, minute })
+            .ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "time of day {text:?} is not HH:MM, 00:00 to 23:59"
+                ))
+            })
+    }
 }
 
 /// A Consumer setting Katabatic does not honour.
@@ -194,6 +259,9 @@ struct RawHost {
     runtime_check: RawRuntimeCheck,
     secrets_file: Option<PathBuf>,
     extra_vars: BTreeMap<String, String>,
+    awake_window: Vec<Span>,
+    #[serde(deserialize_with = "present")]
+    time_zone: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -361,6 +429,8 @@ pub fn read(path: &Path) -> Result<Description, Error> {
         revision: raw.revision,
         secrets_file: raw.host.secrets_file,
         extra_vars: raw.host.extra_vars,
+        awake_window: raw.host.awake_window,
+        time_zone: raw.host.time_zone,
         projects,
         disabled,
     })

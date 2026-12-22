@@ -82,6 +82,20 @@ let
         cap = 2;
         modelAccount = "team-b";
         probe.idleCeiling = 900;
+        awakeWindow = [
+          {
+            start = "09:00";
+            end = "17:30";
+            days = [
+              "mon"
+              "fri"
+            ];
+          }
+          {
+            start = "23:00";
+            end = "02:00";
+          }
+        ];
       };
       pool.size = 2;
       runtime = "bwrap";
@@ -119,6 +133,14 @@ let
         };
         eventsRemoval.days = 121;
         secretsFile = "/run/secrets/katabatic.env";
+        timeZone = "Europe/London";
+        awakeWindow = [
+          {
+            start = "22:00";
+            end = "06:00";
+            days = [ "sat" ];
+          }
+        ];
         extraVars = {
           HTTPS_PROXY = "http://proxy.internal:3128";
           TZ = "UTC";
@@ -960,6 +982,142 @@ let
       '';
       expect = [
         "projects.demo.probe.idleCeiling"
+        "is not of type"
+      ];
+    };
+    host-awake-window-without-time-zone = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          awakeWindow = [ { start = "22:00"; end = "06:00"; } ];
+          projects.demo = { flake = stubFlake; };
+        }
+      '';
+      expect = [
+        "awakeWindow is declared but timeZone is not"
+        "set timeZone"
+        "remove awakeWindow"
+      ];
+    };
+    project-awake-window-without-time-zone = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; awakeWindow = [ { start = "09:00"; end = "17:00"; } ]; };
+        }
+      '';
+      expect = [
+        "Project 'demo' cannot be built"
+        "projects.demo.awakeWindow is declared but timeZone is not"
+        "set timeZone"
+        "remove projects.demo.awakeWindow"
+        "disable the Project"
+      ];
+    };
+    project-awake-window-start-past-the-day = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          timeZone = "Europe/London";
+          projects.demo = { flake = stubFlake; awakeWindow = [ { start = "24:00"; end = "06:00"; } ]; };
+        }
+      '';
+      expect = [
+        "projects.demo.awakeWindow"
+        "start"
+        "time of day as HH:MM"
+      ];
+    };
+    host-awake-window-end-without-leading-zero = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          timeZone = "Europe/London";
+          awakeWindow = [ { start = "22:00"; end = "7:00"; } ];
+          projects.demo = { flake = stubFlake; };
+        }
+      '';
+      expect = [
+        "awakeWindow"
+        "end"
+        "time of day as HH:MM"
+      ];
+    };
+    host-awake-window-start-not-a-time = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          timeZone = "Europe/London";
+          awakeWindow = [ { start = "noon"; end = "13:00"; } ];
+          projects.demo = { flake = stubFlake; };
+        }
+      '';
+      expect = [
+        "awakeWindow"
+        "start"
+        "time of day as HH:MM"
+      ];
+    };
+    host-awake-window-day-not-a-weekday = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          timeZone = "Europe/London";
+          awakeWindow = [ { start = "09:00"; end = "17:00"; days = [ "monday" ]; } ];
+          projects.demo = { flake = stubFlake; };
+        }
+      '';
+      expect = [
+        "awakeWindow"
+        "days"
+        "is not of type"
+      ];
+    };
+    project-awake-window-days-empty = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          timeZone = "Europe/London";
+          projects.demo = { flake = stubFlake; awakeWindow = [ { start = "09:00"; end = "17:00"; days = [ ]; } ]; };
+        }
+      '';
+      expect = [
+        "projects.demo.awakeWindow"
+        "days"
+      ];
+    };
+    time-zone-not-a-name = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          timeZone = "../zoneinfo";
+          projects.demo = { flake = stubFlake; };
+        }
+      '';
+      expect = [
+        "timeZone"
+        "is not of type"
+      ];
+    };
+    time-zone-empty = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          timeZone = "";
+          projects.demo = { flake = stubFlake; };
+        }
+      '';
+      expect = [
+        "timeZone"
         "is not of type"
       ];
     };
@@ -2616,7 +2774,9 @@ in
           appliedBuild: {checkInterval: 2, applyWait: 300},
           logRemoval: {enable: false, days: 60},
           eventsRemoval: {enable: false, days: 120},
-          extraVars: {}
+          extraVars: {},
+          awakeWindow: [],
+          timeZone: null
         }' $configuration/description.json >/dev/null || {
           echo "description.json: expected the default host settings" >&2
           jq .host $configuration/description.json >&2
@@ -2779,7 +2939,9 @@ in
           appliedBuild: {checkInterval: 2, applyWait: 300},
           logRemoval: {enable: false, days: 60},
           eventsRemoval: {enable: false, days: 120},
-          extraVars: {}
+          extraVars: {},
+          awakeWindow: [],
+          timeZone: null
         }' $tuned/description.json >/dev/null || {
           echo "description.json: expected only probe.timeLimit (90), checkInterval (450) and boxBuild.concurrency (3) changed" >&2
           jq .host $tuned/description.json >&2
@@ -2996,6 +3158,73 @@ in
         runtime = "bwrap";
       }).packages.${system}.default
       [ ".projects.demo.probeIdleCeiling == null" ];
+
+  configuration-awake-window-default =
+    descriptionHolds "configuration-awake-window-default" configuration
+      [
+        ''.host | has("awakeWindow") and .awakeWindow == [] and has("timeZone") and .timeZone == null''
+        ''.projects.demo | has("awakeWindow") and .awakeWindow == []''
+      ];
+
+  # An `end` earlier than `start` crosses midnight and is accepted as written;
+  # a span without `days` starts on every day.
+  configuration-awake-window-set =
+    descriptionHolds "configuration-awake-window-set"
+      (fixtures.mkConfigurationFlake {
+        inherit system;
+        katabatic = self;
+        projects.demo = mkDemo { };
+        projectEntries.demo.awakeWindow = [
+          {
+            start = "09:00";
+            end = "17:30";
+            days = [
+              "mon"
+              "fri"
+            ];
+          }
+          {
+            start = "23:00";
+            end = "02:00";
+          }
+        ];
+        pool.size = 2;
+        runtime = "bwrap";
+        hostSettings = {
+          timeZone = "Europe/London";
+          awakeWindow = [
+            {
+              start = "22:00";
+              end = "06:00";
+              days = [ "sat" ];
+            }
+          ];
+        };
+      }).packages.${system}.default
+      [
+        ''.host.timeZone == "Europe/London"''
+        ''.host.awakeWindow == [{ start: "22:00", end: "06:00", days: ["sat"] }]''
+        ''.projects.demo.awakeWindow == [{ start: "09:00", end: "17:30", days: ["mon", "fri"] }, { start: "23:00", end: "02:00", days: null }]''
+      ];
+
+  # A disabled Project's window is never read, so it needs no time zone.
+  configuration-disabled-project-awake-window-needs-no-time-zone =
+    descriptionHolds "configuration-disabled-project-awake-window-needs-no-time-zone"
+      (fixtures.mkConfigurationFlake {
+        inherit system;
+        katabatic = self;
+        projects.demo = mkDemo { };
+        disabledProjects.other = brokenConsumer;
+        projectEntries.other.awakeWindow = [
+          {
+            start = "09:00";
+            end = "17:00";
+          }
+        ];
+        pool.size = 2;
+        runtime = "bwrap";
+      }).packages.${system}.default
+      [ ".host.timeZone == null" ];
 
   # The Rust reader's tests read tests/fixtures/description.json; this keeps it
   # what the builder writes. Store hashes are zeroed because they change with
