@@ -469,9 +469,8 @@ struct ProjectState {
     /// Every issue the latest clean reading listed live or stranded, of any kind. Kept
     /// whatever its age, so siblings on the same scope do not claim them as Foreign.
     traced: BTreeSet<String>,
-    /// What the latest clean reading's lists share with a sibling's trace. Replaced only
-    /// by a clean reading, so a match that stays is not written again.
-    matched: BTreeSet<Matched>,
+    /// Every issue the latest clean reading listed in any group, traced or not.
+    listed: BTreeSet<String>,
     /// Kinds whose latest Child found nothing, with its exit time. Only a reading that
     /// began after the exit and shows Demand for the kind lifts one.
     spent: BTreeMap<Kind, Duration>,
@@ -642,6 +641,9 @@ pub struct Core {
     foreign: BTreeMap<String, BTreeSet<ForeignClaim>>,
     /// How each current Foreign claim Hold began; has an entry exactly when `foreign` does.
     foreign_history: BTreeMap<String, ForeignClaimHistory>,
+    /// Issues currently matched between two Projects, as (issue, lower name, higher name);
+    /// only a clean reading of either Project replaces its pairs.
+    matched: BTreeSet<(String, String, String)>,
     /// The stamp time of the latest state directory reported per Project, if it had one.
     /// Neither this nor `fresh` is pruned when a Project is disabled or removed: a Project re-added
     /// later still has its first clean reading after `Created` counted as such.
@@ -703,6 +705,7 @@ impl Core {
             box_building: BTreeSet::new(),
             box_stale: BTreeSet::new(),
             foreign_history: BTreeMap::new(),
+            matched: BTreeSet::new(),
             stamps: BTreeMap::new(),
             fresh: BTreeSet::new(),
             next_child: 0,
@@ -763,33 +766,64 @@ impl Core {
             .collect()
     }
 
-    /// What the enabled Projects sharing this Project's scope trace, whatever the kind: their
-    /// latest reading's issues and what their running Children have claimed since, each
-    /// with the sibling that traced it.
-    fn siblings_traced(&self, project: &str) -> BTreeSet<Matched> {
-        let names = self.sibling_names(project);
-        let sibling = |name: &str| names.contains(name);
+    /// What `project` traces, whatever the kind: its latest reading's live and stranded
+    /// issues and what its running Children have claimed since.
+    fn traced_by(&self, project: &str) -> BTreeSet<String> {
         let read = self
             .projects
-            .iter()
-            .filter(|(name, _)| sibling(name))
-            .flat_map(|(name, other)| {
-                other.traced.iter().map(|issue| Matched {
-                    issue: issue.clone(),
-                    sibling: name.clone(),
-                })
-            });
+            .get(project)
+            .into_iter()
+            .flat_map(|state| state.traced.iter().cloned());
         let claimed = self
             .children
             .iter()
-            .filter(|c| c.ended_at.is_none() && sibling(&c.project))
-            .filter_map(|c| {
-                c.issue.clone().map(|issue| Matched {
-                    issue,
-                    sibling: c.project.clone(),
-                })
-            });
+            .filter(|c| c.ended_at.is_none() && c.project == project)
+            .filter_map(|c| c.issue.clone());
         read.chain(claimed).collect()
+    }
+
+    /// Replaces the pairs involving `project` after its clean reading: an issue one of two
+    /// siblings lists and the other traces. Returns the ones not matched before, each with
+    /// the sibling it is matched with.
+    fn rematch(
+        &mut self,
+        project: &str,
+        siblings: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Vec<Matched> {
+        let own_traced = self.traced_by(project);
+        let mut found = BTreeSet::new();
+        for (sibling, theirs_traced) in siblings {
+            let (Some(own), Some(theirs)) =
+                (self.projects.get(project), self.projects.get(sibling))
+            else {
+                continue;
+            };
+            let issues = own
+                .listed
+                .intersection(theirs_traced)
+                .chain(theirs.listed.intersection(&own_traced));
+            found.extend(issues.map(|issue| Matched {
+                issue: issue.clone(),
+                sibling: sibling.clone(),
+            }));
+        }
+        let key = |m: &Matched| {
+            let (low, high) = if project <= m.sibling.as_str() {
+                (project.to_string(), m.sibling.clone())
+            } else {
+                (m.sibling.clone(), project.to_string())
+            };
+            (m.issue.clone(), low, high)
+        };
+        let fresh = found
+            .iter()
+            .filter(|m| !self.matched.contains(&key(m)))
+            .cloned()
+            .collect();
+        self.matched
+            .retain(|(_, low, high)| low != project && high != project);
+        self.matched.extend(found.iter().map(key));
+        fresh
     }
 
     /// Probes each enabled Project not yet known, once however often it is listed.
@@ -1039,6 +1073,15 @@ impl Core {
                 self.children
                     .retain(|c| c.ended_at.is_none() || self.projects.contains_key(&c.project));
                 actions.extend(self.enable(&config.projects, at));
+                // enable has refreshed scopes and trackers: a pair that no longer shares
+                // one has stopped being matched, whether or not either Project was removed.
+                let still_siblings: BTreeSet<_> = self
+                    .matched
+                    .iter()
+                    .filter(|(_, low, high)| self.sibling_names(low).contains(high))
+                    .cloned()
+                    .collect();
+                self.matched = still_siblings;
                 actions.extend(self.start_due_builds(at));
                 self.failures.clear();
                 // A failing Box's wait returns to a check interval, even one already due later;
@@ -1073,28 +1116,22 @@ impl Core {
                 demand,
                 in_progress,
             } => {
-                let siblings_traced = self.siblings_traced(&project);
-                let sibling_names = self.sibling_names(&project);
+                let sibling_traced: BTreeMap<String, BTreeSet<String>> = self
+                    .sibling_names(&project)
+                    .into_iter()
+                    .map(|name| {
+                        let traced = self.traced_by(&name);
+                        (name, traced)
+                    })
+                    .collect();
+                let siblings_traced: BTreeSet<&String> =
+                    sibling_traced.values().flatten().collect();
                 // The oldest reading a Child of this Project may still be counted by.
-                let oldest_read = sibling_names
-                    .iter()
+                let oldest_read = sibling_traced
+                    .keys()
                     .filter_map(|name| self.projects.get(name))
                     .map(|other| other.read_at)
                     .fold(seen, Duration::min);
-                // Pairs a sibling's own latest reading already wrote, so a match is
-                // written once whichever side sees it first.
-                let written_by_sibling: BTreeSet<Matched> = siblings_traced
-                    .iter()
-                    .filter(|m| {
-                        self.projects.get(&m.sibling).is_some_and(|other| {
-                            other.matched.contains(&Matched {
-                                issue: m.issue.clone(),
-                                sibling: project.clone(),
-                            })
-                        })
-                    })
-                    .cloned()
-                    .collect();
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
                 };
@@ -1135,7 +1172,7 @@ impl Core {
                 // or exit may hold an issue the lists do not yet show. Judged before this
                 // reading's own `fill`, which may start one.
                 let overlapped = self.children.iter().any(|c| {
-                    (c.project == project || sibling_names.contains(&c.project))
+                    (c.project == project || sibling_traced.contains_key(&c.project))
                         && c.started_at <= at
                         && c.claimed_at.or(c.ended_at).is_none_or(|t| t > seen)
                 });
@@ -1145,7 +1182,7 @@ impl Core {
                         groups
                             .untraced
                             .iter()
-                            .filter(|issue| !siblings_traced.iter().any(|m| m.issue == **issue))
+                            .filter(|issue| !siblings_traced.contains(*issue))
                             .map(|issue| ForeignClaim {
                                 issue: issue.clone(),
                                 kind: *kind,
@@ -1157,18 +1194,9 @@ impl Core {
                     .flat_map(|groups| groups.live.iter().chain(&groups.stranded))
                     .cloned()
                     .collect();
-                let listed: BTreeSet<&String> = in_progress
+                let listed: BTreeSet<String> = in_progress
                     .values()
                     .flat_map(|g| g.untraced.iter().chain(&g.live).chain(&g.stranded))
-                    .collect();
-                let matched: BTreeSet<Matched> = siblings_traced
-                    .iter()
-                    .filter(|m| listed.contains(&m.issue))
-                    .cloned()
-                    .collect();
-                let newly_matched: Vec<Matched> = matched
-                    .iter()
-                    .filter(|m| !state.matched.contains(m) && !written_by_sibling.contains(m))
                     .cloned()
                     .collect();
                 let stranded: BTreeSet<(String, Kind)> = in_progress
@@ -1205,7 +1233,7 @@ impl Core {
                 if !overlapped {
                     state.stranded = stranded;
                     state.traced = traced;
-                    state.matched = matched;
+                    state.listed = listed;
                     self.fresh.remove(&project);
                     if claims.is_empty() {
                         self.foreign.remove(&project);
@@ -1217,11 +1245,14 @@ impl Core {
                     }
                 }
                 actions.extend(record.map(Action::WriteEvent));
-                if !overlapped && !newly_matched.is_empty() {
-                    actions.push(Action::WriteEvent(Record::ClaimsMatched {
-                        project: project.clone(),
-                        matched: newly_matched,
-                    }));
+                if !overlapped {
+                    let newly_matched = self.rematch(&project, &sibling_traced);
+                    if !newly_matched.is_empty() {
+                        actions.push(Action::WriteEvent(Record::ClaimsMatched {
+                            project: project.clone(),
+                            matched: newly_matched,
+                        }));
+                    }
                 }
                 actions.extend(self.fill_all(at));
                 actions.push(Action::SetTimer {
