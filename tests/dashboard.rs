@@ -1726,8 +1726,20 @@ fn description_listening_on(label: &str, listen: &str) -> PathBuf {
 }
 
 fn free_loopback_address() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().to_string()
+    let [address] = free_loopback_addresses();
+    address
+}
+
+/// `N` distinct free addresses: all are bound before any is released, so none repeats.
+fn free_loopback_addresses<const N: usize>() -> [String; N] {
+    let held: Vec<_> = (0..N)
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let addresses: Vec<String> = held
+        .iter()
+        .map(|listener| listener.local_addr().unwrap().to_string())
+        .collect();
+    addresses.try_into().unwrap()
 }
 
 #[test]
@@ -1795,4 +1807,340 @@ fn a_malformed_listen_address_in_the_description_is_refused_naming_the_setting()
     let (code, stderr) = refused(&["--description", description.to_str().unwrap()]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("dashboard.listenAddress"), "{stderr}");
+}
+
+/// A Dashboard started through the Applied-build link, as the service starts it, its output
+/// read on threads so that a wait for a line is bounded.
+struct Followed {
+    child: Child,
+    lines: std::sync::mpsc::Receiver<String>,
+    errors: std::sync::mpsc::Receiver<String>,
+    seen: Vec<String>,
+}
+
+impl Followed {
+    fn start(state_root: &std::path::Path, extra: &[&str]) -> Followed {
+        Followed::run(
+            &state_root.join("applied/bin/katabatic-dashboard"),
+            state_root,
+            extra,
+        )
+    }
+
+    fn run(program: &std::path::Path, state_root: &std::path::Path, extra: &[&str]) -> Followed {
+        let mut child = Command::new(program)
+            .arg("--state-root")
+            .arg(state_root)
+            .args(extra)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (sent, lines) = std::sync::mpsc::channel();
+        let stdout = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if sent.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let (sent, errors) = std::sync::mpsc::channel();
+        let stderr = child.stderr.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if sent.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Followed {
+            child,
+            lines,
+            errors,
+            seen: Vec::new(),
+        }
+    }
+
+    /// The next stdout line containing `wanted`, within `within`.
+    fn line_with(&mut self, wanted: &str, within: Duration) -> String {
+        let deadline = Instant::now() + within;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) if line.contains(wanted) => return line,
+                Ok(line) => self.seen.push(line),
+                Err(_) => panic!("no stdout line with {wanted:?}; saw {:?}", self.seen),
+            }
+        }
+    }
+
+    fn error_with(&mut self, wanted: &str, within: Duration) -> String {
+        let deadline = Instant::now() + within;
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.errors.recv_timeout(left) {
+                Ok(line) if line.contains(wanted) => return line,
+                Ok(line) => seen.push(line),
+                Err(_) => panic!("no stderr line with {wanted:?}; saw {seen:?}"),
+            }
+        }
+    }
+}
+
+impl Drop for Followed {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn get_at(address: &str) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    Ok(response)
+}
+
+/// A build directory like the Nix build's: a description whose Dashboard listens on `listen`
+/// and whose link check interval is one second, and a `bin/katabatic-dashboard` that notes
+/// each run in `ran` before running the program on that description; with `wrapped` false there
+/// is no wrapper.
+fn dashboard_build(label: &str, listen: &str, wrapped: bool) -> PathBuf {
+    let description = description_listening_on(label, listen);
+    let build = description.parent().unwrap().to_path_buf();
+    let text = fs::read_to_string(&description).unwrap();
+    let slow = "\"checkInterval\": 3\n";
+    assert_eq!(text.matches(slow).count(), 1);
+    fs::write(&description, text.replace(slow, "\"checkInterval\": 1\n")).unwrap();
+    if wrapped {
+        fs::create_dir_all(build.join("bin")).unwrap();
+        let source = build.join("wrapper");
+        fs::write(
+            &source,
+            format!(
+                "#!/bin/sh\necho \"$$\" >> '{}'\nexec '{}' --description '{}' \"$@\"\n",
+                build.join("ran").display(),
+                env!("CARGO_BIN_EXE_katabatic-dashboard"),
+                description.display()
+            ),
+        )
+        .unwrap();
+        // `install` writes the executable in its own process: a concurrent test's fork would
+        // otherwise inherit our write fd, and exec of a file open for writing fails ETXTBSY.
+        let installed = Command::new("install")
+            .args(["-m", "755"])
+            .arg(&source)
+            .arg(build.join("bin/katabatic-dashboard"))
+            .status()
+            .unwrap();
+        assert!(installed.success());
+    }
+    build
+}
+
+/// Points the State root's link at `build`, in one rename, as Nix does.
+fn apply(state_root: &std::path::Path, build: &std::path::Path) {
+    let link = state_root.join("applied");
+    let staging = state_root.join("applied.new");
+    let _ = fs::remove_file(&staging);
+    std::os::unix::fs::symlink(build, &staging).unwrap();
+    fs::rename(&staging, &link).unwrap();
+}
+
+#[test]
+fn the_link_moving_replaces_the_dashboard_in_place_with_the_new_builds() {
+    let listen = free_loopback_address();
+    let old = dashboard_build("follow-old", &listen, true);
+    let new = dashboard_build("follow-new", &listen, true);
+    let root = scratch("follow-root");
+    apply(&root, &old);
+    let mut dashboard = Followed::start(&root, &[]);
+    dashboard.line_with(&format!("serving {listen}"), Duration::from_secs(5));
+    assert!(get_at(&listen).unwrap().starts_with("HTTP/1.1 200"));
+
+    apply(&root, &new);
+    let replacing = dashboard.line_with("replacing itself", Duration::from_secs(10));
+    assert!(
+        replacing.contains(new.canonicalize().unwrap().to_str().unwrap()),
+        "{replacing}"
+    );
+    dashboard.line_with(&format!("serving {listen}"), Duration::from_secs(5));
+    let new_ran = fs::read_to_string(new.join("ran")).unwrap();
+    let old_ran = fs::read_to_string(old.join("ran")).unwrap();
+    assert_eq!(new_ran.trim(), dashboard.child.id().to_string());
+    assert_eq!(old_ran.trim(), dashboard.child.id().to_string());
+    assert!(get_at(&listen).unwrap().starts_with("HTTP/1.1 200"));
+}
+
+#[test]
+fn requests_across_the_replacement_are_all_answered_but_at_most_one() {
+    use std::sync::atomic::AtomicBool;
+    let listen = free_loopback_address();
+    let old = dashboard_build("across-old", &listen, true);
+    let new = dashboard_build("across-new", &listen, true);
+    let root = scratch("across-root");
+    apply(&root, &old);
+    let mut dashboard = Followed::start(&root, &[]);
+    dashboard.line_with("serving", Duration::from_secs(5));
+
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let asking = {
+        let (stop, listen) = (stop.clone(), listen.clone());
+        std::thread::spawn(move || {
+            let (mut answered, mut failed) = (0, 0);
+            while !stop.load(Ordering::Relaxed) {
+                match get_at(&listen) {
+                    Ok(response) if response.starts_with("HTTP/1.1 200") => answered += 1,
+                    _ => failed += 1,
+                }
+            }
+            (answered, failed)
+        })
+    };
+    apply(&root, &new);
+    dashboard.line_with("replacing itself", Duration::from_secs(10));
+    dashboard.line_with("serving", Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(300));
+    stop.store(true, Ordering::Relaxed);
+    let (answered, failed) = asking.join().unwrap();
+    assert!(answered > 10, "{answered} answered");
+    assert!(failed <= 1, "{failed} failed, {answered} answered");
+}
+
+#[test]
+fn a_new_build_with_another_listen_address_serves_there() {
+    let [first, second] = free_loopback_addresses();
+    let old = dashboard_build("moved-old", &first, true);
+    let new = dashboard_build("moved-new", &second, true);
+    let root = scratch("moved-root");
+    apply(&root, &old);
+    let mut dashboard = Followed::start(&root, &[]);
+    dashboard.line_with(&format!("serving {first}"), Duration::from_secs(5));
+
+    apply(&root, &new);
+    dashboard.line_with(&format!("serving {second}"), Duration::from_secs(10));
+    assert!(get_at(&second).unwrap().starts_with("HTTP/1.1 200"));
+    assert!(get_at(&first).is_err(), "the old address is still open");
+}
+
+#[test]
+fn an_explicit_listen_is_passed_on_to_the_new_build() {
+    let [explicit, described] = free_loopback_addresses();
+    let old = dashboard_build("passed-old", &described, true);
+    let new = dashboard_build("passed-new", &described, true);
+    let root = scratch("passed-root");
+    apply(&root, &old);
+    let mut dashboard = Followed::start(&root, &["--listen", &explicit]);
+    dashboard.line_with(&format!("serving {explicit}"), Duration::from_secs(5));
+
+    apply(&root, &new);
+    dashboard.line_with("replacing itself", Duration::from_secs(10));
+    dashboard.line_with(&format!("serving {explicit}"), Duration::from_secs(10));
+    assert!(get_at(&explicit).unwrap().starts_with("HTTP/1.1 200"));
+    assert!(get_at(&described).is_err(), "the described address is open");
+    assert!(new.join("ran").exists());
+}
+
+#[test]
+fn a_port_zero_listen_keeps_its_port_across_a_replacement() {
+    let described = free_loopback_address();
+    let old = dashboard_build("zero-old", &described, true);
+    let new = dashboard_build("zero-new", &described, true);
+    let root = scratch("zero-root");
+    apply(&root, &old);
+    let mut dashboard = Followed::start(&root, &["--listen", "127.0.0.1:0"]);
+    let first = dashboard.line_with("serving ", Duration::from_secs(5));
+    let serving = first.rsplit("serving ").next().unwrap().to_string();
+
+    apply(&root, &new);
+    dashboard.line_with("replacing itself", Duration::from_secs(10));
+    dashboard.line_with(&format!("serving {serving}"), Duration::from_secs(10));
+    assert!(get_at(&serving).unwrap().starts_with("HTTP/1.1 200"));
+}
+
+#[test]
+fn a_listener_that_is_not_open_is_refused() {
+    let (code, stderr) = refused(&["--listen", "127.0.0.1:0", "--listener", "999"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("cannot use the inherited listener"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_listener_that_is_not_a_socket_is_refused_and_left_open() {
+    // Standard error itself: were it closed on refusal, the refusal would not be seen.
+    let (code, stderr) = refused(&["--listen", "127.0.0.1:0", "--listener", "2"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("cannot use the inherited listener"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_new_build_that_cannot_run_leaves_the_old_one_serving_and_is_not_retried() {
+    let listen = free_loopback_address();
+    let old = dashboard_build("broken-old", &listen, true);
+    let broken = dashboard_build("broken-new", &listen, false);
+    let root = scratch("broken-root");
+    apply(&root, &old);
+    let mut dashboard = Followed::start(&root, &[]);
+    dashboard.line_with("serving", Duration::from_secs(5));
+
+    apply(&root, &broken);
+    let failure = dashboard.error_with("cannot replace itself", Duration::from_secs(10));
+    assert!(
+        failure.contains(broken.canonicalize().unwrap().to_str().unwrap()),
+        "{failure}"
+    );
+    assert!(get_at(&listen).unwrap().starts_with("HTTP/1.1 200"));
+    // Two more checks of the link come and go without another try.
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(dashboard.errors.try_recv().is_err());
+    assert!(get_at(&listen).unwrap().starts_with("HTTP/1.1 200"));
+    assert_eq!(
+        fs::read_to_string(old.join("ran")).unwrap().lines().count(),
+        1
+    );
+}
+
+#[test]
+fn it_serves_whether_or_not_another_process_holds_the_state_root_lock() {
+    let listen = free_loopback_address();
+    let build = dashboard_build("locked", &listen, true);
+    let root = scratch("locked-root");
+    apply(&root, &build);
+    let lock = katabatic::lock::acquire(&root).unwrap();
+    let mut dashboard = Followed::start(&root, &[]);
+    dashboard.line_with("serving", Duration::from_secs(5));
+    assert!(get_at(&listen).unwrap().starts_with("HTTP/1.1 200"));
+    drop(lock);
+    assert!(get_at(&listen).unwrap().starts_with("HTTP/1.1 200"));
+    let lock = katabatic::lock::acquire(&root).expect("the Dashboard holds no lock");
+    assert!(get_at(&listen).unwrap().starts_with("HTTP/1.1 200"));
+    drop(lock);
+}
+
+#[test]
+fn a_dashboard_started_from_a_build_the_link_has_left_moves_on_at_once() {
+    let listen = free_loopback_address();
+    let stale = dashboard_build("stale-old", &listen, true);
+    let current = dashboard_build("stale-new", &listen, true);
+    let root = scratch("stale-root");
+    apply(&root, &current);
+    let mut dashboard = Followed::run(&stale.join("bin/katabatic-dashboard"), &root, &[]);
+    let replacing = dashboard.line_with("replacing itself", Duration::from_secs(5));
+    assert!(
+        replacing.contains(current.canonicalize().unwrap().to_str().unwrap()),
+        "{replacing}"
+    );
+    dashboard.line_with("serving", Duration::from_secs(5));
+    assert!(current.join("ran").exists());
+    assert!(get_at(&listen).unwrap().starts_with("HTTP/1.1 200"));
 }

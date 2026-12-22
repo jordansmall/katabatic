@@ -2,6 +2,7 @@
 //! separate program from Katabatic, so the unattended loop never holds a network listener.
 
 mod events;
+mod follow;
 mod http;
 mod logs;
 mod pages;
@@ -9,27 +10,32 @@ mod status;
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
+use std::os::unix::io::RawFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "usage: katabatic-dashboard [--description <path>] --state-root <dir> [--listen <ip:port>]";
+const USAGE: &str = "usage: katabatic-dashboard [--description <path>] --state-root <dir> \
+                     [--listen <ip:port>] [--listener <fd>]";
 
 struct Flags {
     description: Option<PathBuf>,
     state_root: PathBuf,
     listen: Option<String>,
+    /// A listening socket a previous build left open; set only by that build's `exec`.
+    listener: Option<RawFd>,
 }
 
 fn flags(mut args: impl Iterator<Item = String>) -> Option<Flags> {
     let mut state_root = None;
     let mut description = None;
     let mut listen = None;
+    let mut listener = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--state-root" => state_root = Some(PathBuf::from(args.next()?)),
             "--description" => description = Some(PathBuf::from(args.next()?)),
             "--listen" => listen = Some(args.next()?),
+            "--listener" => listener = Some(args.next()?.parse().ok()?),
             _ => return None,
         }
     }
@@ -37,14 +43,16 @@ fn flags(mut args: impl Iterator<Item = String>) -> Option<Flags> {
         description,
         state_root: state_root?,
         listen,
+        listener,
     })
 }
 
 fn main() -> ExitCode {
     let Some(Flags {
-        description,
+        description: description_path,
         state_root,
         listen,
+        listener: inherited,
     }) = flags(std::env::args().skip(1))
     else {
         eprintln!("{USAGE}");
@@ -52,16 +60,22 @@ fn main() -> ExitCode {
     };
     // Read even when `--listen` makes its address moot, so a wrong `--description` is never
     // silently ignored.
-    let described = match description.as_deref().map(katabatic::description::read) {
-        Some(Ok(description)) => Some(description.dashboard_listen_address),
+    let description = match description_path
+        .as_deref()
+        .map(katabatic::description::read)
+    {
+        Some(Ok(description)) => Some(description),
         Some(Err(error)) => {
             eprintln!("katabatic-dashboard: {error}");
             return ExitCode::from(1);
         }
         None => None,
     };
+    let explicit = listen.clone();
     let listen = listen
-        .or(described)
+        .or(description
+            .as_ref()
+            .map(|description| description.dashboard_listen_address.clone()))
         .unwrap_or_else(|| String::from("127.0.0.1:8098"));
     let Ok(address) = listen.parse::<SocketAddr>() else {
         eprintln!(
@@ -69,12 +83,29 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(1);
     };
-    let listener = match TcpListener::bind(address) {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("katabatic-dashboard: cannot listen on {address}: {error}");
+    let inherited = match inherited.map(follow::adopt) {
+        Some(Ok(listener)) => Some(listener),
+        Some(Err(error)) => {
+            eprintln!("katabatic-dashboard: cannot use the inherited listener: {error}");
             return ExitCode::from(1);
         }
+        None => None,
+    };
+    // A new build may have changed `dashboard.listenAddress`; the old socket then does not serve.
+    // A request for port 0 asks for any port, which the handed-over socket already is on.
+    let listener = match inherited.filter(|socket| {
+        socket.local_addr().ok().is_some_and(|bound| {
+            bound == address || (address.port() == 0 && bound.ip() == address.ip())
+        })
+    }) {
+        Some(listener) => listener,
+        None => match TcpListener::bind(address) {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("katabatic-dashboard: cannot listen on {address}: {error}");
+                return ExitCode::from(1);
+            }
+        },
     };
     let bound = listener.local_addr().unwrap();
     if !bound.ip().is_loopback() {
@@ -83,6 +114,18 @@ fn main() -> ExitCode {
     // `println!` would panic on a closed stdout; serving does not need anyone to read this.
     let mut stdout = std::io::stdout();
     let _ = writeln!(stdout, "katabatic-dashboard: serving {bound}").and_then(|()| stdout.flush());
+    if let (Some(path), Some(description)) = (description_path, description) {
+        let build = path.parent().unwrap_or(&path).to_path_buf();
+        follow::watch(
+            follow::Follow {
+                state_root: state_root.clone(),
+                build: build.canonicalize().unwrap_or(build),
+                interval: description.host_settings.applied_build_check_interval,
+                listen: explicit,
+            },
+            &listener,
+        );
+    }
     http::serve(listener, state_root.into());
     ExitCode::SUCCESS
 }
