@@ -321,6 +321,15 @@ pub enum Event {
     StopStarting {
         at: Duration,
     },
+    /// Sent only after `StopStarting`, when the edge took back its stop because the replacement
+    /// did not happen. While stopped the edge ended every probe and sweep the core had asked for
+    /// and dropped every non-Turn timer that fired and every reading and sweep result, so the
+    /// core heard none of them. The core starts again: it treats those probes and sweeps as gone,
+    /// probes every Project afresh, sets a timer for each due time it holds, then starts
+    /// whatever is due. Failure counts, Holds and Backing off are kept.
+    ResumeStarting {
+        at: Duration,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -617,7 +626,7 @@ pub struct Core {
     box_stale: BTreeSet<String>,
     /// The one Child, Pool-wide, between its start and its claim or exit.
     starting: Option<ChildId>,
-    /// Set by `StopStarting`; nothing clears it.
+    /// Set by `StopStarting`; only `ResumeStarting` clears it.
     stopping: bool,
 }
 
@@ -759,6 +768,79 @@ impl Core {
             }
             self.projects.insert(p.name.clone(), state);
         }
+        actions
+    }
+
+    /// Takes back `StopStarting`. The edge dropped every probe, sweep and timer meanwhile, so each
+    /// Project is probed afresh as at a start and every stored due time gets a timer again. A
+    /// due already past needs none: `start_due_builds` and `fill_all` act on it directly.
+    fn resume(&mut self, at: Duration) -> Vec<Action> {
+        if !self.stopping {
+            return Vec::new();
+        }
+        self.stopping = false;
+        let mut actions = Vec::new();
+        for name in self.box_order.clone() {
+            let Some(state) = self.projects.get_mut(&name) else {
+                continue;
+            };
+            state.sweeping = false;
+            let offset = within(&mut *self.source, self.base_interval);
+            if offset.is_zero() {
+                state.next_probe = None;
+                actions.push(Action::Probe {
+                    project: name.clone(),
+                });
+            } else {
+                let due = at.saturating_add(offset);
+                state.next_probe = Some(due);
+                actions.push(Action::SetTimer {
+                    timer: Timer::Probe(name.clone()),
+                    at: due,
+                });
+            }
+            let sweep_due = due_after(&mut *self.source, at, self.sweep_interval);
+            state.next_sweep = Some(sweep_due);
+            actions.push(Action::SetTimer {
+                timer: Timer::Sweep(name.clone()),
+                at: sweep_due,
+            });
+        }
+        // A due already past needs no timer: the starts below act on it.
+        let pending = |due: Duration| (due > at).then_some(due);
+        for (name, due) in self.box_due.clone() {
+            if let Some(due) = pending(due) {
+                actions.push(Action::SetTimer {
+                    timer: Timer::BoxBuild(name),
+                    at: due,
+                });
+            }
+        }
+        for (name, due) in self.retry_at.clone() {
+            if let Some(due) = pending(due) {
+                actions.push(Action::SetTimer {
+                    timer: Timer::Retry(name),
+                    at: due,
+                });
+            }
+        }
+        for (name, back_off) in &self.backing_off {
+            if let Some(due) = pending(back_off.due).filter(|_| back_off.trial.is_none()) {
+                actions.push(Action::SetTimer {
+                    timer: Timer::Trial(name.clone()),
+                    at: due,
+                });
+            }
+        }
+        // A check due and unanswered would otherwise never fire again.
+        for (name, due) in &self.runtime_due {
+            actions.push(Action::SetTimer {
+                timer: Timer::RuntimeCheck(name.clone()),
+                at: (*due).max(at),
+            });
+        }
+        actions.extend(self.start_due_builds(at));
+        actions.extend(self.fill_all(at));
         actions
     }
 
@@ -1389,6 +1471,7 @@ impl Core {
                 self.stopping = true;
                 Vec::new()
             }
+            Event::ResumeStarting { at } => self.resume(at),
             Event::HoldEnded { project, cause, at } => {
                 let Some(causes) = self.holds.get_mut(&project) else {
                     return Vec::new();
