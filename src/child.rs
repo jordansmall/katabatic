@@ -108,6 +108,13 @@ pub enum Message {
         slot: u32,
         event: Event,
     },
+    /// The Child began waiting out a limit. `reset_at` is the time it reported, as it reported it:
+    /// for display only, and absent when the wait is a transient backoff.
+    WaitBegan {
+        project: String,
+        slot: u32,
+        reset_at: Option<String>,
+    },
     /// Sent by the edge to itself, never by a Child: heard after every message sent before it,
     /// which is how the edge knows it has handled all a released Child's watcher queued.
     Flush,
@@ -720,6 +727,13 @@ impl Watch {
                     project: project.clone(),
                     slot,
                     event: Event::Box { phase, pass_log },
+                });
+            }
+            Some(Record::LimitWait { reset_at }) => {
+                let _ = self.messages.send(Message::WaitBegan {
+                    project: project.clone(),
+                    slot,
+                    reset_at,
                 });
             }
             Some(Record::Event(event)) => {

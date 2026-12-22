@@ -42,6 +42,11 @@ pub enum Record {
         /// Only a recover run's settled record carries one; `None` for a value this reader does not know.
         recover: Option<RecoverOutcome>,
     },
+    /// The Child began waiting out a limit. Names no issue: a wait is never a claim.
+    LimitWait {
+        /// As reported, for display only; absent for a transient backoff.
+        reset_at: Option<String>,
+    },
     /// A record that decides nothing, reported as it is read.
     Event(Event),
 }
@@ -162,6 +167,7 @@ struct Fields {
     model: Option<String>,
     model_role: Option<String>,
     outcome: Option<String>,
+    reset_at: Option<String>,
 }
 
 /// A line this reader cannot make sense of, as opposed to one it merely does not act on.
@@ -186,7 +192,7 @@ pub fn decode(line: &str) -> Result<Option<Record>, Undecodable> {
     };
     if !matches!(
         event.as_str(),
-        "box" | "settled" | "model" | "ci_wait" | "image_build"
+        "box" | "settled" | "model" | "ci_wait" | "image_build" | "limit_wait"
     ) {
         return Ok(None);
     }
@@ -225,6 +231,9 @@ fn interpret(event: &str, f: Fields) -> Result<Option<Record>, Undecodable> {
             pr_url: need(f.pr_url)?,
             run_url: f.run_url,
         }),
+        "limit_wait" => Record::LimitWait {
+            reset_at: f.reset_at,
+        },
         "image_build" => match need(f.state)?.as_str() {
             "started" => Record::Event(Event::ImageBuildStarted),
             "finished" => Record::Event(Event::ImageBuildFinished),
