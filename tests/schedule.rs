@@ -715,7 +715,8 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             foreign_claim_hold: None,
             stranded_claims: vec![],
             next_probe: None,
-            probe_interval: None
+            probe_interval: None,
+            probe_failing: false,
         })
     );
 
@@ -3514,4 +3515,102 @@ fn a_child_exiting_while_the_latest_probe_failed_leaves_the_probe_interval_alone
             ..
         }
     )));
+}
+
+#[test]
+fn a_project_whose_latest_probe_failed_starts_nothing_until_a_success_reports_demand() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 2)))[0];
+    core.handle(failed_probe("alpha", secs(61)));
+
+    let freed = core.handle(Event::ChildEnded {
+        child,
+        at: secs(70),
+    });
+    assert_eq!(starts(&freed), vec![]);
+
+    let recovered = core.handle(reading("alpha", secs(121), 1));
+    assert_eq!(starts(&recovered), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_failed_probe_leaves_a_running_child_alone() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 1));
+
+    let actions = core.handle(failed_probe("alpha", secs(61)));
+
+    assert_eq!(
+        actions,
+        vec![Action::SetTimer {
+            timer: Timer::Probe("alpha".to_string()),
+            at: secs(121),
+        }]
+    );
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+}
+
+#[test]
+fn the_status_shows_a_project_failing_to_probe_without_holding_it() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 1));
+    assert!(!core.status("alpha").unwrap().probe_failing);
+
+    core.handle(failed_probe("alpha", secs(61)));
+    let failing = core.status("alpha").unwrap();
+    assert!(failing.probe_failing);
+    assert_eq!(failing.held, Vec::<String>::new());
+
+    core.handle(reading("alpha", secs(121), 0));
+    assert!(!core.status("alpha").unwrap().probe_failing);
+}
+
+#[test]
+fn a_held_project_whose_probe_fails_shows_both_and_ending_the_hold_leaves_it_failing() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "quota", secs(1)));
+    core.handle(failed_probe("alpha", secs(2)));
+
+    let both = core.status("alpha").unwrap();
+    assert_eq!(both.held, vec!["quota"]);
+    assert!(both.probe_failing);
+
+    core.handle(hold_ended("alpha", "quota", secs(3)));
+    let failing = core.status("alpha").unwrap();
+    assert_eq!(failing.held, Vec::<String>::new());
+    assert!(failing.probe_failing);
+}
+
+#[test]
+fn one_projects_failed_probe_leaves_what_is_started_for_another_unchanged() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 2)))[0];
+    core.handle(reading("beta", secs(2), 1));
+    core.handle(failed_probe("beta", secs(3)));
+
+    let freed = core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(10),
+    });
+
+    assert_eq!(starts(&freed), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_new_configuration_leaves_a_failing_project_failing_and_without_demand() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(failed_probe("alpha", secs(0)));
+    core.handle(failed_probe("alpha", secs(60)));
+    let before = core.status("alpha").unwrap();
+
+    let actions = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(70),
+    });
+
+    let status = core.status("alpha").unwrap();
+    assert!(status.probe_failing);
+    assert_eq!(status.probe_interval, before.probe_interval);
+    assert_eq!(status.next_probe, before.next_probe);
+    assert_eq!(starts(&actions), vec![]);
 }
