@@ -283,14 +283,25 @@ let
                 fail "its Consumer flake sets infra.registryProxyRoutesFile, whose routes file can name a credential helper the host would run, and Katabatic runs only its own programs on the host."
               else
                 null;
-            localCheck = builtins.seq (refuseLocal "Issue Tracker" "issueTracker" "issues.tracker") (
-              builtins.seq (refuseLocal "Code Forge" "codeForge" "forge.backend") routesCheck
+            # Under oci this names an image for the host's podman. Katabatic sets
+            # `builderFallback = false`, so the launcher never starts it, but a
+            # setting is never silently ignored. bwrap does not honour it, so
+            # the Runtime fit check reports that case.
+            builderImageCheck =
+              if (args.nixBuilderImage or null) != null && (runners.forRuntime runtime).name == "oci" then
+                fail "its Consumer flake sets nixBuilderImage, a builder image the Consumer named for the host's podman, which Katabatic does not run, and Katabatic runs only its own programs on the host."
+              else
+                null;
+            refusals = builtins.seq (refuseLocal "Issue Tracker" "issueTracker" "issues.tracker") (
+              builtins.seq (refuseLocal "Code Forge" "codeForge" "forge.backend") (
+                builtins.seq routesCheck builderImageCheck
+              )
             );
           in
           builtins.seq commit (
             builtins.seq seriesCheck (
               builtins.seq unknownCheck (
-                builtins.seq localCheck (
+                builtins.seq refusals (
                   if !builtins.isString mode then
                     fail "its spindriftHarnessArguments export sets defaults.networkMode to a value that is not a string, so its Runtime's network modes cannot be checked."
                   else
@@ -317,9 +328,9 @@ let
       runtime = if project.runtime != null then project.runtime else config.runtime;
       # The export's own nixpkgs is the Consumer's, for its Box; the host
       # programs must come from Katabatic's. The image knobs are dropped before
-      # mkHarness: a bwrap Project's set `nixBuilderImage` has already failed
-      # the Runtime fit check, and an oci Project's drop is deliberate for now
-      # (how oci handles image settings is sibling issue #73).
+      # mkHarness: a set `nixBuilderImage` has already failed the build (under oci
+      # in `refusals`, under bwrap in the Runtime fit check), so only a null one
+      # is dropped here, and `imageAttrName` names the Box image, not a host program.
       built = spindrift.lib.mkHarness (
         removeAttrs resolved.args [
           "nixBuilderImage"
