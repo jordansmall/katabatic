@@ -810,7 +810,8 @@ impl Edge {
             }
             Record::ForeignClaimHeld { .. }
             | Record::ForeignClaimsChanged { .. }
-            | Record::ForeignClaimEnded { .. } => {}
+            | Record::ForeignClaimEnded { .. }
+            | Record::RecoverOutcome { .. } => {}
         }
     }
 }
