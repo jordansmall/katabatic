@@ -850,6 +850,27 @@ let
       ];
       once = [ "Ways through" ];
     };
+    # The harness builder's `defaults` is a second place an argument can hide.
+    consumer-unknown-default-setting = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages.${system}.spindriftHarnessArguments = {
+              spindriftVersion = "0.40.1";
+              defaultDriver = "claude";
+              drivers.claude = { nixpkgs = nixpkgs; system = "${system}"; driver = "claude"; defaults.noSuchSetting = true; };
+            };
+          };
+        }
+      '';
+      expect = [
+        "myproj"
+        "noSuchSetting"
+      ];
+      once = [ "Ways through" ];
+    };
     # A `path:` input is a folder of uncommitted work: it has an outPath and no
     # rev. The stub has no export, so the commit check must come first.
     consumer-not-a-commit-path = {
