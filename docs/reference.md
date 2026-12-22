@@ -509,8 +509,8 @@ any, holds the starting turn.
   for the cause `foreign-claim` itself, with no `Held` event: a reading with
   at least one untraced issue makes it, a reading with none ends it. It
   counts with other causes, so the Project stays Held until all have ended.
-- A reading older than the latest one changes nothing here. Live and stranded
-  groups change nothing yet.
+- A reading older than the latest one changes nothing here. Live groups
+  change nothing yet.
 - A reading's in-progress lists are discarded when a Child of the same Project
   was open at some moment between the reading's `seen` and its answer time,
   because that Child may have claimed an issue the probe then listed as
@@ -533,6 +533,27 @@ any, holds the starting turn.
   while Held, and `hold-ended project=… cause=foreign-claim issues=…` (the
   issues that ended) when none remain. In the core these are
   `ForeignClaimHeld`, `ForeignClaimsChanged` and `ForeignClaimEnded`.
+
+#### Stranded claims
+
+- A Stranded claim is an issue in the `stranded` group of a Project's latest
+  clean reading, of any kind: a Local trace and no launcher. The status lists
+  them in `stranded_claims` (issue, kind and `recover`), sorted by issue as
+  text, then by kind, so "10" comes before "5"; empty when there are none.
+  Disabling a Project drops its Stranded claims.
+- A Stranded claim never Holds its Project, and no event or record is written
+  when one is found or gone.
+- Every clean reading replaces the Project's Stranded claims. A reading whose
+  lists were discarded (above), or one older than the latest, leaves them as
+  they were.
+- `recover` says whether a recover Child will take the claim up. Each
+  Project's configuration says whether its Code Forge has pull requests
+  (`has_pull_requests`); without them `recover` is false and the claim is left
+  to the operator to relabel. The program sets it to true for now; reading it
+  from the build is #149's. A new configuration refreshes it for a Project
+  already known.
+- The core does not start recover Children, and nothing here counts recover
+  Demand.
 
 ### Not yet built
 
