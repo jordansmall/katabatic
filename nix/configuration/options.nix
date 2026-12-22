@@ -1,6 +1,11 @@
 # The Configuration's options, declared once so a NixOS or home-manager
 # wrapper can import this module and reuse them.
-{ lib, katabaticPkgs, ... }:
+{
+  lib,
+  katabaticPkgs,
+  spindriftRuntimes,
+  ...
+}:
 let
   # A flake input as it arrives locked: an attrset with a store path. The
   # builder reads `rev` and the outputs itself.
@@ -104,8 +109,8 @@ in
     };
 
     runtime = lib.mkOption {
-      type = lib.types.enum [ "bwrap" ];
-      description = "The Box runtime every Project's harness is built for.";
+      type = lib.types.enum spindriftRuntimes;
+      description = "The Box runtime every Project's harness is built for, unless its entry names its own.";
     };
 
     runtimes.bwrap = {
@@ -195,6 +200,14 @@ in
               description = ''
                 Which Driver the Project runs: one the Consumer flake declares.
                 Null runs the Consumer flake's default Driver.
+              '';
+            };
+            runtime = lib.mkOption {
+              type = lib.types.nullOr (lib.types.enum spindriftRuntimes);
+              default = null;
+              description = ''
+                Which Runtime the Project's Boxes run on, replacing the host's `runtime`.
+                Null uses the host's.
               '';
             };
             enabled = lib.mkOption {

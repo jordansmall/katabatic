@@ -12,7 +12,11 @@ let
   inherit (pkgs) lib;
 
   evaluated = lib.evalModules {
-    specialArgs.katabaticPkgs = pkgs;
+    specialArgs = {
+      katabaticPkgs = pkgs;
+      # Read from the pin so the enum follows spindrift's own list.
+      spindriftRuntimes = (import "${spindrift}/lib/runners/index.nix" { }).runtimes;
+    };
     modules = [
       ./options.nix
       { config = removeAttrs args [ "system" ]; }
@@ -133,48 +137,52 @@ let
       # so the Project and the ways through are printed exactly once. `or`
       # does not catch a throw from the Consumer's own outputs, so those land
       # in this context too.
-      resolved = builtins.addErrorContext "while reading the flake of Project '${name}'. ${waysThrough}" (
-        let
-          outputs =
-            project.flake.legacyPackages
-              or (fail "its flake has no legacyPackages output, so it does not export spindriftHarnessArguments and is not a spindrift Consumer.");
-          perSystem =
-            outputs.${system}
-              or (fail "its flake has no legacyPackages.${system} output, so it does not export spindriftHarnessArguments for ${system}.");
-          export =
-            perSystem.spindriftHarnessArguments
-              or (fail "its flake does not export spindriftHarnessArguments (legacyPackages.${system}.spindriftHarnessArguments), so it is not a spindrift Consumer.");
-          drivers =
-            let
-              d =
-                export.drivers
-                  or (fail "its spindriftHarnessArguments export has no drivers, so there is no driver to build the harness from.");
-            in
-            if builtins.isAttrs d then
-              d
-            else
-              fail "its spindriftHarnessArguments export's drivers is not an attribute set, so there is no driver to build the harness from.";
-          # Names only: reading a Driver's value would force its arguments.
-          declared = builtins.attrNames drivers;
-          driver =
-            if project.driver != null then
-              if builtins.elem project.driver declared then
-                project.driver
+      resolved = builtins.seq runtime (
+        builtins.addErrorContext "while reading the flake of Project '${name}'. ${waysThrough}" (
+          let
+            outputs =
+              project.flake.legacyPackages
+                or (fail "its flake has no legacyPackages output, so it does not export spindriftHarnessArguments and is not a spindrift Consumer.");
+            perSystem =
+              outputs.${system}
+                or (fail "its flake has no legacyPackages.${system} output, so it does not export spindriftHarnessArguments for ${system}.");
+            export =
+              perSystem.spindriftHarnessArguments
+                or (fail "its flake does not export spindriftHarnessArguments (legacyPackages.${system}.spindriftHarnessArguments), so it is not a spindrift Consumer.");
+            drivers =
+              let
+                d =
+                  export.drivers
+                    or (fail "its spindriftHarnessArguments export has no drivers, so there is no driver to build the harness from.");
+              in
+              if builtins.isAttrs d then
+                d
               else
-                fail "projects.${name}.driver names '${project.driver}', which its flake does not declare in drivers. Declared drivers: ${
-                  lib.concatMapStringsSep ", " (d: "'${d}'") declared
-                }."
-            else
-              export.defaultDriver
-                or (fail "its spindriftHarnessArguments export has no defaultDriver, so there is no driver to build the harness from.");
-          args =
-            drivers.${driver}
-              or (fail "its spindriftHarnessArguments export has no driver '${driver}' in drivers.");
-          rows = spindrift.lib.credentialNames args;
-        in
-        builtins.seq args (builtins.deepSeq rows { inherit driver args rows; })
+                fail "its spindriftHarnessArguments export's drivers is not an attribute set, so there is no driver to build the harness from.";
+            # Names only: reading a Driver's value would force its arguments.
+            declared = builtins.attrNames drivers;
+            driver =
+              if project.driver != null then
+                if builtins.elem project.driver declared then
+                  project.driver
+                else
+                  fail "projects.${name}.driver names '${project.driver}', which its flake does not declare in drivers. Declared drivers: ${
+                    lib.concatMapStringsSep ", " (d: "'${d}'") declared
+                  }."
+              else
+                export.defaultDriver
+                  or (fail "its spindriftHarnessArguments export has no defaultDriver, so there is no driver to build the harness from.");
+            args =
+              drivers.${driver}
+                or (fail "its spindriftHarnessArguments export has no driver '${driver}' in drivers.");
+            rows = spindrift.lib.credentialNames args;
+          in
+          builtins.seq args (builtins.deepSeq rows { inherit driver args rows; })
+        )
       );
       inherit (resolved) driver;
+      # Forced before the Consumer is read, so a mistyped entry is reported as such.
+      runtime = if project.runtime != null then project.runtime else config.runtime;
       # The export's own nixpkgs is the Consumer's, for its Box; the host
       # programs must come from Katabatic's. Image build knobs are dropped:
       # no runtime in this Configuration builds an image.
@@ -185,7 +193,7 @@ let
         ]
         // {
           hostNixpkgs = nixpkgs;
-          inherit (config) runtime;
+          inherit runtime;
           revision = project.flake.rev;
           builderFallback = false;
         }
@@ -246,6 +254,7 @@ let
     {
       inherit
         driver
+        runtime
         harness
         settings
         credentials
@@ -301,7 +310,7 @@ let
           credentials
           ;
         issueTracker = issueTrackerOf p.settings;
-        inherit (config) runtime;
+        inherit (p) runtime;
         inherit spindriftVersion runtimeProgram helperPrograms;
       }) projects
       // lib.genAttrs disabledNames (_: {
