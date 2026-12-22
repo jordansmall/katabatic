@@ -627,8 +627,9 @@ such test.
 ## The scheduling core
 
 `src/schedule.rs` decides when to probe a Project and when to start a Child.
-It is a pure state machine: `Core::new(config, at)` and `Core::handle(event)`
-return a list of actions. It never waits, starts a process or reads a clock;
+It is a pure state machine: `Core::new(config, at, source)` and
+`Core::handle(event)` return a list of actions. It never waits, starts a
+process, reads a clock or draws a random number (see Lengthened waits);
 every event carries its own time, a `Duration` since an origin the edge
 chooses. `Core::status(project)` reports a Project's running Children, the
 causes it is Held for (`held`, sorted; empty when it is not Held), when its
@@ -744,8 +745,9 @@ any, holds the starting turn.
 
 ### Probing
 
-- Every enabled Project is probed when the core starts. A Project listed twice
-  in a configuration is probed once, at start and on a new configuration.
+- Every enabled Project is probed when the core starts, at a drawn point within
+  one base interval (see Lengthened waits). A Project listed twice in a
+  configuration is probed once, at start and on a new configuration.
 - Each enabled Project has its own probe interval, which starts at the base. A
   reading sets a `SetTimer` for the Project's next probe one interval on. The
   fired timer emits a `Probe`.
@@ -773,7 +775,8 @@ any, holds the starting turn.
   leaves a probe already set due where it was, pulls none in, and leaves the
   interval alone while the probe is failing.
 - A reset at time `t` also pulls in a next probe due later than `t` plus one
-  base interval: it is set again for `t` plus the base, with a new `SetTimer`.
+  lengthened base interval: it is set again for `t` plus that, with a new
+  `SetTimer`.
   The older timer still fires and does nothing. A probe already due sooner, or
   in flight, is left alone, and the next reading uses the base.
 - Only a Project's own events change its interval, apart from a new
@@ -809,7 +812,9 @@ any, holds the starting turn.
 - Only a reading with counts returns the interval to the base and ends the
   failure. A Child of the Project starting or exiting meanwhile does not.
 - A rate-limit refusal sets the next probe at its `reset`, whatever the
-  interval and even past the ceiling; the interval still doubles. A refusal
+  interval and even past the ceiling, lengthened as a wait from the refusal
+  (see Lengthened waits), so never before the reset; the interval still
+  doubles. A refusal
   with no reset, or a reset not after the refusal's `at`, waits the failure
   interval as any failed probe does.
 - The program puts the wall-clock reset onto the core's clock
@@ -858,7 +863,8 @@ any, holds the starting turn.
   The wait is never shorter than the first wait, even when the first wait is
   above the ceiling. A failure from a Child that was already running restarts
   the wait from that failure, at the doubled length. The core sets a
-  `SetTimer` for `Timer::Trial(project)` at the end of the wait, and the
+  `SetTimer` for `Timer::Trial(project)` at the end of the wait, lengthened
+  (see Lengthened waits), and the
   status's `next_trial` shows when the next Trial Child may start.
 - The Trial Child: when the wait is over, the core starts exactly one Child
   for the Project, research or work by the usual kind order, and never
@@ -904,12 +910,13 @@ any, holds the starting turn.
   while it has remaining Demand.
 - Lowering it starts nothing until the running Children number fewer than the
   new size, and stops none. No scheduling rule ever stops a Child.
-- A Project newly enabled is probed. A reading taken before the configuration
-  that enabled it is ignored. Every other Project's probe interval returns to
-  the new base, and a next probe due later than one new base interval on is
-  pulled in to it (see Probing). A Project whose probe is failing stays
-  failing and keeps its interval and next probe, including a rate-limit wait,
-  until a reading with counts.
+- A Project newly enabled is probed, at a drawn point within one new base
+  interval, as at start (see Lengthened waits). A reading taken before the
+  configuration that enabled it is ignored. Every other Project's probe
+  interval returns to the new base, and a next probe due later than one new
+  base interval on, lengthened, is pulled in to it (see Probing). A Project
+  whose probe is failing stays failing and keeps its interval and next probe,
+  including a rate-limit wait, until a reading with counts.
 
 ### Disabled Projects
 
@@ -1015,14 +1022,39 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   from the build is #149's. A new configuration refreshes it for a Project
   already known.
 
+### Lengthened waits
+
+- Every wait the core repeats for a Project is lengthened, each time it is
+  set, by a fresh draw of up to a quarter of the wait: the probe interval
+  after a reading, a pulled-in probe, a failing probe's interval, the wait to
+  a rate limit's reset and every Backing off wait. A wait is never shortened,
+  so a declared interval is a lower bound. There is no setting.
+- The idle and Backing off ceilings bound the wait before the draw is added,
+  so doubling does not compound it. With a base of 60 seconds, an idle ceiling
+  of 600 and the largest draw, the gaps run 75, 150, 300, 600, 750, 750. The
+  status's `probe_interval` is the declared interval; `next_probe` and
+  `next_trial` are the lengthened due times.
+- A Project's first probe after a start, or after the new configuration that
+  enables it, is set with a `SetTimer` at a drawn point within one base
+  interval rather than at once; a draw of nothing probes at once. A Project
+  already enabled before a new configuration is not re-spread: a next probe
+  due later is pulled in to one new base interval on, lengthened, so it falls
+  between one and one and a quarter base intervals on.
+- The draws come from the `Source` given to `Core::new`; each `draw()` is a
+  `u32` read as a fraction of `u32::MAX`. A test fixes the source, and the
+  same events with the same source give the same actions. The program draws
+  from the standard library's per-process hash keys (`RandomState`).
+- The starting turn's bound is a bound on one Child, not a repeated wait, and
+  is not lengthened.
+
 ### Not yet built
 
 - Nothing is persisted; the core's state is rebuilt at every start.
 - Nothing damps the share across Projects: it follows running Children at
   once.
 - A credentials-Held Project and a probe that would not spawn are asked again
-  by the program's edge after one probe base interval, with no backoff; the
-  core retries neither.
+  by the program's edge after one probe base interval, with no backoff and
+  not lengthened; the core retries neither.
 - The `BackingOff` and `BackingOffEnded` records write no operator event yet;
   their shape is the Published surfaces spec's.
 
