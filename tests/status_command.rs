@@ -279,3 +279,138 @@ fn json_may_follow_the_state_root() {
     assert_eq!(keys, ["ageSeconds", "running", "schema", "status"]);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A build's `bin/katabatic`, which like the Nix build's always runs the program on the build's
+/// own description. `description` is that file's content, or `None` to leave it missing.
+fn build_with(label: &str, description: Option<&[u8]>) -> PathBuf {
+    let build = scratch(label);
+    fs::create_dir_all(build.join("bin")).unwrap();
+    if let Some(description) = description {
+        fs::write(build.join("description.json"), description).unwrap();
+    }
+    let source = build.join("katabatic.src");
+    fs::write(
+        &source,
+        format!(
+            "#!/bin/sh\nexec '{}' --description '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_katabatic"),
+            build.join("description.json").display()
+        ),
+    )
+    .unwrap();
+    // `install` writes the executable in its own process: a concurrent test's fork would
+    // otherwise inherit our write fd, and exec of a file open for writing fails ETXTBSY.
+    let installed = Command::new("install")
+        .args(["-m", "755"])
+        .arg(&source)
+        .arg(build.join("bin").join("katabatic"))
+        .status()
+        .unwrap();
+    assert!(installed.success());
+    build
+}
+
+/// `stdout` with the age blanked, in either form: two runs a second apart report different ages.
+fn without_age(stdout: &[u8]) -> String {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .map(|line| match line.split_once("\"ageSeconds\":") {
+            Some((indent, _)) => format!("{indent}\"ageSeconds\": AGE,"),
+            None => match line
+                .strip_prefix("Status written ")
+                .and_then(|l| l.strip_suffix(" ago."))
+                .and_then(|l| l.rsplit_once(", "))
+            {
+                Some((at, _)) => format!("Status written {at}, AGE ago."),
+                None => line.to_owned(),
+            },
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn status_through(program: &Path, root: &Path, flags: &[&str]) -> Output {
+    Command::new(program)
+        .env_clear()
+        .arg("status")
+        .args(flags)
+        .arg("--state-root")
+        .arg(root)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_builds_own_program_reports_status_as_the_bare_program_does_without_reading_its_description() {
+    let build = build_with("own-program", None);
+    let program = build.join("bin/katabatic");
+    let with_status = root_with_status("own-program-status");
+    let without_status = scratch("own-program-empty");
+
+    for root in [&with_status, &without_status] {
+        for json in [false, true] {
+            let flags: &[&str] = if json { &["--json"] } else { &[] };
+            let own = status_through(&program, root, flags);
+            let bare = status_through(Path::new(env!("CARGO_BIN_EXE_katabatic")), root, flags);
+            assert_eq!(own.status.code(), bare.status.code(), "{own:?}");
+            assert_eq!(without_age(&own.stdout), without_age(&bare.stdout));
+            assert_eq!(own.stderr, bare.stderr);
+        }
+    }
+    assert!(status_through(&program, &with_status, &[]).status.success());
+    assert_eq!(
+        status_through(&program, &without_status, &[]).status.code(),
+        Some(1)
+    );
+    for dir in [&build, &with_status, &without_status] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn the_flags_of_status_may_come_in_either_order_through_a_builds_own_program() {
+    let build = build_with("own-program-order", None);
+    let root = root_with_status("own-program-order-root");
+
+    let output = Command::new(build.join("bin/katabatic"))
+        .env_clear()
+        .arg("status")
+        .arg("--state-root")
+        .arg(&root)
+        .arg("--json")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        without_age(&output.stdout),
+        without_age(&status(&root, true).stdout)
+    );
+    let _ = fs::remove_dir_all(&build);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_applied_build_reports_status_through_its_own_program() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description.json");
+    let build = build_with("applied", Some(&fs::read(fixture).unwrap()));
+    let root = root_with_status("applied-root");
+    let applied = Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .arg("apply")
+        .arg(&build)
+        .arg("--state-root")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(applied.status.success(), "{applied:?}");
+
+    let output = status_through(&root.join("applied/bin/katabatic"), &root, &["--json"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        without_age(&output.stdout),
+        without_age(&status(&root, true).stdout)
+    );
+    let _ = fs::remove_dir_all(&build);
+    let _ = fs::remove_dir_all(&root);
+}

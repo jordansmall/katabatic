@@ -17,7 +17,16 @@ const USAGE: &str = "usage: katabatic --description <path>\n       \
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let (path, setting, handoff) = match args.as_slice() {
+    // A build's own program always passes its description first; Apply and status don't read it.
+    let args = match args.as_slice() {
+        [flag, _, command, ..]
+            if flag == "--description" && (command == "apply" || command == "status") =>
+        {
+            &args[2..]
+        }
+        _ => &args[..],
+    };
+    let (path, setting, handoff) = match args {
         [command, build, rest @ ..] if command == "apply" => match apply_flags(rest) {
             Some(setting) => {
                 return match apply(Path::new(build), setting.as_deref()) {
