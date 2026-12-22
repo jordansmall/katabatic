@@ -588,6 +588,8 @@ came in a row with no claim by the Project's Children between
 and their claims do not reset it, and neither does a claim the core ignores as
 stamped after its Child's end. A claim drops only the exits stamped at or
 before it, and an exit stamped before a claim already seen is not counted).
+It also reports `failures`, the Project's count of consecutive failed Children,
+and `backing_off` (see Backing off).
 `Core::starting_turn()` reports which Child, if
 any, holds the starting turn.
 
@@ -595,8 +597,8 @@ any, holds the starting turn.
 
 - Events in: `Configured`, `Reading` (a Project's Demand and, per kind, its
   in-progress issues), `ChildStarted`, `ChildClaimed`, `ChildNotStarted`,
-  `ChildFoundNothing`, `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held` and
-  `HoldEnded`.
+  `ChildFoundNothing`, `ChildEnding`, `ChildEnded`, `RecoverSettled`,
+  `TimerFired`, `Held` and `HoldEnded`.
 - Actions out: `Probe`, `SetTimer` (for a probe or a turn), `StartChild` (with
   its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
   `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
@@ -604,7 +606,8 @@ any, holds the starting turn.
   each Pool size change, `TurnExpired`, `RecoverOutcome` (a recover Child's
   settle, answering `RecoverSettled`, which the edge sends just before
   `ChildEnded`, or on its own while the program is stopping; any other
-  kind's settle writes nothing), or one of the three
+  kind's settle writes nothing), `BackingOff` (see Backing off), or one of
+  the three
   Foreign claim records (see Foreign claims).
 - The Pool size and the turn bound (`Config.turn_bound`) are required in the
   configuration; there is no default in the core.
@@ -760,10 +763,57 @@ any, holds the starting turn.
   interval as any failed probe does.
 - The program puts the wall-clock reset onto the core's clock
   (`on_core_clock`) before it sends `ProbeFailed`.
-- A failed probe does not count toward Backing off; nothing counts yet (#92).
+- A failed probe does not count toward Backing off (see Backing off).
 - A credentials-Held Project and a probe that would not spawn are not failed
   probes to the core: the program asks again after one base interval
   (`reprobe_later`), with no backoff.
+
+### Backing off
+
+- The core keeps a count of consecutive failed Children per Project
+  (`failures` in the status). The edge sends each Child's ending as
+  `ChildEnding { child, ending, at }` just before `ChildEnded`, or before
+  `ChildNotStarted` for a Child it could not start; the core folds it in at
+  that `ChildEnded` or `ChildNotStarted`. Endings are counted in the order
+  they arrive.
+- What counts:
+
+  | Ending | Count |
+  | --- | --- |
+  | `Complete`: settled `complete` | cleared to 0, and Backing off ends |
+  | `SettledFailing`: settled `failed`, `ambiguous` or `recoverable` with no note class, or a state the reader does not know | +1 |
+  | `Failed`: no settle, and a claim exited unsettled, a failed exit (any code the table does not name, and 0 with a claim, 4, 5), an invalid configuration, a signal, a timeout, or a Child that could not be started | +1 |
+  | `SettledSpent`: settled with a budget exhausted or a model-limit give-up | unchanged |
+  | `Excused`: asked to stop, its Box absent, or exited 0 with no claim (lost or already in flight) | unchanged |
+  | a found-nothing exit | +1 for the second in a row (see `empty_exits`), none for the first |
+  | a starting turn expiring | +1 once per Child; its own failing ending is then left out |
+
+- A recover Child's `Complete`, `SettledFailing` and `SettledSpent` change
+  nothing: it settles what an earlier Child left, so its outcome says nothing of
+  the Project's health. Its `Failed` ending and its turn expiring count as any
+  Child's do.
+- When the count reaches `backing_off_threshold` (the host's
+  `backingOff.threshold`, a count, default 3; 0 is taken as 1), the Project is
+  Backing off (`backing_off` in the status) and the core writes one
+  `BackingOff { project }` record, not again while it stays so.
+- A Project that is Backing off starts no Child of any kind. Running
+  Children are left alone. Probes continue, so a reading still shows its Demand,
+  but none is acted on until it ends.
+- It ends only when a Child completes (a non-recover `Complete` ending), which
+  clears the count; that can be a Child that was already running. Excused or
+  spent endings neither end it nor count. A new configuration changes the
+  threshold for later counts and does not end it.
+- The program maps a Child's end to an ending (`ending` in `src/program.rs`),
+  the same for every kind; the core applies the recover rule from its own
+  record of the kind:
+  - A settled Child: `complete` is `Complete`; otherwise `Excused` if it
+    stopped on request, `SettledSpent` if the settle names a note class, else
+    `SettledFailing`.
+  - An unsettled Child: `Excused` if it stopped on request, exited 7 (stopped
+    on request) or 8 (Box absent); no ending for 2 or 3 (found nothing), left
+    to the found-nothing rule; otherwise `Failed`.
+  - A Child that could not be started sends `Failed`. A Child given back
+    because its Project became Held sends none: it is not a failure.
 
 ### A new configuration
 
@@ -890,8 +940,10 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - A credentials-Held Project and a probe that would not spawn are asked again
   by the program's edge after one probe base interval, with no backoff; the
   core retries neither.
-- No failure count is kept from turn expiries yet; the `TurnExpired` record is
-  what a later ticket builds it from.
+- No Trial Child: a Project stays Backing off until a Child already running
+  completes (#93).
+- The `BackingOff` record writes no operator event yet; its shape is the
+  Published surfaces spec's.
 
 ## The Configuration flake
 
