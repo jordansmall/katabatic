@@ -407,6 +407,9 @@ after any report lines are written. `STAND_IN_STDOUT`
 is printed to its stdout and `STAND_IN_STDERR` to its stderr, after the
 record. `STAND_IN_STARTS` names a file it appends its process id to, one line
 per start, and `STAND_IN_WAIT_FOR` a path it waits to exist before exiting.
+`STAND_IN_STDOUT_THEN` is printed in place of `STAND_IN_STDOUT` when the file
+named by `STAND_IN_STDOUT_SWITCH` exists once any `STAND_IN_STDOUT_WAIT_FOR`
+wait is over; a switched run with no `STAND_IN_STDOUT_THEN` prints nothing.
 `STAND_IN_REPORT_FILE` names a file whose bytes it writes verbatim to the
 report descriptor, and `STAND_IN_REPORT` is text written the same way; both
 come after the output and before the wait. `STAND_IN_REPORT_AFTER` is written
