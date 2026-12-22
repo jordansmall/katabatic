@@ -3225,3 +3225,218 @@ fn the_status_shows_the_probe_interval_in_force() {
     core.handle(reading("alpha", secs(181), 1));
     assert_eq!(interval(&core), Some(secs(60)));
 }
+
+#[test]
+fn a_child_of_the_project_exiting_returns_the_probe_interval_to_the_base() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(reading("alpha", secs(61), 0));
+    core.handle(reading("alpha", secs(121), 0));
+    assert_eq!(
+        core.status("alpha").unwrap().probe_interval,
+        Some(secs(120))
+    );
+
+    core.handle(Event::ChildEnded {
+        child,
+        at: secs(200),
+    });
+    assert_eq!(core.status("alpha").unwrap().probe_interval, Some(secs(60)));
+
+    core.handle(reading("alpha", secs(300), 0));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(360)));
+    core.handle(reading("alpha", secs(360), 0));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(480)));
+}
+
+#[test]
+fn a_child_of_the_project_exiting_pulls_a_far_off_probe_in_to_one_base_interval() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(reading("alpha", secs(61), 0));
+    core.handle(reading("alpha", secs(121), 0));
+    core.handle(reading("alpha", secs(241), 0));
+    assert!(core.status("alpha").unwrap().next_probe > Some(secs(310)));
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(250),
+    });
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(310),
+    }));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(310)));
+}
+
+#[test]
+fn a_repeated_end_of_a_child_leaves_the_probe_interval_alone() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    // Readings that predate the exit, so the ended Child is still remembered.
+    let unseen_idle = |at| {
+        let none = Demand {
+            recover: 0,
+            research: 0,
+            work: 0,
+        };
+        reading_seen("alpha", at, secs(40), none)
+    };
+    core.handle(Event::ChildEnded {
+        child,
+        at: secs(50),
+    });
+    core.handle(unseen_idle(secs(110)));
+    core.handle(unseen_idle(secs(170)));
+    core.handle(unseen_idle(secs(290)));
+    let interval = core.status("alpha").unwrap().probe_interval;
+    assert_eq!(interval, Some(secs(240)));
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(300),
+    });
+
+    assert!(!actions.iter().any(|a| matches!(a, Action::SetTimer { .. })));
+    assert_eq!(core.status("alpha").unwrap().probe_interval, interval);
+}
+
+#[test]
+fn a_child_of_the_project_exiting_during_its_probe_sets_no_timer() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(reading("alpha", secs(61), 0));
+    let fired = core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(121),
+    });
+    assert_eq!(
+        fired,
+        vec![Action::Probe {
+            project: "alpha".to_string()
+        }]
+    );
+    assert_eq!(core.status("alpha").unwrap().next_probe, None);
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(130),
+    });
+
+    assert!(!actions.iter().any(|a| matches!(a, Action::SetTimer { .. })));
+    assert_eq!(core.status("alpha").unwrap().next_probe, None);
+    core.handle(reading("alpha", secs(140), 0));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(200)));
+}
+
+#[test]
+fn a_child_being_started_for_the_project_leaves_its_probe_interval_at_the_base() {
+    let (mut core, _) = Core::new(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let beta_child = started(&core.handle(reading("beta", secs(1), 1)))[0];
+    core.handle(reading("alpha", secs(2), 0));
+    core.handle(reading("alpha", secs(62), 0));
+    assert_eq!(
+        core.status("alpha").unwrap().probe_interval,
+        Some(secs(120))
+    );
+    core.handle(reading("alpha", secs(182), 1));
+
+    let actions = core.handle(Event::ChildEnded {
+        child: beta_child,
+        at: secs(200),
+    });
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().probe_interval, Some(secs(60)));
+    core.handle(reading("alpha", secs(300), 0));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(360)));
+}
+
+#[test]
+fn a_new_configuration_returns_every_projects_probe_interval_to_the_new_base() {
+    let both = || vec![project("alpha"), project("beta")];
+    let (mut core, _) = Core::new(config(2, both()), secs(0));
+    for name in ["alpha", "beta"] {
+        core.handle(reading(name, secs(1), 0));
+        core.handle(reading(name, secs(61), 0));
+        assert_eq!(core.status(name).unwrap().probe_interval, Some(secs(120)));
+    }
+
+    core.handle(Event::Configured {
+        config: Config {
+            base_interval: secs(30),
+            ..config(2, both())
+        },
+        at: secs(100),
+    });
+
+    for name in ["alpha", "beta"] {
+        assert_eq!(core.status(name).unwrap().probe_interval, Some(secs(30)));
+        core.handle(reading(name, secs(200), 0));
+        assert_eq!(core.status(name).unwrap().next_probe, Some(secs(230)));
+    }
+}
+
+#[test]
+fn a_new_configuration_pulls_a_far_off_probe_in_to_one_new_base_interval() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+    core.handle(reading("alpha", secs(61), 0));
+    assert!(core.status("alpha").unwrap().next_probe > Some(secs(130)));
+
+    let actions = core.handle(Event::Configured {
+        config: Config {
+            base_interval: secs(30),
+            ..config(2, vec![project("alpha"), project("beta")])
+        },
+        at: secs(100),
+    });
+
+    let timers: Vec<_> = actions
+        .iter()
+        .filter(|a| {
+            matches!(
+                a,
+                Action::SetTimer {
+                    timer: Timer::Probe(_),
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert!(timers.contains(&&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(130),
+    }));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(130)));
+    // beta is newly enabled: it is probed at once, with no timer set.
+    assert_eq!(timers.len(), 1);
+    assert!(actions.contains(&Action::Probe {
+        project: "beta".to_string()
+    }));
+}
+
+#[test]
+fn a_childs_exit_leaves_another_projects_probe_interval_unchanged() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(reading("beta", secs(2), 0));
+    core.handle(reading("beta", secs(62), 0));
+    assert_eq!(core.status("beta").unwrap().probe_interval, Some(secs(120)));
+    let beta_probe = core.status("beta").unwrap().next_probe;
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(100),
+    });
+
+    assert_eq!(core.status("beta").unwrap().probe_interval, Some(secs(120)));
+    assert_eq!(core.status("beta").unwrap().next_probe, beta_probe);
+    assert!(!actions.iter().any(|a| matches!(
+        a,
+        Action::SetTimer { timer: Timer::Probe(p), .. } if p == "beta"
+    )));
+    core.handle(reading("beta", secs(182), 0));
+    assert_eq!(core.status("beta").unwrap().next_probe, Some(secs(422)));
+}
