@@ -317,20 +317,7 @@ fn a_child_released_after_its_claim_and_taken_up_reports_its_settle_and_end_once
     };
     let pass_log = pass_log.expect("the fixture's Box has a pass log");
 
-    let released = stop.release().expect("a running Child can be released");
-    let (tx, second) = mpsc::channel();
-    let _taken = child::take_up(
-        &fx.project.name,
-        Child {
-            slot: 1,
-            kind: Kind::Work,
-            time_limit: Duration::from_secs(30),
-            abort_wait: child::ABORT_WAIT,
-        },
-        released,
-        tx,
-    )
-    .unwrap();
+    let second = release_and_take_up(&fx, &stop);
     fs::write(&gate, "").unwrap();
 
     let Message::Ended(end) = next(&second) else {
@@ -476,6 +463,111 @@ fn the_rest_of_an_over_long_line_is_still_dropped_after_the_take_up() {
     };
     assert_eq!(issue, "4242");
     assert!(matches!(next(&second), Message::Ended(_)));
+    assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+/// Waits until the process `pid` has exited and is waiting to be reaped.
+fn wait_for_zombie(pid: u64) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        // The state follows the command name, which is in parentheses and may hold spaces.
+        if stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "pid {pid} never exited");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_child_that_exits_while_released_is_reported_ended_with_its_exit_code_once_taken_up() {
+    let mut fx = Fixture::new("take-up-exited");
+    let gate = fx.root.join("gate");
+    let at_gate = fx.root.join("at-gate");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_AT_GATE", at_gate.to_str().unwrap());
+    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
+    fx.set_var("STAND_IN_EXIT", "3");
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&first), Message::Started { .. }));
+    assert!(matches!(next(&first), Message::Claimed { .. }));
+    wait_for_file(&at_gate);
+    let released = stop.release().expect("a running Child can be released");
+    fs::write(&gate, "").unwrap();
+    wait_for_zombie(fx.record()["pid"].as_u64().unwrap());
+
+    let (tx, second) = mpsc::channel();
+    let _taken = child::take_up(
+        &fx.project.name,
+        Child {
+            slot: 1,
+            kind: Kind::Work,
+            time_limit: Duration::from_secs(30),
+            abort_wait: child::ABORT_WAIT,
+        },
+        released,
+        tx,
+    )
+    .unwrap();
+
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended from the new supervisor");
+    };
+    assert_eq!(end.issue.as_deref(), Some("4242"));
+    assert_eq!(
+        end.exit,
+        Exit::Exited {
+            code: Some(3),
+            signal: None
+        }
+    );
+    assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn a_child_reaped_before_the_release_is_reported_ended_with_its_exit_code_once_taken_up() {
+    let mut fx = Fixture::new("take-up-reaped");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    fx.set_var("STAND_IN_EXIT_ON_SIGNAL", "1");
+    fx.set_var("STAND_IN_EXIT", "7");
+    // The report pipe stays open after the launcher is gone, so the first supervisor is still there.
+    fx.set_var("STAND_IN_LINGER", "2");
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&first), Message::Started { .. }));
+    assert!(matches!(next(&first), Message::Claimed { .. }));
+    let pid = fx.record()["pid"].as_u64().unwrap();
+    stop.request();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Path::new(&format!("/proc/{pid}")).exists() {
+        assert!(Instant::now() < deadline, "pid {pid} was never reaped");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let second = release_and_take_up(&fx, &stop);
+
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended from the new supervisor");
+    };
+    assert_eq!(
+        end.exit,
+        Exit::Exited {
+            code: Some(7),
+            signal: None
+        }
+    );
+    assert!(!end.stopped_on_request);
     assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
     assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
 }
@@ -1571,4 +1663,290 @@ fn a_recover_child_reports_each_recover_outcome_its_settle_names() {
             "outcome {outcome:?}"
         );
     }
+}
+
+/// Waits until the stand-in's signal record has a line, so a next signal cannot be taken first.
+fn wait_for_signal(fx: &Fixture) {
+    let record = fx.root.join("signals");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fs::read_to_string(&record).map_or(true, |s| s.is_empty()) {
+        assert!(Instant::now() < deadline, "the first request never arrived");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_child_drained_before_the_release_is_aborted_not_drained_again_by_the_next_request() {
+    let mut fx = Fixture::new("take-up-drained");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    fx.set_var("STAND_IN_EXIT_ON_SIGNAL", "2");
+    fx.set_var("STAND_IN_EXIT", "7");
+    let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    assert!(matches!(next(&first), Message::Started { .. }));
+    assert!(matches!(next(&first), Message::Claimed { .. }));
+    stop.request();
+    wait_for_signal(&fx);
+
+    let released = stop.release().expect("a running Child can be released");
+    let (tx, second) = mpsc::channel();
+    let taken = child::take_up(
+        &fx.project.name,
+        Child {
+            slot: 1,
+            kind: Kind::Work,
+            time_limit: Duration::from_secs(30),
+            abort_wait: child::ABORT_WAIT,
+        },
+        released,
+        tx,
+    )
+    .unwrap();
+    taken.request();
+
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended after the abort request");
+    };
+    assert_eq!(signals_received(&fx), ["TERM", "INT"]);
+    assert_eq!(
+        end.exit,
+        Exit::Exited {
+            code: Some(7),
+            signal: None
+        }
+    );
+    assert!(end.stopped_on_request);
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn an_abort_sent_after_the_take_up_that_is_not_obeyed_is_reported_on_the_new_channel() {
+    let mut fx = Fixture::new("take-up-give-up");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    let bound = Duration::from_millis(300);
+    let (stop, first) = fx.start_aborting(Kind::Work, Duration::from_secs(4), bound);
+    assert!(matches!(next(&first), Message::Started { .. }));
+    assert!(matches!(next(&first), Message::Claimed { .. }));
+    stop.request();
+    wait_for_signal(&fx);
+
+    let released = stop.release().expect("a running Child can be released");
+    let (tx, second) = mpsc::channel();
+    let taken = child::take_up(
+        &fx.project.name,
+        Child {
+            slot: 1,
+            kind: Kind::Work,
+            time_limit: Duration::from_secs(4),
+            abort_wait: bound,
+        },
+        released,
+        tx,
+    )
+    .unwrap();
+    taken.request();
+
+    assert_eq!(
+        next(&second),
+        Message::DidNotStop {
+            project: "demo".into(),
+            slot: 1,
+            abort_wait: bound,
+        }
+    );
+    assert_eq!(signals_received(&fx), ["TERM", "INT"]);
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended after the give-up report");
+    };
+    assert!(matches!(end.exit, Exit::TimedOut { .. }));
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn a_taken_up_child_times_out_at_its_limit_counted_from_its_original_start() {
+    let mut fx = Fixture::new("take-up-limit");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    let limit = Duration::from_secs(3);
+    let (stop, first) = fx.start_stoppable(Kind::Work, limit);
+    assert!(matches!(next(&first), Message::Started { .. }));
+    assert!(matches!(next(&first), Message::Claimed { .. }));
+    thread::sleep(Duration::from_secs(2));
+
+    let released = stop.release().expect("a running Child can be released");
+    let (tx, second) = mpsc::channel();
+    let taken_up = Instant::now();
+    let _taken = child::take_up(
+        &fx.project.name,
+        Child {
+            slot: 1,
+            kind: Kind::Work,
+            time_limit: limit,
+            abort_wait: child::ABORT_WAIT,
+        },
+        released,
+        tx,
+    )
+    .unwrap();
+
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended once the limit passed");
+    };
+    assert!(matches!(end.exit, Exit::TimedOut { .. }));
+    // About a second of the limit is left; a fresh full limit would take at least three.
+    assert!(
+        taken_up.elapsed() < Duration::from_millis(2500),
+        "the limit was counted from the take-up, not from the start"
+    );
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn an_abort_sent_before_the_release_that_is_not_obeyed_is_reported_on_the_new_channel() {
+    let mut fx = Fixture::new("take-up-give-up-before");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    let bound = Duration::from_millis(1500);
+    let (stop, first) = fx.start_aborting(Kind::Work, Duration::from_secs(6), bound);
+    assert!(matches!(next(&first), Message::Started { .. }));
+    assert!(matches!(next(&first), Message::Claimed { .. }));
+    stop.request();
+    wait_for_signal(&fx);
+    stop.request();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fs::read_to_string(fx.root.join("signals")).map_or(true, |s| s.lines().count() < 2) {
+        assert!(Instant::now() < deadline, "the abort never arrived");
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(900));
+
+    let released = stop.release().expect("a running Child can be released");
+    let (tx, second) = mpsc::channel();
+    let taken_up = Instant::now();
+    let _taken = child::take_up(
+        &fx.project.name,
+        Child {
+            slot: 1,
+            kind: Kind::Work,
+            time_limit: Duration::from_secs(6),
+            abort_wait: bound,
+        },
+        released,
+        tx,
+    )
+    .unwrap();
+
+    assert_eq!(
+        next(&second),
+        Message::DidNotStop {
+            project: "demo".into(),
+            slot: 1,
+            abort_wait: bound,
+        }
+    );
+    // The bound counts from the abort, not from the take-up.
+    assert!(taken_up.elapsed() < Duration::from_millis(1200));
+    assert_eq!(signals_received(&fx), ["TERM", "INT"]);
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended after the give-up report");
+    };
+    assert!(matches!(end.exit, Exit::TimedOut { .. }));
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn take_up_refuses_a_pid_that_would_address_a_group() {
+    for pid in [0, u32::MAX, i32::MAX as u32 + 1] {
+        let (pipe, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let released = child::Released {
+            pid,
+            report_pipe: pipe.into(),
+            unread: Vec::new(),
+            skipping: false,
+            start: SystemTime::now(),
+            child_log: PathBuf::new(),
+            claim: None,
+            settled: None,
+            pass_logs: Vec::new(),
+            requests: 0,
+            aborted: None,
+            exit: None,
+        };
+        let (tx, _rx) = mpsc::channel();
+        let child = Child {
+            slot: 1,
+            kind: Kind::Work,
+            time_limit: Duration::from_secs(30),
+            abort_wait: child::ABORT_WAIT,
+        };
+        let err = child::take_up("p", child, released, tx)
+            .err()
+            .unwrap_or_else(|| panic!("pid {pid} was accepted"));
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "pid {pid}");
+    }
+}
+
+#[test]
+fn an_abort_given_up_on_before_the_release_is_given_up_on_again_straight_away_on_the_new_channel() {
+    let mut fx = Fixture::new("take-up-give-up-twice");
+    fx.set_var("STAND_IN_REPORT", &format!("{}\n", fixture_box()));
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    let bound = Duration::from_millis(600);
+    let limit = Duration::from_secs(3);
+    let (stop, first) = fx.start_aborting(Kind::Work, limit, bound);
+    assert!(matches!(next(&first), Message::Started { .. }));
+    assert!(matches!(next(&first), Message::Claimed { .. }));
+    stop.request();
+    wait_for_signal(&fx);
+    stop.request();
+    let did_not_stop = Message::DidNotStop {
+        project: "demo".into(),
+        slot: 1,
+        abort_wait: bound,
+    };
+    assert_eq!(next(&first), did_not_stop);
+
+    let released = stop.release().expect("a running Child can be released");
+    let (tx, second) = mpsc::channel();
+    let taken_up = Instant::now();
+    let _taken = child::take_up(
+        &fx.project.name,
+        Child {
+            slot: 1,
+            kind: Kind::Work,
+            time_limit: limit,
+            abort_wait: bound,
+        },
+        released,
+        tx,
+    )
+    .unwrap();
+
+    assert_eq!(next(&second), did_not_stop);
+    // The bound ran out before the release, so none of it is left to wait for.
+    assert!(taken_up.elapsed() < bound / 2);
+    let Message::Ended(end) = next(&second) else {
+        panic!("expected Ended after the give-up report");
+    };
+    assert!(matches!(end.exit, Exit::TimedOut { .. }));
+    assert_eq!(signals_received(&fx), ["TERM", "INT"]);
+    assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
 }
