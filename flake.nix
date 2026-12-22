@@ -72,7 +72,7 @@
                 spindrift
                 crate
                 ;
-              inherit (inputs) nixpkgs;
+              inherit (inputs) nixpkgs home-manager;
               fixtures = import ./nix/checks/fixtures.nix { inherit (inputs) nixpkgs flake-parts spindrift; };
             }
           );
