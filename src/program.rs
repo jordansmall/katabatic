@@ -69,19 +69,14 @@ struct Edge {
     /// When each running probe began. A reading's `at` is the time the edge handles it; this goes
     /// only into `seen`, because a claim made while the probe ran is not in what it saw.
     probe_began: HashMap<String, Duration>,
-    /// How each Project's latest probe ended, absent before the first. A failure is reported only
-    /// when the one before it was not, and an answer only when the one before it failed.
-    probe_outcome: HashMap<String, ProbeOutcome>,
+    /// Projects whose probe failed with no answer since. Only an answer clears this, so a refusal
+    /// in the middle of a failing period neither ends it nor starts another.
+    failing: HashSet<String>,
+    /// Projects whose latest probe was refused for the rate limit.
+    refused: HashSet<String>,
     /// Each Project's latest counts as (research, work, recover), absent before the first reading.
     /// Demand changed is written only when a reading differs from these.
     demand: HashMap<String, (u64, u64, u64)>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ProbeOutcome {
-    Answered,
-    Failed,
-    Refused,
 }
 
 /// A Child the edge still holds.
@@ -151,7 +146,8 @@ pub fn run(description: &Description, state_root: PathBuf) -> io::Result<()> {
         stopping: false,
         probes: 0,
         probe_began: HashMap::new(),
-        probe_outcome: HashMap::new(),
+        failing: HashSet::new(),
+        refused: HashSet::new(),
         demand: HashMap::new(),
     };
     let config = Config {
@@ -292,11 +288,8 @@ impl Edge {
                 ..
             }) => {
                 let seen = self.probe_began.remove(&project).unwrap_or(at);
-                if self
-                    .probe_outcome
-                    .insert(project.clone(), ProbeOutcome::Answered)
-                    == Some(ProbeOutcome::Failed)
-                {
+                self.refused.remove(&project);
+                if self.failing.remove(&project) {
                     self.emit(&events::Event::ProbeRecovered {
                         project: project.clone(),
                     });
@@ -520,19 +513,16 @@ impl Edge {
                 .into_iter()
                 .collect(),
             Reading::CouldNotAsk { cause, output, .. } => {
-                if self
-                    .probe_outcome
-                    .insert(project.clone(), ProbeOutcome::Failed)
-                    != Some(ProbeOutcome::Failed)
-                {
+                self.refused.remove(&project);
+                if self.failing.insert(project.clone()) {
                     self.emit(&probe_failed_event(&project, &cause, output.as_deref()));
                 }
                 Vec::new()
             }
             Reading::RateLimited { reset, output, .. } => {
-                self.probe_outcome
-                    .insert(project.clone(), ProbeOutcome::Refused);
-                self.emit(&probe_rate_limited_event(&project, reset, &output));
+                if self.refused.insert(project.clone()) {
+                    self.emit(&probe_rate_limited_event(&project, reset, &output));
+                }
                 Vec::new()
             }
             Reading::Counts { .. } | Reading::StateDirectory { .. } => Vec::new(),
