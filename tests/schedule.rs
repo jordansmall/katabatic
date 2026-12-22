@@ -7685,3 +7685,162 @@ fn a_removed_project_enabled_again_is_asked_on_one_rhythm() {
         vec![check_runtime("alpha"), runtime_timer("alpha", secs(2000))]
     );
 }
+
+fn resume_starting(at: u64) -> Event {
+    Event::ResumeStarting { at: secs(at) }
+}
+
+#[test]
+fn told_to_start_again_the_core_starts_a_child_for_demand_that_waited() {
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
+    core.handle(stop_starting(2));
+    assert_eq!(started(&core.handle(reading("alpha", secs(3), 2))), vec![]);
+
+    let actions = core.handle(resume_starting(4));
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+}
+
+fn probes(actions: &[Action]) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Probe { project } => Some(project.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn told_to_start_again_the_core_probes_a_project_whose_probe_was_ended_while_stopped() {
+    let (mut core, started_at) = core_at(config(2, vec![project("alpha")]), secs(0));
+    assert_eq!(probes(&started_at), ["alpha"]);
+    core.handle(stop_starting(2));
+
+    let actions = core.handle(resume_starting(4));
+
+    assert_eq!(probes(&actions), ["alpha"]);
+}
+
+#[test]
+fn told_to_start_again_a_probe_is_spread_as_at_a_start() {
+    let (mut core, _) = core_drawing(config(2, vec![project("alpha")]), secs(0), Fixed(u32::MAX));
+    core.handle(stop_starting(2));
+
+    let actions = core.handle(resume_starting(4));
+
+    assert_eq!(probes(&actions), Vec::<String>::new());
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        Action::SetTimer { timer: Timer::Probe(p), at } if p == "alpha" && *at > secs(4)
+    )));
+}
+
+#[test]
+fn told_to_start_again_a_sweep_asked_for_before_the_stop_is_asked_for_again() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    assert_eq!(sweeps(&sweep_fires(&mut core, "alpha", 600)), 1);
+    core.handle(stop_starting(601));
+
+    let resumed = core.handle(resume_starting(700));
+    let due = resumed
+        .iter()
+        .find_map(|a| match a {
+            Action::SetTimer {
+                timer: Timer::Sweep(p),
+                at,
+            } if p == "alpha" => Some(*at),
+            _ => None,
+        })
+        .expect("a sweep timer is set again");
+
+    assert_eq!(
+        sweeps(&core.handle(Event::TimerFired {
+            timer: Timer::Sweep("alpha".to_string()),
+            at: due,
+        })),
+        1
+    );
+}
+
+fn timer_set(actions: &[Action], timer: Timer) -> Option<Duration> {
+    actions.iter().find_map(|a| match a {
+        Action::SetTimer { timer: t, at } if *t == timer => Some(*at),
+        _ => None,
+    })
+}
+
+#[test]
+fn told_to_start_again_a_runtime_check_that_fell_due_while_stopped_has_a_timer_again() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(stop_starting(2));
+
+    let late = core.handle(resume_starting(100_000));
+
+    let due = timer_set(&late, Timer::RuntimeCheck("alpha".to_string()))
+        .expect("a runtime check timer is set again");
+    assert!(due >= secs(100_000));
+}
+
+#[test]
+fn told_to_start_again_a_box_build_still_to_fall_due_has_a_timer_again() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(stop_starting(2));
+
+    let actions = core.handle(resume_starting(4));
+
+    assert_eq!(
+        timer_set(&actions, Timer::BoxBuild("alpha".to_string())),
+        Some(secs(900))
+    );
+}
+
+#[test]
+fn told_to_start_again_a_retry_wait_still_running_has_a_timer_again() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
+    core.handle(Event::ChildEnding {
+        child: first,
+        ending: Ending::Failed,
+        at: secs(10),
+    });
+    core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(10),
+    });
+    core.handle(stop_starting(11));
+
+    let actions = core.handle(resume_starting(20));
+
+    assert_eq!(
+        timer_set(&actions, Timer::Retry("alpha".to_string())),
+        Some(secs(70))
+    );
+    assert_eq!(started(&actions), vec![]);
+}
+
+#[test]
+fn told_to_start_again_a_trial_wait_still_running_has_a_timer_again() {
+    let (mut core, _) = core_at(short_gap_config(2, vec![project("alpha")]), secs(0));
+    let runner = started(&core.handle(reading("alpha", secs(1), 10)))[0];
+    let first_failing = started(&core.handle(Event::ChildClaimed {
+        child: runner,
+        at: secs(2),
+    }))[0];
+    ending_each(&mut core, first_failing, &[Ending::Failed; 3]);
+    core.handle(stop_starting(40));
+
+    let actions = core.handle(resume_starting(50));
+
+    assert_eq!(
+        timer_set(&actions, Timer::Trial("alpha".to_string())),
+        Some(secs(330))
+    );
+}
+
+#[test]
+fn told_to_start_again_without_having_stopped_the_core_does_nothing() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    assert_eq!(core.handle(resume_starting(4)), vec![]);
+}
