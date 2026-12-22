@@ -126,6 +126,48 @@ let
       ;
   };
 
+  # Runs `subject`'s own build script with its output in a file and its exit
+  # status recorded, so the build itself always succeeds. `testBuildFailure`
+  # would tee a failing subject's message into the build log, and a green CI
+  # run must show no `error:` block from a rejection check.
+  capture =
+    subject:
+    subject.overrideAttrs (old: {
+      script = pkgs.writeText "${old.name}-script" old.buildCommand;
+      buildCommand = ''
+        # A separate shell with stdenv's own `-eu -o pipefail` and
+        # `inherit_errexit`: errexit is ignored inside a subshell that is the
+        # condition of `||` or `if`.
+        # `out` points elsewhere so the script's own `touch $out` does not
+        # clash with the directory below.
+        status=0
+        out=$TMPDIR/scratch bash -eu -o pipefail -O inherit_errexit "$script" > $TMPDIR/captured 2>&1 || status=$?
+        mkdir $out
+        mv $TMPDIR/captured $out/log
+        echo "$status" > $out/status
+      '';
+    });
+
+  # What a failing rejection check prints is the only trace of why it failed:
+  # require `subject`, a build that must fail, to fail with a log holding each
+  # of `wanted`.
+  logHolds =
+    name: subject: wanted:
+    pkgs.runCommand name
+      {
+        captured = capture subject;
+        wanted = pkgs.lib.concatStringsSep "\n" wanted;
+      }
+      ''
+        [ "$(cat $captured/status)" != 0 ] || { echo "subject succeeded; expected it to fail" >&2; cat "$captured/log" >&2; exit 1; }
+        while IFS= read -r text; do
+          grep -qF -- "$text" "$captured/log" || { echo "log does not hold: $text" >&2; cat "$captured/log" >&2; exit 1; }
+        done <<< "$wanted"
+        touch $out
+      '';
+  failureLogHolds = name: case: logHolds name (evalFails (case // { name = "${name}-subject"; }));
+  rejectedConfiguration = ''{ runtime = "bwrap"; }'';
+
   # Each failure names what the operator must fix; the module system's own
   # messages are what carry the names.
   failures = {
@@ -833,6 +875,54 @@ let
   customHelperA = pkgs.writeShellScriptBin "custom-helper-a" "exit 0";
 in
 {
+  rejection-failure-reports-missing-text =
+    failureLogHolds "rejection-failure-reports-missing-text"
+      {
+        configuration = rejectedConfiguration;
+        expect = [ "text the message cannot contain" ];
+      }
+      [
+        "message does not mention: text the message cannot contain"
+        "pool.size"
+      ];
+  # Even a valid Configuration fails to evaluate against the helper's dummy
+  # store, so the accepted branch is reached through a stand-in expression.
+  rejection-failure-reports-acceptance =
+    logHolds "rejection-failure-reports-acceptance"
+      (
+        (evalFails {
+          name = "rejection-failure-reports-acceptance-subject";
+          configuration = rejectedConfiguration;
+          expect = [ ];
+        }).overrideAttrs
+          {
+            expression = pkgs.writeText "accepted.nix" ''builtins.trace "stand-in stderr" { drvPath = "accepted"; }'';
+          }
+      )
+      [
+        "evaluation succeeded; expected it to fail"
+        "stand-in stderr"
+      ];
+  # The stand-in keeps the repeat count off Nix's own message layout; the
+  # message is concatenated so the source excerpt Nix prints does not repeat it.
+  rejection-failure-reports-repeated-text =
+    logHolds "rejection-failure-reports-repeated-text"
+      (
+        (evalFails {
+          name = "rejection-failure-reports-repeated-text-subject";
+          configuration = rejectedConfiguration;
+          expect = [ "twice" ];
+          once = [ "twice" ];
+        }).overrideAttrs
+          {
+            expression = pkgs.writeText "repeated.nix" ''throw ("tw" + "ice " + "tw" + "ice")'';
+          }
+      )
+      [
+        "message mentions twice 2 times, expected once"
+        "twice twice"
+      ];
+
   configuration-builds =
     pkgs.runCommand "configuration-builds"
       {
