@@ -1,6 +1,7 @@
 pub mod child;
 pub mod demand;
 pub mod description;
+pub mod events;
 pub mod launch;
 pub mod program;
 mod report;
