@@ -76,6 +76,9 @@ pub struct Project {
     pub settings: BTreeMap<String, String>,
     pub issue_tracker: IssueTracker,
     pub credentials: Vec<CredentialRule>,
+    /// Where the Project's own Secrets file is, never its content. Only accepted here: handing it to the launcher is a later step.
+    #[serde(default)]
+    pub secrets_file: Option<PathBuf>,
 }
 
 /// One credential need; any one of the alternatives meets it.

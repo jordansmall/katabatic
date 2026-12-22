@@ -52,6 +52,17 @@ let
         pkg;
   };
 
+  # A string, never a Nix path: a path value, or a string interpolating one
+  # (which carries store context), would be copied into the world-readable
+  # store. A literal store path is refused too, as the file would be there.
+  secretsFilePath =
+    lib.types.addCheck (lib.types.strMatching "/.*") (
+      s: !(lib.hasPrefix "${builtins.storeDir}/" s) && !(builtins.hasContext s)
+    )
+    // {
+      description = "absolute path outside the Nix store, as a string naming the file by its location on the host";
+    };
+
   # Names the launcher always sets, so an extra variable may not take one;
   # kept in step with BASE_VARS in src/launch.rs by a check.
   launcherBaseVars = import ./launcher-base-vars.nix;
@@ -170,9 +181,7 @@ in
     };
 
     secretsFile = lib.mkOption {
-      # A string, never a Nix path: a path value would be copied into the
-      # store, which anyone can read.
-      type = lib.types.nullOr (lib.types.strMatching "/.*");
+      type = lib.types.nullOr secretsFilePath;
       default = null;
       example = "/run/secrets/katabatic.env";
       description = ''
@@ -253,6 +262,17 @@ in
               description = ''
                 Which Runtime the Project's Boxes run on, replacing the host's `runtime`.
                 Null uses the host's.
+              '';
+            };
+            secretsFile = lib.mkOption {
+              type = lib.types.nullOr secretsFilePath;
+              default = null;
+              example = "/run/secrets/demo.env";
+              description = ''
+                An absolute path, outside the Nix store, to this Project's own
+                Secrets file: credential values as plain data, offered to this
+                Project only. The build never reads it. The description omits
+                it when null.
               '';
             };
             enabled = lib.mkOption {
