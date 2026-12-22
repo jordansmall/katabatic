@@ -80,22 +80,26 @@
             git.merge.policy = "immediate";
             # Baked into settings, so harness.env cannot raise it.
             dispatch.maxParallel = 8;
-            infra.runtime = "bwrap";
-            infra.image.packages = toolchain;
-            # The Box enters `ci`, not `default`: `default` carries the
-            # spindrift CLI, which a Box would have to build before starting.
-            infra.devShell.name = "ci";
-            # Entering a devShell in the Box realises this flake's inputs and
-            # the shell derivation, which a read-only store refuses.
-            infra.nix.storeWritable = true;
+            infra = {
+              runtime = "bwrap";
+              image.packages = toolchain;
+              # The Box enters `ci`, not `default`: `default` carries the
+              # spindrift CLI, which a Box would have to build before starting.
+              devShell.name = "ci";
+              # Entering a devShell in the Box realises this flake's inputs and
+              # the shell derivation, which a read-only store refuses.
+              nix.storeWritable = true;
+            };
 
             agents.drivers.claude = {
-              models.default = "claude-opus-5-5";
-              models.effort = "high";
-              models.roster = (spindrift.lib.rosterLib { inherit (pkgs) lib; }).defaultRoster {
-                models = {
-                  reviewer = "claude-opus-5-5";
-                  worker = "claude-sonnet-5-5";
+              models = {
+                default = "claude-opus-5-5";
+                effort = "high";
+                roster = (spindrift.lib.rosterLib { inherit (pkgs) lib; }).defaultRoster {
+                  models = {
+                    reviewer = "claude-opus-5-5";
+                    worker = "claude-sonnet-5-5";
+                  };
                 };
               };
             };

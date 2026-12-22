@@ -195,10 +195,10 @@ let
       # The document's context is discarded: it names the Box recipes' store
       # paths, which a description must not depend on.
       secretEnvs = lib.mapAttrsToList (_: k: k.env) (lib.filterAttrs (_: k: k.secret or false) envSchema);
-      settings = lib.filterAttrs (env: _: !(lib.elem env secretEnvs)) (
-        (builtins.fromJSON (builtins.unsafeDiscardStringContext harness.internals.runInputDocument))
-        .settings
-      );
+      settings =
+        lib.filterAttrs (env: _: !(lib.elem env secretEnvs))
+          (builtins.fromJSON (builtins.unsafeDiscardStringContext harness.internals.runInputDocument))
+          .settings;
       # One rule per Driver credential (`modelPrefix` dropped: the reader has
       # no field for it), then each of the Driver's env files and merges as a
       # one-name rule. Only a backend the harness uses as its Issue Tracker or

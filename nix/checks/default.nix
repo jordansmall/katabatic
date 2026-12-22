@@ -1119,10 +1119,12 @@ in
       {
         nativeBuildInputs = [ pkgs.jq ];
         inherit configuration;
-        bubblewrap = pkgs.bubblewrap;
-        passt = pkgs.passt;
-        dash = pkgs.dash;
-        nix = pkgs.nix;
+        inherit (pkgs)
+          bubblewrap
+          passt
+          dash
+          nix
+          ;
       }
       ''
         d=$configuration/description.json
@@ -1758,8 +1760,7 @@ in
       {
         nativeBuildInputs = [ pkgs.jq ];
         inherit configuration;
-        bubblewrap = pkgs.bubblewrap;
-        passt = pkgs.passt;
+        inherit (pkgs) bubblewrap passt;
         inherit
           declared
           customBwrap
