@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::launch::{Host, Project, Run, start, state_dir};
-use katabatic::sweep::{Sweeper, Swept};
+use katabatic::sweep::{Cause, Sweeper, Swept};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -77,9 +78,13 @@ impl Fixture {
     }
 
     fn sweep(&self) -> Swept {
+        self.sweep_within(Duration::from_secs(5))
+    }
+
+    fn sweep_within(&self, time_limit: Duration) -> Swept {
         let (tx, rx) = mpsc::channel();
         Sweeper::new()
-            .sweep(&self.host, &self.project, Duration::from_secs(5), tx)
+            .sweep(&self.host, &self.project, time_limit, tx)
             .unwrap();
         rx.recv_timeout(Duration::from_secs(10))
             .expect("no message from the sweep")
@@ -139,4 +144,78 @@ fn a_launcher_that_exits_zero_has_swept_the_project_and_leaves_no_output_file() 
         .filter(|name| name.starts_with("katabatic-late-merge-sweep"))
         .collect();
     assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
+}
+
+#[test]
+fn a_failed_sweep_names_a_file_holding_its_output_and_is_not_a_hold() {
+    let mut fx = Fixture::new("failed");
+    fx.set_var("STAND_IN_STDERR", "spindrift: could not reach the forge\n");
+    fx.set_var("STAND_IN_EXIT", "1");
+    let Swept::Failed {
+        project,
+        cause,
+        output: Some(output),
+        ..
+    } = fx.sweep()
+    else {
+        panic!("expected a failed sweep naming an output file");
+    };
+    assert_eq!(project, "demo");
+    assert_eq!(
+        cause,
+        Cause::Exited {
+            code: Some(1),
+            signal: None
+        }
+    );
+    assert_eq!(output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert!(
+        fs::read_to_string(&output)
+            .unwrap()
+            .contains("could not reach the forge")
+    );
+}
+
+#[test]
+fn a_launcher_that_hangs_is_ended_at_the_time_limit_and_reported_as_a_failed_sweep() {
+    let mut fx = Fixture::new("hang");
+    fx.set_var("STAND_IN_STDOUT", "sweeping...\n");
+    fx.set_var("STAND_IN_HANG", "1");
+    let limit = Duration::from_millis(200);
+    let Swept::Failed {
+        project,
+        cause,
+        output: Some(output),
+        ..
+    } = fx.sweep_within(limit)
+    else {
+        panic!("expected a failed sweep naming an output file");
+    };
+    assert_eq!(project, "demo");
+    assert_eq!(cause, Cause::TimedOut { time_limit: limit });
+    assert_eq!(output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert!(fs::read_to_string(&output).unwrap().contains("sweeping..."));
+}
+
+#[test]
+fn a_project_missing_credentials_is_a_failed_sweep_with_no_output_and_the_launcher_never_starts() {
+    let mut fx = Fixture::new("held");
+    let secrets = fx.root.join("host.secrets");
+    fs::write(&secrets, "OTHER=1\n").unwrap();
+    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o600)).unwrap();
+    fx.host.secrets_file = Some(secrets);
+    fx.project.credentials = vec![vec!["GH_TOKEN".into()]];
+    assert_eq!(
+        fx.sweep(),
+        Swept::Failed {
+            project: "demo".into(),
+            cause: Cause::MissingCredentials {
+                missing: vec![vec!["GH_TOKEN".into()]],
+                files: vec![],
+            },
+            output: None,
+            skipped_logs: vec![],
+        }
+    );
+    assert!(!fx.root.join("record.json").exists());
 }
