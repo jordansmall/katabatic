@@ -3,6 +3,7 @@ pub mod child;
 pub mod child_record;
 pub mod demand;
 pub mod description;
+pub mod disk;
 pub mod events;
 pub mod gc_root;
 pub mod launch;
