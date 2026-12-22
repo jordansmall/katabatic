@@ -78,16 +78,27 @@ in
 
     launchd.agents.katabatic = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       enable = true;
-      config.ProgramArguments = [
-        "/bin/sh"
-        "-c"
-        # The State root is argv, never script text, so it needs no quoting. `exec`
-        # makes Katabatic the launched process, so launchd's stop signal reaches it
-        # and not a shell. A clean exit without the link is not restarted.
-        ''[ -e "$1/applied" ] || exit 0; exec "$1/applied/bin/katabatic" run --state-root "$1"''
-        "katabatic"
-        cfg.stateRoot
-      ];
+      config = {
+        # Restart on failure only: a clean exit (a drain, or no link yet) stays stopped.
+        KeepAlive.SuccessfulExit = false;
+        # launchd's default is 20s before SIGKILL; zero is infinity, as a drain has no limit.
+        ExitTimeOut = 0;
+        # launchd otherwise kills the rest of the job's process group when it ends; a stop must reach Katabatic alone.
+        AbandonProcessGroup = true;
+        # Only the login session at the screen, not an SSH login.
+        LimitLoadToSessionType = "Aqua";
+        RunAtLoad = true;
+        ProgramArguments = [
+          "/bin/sh"
+          "-c"
+          # The State root is argv, never script text, so it needs no quoting. `exec`
+          # makes Katabatic the launched process, so launchd's stop signal reaches it
+          # and not a shell. A clean exit without the link is not restarted.
+          ''[ -e "$1/applied" ] || exit 0; exec "$1/applied/bin/katabatic" run --state-root "$1"''
+          "katabatic"
+          cfg.stateRoot
+        ];
+      };
     };
   };
 }
