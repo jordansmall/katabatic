@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::demand::{Cause, LauncherError, Probe, Prober, Reading};
+use katabatic::demand::{BlockerState, Cause, Held, LauncherError, Probe, Prober, Reading};
 use katabatic::launch::{Host, Project, Run, start, state_dir};
+use katabatic::schedule::{InProgress, Kind};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -93,6 +94,12 @@ fn counts(work: u64, research: u64, recover: u64) -> Reading {
         work,
         research,
         recover,
+        in_progress: BTreeMap::from([
+            (Kind::Research, InProgress::default()),
+            (Kind::Work, InProgress::default()),
+        ]),
+        held: vec![],
+        held_on_route: 0,
     }
 }
 
@@ -116,7 +123,7 @@ fn zero_counts_are_an_answer() {
     assert_eq!(fx.probe(), counts(0, 0, 0));
 }
 
-// spindrift's own golden line, cmd/launcher/demand_test.go at eced6598.
+// spindrift's own golden line, cmd/launcher/demand_test.go at dda6afe9.
 const SPINDRIFT_GOLDEN: &str = r#"{"v":1,"kinds":{"work":{"ready":2,"held_on_route":0,"held":[],"in_progress":{"unmarked":[],"marked_locked":[],"marked_free":[]}},"research":{"ready":1,"in_progress":{"unmarked":[],"marked_locked":[],"marked_free":[]}},"recover":{"ready":0}},"error":null}"#;
 
 #[test]
@@ -126,14 +133,135 @@ fn spindrifts_own_golden_line_decodes() {
     assert_eq!(fx.probe(), counts(2, 1, 0));
 }
 
+fn ids(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| id.to_string()).collect()
+}
+
 #[test]
-fn a_populated_record_decodes() {
-    let mut fx = Fixture::new("populated");
+fn each_kinds_in_progress_issues_are_reported_in_their_group() {
+    let mut fx = Fixture::new("in-progress");
     fx.set_var(
         "STAND_IN_STDOUT",
-        r#"{"v":1,"kinds":{"work":{"ready":4,"held_on_route":1,"held":[{"issue":"7","blocker":"5","state":"open"}],"in_progress":{"unmarked":["8"],"marked_locked":["9"],"marked_free":["10"]}},"research":{"ready":0,"in_progress":{"unmarked":["11"],"marked_locked":[],"marked_free":[]}},"recover":{"ready":5}},"error":null}"#,
+        r#"{"v":1,"kinds":{"work":{"ready":0,"held_on_route":0,"held":[],"in_progress":{"unmarked":["8"],"marked_locked":["9"],"marked_free":["10"]}},"research":{"ready":0,"in_progress":{"unmarked":["11","12"],"marked_locked":["13"],"marked_free":["14"]}},"recover":{"ready":0}},"error":null}"#,
     );
-    assert_eq!(fx.probe(), counts(4, 0, 5));
+    let Reading::Counts { in_progress, .. } = fx.probe() else {
+        panic!("expected Counts");
+    };
+    assert_eq!(
+        in_progress.get(&Kind::Work),
+        Some(&InProgress {
+            untraced: ids(&["8"]),
+            live: ids(&["9"]),
+            stranded: ids(&["10"]),
+        })
+    );
+    assert_eq!(
+        in_progress.get(&Kind::Research),
+        Some(&InProgress {
+            untraced: ids(&["11", "12"]),
+            live: ids(&["13"]),
+            stranded: ids(&["14"]),
+        })
+    );
+}
+
+#[test]
+fn held_issues_are_reported_with_their_blocker_and_the_blockers_state() {
+    let mut fx = Fixture::new("held-issues");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        r#"{"v":1,"kinds":{"work":{"ready":0,"held_on_route":2,"held":[{"issue":"7","blocker":"other/repo#5","state":"open"},{"issue":"8","blocker":"other/repo#6","state":"unreadable","error":"tracker said no"}],"in_progress":{"unmarked":[],"marked_locked":[],"marked_free":[]}},"research":{"ready":0,"in_progress":{"unmarked":[],"marked_locked":[],"marked_free":[]}},"recover":{"ready":0}},"error":null}"#,
+    );
+    let Reading::Counts {
+        held,
+        held_on_route,
+        ..
+    } = fx.probe()
+    else {
+        panic!("expected Counts");
+    };
+    assert_eq!(held_on_route, 2);
+    assert_eq!(
+        held,
+        vec![
+            Held {
+                issue: "7".into(),
+                blocker: "other/repo#5".into(),
+                state: BlockerState::Open,
+                error: None,
+            },
+            Held {
+                issue: "8".into(),
+                blocker: "other/repo#6".into(),
+                state: BlockerState::Unreadable,
+                error: Some("tracker said no".into()),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_full_record_yields_its_counts_and_lists_in_one_reading() {
+    let mut fx = Fixture::new("full-record");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        r#"{"v":1,"kinds":{"work":{"ready":3,"held_on_route":4,"held":[{"issue":"7","blocker":"other/repo#5","state":"open"},{"issue":"8","blocker":"other/repo#6","state":"unreadable","error":"tracker said no"}],"in_progress":{"unmarked":["8"],"marked_locked":["9"],"marked_free":["10"]}},"research":{"ready":2,"in_progress":{"unmarked":["11","12"],"marked_locked":["13"],"marked_free":["14"]}},"recover":{"ready":1}},"error":null}"#,
+    );
+    assert_eq!(
+        fx.probe(),
+        Reading::Counts {
+            project: "demo".into(),
+            work: 3,
+            research: 2,
+            recover: 1,
+            in_progress: BTreeMap::from([
+                (
+                    Kind::Research,
+                    InProgress {
+                        untraced: ids(&["11", "12"]),
+                        live: ids(&["13"]),
+                        stranded: ids(&["14"]),
+                    },
+                ),
+                (
+                    Kind::Work,
+                    InProgress {
+                        untraced: ids(&["8"]),
+                        live: ids(&["9"]),
+                        stranded: ids(&["10"]),
+                    },
+                ),
+            ]),
+            held: vec![
+                Held {
+                    issue: "7".into(),
+                    blocker: "other/repo#5".into(),
+                    state: BlockerState::Open,
+                    error: None,
+                },
+                Held {
+                    issue: "8".into(),
+                    blocker: "other/repo#6".into(),
+                    state: BlockerState::Unreadable,
+                    error: Some("tracker said no".into()),
+                },
+            ],
+            held_on_route: 4,
+        }
+    );
+}
+
+#[test]
+fn a_blocker_state_spindrift_did_not_define_makes_the_record_undecodable() {
+    let mut fx = Fixture::new("held-unknown-state");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        r#"{"v":1,"kinds":{"work":{"ready":1,"held":[{"issue":"7","blocker":"5","state":"closed"}]},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#,
+    );
+    let Reading::CouldNotAsk { cause, .. } = fx.probe() else {
+        panic!("expected CouldNotAsk");
+    };
+    assert_eq!(cause, Cause::Undecodable);
 }
 
 #[test]

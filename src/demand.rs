@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use crate::launch::{self, Host, Project, Report, Run};
+use crate::schedule;
 use crate::secrets::FileProblem;
 
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(120);
@@ -57,6 +58,12 @@ pub enum Reading {
         work: u64,
         research: u64,
         recover: u64,
+        /// One entry per issue-backed kind, research and work.
+        in_progress: BTreeMap<schedule::Kind, schedule::InProgress>,
+        /// Issues waiting on an External blocker.
+        held: Vec<Held>,
+        /// Issues waiting on a blocker on the Project's own route.
+        held_on_route: u64,
     },
     CouldNotAsk {
         project: String,
@@ -70,6 +77,24 @@ pub enum Reading {
         reset: Option<SystemTime>,
         output: PathBuf,
     },
+}
+
+/// An issue waiting on an External blocker.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Held {
+    pub issue: String,
+    pub blocker: String,
+    pub state: BlockerState,
+    /// Spindrift's lookup error as reported; it sends one only for an unreadable blocker.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlockerState {
+    Open,
+    Unreadable,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,7 +141,7 @@ struct DemandError {
 
 #[derive(Deserialize)]
 struct Kinds {
-    work: Kind,
+    work: WorkKind,
     research: Kind,
     recover: Kind,
 }
@@ -124,6 +149,40 @@ struct Kinds {
 #[derive(Deserialize)]
 struct Kind {
     ready: u64,
+    #[serde(default)]
+    in_progress: Groups,
+}
+
+#[derive(Deserialize)]
+struct WorkKind {
+    ready: u64,
+    #[serde(default)]
+    in_progress: Groups,
+    #[serde(default)]
+    held_on_route: u64,
+    #[serde(default)]
+    held: Vec<Held>,
+}
+
+/// spindrift's names for the groups of in-progress issues.
+#[derive(Deserialize, Default)]
+struct Groups {
+    #[serde(default)]
+    unmarked: Vec<String>,
+    #[serde(default)]
+    marked_locked: Vec<String>,
+    #[serde(default)]
+    marked_free: Vec<String>,
+}
+
+impl From<Groups> for schedule::InProgress {
+    fn from(groups: Groups) -> Self {
+        schedule::InProgress {
+            untraced: groups.unmarked,
+            live: groups.marked_locked,
+            stranded: groups.marked_free,
+        }
+    }
 }
 
 impl Prober {
@@ -225,6 +284,12 @@ fn reading_for(report: Report, path: PathBuf) -> Reading {
                 work: kinds.work.ready,
                 research: kinds.research.ready,
                 recover: kinds.recover.ready,
+                in_progress: BTreeMap::from([
+                    (schedule::Kind::Research, kinds.research.in_progress.into()),
+                    (schedule::Kind::Work, kinds.work.in_progress.into()),
+                ]),
+                held: kinds.work.held,
+                held_on_route: kinds.work.held_on_route,
             }
         }
         Some(Record {
