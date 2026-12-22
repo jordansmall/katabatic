@@ -115,8 +115,8 @@ let
     }).packages.${system}.default;
 
   # spindrift's flake module never exports these image keys, so they are added
-  # by hand over a real module export. `nixBuilderImage` is not among them: bwrap
-  # declares it unhonoured, so a Consumer setting it fails the build instead.
+  # by hand over a real module export. `nixBuilderImage` is not among them: it is
+  # a setting bwrap ignores, so `consumer-nix-builder-image` adds it itself.
   imageSettingsConsumer =
     let
       consumer = mkDemo { };
@@ -3055,6 +3055,19 @@ in
     infra.runtime = null;
   })) [ ".projects.demo.ignoredSettings == []" ];
 
+  # Nor does a Consumer's unset knob list as ignored under an oci host: only
+  # a set one (see unhonoured-setting-oci-consumer) does.
+  ignored-settings-none-oci =
+    descriptionHolds "ignored-settings-none-oci"
+      (fixtures.mkConfigurationFlake {
+        inherit system;
+        katabatic = self;
+        projects.demo = mkDemo { infra.runtime = null; };
+        pool.size = 2;
+        runtime = "podman";
+      }).packages.${system}.default
+      [ ".projects.demo.ignoredSettings == []" ];
+
   # On its default Driver, a Consumer's own Daemon app is its setting, and
   # recorded; only a non-default Driver's, written by spindrift, is not.
   ignored-settings-default-driver-daemon-app =
@@ -3518,8 +3531,7 @@ in
   # An oci Project whose Consumer sets nixBuilderImage fails: it names an image
   # for the host's podman, though Katabatic forces builderFallback off and runs
   # none. The flake module never exports the key, so the export is written by
-  # hand. A bwrap Project keeps the Runtime fit refusal, which says the
-  # Runtime does not honour it.
+  # hand. A bwrap Project builds and lists it as ignored.
   consumer-nix-builder-image =
     let
       projectOn = runtime: ''
@@ -3558,69 +3570,44 @@ in
         ];
         once = [ "Ways through" ];
       };
-      onBwrap = evalFails {
-        name = "consumer-nix-builder-image-bwrap-message";
-        configuration = ''
-          {
-            pool.size = 2;
-            runtime = "bwrap";
-            ${projectOn "bwrap"}
-          }
-        '';
-        expect = [
-          "myproj"
-          "nixBuilderImage"
-          "does not honour"
-          "give the Project its own Runtime"
-        ];
-        once = [ "Ways through" ];
-      };
-    in
-    pkgs.linkFarm "consumer-nix-builder-image" { inherit onOci onBwrap; };
-
-  # A setting the Project's Runtime would silently ignore fails the build.
-  # The real Consumer is tried for the failure, and the message is matched in
-  # an eval-fails build, where there is no flake to import.
-  unhonoured-setting-consumer =
-    let
-      closuresConsumer = mkDemoWith [ ] { infra.image.extraClosures = _: [ ]; };
-      evaluated =
-        builtins.tryEval
-          (configurationFlakeOf { demo = closuresConsumer; }).packages.${system}.default.drvPath;
-      messaged = evalFails {
-        name = "unhonoured-setting-consumer-message";
-        configuration = ''
-          {
-            pool.size = 2;
-            runtime = "bwrap";
-            projects.myproj.flake = stubFlake // {
-              legacyPackages.${system}.spindriftHarnessArguments = {
-                spindriftVersion = "${pinnedVersion}";
-                defaultDriver = "claude";
-                drivers.claude = {
-                  inherit nixpkgs;
-                  extraClosures = _: [ ];
+      # Over a real module export, since the half that builds needs a Consumer
+      # whose harness can be built; the module never exports the key itself.
+      bwrapConsumer =
+        let
+          consumer = mkDemo { };
+          export = consumer.legacyPackages.${system}.spindriftHarnessArguments;
+        in
+        consumer
+        // {
+          legacyPackages = consumer.legacyPackages // {
+            ${system} = consumer.legacyPackages.${system} // {
+              spindriftHarnessArguments = export // {
+                drivers = export.drivers // {
+                  ${export.defaultDriver} = export.drivers.${export.defaultDriver} // {
+                    nixBuilderImage = "registry.example/builder:1";
+                  };
                 };
               };
             };
-          }
-        '';
-        expect = [
-          "myproj"
-          "extraClosures"
-          "bwrap"
-          "give the Project its own Runtime"
-          "change the Consumer flake and move its Pin"
-          "disable the Project"
-        ];
-        once = [ "Ways through" ];
-      };
+          };
+        };
+      onBwrap = descriptionHolds "consumer-nix-builder-image-bwrap" (configurationOf bwrapConsumer) [
+        ''.projects.demo.ignoredSettings | any(. == {setting: "nixBuilderImage", notRun: false})''
+      ];
     in
-    assert !evaluated.success || throw "a bwrap Project whose Consumer sets extraClosures evaluated";
-    pkgs.linkFarm "unhonoured-setting-consumer" { inherit messaged; };
+    pkgs.linkFarm "consumer-nix-builder-image" { inherit onOci onBwrap; };
 
-  # A network mode the Runtime accepts but renders without effect fails the
-  # same way, named as NETWORK_MODE=<mode>.
+  # A setting the Project's Runtime does not honour does not fail the build:
+  # it is listed in the Project's ignored settings.
+  unhonoured-setting-consumer =
+    descriptionHolds "unhonoured-setting-consumer"
+      (configurationOf (mkDemoWith [ ] { infra.image.extraClosures = _: [ ]; }))
+      [
+        ''.projects.demo.ignoredSettings | any(. == {setting: "extraClosures", notRun: false})''
+      ];
+
+  # Unlike a setting, a network mode the Runtime accepts but renders without
+  # effect fails the build, named as NETWORK_MODE=<mode>.
   unhonoured-network-mode-consumer =
     let
       hostConsumer = mkDemoWith [ ] { infra.network.mode = "host"; };
@@ -3668,14 +3655,32 @@ in
       !evaluated.success || throw "a podman Project whose Consumer sets NETWORK_MODE=host evaluated";
     pkgs.linkFarm "unhonoured-network-mode-consumer" { inherit messaged; };
 
-  # The failing Consumer above builds once its Project is given a Runtime that
-  # honours the setting.
+  # The same holds under oci, whose family ignores a bwrap-only knob; here the
+  # host's own Runtime is oci.
+  unhonoured-setting-oci-consumer =
+    descriptionHolds "unhonoured-setting-oci-consumer"
+      (fixtures.mkConfigurationFlake {
+        inherit system;
+        katabatic = self;
+        projects.demo = mkDemoWith [ ] { infra.nix.hostPrebuild = "checks-inbox"; };
+        pool.size = 2;
+        runtime = "podman";
+      }).packages.${system}.default
+      [
+        ''.projects.demo.runtime == "podman"''
+        ''.projects.demo.ignoredSettings | any(. == {setting: "defaults.bwrapHostPrebuild", notRun: false})''
+      ];
+
+  # A Project given its own Runtime is checked against that one, not the host's.
   unhonoured-setting-own-runtime =
     descriptionHolds "unhonoured-setting-own-runtime"
       (configurationFlakeWith { demo.runtime = "podman"; } {
-        demo = mkDemoWith [ ] { infra.image.extraClosures = _: [ ]; };
+        demo = mkDemoWith [ ] { infra.nix.hostPrebuild = "checks-inbox"; };
       }).packages.${system}.default
-      [ ''.projects.demo.runtime == "podman"'' ];
+      [
+        ''.projects.demo.runtime == "podman"''
+        ''.projects.demo.ignoredSettings | any(. == {setting: "defaults.bwrapHostPrebuild", notRun: false})''
+      ];
 
   # A network mode the Runtime's family does not list at all is invalid under
   # it. Spindrift's own throw names the family and lands in the harness
