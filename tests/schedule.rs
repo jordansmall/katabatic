@@ -16,6 +16,7 @@ fn project(name: &str) -> ProjectConfig {
         enabled: true,
         has_pull_requests: true,
         weight: 1,
+        idle_ceiling: None,
     }
 }
 
@@ -23,6 +24,7 @@ fn config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
     Config {
         pool_size,
         base_interval: secs(60),
+        idle_ceiling: secs(600),
         turn_bound: secs(120),
         projects,
     }
@@ -200,6 +202,7 @@ fn disabled(name: &str) -> ProjectConfig {
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        idle_ceiling: None,
     }
 }
 
@@ -444,11 +447,11 @@ fn a_probe_timer_set_by_an_older_reading_does_nothing() {
     });
 
     assert_eq!(stale, vec![]);
-    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(64)));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(124)));
 
     let due = core.handle(Event::TimerFired {
         timer: Timer::Probe("alpha".to_string()),
-        at: secs(64),
+        at: secs(124),
     });
 
     assert_eq!(
@@ -554,6 +557,7 @@ fn a_disabled_project_is_never_probed_and_never_started_for() {
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        idle_ceiling: None,
     };
     let (mut core, boot) = Core::new(config(2, vec![disabled]), secs(0));
     assert_eq!(boot, vec![]);
@@ -641,6 +645,7 @@ fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for(
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        idle_ceiling: None,
     };
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 1));
@@ -667,6 +672,7 @@ fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        idle_ceiling: None,
     };
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
@@ -690,6 +696,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        idle_ceiling: None,
     };
     let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -725,6 +732,7 @@ fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing()
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        idle_ceiling: None,
     };
     let (mut core, _) = Core::new(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -802,6 +810,7 @@ fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
                     enabled: false,
                     has_pull_requests: true,
                     weight: 1,
+                    idle_ceiling: None,
                 },
                 project("beta"),
             ],
@@ -1429,6 +1438,7 @@ fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
         enabled: false,
         has_pull_requests: true,
         weight: 1,
+        idle_ceiling: None,
     };
     let (mut core, _) = Core::new(config(4, vec![project("alpha"), project("beta")]), secs(0));
     let holder = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -2010,6 +2020,7 @@ fn a_stranded_claim_is_taken_up_only_on_a_project_whose_forge_has_pull_requests(
                 ProjectConfig {
                     has_pull_requests: false,
                     weight: 1,
+                    idle_ceiling: None,
                     ..project("beta")
                 },
             ],
@@ -2142,6 +2153,7 @@ fn a_new_configuration_without_pull_requests_leaves_stranded_claims_to_the_opera
             vec![ProjectConfig {
                 has_pull_requests: false,
                 weight: 1,
+                idle_ceiling: None,
                 ..project("alpha")
             }],
         ),
@@ -3116,4 +3128,83 @@ fn a_settle_arriving_after_the_recover_child_ended_writes_no_outcome() {
     let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
 
     assert_eq!(records(&actions), vec![]);
+}
+
+fn next_probes_after_idle_readings(core: &mut Core, count: usize) -> Vec<Duration> {
+    let mut at = secs(0);
+    (0..count)
+        .map(|_| {
+            core.handle(reading("alpha", at, 0));
+            let next = core.status("alpha").unwrap().next_probe.unwrap();
+            let gap = next - at;
+            at = next;
+            gap
+        })
+        .collect()
+}
+
+#[test]
+fn successive_empty_readings_space_the_probes_out_to_the_idle_ceiling() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+
+    let gaps = next_probes_after_idle_readings(&mut core, 8);
+
+    assert_eq!(
+        gaps,
+        [60, 120, 240, 480, 600, 600, 600, 600].map(secs).to_vec()
+    );
+}
+
+#[test]
+fn a_reading_with_demand_returns_the_probe_interval_to_the_base() {
+    let (mut core, _) = Core::new(config(2, vec![project("alpha")]), secs(0));
+    let idle = next_probes_after_idle_readings(&mut core, 3);
+    assert_eq!(idle, [60, 120, 240].map(secs).to_vec());
+
+    core.handle(reading_of(
+        "alpha",
+        secs(1000),
+        Demand {
+            recover: 0,
+            research: 1,
+            work: 0,
+        },
+    ));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(1060)));
+
+    core.handle(reading("alpha", secs(1060), 0));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(1120)));
+    core.handle(reading("alpha", secs(1120), 0));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(1240)));
+}
+
+#[test]
+fn a_project_with_a_longer_idle_ceiling_of_its_own_keeps_backing_off_past_the_hosts() {
+    let patient = ProjectConfig {
+        idle_ceiling: Some(secs(1800)),
+        ..project("alpha")
+    };
+    let (mut core, _) = Core::new(config(2, vec![patient]), secs(0));
+
+    let gaps = next_probes_after_idle_readings(&mut core, 7);
+
+    assert_eq!(
+        gaps,
+        [60, 120, 240, 480, 960, 1800, 1800].map(secs).to_vec()
+    );
+}
+
+#[test]
+fn an_idle_ceiling_shorter_than_the_base_interval_is_taken_as_the_base() {
+    let (mut core, _) = Core::new(
+        Config {
+            idle_ceiling: secs(30),
+            ..config(2, vec![project("alpha")])
+        },
+        secs(0),
+    );
+
+    let gaps = next_probes_after_idle_readings(&mut core, 4);
+
+    assert_eq!(gaps, [60, 60, 60, 60].map(secs).to_vec());
 }
