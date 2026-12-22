@@ -302,6 +302,7 @@ impl Edge {
                     at,
                     seen,
                     demand: Demand {
+                        recover: usize::try_from(recover).unwrap_or(usize::MAX),
                         research: usize::try_from(research).unwrap_or(usize::MAX),
                         work: usize::try_from(work).unwrap_or(usize::MAX),
                     },
@@ -655,6 +656,7 @@ impl Edge {
             Child {
                 slot,
                 kind: match kind {
+                    Kind::Recover => child::Kind::Recover,
                     Kind::Research => child::Kind::Research,
                     Kind::Work => child::Kind::Work,
                 },
@@ -815,6 +817,7 @@ impl Edge {
 
 fn kind_name(kind: &Kind) -> &'static str {
     match kind {
+        Kind::Recover => "recover",
         Kind::Research => "research",
         Kind::Work => "work",
     }
