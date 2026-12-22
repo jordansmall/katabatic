@@ -283,6 +283,18 @@ let
                 fail "its Consumer flake sets infra.registryProxyRoutesFile, whose routes file can name a credential helper the host would run, and Katabatic runs only its own programs on the host."
               else
                 null;
+            # git takes the URL as a bare argument with no `--`, so a leading `-` is
+            # an option and `ext::` a transport; either runs a Consumer-named command.
+            remoteURLCheck =
+              let
+                url = (args.defaults or { }).codeForgeRemoteURL or "";
+              in
+              if !builtins.isString url then
+                fail "its spindriftHarnessArguments export sets defaults.codeForgeRemoteURL (forge.remoteURL) to a value that is not a string, so it cannot be checked."
+              else if lib.hasPrefix "-" url || lib.hasPrefix "ext::" url then
+                fail "its Consumer flake sets forge.remoteURL to a value git would read as an option or a command transport, which would make the host run a program the Consumer named, and Katabatic runs only its own programs on the host."
+              else
+                null;
             # Under oci this names an image for the host's podman. Katabatic sets
             # `builderFallback = false`, so the launcher never starts it, but a
             # setting is never silently ignored. bwrap does not honour it, so
@@ -294,7 +306,7 @@ let
                 null;
             refusals = builtins.seq (refuseLocal "Issue Tracker" "issueTracker" "issues.tracker") (
               builtins.seq (refuseLocal "Code Forge" "codeForge" "forge.backend") (
-                builtins.seq routesCheck builderImageCheck
+                builtins.seq routesCheck (builtins.seq remoteURLCheck builderImageCheck)
               )
             );
           in
