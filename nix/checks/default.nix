@@ -413,9 +413,37 @@ let
         "is not of type"
       ];
     };
-    # Host locations are not accepted yet, so even an absolute string is a type error.
-    bwrap-program-is-an-absolute-path-string = {
-      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.program = "/usr/bin/bwrap"; }'';
+    # A location is an absolute string outside the store, naming a plain file.
+    bwrap-program-is-a-store-path-string = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.program = "/nix/store/0000000000000000000000000000000a-bwrap/bin/bwrap"; }'';
+      expect = [
+        "runtimes.bwrap.program"
+        "is not of type"
+      ];
+    };
+    bwrap-program-is-a-string-with-store-context = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.program = "''${builtins.toFile "bwrap" ""}"; }'';
+      expect = [
+        "runtimes.bwrap.program"
+        "is not of type"
+      ];
+    };
+    bwrap-program-location-ends-in-a-slash = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.program = "/usr/bin/"; }'';
+      expect = [
+        "runtimes.bwrap.program"
+        "is not of type"
+      ];
+    };
+    bwrap-program-location-names-a-parent-directory = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.program = "/usr/bin/.."; }'';
+      expect = [
+        "runtimes.bwrap.program"
+        "is not of type"
+      ];
+    };
+    bwrap-program-location-has-an-empty-component = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.program = "/nix//store/0000000000000000000000000000000a-bwrap/bin/bwrap"; }'';
       expect = [
         "runtimes.bwrap.program"
         "is not of type"
@@ -450,6 +478,20 @@ let
     };
     nix-program-is-a-relative-path-string = {
       configuration = ''{ pool.size = 2; runtime = "bwrap"; nixProgram = "bin/nix"; }'';
+      expect = [
+        "nixProgram"
+        "is not of type"
+      ];
+    };
+    nix-program-is-a-store-path-string = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; nixProgram = "/nix/store/0000000000000000000000000000000a-nix/bin/nix"; }'';
+      expect = [
+        "nixProgram"
+        "is not of type"
+      ];
+    };
+    nix-program-location-ends-in-a-slash = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; nixProgram = "/usr/bin/"; }'';
       expect = [
         "nixProgram"
         "is not of type"
@@ -543,6 +585,27 @@ let
     };
     bwrap-helper-relative-path-string = {
       configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.helperPrograms = [ "bin/pasta" ]; }'';
+      expect = [
+        "runtimes.bwrap.helperPrograms"
+        "is not of type"
+      ];
+    };
+    bwrap-helper-is-a-store-path-string = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.helperPrograms = [ "/nix/store/0000000000000000000000000000000a-passt/bin/pasta" ]; }'';
+      expect = [
+        "runtimes.bwrap.helperPrograms"
+        "is not of type"
+      ];
+    };
+    bwrap-helper-location-ends-in-a-slash = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.helperPrograms = [ "/usr/bin/" ]; }'';
+      expect = [
+        "runtimes.bwrap.helperPrograms"
+        "is not of type"
+      ];
+    };
+    bwrap-helper-location-has-a-control-character = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; runtimes.bwrap.helperPrograms = [ "/usr/bin/pa\nsta" ]; }'';
       expect = [
         "runtimes.bwrap.helperPrograms"
         "is not of type"
@@ -3504,6 +3567,51 @@ in
         # The declared list omits the default shell, so none is added.
         [ -z "$(findOn "$path" sh)" ] || {
           echo "the launcher's own search path holds a sh the declared list omits" >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  # A location is not checked when the Configuration is built, and what the
+  # search path reaches through it is only the one program, though its own
+  # directory holds others.
+  programs-given-as-host-locations-link-only-themselves =
+    let
+      located =
+        (fixtures.mkConfigurationFlake {
+          inherit system;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+          hostSettings.nixProgram = "/nonexistent-host/nix-bin/nix";
+          hostSettings.runtimes.bwrap = {
+            program = "/nonexistent-host/bwrap-bin/bwrap";
+            helperPrograms = [
+              customHelperA
+              "/nonexistent-host/usr/bin/newuidmap"
+            ];
+          };
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "programs-given-as-host-locations-link-only-themselves"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit located;
+      }
+      ''
+        d=$located/description.json
+        linksOnly() {
+          [ "$(ls "$(dirname "$1")")" = "$(basename "$1")" ] && [ "$(readlink "$1")" = "$2" ] || {
+            echo "'$1' is not the only entry in its directory, a link to '$2'" >&2
+            exit 1
+          }
+        }
+        linksOnly "$(jq -r .projects.demo.runtimeProgram "$d")" /nonexistent-host/bwrap-bin/bwrap
+        linksOnly "$(jq -r '.projects.demo.helperPrograms[] | select(endswith("/newuidmap"))' "$d")" /nonexistent-host/usr/bin/newuidmap
+        linksOnly "$(jq -r .host.nixProgram "$d")" /nonexistent-host/nix-bin/nix
+        [ "$(jq '.projects.demo.helperPrograms | length' "$d")" = 2 ] || {
+          echo "the helper list is not the two declared" >&2
           exit 1
         }
         touch $out

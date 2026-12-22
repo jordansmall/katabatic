@@ -86,7 +86,7 @@ let
         # drvPaths, not the packages: a deep walk of a package is not cheap.
         # Reading them is what runs the options' type checks. bwrap's are
         # skipped on Darwin, where they do not evaluate.
-        (map (p: p.drvPath) (
+        (map (p: if builtins.isString p then p else p.drvPath) (
           [ evaluated.config.nixProgram ]
           ++ lib.optionals (!isDarwin) (
             [ evaluated.config.runtimes.bwrap.program ] ++ evaluated.config.runtimes.bwrap.helperPrograms
@@ -225,14 +225,17 @@ let
       key = lib.concatStringsSep " " (map normalised urls);
     };
 
-  # A directory holding one program of a package, linked under `name`: the
-  # package's own bin/ would put its other programs (dash's, coreutils') on the
-  # launcher's search path, as the program builds it from the description.
+  # A directory holding one program, of a package or at a host location,
+  # linked under `name`: the package's own bin/, or the location's directory,
+  # would put its other programs (dash's, coreutils') on the launcher's search
+  # path, as the program builds it from the description.
   programDir =
     name: pkg:
     pkgs.runCommand "katabatic-program-${lib.strings.sanitizeDerivationName name}" { } ''
       mkdir -p $out/bin
-      ln -s ${lib.escapeShellArg (lib.getExe pkg)} $out/bin/${lib.escapeShellArg name}
+      ln -s ${
+        lib.escapeShellArg (if builtins.isString pkg then pkg else lib.getExe pkg)
+      } $out/bin/${lib.escapeShellArg name}
     '';
   # Executables, not directories.
   programPath = name: pkg: "${programDir name pkg}/bin/${name}";
@@ -241,7 +244,7 @@ let
   # its own main program's name.
   runtimeProgram = programPath "bwrap" config.runtimes.bwrap.program;
   helperPrograms = map (
-    pkg: programPath pkg.meta.mainProgram pkg
+    pkg: programPath (if builtins.isString pkg then baseNameOf pkg else pkg.meta.mainProgram) pkg
   ) config.runtimes.bwrap.helperPrograms;
   nixProgram = programPath "nix" config.nixProgram;
 
