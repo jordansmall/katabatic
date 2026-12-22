@@ -2247,8 +2247,18 @@ a line break must fail the configuration
 Every Nix file in
 the repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
 them all. Every Nix file must also be free of statix and deadnix findings
-(`nix-lint`). CI runs the whole flake check on every pull request as the
-`flake-check` job.
+(`nix-lint`). CI runs the flake check as the `flake-check` job, which
+reports on every pull request.
+
+A pull request that changes only documentation, meaning files under `docs/`
+and files ending in `.md` outside `nix/`, `src/`, `tests/`, `examples/` and
+`.github/`, still gets a `flake-check` run, which passes without running
+`nix flake check`. Other extensions, such as `.markdown`, run the full
+check. The job cannot be path-filtered away, because the merge
+gate would then wait for a required check that never reports. Any other
+change, and every push to `main`, runs the full check.
+The base branch's copy of `.github/ci/docs-only` decides which case applies,
+and `ci-docs-only` pins its rule.
 
 The job runs `nix flake check` on x86_64-linux, which builds the checks, and
 then evaluates, without building, the packages, apps, dev shells and formatter
