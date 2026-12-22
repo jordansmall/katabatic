@@ -68,12 +68,13 @@ Spindrift 1.4.2, configuration fedcba9876543210fedcba9876543210fedcba98
 Pool: 3 Slots
   Slot 0  busy  demo  Child 7 (work)
   Slot 1  busy  demo  Child 8 (work, issue 42)
-  Slot 2  idle
+  Slot 2  busy  demo  Child 3 (leftover, issue 17, asked to stop)
   Starting turn: Child 7 since 2026-01-02T03:04:03Z
 
 Projects
-  demo  enabled  2 running
+  demo  enabled  3 running
     Demand: recover 0, research 2, work 5
+    Older build: Child 3 in Slot 2, /nix/store/cccccccccccccccccccccccccccccccc-katabatic-1.4.1
   locked  enabled  0 running  probe failed  failing to sweep
     Demand: recover unknown, research unknown, work unknown
     Held: credentials, need ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN; /etc/katabatic/locked.env: absent
@@ -161,4 +162,30 @@ fn a_project_failing_to_sweep_says_so() {
             .any(|l| l == "  stale  enabled  0 running  failing to sweep"),
         "{text}"
     );
+}
+
+#[test]
+fn a_leftover_is_named_in_its_slot_without_borrowing_a_live_childs_details() {
+    let mut document = fixture();
+    document["pool"]["slots"][2] =
+        json!({"slot": 2, "state": "busy", "project": "demo", "child": 8});
+    document["leftovers"] = json!([
+        {"child": 8, "project": "demo", "slot": 2, "issue": "17", "state": "asked-to-stop"},
+    ]);
+    let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
+    let leftover = "  Slot 2  busy  demo  Child 8 (leftover, issue 17, asked to stop)";
+    assert!(text.lines().any(|l| l == leftover), "{text}");
+    let live = "  Slot 1  busy  demo  Child 8 (work, issue 42)";
+    assert!(text.lines().any(|l| l == live), "{text}");
+}
+
+#[test]
+fn a_leftover_not_yet_claimed_leaves_its_issue_out() {
+    let mut document = fixture();
+    document["pool"]["slots"][2] =
+        json!({"slot": 2, "state": "busy", "project": "demo", "child": 3});
+    document["leftovers"][0]["issue"] = Value::Null;
+    let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
+    let row = "  Slot 2  busy  demo  Child 3 (leftover, asked to stop)";
+    assert!(text.lines().any(|l| l == row), "{text}");
 }

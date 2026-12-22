@@ -458,9 +458,9 @@ fn sample_status() -> Status {
                 },
                 Slot {
                     slot: 2,
-                    state: SlotState::Idle,
-                    project: None,
-                    child: None,
+                    state: SlotState::Busy,
+                    project: some("demo"),
+                    child: Some(3),
                 },
             ],
             starting_turn: Some(StartingTurn {
@@ -508,7 +508,7 @@ fn sample_status() -> Status {
                 held: Vec::new(),
                 probe_failed: false,
                 sweep_failing: false,
-                running: 2,
+                running: 3,
                 older_build_children: vec![OlderBuildChild {
                     child: 3,
                     slot: 2,

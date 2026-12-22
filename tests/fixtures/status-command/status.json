@@ -68,8 +68,10 @@
           "state": "busy"
         },
         {
+          "child": 3,
+          "project": "demo",
           "slot": 2,
-          "state": "idle"
+          "state": "busy"
         }
       ],
       "startingTurn": {
@@ -128,7 +130,7 @@
         ],
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": false,
-        "running": 2,
+        "running": 3,
         "spindriftVersion": "1.4.2",
         "sweepFailing": false
       },

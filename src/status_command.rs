@@ -164,26 +164,44 @@ fn held(entry: &Value) -> String {
     line
 }
 
-/// One Slot: its state, Project and Child, with the Child's kind and issue when `children` has it.
-fn slot_row(slot: &Value, children: &[Value]) -> String {
-    let id = number(slot, "slot").map_or("?".to_string(), |n| n.to_string());
-    let mut row = format!("  Slot {id}  {}", text(slot, "state").unwrap_or("?"));
+/// One Slot: its state, Project and Child. A Child that `leftovers` lists for this Slot reads as a
+/// leftover; any other takes its kind and issue from `children`. Both match on Slot as well as id,
+/// because a leftover carries the dead Katabatic's id, which a live Child may share.
+fn slot_row(slot: &Value, children: &[Value], leftovers: &[Value]) -> String {
+    let id = number(slot, "slot");
+    let mut row = format!(
+        "  Slot {}  {}",
+        id.map_or("?".to_string(), |n| n.to_string()),
+        text(slot, "state").unwrap_or("?")
+    );
     if let Some(project) = text(slot, "project") {
         row.push_str(&format!("  {project}"));
     }
     if let Some(child) = number(slot, "child") {
         row.push_str(&format!("  Child {child}"));
-        let details: Vec<String> = children
-            .iter()
-            .filter(|c| number(c, "child") == Some(child))
-            .flat_map(|c| {
-                [
-                    text(c, "kind").map(str::to_string),
-                    text(c, "issue").map(|issue| format!("issue {issue}")),
-                ]
-            })
+        let same = |c: &&Value| number(c, "child") == Some(child) && number(c, "slot") == id;
+        let details: Vec<String> = if let Some(leftover) = leftovers.iter().find(same) {
+            [
+                Some("leftover".to_string()),
+                text(leftover, "issue").map(|issue| format!("issue {issue}")),
+                Some("asked to stop".to_string()),
+            ]
+            .into_iter()
             .flatten()
-            .collect();
+            .collect()
+        } else {
+            children
+                .iter()
+                .filter(same)
+                .flat_map(|c| {
+                    [
+                        text(c, "kind").map(str::to_string),
+                        text(c, "issue").map(|issue| format!("issue {issue}")),
+                    ]
+                })
+                .flatten()
+                .collect()
+        };
         if !details.is_empty() {
             row.push_str(&format!(" ({})", details.join(", ")));
         }
@@ -224,6 +242,14 @@ fn project_rows(project: &Value) -> Vec<String> {
     for entry in list(project, "held") {
         rows.push(format!("    Held: {}", held(entry)));
     }
+    for entry in list(project, "olderBuildChildren") {
+        let child = number(entry, "child").map_or("?".to_string(), |c| c.to_string());
+        let slot = number(entry, "slot").map_or("?".to_string(), |s| s.to_string());
+        let build = text(entry, "build").unwrap_or("?");
+        rows.push(format!(
+            "    Older build: Child {child} in Slot {slot}, {build}"
+        ));
+    }
     rows
 }
 
@@ -261,7 +287,12 @@ pub fn human(document: &Value, now: SystemTime, holder: Option<i32>) -> Result<S
         None => "Pool: size unknown".to_string(),
     });
     let children = list(document, "children");
-    lines.extend(list(pool, "slots").iter().map(|s| slot_row(s, children)));
+    let leftovers = list(document, "leftovers");
+    lines.extend(
+        list(pool, "slots")
+            .iter()
+            .map(|s| slot_row(s, children, leftovers)),
+    );
     if let Some(turn) = pool.get("startingTurn").filter(|t| !t.is_null()) {
         let child = number(turn, "child").map_or("?".to_string(), |c| c.to_string());
         let mut row = format!("  Starting turn: Child {child}");
