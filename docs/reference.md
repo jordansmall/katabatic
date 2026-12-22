@@ -831,11 +831,12 @@ any, holds the starting turn.
 - Only a reading with counts returns the interval to the base and ends the
   failure. A Child of the Project starting or exiting meanwhile does not.
 - A rate-limit refusal sets the next probe at its `reset`, whatever the
-  interval and even past the ceiling, lengthened as a wait from the refusal
-  (see Lengthened waits), so never before the reset; the interval still
-  doubles. A refusal
-  with no reset, or a reset not after the refusal's `at`, waits the failure
-  interval as any failed probe does.
+  interval and even past the ceiling, but never less than one base interval
+  after the refusal: a reset closer than that waits the base interval. The wait
+  is lengthened from the refusal (see Lengthened waits), so never before the
+  reset; the interval still doubles. A refusal with no reset, or a reset not
+  after the refusal's `at`, waits the failure interval as any failed probe
+  does.
 - The program puts the wall-clock reset onto the core's clock
   (`on_core_clock`) before it sends `ProbeFailed`.
 - A failed probe does not count toward Backing off (see Backing off).
@@ -1100,6 +1101,35 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   from the standard library's per-process hash keys (`RandomState`).
 - The starting turn's bound is a bound on one Child, not a repeated wait, and
   is not lengthened.
+
+### The events bound
+
+- Every rule the core repeats for a Project is at least one base interval
+  apart: the probe interval in all its forms, the Backing off wait (the first
+  is 5 minutes by default) and the sweep interval. A probe refused for a rate
+  limit waits until the reported reset, but never less than one base interval.
+- `tests/events_bound.rs` runs one simulated day with one Project, a Pool of 4
+  and the defaults (base 1 minute, threshold 3, first wait 5 minutes). There
+  is no jitter, which is the fastest the rules allow. Children fail at once,
+  the probe alternately fails and recovers, and a Trial Child completes at
+  once, so the Project enters and leaves Backing off all day.
+- Over 24 simulated hours the core asks for 1,726 events: 1,151 Child starts,
+  288 Backing off and 287 Backing off ended. It makes 1,441 probes, none
+  closer than one base interval. The day runs in about 0.02 s and gives the
+  same count twice.
+- The events from rules that repeat (575) are within one per base interval
+  (1,440 a day). Child starts are not: each Backing off cycle is at least one
+  first wait long and asks for up to the threshold of failing starts, the Trial
+  Child's start and the two Backing off records. So the measured worst case,
+  1,726 events a day per Project at the defaults, is above one per base
+  interval and below the spec's estimate of about 2,900. The test checks the
+  total against (threshold + 3) per first wait. Whether Child starts count
+  toward the bound is an open question.
+- `generated_sequences_never_break_a_rule_of_starting` checks generated
+  sequences of events: running Children never exceed the Pool size, a lowered
+  Pool size starts nothing until running Children are below it, at most one
+  Child holds the starting turn, and no Child starts for a Project that is
+  Held, disabled or failing to probe. Cap is not built, so it is not checked.
 
 ### A Handoff
 
