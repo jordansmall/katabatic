@@ -40,6 +40,8 @@
       ];
     in
     flake-parts.lib.mkFlake { inherit inputs; } {
+      flake.homeModules.default = ./nix/home-manager;
+
       flake.lib.mkConfiguration = import ./nix/configuration {
         inherit (inputs) nixpkgs spindrift;
         inherit crate;
