@@ -128,6 +128,8 @@ pub struct ProjectStatus {
     /// reset. A probe already set may stay due on an older, shorter gap. `None`
     /// while the Project is disabled.
     pub probe_interval: Option<Duration>,
+    /// The latest probe failed. The Project is not Held for it.
+    pub probe_failing: bool,
 }
 
 pub enum Event {
@@ -284,7 +286,6 @@ impl ProjectState {
     fn reset_interval(&mut self, base: Duration, at: Duration) -> Option<Duration> {
         self.interval = base;
         self.growing = false;
-        self.failing = false;
         let soon = at.saturating_add(base);
         match self.next_probe {
             Some(due) if soon < due => {
@@ -405,6 +406,9 @@ impl Core {
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 for (name, state) in self.projects.iter_mut() {
+                    if state.failing {
+                        continue;
+                    }
                     if let Some(due) = state.reset_interval(self.base_interval, at) {
                         actions.push(Action::SetTimer {
                             timer: Timer::Probe(name.clone()),
@@ -549,6 +553,11 @@ impl Core {
                 .max(self.base_interval);
                 state.failing = true;
                 state.growing = false;
+                // A Child started on an older reading could miss a Foreign claim
+                // that a working probe would have shown.
+                state.recover = 0;
+                state.research = 0;
+                state.work = 0;
                 state.read_at = seen;
                 let next = at.saturating_add(state.interval);
                 state.next_probe = Some(next);
@@ -725,6 +734,7 @@ impl Core {
             }),
             next_probe: state.and_then(|s| s.next_probe),
             probe_interval: state.map(|s| s.interval),
+            probe_failing: state.is_some_and(|s| s.failing),
         })
     }
 
@@ -809,8 +819,7 @@ impl Core {
     /// The kind a Project may start now, if it may start a Child at all: it is
     /// enabled (it has state), not Held, and has remaining Demand for a kind.
     /// Demand is only ever above zero after a reading, so that covers a Project
-    /// whose latest probe gave one. A failing probe must clear Demand for that
-    /// to hold (#90).
+    /// whose latest probe gave one: a failed probe clears Demand.
     fn may_start(&self, project: &str) -> Option<Kind> {
         if self.is_held(project) {
             return None;
