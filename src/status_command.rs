@@ -311,7 +311,7 @@ pub fn human(document: &Value, now: SystemTime, holder: Option<i32>) -> Result<S
     Ok(lines.join("\n") + "\n")
 }
 
-fn escape_controls(line: &str) -> String {
+pub(crate) fn escape_controls(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     for c in line.chars() {
         if c.is_control() {

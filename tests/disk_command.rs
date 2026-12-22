@@ -1,5 +1,5 @@
-//! `katabatic disk --json` run as a separate process against a State root, asserting only on its
-//! exit code, stdout and stderr, and on what it leaves on disk.
+//! `katabatic disk` run as a separate process against a State root, in both its forms, asserting
+//! only on its exit code, stdout and stderr, and on what it leaves on disk.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,15 +41,25 @@ fn write(path: &Path, bytes: usize) {
     fs::write(path, vec![b'x'; bytes]).unwrap();
 }
 
-fn disk(description: &Path, root: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_katabatic"))
+fn disk(description: &Path, root: &Path, json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_katabatic"));
+    command
         .env_clear()
         .arg("--description")
         .arg(description)
-        .args(["disk", "--json", "--state-root"])
-        .arg(root)
-        .output()
-        .unwrap()
+        .args(["disk", "--state-root"])
+        .arg(root);
+    if json {
+        command.arg("--json");
+    }
+    command.output().unwrap()
+}
+
+/// Removes what `build` and `scratch` made for a test: the description's directory and the State
+/// root.
+fn clean(description: &Path, root: &Path) {
+    let _ = fs::remove_dir_all(description.parent().unwrap());
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -66,7 +76,7 @@ fn sizes_are_split_between_katabatic_and_spindrift_per_project_with_events_and_l
     write(&root.join("events/2026-01-02.jsonl"), 20);
     write(&root.join("events/2026-01-03.jsonl"), 30);
 
-    let output = disk(&description, &root);
+    let output = disk(&description, &root, true);
     assert!(output.status.success(), "{output:?}");
 
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -82,6 +92,7 @@ fn sizes_are_split_between_katabatic_and_spindrift_per_project_with_events_and_l
             "leftovers": [{ "name": "gone", "bytes": 10 }],
         })
     );
+    clean(&description, &root);
 }
 
 /// Every path under `root` with its kind and, for files, its contents.
@@ -122,11 +133,12 @@ fn measuring_leaves_the_state_root_as_it_was() {
     write(&root.join("events/2026-01-02.jsonl"), 20);
     let before = snapshot(&root);
 
-    let output = disk(&description, &root);
+    let output = disk(&description, &root, true);
     assert!(output.status.success(), "{output:?}");
 
     assert_eq!(snapshot(&root), before);
     assert!(!root.join("katabatic.lock").exists());
+    clean(&description, &root);
 }
 
 #[test]
@@ -135,13 +147,14 @@ fn a_disabled_projects_directory_is_not_a_leftover() {
     let root = scratch("disabled");
     write(&root.join("projects/off/pass-1.log"), 40);
 
-    let output = disk(&description, &root);
+    let output = disk(&description, &root, true);
     assert!(output.status.success(), "{output:?}");
 
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["leftovers"], json!([]));
     assert_eq!(report["projects"][1]["name"], "off");
     assert_eq!(report["projects"][1]["spindriftBytes"], 40);
+    clean(&description, &root);
 }
 
 #[test]
@@ -149,13 +162,14 @@ fn a_state_root_that_does_not_exist_is_an_error_and_is_not_created() {
     let description = build("absent");
     let root = scratch("absent").join("not-there");
 
-    let output = disk(&description, &root);
+    let output = disk(&description, &root, true);
 
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.starts_with("katabatic: no State root"), "{stderr}");
     assert!(!root.exists());
+    clean(&description, root.parent().unwrap());
 }
 
 #[test]
@@ -164,13 +178,32 @@ fn a_state_root_that_is_a_regular_file_is_an_error_and_is_left_alone() {
     let root = scratch("file-root").join("status.json");
     write(&root, 5);
 
-    let output = disk(&description, &root);
+    let output = disk(&description, &root, true);
 
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.starts_with("katabatic: no State root"), "{stderr}");
     assert_eq!(std::fs::read(&root).unwrap().len(), 5);
+    clean(&description, root.parent().unwrap());
+}
+
+#[test]
+fn a_state_root_under_a_regular_file_is_reported_as_missing() {
+    let description = build("file-parent");
+    let file = scratch("file-parent").join("status.json");
+    write(&file, 5);
+
+    let output = disk(&description, &file.join("sub"), true);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("katabatic: no State root at "),
+        "{stderr}"
+    );
+    clean(&description, file.parent().unwrap());
 }
 
 #[test]
@@ -185,10 +218,14 @@ fn an_unreadable_directory_under_projects_is_an_error_and_prints_nothing_on_stdo
 
     // Root ignores directory permissions, so there is nothing to prove.
     if fs::read_dir(&locked).is_ok() {
+        eprintln!(
+            "skipped: directory permissions are not enforced (running as root), so Error::Read is unchecked"
+        );
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        clean(&description, &root);
         return;
     }
-    let output = disk(&description, &root);
+    let output = disk(&description, &root, true);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
 
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -196,6 +233,7 @@ fn an_unreadable_directory_under_projects_is_an_error_and_prints_nothing_on_stdo
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.starts_with("katabatic: cannot measure "), "{stderr}");
     assert!(stderr.contains(&locked.display().to_string()), "{stderr}");
+    clean(&description, &root);
 }
 
 #[test]
@@ -208,12 +246,14 @@ fn a_symlink_is_not_followed() {
     std::os::unix::fs::symlink(&outside, root.join("projects/demo/link")).unwrap();
     std::os::unix::fs::symlink(&outside, root.join("projects/linked")).unwrap();
 
-    let output = disk(&description, &root);
+    let output = disk(&description, &root, true);
     assert!(output.status.success(), "{output:?}");
 
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["projects"][0]["spindriftBytes"], 100);
     assert_eq!(report["leftovers"], json!([]));
+    clean(&description, &root);
+    let _ = fs::remove_dir_all(&outside);
 }
 
 #[test]
@@ -230,22 +270,57 @@ fn the_json_flag_may_follow_the_state_root() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    clean(&description, &root);
 }
 
 #[test]
-fn without_json_it_prints_usage_and_exits_2() {
+fn disk_without_a_state_root_prints_the_usage_and_exits_2() {
     let description = build("usage");
-    let root = scratch("usage");
-    let output = Command::new(env!("CARGO_BIN_EXE_katabatic"))
-        .env_clear()
-        .arg("--description")
-        .arg(&description)
-        .args(["disk", "--state-root"])
-        .arg(&root)
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty());
+    for args in [&["disk", "--json"][..], &["disk"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_katabatic"))
+            .env_clear()
+            .arg("--description")
+            .arg(&description)
+            .args(args)
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.starts_with("usage: katabatic "), "{stderr}");
+        assert!(
+            stderr.contains("disk [--json] --state-root <dir>"),
+            "{stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(description.parent().unwrap());
+}
+
+#[test]
+fn without_json_it_prints_each_project_the_events_files_and_the_leftovers_in_words() {
+    let description = build("human");
+    let root = scratch("human");
+    write(&root.join("projects/demo/katabatic-child-1-0.log"), 10);
+    write(&root.join("projects/demo/pass-1.log"), 2048);
+    write(&root.join("projects/gone/old.log"), 7);
+    write(&root.join("events/2026-01-02.jsonl"), 20);
+    write(&root.join("events/2026-01-03.jsonl"), 30);
+
+    let output = disk(&description, &root, false);
+    assert!(output.status.success(), "{output:?}");
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        stdout,
+        "Projects\n  \
+         demo: Katabatic 10 B, spindrift 2.0 KiB\n  \
+         off: Katabatic 0 B, spindrift 0 B\n\
+         Events files: 50 B\n\
+         Leftovers\n  \
+         gone (matches no Project): 7 B\n"
+    );
+    clean(&description, &root);
 }
 
 #[test]
@@ -254,8 +329,55 @@ fn an_invalid_description_fails_the_command() {
     fs::write(&description, "not json").unwrap();
     let root = scratch("invalid-root");
 
-    let output = disk(&description, &root);
+    let output = disk(&description, &root, true);
 
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty());
+    let _ = fs::remove_dir_all(description.parent().unwrap());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_leftover_name_with_a_terminal_escape_is_printed_escaped() {
+    let description = build("escape");
+    let root = scratch("escape");
+    write(&root.join("projects/evil\x1b[31m/old.log"), 7);
+
+    let output = disk(&description, &root, false);
+    assert!(output.status.success(), "{output:?}");
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains('\x1b'), "{stdout:?}");
+    assert!(
+        stdout.contains("evil\\u{1b}[31m (matches no Project): 7 B"),
+        "{stdout:?}"
+    );
+    clean(&description, &root);
+}
+
+#[test]
+fn sizes_are_printed_in_the_largest_unit_that_keeps_the_number_under_1024() {
+    let description = build("units");
+    let root = scratch("units");
+    let sparse = |path: PathBuf, length: u64| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::File::create(path).unwrap().set_len(length).unwrap();
+    };
+    sparse(root.join("projects/demo/katabatic-x.log"), 1024 * 1024 - 1);
+    sparse(root.join("projects/demo/pass.log"), 5 * 1024 * 1024 * 1024);
+    sparse(
+        root.join("events/2026-01-02.jsonl"),
+        3 * 1024 * 1024 * 1024 * 1024,
+    );
+
+    let output = disk(&description, &root, false);
+    assert!(output.status.success(), "{output:?}");
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("demo: Katabatic 1.0 MiB, spindrift 5.0 GiB\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Events files: 3.0 TiB\n"), "{stdout}");
+    clean(&description, &root);
 }

@@ -12,7 +12,7 @@ use katabatic::{
 const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> run [--state-root <dir>]\n       \
                      katabatic --description <path> check --state-root <dir>\n       \
-                     katabatic --description <path> disk --json --state-root <dir>\n       \
+                     katabatic --description <path> disk [--json] --state-root <dir>\n       \
                      katabatic --description <path> takes-up-children\n       \
                      katabatic status [--json] --state-root <dir>\n       \
                      katabatic apply <build> [--state-root <dir>]";
@@ -65,7 +65,7 @@ fn main() -> ExitCode {
         }
         [flag, path, command, rest @ ..] if flag == "--description" && command == "disk" => {
             return match disk_flags(rest) {
-                Some(root) => disk(Path::new(path), Path::new(root)),
+                Some((root, json)) => disk(Path::new(path), Path::new(root), json),
                 None => {
                     eprintln!("{USAGE}");
                     ExitCode::from(2)
@@ -147,10 +147,17 @@ fn check(path: &Path, state_root: &Path) -> ExitCode {
 
 /// What the State root takes up on disk, per Project of the build at `path`. Read-only like
 /// `check`: no lock, nothing created or written.
-fn disk(path: &Path, state_root: &Path) -> ExitCode {
+fn disk(path: &Path, state_root: &Path, json: bool) -> ExitCode {
     let report = description::read(path)
         .map_err(|e| e.to_string())
-        .and_then(|description| disk::machine(&description, state_root).map_err(|e| e.to_string()));
+        .and_then(|description| {
+            if json {
+                disk::machine(&description, state_root)
+            } else {
+                disk::human(&description, state_root)
+            }
+            .map_err(|e| e.to_string())
+        });
     match report {
         Ok(text) => {
             print!("{text}");
@@ -163,12 +170,17 @@ fn disk(path: &Path, state_root: &Path) -> ExitCode {
     }
 }
 
-/// The State root from `disk`'s arguments: `--json` and `--state-root <dir>`, in either order.
-/// Only the machine-readable form exists so far, so `--json` is required.
-fn disk_flags(args: &[OsString]) -> Option<&OsString> {
+/// `disk`'s arguments: `--state-root <dir>` and optionally `--json`, in either order. Returns the
+/// State root and whether the machine-readable form was asked for.
+fn disk_flags(args: &[OsString]) -> Option<(&OsString, bool)> {
     match args {
-        [json, root_flag, root] if json == "--json" && root_flag == "--state-root" => Some(root),
-        [root_flag, root, json] if root_flag == "--state-root" && json == "--json" => Some(root),
+        [root_flag, root] if root_flag == "--state-root" => Some((root, false)),
+        [json, root_flag, root] if json == "--json" && root_flag == "--state-root" => {
+            Some((root, true))
+        }
+        [root_flag, root, json] if root_flag == "--state-root" && json == "--json" => {
+            Some((root, true))
+        }
         _ => None,
     }
 }
