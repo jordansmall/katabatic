@@ -1,6 +1,6 @@
 //! The log files the Dashboard serves: only those an event names, at the path it gives.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,18 @@ pub fn url(named: &str) -> String {
         }
     }
     out
+}
+
+/// The regular file at `path`, opened for reading, and its length.
+pub(crate) fn open_regular(path: &Path) -> Option<(File, u64)> {
+    // O_NONBLOCK: opening a FIFO swapped in for the log would otherwise block forever.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    metadata.is_file().then_some((file, metadata.len()))
 }
 
 /// A parsed `Range` header value; a form not understood is `None` and the whole log is served.
@@ -66,17 +78,7 @@ pub fn serve(state_root: &Path, request: &str, range: Option<&str>) -> Option<Re
         .into_iter()
         .find(|named| url(named) == request)?;
     let path = PathBuf::from(named);
-    // O_NONBLOCK: opening a FIFO swapped in for the log would otherwise block forever.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(&path)
-        .ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    let length = metadata.len();
+    let (file, length) = open_regular(&path)?;
     let content_type = "text/plain; charset=utf-8";
     let Some(range) = range.and_then(parse_range) else {
         let mut body = Vec::new();

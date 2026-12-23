@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -3295,5 +3295,130 @@ fn a_leftover_is_matched_to_its_events_child_by_project_and_id_not_by_slot() {
             "demo #99 work busy started 1 hour ago",
             "demo #5 busy"
         ]
+    );
+}
+
+/// The page for one busy Child whose started event names the Child log at `path`.
+fn page_with_child_log_at(path: &Path) -> String {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([]),
+    );
+    let mut started = child_started(&rfc3339_ago(600), "demo", 1, 0);
+    started["childLog"] = path.to_str().unwrap().into();
+    root_page_with_events(&document, &[started])
+}
+
+/// The page for one busy Child whose Child log holds `log` (nothing written when it is `None`).
+fn page_with_child_log(log: Option<&[u8]>) -> String {
+    let path = scratch("peek").join("child.log");
+    if let Some(log) = log {
+        fs::write(&path, log).unwrap();
+    }
+    page_with_child_log_at(&path)
+}
+
+fn running_with_child_log(log: Option<&[u8]>) -> String {
+    section_text(&page_with_child_log(log), "Running")
+}
+
+#[test]
+fn a_card_peeks_at_the_last_three_lines_of_its_child_log() {
+    let running = running_with_child_log(Some(b"one\ntwo\nthree\nfour\nfive\n"));
+    assert_eq!(
+        running,
+        "demo #10 work busy started 10 minutes ago three four five"
+    );
+}
+
+#[test]
+fn a_peek_shows_markup_in_a_log_line_as_text() {
+    let running = running_with_child_log(Some(b"<b>bold</b> & \"quoted\"\n"));
+    assert!(
+        running.ends_with("ago <b>bold</b> & \"quoted\""),
+        "{running}"
+    );
+}
+
+#[test]
+fn a_peek_reads_only_the_last_four_kib_and_drops_the_partial_line_it_starts_in() {
+    let mut log = b"first\nsecond\n".to_vec();
+    log.extend(std::iter::repeat_n(b'x', 5_000));
+    log.extend_from_slice(b"\ntail one\n");
+    let running = running_with_child_log(Some(&log));
+    assert_eq!(
+        running,
+        "demo #10 work busy started 10 minutes ago tail one"
+    );
+}
+
+#[test]
+fn a_child_with_no_child_log_has_no_peek() {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([]),
+    );
+    let mut started = child_started(&rfc3339_ago(600), "demo", 1, 0);
+    started.as_object_mut().unwrap().remove("childLog");
+    let page = root_page_with_events(&document, &[started]);
+    assert_eq!(
+        section_text(&page, "Running"),
+        "demo #10 work busy started 10 minutes ago"
+    );
+    assert!(!page.contains("<pre"), "{page}");
+}
+
+#[test]
+fn a_missing_or_empty_child_log_has_no_peek() {
+    for log in [None, Some(&b""[..])] {
+        let running = running_with_child_log(log);
+        assert_eq!(running, "demo #10 work busy started 10 minutes ago");
+    }
+}
+
+#[test]
+fn a_blank_child_log_has_no_peek() {
+    for log in [&b"\n"[..], b"\n\n", b"  \n\n"] {
+        let page = page_with_child_log(Some(log));
+        assert!(!page.contains("class=\"peek\""), "{page}");
+    }
+}
+
+#[test]
+fn a_child_log_that_is_a_directory_has_no_peek() {
+    let page = page_with_child_log_at(&scratch("peek-dir"));
+    assert_eq!(
+        section_text(&page, "Running"),
+        "demo #10 work busy started 10 minutes ago"
+    );
+    assert!(!page.contains("class=\"peek\""), "{page}");
+}
+
+#[test]
+fn a_leftover_card_peeks_at_its_events_childs_log() {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(3))],
+        serde_json::json!([]),
+        serde_json::json!([
+            {"child": 3, "project": "demo", "slot": 0, "issue": "17", "state": "asked-to-stop"},
+        ]),
+    );
+    let path = scratch("peek").join("child.log");
+    fs::write(&path, b"one\ntwo\n").unwrap();
+    let mut started = child_started(&rfc3339_ago(600), "demo", 3, 5);
+    started["childLog"] = path.to_str().unwrap().into();
+    let page = root_page_with_events(&document, &[started]);
+    assert_eq!(
+        section_text(&page, "Running"),
+        "demo #17 busy started 10 minutes ago one two"
     );
 }

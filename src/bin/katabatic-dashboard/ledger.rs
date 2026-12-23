@@ -1,8 +1,11 @@
 //! The Ledger: the Dashboard's front page, read at a glance.
 
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::events;
+use crate::logs;
 use crate::pages::{ago, escape};
 use crate::status::{Child, Leftover, Project, Slot, Status};
 use katabatic::events::parse_rfc3339;
@@ -35,18 +38,21 @@ fn running(status: &Status, events: &[events::Child], now: SystemTime) -> String
         .iter()
         .filter_map(|child| live_match(events, child))
         .collect();
-    let mut busy: Vec<(&Slot, Option<SystemTime>)> = status
+    let mut busy: Vec<(&Slot, Option<SystemTime>, Option<&events::Child>)> = status
         .pool
         .slots
         .iter()
         .filter(|slot| slot.state == "busy")
-        .map(|slot| (slot, started(status, events, &live, slot)))
+        .map(|slot| {
+            let matched = matched(status, events, &live, slot);
+            (slot, started(status, slot, matched), matched)
+        })
         .collect();
     // Stable, so Slots that started together (or not at all) keep Slot order.
-    busy.sort_by_key(|(_, started)| (started.is_none(), *started));
+    busy.sort_by_key(|(_, started, _)| (started.is_none(), *started));
     let cards: String = busy
         .iter()
-        .map(|(slot, started)| card(status, slot, *started, now))
+        .map(|(slot, started, matched)| card(status, slot, *started, *matched, now))
         .collect();
     if cards.is_empty() {
         return "<section aria-label=\"Running\"><p>Nothing is running.</p></section>".into();
@@ -81,24 +87,36 @@ fn leftover_match<'a>(
     })
 }
 
-fn started(
+/// The Events Child a busy Slot holds: its live status Child's, else its leftover's.
+fn matched<'a>(
     status: &Status,
-    events: &[events::Child],
+    events: &'a [events::Child],
     live: &[&events::Child],
     slot: &Slot,
-) -> Option<SystemTime> {
-    let text = if let Some(child) = live_child(status, slot) {
+) -> Option<&'a events::Child> {
+    if let Some(child) = live_child(status, slot) {
         live_match(events, child)
-            .and_then(|matched| matched.started.as_deref())
-            .or(child.started.as_deref())
     } else {
         let leftover = status.leftovers.iter().find(|l| l.slot == slot.slot)?;
-        leftover_match(events, live, leftover)?.started.as_deref()
-    };
-    text.and_then(parse_rfc3339)
+        leftover_match(events, live, leftover)
+    }
 }
 
-fn card(status: &Status, slot: &Slot, started: Option<SystemTime>, now: SystemTime) -> String {
+/// When the Slot's Child started: the Events say, else (for a live Child) the status file.
+fn started(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> Option<SystemTime> {
+    matched
+        .and_then(|matched| matched.started.as_deref())
+        .or_else(|| live_child(status, slot)?.started.as_deref())
+        .and_then(parse_rfc3339)
+}
+
+fn card(
+    status: &Status,
+    slot: &Slot,
+    started: Option<SystemTime>,
+    matched: Option<&events::Child>,
+    now: SystemTime,
+) -> String {
     let project = slot.project.as_deref().unwrap_or("");
     let waiting = live_child(status, slot)
         .and_then(|child| child.waiting.as_ref())
@@ -110,14 +128,45 @@ fn card(status: &Status, slot: &Slot, started: Option<SystemTime>, now: SystemTi
         let age = now.duration_since(started).unwrap_or(Duration::ZERO);
         format!(" started {}", ago(age))
     });
+    let peek = matched
+        .and_then(|matched| matched.child_log.as_deref())
+        .and_then(peek)
+        .map_or_else(String::new, |lines| {
+            format!("\n<pre class=\"peek\">{}</pre>", escape(&lines))
+        });
     format!(
-        "<li data-colour=\"{}\">{} {}{}{}</li>\n",
+        "<li data-colour=\"{}\">{} {}{}{}{}</li>\n",
         palette_slot(project),
         pill(status, slot, &escape(project), Pill::Card),
         escape(&slot.state),
         waiting,
-        since
+        since,
+        peek
     )
+}
+
+/// The last three lines of the Child log at `path`, from at most its last 4 KiB.
+fn peek(path: &str) -> Option<String> {
+    const WINDOW: u64 = 4096;
+    let (mut file, length) = logs::open_regular(Path::new(path))?;
+    let start = length.saturating_sub(WINDOW);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(WINDOW).read_to_end(&mut bytes).ok()?;
+    // A window cut mid-file starts inside a line, which is not shown.
+    if start > 0 {
+        let first_line = bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |i| i + 1);
+        bytes.drain(..first_line);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = text.strip_suffix('\n').unwrap_or(&text).lines().collect();
+    Some(lines[lines.len().saturating_sub(3)..].join("\n"))
 }
 
 fn waiting_note(reset: Option<&str>) -> String {

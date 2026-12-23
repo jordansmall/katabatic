@@ -173,7 +173,7 @@ pub(crate) struct Child {
     note: Option<String>,
     issue: Option<String>,
     pr_url: Option<String>,
-    child_log: Option<String>,
+    pub(crate) child_log: Option<String>,
     /// The `at` of the newest event of this Child that names the Child log.
     child_log_at: Option<String>,
     pass_logs: Vec<String>,
