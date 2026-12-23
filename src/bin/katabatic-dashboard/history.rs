@@ -1,0 +1,430 @@
+//! The Ledger's History: the Children that have finished, newest first, under day headings.
+
+use std::time::SystemTime;
+
+use katabatic::events::parse_rfc3339;
+
+use crate::events;
+use crate::ledger;
+use crate::pages::escape;
+
+const DAY: u64 = 86_400;
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into / next (#329)"))]
+pub fn render(history: &events::History, now: SystemTime) -> String {
+    let today = day_number(now);
+    let longest = history.children.iter().filter_map(duration).max();
+    let mut body = String::from("<p><a href=\"/events\">All events</a></p>\n");
+    for path in &history.unreadable {
+        body.push_str(&format!("<p>Could not read {}.</p>\n", escape(path)));
+    }
+    if history.children.is_empty() {
+        body.push_str("<p>No Child has finished yet.</p>\n");
+    }
+    let mut current: Option<Option<u64>> = None;
+    for child in &history.children {
+        let at = child.ended_at.as_deref();
+        let day = at.and_then(parse_rfc3339).map(day_number);
+        if current != Some(day) {
+            if current.is_some() {
+                body.push_str("</ul>\n");
+            }
+            body.push_str(&format!("<h3>{}</h3>\n<ul>\n", heading(day, today, at)));
+            current = Some(day);
+        }
+        body.push_str(&row(child, longest));
+    }
+    if current.is_some() {
+        body.push_str("</ul>\n");
+    }
+    format!("<section aria-label=\"History\">\n{body}</section>")
+}
+
+fn row(child: &events::Child, longest: Option<u64>) -> String {
+    let project = escape(&child.project);
+    let work = match (child.issue.as_deref(), child.kind.as_deref()) {
+        (Some(issue), Some(kind)) => format!(" #{} {}", escape(issue), escape(kind)),
+        (Some(issue), None) => format!(" #{}", escape(issue)),
+        (None, Some(kind)) => format!(" {}", escape(kind)),
+        (None, None) => String::new(),
+    };
+    let pull_request = child.pr_url.as_deref().map_or_else(String::new, |url| {
+        format!(" {}", events::pull_request_link(url))
+    });
+    format!(
+        "<li data-tone=\"{}\">{} <span data-colour=\"{}\"></span> {project}{work} \
+         <span data-outcome>{}</span> {}{pull_request}</li>\n",
+        tone(child).name(),
+        time(child),
+        ledger::palette_slot(&child.project),
+        escape(outcome_text(child)),
+        run_length(duration(child), longest)
+    )
+}
+
+/// The event's own word: the outcome, else the reason it gave.
+fn outcome_text(child: &events::Child) -> &str {
+    child
+        .outcome
+        .as_deref()
+        .or(child.reason.as_deref())
+        .unwrap_or("none recorded")
+}
+
+/// The end time, with the start in its title; the title carries the date when the Child began
+/// on an earlier UTC day than it ended. Both are echoed from the Events file, so a value that
+/// is not a timestamp is escaped rather than trusted.
+fn time(child: &events::Child) -> String {
+    let title = child
+        .started
+        .as_deref()
+        .map_or_else(String::new, |started| {
+            let shown = if parse_rfc3339(started).is_some() {
+                let same_day = child
+                    .ended_at
+                    .as_deref()
+                    .is_some_and(|at| parse_rfc3339(at).is_some() && at[..10] == started[..10]);
+                if same_day {
+                    started[11..16].to_string()
+                } else {
+                    let month = started[5..7].parse::<usize>().unwrap_or(1);
+                    format!(
+                        "{} {} {}",
+                        started[8..10].trim_start_matches('0'),
+                        &MONTHS[month.saturating_sub(1) % 12][..3],
+                        &started[11..16]
+                    )
+                }
+            } else {
+                escape(started)
+            };
+            format!(" title=\"started {shown}\"")
+        });
+    match child.ended_at.as_deref() {
+        Some(at) if parse_rfc3339(at).is_some() => {
+            format!("<time datetime=\"{at}\"{title}>{}</time>", &at[11..16])
+        }
+        Some(at) => format!("<time{title}>{}</time>", escape(at)),
+        None => format!("<time{title}>unknown</time>"),
+    }
+}
+
+/// Seconds from start to end; none when either is missing or the end is before the start.
+fn duration(child: &events::Child) -> Option<u64> {
+    let started = parse_rfc3339(child.started.as_deref()?)?;
+    let ended = parse_rfc3339(child.ended_at.as_deref()?)?;
+    ended.duration_since(started).ok().map(|run| run.as_secs())
+}
+
+fn run_length(seconds: Option<u64>, longest: Option<u64>) -> String {
+    let Some(seconds) = seconds else {
+        return String::new();
+    };
+    let percent = (seconds * 100)
+        .checked_div(longest.unwrap_or(0))
+        .unwrap_or(0);
+    format!(
+        "<span>{}</span> <span data-bar style=\"width: {percent}%\"></span>",
+        duration_text(seconds)
+    )
+}
+
+/// Whole days since 1970-01-01, which was a Thursday.
+fn day_number(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() / DAY)
+}
+
+fn heading(day: Option<u64>, today: u64, at: Option<&str>) -> String {
+    let (Some(day), Some(at)) = (day, at) else {
+        return "Unknown day".into();
+    };
+    if day == today {
+        return "Today".into();
+    }
+    if day + 1 == today {
+        return "Yesterday".into();
+    }
+    // `at` parsed, so it is the fixed-width form and these slices are in range.
+    let month = at[5..7].parse::<usize>().unwrap_or(1);
+    format!(
+        "{} {} {}",
+        WEEKDAYS[((day + 4) % 7) as usize],
+        at[8..10].trim_start_matches('0'),
+        MONTHS[month.saturating_sub(1) % 12]
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tone {
+    Success,
+    Neutral,
+    Failure,
+}
+
+impl Tone {
+    fn name(self) -> &'static str {
+        match self {
+            Tone::Success => "success",
+            Tone::Neutral => "neutral",
+            Tone::Failure => "failure",
+        }
+    }
+}
+
+/// Success is a completed Child or a landed recovery. The reasons the program gives when it
+/// found nothing to run are neutral; anything else, including no word at all, is a failure.
+fn tone(child: &events::Child) -> Tone {
+    if child.outcome.as_deref() == Some("complete") || child.recover.as_deref() == Some("landed") {
+        Tone::Success
+    } else if matches!(
+        child.reason.as_deref(),
+        Some("nothing-to-do" | "none-dispatchable")
+    ) {
+        Tone::Neutral
+    } else {
+        Tone::Failure
+    }
+}
+
+fn duration_text(seconds: u64) -> String {
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, seconds) => format!("{seconds}s"),
+        (0, minutes, seconds) => format!("{minutes}m {seconds:02}s"),
+        (hours, minutes, _) => format!("{hours}h {minutes:02}m"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> SystemTime {
+        parse_rfc3339(text).unwrap()
+    }
+
+    fn ended(at: &str) -> events::Child {
+        events::Child {
+            project: "alpha".into(),
+            child: "c1".into(),
+            ended: true,
+            ended_at: Some(at.into()),
+            ..events::Child::default()
+        }
+    }
+
+    fn history(children: Vec<events::Child>) -> events::History {
+        events::History {
+            children,
+            unreadable: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rows_sit_under_utc_day_headings_relative_to_now() {
+        let page = render(
+            &history(vec![
+                ended("2026-12-23T00:00:00Z"),
+                ended("2026-12-22T23:59:59Z"),
+                ended("2026-12-21T09:30:00Z"),
+            ]),
+            at("2026-12-23T00:00:30Z"),
+        );
+        let headings: Vec<&str> = page
+            .split("<h3>")
+            .skip(1)
+            .map(|part| part.split("</h3>").next().unwrap())
+            .collect();
+        assert_eq!(headings, ["Today", "Yesterday", "Monday 21 December"]);
+    }
+
+    fn with(outcome: Option<&str>, recover: Option<&str>, reason: Option<&str>) -> events::Child {
+        events::Child {
+            outcome: outcome.map(Into::into),
+            recover: recover.map(Into::into),
+            reason: reason.map(Into::into),
+            ..ended("2026-12-23T10:00:00Z")
+        }
+    }
+
+    #[test]
+    fn the_tone_follows_what_the_event_says() {
+        let tone = |child: events::Child| tone(&child);
+        assert_eq!(tone(with(Some("complete"), None, None)), Tone::Success);
+        assert_eq!(tone(with(None, Some("landed"), None)), Tone::Success);
+        assert_eq!(tone(with(None, None, Some("nothing-to-do"))), Tone::Neutral);
+        assert_eq!(
+            tone(with(None, None, Some("none-dispatchable"))),
+            Tone::Neutral
+        );
+        assert_eq!(tone(with(Some("failed"), None, None)), Tone::Failure);
+        assert_eq!(tone(with(None, None, Some("box-absent"))), Tone::Failure);
+        assert_eq!(tone(with(None, Some("released"), None)), Tone::Failure);
+        assert_eq!(tone(with(None, None, None)), Tone::Failure);
+    }
+
+    #[test]
+    fn the_start_names_its_date_only_when_it_is_on_an_earlier_day_than_the_end() {
+        let page = |started, ended_at| {
+            render(
+                &history(vec![run(started, ended_at)]),
+                at("2026-12-23T12:00:00Z"),
+            )
+        };
+        assert!(
+            page("2026-12-21T23:50:00Z", "2026-12-22T00:10:00Z")
+                .contains("title=\"started 21 Dec 23:50\"")
+        );
+        assert!(
+            page("2026-12-22T00:05:00Z", "2026-12-22T00:10:00Z")
+                .contains("title=\"started 00:05\"")
+        );
+    }
+
+    #[test]
+    fn every_tone_reaches_the_rendered_row() {
+        let page = render(
+            &history(vec![
+                with(Some("complete"), None, None),
+                with(None, None, Some("nothing-to-do")),
+                with(Some("failed"), None, None),
+            ]),
+            at("2026-12-23T12:00:00Z"),
+        );
+        for tone in ["success", "neutral", "failure"] {
+            assert_eq!(
+                page.matches(&format!("data-tone=\"{tone}\"")).count(),
+                1,
+                "{tone} in {page}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_duration_reads_in_its_two_largest_units() {
+        assert_eq!(duration_text(45), "45s");
+        assert_eq!(duration_text(725), "12m 05s");
+        assert_eq!(duration_text(3780), "1h 03m");
+    }
+
+    fn run(started: &str, ended_at: &str) -> events::Child {
+        events::Child {
+            started: Some(started.into()),
+            ..ended(ended_at)
+        }
+    }
+
+    #[test]
+    fn each_bar_is_its_share_of_the_longest_run_shown() {
+        let page = render(
+            &history(vec![
+                run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z"),
+                run("2026-12-23T09:00:00Z", "2026-12-23T09:05:00Z"),
+                run("2026-12-23T08:00:00Z", "2026-12-23T08:00:00Z"),
+                ended("2026-12-23T07:00:00Z"),
+            ]),
+            at("2026-12-23T12:00:00Z"),
+        );
+        assert!(page.contains("10m 00s"));
+        assert!(page.contains("5m 00s"));
+        assert_eq!(page.matches("style=\"width: 100%\"").count(), 1);
+        assert_eq!(page.matches("style=\"width: 50%\"").count(), 1);
+        assert_eq!(page.matches("style=\"width: 0%\"").count(), 1);
+        assert_eq!(page.matches("data-bar").count(), 3);
+    }
+
+    #[test]
+    fn a_row_names_when_who_what_and_how_it_ended() {
+        let child = events::Child {
+            issue: Some("12".into()),
+            kind: Some("work".into()),
+            outcome: Some("complete".into()),
+            pr_url: Some("https://example.com/pr/9".into()),
+            ..run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z")
+        };
+        let page = render(&history(vec![child]), at("2026-12-23T12:00:00Z"));
+        let slot = crate::ledger::palette_slot("alpha");
+        for part in [
+            "<time datetime=\"2026-12-23T10:10:00Z\" title=\"started 10:00\">10:10</time>",
+            &format!("<span data-colour=\"{slot}\"></span> alpha"),
+            "#12 work",
+            "<span data-outcome>complete</span>",
+            "<a href=\"https://example.com/pr/9\">https://example.com/pr/9</a>",
+            "data-tone=\"success\"",
+        ] {
+            assert!(page.contains(part), "{part} missing from {page}");
+        }
+    }
+
+    #[test]
+    fn unreadable_events_are_named_above_the_rows_that_still_render() {
+        let page = render(
+            &events::History {
+                unreadable: vec!["/state/<b>/events.jsonl".into()],
+                ..history(vec![ended("2026-12-23T10:10:00Z")])
+            },
+            at("2026-12-23T12:00:00Z"),
+        );
+        let note = page
+            .find("Could not read /state/&lt;b&gt;/events.jsonl.")
+            .unwrap();
+        assert!(note < page.find("<ul>").unwrap());
+        assert!(page.contains("<li data-tone"));
+    }
+
+    #[test]
+    fn an_empty_history_says_so_and_links_to_all_events() {
+        let page = render(&history(Vec::new()), at("2026-12-23T12:00:00Z"));
+        assert!(page.contains("No Child has finished yet."));
+        assert!(page.contains("<a href=\"/events\">All events</a>"));
+        assert!(!page.contains("<h3>"));
+    }
+
+    #[test]
+    fn values_from_events_are_escaped() {
+        let child = events::Child {
+            project: "<script>p</script>".into(),
+            issue: Some("<i>".into()),
+            kind: Some("<k>".into()),
+            outcome: Some("<script>o</script>".into()),
+            pr_url: Some("javascript:alert(1)".into()),
+            started: Some("<s>".into()),
+            ..ended("2026-12-23T10:10:00Z")
+        };
+        let page = render(&history(vec![child]), at("2026-12-23T12:00:00Z"));
+        assert!(!page.contains("<script>"), "{page}");
+        assert!(!page.contains("<i>") && !page.contains("<k>") && !page.contains("<s>"));
+        assert!(page.contains("&lt;script&gt;o&lt;/script&gt;"));
+        assert!(!page.contains("<a href=\"javascript"));
+    }
+
+    #[test]
+    fn the_outcome_falls_back_to_the_reason_then_to_none_recorded() {
+        let page = |child| render(&history(vec![child]), at("2026-12-23T12:00:00Z"));
+        assert!(page(with(None, None, Some("box-absent"))).contains(">box-absent<"));
+        assert!(page(with(None, None, None)).contains(">none recorded<"));
+    }
+}

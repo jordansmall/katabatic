@@ -3,6 +3,7 @@
 
 mod events;
 mod follow;
+mod history;
 mod http;
 mod ledger;
 mod logs;

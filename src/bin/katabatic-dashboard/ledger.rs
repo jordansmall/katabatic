@@ -244,7 +244,7 @@ const PALETTE: u64 = 8;
 
 /// FNV-1a rather than `DefaultHasher`, whose output differs between runs.
 /// Depends on the name alone, so adding a Project never recolours another.
-fn palette_slot(name: &str) -> u64 {
+pub(crate) fn palette_slot(name: &str) -> u64 {
     let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
