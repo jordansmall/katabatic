@@ -22,17 +22,31 @@ impl<'a> Query<'a> {
         &self.segments
     }
 
+    /// This query minus every segment named `name`.
+    pub fn without(&self, name: &str) -> Query<'a> {
+        Query {
+            segments: self
+                .segments
+                .iter()
+                .copied()
+                .filter(|segment| segment.split('=').next() != Some(name))
+                .collect(),
+        }
+    }
+
     /// The query for a link to this page with `name` set to `value`, or dropped for `None`:
     /// every other segment as received, in order (malformed ones too), then `name=value`.
     /// `?` leads unless nothing remains. The result is raw, not yet HTML-escaped.
     pub fn with(&self, name: &str, value: Option<&str>) -> String {
-        let kept = self
+        let kept = self.without(name);
+        let added = value.map(|value| format!("{name}={value}"));
+        let joined: Vec<String> = kept
             .segments()
             .iter()
             .copied()
-            .filter(|segment| segment.split('=').next() != Some(name));
-        let added = value.map(|value| format!("{name}={value}"));
-        let joined: Vec<String> = kept.map(str::to_owned).chain(added).collect();
+            .map(str::to_owned)
+            .chain(added)
+            .collect();
         if joined.is_empty() {
             String::new()
         } else {
@@ -250,6 +264,16 @@ mod tests {
         let east = Some(Offset::minutes(60));
         assert_eq!(local("9999-12-31T23:30:00Z", east), "9999-12-31T23:30:00Z");
         assert_eq!(local("2026-12-23T23:30:00Z", east), "2026-12-24T00:30:00Z");
+    }
+
+    #[test]
+    fn without_drops_every_segment_named_and_keeps_the_rest_in_order() {
+        let query = Query::parse("a=1&tab=x&tabx=1&b&tab&=x&tab=y&%zz");
+        assert_eq!(
+            query.without("tab").segments(),
+            ["a=1", "tabx=1", "b", "=x", "%zz"]
+        );
+        assert_eq!(query.without("nope").segments(), query.segments());
     }
 
     #[test]
