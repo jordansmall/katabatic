@@ -4,6 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use crate::awake::{self, Zone};
+use crate::description::Span;
+
 pub struct ProjectConfig {
     pub name: String,
     pub enabled: bool,
@@ -26,6 +29,9 @@ pub struct ProjectConfig {
     /// The name of the Model account its Children use; the host's when absent. Only a label:
     /// Projects naming the same one, or none, share one limit.
     pub model_acct: Option<String>,
+    /// The Project's own window of the week; empty is always awake. It narrows the host's,
+    /// which no Project can widen.
+    pub awake_window: Vec<Span>,
 }
 
 pub struct Config {
@@ -47,6 +53,12 @@ pub struct Config {
     pub check_interval: Duration,
     /// How many Box builds may run at once across the host; 0 is taken as 1.
     pub box_builds: usize,
+    /// The Unix time of the instant `at` counts from, which the core cannot read for itself.
+    pub wall_origin: Duration,
+    /// The host's window of the week, in `time_zone`; empty is always awake.
+    pub awake_window: Vec<Span>,
+    // Boxed so `Event::Configured`, which carries `Config`, stays small (clippy `large_enum_variant`).
+    pub time_zone: Box<Zone>,
     pub projects: Vec<ProjectConfig>,
 }
 
@@ -192,6 +204,8 @@ pub enum Timer {
     Sweep(String),
     BoxBuild(String),
     RuntimeCheck(String),
+    /// The Project's awake state may have changed.
+    Window(String),
 }
 
 /// A Child waiting out a limit of its Model account. `reset` is the time it reported, for
@@ -445,6 +459,15 @@ pub enum Record {
     ModelAccountReleased {
         acct: Option<String>,
     },
+    /// The Project left its window, or began outside it. It starts nothing and is asked nothing
+    /// until it wakes; its running Children go on.
+    ProjectAsleep {
+        project: String,
+    },
+    /// The Project, asleep, is inside its window and the host's again.
+    ProjectAwake {
+        project: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -502,6 +525,11 @@ struct ProjectState {
     /// longer.
     idle_ceiling: Option<Duration>,
     model_acct: Option<String>,
+    awake_window: Vec<Span>,
+    /// Outside its own window or the host's; kept in step with them by `sync_window`.
+    asleep: bool,
+    /// When the timer for its next window change fires; `None` when neither window changes.
+    window_due: Option<Duration>,
     stranded: BTreeSet<(String, Kind)>,
     scope: String,
     tracker: String,
@@ -713,6 +741,10 @@ pub struct Core {
     starting: Option<ChildId>,
     /// Set by `StopStarting`; only `ResumeStarting` clears it.
     stopping: bool,
+    /// The Unix time of the instant `at` counts from.
+    wall_origin: Duration,
+    host_window: Vec<Span>,
+    zone: Box<Zone>,
 }
 
 impl Core {
@@ -759,6 +791,9 @@ impl Core {
             next_child: 0,
             starting: None,
             stopping: false,
+            wall_origin: config.wall_origin,
+            host_window: config.awake_window,
+            zone: config.time_zone,
         };
         debug_assert!(
             handed.iter().enumerate().all(|(i, h)| handed[..i]
@@ -892,9 +927,12 @@ impl Core {
                 known.cap = p.cap;
                 known.idle_ceiling = p.idle_ceiling;
                 known.model_acct = p.model_acct.clone();
+                known.awake_window = p.awake_window.clone();
+                actions.extend(self.sync_window(&p.name, at));
                 continue;
             }
             // Readings taken before this enabling are stale.
+            let asleep = !self.awake_at(&p.awake_window, at);
             let offset = within(&mut *self.source, self.base_interval);
             let mut state = ProjectState {
                 has_pull_requests: p.has_pull_requests,
@@ -906,10 +944,12 @@ impl Core {
                 interval: self.base_interval,
                 idle_ceiling: p.idle_ceiling,
                 model_acct: p.model_acct.clone(),
+                awake_window: p.awake_window.clone(),
+                asleep,
                 ..ProjectState::default()
             };
             // A zero draw probes at once.
-            if offset.is_zero() {
+            if offset.is_zero() && !asleep {
                 actions.push(Action::Probe {
                     project: p.name.clone(),
                 });
@@ -942,6 +982,12 @@ impl Core {
                 }));
             }
             self.projects.insert(p.name.clone(), state);
+            if asleep {
+                actions.push(Action::WriteEvent(Record::ProjectAsleep {
+                    project: p.name.clone(),
+                }));
+            }
+            actions.extend(self.arm_window(&p.name, at));
         }
         actions
     }
@@ -1014,6 +1060,21 @@ impl Core {
                 at: (*due).max(at),
             });
         }
+        // The edge dropped the window timers; one already due is answered here, before the
+        // starts below can act on a state that has gone stale.
+        for name in self.box_order.clone() {
+            let Some(due) = self.projects.get(&name).and_then(|state| state.window_due) else {
+                continue;
+            };
+            if due <= at {
+                actions.extend(self.sync_window(&name, at));
+            } else {
+                actions.push(Action::SetTimer {
+                    timer: Timer::Window(name),
+                    at: due,
+                });
+            }
+        }
         actions.extend(self.start_due_builds(at));
         actions.extend(self.fill_all(at));
         actions
@@ -1038,6 +1099,7 @@ impl Core {
                 .filter(|(_, name)| {
                     !self.box_building.contains(*name)
                         && self.projects.contains_key(*name)
+                        && !self.is_asleep(name)
                         && self.box_due.get(*name).is_some_and(|due| at >= *due)
                 })
                 .min_by_key(|(index, name)| {
@@ -1099,6 +1161,9 @@ impl Core {
                 self.backing_off_first_wait = config.backing_off_first_wait;
                 self.sweep_interval = config.sweep_interval;
                 self.check_interval = config.check_interval;
+                self.wall_origin = config.wall_origin;
+                self.host_window = config.awake_window;
+                self.zone = config.time_zone;
                 self.box_builds = config.box_builds;
                 self.box_order = config.projects.iter().map(|p| p.name.clone()).collect();
                 self.projects
@@ -1549,7 +1614,8 @@ impl Core {
             } => match self.projects.get_mut(&project) {
                 // The core cannot cancel a timer it set, so one from an older reading
                 // still fires.
-                Some(state) if state.next_probe.is_some_and(|due| at >= due) => {
+                // Asleep, the due stays as it is, for waking to find.
+                Some(state) if !state.asleep && state.next_probe.is_some_and(|due| at >= due) => {
                     state.next_probe = None;
                     vec![Action::Probe { project }]
                 }
@@ -1562,8 +1628,8 @@ impl Core {
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
                 };
-                // Once starting has stopped, no new sweep is asked for.
-                if self.stopping {
+                // Once starting has stopped, or while asleep, no new sweep is asked for.
+                if self.stopping || state.asleep {
                     return Vec::new();
                 }
                 // The core cannot cancel a timer it set, so an early or stale one fires too.
@@ -1599,8 +1665,9 @@ impl Core {
                 // The core cannot cancel a timer it set, so one from before a disable or a
                 // re-enable fires too; only one at or after the current due is
                 // answered, and answering moves the due on.
+                let asleep = self.is_asleep(&project);
                 let due = self.runtime_due.get_mut(&project);
-                let Some(due) = due.filter(|due| !self.stopping && at >= **due) else {
+                let Some(due) = due.filter(|due| !self.stopping && !asleep && at >= **due) else {
                     return Vec::new();
                 };
                 *due = at.saturating_add(self.check_interval);
@@ -1614,6 +1681,24 @@ impl Core {
                         at: next,
                     },
                 ]
+            }
+            Event::TimerFired {
+                timer: Timer::Window(project),
+                at,
+            } => {
+                // The core cannot cancel a timer it set, so one from before a new
+                // configuration or a re-enable still fires.
+                let due = self.projects.get(&project).and_then(|s| s.window_due);
+                if !due.is_some_and(|due| at >= due) {
+                    return Vec::new();
+                }
+                let was_asleep = self.is_asleep(&project);
+                let mut actions = self.sync_window(&project, at);
+                if was_asleep && !self.is_asleep(&project) {
+                    actions.extend(self.start_due_builds(at));
+                    actions.extend(self.fill_all(at));
+                }
+                actions
             }
             Event::TimerFired {
                 timer: Timer::Turn(child),
@@ -1893,7 +1978,7 @@ impl Core {
     }
 
     /// The kind a Project may start now, if it may start a Child at all: it is
-    /// enabled (it has state), not Held, past the gap a counted failure leaves, and has
+    /// enabled (it has state), awake, not Held, past the gap a counted failure leaves, and has
     /// remaining Demand for a kind. Demand is only ever above zero after a reading, so that covers a Project
     /// whose latest probe gave one: a failed probe clears Demand.
     /// While Backing off it starts only a Trial Child: once the wait is due, none
@@ -1905,6 +1990,7 @@ impl Core {
             .and_then(|p| p.cap)
             .is_some_and(|cap| self.running(project) >= cap);
         if capped
+            || self.is_asleep(project)
             || self.is_held(project)
             || self.retry_at.get(project).is_some_and(|due| at < *due)
         {
@@ -2128,6 +2214,76 @@ impl Core {
         self.children
             .iter()
             .any(|c| c.ended_at.is_none() && c.waiting && c.acct == state.model_acct)
+    }
+
+    /// When the Project's awake state next changes: the earlier of the host's window and its own
+    /// changing. A change of one window may leave the other closed, so the state is read
+    /// again at that time.
+    fn next_window_change(&self, own: &[Span], at: Duration) -> Option<Duration> {
+        let unix = self.unix(at);
+        let host = awake::next_change(&self.host_window, &self.zone, unix);
+        let own = awake::next_change(own, &self.zone, unix);
+        let change = host.into_iter().chain(own).min()?;
+        Some(
+            Duration::from_secs(u64::try_from(change).unwrap_or(0))
+                .saturating_sub(self.wall_origin),
+        )
+    }
+
+    /// Sets a timer for the Project's next window change, unless one is already set for it.
+    fn arm_window(&mut self, project: &str, at: Duration) -> Option<Action> {
+        let state = self.projects.get(project)?;
+        let next = self.next_window_change(&state.awake_window, at);
+        let state = self.projects.get_mut(project)?;
+        if state.window_due == next {
+            return None;
+        }
+        state.window_due = next;
+        Some(Action::SetTimer {
+            timer: Timer::Window(project.to_string()),
+            at: next?,
+        })
+    }
+
+    /// Reads the Project's awake state at `at`: one record when it changed, then a timer for its
+    /// next change.
+    fn sync_window(&mut self, project: &str, at: Duration) -> Vec<Action> {
+        let Some(state) = self.projects.get(project) else {
+            return Vec::new();
+        };
+        let asleep = !self.awake_at(&state.awake_window, at);
+        let changed = asleep != state.asleep;
+        if let Some(state) = self.projects.get_mut(project) {
+            state.asleep = asleep;
+        }
+        let project = project.to_string();
+        let record = match (changed, asleep) {
+            (false, _) => None,
+            (true, true) => Some(Record::ProjectAsleep {
+                project: project.clone(),
+            }),
+            (true, false) => Some(Record::ProjectAwake {
+                project: project.clone(),
+            }),
+        };
+        let mut actions: Vec<Action> = record.into_iter().map(Action::WriteEvent).collect();
+        actions.extend(self.arm_window(&project, at));
+        actions
+    }
+
+    /// Whether the host's window and `own` are both open at `at`: a Project is awake only
+    /// inside both.
+    fn awake_at(&self, own: &[Span], at: Duration) -> bool {
+        let unix = self.unix(at);
+        awake::awake(&self.host_window, &self.zone, unix) && awake::awake(own, &self.zone, unix)
+    }
+
+    fn unix(&self, at: Duration) -> i64 {
+        i64::try_from(self.wall_origin.saturating_add(at).as_secs()).unwrap_or(i64::MAX)
+    }
+
+    fn is_asleep(&self, project: &str) -> bool {
+        self.projects.get(project).is_some_and(|state| state.asleep)
     }
 
     fn is_held(&self, project: &str) -> bool {

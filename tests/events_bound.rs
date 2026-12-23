@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use katabatic::awake::Zone;
 use katabatic::schedule::{
     Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, ProjectConfig, Record, Source,
     Timer,
@@ -44,6 +45,9 @@ fn config() -> Config {
         sweep_interval: secs(600),
         check_interval: secs(900),
         box_builds: 1,
+        wall_origin: Duration::ZERO,
+        awake_window: Vec::new(),
+        time_zone: Box::new(Zone::utc()),
         projects: vec![ProjectConfig {
             name: "alpha".to_string(),
             scope: "alpha".to_string(),
@@ -54,6 +58,7 @@ fn config() -> Config {
             cap: None,
             idle_ceiling: None,
             model_acct: None,
+            awake_window: Vec::new(),
         }],
     }
 }
@@ -95,6 +100,8 @@ fn kind_name(record: &Record) -> &'static str {
         Record::ClaimsMatched { .. } => "ClaimsMatched",
         Record::ModelAccountLimited { .. } => "ModelAccountLimited",
         Record::ModelAccountReleased { .. } => "ModelAccountReleased",
+        Record::ProjectAsleep { .. } => "ProjectAsleep",
+        Record::ProjectAwake { .. } => "ProjectAwake",
     }
 }
 
@@ -289,6 +296,7 @@ fn generated_config(pool_size: usize, projects: &[GeneratedProject]) -> Config {
                 cap: *cap,
                 idle_ceiling: None,
                 model_acct: None,
+                awake_window: Vec::new(),
             })
             .collect(),
         ..config()

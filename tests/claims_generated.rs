@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
+use katabatic::awake::Zone;
 use katabatic::schedule::{
     Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, FOREIGN_CLAIM_CAUSE,
     ForeignClaim, InProgress, Kind, ProjectConfig, Record, Source, Timer,
@@ -71,6 +72,9 @@ fn config() -> Config {
         sweep_interval: secs(600),
         check_interval: secs(900),
         box_builds: 1,
+        wall_origin: Duration::ZERO,
+        awake_window: Vec::new(),
+        time_zone: Box::new(Zone::utc()),
         projects: PROJECTS
             .iter()
             .map(|(name, scope)| ProjectConfig {
@@ -83,6 +87,7 @@ fn config() -> Config {
                 cap: None,
                 idle_ceiling: None,
                 model_acct: None,
+                awake_window: Vec::new(),
             })
             .collect(),
     }
