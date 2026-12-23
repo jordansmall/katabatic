@@ -27,15 +27,30 @@ pub fn url(named: &str) -> String {
 enum ByteRange {
     /// `bytes=N-`
     From(u64),
+    /// `bytes=-N`, with N above zero: a zero-length suffix is never satisfiable, so it is not
+    /// understood and the whole log is served.
+    Suffix(u64),
 }
 
 fn parse_range(value: &str) -> Option<ByteRange> {
-    let spec = value.trim().strip_prefix("bytes=")?;
-    let (start, end) = spec.split_once('-')?;
-    if !end.is_empty() || !start.bytes().all(|b| b.is_ascii_digit()) {
+    let value = value.trim();
+    let (unit, spec) = value.split_once('=')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
         return None;
     }
-    start.parse().ok().map(ByteRange::From)
+    let (start, end) = spec.split_once('-')?;
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    match (start, end) {
+        // An all-digit start too large for u64 is still a start, past any log's length.
+        (start, "") if !start.is_empty() && digits(start) => {
+            Some(ByteRange::From(start.parse().unwrap_or(u64::MAX)))
+        }
+        ("", end) if digits(end) => match end.parse().ok()? {
+            0 => None,
+            n => Some(ByteRange::Suffix(n)),
+        },
+        _ => None,
+    }
 }
 
 /// The log `request` names, or `None` when it is not under `/log` or no event names it.
@@ -63,7 +78,7 @@ pub fn serve(state_root: &Path, request: &str, range: Option<&str>) -> Option<Re
     }
     let length = metadata.len();
     let content_type = "text/plain; charset=utf-8";
-    let Some(ByteRange::From(start)) = range.and_then(parse_range) else {
+    let Some(range) = range.and_then(parse_range) else {
         let mut body = Vec::new();
         (&file).read_to_end(&mut body).ok()?;
         return Some(Response {
@@ -72,6 +87,10 @@ pub fn serve(state_root: &Path, request: &str, range: Option<&str>) -> Option<Re
             content_range: None,
             body,
         });
+    };
+    let start = match range {
+        ByteRange::From(start) => start,
+        ByteRange::Suffix(n) => length.saturating_sub(n),
     };
     if start >= length {
         return Some(Response {
