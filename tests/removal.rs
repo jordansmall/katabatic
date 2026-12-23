@@ -74,6 +74,7 @@ fn logs_older_than_the_age_are_removed_and_newer_ones_kept() {
         "katabatic-demand",
         "katabatic-late-merge-sweep",
         "katabatic-box-build",
+        "katabatic-runtime-check",
     ] {
         file(&dir.join(format!("{prefix}-old.log")), 61);
         file(&dir.join(format!("{prefix}-new.log")), 59);
@@ -87,6 +88,7 @@ fn logs_older_than_the_age_are_removed_and_newer_ones_kept() {
         "katabatic-demand",
         "katabatic-late-merge-sweep",
         "katabatic-box-build",
+        "katabatic-runtime-check",
     ] {
         assert!(!dir.join(format!("{prefix}-old.log")).exists(), "{prefix}");
         assert!(dir.join(format!("{prefix}-new.log")).exists(), "{prefix}");

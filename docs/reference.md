@@ -2387,10 +2387,11 @@ work; it takes the time from its caller.
 - Log removal looks only in `<state root>/projects/<name>` of each Project in
   the description, enabled or not. It removes regular files named
   `katabatic-child-*.log`, `katabatic-demand-*.log`,
-  `katabatic-late-merge-sweep-*.log` or `katabatic-box-build-*.log` whose
-  modification time is more than `logRemoval.days` old, and never the Child log
-  of a Child that has a record under `<state root>/children/`. While any record
-  there cannot be read, no log is removed.
+  `katabatic-late-merge-sweep-*.log`, `katabatic-box-build-*.log` or
+  `katabatic-runtime-check-*.log` whose modification time is more than
+  `logRemoval.days` old, and never the Child log of a Child that has a record
+  under `<state root>/children/`. While any record there cannot be read, no log
+  is removed.
 - Events removal removes `<state root>/events/<YYYY-MM-DD>.jsonl` files more
   than `eventsRemoval.days` old.
 - Nothing else is touched: not the state directory stamp, a Pass log, a Local
