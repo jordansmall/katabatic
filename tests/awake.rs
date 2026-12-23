@@ -458,3 +458,161 @@ fn a_malformed_rule_is_refused() {
         assert!(Zone::from_posix(rule).is_err(), "{rule:?}");
     }
 }
+
+/// A version 2 TZif file: transitions as (Unix time, type index), types as (UT offset, is DST).
+fn tzif(transitions: &[(i64, u8)], types: &[(i32, bool)], footer: &str) -> Vec<u8> {
+    fn header(out: &mut Vec<u8>, version: u8, counts: [u32; 6]) {
+        out.extend(b"TZif");
+        out.push(version);
+        out.extend([0; 15]);
+        for count in counts {
+            out.extend(count.to_be_bytes());
+        }
+    }
+    let mut out = Vec::new();
+    // The version 1 block, which readers skip: one type and one abbreviation byte.
+    header(&mut out, b'2', [0, 0, 0, 0, 1, 1]);
+    out.extend([0; 6]);
+    out.push(0);
+    header(
+        &mut out,
+        b'2',
+        [
+            0,
+            0,
+            0,
+            transitions.len() as u32,
+            types.len() as u32,
+            types.len() as u32,
+        ],
+    );
+    for (time, _) in transitions {
+        out.extend(time.to_be_bytes());
+    }
+    out.extend(transitions.iter().map(|&(_, index)| index));
+    for (index, &(offset, dst)) in types.iter().enumerate() {
+        out.extend(offset.to_be_bytes());
+        out.push(u8::from(dst));
+        out.push(index as u8);
+    }
+    out.extend(std::iter::repeat_n(0, types.len()));
+    out.extend(b"\n");
+    out.extend(footer.as_bytes());
+    out.extend(b"\n");
+    out
+}
+
+fn check_zone(zone: &Zone, rows: &[(&str, &str, bool, Option<&str>)]) {
+    let spans = spans(OFFICE);
+    for &(name, at, is_awake, next) in rows {
+        let at = utc(at);
+        assert_eq!(awake(&spans, zone, at), is_awake, "{name}: awake");
+        assert_eq!(
+            next_change(&spans, zone, at),
+            next.map(utc),
+            "{name}: next change"
+        );
+    }
+}
+
+#[test]
+fn a_tzif_file_with_only_a_footer_follows_its_rule() {
+    let zone = Zone::from_tzif(&tzif(&[], &[(0, false)], LONDON)).unwrap();
+    check_zone(
+        &zone,
+        &[
+            ("winter", "2024-03-30 12:00", true, Some("2024-03-30 17:00")),
+            (
+                "an hour into BST",
+                "2024-04-01 08:00",
+                true,
+                Some("2024-04-01 16:00"),
+            ),
+            (
+                "before BST ends",
+                "2024-10-26 16:30",
+                false,
+                Some("2024-10-27 09:00"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_tzif_file_uses_its_transitions_then_its_footer() {
+    let transitions = [(utc("1980-01-01 00:00"), 1), (utc("2000-01-01 00:00"), 2)];
+    let types = [(-5 * 3600, false), (3600, false), (0, false)];
+    let zone = Zone::from_tzif(&tzif(&transitions, &types, LONDON)).unwrap();
+    check_zone(
+        &zone,
+        &[
+            (
+                "before the first transition",
+                "1970-12-01 14:00",
+                true,
+                Some("1970-12-01 22:00"),
+            ),
+            (
+                "between transitions",
+                "1990-12-01 08:30",
+                true,
+                Some("1990-12-01 16:00"),
+            ),
+            (
+                "footer summer",
+                "2000-06-01 08:30",
+                true,
+                Some("2000-06-01 16:00"),
+            ),
+            (
+                "footer winter",
+                "2000-12-01 08:30",
+                false,
+                Some("2000-12-01 09:00"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_empty_footer_keeps_the_last_offset() {
+    let transitions = [(utc("1980-01-01 00:00"), 1)];
+    let types = [(0, false), (3600, false)];
+    let zone = Zone::from_tzif(&tzif(&transitions, &types, "")).unwrap();
+    check_zone(
+        &zone,
+        &[("summer", "2024-07-01 08:30", true, Some("2024-07-01 16:00"))],
+    );
+}
+
+#[test]
+fn damaged_tzif_bytes_are_refused() {
+    let good = tzif(
+        &[(utc("1980-01-01 00:00"), 0)],
+        &[(3600, false)],
+        "GMT0BST,M3.5.0/1,M10.5.0",
+    );
+    assert!(Zone::from_tzif(&good).is_ok());
+    // Every proper prefix is truncated somewhere: in a header, a block or the footer.
+    for len in 0..good.len() {
+        assert!(Zone::from_tzif(&good[..len]).is_err(), "prefix of {len}");
+    }
+    let mut version_1 = good.clone();
+    version_1[4] = 0;
+    let bad_index = tzif(&[(0, 3)], &[(0, false)], "");
+    let bad_footer = tzif(&[], &[(0, false)], "EST5 junk");
+    let unordered = tzif(&[(5, 0), (5, 0)], &[(0, false)], "");
+    for (name, bytes) in [
+        ("empty", Vec::new()),
+        (
+            "text",
+            b"not a time zone file at all, not even close".to_vec(),
+        ),
+        ("version 1", version_1),
+        ("type index", bad_index),
+        ("footer rule", bad_footer),
+        ("ascending", unordered),
+    ] {
+        assert!(Zone::from_tzif(&bytes).is_err(), "{name}");
+    }
+}
