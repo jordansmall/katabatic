@@ -981,6 +981,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
         Some(ProjectStatus {
             running: 1,
             held: vec![],
+            asleep: false,
             foreign_claims: vec![],
             foreign_claim_hold: None,
             stranded_claims: vec![],
@@ -9736,17 +9737,15 @@ fn the_timer_is_set_for_the_earlier_of_the_two_windows_changing() {
     let woke = core.handle(fired(window("alpha"), hours(2)));
     let woke = passing_builds(&mut core, woke, hours(2));
     assert_eq!(
-        woke,
-        vec![
-            Action::WriteEvent(Record::ProjectAwake {
-                project: "alpha".into()
-            }),
-            Action::SetTimer {
-                timer: window("alpha"),
-                at: hours(7),
-            },
-        ]
+        records(&woke),
+        vec![Record::ProjectAwake {
+            project: "alpha".into()
+        }]
     );
+    assert!(woke.contains(&Action::SetTimer {
+        timer: window("alpha"),
+        at: hours(7),
+    }));
 }
 
 #[test]
@@ -9896,4 +9895,199 @@ fn a_window_timer_fired_twice_or_early_asks_for_nothing_the_second_time() {
     let again = core.handle(fired(window("alpha"), hours(7)));
 
     assert_eq!(again, vec![]);
+}
+
+#[test]
+fn a_waking_project_is_probed_at_once_when_the_draw_is_zero() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(fired(window("alpha"), hours(9)));
+
+    assert_eq!(probes(&actions), vec!["alpha".to_string()]);
+}
+
+#[test]
+fn a_waking_project_has_a_sweep_asked_for_and_the_next_one_timed() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(fired(window("alpha"), hours(9)));
+
+    assert_eq!(sweeps(&actions), 1);
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Sweep("alpha".into()),
+        at: hours(9) + secs(600),
+    }));
+}
+
+#[test]
+fn a_waking_project_whose_sweep_is_still_running_has_no_second_asked_for() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    core.handle(fired(Timer::Sweep("alpha".into()), secs(600)));
+    core.handle(fired(window("alpha"), hours(7)));
+
+    let actions = core.handle(fired(window("alpha"), hours(23)));
+
+    assert_eq!(sweeps(&actions), 0);
+}
+
+#[test]
+fn a_waking_project_has_its_probe_timed_within_one_base_interval() {
+    let (mut core, _) = core_drawing(
+        daytime_host(2, vec![project("alpha")]),
+        secs(0),
+        Fixed(u32::MAX),
+    );
+
+    let actions = core.handle(fired(window("alpha"), hours(9)));
+
+    assert_eq!(probes(&actions), Vec::<String>::new());
+    let timed = actions.iter().find_map(|a| match a {
+        Action::SetTimer {
+            timer: Timer::Probe(_),
+            at,
+        } => Some(*at),
+        _ => None,
+    });
+    assert_eq!(timed, Some(hours(9) + secs(60)));
+}
+
+#[test]
+fn a_probe_timer_left_from_before_the_wake_does_not_ask_for_a_second_probe() {
+    let (mut core, _) = core_drawing(
+        daytime_host(2, vec![project("alpha")]),
+        secs(0),
+        Fixed(u32::MAX),
+    );
+    core.handle(fired(window("alpha"), hours(9)));
+
+    let stale = core.handle(fired(Timer::Probe("alpha".into()), secs(60)));
+    let current = core.handle(fired(Timer::Probe("alpha".into()), hours(9) + secs(60)));
+    let again = core.handle(fired(Timer::Probe("alpha".into()), hours(9) + secs(60)));
+
+    assert_eq!(probes(&stale), Vec::<String>::new());
+    assert_eq!(probes(&current), vec!["alpha".to_string()]);
+    assert_eq!(probes(&again), Vec::<String>::new());
+}
+
+#[test]
+fn a_project_enabled_while_asleep_has_no_probe_timed_until_it_wakes() {
+    let (mut core, first) = core_drawing(
+        daytime_host(2, vec![project("alpha")]),
+        secs(0),
+        Fixed(u32::MAX),
+    );
+
+    assert!(!first.iter().any(|a| matches!(
+        a,
+        Action::SetTimer {
+            timer: Timer::Probe(_),
+            ..
+        }
+    )));
+    let woke = core.handle(fired(window("alpha"), hours(9)));
+    assert!(woke.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".into()),
+        at: hours(9) + secs(60),
+    }));
+}
+
+#[test]
+fn an_asleep_project_shows_asleep_in_its_status_and_is_not_held() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    assert!(!core.status("alpha").unwrap().asleep);
+
+    core.handle(fired(window("alpha"), hours(7)));
+
+    let status = core.status("alpha").unwrap();
+    assert!(status.asleep);
+    assert_eq!(status.held, Vec::<String>::new());
+}
+
+#[test]
+fn a_project_whose_runtime_check_fell_due_asleep_is_checked_again_when_it_wakes() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+    core.handle(fired(Timer::RuntimeCheck("alpha".into()), secs(900)));
+
+    let woke = core.handle(fired(window("alpha"), hours(9)));
+
+    let rearmed = Action::SetTimer {
+        timer: Timer::RuntimeCheck("alpha".into()),
+        at: hours(9),
+    };
+    assert!(woke.contains(&rearmed), "{woke:?}");
+    let checked = core.handle(fired(Timer::RuntimeCheck("alpha".into()), hours(9)));
+    assert!(checked.contains(&Action::CheckRuntime {
+        project: "alpha".into()
+    }));
+}
+
+#[test]
+fn a_project_woken_by_a_new_configuration_is_probed_and_swept() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+    core.handle(fired(Timer::Probe("alpha".into()), hours(1)));
+    core.handle(fired(Timer::Sweep("alpha".into()), hours(2)));
+
+    let actions = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: hours(3),
+    });
+
+    let awake = Action::WriteEvent(Record::ProjectAwake {
+        project: "alpha".into(),
+    });
+    assert!(actions.contains(&awake), "{actions:?}");
+    assert!(actions.contains(&Action::Probe {
+        project: "alpha".into()
+    }));
+    assert!(actions.contains(&Action::Sweep {
+        project: "alpha".into()
+    }));
+}
+
+#[test]
+fn a_project_waking_as_starting_resumes_is_probed_and_swept_once() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: hours(1) });
+
+    let actions = core.handle(Event::ResumeStarting { at: hours(9) });
+
+    assert_eq!(probes(&actions), ["alpha"]);
+    assert_eq!(sweeps(&actions), 1);
+}
+
+#[test]
+fn a_project_waking_as_starting_resumes_has_its_runtime_check_timer_set_once() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: hours(1) });
+
+    let actions = core.handle(Event::ResumeStarting { at: hours(9) });
+
+    let timers = actions
+        .iter()
+        .filter(|a| {
+            matches!(
+                a,
+                Action::SetTimer { timer: Timer::RuntimeCheck(name), .. } if name == "alpha"
+            )
+        })
+        .count();
+    assert_eq!(timers, 1, "{actions:?}");
+}
+
+#[test]
+fn a_project_still_asleep_when_starting_resumes_is_asked_for_nothing() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: hours(1) });
+
+    let actions = core.handle(Event::ResumeStarting { at: hours(2) });
+
+    assert_eq!(probes(&actions), Vec::<String>::new());
+    assert_eq!(sweeps(&actions), 0);
+    assert!(!actions.iter().any(|a| matches!(
+        a,
+        Action::SetTimer {
+            timer: Timer::Probe(_) | Timer::Sweep(_),
+            ..
+        }
+    )));
 }

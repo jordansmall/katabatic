@@ -221,6 +221,8 @@ pub struct ProjectStatus {
     pub running: usize,
     /// The causes the Project is Held for, sorted; empty when it is not Held.
     pub held: Vec<String>,
+    /// Outside the Project's own window or the host's: nothing new starts for it. It is not Held.
+    pub asleep: bool,
     /// The Project's Foreign claims, sorted; empty when it has none.
     pub foreign_claims: Vec<ForeignClaim>,
     /// How the Foreign claim Hold began; `None` unless the Project is Held for that cause.
@@ -636,6 +638,30 @@ fn lengthened(source: &mut dyn Source, wait: Duration) -> Duration {
     from_nanos(nanos + extra)
 }
 
+/// Places a Project's first probe as after a start: a point within one base interval,
+/// at once when the draw is zero.
+fn place_probe(
+    source: &mut dyn Source,
+    base: Duration,
+    state: &mut ProjectState,
+    project: &str,
+    at: Duration,
+) -> Action {
+    let offset = within(source, base);
+    if offset.is_zero() {
+        state.next_probe = None;
+        return Action::Probe {
+            project: project.to_string(),
+        };
+    }
+    let due = at.saturating_add(offset);
+    state.next_probe = Some(due);
+    Action::SetTimer {
+        timer: Timer::Probe(project.to_string()),
+        at: due,
+    }
+}
+
 /// A point within `span`, placed by a draw: none of it at the smallest, all of it at the largest.
 fn within(source: &mut dyn Source, span: Duration) -> Duration {
     from_nanos(span.as_nanos() * u128::from(source.draw()) / u128::from(u32::MAX))
@@ -933,7 +959,6 @@ impl Core {
             }
             // Readings taken before this enabling are stale.
             let asleep = !self.awake_at(&p.awake_window, at);
-            let offset = within(&mut *self.source, self.base_interval);
             let mut state = ProjectState {
                 has_pull_requests: p.has_pull_requests,
                 scope: p.scope.clone(),
@@ -948,18 +973,15 @@ impl Core {
                 asleep,
                 ..ProjectState::default()
             };
-            // A zero draw probes at once.
-            if offset.is_zero() && !asleep {
-                actions.push(Action::Probe {
-                    project: p.name.clone(),
-                });
-            } else {
-                let due = at.saturating_add(offset);
-                state.next_probe = Some(due);
-                actions.push(Action::SetTimer {
-                    timer: Timer::Probe(p.name.clone()),
-                    at: due,
-                });
+            // An asleep Project is probed when it wakes, not by a timer that would be ignored.
+            if !asleep {
+                actions.push(place_probe(
+                    &mut *self.source,
+                    self.base_interval,
+                    &mut state,
+                    &p.name,
+                    at,
+                ));
             }
             let sweep_due = due_after(&mut *self.source, at, self.sweep_interval);
             state.next_sweep = Some(sweep_due);
@@ -1001,25 +1023,49 @@ impl Core {
         }
         self.stopping = false;
         let mut actions = Vec::new();
+        // The edge dropped the window timers; one already due is answered here, before the
+        // starts below can act on a state that has gone stale. A sweep the edge cut short
+        // must not hold back the one a waking Project is due.
+        for state in self.projects.values_mut() {
+            state.sweeping = false;
+        }
+        let mut woken = BTreeSet::new();
         for name in self.box_order.clone() {
-            let Some(state) = self.projects.get_mut(&name) else {
+            let Some(due) = self.projects.get(&name).and_then(|state| state.window_due) else {
                 continue;
             };
-            state.sweeping = false;
-            let offset = within(&mut *self.source, self.base_interval);
-            if offset.is_zero() {
-                state.next_probe = None;
-                actions.push(Action::Probe {
-                    project: name.clone(),
-                });
+            if due <= at {
+                let was_asleep = self.is_asleep(&name);
+                actions.extend(self.sync_window(&name, at));
+                if was_asleep && !self.is_asleep(&name) {
+                    woken.insert(name);
+                }
             } else {
-                let due = at.saturating_add(offset);
-                state.next_probe = Some(due);
                 actions.push(Action::SetTimer {
-                    timer: Timer::Probe(name.clone()),
+                    timer: Timer::Window(name),
                     at: due,
                 });
             }
+        }
+        for name in self.box_order.clone() {
+            // An asleep Project is asked for nothing; `wake_checks` probes it when it wakes.
+            if self.is_asleep(&name) {
+                continue;
+            }
+            let Some(state) = self
+                .projects
+                .get_mut(&name)
+                .filter(|_| !woken.contains(&name))
+            else {
+                continue;
+            };
+            actions.push(place_probe(
+                &mut *self.source,
+                self.base_interval,
+                state,
+                &name,
+                at,
+            ));
             let sweep_due = due_after(&mut *self.source, at, self.sweep_interval);
             state.next_sweep = Some(sweep_due);
             actions.push(Action::SetTimer {
@@ -1055,25 +1101,14 @@ impl Core {
         }
         // A check due and unanswered would otherwise never fire again.
         for (name, due) in &self.runtime_due {
+            // `wake_checks` already set the timer of a Project that woke above.
+            if woken.contains(name) && *due <= at {
+                continue;
+            }
             actions.push(Action::SetTimer {
                 timer: Timer::RuntimeCheck(name.clone()),
                 at: (*due).max(at),
             });
-        }
-        // The edge dropped the window timers; one already due is answered here, before the
-        // starts below can act on a state that has gone stale.
-        for name in self.box_order.clone() {
-            let Some(due) = self.projects.get(&name).and_then(|state| state.window_due) else {
-                continue;
-            };
-            if due <= at {
-                actions.extend(self.sync_window(&name, at));
-            } else {
-                actions.push(Action::SetTimer {
-                    timer: Timer::Window(name),
-                    at: due,
-                });
-            }
         }
         actions.extend(self.start_due_builds(at));
         actions.extend(self.fill_all(at));
@@ -1636,17 +1671,7 @@ impl Core {
                 if !state.next_sweep.is_some_and(|due| at >= due) {
                     return Vec::new();
                 }
-                let due = due_after(&mut *self.source, at, self.sweep_interval);
-                state.next_sweep = Some(due);
-                let timer = Action::SetTimer {
-                    timer: Timer::Sweep(project.clone()),
-                    at: due,
-                };
-                if state.sweeping {
-                    return vec![timer];
-                }
-                state.sweeping = true;
-                vec![Action::Sweep { project }, timer]
+                self.sweep_now(&project, at)
             }
             // Early or stale, the timer is harmless: the start gate compares `at` with the due time.
             Event::TimerFired {
@@ -1862,6 +1887,7 @@ impl Core {
                     reset: c.reset.clone(),
                 })
                 .collect(),
+            asleep: self.is_asleep(project),
             foreign_claims: self
                 .foreign
                 .get(project)
@@ -2268,6 +2294,9 @@ impl Core {
         };
         let mut actions: Vec<Action> = record.into_iter().map(Action::WriteEvent).collect();
         actions.extend(self.arm_window(&project, at));
+        if changed && !asleep {
+            actions.extend(self.wake_checks(&project, at));
+        }
         actions
     }
 
@@ -2280,6 +2309,56 @@ impl Core {
 
     fn unix(&self, at: Duration) -> i64 {
         i64::try_from(self.wall_origin.saturating_add(at).as_secs()).unwrap_or(i64::MAX)
+    }
+
+    /// A Project just woken is probed as after a start and has its sweep fall due: what
+    /// timers fired while it slept were ignored, so nothing has looked at its Forge since.
+    fn wake_checks(&mut self, project: &str, at: Duration) -> Vec<Action> {
+        if self.stopping {
+            return Vec::new();
+        }
+        let Some(state) = self.projects.get_mut(project) else {
+            return Vec::new();
+        };
+        let mut actions = vec![place_probe(
+            &mut *self.source,
+            self.base_interval,
+            state,
+            project,
+            at,
+        )];
+        actions.extend(self.sweep_now(project, at));
+        // A check that fell due while asleep was ignored and left no timer behind.
+        if self.runtime_due.get(project).is_some_and(|due| *due <= at) {
+            actions.push(Action::SetTimer {
+                timer: Timer::RuntimeCheck(project.to_string()),
+                at,
+            });
+        }
+        actions
+    }
+
+    /// Asks for a sweep unless one is still running, and sets the next one's timer.
+    fn sweep_now(&mut self, project: &str, at: Duration) -> Vec<Action> {
+        let Some(state) = self.projects.get_mut(project) else {
+            return Vec::new();
+        };
+        let due = due_after(&mut *self.source, at, self.sweep_interval);
+        state.next_sweep = Some(due);
+        let timer = Action::SetTimer {
+            timer: Timer::Sweep(project.to_string()),
+            at: due,
+        };
+        if state.sweeping {
+            return vec![timer];
+        }
+        state.sweeping = true;
+        vec![
+            Action::Sweep {
+                project: project.to_string(),
+            },
+            timer,
+        ]
     }
 
     fn is_asleep(&self, project: &str) -> bool {
