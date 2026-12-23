@@ -7,6 +7,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use katabatic::events::parse_rfc3339;
 use serde_json::Value;
 
 use crate::logs;
@@ -106,25 +107,52 @@ pub type Fields = serde_json::Map<String, Value>;
 /// `recent` it is not capped, so an old Child is still found. Lines that are not interpreted
 /// are skipped here; the Events page is where they are shown raw.
 pub fn interpreted(state_root: &Path) -> Vec<Fields> {
-    let Ok(listing) = fs::read_dir(state_root.join("events")) else {
-        return Vec::new();
-    };
-    let mut files: Vec<_> = listing
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| is_day_file(path))
-        .collect();
-    files.sort();
+    read_events(state_root).0
+}
+
+/// A path is named once however many of its reads failed.
+fn note_unreadable(unreadable: &mut Vec<String>, path: String) {
+    if !unreadable.contains(&path) {
+        unreadable.push(path);
+    }
+}
+
+/// `interpreted`, plus every path that could not be read, so a reader that must not pass over
+/// an absence in silence can name it. A missing `events/` is not one: nothing was written yet.
+fn read_events(state_root: &Path) -> (Vec<Fields>, Vec<String>) {
+    let dir = state_root.join("events");
     let mut events = Vec::new();
+    let mut unreadable = Vec::new();
+    let listing = match fs::read_dir(&dir) {
+        Ok(listing) => listing,
+        Err(error) => {
+            if error.kind() != ErrorKind::NotFound {
+                note_unreadable(&mut unreadable, dir.display().to_string());
+            }
+            return (events, unreadable);
+        }
+    };
+    let mut files = Vec::new();
+    for entry in listing {
+        match entry {
+            Ok(entry) if is_day_file(&entry.path()) => files.push(entry.path()),
+            Ok(_) => {}
+            Err(_) => note_unreadable(&mut unreadable, dir.display().to_string()),
+        }
+    }
+    files.sort();
     for path in files {
-        let Ok(bytes) = fs::read(path) else { continue };
+        let Ok(bytes) = fs::read(&path) else {
+            unreadable.push(path.display().to_string());
+            continue;
+        };
         for line in bytes.split(|&byte| byte == b'\n') {
             if let Some(fields) = std::str::from_utf8(line).ok().and_then(interpret) {
                 events.push(fields);
             }
         }
     }
-    events
+    (events, unreadable)
 }
 
 fn interpret(line: &str) -> Option<Fields> {
@@ -163,20 +191,27 @@ pub(crate) struct Child {
     pub(crate) child: String,
     /// The `at` of its `child-started`.
     pub(crate) started: Option<String>,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read once History renders (#329)")
+    )]
+    pub(crate) kind: Option<String>,
     pub(crate) slot: Option<String>,
     pub(crate) ended: bool,
     /// The `at` of the first event that ended it. For a `leftover-child-gone` or
     /// `leftover-child-ended` that is when the next run noticed the Child had gone,
     /// not when it ended.
-    ended_at: Option<String>,
-    outcome: Option<String>,
-    note: Option<String>,
-    issue: Option<String>,
-    pr_url: Option<String>,
+    pub(crate) ended_at: Option<String>,
+    pub(crate) outcome: Option<String>,
+    pub(crate) recover: Option<String>,
+    pub(crate) reason: Option<String>,
+    pub(crate) note: Option<String>,
+    pub(crate) issue: Option<String>,
+    pub(crate) pr_url: Option<String>,
     pub(crate) child_log: Option<String>,
     /// The `at` of the newest event of this Child that names the Child log.
-    child_log_at: Option<String>,
-    pass_logs: Vec<String>,
+    pub(crate) child_log_at: Option<String>,
+    pub(crate) pass_logs: Vec<String>,
 }
 
 /// Every Child, in the order its `child-started` was written, from one reading of the Events.
@@ -186,10 +221,14 @@ pub(crate) struct Child {
 /// possibly after that run started the same id itself, so those are applied to every Child of
 /// that id, and kept only when their `childLog` is that Child's.
 pub(crate) fn children(state_root: &Path) -> Vec<Child> {
+    children_of(interpreted(state_root))
+}
+
+fn children_of(events: Vec<Fields>) -> Vec<Child> {
     let mut all: Vec<Child> = Vec::new();
     // Indexes into `all` per (project, child id); the last is the one still receiving events.
     let mut by_key: HashMap<(String, String), Vec<usize>> = HashMap::new();
-    for event in interpreted(state_root) {
+    for event in events {
         let (Some(project), Some(id)) = (text(&event, "project"), event.get("child").map(plain))
         else {
             continue;
@@ -230,6 +269,7 @@ pub(crate) fn children(state_root: &Path) -> Vec<Child> {
                 child: key.1.clone(),
                 started: at.clone(),
                 slot: event.get("slot").map(plain),
+                kind: event.get("kind").map(plain),
                 ..Child::default()
             });
         }
@@ -248,6 +288,8 @@ pub(crate) fn children(state_root: &Path) -> Vec<Child> {
                 child.ended_at = at.clone();
             }
             child.outcome = event.get("outcome").map(plain);
+            child.recover = event.get("recover").map(plain);
+            child.reason = event.get("reason").map(plain);
             child.note = event.get("note").map(plain);
             child.pr_url = text(&event, "prUrl").map(str::to_string);
         }
@@ -268,6 +310,62 @@ pub(crate) fn children(state_root: &Path) -> Vec<Child> {
     all
 }
 
+/// How many Children History shows. Distinct from `LIMIT`, which counts Events lines.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read once History renders (#329)")
+)]
+const HISTORY_LIMIT: usize = 200;
+
+/// The Children that have ended, newest ended first, and the Events paths that could not be
+/// read, which may have held more. Children that ended at the same moment keep start order,
+/// oldest start first. One whose `ended_at` is not a timestamp (a hand-edited file) comes
+/// after every one that is, so it cannot split a day's group.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read once History renders (#329)")
+)]
+pub struct History {
+    pub children: Vec<Child>,
+    pub unreadable: Vec<String>,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read once History renders (#329)")
+)]
+pub fn history(state_root: &Path) -> History {
+    let (events, unreadable) = read_events(state_root);
+    let mut children: Vec<Child> = children_of(events)
+        .into_iter()
+        .filter(|child| child.ended && child.ended_at.is_some())
+        .collect();
+    // Timestamps are UTC RFC 3339, so text order is time order. The sort is stable, so ties
+    // keep start order.
+    fn ordered(child: &Child) -> Option<&str> {
+        child
+            .ended_at
+            .as_deref()
+            .filter(|at| parse_rfc3339(at).is_some())
+    }
+    children.sort_by(|a, b| ordered(b).cmp(&ordered(a)));
+    children.truncate(HISTORY_LIMIT);
+    History {
+        children,
+        unreadable,
+    }
+}
+
+/// A pull request URL, linked only when it is http or https: the value comes from an Events
+/// file, and a `javascript:` URL must not become a link.
+pub fn pull_request_link(url: &str) -> String {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        format!("<a href=\"{0}\">{0}</a>", escape(url))
+    } else {
+        escape(url)
+    }
+}
+
 /// The drill-in for one Child, or `None` when no such Child started then.
 pub fn render_child(
     state_root: &Path,
@@ -283,13 +381,10 @@ pub fn render_child(
         (None, true) => "none recorded".into(),
         (None, false) => "none yet: this Child is still running".into(),
     };
-    let pull_request = match facts.pr_url.as_deref() {
-        Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
-            format!("<a href=\"{0}\">{0}</a>", escape(url))
-        }
-        Some(url) => escape(url),
-        None => "none".into(),
-    };
+    let pull_request = facts
+        .pr_url
+        .as_deref()
+        .map_or("none".into(), pull_request_link);
     let shown = |value: &Option<String>| value.as_deref().map_or("none".into(), escape);
     let removal_days = match status::read(state_root) {
         Reading::Decoded(status) => status.katabatic.log_removal.map(|removal| removal.days),
@@ -638,5 +733,174 @@ mod tests {
         assert_eq!(third.child_log.as_deref(), Some("/l/a1-again"));
         assert_eq!(third.child_log_at.as_deref(), Some("2026-06-02T09:00:02Z"));
         assert!(third.pass_logs.is_empty());
+    }
+
+    #[test]
+    fn a_child_keeps_its_kind_recover_and_reason() {
+        let root = state_root_with(
+            "kind",
+            &[(
+                "2026-06-01",
+                &[
+                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","slot":"s1","child":1,"kind":"recover"}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:03:00Z","event":"child-ended","project":"a","child":1,"outcome":"failed","recover":true,"reason":"out of budget"}"#,
+                ],
+            )],
+        );
+        let children = children(&root);
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(children[0].kind.as_deref(), Some("recover"));
+        assert_eq!(children[0].recover.as_deref(), Some("true"));
+        assert_eq!(children[0].reason.as_deref(), Some("out of budget"));
+    }
+
+    #[test]
+    fn history_is_the_ended_children_newest_ended_first() {
+        let root = state_root_with(
+            "history-order",
+            &[
+                (
+                    "2026-06-01",
+                    &[
+                        r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1,"childLog":"/l/a1"}"#,
+                        r#"{"schema":1,"at":"2026-06-01T10:00:01Z","event":"child-started","project":"b","child":1}"#,
+                        r#"{"schema":1,"at":"2026-06-01T10:00:02Z","event":"child-not-started","project":"b","child":2}"#,
+                        r#"{"schema":1,"at":"2026-06-01T10:00:03Z","event":"child-started","project":"c","child":1}"#,
+                        r#"{"schema":1,"at":"2026-06-01T10:05:00Z","event":"child-ended","project":"b","child":1,"outcome":"merged"}"#,
+                    ],
+                ),
+                (
+                    "2026-06-02",
+                    &[
+                        r#"{"schema":1,"at":"2026-06-02T09:00:00Z","event":"leftover-child-gone","project":"a","child":1,"childLog":"/l/a1"}"#,
+                    ],
+                ),
+            ],
+        );
+        let history = history(&root);
+        let _ = fs::remove_dir_all(&root);
+
+        let seen: Vec<_> = history
+            .children
+            .iter()
+            .map(|c| (c.project.as_str(), c.ended_at.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            seen,
+            [("a", "2026-06-02T09:00:00Z"), ("b", "2026-06-01T10:05:00Z")]
+        );
+        assert!(history.unreadable.is_empty());
+    }
+
+    #[test]
+    fn a_pull_request_is_a_link_only_for_http_and_https() {
+        assert_eq!(
+            pull_request_link("https://example/pr/1?a=1&b=2"),
+            "<a href=\"https://example/pr/1?a=1&amp;b=2\">https://example/pr/1?a=1&amp;b=2</a>"
+        );
+        assert!(pull_request_link("http://example/pr/1").starts_with("<a href="));
+        assert_eq!(
+            pull_request_link("javascript:alert(1)<"),
+            "javascript:alert(1)&lt;"
+        );
+    }
+
+    #[test]
+    fn history_keeps_only_the_newest_two_hundred() {
+        let lines: Vec<String> = (0..=HISTORY_LIMIT)
+            .flat_map(|n| {
+                let minute = format!("2026-06-01T10:{:02}:{:02}Z", n / 60, n % 60);
+                [
+                    format!(
+                        r#"{{"schema":1,"at":"{minute}","event":"child-started","project":"a","child":{n}}}"#
+                    ),
+                    format!(
+                        r#"{{"schema":1,"at":"{minute}","event":"child-ended","project":"a","child":{n}}}"#
+                    ),
+                ]
+            })
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let root = state_root_with("history-cap", &[("2026-06-01", &refs)]);
+        let history = history(&root);
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(history.children.len(), HISTORY_LIMIT);
+        assert_eq!(history.children[0].child, HISTORY_LIMIT.to_string());
+        assert_eq!(history.children[HISTORY_LIMIT - 1].child, "1");
+    }
+
+    #[test]
+    fn history_puts_an_ended_at_that_is_not_a_timestamp_after_every_one_that_is() {
+        let root = state_root_with(
+            "history-unparseable",
+            &[(
+                "2026-06-01",
+                &[
+                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-ended","project":"a","child":1}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:02:00Z","event":"child-started","project":"b","child":1}"#,
+                    r#"{"schema":1,"at":"2026-07-01 10:03","event":"child-ended","project":"b","child":1}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:04:00Z","event":"child-started","project":"c","child":1}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:05:00Z","event":"child-ended","project":"c","child":1}"#,
+                ],
+            )],
+        );
+        let history = history(&root);
+        let _ = fs::remove_dir_all(&root);
+
+        let projects: Vec<_> = history
+            .children
+            .iter()
+            .map(|c| c.project.as_str())
+            .collect();
+        assert_eq!(projects, ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn an_unreadable_path_is_noted_once() {
+        let mut unreadable = Vec::new();
+        note_unreadable(&mut unreadable, "/state/events".into());
+        note_unreadable(&mut unreadable, "/state/events".into());
+        note_unreadable(&mut unreadable, "/state/events/x.jsonl".into());
+        assert_eq!(unreadable, ["/state/events", "/state/events/x.jsonl"]);
+    }
+
+    #[test]
+    fn history_names_the_files_and_directory_it_could_not_read() {
+        let root = state_root_with(
+            "history-unreadable",
+            &[(
+                "2026-06-01",
+                &[
+                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-ended","project":"a","child":1}"#,
+                ],
+            )],
+        );
+        let unreadable_day = root.join("events").join("2026-06-02.jsonl");
+        fs::create_dir(&unreadable_day).unwrap();
+        let day = history(&root);
+
+        let not_a_directory = state_root_with("history-not-a-dir", &[]);
+        fs::remove_dir(not_a_directory.join("events")).unwrap();
+        fs::write(not_a_directory.join("events"), "").unwrap();
+        let dir = history(&not_a_directory);
+
+        let missing = state_root_with("history-missing", &[]);
+        fs::remove_dir(missing.join("events")).unwrap();
+        let nothing = history(&missing);
+        for path in [&root, &not_a_directory, &missing] {
+            let _ = fs::remove_dir_all(path);
+        }
+
+        assert_eq!(day.children.len(), 1);
+        assert_eq!(day.unreadable, [unreadable_day.display().to_string()]);
+        assert_eq!(
+            dir.unreadable,
+            [not_a_directory.join("events").display().to_string()]
+        );
+        assert!(nothing.unreadable.is_empty());
     }
 }
