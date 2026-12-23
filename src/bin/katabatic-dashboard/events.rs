@@ -362,6 +362,34 @@ pub(crate) fn find<'a>(
         .find(|c| c.project == project && c.child == child && c.started.as_deref() == Some(started))
 }
 
+/// Whether a log an event names is still on disk.
+pub(crate) enum LogState {
+    Present,
+    Pruned,
+    Missing,
+}
+
+/// A log absent from disk is `Pruned` when removal is on and `removable_at`, the time of the
+/// newest event that names it, is older than the removal days; otherwise `Missing`. Only a
+/// path that is not there at all counts as absent: one that cannot be read is `Present`.
+pub(crate) fn log_state(
+    path: &str,
+    removable_at: Option<&str>,
+    removal_days: Option<u64>,
+) -> LogState {
+    if !matches!(fs::metadata(path), Err(error) if error.kind() == ErrorKind::NotFound) {
+        return LogState::Present;
+    }
+    let pruned = removal_days
+        .zip(removable_at)
+        .is_some_and(|(days, at)| older_than(at, days));
+    if pruned {
+        LogState::Pruned
+    } else {
+        LogState::Missing
+    }
+}
+
 /// The drill-in for one Child, or `None` when no such Child started then.
 pub fn render_child(
     state_root: &Path,
@@ -386,18 +414,18 @@ pub fn render_child(
         _ => None,
     };
     let log_link = |path: &str, removable_at: Option<&str>| {
-        if matches!(fs::metadata(path), Err(error) if error.kind() == ErrorKind::NotFound) {
-            let pruned = removal_days
-                .zip(removable_at)
-                .is_some_and(|(days, at)| older_than(at, days));
-            let word = if pruned { "pruned" } else { "missing" };
-            return format!("{} <span class=\"{word}\">{word}</span>", escape(path));
-        }
-        format!(
-            "<a href=\"{}\">{}</a>",
-            escape(&logs::url(path)),
-            escape(path)
-        )
+        let word = match log_state(path, removable_at, removal_days) {
+            LogState::Pruned => "pruned",
+            LogState::Missing => "missing",
+            LogState::Present => {
+                return format!(
+                    "<a href=\"{}\">{}</a>",
+                    escape(&logs::url(path)),
+                    escape(path)
+                );
+            }
+        };
+        format!("{} <span class=\"{word}\">{word}</span>", escape(path))
     };
     let passes = if facts.pass_logs.is_empty() {
         "none".into()

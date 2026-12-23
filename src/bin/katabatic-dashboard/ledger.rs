@@ -38,7 +38,7 @@ pub fn render(
             .map(|project| format!("<li>{}</li>\n", project_line(project)))
             .collect::<String>(),
         running(status, events, now, offset),
-        open_child(events, query),
+        open_child(status, events, query),
         usage
     )
 }
@@ -162,23 +162,31 @@ fn card(
     )
 }
 
-/// The last three lines of the Child log at `path`, from at most its last 4 KiB.
-fn peek(path: &str) -> Option<String> {
-    const WINDOW: u64 = 4096;
+/// The last `window` bytes of the file at `path`, as text, from the first whole line in them.
+/// A cut window with no line break holds only part of one line: `keep_unbroken` keeps it, else
+/// the text is empty.
+fn tail(path: &str, window: u64, keep_unbroken: bool) -> Option<String> {
     let (mut file, length) = logs::open_regular(Path::new(path))?;
-    let start = length.saturating_sub(WINDOW);
+    let start = length.saturating_sub(window);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
-    file.take(WINDOW).read_to_end(&mut bytes).ok()?;
-    // A window cut mid-file starts inside a line, which is not shown.
+    file.take(window).read_to_end(&mut bytes).ok()?;
     if start > 0 {
-        let first_line = bytes
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(bytes.len(), |i| i + 1);
-        bytes.drain(..first_line);
+        // A window cut mid-file starts inside a line.
+        match bytes.iter().position(|&b| b == b'\n') {
+            Some(i) => {
+                bytes.drain(..=i);
+            }
+            None if !keep_unbroken => bytes.clear(),
+            None => {}
+        }
     }
-    let text = String::from_utf8_lossy(&bytes);
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The last three lines of the Child log at `path`, from at most its last 4 KiB.
+fn peek(path: &str) -> Option<String> {
+    let text = tail(path, 4096, false)?;
     if text.trim().is_empty() {
         return None;
     }
@@ -358,7 +366,7 @@ fn capitalised(sentence: &str) -> String {
 
 /// The Child `open` names (`<project>/<child id>/<started at>`, segments as received), opened
 /// with a tab for its Child log and one per Pass log; empty when the key names no Child.
-fn open_child(events: &[events::Child], query: &Query) -> String {
+fn open_child(status: &Status, events: &[events::Child], query: &Query) -> String {
     let Some(open) = query.get("open") else {
         return String::new();
     };
@@ -376,22 +384,53 @@ fn open_child(events: &[events::Child], query: &Query) -> String {
     } else {
         "Child log (none)"
     };
+    // A tab that is not plain digits, or names no tab of this Child, is the Child log.
+    let selected = query
+        .get("tab")
+        .filter(|tab| tab.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|tab| tab.parse::<usize>().ok())
+        .filter(|&tab| tab <= found.pass_logs.len())
+        .unwrap_or(0);
     let labels = std::iter::once(child_log.to_string())
         .chain((1..=found.pass_logs.len()).map(|n| format!("Pass log {n}")));
     let tabs: String = labels
         .enumerate()
         .map(|(n, label)| {
             let href = format!("/{}", query.with("tab", Some(&n.to_string())));
-            let current = if n == 0 { " aria-current=\"page\"" } else { "" };
+            let current = if n == selected {
+                " aria-current=\"page\""
+            } else {
+                ""
+            };
             format!(
                 "<li><a href=\"{}\"{current}>{label}</a></li>\n",
                 escape(&href)
             )
         })
         .collect();
+    let (path, removable_at) = match selected {
+        0 => (found.child_log.as_deref(), found.child_log_at.as_deref()),
+        n => (Some(found.pass_logs[n - 1].as_str()), None),
+    };
+    let removal_days = status
+        .katabatic
+        .log_removal
+        .as_ref()
+        .map(|removal| removal.days);
+    let body = match path {
+        None => "<p>none</p>".to_string(),
+        Some(path) => match events::log_state(path, removable_at, removal_days) {
+            events::LogState::Pruned => "<p><span class=\"pruned\">pruned</span></p>".into(),
+            events::LogState::Missing => "<p><span class=\"missing\">missing</span></p>".into(),
+            events::LogState::Present => tail(path, 64 * 1024, true)
+                .map(|text| format!("<pre>{}</pre>", escape(&text)))
+                .unwrap_or_else(|| "<p><span class=\"unreadable\">unreadable</span></p>".into()),
+        },
+    };
+    // Worded as the drill-in's heading; `#` reads as an issue number, as on the pills.
     format!(
-        "<section aria-label=\"Open Child\"><h2>{} #{}</h2>\n<ul aria-label=\"Logs\">\n{tabs}</ul></section>\n",
-        escape(&found.project),
-        escape(&found.child)
+        "<section aria-label=\"Open Child\"><h2>Child {} of {}</h2>\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n",
+        escape(&found.child),
+        escape(&found.project)
     )
 }
