@@ -272,7 +272,29 @@ fn continuous_dispatch_is_host_affecting() {
 
 #[test]
 fn a_new_runtime_is_host_affecting() {
-    assert_host("runtime", &[("runtime", json!("bwrap"), json!("podman"))]);
+    assert_host(
+        "runtime",
+        &[
+            ("runtime", json!("bwrap"), json!("podman")),
+            (
+                "runtimeProgram",
+                json!(
+                    "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap"
+                ),
+                json!(
+                    "/nix/store/00000000000000000000000000000000-katabatic-program-podman/bin/podman"
+                ),
+            ),
+            (
+                "helperPrograms",
+                json!([
+                    "/nix/store/00000000000000000000000000000000-katabatic-program-pasta/bin/pasta",
+                    "/nix/store/00000000000000000000000000000000-katabatic-program-sh/bin/sh",
+                ]),
+                json!([]),
+            ),
+        ],
+    );
 }
 
 #[test]

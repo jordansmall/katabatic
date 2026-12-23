@@ -75,10 +75,7 @@
       "driver": "claude",
       "enabled": true,
       "hasPullRequests": true,
-      "helperPrograms": [
-        "/nix/store/00000000000000000000000000000000-katabatic-program-pasta/bin/pasta",
-        "/nix/store/00000000000000000000000000000000-katabatic-program-sh/bin/sh"
-      ],
+      "helperPrograms": [],
       "ignoredSettings": [
         {
           "notRun": false,
@@ -96,7 +93,7 @@
       "probeIdleCeiling": null,
       "programLocations": {},
       "runtime": "podman",
-      "runtimeProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap",
+      "runtimeProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-podman/bin/podman",
       "secretsFile": "/srv/secrets/demo.env",
       "settings": {
         "AUTO_FORMAT": "",
