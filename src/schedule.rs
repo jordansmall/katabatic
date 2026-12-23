@@ -159,6 +159,16 @@ pub enum ForeignClaimHistory {
     Other { stamped_at_unix: Option<u64> },
 }
 
+/// How a Runtime check ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeCheckResult {
+    Passed,
+    /// `reason` is opaque to the core.
+    Failed {
+        reason: String,
+    },
+}
+
 /// How a Box build ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoxResult {
@@ -372,6 +382,12 @@ pub enum Event {
     /// The edge reports a sweep that failed, including one that could not be started.
     SweepFailed {
         project: String,
+        at: Duration,
+    },
+    /// A Runtime check the core asked for has ended.
+    RuntimeChecked {
+        project: String,
+        result: RuntimeCheckResult,
         at: Duration,
     },
     /// A Box build the core asked for has ended; `output` is its output file, opaque to the core.
@@ -739,6 +755,11 @@ pub struct Core {
     box_due: BTreeMap<String, Duration>,
     /// When each enabled Project is next asked for a Runtime check.
     runtime_due: BTreeMap<String, Duration>,
+    /// Enabled Projects whose latest Runtime check passed; a Box is built only for these.
+    runtime_passing: BTreeSet<String>,
+    /// Projects whose Runtime check was asked for and has not ended. Kept through a disable:
+    /// the result of a check asked before it still arrives, and only then is another asked.
+    runtime_checking: BTreeSet<String>,
     /// The undrawn retry wait a Project's last failed build was given; absent once a build
     /// passes, a new configuration arrives, or the core starts.
     box_wait: BTreeMap<String, Duration>,
@@ -807,6 +828,8 @@ impl Core {
             box_order: config.projects.iter().map(|p| p.name.clone()).collect(),
             box_due: BTreeMap::new(),
             runtime_due: BTreeMap::new(),
+            runtime_passing: BTreeSet::new(),
+            runtime_checking: BTreeSet::new(),
             box_wait: BTreeMap::new(),
             last_box_build: BTreeMap::new(),
             foreign: BTreeMap::new(),
@@ -993,7 +1016,10 @@ impl Core {
                 timer: Timer::Sweep(p.name.clone()),
                 at: sweep_due,
             });
-            self.box_due.insert(p.name.clone(), at);
+            // An asleep Project is checked when it wakes, like its probe.
+            if !asleep {
+                actions.extend(self.ask_check(&p.name));
+            }
             let runtime_due = at.saturating_add(self.check_interval);
             self.runtime_due.insert(p.name.clone(), runtime_due);
             actions.push(Action::SetTimer {
@@ -1138,6 +1164,7 @@ impl Core {
                 .filter(|(_, name)| {
                     !self.box_building.contains(*name)
                         && self.projects.contains_key(*name)
+                        && self.runtime_passing.contains(*name)
                         && !self.is_asleep(name)
                         && self.box_due.get(*name).is_some_and(|due| at >= *due)
                 })
@@ -1209,6 +1236,8 @@ impl Core {
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 self.runtime_due
                     .retain(|name, _| self.projects.contains_key(name));
+                self.runtime_passing
+                    .retain(|name| self.projects.contains_key(name));
                 self.box_due
                     .retain(|name, _| self.projects.contains_key(name));
                 self.box_absent
@@ -1701,15 +1730,12 @@ impl Core {
                 };
                 *due = at.saturating_add(self.check_interval);
                 let next = *due;
-                vec![
-                    Action::CheckRuntime {
-                        project: project.clone(),
-                    },
-                    Action::SetTimer {
-                        timer: Timer::RuntimeCheck(project),
-                        at: next,
-                    },
-                ]
+                let mut actions: Vec<Action> = self.ask_check(&project).into_iter().collect();
+                actions.push(Action::SetTimer {
+                    timer: Timer::RuntimeCheck(project),
+                    at: next,
+                });
+                actions
             }
             Event::TimerFired {
                 timer: Timer::Window(project),
@@ -1780,6 +1806,25 @@ impl Core {
                     state.sweep_failing = true;
                 }
                 Vec::new()
+            }
+            Event::RuntimeChecked {
+                project,
+                result,
+                at,
+            } => {
+                self.runtime_checking.remove(&project);
+                if !self.projects.contains_key(&project) {
+                    return Vec::new();
+                }
+                if matches!(result, RuntimeCheckResult::Failed { .. }) {
+                    self.runtime_passing.remove(&project);
+                    return Vec::new();
+                }
+                if !self.runtime_passing.insert(project.clone()) {
+                    return Vec::new();
+                }
+                self.box_due.insert(project, at);
+                self.start_due_builds(at)
             }
             Event::BoxBuilt {
                 project,
@@ -2334,6 +2379,10 @@ impl Core {
             at,
         )];
         actions.extend(self.sweep_now(project, at));
+        // Its check was skipped at enabling, or has not passed since.
+        if !self.runtime_passing.contains(project) {
+            actions.extend(self.ask_check(project));
+        }
         // A check that fell due while asleep was ignored and left no timer behind.
         if self.runtime_due.get(project).is_some_and(|due| *due <= at) {
             actions.push(Action::SetTimer {
@@ -2342,6 +2391,15 @@ impl Core {
             });
         }
         actions
+    }
+
+    /// Asks for a Runtime check unless one is still running.
+    fn ask_check(&mut self, project: &str) -> Option<Action> {
+        self.runtime_checking
+            .insert(project.to_string())
+            .then(|| Action::CheckRuntime {
+                project: project.to_string(),
+            })
     }
 
     /// Asks for a sweep unless one is still running, and sets the next one's timer.
