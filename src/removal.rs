@@ -36,11 +36,12 @@ impl Removal {
 }
 
 /// The name prefixes of the logs Katabatic writes into a Project's state directory.
-const LOG_PREFIXES: [&str; 4] = [
+const LOG_PREFIXES: [&str; 5] = [
     "katabatic-child-",
     "katabatic-demand-",
     "katabatic-late-merge-sweep-",
     "katabatic-box-build-",
+    "katabatic-runtime-check-",
 ];
 
 /// Removes, as of `now`, what `removal` enables. Returns each file that could not be removed with
