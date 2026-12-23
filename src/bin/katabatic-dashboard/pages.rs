@@ -7,11 +7,13 @@ use crate::events;
 use crate::http::Response;
 use crate::ledger;
 use crate::logs;
+use crate::query::{Query, Theme};
 use crate::status::{self, Project, Reading, Status};
 
-pub fn route(state_root: &Path, path: &str, range: Option<&str>) -> Response {
+/// `query` is the raw text after `?`; only `/` reads it.
+pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) -> Response {
     match path {
-        "/" => root(state_root),
+        "/" => root(state_root, Theme::from_query(&Query::parse(query))),
         "/projects" => Response::html(
             200,
             page("Projects", &from_status(state_root, render_projects)),
@@ -43,10 +45,15 @@ fn child_page(state_root: &Path, path: &str) -> Option<Response> {
 }
 
 /// The Ledger, with the status file's age in the header; when the file cannot be shown, only why.
-fn root(state_root: &Path) -> Response {
+fn root(state_root: &Path, theme: Theme) -> Response {
     let html = match shown(status::read(state_root)) {
-        Ok(status) => page_with_age("Katabatic", &age_line(&status), &ledger::render(&status)),
-        Err(explanation) => page("Katabatic", &explanation),
+        Ok(status) => layout(
+            "Katabatic",
+            theme,
+            &age_paragraph(&age_line(&status)),
+            &ledger::render(&status),
+        ),
+        Err(explanation) => layout("Katabatic", theme, "", &explanation),
     };
     Response::html(200, html)
 }
@@ -110,8 +117,22 @@ pub fn method_not_allowed() -> Response {
     )
 }
 
+/// The dark values, written once for both the media query and the pin.
+macro_rules! dark_tokens {
+    () => {
+        "\
+    --bg: #14181d; --surface: #1c2229; --text: #e4e8ee; --muted: #8b96a5; --hairline: #2d3641;
+    --warning: #e0a050; --failure: #ef7b6c;
+    --project-0: #6aa3e8; --project-1: #4cc2b1; --project-2: #a493ea; --project-3: #e384bd;
+    --project-4: #e49c55; --project-5: #86c75a; --project-6: #55b9dc; --project-7: #dd857b;
+"
+    };
+}
+
 /// Every colour is a custom property, so dark differs from light only in these values.
-const STYLE: &str = "\
+/// A pin on `<html>` outranks the system setting, so the media query yields to a light pin.
+const STYLE: &str = concat!(
+    "\
 :root {
   color-scheme: light dark;
   --bg: #f6f7f9; --surface: #ffffff; --text: #1d232b; --muted: #6b7684; --hairline: #dde1e7;
@@ -119,14 +140,20 @@ const STYLE: &str = "\
   --project-0: #3b78c4; --project-1: #2f9e8f; --project-2: #7a62c9; --project-3: #c2569a;
   --project-4: #c0762a; --project-5: #5a9a2e; --project-6: #2a93b8; --project-7: #b5534a;
 }
+:root[data-theme=\"light\"] { color-scheme: light; }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #14181d; --surface: #1c2229; --text: #e4e8ee; --muted: #8b96a5; --hairline: #2d3641;
-    --warning: #e0a050; --failure: #ef7b6c;
-    --project-0: #6aa3e8; --project-1: #4cc2b1; --project-2: #a493ea; --project-3: #e384bd;
-    --project-4: #e49c55; --project-5: #86c75a; --project-6: #55b9dc; --project-7: #dd857b;
-  }
+  :root:not([data-theme=\"light\"]) {
+",
+    dark_tokens!(),
+    "  }
 }
+:root[data-theme=\"dark\"] {
+  color-scheme: dark;
+",
+    dark_tokens!(),
+    "}
+",
+    "\
 [data-colour=\"0\"] { --project: var(--project-0); }
 [data-colour=\"1\"] { --project: var(--project-1); }
 [data-colour=\"2\"] { --project: var(--project-2); }
@@ -167,25 +194,27 @@ th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text
 th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 0.08em;
   text-transform: uppercase; }
 pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
-";
+"
+);
 
 fn page(title: &str, body: &str) -> String {
-    layout(title, "", body)
+    layout(title, Theme::Auto, "", body)
 }
 
 /// `age` is already escaped text.
-fn page_with_age(title: &str, age: &str, body: &str) -> String {
-    layout(
-        title,
-        &format!("<p aria-label=\"Status age\">{age}</p>\n"),
-        body,
-    )
+fn age_paragraph(age: &str) -> String {
+    format!("<p aria-label=\"Status age\">{age}</p>\n")
 }
 
-fn layout(title: &str, under_nav: &str, body: &str) -> String {
+fn layout(title: &str, theme: Theme, under_nav: &str, body: &str) -> String {
+    let (html_attr, scheme) = match theme {
+        Theme::Auto => ("", "light dark"),
+        Theme::Light => (" data-theme=\"light\"", "light"),
+        Theme::Dark => (" data-theme=\"dark\"", "dark"),
+    };
     format!(
-        "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n\
-         <meta name=\"color-scheme\" content=\"light dark\">\n<title>{title}</title>\n\
+        "<!doctype html>\n<html{html_attr}><head><meta charset=\"utf-8\">\n\
+         <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>{title}</title>\n\
          <style>\n{STYLE}</style></head>\n\
          <body>\n<header>\n<nav><a href=\"/\">Katabatic</a> <a href=\"/projects\">Projects</a> \
          <a href=\"/events\">Events</a></nav>\n{under_nav}</header>\n{body}\n</body></html>\n"

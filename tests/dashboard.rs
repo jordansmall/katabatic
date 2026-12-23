@@ -2866,3 +2866,86 @@ fn a_dashboard_started_from_a_build_the_link_has_left_moves_on_at_once() {
     assert!(current.join("ran").exists());
     assert!(get_at(&listen).unwrap().starts_with("HTTP/1.1 200"));
 }
+
+/// The page at `path` for a status file with a free pool of one.
+fn ledger_page_at(path: &str) -> String {
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let file = scratch("theme").join("status.json");
+    fs::write(&file, serde_json::to_string(&document).unwrap()).unwrap();
+    page_for(&file, path)
+}
+
+#[test]
+fn theme_dark_in_the_query_is_written_onto_the_page() {
+    let page = ledger_page_at("/?theme=dark");
+    assert!(page.contains("<html data-theme=\"dark\">"), "{page}");
+}
+
+#[test]
+fn theme_light_in_the_query_is_written_onto_the_page() {
+    let page = ledger_page_at("/?theme=light");
+    assert!(page.contains("<html data-theme=\"light\">"), "{page}");
+    assert!(page.contains("<meta name=\"color-scheme\" content=\"light\">"));
+}
+
+#[test]
+fn a_pinned_page_says_its_colour_scheme_in_the_meta_tag() {
+    let page = ledger_page_at("/?theme=dark");
+    assert!(page.contains("<meta name=\"color-scheme\" content=\"dark\">"));
+}
+
+#[test]
+fn an_unknown_theme_follows_the_system() {
+    for target in ["/?theme=blue", "/?theme=Dark", "/?theme=", "/?theme", "/"] {
+        let page = ledger_page_at(target);
+        assert!(page.contains("<html>"), "{target}: {page}");
+        assert!(!page.contains("<html data-theme"), "{target}");
+        assert!(page.contains("content=\"light dark\""), "{target}");
+    }
+}
+
+#[test]
+fn malformed_query_parameters_are_ignored_and_the_ledger_renders() {
+    let page = ledger_page_at("/?foo=1&&=x&theme&%zz");
+    assert_eq!(section_text(&page, "Headline"), "All one Slots are free.");
+    assert!(!page.contains("<html data-theme"));
+}
+
+#[test]
+fn a_pin_is_found_among_other_parameters() {
+    let page = ledger_page_at("/?x=1&theme=dark&y");
+    assert!(page.contains("<html data-theme=\"dark\">"), "{page}");
+}
+
+#[test]
+fn the_page_css_applies_both_pins() {
+    let page = ledger_page_at("/");
+    assert!(page.contains(":root[data-theme=\"dark\"]"), "{page}");
+    assert!(page.contains(":root:not([data-theme=\"light\"])"), "{page}");
+}
+
+#[test]
+fn the_explanation_page_at_root_is_pinned_too() {
+    let root = scratch("theme-absent");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/?theme=dark");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains("<html data-theme=\"dark\">"),
+        "{response}"
+    );
+}
+
+#[test]
+fn other_pages_ignore_the_theme() {
+    let root = scratch("theme-projects");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/projects?theme=dark");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(!response.contains("<html data-theme"), "{response}");
+}
