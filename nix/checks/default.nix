@@ -456,6 +456,20 @@ let
         "is not of type"
       ];
     };
+    podman-program-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "podman"; runtimes.podman.program = 3; projects.demo = { flake = stubFlake; }; }'';
+      expect = [
+        "runtimes.podman.program"
+        "is not of type"
+      ];
+    };
+    docker-program-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "docker"; runtimes.docker.program = 3; projects.demo = { flake = stubFlake; }; }'';
+      expect = [
+        "runtimes.docker.program"
+        "is not of type"
+      ];
+    };
     nix-program-without-main-program = {
       configuration = ''
         {
@@ -3837,6 +3851,81 @@ in
         }
         jq -e '.host.programLocations == {} and .projects.demo.programLocations == {}' "$packaged/description.json" >/dev/null || {
           echo "a Configuration of packages records locations" >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  # A Project's Runtime program is the one its own Runtime declares, linked
+  # under the bare name spindrift runs, alone in its directory.
+  runtime-programs-default-to-katabatics =
+    let
+      onRuntime =
+        runtime:
+        (fixtures.mkConfigurationFlake {
+          inherit system runtime;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "runtime-programs-default-to-katabatics"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        podman = onRuntime "podman";
+        docker = onRuntime "docker";
+        podmanProgram = pkgs.lib.getExe pkgs.podman;
+        dockerProgram = pkgs.lib.getExe pkgs.docker-client;
+      }
+      ''
+        runsOnly() {
+          program=$(jq -r .projects.demo.runtimeProgram "$2/description.json")
+          [ "$(ls "$(dirname "$program")")" = "$1" ] || {
+            echo "the $1 Project's program directory holds more than '$1'" >&2
+            exit 1
+          }
+          [ "$(readlink -f "$program")" = "$(readlink -f "$3")" ] || {
+            echo "the $1 Project would not run Katabatic's $1" >&2
+            exit 1
+          }
+          jq -e '.projects.demo.helperPrograms == []' "$2/description.json" >/dev/null || {
+            echo "the $1 Project has helper programs by default:" >&2
+            jq .projects.demo.helperPrograms "$2/description.json" >&2
+            exit 1
+          }
+        }
+        runsOnly podman "$podman" "$podmanProgram"
+        runsOnly docker "$docker" "$dockerProgram"
+        touch $out
+      '';
+
+  # A Runtime no enabled Project uses is not read, so what is declared for it
+  # (here a value that throws when read) changes nothing the operator sees.
+  unused-runtime-programs-change-nothing =
+    let
+      withHost =
+        hostSettings:
+        (fixtures.mkConfigurationFlake {
+          inherit system hostSettings;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "unused-runtime-programs-change-nothing"
+      {
+        plain = withHost { };
+        declared = withHost {
+          runtimes.podman.program = "/opt/x/podman";
+          runtimes.podman.helperPrograms = [ "/opt/x/helper" ];
+          runtimes.docker.program = throw "the unused docker program was read";
+          runtimes.docker.helperPrograms = throw "the unused docker helpers were read";
+        };
+      }
+      ''
+        cmp "$plain/description.json" "$declared/description.json" || {
+          echo "programs declared for a Runtime no Project uses changed the description" >&2
           exit 1
         }
         touch $out
