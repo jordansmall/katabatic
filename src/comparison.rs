@@ -1,7 +1,7 @@
 //! `katabatic compare`: what changes for each Project between two builds, read from their
 //! descriptions alone. Fetches and evaluates nothing, takes no lock and writes nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -113,6 +113,7 @@ pub struct Comparison {
     #[serde(rename = "earlierBuild")]
     pub earlier_build: bool,
     pub katabatic: Katabatic,
+    pub host: Vec<Difference>,
     pub projects: Vec<Project>,
 }
 
@@ -136,8 +137,54 @@ pub fn compare(old: &Path, new: &Path) -> Result<Comparison, Error> {
             spindrift_version: pair(&old["spindriftVersion"], &new["spindriftVersion"]),
             revision: pair(&old["revision"], &new["revision"]),
         },
+        host: host(&old["host"], &new["host"], false),
         projects,
     })
+}
+
+/// The host settings that differ between two descriptions' `host` objects, or every one when `all`.
+fn host(old: &Value, new: &Value, all: bool) -> Vec<Difference> {
+    let (before, after) = (leaves(old), leaves(new));
+    let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    let mut found = Vec::new();
+    for path in paths {
+        let absent = Value::Null;
+        let (old, new) = (before.get(path).copied(), after.get(path).copied());
+        differ(
+            &mut found,
+            path,
+            old.unwrap_or(&absent),
+            new.unwrap_or(&absent),
+            all,
+        );
+    }
+    found
+}
+
+/// Each leaf of a `host` object by dotted path. Arrays and scalars are leaves, and so is
+/// `programLocations`, whose keys are store paths rather than option names.
+fn leaves(host: &Value) -> BTreeMap<String, &Value> {
+    fn walk<'a>(prefix: &str, value: &'a Value, into: &mut BTreeMap<String, &'a Value>) {
+        match value {
+            Value::Object(members) if prefix != "programLocations" => {
+                for (key, member) in members {
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    walk(&path, member, into);
+                }
+            }
+            Value::Null if prefix.is_empty() => {}
+            _ => {
+                into.insert(prefix.to_string(), value);
+            }
+        }
+    }
+    let mut into = BTreeMap::new();
+    walk("", host, &mut into);
+    into
 }
 
 fn load(which: &'static str, build: &Path) -> Result<Value, Error> {

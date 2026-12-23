@@ -618,3 +618,45 @@ fn a_host_wide_change_leaves_a_project_unchanged() {
     let demo = project("projects-before", "projects-after", "demo");
     assert_eq!(demo["change"], "unchanged");
 }
+
+#[test]
+fn identical_builds_have_no_host_setting_that_differs() {
+    assert_eq!(document("base", "base")["host"], json!([]));
+}
+
+#[test]
+fn a_changed_pool_size_is_the_one_host_setting_that_differs() {
+    assert_eq!(
+        document("projects-before", "projects-after")["host"],
+        json!([{ "setting": "pool.size", "old": 2, "new": 3 }])
+    );
+}
+
+#[test]
+fn a_time_zone_set_in_the_new_build_is_listed_against_null() {
+    assert_eq!(
+        document("base", "awake-window")["host"],
+        json!([{ "setting": "timeZone", "old": null, "new": "Europe/London" }])
+    );
+}
+
+#[test]
+fn host_settings_are_named_by_their_option_path() {
+    assert_eq!(
+        document("base", "host-settings")["host"],
+        json!([
+            { "setting": "extraVars.EXTRA_ONE", "old": null, "new": "1" },
+            { "setting": "extraVars.EXTRA_TWO", "old": null, "new": "2" },
+            { "setting": "probe.baseInterval", "old": 60, "new": 30 },
+            { "setting": "secretsFile", "old": null, "new": "/srv/secrets/host.env" },
+        ])
+    );
+}
+
+#[test]
+fn a_configuration_revision_set_in_the_new_build_is_listed_against_null() {
+    assert_eq!(
+        document("base", "host-settings")["katabatic"]["revision"],
+        json!({ "old": null, "new": "fedcba9876543210fedcba9876543210fedcba98" })
+    );
+}
