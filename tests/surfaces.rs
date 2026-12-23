@@ -358,6 +358,7 @@ fn produce_events() -> PathBuf {
             slot: 1,
             child: 7,
             issue: s("152"),
+            reset: some("2026-01-02T04:00:00Z"),
         },
         Event::Stopping,
     ];

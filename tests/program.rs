@@ -3326,6 +3326,7 @@ fn a_child_waiting_out_a_limit_has_an_event_when_the_wait_begins_and_one_when_it
 
     assert_eq!(ended["issue"], "1", "{ended:?}");
     assert_eq!(ended["child"], began["child"], "{ended:?}");
+    assert_eq!(ended["reset"], "2026-03-14T12:30:00Z", "{ended:?}");
     let names: Vec<String> = run
         .events()
         .iter()
@@ -3410,6 +3411,14 @@ fn a_limit_reported_with_no_reset_time_has_an_event_without_one_and_a_status_wit
         status["children"][0]["waiting"],
         json!({ "reset": null }),
         "{status:?}"
+    );
+
+    fs::write(run.root.join("release"), "").unwrap();
+    let ended = &run.wait_for_event("waiting-out-a-limit-ended")[0];
+    assert_eq!(ended["issue"], "1", "{ended:?}");
+    assert!(
+        !ended.as_object().unwrap().contains_key("reset"),
+        "{ended:?}"
     );
 }
 
@@ -5210,6 +5219,10 @@ fn ends_a_crossed_wait_after_release(name: &str, after_release: &str) {
     assert_eq!(wait_ended.len(), 1, "{wait_ended:?}");
     assert_eq!(wait_ended[0]["child"], began["child"], "{wait_ended:?}");
     assert_eq!(wait_ended[0]["issue"], began["issue"], "{wait_ended:?}");
+    assert!(
+        !wait_ended[0].as_object().unwrap().contains_key("reset"),
+        "{wait_ended:?}"
+    );
     let events = run.events();
     let position = |name: &str| events.iter().position(|e| e["event"] == name).unwrap();
     assert!(

@@ -229,6 +229,9 @@ struct Live {
     issue: Option<String>,
     started: SystemTime,
     claimed: Option<SystemTime>,
+    /// The reset the open wait began with; `None` when not waiting or none was reported.
+    /// A Child handed across has none, as the handoff carries no reset.
+    wait_reset: Option<String>,
     /// What a later Katabatic reads of this Child; `None` when it could not be made.
     record: Option<child_record::Record>,
 }
@@ -1412,6 +1415,7 @@ impl Edge {
                     issue: record.issue.clone(),
                     started,
                     claimed: claim,
+                    wait_reset: None,
                     record: Some(record),
                 },
             );
@@ -1607,6 +1611,9 @@ impl Edge {
     }
 
     fn wait_began(&mut self, project: &str, slot: u32, reset: Option<String>) {
+        if let Some(live) = self.live.get_mut(&(project.to_string(), slot)) {
+            live.wait_reset = reset.clone();
+        }
         let Some((child, issue)) = self.claimed_child(project, slot) else {
             return;
         };
@@ -1620,6 +1627,10 @@ impl Edge {
     }
 
     fn wait_ended(&mut self, project: &str, slot: u32) {
+        let reset = self
+            .live
+            .get_mut(&(project.to_string(), slot))
+            .and_then(|live| live.wait_reset.take());
         let Some((child, issue)) = self.claimed_child(project, slot) else {
             return;
         };
@@ -1628,6 +1639,7 @@ impl Edge {
             slot,
             child,
             issue,
+            reset,
         });
     }
 
@@ -2021,6 +2033,7 @@ impl Edge {
                     issue: None,
                     started,
                     claimed: None,
+                    wait_reset: None,
                     record,
                 };
                 self.live.insert((project.to_string(), slot), live);

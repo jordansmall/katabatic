@@ -204,6 +204,9 @@ pub enum Event {
         slot: u32,
         child: u64,
         issue: String,
+        /// The reset reported when that wait began; only when one was reported.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reset: Option<String>,
     },
     /// A recover Child settled `issue`; written right after that Child's `child-ended`.
     RecoverOutcome {
