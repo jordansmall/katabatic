@@ -766,7 +766,7 @@ any, holds the starting turn.
   `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held`, `HoldEnded`, `Swept`,
   `SweepFailed`, `StopStarting` and `ResumeStarting` (see A Handoff).
 - Actions out: `Probe`, `Sweep`, `BuildBox`, `SetTimer` (for a probe, a sweep,
-  a turn, a Trial Child or a Box build),
+  a turn, a Trial Child, a Box build or a window change),
   `StartChild` (with its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
   `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
   emitted when a new configuration changes the Pool size, so the log shows
@@ -776,7 +776,8 @@ any, holds the starting turn.
   kind's settle writes nothing), `BackingOff` and `BackingOffEnded` (see
   Backing off; the program writes them as the `backing-off` and
   `backing-off-ended` events), `BoxHeld` and `BoxHoldEnded` (see The Box
-  Hold), or one of the three Foreign claim records (see Foreign claims).
+  Hold), `ProjectAsleep` and `ProjectAwake` (see Asleep Projects), or one of
+  the three Foreign claim records (see Foreign claims).
 - The Pool size and the turn bound (`Config.turn_bound`) are required in the
   configuration; there is no default in the core.
 
@@ -802,8 +803,8 @@ any, holds the starting turn.
   running, across the whole Pool, than its size. It is never filled for its own
   sake. It fills one Child at a time, as each starting turn ends (see below).
   A Child's exit frees its Slot and fills it the same way, and so does a
-  claim. A Project may start a Child when it is enabled, not Held, its latest
-  probe gave a reading, it is under its Cap (see below), and Demand remains for
+  claim. A Project may start a Child when it is enabled, awake (see Asleep
+  Projects), not Held, its latest probe gave a reading, it is under its Cap (see below), and Demand remains for
   a kind it may start now (see below). A free Slot, with the starting turn
   free, goes to the Project that may start a Child and has the lowest running
   Children divided by its Weight, not only to the Project of the Child that
@@ -976,6 +977,24 @@ any, holds the starting turn.
   before the next sweep is due does nothing, as does a stale one.
 - A new configuration's interval applies from the next due; it does not move
   one already set. A Project disabled meanwhile drops its result.
+- While a Project is asleep (see Asleep Projects) no sweep is asked for, and a
+  sweep timer firing then does nothing. On waking, a sweep is asked for at once
+  (unless one is still running) and the next is set one interval on.
+- What the sweep on waking finds of a merge made while the Project slept was
+  confirmed by reading spindrift's source at the pinned revision
+  (`cmd/launcher/internal/settle/latemerge.go`, the `dda6afe9` that
+  `flake.lock` names), not by a test. The verb reads Records claimed within
+  14 days (`LateMergeWindow`) before the earlier of now and the last successful
+  sweep's stamp, so a Record claimed up to 14 days before the last sweep before
+  the sleep is still read, however long the sleep. A merge made while asleep is
+  therefore found, unless its Record was claimed more than 14 days before that
+  last successful sweep, or, with no readable stamp (a Project never swept), more
+  than 14 days before waking. The stamp is left alone by a sweep that stops on a
+  rate limit or fails, which widens the next window rather than narrowing it. A
+  Child's own end-of-run sweep is skipped (see The late-merge sweep), so it adds
+  no sweep while asleep. spindrift also throttles the verb to one run per 15
+  minutes; a wake within that gap of the last claim does nothing, and the next
+  sweep one interval on finds the merge.
 - `tests/program.rs` runs the whole program with a short sweep interval and
   shows the stand-in's `late-merges` verb run for the Project. At exit the
   program waits for a sweep still running (see The late-merge sweep).
@@ -1110,6 +1129,9 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - The status lists each cause in `held` (the Foreign claim as `foreign-claim`,
   the Box as `box`, the Model account as `model-account`), and none once all
   have ended.
+- A Project outside its Awake window is asleep, not Held: it is missing
+  nothing, and its status says `asleep` apart from `held` (see Asleep
+  Projects).
 - No command releases a Project from Held; only `HoldEnded` does.
 - Holds are not persisted: they start empty at every start of Katabatic. A
   hold an edge reported is kept while its Project is disabled and applies
@@ -1329,6 +1351,64 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   The probe drops the recover Demand after its first reading but still
   reports the claim; only one recover Child starts, and no Hold is written.
 
+### Asleep Projects
+
+- `Config.awake_window` and `Config.time_zone` are the host's window and zone,
+  `ProjectConfig.awake_window` a Project's own, and `Config.wall_origin` the Unix
+  time the core's `at` counts from, which the core cannot read for itself. A
+  Project is awake only inside both windows; an empty window is always awake, so
+  a Project with neither is never asleep. Neither a
+  Project's window nor the host's can widen the other.
+- `src/awake.rs` evaluates a window: `awake(spans, zone, at)` and
+  `next_change(spans, zone, at)`, the first Unix time after `at` at which that
+  differs (`None` for an empty window, or one that does not change within the
+  next 9 days, as when it covers the whole week). It uses the standard library
+  only, with no time zone crate.
+- A span is read against the zone's local wall clock at each instant, so it
+  keeps its clock times through a change of daylight-saving time and lasts an
+  hour shorter or longer in elapsed time that day. A local time the change skips
+  never occurs: a span that starts in the skipped hour opens at the change. A
+  local time it repeats occurs twice: a span inside the repeated hour is awake
+  both times and a span across it, without a break. `days` names the day a span
+  starts on in local time.
+- A `Zone` is read from a TZif file (RFC 8536, version 2 or later: the 64-bit
+  block is used and the footer's POSIX rule governs every instant after the
+  last transition), or from a POSIX rule, or is UTC. The program loads the file
+  the description names as `host.timeZoneFile`, and uses UTC when it names none
+  (see Running a build).
+- A Project outside its window is asleep: `Core::status(project).asleep`. It is
+  not Held. Asleep, it starts nothing of any kind, is not probed, is not swept,
+  has no Box built and no Runtime check asked for; the timers for those that fire
+  are ignored, and a probe due stays set for waking to place. Children already
+  running carry on, and their exits are counted as for any Child. Nothing else
+  changes for it, and other Projects are unaffected.
+- A Project enabled while asleep is asked for no probe and its Box is not built,
+  so it stays Held for `box` until it wakes and its build passes (see The Box
+  Hold).
+- The core sets a `Timer::Window(project)` for the next change of either window
+  (the earlier of the two) and reads the state again when it fires, since a
+  change of one window may leave the other closed. It writes one
+  `ProjectAsleep` when a Project falls asleep or is enabled asleep, and one
+  `ProjectAwake` when it wakes; the program writes them as `project-asleep` and
+  `project-awake`. A stale `Timer::Window` does nothing, and a new
+  configuration reads the state again at once.
+- On waking, by its window timer or by a new configuration, the Project's first
+  probe is placed within one base interval as after a start (at once when the
+  draw is zero), a sweep is asked for at once, a Runtime check that fell due
+  while it slept is asked for again, and its Box build and starts are acted on,
+  so the Demand it was given before it slept is acted on once the probe's
+  reading has come back.
+- The edge drops its timers at `Event::StopStarting`, so `Event::ResumeStarting`
+  sets each window timer again; one already due is answered first, before any
+  start, so a Project that wakes there wakes as above. A Project that woke while
+  starting was stopped is asked for nothing then; at `ResumeStarting` it is
+  placed a probe and set a sweep timer one interval on like every awake
+  Project, with no sweep at once. A Project still asleep then is placed no
+  probe and set no sweep timer; waking places them.
+- The status shows `asleep` (see The status file), the human `status` adds an
+  `asleep` word to the Project's row, and the Dashboard's State reads
+  `enabled, asleep`. A disabled Project is never asleep.
+
 ### Lengthened waits
 
 - Every wait the core repeats for a Project is lengthened, each time it is
@@ -1442,12 +1522,11 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   edge's Child records (see "Child records") are the only state read back.
 - A handed Child's `waiting` is taken in and limits its Project's Model account
   as any wait does; the reset it reported is not handed, so it shows none.
-- A Project's declared Weight, Cap, Model account, Awake windows (the host's
-  or a Project's) and idle ceiling are checked at build and carried in the
-  description and the reader. The core honours a Weight, a Cap and an idle
-  ceiling, but the edge still gives every Project a Weight of 1, no Cap and no
-  idle ceiling of its own, and has no Awake window to give. It does give the
-  core each Project's Model account.
+- A Project's declared Weight, Cap and idle ceiling are checked at build and
+  carried in the description and the reader. The core honours them, but the
+  edge still gives every Project a Weight of 1, no Cap and no idle ceiling of
+  its own. It does give the core each Project's Model account and Awake window,
+  and the host's window and zone.
 - Nothing damps the share across Projects: it follows running Children at
   once.
 - A credentials-Held Project and a probe that would not spawn are asked again
@@ -1489,7 +1568,7 @@ katabatic.lib.mkConfiguration {
 | `projects.<name>.cap`    | The most Children the Project may have running at once, however free the Pool is. A positive integer, optional, default `null`, which is no Cap. Declared and carried only. |
 | `projects.<name>.modelAccount` | A label naming the Model account the Project draws on; it is not a credential and holds none. A non-empty string, optional, default `null`, which is the host's one Model account. Declared and carried only. |
 | `projects.<name>.probe.idleCeiling` | A ceiling for this Project's probe interval while it stays idle, in seconds, replacing the host's `probe.idleCeiling` for this Project. A positive integer, optional, default `null`, which uses the host's. It may only lengthen the host's: a shorter one fails the build (see below). It is the only `probe` option a Project entry has. A disabled Project's is not checked. Declared and carried only. |
-| `projects.<name>.awakeWindow` | The spans of the week in which Katabatic acts for this Project, inside the host's `awakeWindow`: a Project is awake only inside both. A list of spans (see `awakeWindow`), default `[]`, which narrows nothing. Needs the host's `timeZone`. Declared and carried only. |
+| `projects.<name>.awakeWindow` | The spans of the week in which Katabatic acts for this Project, inside the host's `awakeWindow`: a Project is awake only inside both. A list of spans (see `awakeWindow`), default `[]`, which narrows nothing. Needs the host's `timeZone`. A Project outside either window is asleep (see Asleep Projects). |
 
 | `probe.baseInterval`     | The base interval between probes of a Project's Demand, in seconds. A positive integer, default 60 (1 minute). |
 | `probe.idleCeiling`      | The ceiling the probe interval grows to while a Project stays idle, in seconds. A positive integer, default 600 (10 minutes). |
@@ -1507,8 +1586,8 @@ katabatic.lib.mkConfiguration {
 | `eventsRemoval.enable`   | Whether Katabatic removes old Events files. A bool, default `false`. |
 | `eventsRemoval.days`     | How old an Events file must be before it is removed, in days. A positive integer, default 120. |
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
-| `awakeWindow`            | The spans of the week in which Katabatic acts for any Project; it is awake only inside them. A list of spans, default `[]`, which is always awake. A span is `{ start, end, days }`. `start` and `end` are a time of day as `HH:MM`, `00:00` to `23:59` with two digits for each part, in the host's `timeZone`; an `end` earlier than `start` means the span crosses midnight into the next day, and an `end` equal to `start` means it lasts a whole 24 hours. `days` is a non-empty list drawn from `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`, the days the span starts on (a span that crosses midnight ends on the day after; a day listed twice counts once), and defaults to `null`, which is every day. A malformed time of day, a day that is not one of those, or an empty `days` fails the evaluation naming the option. Declared and carried only. |
-| `timeZone`               | The one time zone, as an IANA name such as `Europe/London`, in which every Awake window is read. Optional, default `null`, and shaped like an IANA name: letters, digits, `_`, `+` and `-`, with components separated by `/`, so a path such as `../x` fails naming `timeZone`. Required once `awakeWindow` is declared on the host or on an enabled Project; the name is not checked against the time zone database. |
+| `awakeWindow`            | The spans of the week in which Katabatic acts for any Project; it is awake only inside them. A list of spans, default `[]`, which is always awake. A span is `{ start, end, days }`. `start` and `end` are a time of day as `HH:MM`, `00:00` to `23:59` with two digits for each part, in the host's `timeZone`; an `end` earlier than `start` means the span crosses midnight into the next day, and an `end` equal to `start` means it lasts a whole 24 hours. `days` is a non-empty list drawn from `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`, the days the span starts on (a span that crosses midnight ends on the day after; a day listed twice counts once), and defaults to `null`, which is every day. A malformed time of day, a day that is not one of those, or an empty `days` fails the evaluation naming the option. Every Project is asleep outside it: nothing is started, probed, swept or built for it, though Children already running finish (see Asleep Projects). An empty list is always awake. A span is read against the local wall clock in `timeZone`, so a daylight-saving change shifts it in elapsed time, not in clock time. |
+| `timeZone`               | The one time zone, as an IANA name such as `Europe/London`, in which every Awake window is read. Optional, default `null`, and shaped like an IANA name: letters, digits, `_`, `+` and `-`, with components separated by `/`, so a path such as `../x` fails naming `timeZone`. Required once `awakeWindow` is declared on the host or on an enabled Project; the name is not checked against the time zone database when the Configuration is evaluated, but the build puts the zone's TZif file from nixpkgs' `tzdata` in its description (`host.timeZoneFile`), so a name tzdata has no file for builds and is refused at the program's start and by `katabatic check` (see Running a build). |
 | `appliedBuild.checkInterval` | The interval at which the running Katabatic checks the Applied-build link (see The Applied build), in seconds. A positive integer, default 2. |
 | `appliedBuild.applyWait` | How long Apply waits for the running Katabatic to become the new build, in seconds. A positive integer, default 300 (5 minutes). |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
@@ -1943,6 +2022,7 @@ the rest of its arguments.
 | `host.checkInterval`                 | the `checkInterval` option, in whole seconds   |
 | `host.awakeWindow`                   | the `awakeWindow` option, a list of `{ start, end, days }` with `start` and `end` as `HH:MM` strings and `days` a list of weekday names or `null`; always present, `[]` when none |
 | `host.timeZone`                      | the `timeZone` option; always present, `null` when unset |
+| `host.timeZoneFile`                  | the path of the TZif file for `timeZone` in nixpkgs' `tzdata`, `<tzdata>/share/zoneinfo/<timeZone>`; absent when `timeZone` is `null`. The file is not known to exist until `tzdata` is built, so the program reports a missing or unreadable one (see Running a build) |
 | `host.appliedBuild.checkInterval`    | the `appliedBuild.checkInterval` option, in whole seconds |
 | `host.appliedBuild.applyWait`        | the `appliedBuild.applyWait` option, in whole seconds |
 | `host.child.*`                       | the `child` options, in whole seconds |
@@ -2040,7 +2120,8 @@ list of `IgnoredSetting { setting, not_run }`), the host timings as plain
 values, the durations as `Duration`s and the Backing off threshold and Box
 build concurrency as counts. It also hands out the host's Awake window
 (`awake_window`, a list of `Span { start, end, days }`) and time zone
-(`time_zone`, an optional string, not checked against any database), and each
+(`time_zone`, an optional string, not checked against any database) and its
+`time_zone_file` (an optional path), and each
 Project's `weight`, `cap` (`None` for no Cap), `model_account` (`None` for the
 host's one Model account), `probe_idle_ceiling` (an optional `Duration`) and
 `awake_window`. A `Span`'s `start` and `end` are a `TimeOfDay { hour, minute }`
@@ -2091,6 +2172,12 @@ program skips a leading `--description <path>` before these three forms.
   root is made absolute when the program starts, so the location does not
   depend on the working directory. A state root that cannot be made absolute
   stops the program with a `katabatic: ...` line and exit code 1.
+- Before the lock, it reads the TZif file the description names as
+  `host.timeZoneFile` into the core's zone, and uses UTC when it names none.
+  A file that cannot be read or is not a TZif file of version 2 or later
+  stops the start with `katabatic: cannot read the time zone file <path>:
+  <reason>`, exit code 1, and nothing taken or written. The host's
+  `awakeWindow` and each Project's reach the core as given.
 - A failed write is reported on stderr as `katabatic: cannot write the Events
   file: ...` or `katabatic: cannot write to stdout: ...`, once until that
   target next takes a line, and the program goes on. A line the file took only
@@ -2134,6 +2221,8 @@ program skips a leading `--description <path>` before these three forms.
 | `held` | `project`, `cause` (`box`) | a Project is Held for its Box; internal until the Published surfaces spec |
 | `model-account-limited` | `account`? | a Child began Waiting out a limit of this Model account, which had none waiting before; `account` is the name the description gives, absent for the host's own; every Project on it is Held, and the status lists the cause `model-account` |
 | `model-account-released` | `account`? | the last Child waiting out a limit of this Model account stopped waiting or ended; its Projects are no longer Held for it |
+| `project-asleep` | `project` | a Project left its window or the host's, or was enabled outside them, and starts nothing until `project-awake`; its running Children go on. It is not a Hold, and the status shows `asleep` |
+| `project-awake` | `project` | a Project asleep is inside its window and the host's again; its first probe is placed within one base interval and a sweep is asked for at once |
 | `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`, `box`), `issues`?, `output`? | a Hold ended; `issues` is sent for a Foreign claim only, `output` for a Box only |
 | `box-built` | `project`, `result` (`passed`, `failed`, `timed-out`), `output` | a Box build ended, or could not be started (`failed`, empty `output`); internal until the Published surfaces spec |
 | `foreign-claims-changed` | `project`, `issues` | the Foreign claims changed while the Project stays Held for them |
@@ -2286,16 +2375,17 @@ made absolute when the program starts, as for the Events file.
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`, `waiting` (`null`, or `{reset}` while the Child waits out a limit, `reset` being the time it reported, as reported and unchecked, or `null` when it reported none); sorted by `child` |
 | `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
-| `projects[]` | `name`, `enabled`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
+| `projects[]` | `name`, `enabled`, `asleep`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
-  `enabled: false`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `lastSweep: null`, `backingOff: null`, `running: 0`,
+  `enabled: false`, `asleep: false`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `lastSweep: null`, `backingOff: null`, `running: 0`,
   `demand: {}` and a `null` `pin` and `spindriftVersion`. A directory under
   `<state root>/projects/` that matches no Project is not listed.
 - `held` lists the Holds in the core's order, each in the shape of the `held`
   event's cause and fields: `credentials` with `need` and `files` (names and
   paths only), `foreign-claim` with `issues`, `history` and `stampedAt`?,
   `box` with no other field.
+- `asleep` is true while an enabled Project is outside its Awake window or the host's (see Asleep Projects); it is false for a disabled Project. It is not a Hold, so `held` does not list it, and a Project enabled while asleep with no Box built yet still lists `box` until it wakes and its build passes.
 - `running` is the number of the Project's live Children.
 - `olderBuildChildren` lists `{child, slot, build}`, by slot, for each of the
   Project's Children, live (one that crossed a Handoff included) or
@@ -2795,7 +2885,10 @@ every Child record under `<dir>/children/`, whether or not a Katabatic is
 running, so records left by a death are read too. It takes no lock, starts no
 launcher, touches no Issue Tracker and writes nothing, not even the State root.
 It exits 0 printing nothing, or 1 with one `katabatic: ...` line per problem:
-the description's error as above, then
+the description's error as above, then `katabatic: cannot read the time zone
+file <path>: <reason>` when the description names a `host.timeZoneFile` that
+cannot be read as a TZif file (the words the start stops on), so Apply
+refuses such a build, then
 `katabatic: cannot list the Child records in <dir>/children: <error>` when that
 directory exists but cannot be listed, or for each record it cannot read
 
@@ -2823,7 +2916,8 @@ it only asks who holds it.
   how long ago, the Pool with each Slot and the starting turn, and each
   Project. A leftover's Slot row reads `Child 3 (leftover, issue 17, asked to
   stop)`, and each Child of an older build adds a row under its Project,
-  `Older build: Child 3 in Slot 2, <build>`.
+  `Older build: Child 3 in Slot 2, <build>`. A Project asleep has the word
+  `asleep` on its row beside `disabled`, `held` and the rest.
 - `--json` is a Published surface: one pretty-printed document,
   `{"schema": 1, "running": bool, "ageSeconds": int, "status": <document>}`.
   `schema` is this form's own integer marker, currently `1`, independent of
@@ -3025,7 +3119,7 @@ happened after a crash.
   connection beyond that is answered `503`.
 - `/` shows the Pool and each Slot with its Project and Child (kind and
   issue). `/projects` shows one row per Project with the facts the status file
-  holds: whether it is enabled, the causes it is Held for, probe and sweep state,
+  holds: whether it is enabled (`enabled, asleep` while asleep), the causes it is Held for, probe and sweep state,
   Backing off, running Children, Children of an older build, Demand, External
   blockers, `heldOnRoute`, `pin` and `spindriftVersion`. `/events` shows the recent
   history, newest first, at most 200 lines, from
