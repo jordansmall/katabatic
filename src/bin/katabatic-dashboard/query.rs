@@ -14,9 +14,26 @@ impl<'a> Query<'a> {
     }
 
     /// Every segment as received, in order.
-    #[allow(dead_code)]
     pub fn segments(&self) -> &[&'a str] {
         &self.segments
+    }
+
+    /// The query for a link to this page with `name` set to `value`, or dropped for `None`:
+    /// every other segment as received, in order (malformed ones too), then `name=value`.
+    /// `?` leads unless nothing remains. The result is raw, not yet HTML-escaped.
+    pub fn with(&self, name: &str, value: Option<&str>) -> String {
+        let kept = self
+            .segments()
+            .iter()
+            .copied()
+            .filter(|segment| segment.split('=').next() != Some(name));
+        let added = value.map(|value| format!("{name}={value}"));
+        let joined: Vec<String> = kept.map(str::to_owned).chain(added).collect();
+        if joined.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", joined.join("&"))
+        }
     }
 
     /// The raw values of `name`, in order; segments without `=` or with an empty name never match.
@@ -47,6 +64,33 @@ impl Theme {
             Some("light") => Theme::Light,
             Some("dark") => Theme::Dark,
             _ => Theme::Auto,
+        }
+    }
+
+    /// The step the header switch offers: Auto, Light, Dark, and round again.
+    pub fn next(self) -> Self {
+        match self {
+            Theme::Auto => Theme::Light,
+            Theme::Light => Theme::Dark,
+            Theme::Dark => Theme::Auto,
+        }
+    }
+
+    /// The `theme` value that selects this setting; Auto is the absence of one.
+    pub fn value(self) -> Option<&'static str> {
+        match self {
+            Theme::Auto => None,
+            Theme::Light => Some("light"),
+            Theme::Dark => Some("dark"),
+        }
+    }
+
+    /// The label the header switch shows for this setting.
+    pub fn name(self) -> &'static str {
+        match self {
+            Theme::Auto => "Auto",
+            Theme::Light => "Light",
+            Theme::Dark => "Dark",
         }
     }
 }
@@ -92,5 +136,32 @@ mod tests {
     fn the_first_usable_occurrence_is_the_first_with_a_value() {
         assert_eq!(theme("theme&theme=dark"), Theme::Dark);
         assert_eq!(theme("theme=blue&theme=dark"), Theme::Auto);
+    }
+
+    #[test]
+    fn with_keeps_the_other_segments_as_received_and_rewrites_the_named_one() {
+        let query = Query::parse("a=1&theme=dark&%zz&theme&=x&b");
+        assert_eq!(query.with("theme", None), "?a=1&%zz&=x&b");
+        assert_eq!(
+            query.with("theme", Some("light")),
+            "?a=1&%zz&=x&b&theme=light"
+        );
+        assert_eq!(Query::parse("theme=dark").with("theme", None), "");
+        assert_eq!(Query::parse("").with("theme", Some("dark")), "?theme=dark");
+    }
+
+    #[test]
+    fn the_theme_steps_cycle_through_the_three_settings() {
+        let steps: Vec<_> = [Theme::Auto, Theme::Light, Theme::Dark]
+            .map(|theme| (theme.name(), theme.next().value()))
+            .into();
+        assert_eq!(
+            steps,
+            [
+                ("Auto", Some("light")),
+                ("Light", Some("dark")),
+                ("Dark", None)
+            ]
+        );
     }
 }

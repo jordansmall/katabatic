@@ -13,7 +13,7 @@ use crate::status::{self, Project, Reading, Status};
 /// `query` is the raw text after `?`; only `/` reads it.
 pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) -> Response {
     match path {
-        "/" => root(state_root, Theme::from_query(&Query::parse(query))),
+        "/" => root(state_root, &Query::parse(query)),
         "/projects" => Response::html(
             200,
             page("Projects", &from_status(state_root, render_projects)),
@@ -45,15 +45,20 @@ fn child_page(state_root: &Path, path: &str) -> Option<Response> {
 }
 
 /// The Ledger, with the status file's age in the header; when the file cannot be shown, only why.
-fn root(state_root: &Path, theme: Theme) -> Response {
+fn root(state_root: &Path, query: &Query) -> Response {
+    let theme = Theme::from_query(query);
+    let switch = theme_switch(query, theme);
     let html = match shown(status::read(state_root)) {
         Ok(status) => layout(
             "Katabatic",
             theme,
-            &age_paragraph(&age_line(&status)),
+            &format!(
+                "<div>\n{}{switch}</div>\n",
+                age_paragraph(&age_line(&status))
+            ),
             &ledger::render(&status),
         ),
-        Err(explanation) => layout("Katabatic", theme, "", &explanation),
+        Err(explanation) => layout("Katabatic", theme, &switch, &explanation),
     };
     Response::html(200, html)
 }
@@ -172,6 +177,7 @@ header { display: flex; justify-content: space-between; align-items: baseline;
   margin-bottom: 3rem; color: var(--muted); font-size: 0.875rem; }
 header nav a { margin-right: 1.25rem; text-decoration: none; }
 header p { margin: 0; }
+header > div { display: flex; gap: 1.25rem; align-items: baseline; }
 section[aria-label=\"Headline\"] p { margin: 0 0 3rem; font-size: 2.75rem; font-weight: 300;
   letter-spacing: -0.03em; line-height: 1.1; }
 section { margin-bottom: 2.5rem; }
@@ -204,6 +210,16 @@ fn page(title: &str, body: &str) -> String {
 /// `age` is already escaped text.
 fn age_paragraph(age: &str) -> String {
     format!("<p aria-label=\"Status age\">{age}</p>\n")
+}
+
+/// A plain link to the next theme step.
+fn theme_switch(query: &Query, theme: Theme) -> String {
+    let href = format!("/{}", query.with("theme", theme.next().value()));
+    format!(
+        "<p aria-label=\"Theme\"><a href=\"{}\">Theme: {}</a></p>\n",
+        escape(&href),
+        theme.name()
+    )
 }
 
 fn layout(title: &str, theme: Theme, under_nav: &str, body: &str) -> String {

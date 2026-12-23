@@ -2949,3 +2949,90 @@ fn other_pages_ignore_the_theme() {
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(!response.contains("<html data-theme"), "{response}");
 }
+
+/// The `(href, text)` of the link inside the header's `Theme` element, the href as written in the HTML.
+fn theme_switch(page: &str) -> (String, String) {
+    let open = "<p aria-label=\"Theme\">";
+    let start = page
+        .find(open)
+        .unwrap_or_else(|| panic!("no Theme switch in {page}"))
+        + open.len();
+    let element = &page[start..start + page[start..].find("</p>").unwrap()];
+    let href = element.split_once("href=\"").unwrap().1;
+    let href = href.split_once('"').unwrap().0.to_string();
+    (href, visible_text(element))
+}
+
+#[test]
+fn the_header_switch_names_auto_and_links_to_light() {
+    let page = ledger_page_at("/");
+    assert_eq!(
+        theme_switch(&page),
+        ("/?theme=light".to_string(), "Theme: Auto".to_string()),
+        "{page}"
+    );
+}
+
+#[test]
+fn the_header_switch_names_light_and_links_to_dark() {
+    let page = ledger_page_at("/?theme=light");
+    assert_eq!(
+        theme_switch(&page),
+        ("/?theme=dark".to_string(), "Theme: Light".to_string()),
+        "{page}"
+    );
+}
+
+#[test]
+fn the_header_switch_names_dark_and_links_to_the_plain_page() {
+    let page = ledger_page_at("/?theme=dark");
+    assert_eq!(
+        theme_switch(&page),
+        ("/".to_string(), "Theme: Dark".to_string()),
+        "{page}"
+    );
+}
+
+#[test]
+fn the_header_switch_keeps_the_other_parameters_in_order() {
+    let page = ledger_page_at("/?a=1&theme=dark&b");
+    assert_eq!(theme_switch(&page).0, "/?a=1&amp;b", "{page}");
+    let page = ledger_page_at("/?a=1");
+    assert_eq!(theme_switch(&page).0, "/?a=1&amp;theme=light", "{page}");
+    let page = ledger_page_at("/?x&theme=light&%zz&=x&theme=dark");
+    assert_eq!(
+        theme_switch(&page).0,
+        "/?x&amp;%zz&amp;=x&amp;theme=dark",
+        "{page}"
+    );
+}
+
+#[test]
+fn the_header_switch_escapes_the_parameters_it_echoes() {
+    let page = ledger_page_at("/?q=\"><b>&x='&y=%22%3E");
+    let (href, _) = theme_switch(&page);
+    assert_eq!(
+        href, "/?q=&quot;&gt;&lt;b&gt;&amp;x=&#39;&amp;y=%22%3E&amp;theme=light",
+        "{page}"
+    );
+    assert!(!page.contains("<b>"), "{page}");
+}
+
+#[test]
+fn the_explanation_page_has_the_switch_and_other_pages_do_not() {
+    let root = scratch("theme-switch-absent");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/?theme=light");
+    let page = body_of(&response);
+    assert_eq!(
+        theme_switch(page),
+        ("/?theme=dark".to_string(), "Theme: Light".to_string()),
+        "{page}"
+    );
+    assert!(
+        visible_text(page).contains("Katabatic Projects Events"),
+        "{page}"
+    );
+    let projects = dashboard.get("/projects");
+    assert!(!projects.contains("aria-label=\"Theme\""), "{projects}");
+}
