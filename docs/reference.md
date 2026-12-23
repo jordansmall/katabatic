@@ -3248,13 +3248,25 @@ happened after a crash.
   log, read from at most the last 4 KiB of the file and escaped; a Child with
   no Child log yet, or one that cannot be read or is blank, has none. When no
   Slot is busy it says `Nothing is running.`
-  Each Project keeps one of eight colours, chosen from its name alone. The
-  page follows the system's light or dark setting unless the query says
-  `theme=light` or `theme=dark`, which pins that theme; any other value, or
-  none, follows the system. The header's switch cycles Auto, Light, Dark as
-  plain links that keep the page's other query parameters. Unknown or
-  malformed query parameters on `/` are ignored. When the status file
-  cannot be shown, its explanation replaces all of these but History.
+  Below that, Last 24 hours shows 48 half-hour bars: the 47 most recent whole
+  UTC half hours and the current one, measured over the time so far. Each
+  bar is stacked by Project in its colour. A Project's value in a bar is the
+  time its Children held Slots within the half hour divided by its length; a
+  Child counts from its `child-started` to what ends it, or to the request
+  while it is still running. Heights are against the Pool size, or against
+  the busiest half hour when the status file cannot be shown or that half
+  hour is busier than the Pool. A half hour ending before the oldest Events
+  line reads `no data` and is left out of the summary, which gives the
+  busiest half hour and the mean busy Slots, to one decimal. Hovering a bar
+  shows its UTC time range and its average, and each Project's. Each Project
+  keeps one of eight colours, chosen from its name alone. The page follows
+  the system's light or dark setting unless the query says `theme=light` or
+  `theme=dark`, which pins that theme; any other value, or none, follows the
+  system. The header's switch cycles Auto, Light, Dark as plain links that
+  keep the page's other query parameters. Unknown or malformed query
+  parameters on `/` are ignored. When the status file cannot be shown, its
+  explanation replaces the headline, Slots, Projects and Running; Last 24
+  hours and History still show.
   History, below them, lists the Children that have finished, read from the
   Events files: newest end first, at most 200, grouped under Today, Yesterday
   and then the weekday with day and month, in UTC. Each row gives the end time
