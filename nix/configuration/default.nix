@@ -62,6 +62,31 @@ let
       if own != null then own else evaluated.config.runtime
     ) (lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames)
   );
+  # `rancher` has no package default (the client must match the Rancher Desktop
+  # VM the operator installed), so an enabled Project on it needs the location
+  # set. Read from the options only, so no Consumer flake is forced.
+  rancherWithoutProgram =
+    let
+      onRancher = lib.findFirst (
+        n:
+        let
+          own = evaluated.config.projects.${n}.runtime;
+        in
+        (if own != null then own else evaluated.config.runtime) == "rancher"
+      ) null (lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames);
+    in
+    # The program is read only once a Project runs on rancher.
+    if onRancher != null && evaluated.config.runtimes.rancher.program == null then onRancher else null;
+  rancherMissing =
+    let
+      n = rancherWithoutProgram;
+    in
+    throw "Project '${n}' cannot be built: ${
+      if evaluated.config.projects.${n}.runtime != null then
+        "projects.${n}.runtime is 'rancher'"
+      else
+        "its Runtime is 'rancher' (the host's `runtime`, as the Project names none)"
+    }, and runtimes.rancher.program is not set. Katabatic has no default nerdctl, because the client must match the Rancher Desktop VM you installed. Ways through: set runtimes.rancher.program to the absolute location of Rancher Desktop's nerdctl (such as /home/<you>/.rd/bin/nerdctl), give the Project another Runtime, or disable the Project.";
   # Katabatic declares Runtime programs only for bwrap (`runtimes.bwrap`), and
   # bubblewrap and passt do not evaluate on Darwin. So on Darwin no enabled
   # Project can be built, whatever its Runtime, and this fails before a
@@ -110,14 +135,17 @@ let
             [ evaluated.config.runtimes.bwrap.program ] ++ evaluated.config.runtimes.bwrap.helperPrograms
           )
         ))
-        # Only for a Runtime an enabled Project runs on; bwrap's are above.
+        # Only for a Runtime an enabled Project runs on; bwrap's are above. A null
+        # is rancher's unset location, which the throw below reports.
         (map (p: if builtins.isString p then p else p.drvPath) (
-          lib.concatMap (
-            rt:
-            lib.optionals (rt != "bwrap") (
-              [ evaluated.config.runtimes.${rt}.program ] ++ evaluated.config.runtimes.${rt}.helperPrograms
-            )
-          ) usedRuntimes
+          lib.filter (p: p != null) (
+            lib.concatMap (
+              rt:
+              lib.optionals (rt != "bwrap") (
+                [ evaluated.config.runtimes.${rt}.program ] ++ evaluated.config.runtimes.${rt}.helperPrograms
+              )
+            ) usedRuntimes
+          )
         ))
         evaluated.config.probe
         evaluated.config.backingOff
@@ -159,7 +187,12 @@ let
         else if evaluated.config.timeZone == null && projectWindowWithoutZone != null then
           throw "Project '${projectWindowWithoutZone}' cannot be built: projects.${projectWindowWithoutZone}.awakeWindow is declared but timeZone is not, so the window would be read in a zone you did not choose. Ways through: set timeZone to a time zone name such as \"Europe/London\", remove projects.${projectWindowWithoutZone}.awakeWindow, or disable the Project."
         else
-          builtins.seq darwinCheck (builtins.deepSeq projectNames evaluated.config)
+          builtins.seq darwinCheck (
+            if rancherWithoutProgram != null then
+              rancherMissing
+            else
+              builtins.deepSeq projectNames evaluated.config
+          )
       )
   );
 
@@ -259,13 +292,15 @@ let
     '';
   # Executables, not directories.
   programPath = name: pkg: "${programDir name pkg}/bin/${name}";
-  # spindrift runs `bwrap` by bare name and a Box build runs `nix`, whatever
+  # spindrift runs each Runtime's program by the bare name here (rancher's is
+  # `nerdctl`, not `rancher`) and a Box build runs `nix`, whatever
   # the declared packages call their main programs; a helper is reached by
   # its own main program's name.
   runtimeProgramNames = {
     bwrap = "bwrap";
     podman = "podman";
     docker = "docker";
+    rancher = "nerdctl";
   };
   # Podman, docker and rancher options are read only for a Project that runs on
   # that Runtime; bwrap's are always checked, by the deepSeq above.

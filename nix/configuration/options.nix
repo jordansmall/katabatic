@@ -266,73 +266,103 @@ in
       description = "The Box runtime every Project's harness is built for, unless its entry names its own.";
     };
 
-    runtimes.bwrap = {
-      program = lib.mkOption {
-        type = programOrLocation;
-        default = katabaticPkgs.bubblewrap;
-        defaultText = lib.literalExpression "pkgs.bubblewrap";
-        description = "The package whose main program is the `bwrap` every launcher runs, or the absolute location of a `bwrap` on the host as a string. A location is not checked when the Configuration is built.";
+    runtimes = {
+      bwrap = {
+        program = lib.mkOption {
+          type = programOrLocation;
+          default = katabaticPkgs.bubblewrap;
+          defaultText = lib.literalExpression "pkgs.bubblewrap";
+          description = "The package whose main program is the `bwrap` every launcher runs, or the absolute location of a `bwrap` on the host as a string. A location is not checked when the Configuration is built.";
+        };
+        helperPrograms = lib.mkOption {
+          type = lib.types.listOf programOrLocation;
+          # The launcher's pasta runs `sh` by bare name, and a Katabatic search
+          # path holds no shell. spindrift also runs pasta by that name, which
+          # passt's own main program (`passt`) is not.
+          default = [
+            (withMainProgram "pasta" katabaticPkgs.passt)
+            (withMainProgram "sh" (
+              katabaticPkgs.runCommand "katabatic-sh" { } ''
+                mkdir -p $out/bin
+                ln -s ${katabaticPkgs.dash}/bin/dash $out/bin/sh
+              ''
+            ))
+          ];
+          defaultText = lib.literalExpression "[ pasta (from pkgs.passt) sh (from pkgs.dash) ]";
+          description = ''
+            The packages whose main programs a launcher's `bwrap` needs by bare
+            name, in search-path order. An entry may instead be the absolute
+            location of a program on the host as a string, reached by its last
+            component. A declared list replaces the default.
+          '';
+        };
       };
-      helperPrograms = lib.mkOption {
-        type = lib.types.listOf programOrLocation;
-        # The launcher's pasta runs `sh` by bare name, and a Katabatic search
-        # path holds no shell. spindrift also runs pasta by that name, which
-        # passt's own main program (`passt`) is not.
-        default = [
-          (withMainProgram "pasta" katabaticPkgs.passt)
-          (withMainProgram "sh" (
-            katabaticPkgs.runCommand "katabatic-sh" { } ''
-              mkdir -p $out/bin
-              ln -s ${katabaticPkgs.dash}/bin/dash $out/bin/sh
-            ''
-          ))
-        ];
-        defaultText = lib.literalExpression "[ pasta (from pkgs.passt) sh (from pkgs.dash) ]";
-        description = ''
-          The packages whose main programs a launcher's `bwrap` needs by bare
-          name, in search-path order. An entry may instead be the absolute
-          location of a program on the host as a string, reached by its last
-          component. A declared list replaces the default.
-        '';
-      };
-    };
 
-    runtimes.podman = {
-      program = lib.mkOption {
-        type = programOrLocation;
-        default = katabaticPkgs.podman;
-        defaultText = lib.literalExpression "pkgs.podman";
-        description = "The package whose main program is the `podman` every launcher runs, or the absolute location of a `podman` on the host as a string. A location is not checked when the Configuration is built.";
+      podman = {
+        program = lib.mkOption {
+          type = programOrLocation;
+          default = katabaticPkgs.podman;
+          defaultText = lib.literalExpression "pkgs.podman";
+          description = "The package whose main program is the `podman` every launcher runs, or the absolute location of a `podman` on the host as a string. A location is not checked when the Configuration is built.";
+        };
+        helperPrograms = lib.mkOption {
+          type = lib.types.listOf programOrLocation;
+          default = [ ];
+          description = ''
+            The packages whose main programs a launcher's `podman` needs by bare
+            name, in search-path order. An entry may instead be the absolute
+            location of a program on the host as a string, reached by its last
+            component. A declared list replaces the default.
+          '';
+        };
       };
-      helperPrograms = lib.mkOption {
-        type = lib.types.listOf programOrLocation;
-        default = [ ];
-        description = ''
-          The packages whose main programs a launcher's `podman` needs by bare
-          name, in search-path order. An entry may instead be the absolute
-          location of a program on the host as a string, reached by its last
-          component. A declared list replaces the default.
-        '';
-      };
-    };
 
-    runtimes.docker = {
-      program = lib.mkOption {
-        type = programOrLocation;
-        # `pkgs.docker` is the daemon bundle; the client's main program is `docker`.
-        default = katabaticPkgs.docker-client;
-        defaultText = lib.literalExpression "pkgs.docker-client";
-        description = "The package whose main program is the `docker` every launcher runs, or the absolute location of a `docker` on the host as a string. A location is not checked when the Configuration is built.";
+      docker = {
+        program = lib.mkOption {
+          type = programOrLocation;
+          # `pkgs.docker` is the daemon bundle; the client's main program is `docker`.
+          default = katabaticPkgs.docker-client;
+          defaultText = lib.literalExpression "pkgs.docker-client";
+          description = "The package whose main program is the `docker` every launcher runs, or the absolute location of a `docker` on the host as a string. A location is not checked when the Configuration is built.";
+        };
+        helperPrograms = lib.mkOption {
+          type = lib.types.listOf programOrLocation;
+          default = [ ];
+          description = ''
+            The packages whose main programs a launcher's `docker` needs by bare
+            name, in search-path order. An entry may instead be the absolute
+            location of a program on the host as a string, reached by its last
+            component. A declared list replaces the default.
+          '';
+        };
       };
-      helperPrograms = lib.mkOption {
-        type = lib.types.listOf programOrLocation;
-        default = [ ];
-        description = ''
-          The packages whose main programs a launcher's `docker` needs by bare
-          name, in search-path order. An entry may instead be the absolute
-          location of a program on the host as a string, reached by its last
-          component. A declared list replaces the default.
-        '';
+
+      rancher = {
+        program = lib.mkOption {
+          type = lib.types.nullOr programOrLocation;
+          default = null;
+          example = "/home/operator/.rd/bin/nerdctl";
+          description = ''
+            The package whose main program is the `nerdctl` every launcher runs,
+            or the absolute location of a `nerdctl` on the host as a string.
+            Required for a Project that runs on the `rancher` Runtime, and read
+            only then. It has no default because the client must match the
+            Rancher Desktop VM the operator installed, and Katabatic cannot
+            know which; point it at the `nerdctl` Rancher Desktop installed,
+            such as the one under `~/.rd/bin` (written out in full). A location
+            is not checked when the Configuration is built.
+          '';
+        };
+        helperPrograms = lib.mkOption {
+          type = lib.types.listOf programOrLocation;
+          default = [ ];
+          description = ''
+            The packages whose main programs a launcher's `nerdctl` needs by
+            bare name, in search-path order. An entry may instead be the
+            absolute location of a program on the host as a string, reached by
+            its last component. A declared list replaces the default.
+          '';
+        };
       };
     };
 
