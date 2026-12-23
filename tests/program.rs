@@ -434,6 +434,10 @@ struct Build {
     /// untraced and its dispatch Children claim and wait, whatever the first Project is built to
     /// do; `second_work_demand` and `second_dispatch` override that.
     second_project: Option<&'static str>,
+    /// The first Project's description says it requires cgroup delegation.
+    requires_delegation: bool,
+    /// The second Project's Runtime check run, in place of one that passes.
+    second_doctor: Option<serde_json::Value>,
     /// How many ready work issues the second Project's probes report, in place of one.
     second_work_demand: u64,
     /// The second Project's Children run with this environment, in place of claiming and waiting
@@ -556,6 +560,8 @@ impl Default for Build {
             revision: None,
             stdout_closed: false,
             second_project: None,
+            requires_delegation: false,
+            second_doctor: None,
             second_work_demand: 1,
             second_dispatch: None,
             second_shares_scope: false,
@@ -809,7 +815,11 @@ impl Build {
                 "runs": {
                     "demand": [second_probe],
                     "dispatch": [second_dispatch],
-                    "doctor": [passing_check()],
+                    "doctor": [if self.second_project == Some(name) {
+                        self.second_doctor.as_ref().map_or_else(passing_check, at_root)
+                    } else {
+                        passing_check()
+                    }],
                 },
             });
             fs::write(
@@ -893,6 +903,7 @@ impl Build {
                 "pin": "0123456789abcdef0123456789abcdef01234567",
                 "probeIdleCeiling": null,
                 "programLocations": {},
+                "requiresCgroupDelegation": self.requires_delegation,
                 "runtime": "bwrap",
                 "runtimeProgram": program,
                 "settings": {},
@@ -921,6 +932,7 @@ impl Build {
             second["helperPrograms"] = json!([launcher]);
             second["runtimeProgram"] = json!(launcher);
             second["modelAccount"] = json!(acct);
+            second["requiresCgroupDelegation"] = json!(false);
             description["projects"][name] = second;
         }
         if self.first_asleep {
@@ -8202,4 +8214,110 @@ fn a_program_asked_to_stop_waits_for_a_runtime_check_still_running() {
     let log = run.log();
     assert_eq!(started(&log).count(), 0, "{log:?}");
     assert_eq!(count(&log, "start build"), 0, "{log:?}");
+}
+
+/// The command line a run of the stand-in as a Runtime check was given, from its record.
+fn doctor_args(run: &Run, record: &str) -> Vec<String> {
+    let record: Value = serde_json::from_slice(&fs::read(run.root.join(record)).unwrap()).unwrap();
+    serde_json::from_value(record["args"].clone()).unwrap()
+}
+
+#[test]
+fn the_runtime_check_asks_for_cgroup_delegation_only_for_the_project_that_requires_it() {
+    let mut run = Build {
+        pool: 4,
+        second_project: Some("other"),
+        requires_delegation: true,
+        doctor_runs: Some(json!([{
+            "STAND_IN_STDOUT": format!("{PASSING_CHECK}\n"),
+            "STAND_IN_RECORD": "@ROOT@/demo-doctor.json",
+        }])),
+        second_doctor: Some(json!({
+            "STAND_IN_STDOUT": format!("{PASSING_CHECK}\n"),
+            "STAND_IN_RECORD": "@ROOT@/other-doctor.json",
+        })),
+        ..Build::default()
+    }
+    .start("runtime-delegation");
+
+    run.wait_for("the first Project's Runtime check", |log| {
+        count(log, "start doctor") == 1
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log_of("other-log"), "start doctor") < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the other Project was not checked"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let demo = doctor_args(&run, "demo-doctor.json");
+    let other = doctor_args(&run, "other-doctor.json");
+    assert!(
+        demo.contains(&"--require-cgroup-delegation".to_string()),
+        "{demo:?}"
+    );
+    assert!(
+        !other.contains(&"--require-cgroup-delegation".to_string()),
+        "{other:?}"
+    );
+
+    run.release();
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+}
+
+#[test]
+fn a_project_that_requires_cgroup_delegation_is_held_with_the_failing_rows_output_while_the_other_is_built_and_started()
+ {
+    let failing = r#"{"v":1,"pass":false,"rows":[{"name":"cgroup delegation","outcome":"fail","output":"no cgroup v2 subtree delegated to this user","remedy":"enable Delegate=yes"}]}"#;
+    let mut run = Build {
+        pool: 4,
+        second_project: Some("other"),
+        requires_delegation: true,
+        doctor_runs: Some(json!([{
+            "STAND_IN_STDOUT": format!("{failing}\n"),
+            "STAND_IN_EXIT": "1",
+            "STAND_IN_RECORD": "@ROOT@/demo-doctor.json",
+        }])),
+        ..Build::default()
+    }
+    .start("runtime-delegation-held");
+
+    let held = run.wait_for_event_where("held", |e| e["cause"] == "runtime");
+    assert_eq!(held[0]["project"], "demo", "{held:?}");
+    let reason = held[0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("no cgroup v2 subtree delegated to this user"),
+        "{reason}"
+    );
+    assert!(reason.contains("enable Delegate=yes"), "{reason}");
+    let demo = doctor_args(&run, "demo-doctor.json");
+    assert!(
+        demo.contains(&"--require-cgroup-delegation".to_string()),
+        "{demo:?}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log_of("other-log"), "start dispatch") < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the other Project did not start a Child: {:?}",
+            run.log_of("other-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let other_held: Vec<Value> = run
+        .events_named("held")
+        .into_iter()
+        .filter(|e| e["project"] == "other" && e["cause"] == "runtime")
+        .collect();
+    assert!(other_held.is_empty(), "{other_held:?}");
+    let log = run.log();
+    assert_eq!(verbs(&log), ["doctor"], "{log:?}");
+
+    run.release();
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
 }
