@@ -2541,10 +2541,11 @@ impl Edge {
 }
 
 fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Event {
-    let (project, slot, child, issue) = (
+    let (project, slot, child, child_log, issue) = (
         record.project.clone(),
         record.slot,
         record.id,
+        record.log.to_string_lossy().into_owned(),
         record.issue.clone(),
     );
     match step {
@@ -2552,18 +2553,21 @@ fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Even
             project,
             slot,
             child,
+            child_log,
             issue,
         },
         Leftover::Asked => events::Event::LeftoverChildAskedToStop {
             project,
             slot,
             child,
+            child_log,
             issue,
         },
         Leftover::Ended => events::Event::LeftoverChildEnded {
             project,
             slot,
             child,
+            child_log,
             issue,
         },
     }

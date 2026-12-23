@@ -134,6 +134,7 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
     },
@@ -142,6 +143,7 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
     },
@@ -151,6 +153,7 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
     },
