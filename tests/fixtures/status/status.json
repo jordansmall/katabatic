@@ -89,6 +89,7 @@
     {
       "name": "demo",
       "enabled": true,
+      "asleep": true,
       "held": [],
       "probeFailed": false,
       "probeIntervalSeconds": 8,
@@ -153,6 +154,7 @@
     {
       "name": "locked",
       "enabled": true,
+      "asleep": false,
       "held": [
         {
           "cause": "credentials",
@@ -210,6 +212,7 @@
     {
       "name": "quiet",
       "enabled": false,
+      "asleep": false,
       "held": [],
       "probeFailed": false,
       "probeIntervalSeconds": null,

@@ -549,6 +549,7 @@ fn sample_status() -> Status {
             ProjectStatus {
                 name: s("demo"),
                 enabled: true,
+                asleep: true,
                 held: Vec::new(),
                 probe_failed: false,
                 probe_interval_seconds: Some(8),
@@ -587,6 +588,7 @@ fn sample_status() -> Status {
             ProjectStatus {
                 name: s("locked"),
                 enabled: true,
+                asleep: false,
                 held: vec![HeldCause::Credentials {
                     need: vec![
                         vec![s("ANTHROPIC_API_KEY")],
@@ -622,6 +624,7 @@ fn sample_status() -> Status {
             ProjectStatus {
                 name: s("quiet"),
                 enabled: false,
+                asleep: false,
                 held: Vec::new(),
                 probe_failed: false,
                 probe_interval_seconds: None,

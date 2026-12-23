@@ -677,10 +677,11 @@ fn expected_cells(project: &serde_json::Value) -> Vec<String> {
         .collect();
     vec![
         project["name"].as_str().unwrap().to_string(),
-        match project["enabled"].as_bool() {
-            Some(true) => "enabled".to_string(),
-            Some(false) => "disabled".to_string(),
-            None => String::new(),
+        match (project["enabled"].as_bool(), project["asleep"].as_bool()) {
+            (Some(true), Some(true)) => "enabled, asleep".to_string(),
+            (Some(true), _) => "enabled".to_string(),
+            (Some(false), _) => "disabled".to_string(),
+            (None, _) => String::new(),
         },
         expected_held(&project["held"]),
         probe,

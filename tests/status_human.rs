@@ -72,7 +72,7 @@ Pool: 3 Slots
   Starting turn: Child 7 since 2026-01-02T03:04:03Z
 
 Projects
-  demo  enabled  3 running
+  demo  enabled  asleep  3 running
     Demand: recover 0, research 2, work 5
     Older build: Child 3 in Slot 2, /nix/store/cccccccccccccccccccccccccccccccc-katabatic-1.4.1
   locked  enabled  0 running  probe failed  failing to sweep
