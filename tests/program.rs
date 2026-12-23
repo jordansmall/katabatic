@@ -4711,7 +4711,9 @@ fn apply_while_a_child_holds_the_starting_turn_says_it_waits_for_the_turn_then_e
 
     fs::write(run.root.join("claim-gate"), "").unwrap();
     let status = apply.wait().unwrap();
-    let rest: Vec<String> = lines.try_iter().collect();
+    // Apply's exit can beat its reader thread's last lines; the channel closes at its EOF.
+    let rest: Vec<String> =
+        std::iter::from_fn(|| lines.recv_timeout(Duration::from_secs(10)).ok()).collect();
 
     assert_eq!(status.code(), Some(0), "{seen:?} {rest:?}");
     assert!(
@@ -7175,6 +7177,8 @@ fn a_fresh_project_is_held_for_its_box_and_its_first_child_starts_after_the_buil
         "{dispatch}"
     );
 
+    // The launcher can record its start before the program writes the event.
+    run.wait_for_event("child-started");
     let order: Vec<(String, String)> = run
         .events()
         .iter()
