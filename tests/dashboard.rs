@@ -911,7 +911,7 @@ fn the_fixture_leftover_shows_its_issue_in_its_slot() {
     );
 }
 
-/// The root page says `sentence` in place of the Ledger: no Headline, Slots or Projects, no age.
+/// The root page says `sentence` in place of the Ledger: no Headline, Slots, Projects or Running, no age.
 fn assert_explained_instead_of_the_ledger(root: &PathBuf, sentence: &str) {
     let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get("/");
@@ -919,7 +919,7 @@ fn assert_explained_instead_of_the_ledger(root: &PathBuf, sentence: &str) {
     let page = body_of(&response);
     let text = visible_text(page);
     assert!(text.contains(sentence), "{page}");
-    for label in ["Headline", "Slots", "Projects"] {
+    for label in ["Headline", "Slots", "Projects", "Running"] {
         assert!(!has_section(page, label), "{label} in {page}");
     }
     assert!(!text.contains("Status written"), "{page}");
@@ -3035,4 +3035,117 @@ fn the_explanation_page_has_the_switch_and_other_pages_do_not() {
     );
     let projects = dashboard.get("/projects");
     assert!(!projects.contains("aria-label=\"Theme\""), "{projects}");
+}
+
+#[test]
+fn running_says_plainly_that_nothing_is_running_when_no_slot_is_busy() {
+    let document = status_document(
+        2,
+        &[("idle", None, None), ("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(section_text(&page, "Running"), "Nothing is running.");
+}
+
+#[test]
+fn running_has_a_card_per_busy_slot_naming_project_issue_kind_and_slot_state() {
+    let document = status_document(
+        3,
+        &[
+            ("busy", Some("demo"), Some(1)),
+            ("idle", None, None),
+            ("busy", Some("other"), Some(2)),
+        ],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
+            {"child": 2, "project": "other", "slot": 2, "kind": "research"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(
+        pill_texts(&page, "Running"),
+        ["demo #42 work busy", "other claiming research busy"]
+    );
+}
+
+#[test]
+fn running_lists_a_leftover_holding_a_slot_with_no_kind() {
+    let document = status_document(
+        3,
+        &[
+            ("busy", Some("demo"), Some(3)),
+            ("busy", Some("demo"), Some(3)),
+            ("busy", Some("demo"), Some(4)),
+        ],
+        serde_json::json!([
+            {"child": 3, "project": "demo", "slot": 0, "kind": "work", "issue": "99"},
+        ]),
+        serde_json::json!([
+            {"child": 3, "project": "demo", "slot": 1, "issue": "17", "state": "asked-to-stop"},
+            {"child": 4, "project": "demo", "slot": 2, "state": "asked-to-stop"},
+        ]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(
+        pill_texts(&page, "Running"),
+        ["demo #99 work busy", "demo #17 busy", "demo claiming busy"]
+    );
+}
+
+#[test]
+fn a_waiting_child_says_when_its_limit_resets_in_utc() {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42",
+             "waiting": {"reset": "2026-01-02T04:00:00Z"}},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(
+        pill_texts(&page, "Running"),
+        ["demo #42 work busy waiting out a limit, resets 04:00"]
+    );
+}
+
+#[test]
+fn a_waiting_child_without_a_reset_says_no_time() {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42",
+             "waiting": {"reset": null}},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(
+        pill_texts(&page, "Running"),
+        ["demo #42 work busy waiting out a limit"]
+    );
+}
+
+#[test]
+fn a_waiting_childs_unparseable_reset_is_shown_as_reported_and_escaped() {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42",
+             "waiting": {"reset": "<b>soon"}},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(
+        pill_texts(&page, "Running"),
+        ["demo #42 work busy waiting out a limit, resets <b>soon"]
+    );
+    assert!(!page.contains("<b>soon"), "{page}");
 }
