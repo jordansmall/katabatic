@@ -40,6 +40,68 @@ impl Zone {
         })
     }
 
+    /// A zone from the bytes of a TZif file (RFC 8536) of version 2 or later. The 64-bit data
+    /// block is used and the version 1 block skipped; the footer rule, if any, governs every
+    /// instant after the last transition.
+    pub fn from_tzif(bytes: &[u8]) -> Result<Zone, String> {
+        let mut reader = Reader { bytes, at: 0 };
+        let first = reader.header()?;
+        if first.version < 2 {
+            return Err("TZif file is version 1, version 2 or later is required".to_string());
+        }
+        reader.take(first.data_len(4), "the version 1 data block")?;
+        let second = reader.header()?;
+        let times = reader.take(second.times * 8, "the transition times")?;
+        let indices = reader.take(second.times, "the transition types")?;
+        let records = reader.take(second.types * 6, "the local time types")?;
+        reader.take(second.chars, "the abbreviations")?;
+        reader.take(second.leaps * 12, "the leap second records")?;
+        reader.take(second.standard, "the standard/wall indicators")?;
+        reader.take(second.ut, "the UT/local indicators")?;
+        let offsets: Vec<i64> = records
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .map(|r| i64::from(i32::from_be_bytes([r[0], r[1], r[2], r[3]])))
+            .collect();
+        let Some(&initial) = offsets.first() else {
+            return Err("TZif file has no local time types".to_string());
+        };
+        let mut transitions: Vec<(i64, i64)> = Vec::with_capacity(second.times);
+        for (time, &index) in times.as_chunks::<8>().0.iter().zip(indices) {
+            let time = i64::from_be_bytes(*time);
+            let Some(&offset) = offsets.get(usize::from(index)) else {
+                return Err(format!(
+                    "TZif transition names type {index} but there are {}",
+                    offsets.len()
+                ));
+            };
+            if transitions.last().is_some_and(|&(last, _)| last >= time) {
+                return Err("TZif transition times are not ascending".to_string());
+            }
+            transitions.push((time, offset));
+        }
+        let rule = match reader.rest() {
+            [b'\n', text @ .., b'\n'] if !text.contains(&b'\n') => {
+                let text = std::str::from_utf8(text)
+                    .map_err(|_| "TZif footer is not valid text".to_string())?;
+                (!text.is_empty()).then(|| Rule::parse(text)).transpose()?
+            }
+            _ => return Err("TZif file has no footer between newlines".to_string()),
+        };
+        Ok(Zone {
+            initial,
+            transitions,
+            rule,
+        })
+    }
+
+    /// A zone from the TZif file at `path`.
+    pub fn load(path: &std::path::Path) -> Result<Zone, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Zone::from_tzif(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     /// The UTC offset in seconds at the Unix time `at`.
     fn offset(&self, at: i64) -> i64 {
         let after = self.transitions.partition_point(|&(time, _)| time <= at);
@@ -57,6 +119,80 @@ impl Zone {
             Some(&(time, _)) => Some(time),
             None => self.rule.as_ref()?.next_transition(at),
         }
+    }
+}
+
+/// The counts in a TZif header.
+struct TzifHeader {
+    version: u8,
+    ut: usize,
+    standard: usize,
+    leaps: usize,
+    times: usize,
+    types: usize,
+    chars: usize,
+}
+
+impl TzifHeader {
+    /// The bytes of the data block that follows, with `time_size` bytes per transition time.
+    fn data_len(&self, time_size: usize) -> usize {
+        self.times * (time_size + 1)
+            + self.types * 6
+            + self.chars
+            + self.leaps * (time_size + 4)
+            + self.standard
+            + self.ut
+    }
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize, what: &str) -> Result<&'a [u8], String> {
+        let end = self
+            .at
+            .checked_add(len)
+            .filter(|&end| end <= self.bytes.len());
+        let Some(end) = end else {
+            return Err(format!("TZif file is truncated in {what}"));
+        };
+        let taken = &self.bytes[self.at..end];
+        self.at = end;
+        Ok(taken)
+    }
+
+    fn rest(&mut self) -> &'a [u8] {
+        let rest = &self.bytes[self.at..];
+        self.at = self.bytes.len();
+        rest
+    }
+
+    fn header(&mut self) -> Result<TzifHeader, String> {
+        let head = self.take(44, "a header")?;
+        if &head[..4] != b"TZif" {
+            return Err("not a TZif file".to_string());
+        }
+        let count = |n: usize| {
+            let at = 20 + 4 * n;
+            let count = u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+            count as usize
+        };
+        Ok(TzifHeader {
+            version: match head[4] {
+                0 => 1,
+                digit @ b'2'..=b'9' => digit - b'0',
+                other => return Err(format!("TZif version byte {other} is unknown")),
+            },
+            ut: count(0),
+            standard: count(1),
+            leaps: count(2),
+            times: count(3),
+            types: count(4),
+            chars: count(5),
+        })
     }
 }
 
