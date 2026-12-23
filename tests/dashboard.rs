@@ -1166,6 +1166,16 @@ fn an_unknown_child_key_is_not_found() {
 }
 
 #[test]
+fn a_child_started_without_an_at_has_no_drill_in() {
+    let lines = concat!(
+        r#"{"schema":1,"event":"child-started","project":"demo","slot":1,"child":1,"childLog":"/logs/child-1.log"}"#,
+        "\n",
+    );
+    let response = drill_in_page(lines, "/child/demo/1/");
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+}
+
+#[test]
 fn a_running_child_has_no_outcome_yet_and_shows_its_pass_log() {
     let lines = concat!(
         r#"{"schema":1,"at":"2026-01-02T03:04:05Z","event":"child-started","project":"demo","slot":1,"child":3,"kind":"work","childLog":"/logs/child-3.log"}"#,

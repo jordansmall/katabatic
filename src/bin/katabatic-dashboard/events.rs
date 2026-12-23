@@ -1,6 +1,7 @@
 //! The Dashboard's own reading of the Events files. It names only the fields it shows and
 //! ignores the rest, so a writer that adds a field or an event kind does not break it.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -157,8 +158,24 @@ fn pass_logs(event: &Fields) -> Vec<&str> {
 
 /// What the events of one Child say about it.
 #[derive(Default)]
-struct ChildFacts {
+struct Child {
+    project: String,
+    child: String,
+    /// The `at` of its `child-started`.
+    started: Option<String>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read once the Ledger's Usage and Running land (#326, #327)"
+        )
+    )]
+    slot: Option<String>,
     ended: bool,
+    /// The `at` of the first event that ended it. For a `leftover-child-gone` or
+    /// `leftover-child-ended` that is when the next run noticed the Child had gone,
+    /// not when it ended.
+    ended_at: Option<String>,
     outcome: Option<String>,
     note: Option<String>,
     issue: Option<String>,
@@ -169,85 +186,93 @@ struct ChildFacts {
     pass_logs: Vec<String>,
 }
 
-/// The Child `project`/`child` that started at `started`. Child ids restart on a fresh run, so
-/// its own events end where the same id starts again. The next Katabatic run writes the
-/// `leftover-child-gone` / `leftover-child-ended` of a Child it finds left behind, and its
-/// `leftover-child-asked-to-stop` of one it asks to stop, possibly after that run started the
-/// same id itself, so those are read to the end of the history and kept only when their
-/// `childLog` is this Child's.
-fn child_facts(state_root: &Path, project: &str, child: &str, started: &str) -> Option<ChildFacts> {
-    let mut facts = ChildFacts::default();
-    let mut found = false;
-    let mut past = false;
+/// Every Child, in the order its `child-started` was written, from one reading of the Events.
+/// Child ids restart on a fresh run, so a Child's own events end where the same id starts
+/// again. The next Katabatic run writes the `leftover-child-gone` / `leftover-child-ended` of a
+/// Child it finds left behind, and its `leftover-child-asked-to-stop` of one it asks to stop,
+/// possibly after that run started the same id itself, so those are applied to every Child of
+/// that id, and kept only when their `childLog` is that Child's.
+fn children(state_root: &Path) -> Vec<Child> {
+    let mut all: Vec<Child> = Vec::new();
+    // Indexes into `all` per (project, child id); the last is the one still receiving events.
+    let mut by_key: HashMap<(String, String), Vec<usize>> = HashMap::new();
     for event in interpreted(state_root) {
-        let of_child = text(&event, "project") == Some(project)
-            && event.get("child").map(plain).as_deref() == Some(child);
-        if !of_child {
+        let (Some(project), Some(id)) = (text(&event, "project"), event.get("child").map(plain))
+        else {
             continue;
-        }
+        };
+        let key = (project.to_string(), id);
         let kind = text(&event, "event").unwrap_or("");
-        if kind == "leftover-child-asked-to-stop" {
-            // The Child may still be running, so this only freshens the log's time.
-            if found
-                && facts.child_log.is_some()
-                && text(&event, "childLog") == facts.child_log.as_deref()
-            {
-                facts.child_log_at = text(&event, "at").map(str::to_string);
-            }
-            continue;
-        }
-        if matches!(kind, "leftover-child-gone" | "leftover-child-ended") {
-            if found
-                && facts.child_log.is_some()
-                && text(&event, "childLog") == facts.child_log.as_deref()
-            {
-                facts.ended = true;
-                if facts.issue.is_none() {
-                    facts.issue = event.get("issue").map(plain);
+        let at = text(&event, "at").map(str::to_string);
+        if matches!(
+            kind,
+            "leftover-child-asked-to-stop" | "leftover-child-gone" | "leftover-child-ended"
+        ) {
+            for &index in by_key.get(&key).into_iter().flatten() {
+                let child = &mut all[index];
+                if child.child_log.is_none()
+                    || text(&event, "childLog") != child.child_log.as_deref()
+                {
+                    continue;
                 }
-                facts.child_log_at = text(&event, "at").map(str::to_string);
+                // The Child may still be running after an ask to stop, so that only freshens
+                // the log's time.
+                if kind != "leftover-child-asked-to-stop" {
+                    child.ended = true;
+                    if child.ended_at.is_none() {
+                        child.ended_at = at.clone();
+                    }
+                    if child.issue.is_none() {
+                        child.issue = event.get("issue").map(plain);
+                    }
+                }
+                child.child_log_at = at.clone();
             }
-            continue;
-        }
-        if past {
             continue;
         }
         if kind == "child-started" {
-            if found {
-                past = true;
-                continue;
-            }
-            found = text(&event, "at") == Some(started);
+            by_key.entry(key.clone()).or_default().push(all.len());
+            all.push(Child {
+                project: key.0.clone(),
+                child: key.1.clone(),
+                started: at.clone(),
+                slot: event.get("slot").map(plain),
+                ..Child::default()
+            });
         }
-        if !found {
+        let Some(&index) = by_key.get(&key).and_then(|indexes| indexes.last()) else {
             continue;
-        }
+        };
+        let child = &mut all[index];
         if matches!(kind, "child-claimed" | "child-ended")
             && let Some(issue) = event.get("issue")
         {
-            facts.issue = Some(plain(issue));
+            child.issue = Some(plain(issue));
         }
         if kind == "child-ended" {
-            facts.ended = true;
-            facts.outcome = event.get("outcome").map(plain);
-            facts.note = event.get("note").map(plain);
-            facts.pr_url = text(&event, "prUrl").map(str::to_string);
+            child.ended = true;
+            if child.ended_at.is_none() {
+                child.ended_at = at.clone();
+            }
+            child.outcome = event.get("outcome").map(plain);
+            child.note = event.get("note").map(plain);
+            child.pr_url = text(&event, "prUrl").map(str::to_string);
         }
-        if matches!(kind, "child-started" | "child-ended") && facts.child_log.is_none() {
-            facts.child_log = text(&event, "childLog").map(str::to_string);
+        if matches!(kind, "child-started" | "child-ended") && child.child_log.is_none() {
+            child.child_log = text(&event, "childLog").map(str::to_string);
         }
-        if facts.child_log.is_some() && text(&event, "childLog") == facts.child_log.as_deref() {
-            facts.child_log_at = text(&event, "at").map(str::to_string);
+        if child.child_log.is_some() && text(&event, "childLog") == child.child_log.as_deref() {
+            child.child_log_at = at;
         }
         if matches!(kind, "box-started" | "child-ended") {
             for path in pass_logs(&event) {
-                if !facts.pass_logs.iter().any(|known| known == path) {
-                    facts.pass_logs.push(path.to_string());
+                if !child.pass_logs.iter().any(|known| known == path) {
+                    child.pass_logs.push(path.to_string());
                 }
             }
         }
     }
-    found.then_some(facts)
+    all
 }
 
 /// The drill-in for one Child, or `None` when no such Child started then.
@@ -257,7 +282,9 @@ pub fn render_child(
     child: &str,
     started: &str,
 ) -> Option<String> {
-    let facts = child_facts(state_root, project, child, started)?;
+    let facts = children(state_root).into_iter().find(|c| {
+        c.project == project && c.child == child && c.started.as_deref() == Some(started)
+    })?;
     let outcome = match (&facts.outcome, facts.ended) {
         (Some(outcome), _) => escape(outcome),
         (None, true) => "none recorded".into(),
@@ -528,4 +555,95 @@ fn unix_seconds(at: &str) -> Option<i64> {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state_root_with(label: &str, days: &[(&str, &[&str])]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "katabatic-dashboard-events-{label}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("events")).unwrap();
+        for (day, lines) in days {
+            let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            fs::write(root.join("events").join(format!("{day}.jsonl")), body).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn children_reads_every_child_of_every_project_from_one_pass() {
+        let root = state_root_with(
+            "children",
+            &[
+                (
+                    "2026-06-01",
+                    &[
+                        r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","slot":"s1","child":1,"childLog":"/l/a1"}"#,
+                        r#"{"schema":1,"at":"2026-06-01T10:00:01Z","event":"child-claimed","project":"a","child":1,"issue":5}"#,
+                        r#"{"schema":1,"at":"2026-06-01T10:00:02Z","event":"box-started","project":"a","child":1,"passLog":"/p/a1"}"#,
+                        r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-started","project":"b","slot":"s2","child":1,"childLog":"/l/b1"}"#,
+                        r#"{"schema":1,"at":"2026-06-01T10:02:00Z","event":"child-not-started","project":"a","child":2}"#,
+                        r#"{"schema":1,"at":"2026-06-01T10:03:00Z","event":"child-ended","project":"b","child":1,"outcome":"merged","note":"ok","prUrl":"https://example/pr/1","passLogs":["/p/b1"]}"#,
+                    ],
+                ),
+                (
+                    "2026-06-02",
+                    &[
+                        r#"{"schema":1,"at":"2026-06-02T09:00:00Z","event":"child-started","project":"a","slot":"s3","child":1,"childLog":"/l/a1-again"}"#,
+                        r#"{"schema":1,"at":"2026-06-02T09:00:01Z","event":"leftover-child-ended","project":"a","child":1,"childLog":"/l/a1","issue":9}"#,
+                        r#"{"schema":1,"at":"2026-06-02T09:00:02Z","event":"leftover-child-asked-to-stop","project":"a","child":1,"childLog":"/l/a1-again"}"#,
+                    ],
+                ),
+            ],
+        );
+        let children = children(&root);
+        let _ = fs::remove_dir_all(&root);
+
+        let seen: Vec<_> = children
+            .iter()
+            .map(|c| (c.project.as_str(), c.child.as_str(), c.started.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("a", "1", Some("2026-06-01T10:00:00Z")),
+                ("b", "1", Some("2026-06-01T10:01:00Z")),
+                ("a", "1", Some("2026-06-02T09:00:00Z")),
+            ]
+        );
+
+        let first = &children[0];
+        assert_eq!(first.slot.as_deref(), Some("s1"));
+        assert!(first.ended);
+        assert_eq!(first.ended_at.as_deref(), Some("2026-06-02T09:00:01Z"));
+        assert_eq!(first.outcome, None);
+        assert_eq!(first.issue.as_deref(), Some("5"));
+        assert_eq!(first.child_log.as_deref(), Some("/l/a1"));
+        assert_eq!(first.child_log_at.as_deref(), Some("2026-06-02T09:00:01Z"));
+        assert_eq!(first.pass_logs, ["/p/a1"]);
+
+        let second = &children[1];
+        assert_eq!(second.slot.as_deref(), Some("s2"));
+        assert!(second.ended);
+        assert_eq!(second.ended_at.as_deref(), Some("2026-06-01T10:03:00Z"));
+        assert_eq!(second.outcome.as_deref(), Some("merged"));
+        assert_eq!(second.pr_url.as_deref(), Some("https://example/pr/1"));
+        assert_eq!(second.note.as_deref(), Some("ok"));
+        assert_eq!(second.child_log_at.as_deref(), Some("2026-06-01T10:01:00Z"));
+        assert_eq!(second.pass_logs, ["/p/b1"]);
+
+        let third = &children[2];
+        assert_eq!(third.slot.as_deref(), Some("s3"));
+        assert!(!third.ended);
+        assert_eq!(third.ended_at, None);
+        assert_eq!(third.issue, None);
+        assert_eq!(third.child_log.as_deref(), Some("/l/a1-again"));
+        assert_eq!(third.child_log_at.as_deref(), Some("2026-06-02T09:00:02Z"));
+        assert!(third.pass_logs.is_empty());
+    }
 }
