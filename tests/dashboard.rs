@@ -1324,6 +1324,169 @@ fn a_range_starting_past_the_length_is_not_satisfiable() {
 }
 
 #[test]
+fn a_range_start_too_large_for_u64_is_not_satisfiable() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=99999999999999999999-\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 416"), "{response}");
+    assert!(
+        response.contains("Content-Range: bytes */15\r\n"),
+        "{response}"
+    );
+}
+
+#[test]
+fn the_range_unit_is_matched_without_regard_to_case() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nRange: Bytes=6-\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert!(
+        response.contains("Content-Range: bytes 6-14/15\r\n"),
+        "{response}"
+    );
+    assert_eq!(body_of(&response), "log text\n");
+}
+
+#[test]
+fn a_range_line_after_the_end_of_the_head_is_not_a_header() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\nRange: bytes=6-\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(!response.contains("Content-Range"), "{response}");
+    assert_eq!(body_of(&response), "child log text\n");
+}
+
+#[test]
+fn a_range_of_zero_onward_on_an_empty_log_is_not_satisfiable() {
+    let (root, child_log, _, _) = root_with_logs();
+    fs::write(&child_log, "").unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 416"), "{response}");
+    assert!(
+        response.contains("Content-Range: bytes */0\r\n"),
+        "{response}"
+    );
+}
+
+#[test]
+fn a_suffix_range_answers_the_last_bytes_as_partial_content() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=-5\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert!(
+        response.contains("Content-Range: bytes 10-14/15\r\n"),
+        "{response}"
+    );
+    assert!(response.contains("Content-Length: 5\r\n"), "{response}");
+    assert_eq!(body_of(&response), "text\n");
+}
+
+#[test]
+fn a_suffix_range_longer_than_the_log_answers_the_whole_log_as_partial_content() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=-9999\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert!(
+        response.contains("Content-Range: bytes 0-14/15\r\n"),
+        "{response}"
+    );
+    assert_eq!(body_of(&response), "child log text\n");
+}
+
+#[test]
+fn a_suffix_range_on_an_empty_log_is_not_satisfiable() {
+    let (root, child_log, _, _) = root_with_logs();
+    fs::write(&child_log, "").unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=-5\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 416"), "{response}");
+    assert!(
+        response.contains("Content-Range: bytes */0\r\n"),
+        "{response}"
+    );
+}
+
+#[test]
+fn a_range_form_not_understood_is_ignored_and_the_whole_log_served() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for value in [
+        "bytes=0-4",
+        "bytes=0-,5-",
+        "items=0-",
+        "bytes=abc-",
+        "bytes=-0",
+        "bytes=-",
+        "bytes=",
+    ] {
+        let response = dashboard.request(&format!(
+            "GET /log{} HTTP/1.1\r\nHost: localhost\r\nRange: {value}\r\nConnection: close\r\n\r\n",
+            child_log.display()
+        ));
+        assert!(response.starts_with("HTTP/1.1 200"), "{value}: {response}");
+        assert!(!response.contains("Content-Range"), "{value}: {response}");
+        assert_eq!(body_of(&response), "child log text\n", "{value}");
+    }
+}
+
+#[test]
+fn a_range_on_a_path_no_event_names_is_still_refused() {
+    let (root, _, _, secret) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for value in ["bytes=0-", "bytes=-5"] {
+        let response = dashboard.request(&format!(
+            "GET /log{} HTTP/1.1\r\nHost: localhost\r\nRange: {value}\r\nConnection: close\r\n\r\n",
+            secret.display()
+        ));
+        assert!(response.starts_with("HTTP/1.1 404"), "{value}: {response}");
+        assert!(!response.contains("secret text"), "{value}: {response}");
+    }
+}
+
+#[test]
+fn a_head_request_with_a_range_answers_the_headers_without_the_body() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "HEAD /log{} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=6-\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert!(
+        response.contains("Content-Range: bytes 6-14/15\r\n"),
+        "{response}"
+    );
+    assert!(response.contains("Content-Length: 9\r\n"), "{response}");
+    assert_eq!(body_of(&response), "");
+}
+
+#[test]
 fn a_pass_log_an_event_names_is_served() {
     let (root, _, pass_log, _) = root_with_logs();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
