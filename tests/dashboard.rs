@@ -3396,6 +3396,14 @@ fn a_peek_reads_only_the_last_four_kib_and_drops_the_partial_line_it_starts_in()
 }
 
 #[test]
+fn a_peek_is_dropped_when_the_last_four_kib_hold_no_line_break() {
+    let mut log = b"first\n".to_vec();
+    log.extend(std::iter::repeat_n(b'x', 5_000));
+    let running = running_with_child_log(Some(&log));
+    assert_eq!(running, "demo #10 work busy started 10 minutes ago");
+}
+
+#[test]
 fn a_child_with_no_child_log_has_no_peek() {
     let document = status_document(
         1,
@@ -4134,7 +4142,7 @@ fn an_open_key_opens_the_child_with_a_tab_for_its_child_log_then_each_pass_log()
     );
     let page = page_with_events(&document, &events, &format!("/?open=demo/1/{at}"));
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
-    assert!(section.contains("demo"), "{section}");
+    assert!(section.contains("<h2>Child 1 of demo</h2>"), "{section}");
     let hrefs: Vec<&str> = section
         .split("<a href=\"")
         .skip(1)
@@ -4173,4 +4181,225 @@ fn an_open_key_that_names_no_child_opens_nothing_and_the_page_still_answers() {
         let page = page_with_events(&document, &events, &format!("/?open={open}"));
         assert!(open_child_section(&page).is_none(), "{open}: {page}");
     }
+}
+
+/// The labels of the tabs in an open Child section carrying `aria-current="page"`.
+fn current_tabs(section: &str) -> Vec<&str> {
+    section
+        .split("<a ")
+        .skip(1)
+        .filter(|a| {
+            a.split('>')
+                .next()
+                .unwrap()
+                .contains("aria-current=\"page\"")
+        })
+        .map(|a| a.split('>').nth(1).unwrap().split('<').next().unwrap())
+        .collect()
+}
+
+fn two_pass_child_page(query: &str) -> String {
+    let at = "2026-01-02T03:00:00Z";
+    let events = [
+        child_started(at, "demo", 1, 0),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:00:05Z","event":"box-started","project":"demo","child":1,"passLog":"/logs/pass-a.log"}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:00:10Z","event":"box-started","project":"demo","child":1,"passLog":"/logs/pass-b.log"}),
+    ];
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    page_with_events(&document, &events, &format!("/?open=demo/1/{at}{query}"))
+}
+
+#[test]
+fn the_tab_key_selects_a_tab_and_a_bad_one_falls_back_to_the_child_log() {
+    let page = two_pass_child_page("&tab=2");
+    let section = open_child_section(&page).unwrap();
+    assert_eq!(current_tabs(section), ["Pass log 2"], "{section}");
+    let page = two_pass_child_page("&tab=01");
+    let section = open_child_section(&page).unwrap();
+    assert_eq!(current_tabs(section), ["Pass log 1"], "{section}");
+    for tab in ["9", "-1", "x", "", "1.0", "0"] {
+        let page = two_pass_child_page(&format!("&tab={tab}"));
+        let section = open_child_section(&page).unwrap();
+        assert_eq!(current_tabs(section), ["Child log"], "{tab}: {section}");
+    }
+}
+
+/// A page with one Child whose Child log is `log`, opened at `query` (starting `&`), plus its section.
+fn open_child_with_log(log: &[u8], query: &str) -> String {
+    let at = "2026-01-02T03:00:00Z";
+    let dir = scratch("open-child-log");
+    let path = dir.join("child.log");
+    fs::write(&path, log).unwrap();
+    let mut started = child_started(at, "demo", 1, 0);
+    started["childLog"] = path.to_str().unwrap().into();
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    page_with_events(&document, &[started], &format!("/?open=demo/1/{at}{query}"))
+}
+
+#[test]
+fn the_open_tab_shows_the_last_64_kib_of_its_log_escaped_from_a_whole_line() {
+    let mut log: String = (0..7000).map(|i| format!("line {i:05}\n")).collect();
+    log.push_str("tail <b> & more\n");
+    let page = open_child_with_log(log.as_bytes(), "");
+    let section = open_child_section(&page).unwrap();
+    let body = section
+        .split("<pre>")
+        .nth(1)
+        .and_then(|rest| rest.split("</pre>").next())
+        .unwrap_or_else(|| panic!("{section}"));
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines.last(), Some(&"tail &lt;b&gt; &amp; more"), "{body}");
+    assert!(lines.len() > 5000 && lines.len() < 6000, "{}", lines.len());
+    assert!(
+        lines[..lines.len() - 1]
+            .iter()
+            .all(|l| l.len() == 10 && l.starts_with("line ")),
+        "the first line is a whole one: {:?}",
+        &lines[..2]
+    );
+    assert!(!section.contains("line 00000"), "{section}");
+}
+
+#[test]
+fn a_pass_log_tab_shows_its_own_log_on_disk_escaped() {
+    let at = "2026-01-02T03:00:00Z";
+    let dir = scratch("open-pass-log");
+    let child_log = dir.join("child.log");
+    let pass_a = dir.join("pass-a.log");
+    let pass_b = dir.join("pass-b.log");
+    fs::write(&child_log, "child text\n").unwrap();
+    fs::write(&pass_a, "first pass\n").unwrap();
+    fs::write(&pass_b, "second <pass> text\n").unwrap();
+    let mut started = child_started(at, "demo", 1, 0);
+    started["childLog"] = child_log.to_str().unwrap().into();
+    let events = [
+        started,
+        serde_json::json!({"schema":1,"at":at,"event":"box-started","project":"demo","child":1,"passLog":pass_a}),
+        serde_json::json!({"schema":1,"at":at,"event":"box-started","project":"demo","child":1,"passLog":pass_b}),
+    ];
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = page_with_events(&document, &events, &format!("/?open=demo/1/{at}&tab=2"));
+    let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
+    assert!(
+        section.contains("<pre>second &lt;pass&gt; text\n</pre>"),
+        "{section}"
+    );
+    assert!(!section.contains("first pass"), "{section}");
+}
+
+#[test]
+fn an_open_log_that_is_present_but_cannot_be_read_shows_unreadable() {
+    let at = "2026-01-02T03:00:00Z";
+    let directory = scratch("open-unreadable");
+    let mut started = child_started(at, "demo", 1, 0);
+    started["childLog"] = directory.to_str().unwrap().into();
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = page_with_events(&document, &[started], &format!("/?open=demo/1/{at}"));
+    let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
+    assert!(
+        section.contains("<p><span class=\"unreadable\">unreadable</span></p>"),
+        "{section}"
+    );
+    assert!(!section.contains("<pre>"), "{section}");
+}
+
+#[test]
+fn a_log_longer_than_the_window_with_no_line_break_shows_the_whole_window() {
+    let log = format!("{}END <tail>", "x".repeat(70 * 1024));
+    let page = open_child_with_log(log.as_bytes(), "");
+    let section = open_child_section(&page).unwrap();
+    let body = section
+        .split("<pre>")
+        .nth(1)
+        .and_then(|rest| rest.split("</pre>").next())
+        .unwrap_or_else(|| panic!("{section}"));
+    assert!(body.ends_with("xxxEND &lt;tail&gt;"), "{section}");
+    assert!(body.len() > 60 * 1024, "{}", body.len());
+}
+
+/// The open section of a Child started at `at` whose logs are all absent, under `status`.
+fn open_absent_logs(at: &str, status: &mut serde_json::Value, tab: usize) -> String {
+    status["katabatic"]["logRemoval"] = serde_json::json!({"days": 1});
+    let events = [
+        serde_json::json!({"schema":1,"at":at,"event":"child-started","project":"demo","child":1,"childLog":"/gone/child.log"}),
+        serde_json::json!({"schema":1,"at":at,"event":"box-started","project":"demo","child":1,"passLog":"/gone/pass.log"}),
+    ];
+    let page = page_with_events(status, &events, &format!("/?open=demo/1/{at}&tab={tab}"));
+    open_child_section(&page)
+        .unwrap_or_else(|| panic!("{page}"))
+        .to_string()
+}
+
+#[test]
+fn an_absent_child_log_is_pruned_in_place_when_removal_is_on_and_the_event_is_old() {
+    let mut status = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let section = open_absent_logs("2000-01-01T00:00:00Z", &mut status, 0);
+    assert!(
+        section.contains("<p><span class=\"pruned\">pruned</span></p>"),
+        "{section}"
+    );
+    assert!(!section.contains("<pre>"), "{section}");
+}
+
+#[test]
+fn an_absent_log_is_missing_in_place_when_the_event_is_new_and_a_pass_log_is_never_pruned() {
+    let mut status = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let section = open_absent_logs("2999-01-01T00:00:00Z", &mut status, 0);
+    assert!(
+        section.contains("<p><span class=\"missing\">missing</span></p>"),
+        "{section}"
+    );
+    let section = open_absent_logs("2000-01-01T00:00:00Z", &mut status, 1);
+    assert!(
+        section.contains("<p><span class=\"missing\">missing</span></p>"),
+        "{section}"
+    );
+}
+
+#[test]
+fn an_open_child_with_no_child_log_shows_none_in_place() {
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let at = "2026-01-02T03:00:00Z";
+    let mut started = child_started(at, "demo", 1, 0);
+    started.as_object_mut().unwrap().remove("childLog");
+    let page = page_with_events(&document, &[started], &format!("/?open=demo/1/{at}"));
+    let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(current_tabs(section), ["Child log (none)"], "{section}");
+    assert!(section.contains("<p>none</p>"), "{section}");
+    assert!(!section.contains("<pre>"), "{section}");
 }
