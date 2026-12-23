@@ -3124,6 +3124,26 @@ fn a_waiting_child_says_when_its_limit_resets_in_utc() {
 }
 
 #[test]
+fn a_waiting_childs_reset_is_shown_at_the_tz_offset() {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42",
+             "waiting": {"reset": "2026-01-02T23:30:00Z"}},
+        ]),
+        serde_json::json!([]),
+    );
+    let file = scratch("ledger-tz").join("status.json");
+    fs::write(&file, serde_json::to_string(&document).unwrap()).unwrap();
+    let page = page_for(&file, "/?tz=60");
+    assert_eq!(
+        pill_texts(&page, "Running"),
+        ["demo #42 work busy waiting out a limit, resets 00:30"]
+    );
+}
+
+#[test]
 fn a_waiting_child_without_a_reset_says_no_time() {
     let document = status_document(
         1,

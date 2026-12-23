@@ -1,5 +1,9 @@
 //! The query string of a request target, as received: never percent-decoded (see `logs`).
 
+use std::time::Duration;
+
+use katabatic::events::{parse_rfc3339, rfc3339};
+
 /// The `&`-separated segments of a raw query, kept in order so a link can rebuild it.
 pub struct Query<'a> {
     segments: Vec<&'a str>,
@@ -129,6 +133,24 @@ impl Offset {
     }
 }
 
+/// `at` as the same `YYYY-MM-DDTHH:MM:SSZ` shape on the clock at the offset; unchanged when it
+/// is not a timestamp or the shift would leave the years 1970 to 9999.
+pub fn local(at: &str, offset: Option<Offset>) -> String {
+    let shifted = parse_rfc3339(at).and_then(|time| {
+        let seconds = offset?.seconds();
+        let by = Duration::from_secs(seconds.unsigned_abs());
+        rfc3339(if seconds < 0 {
+            time.checked_sub(by)?
+        } else {
+            time.checked_add(by)?
+        })
+    });
+    // Callers slice fixed byte ranges, so a five-digit year must not get through.
+    shifted
+        .filter(|text| text.len() == at.len())
+        .unwrap_or_else(|| at.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +243,13 @@ mod tests {
         ] {
             assert_eq!(tz(raw), None, "{raw}");
         }
+    }
+
+    #[test]
+    fn local_keeps_the_utc_text_when_the_shift_leaves_the_four_digit_years() {
+        let east = Some(Offset::minutes(60));
+        assert_eq!(local("9999-12-31T23:30:00Z", east), "9999-12-31T23:30:00Z");
+        assert_eq!(local("2026-12-23T23:30:00Z", east), "2026-12-24T00:30:00Z");
     }
 
     #[test]
