@@ -51,6 +51,17 @@ let
     n: evaluated.config.projects.${n}.enabled && evaluated.config.projects.${n}.awakeWindow != [ ]
   ) null projectNames;
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+  # The Runtimes an enabled Project runs on: its own, else the host's. Read
+  # from the options, not the entries, so no Consumer flake is forced.
+  usedRuntimes = lib.unique (
+    map (
+      n:
+      let
+        own = evaluated.config.projects.${n}.runtime;
+      in
+      if own != null then own else evaluated.config.runtime
+    ) (lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames)
+  );
   # Katabatic declares Runtime programs only for bwrap (`runtimes.bwrap`), and
   # bubblewrap and passt do not evaluate on Darwin. So on Darwin no enabled
   # Project can be built, whatever its Runtime, and this fails before a
@@ -98,6 +109,15 @@ let
           map (p: builtins.seq p null) (
             [ evaluated.config.runtimes.bwrap.program ] ++ evaluated.config.runtimes.bwrap.helperPrograms
           )
+        ))
+        # Only for a Runtime an enabled Project runs on; bwrap's are above.
+        (map (p: if builtins.isString p then p else p.drvPath) (
+          lib.concatMap (
+            rt:
+            lib.optionals (rt != "bwrap") (
+              [ evaluated.config.runtimes.${rt}.program ] ++ evaluated.config.runtimes.${rt}.helperPrograms
+            )
+          ) usedRuntimes
         ))
         evaluated.config.probe
         evaluated.config.backingOff
@@ -242,10 +262,29 @@ let
   # spindrift runs `bwrap` by bare name and a Box build runs `nix`, whatever
   # the declared packages call their main programs; a helper is reached by
   # its own main program's name.
-  runtimeProgram = programPath "bwrap" config.runtimes.bwrap.program;
-  helperPrograms = map (
-    pkg: programPath (if builtins.isString pkg then baseNameOf pkg else pkg.meta.mainProgram) pkg
-  ) config.runtimes.bwrap.helperPrograms;
+  runtimeProgramNames = {
+    bwrap = "bwrap";
+    podman = "podman";
+    docker = "docker";
+  };
+  # Podman, docker and rancher options are read only for a Project that runs on
+  # that Runtime; bwrap's are always checked, by the deepSeq above.
+  programsOf =
+    runtime:
+    let
+      declared = config.runtimes.${runtime};
+      program = programPath runtimeProgramNames.${runtime} declared.program;
+      helpers = map (
+        pkg: programPath (if builtins.isString pkg then baseNameOf pkg else pkg.meta.mainProgram) pkg
+      ) declared.helperPrograms;
+    in
+    {
+      runtimeProgram = program;
+      helperPrograms = helpers;
+      programLocations = locationsOf ([ declared.program ] ++ declared.helperPrograms) (
+        [ program ] ++ helpers
+      );
+    };
   nixProgram = programPath "nix" config.nixProgram;
   # The location the operator gave for each program given as one, keyed by the
   # search-path entry it reaches, so status can show where it is. The key is an
@@ -756,11 +795,9 @@ let
           inherit (config.projects.${name}) weight cap modelAccount;
           inherit (config.projects.${name}) awakeWindow;
           probeIdleCeiling = config.projects.${name}.probe.idleCeiling;
-          inherit spindriftVersion runtimeProgram helperPrograms;
-          programLocations = locationsOf (
-            [ config.runtimes.bwrap.program ] ++ config.runtimes.bwrap.helperPrograms
-          ) ([ runtimeProgram ] ++ helperPrograms);
+          inherit spindriftVersion;
         }
+        // programsOf p.runtime
         // lib.optionalAttrs (config.projects.${name}.secretsFile != null) {
           inherit (config.projects.${name}) secretsFile;
         }

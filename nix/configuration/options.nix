@@ -297,6 +297,45 @@ in
       };
     };
 
+    runtimes.podman = {
+      program = lib.mkOption {
+        type = programOrLocation;
+        default = katabaticPkgs.podman;
+        defaultText = lib.literalExpression "pkgs.podman";
+        description = "The package whose main program is the `podman` every launcher runs, or the absolute location of a `podman` on the host as a string. A location is not checked when the Configuration is built.";
+      };
+      helperPrograms = lib.mkOption {
+        type = lib.types.listOf programOrLocation;
+        default = [ ];
+        description = ''
+          The packages whose main programs a launcher's `podman` needs by bare
+          name, in search-path order. An entry may instead be the absolute
+          location of a program on the host as a string, reached by its last
+          component. A declared list replaces the default.
+        '';
+      };
+    };
+
+    runtimes.docker = {
+      program = lib.mkOption {
+        type = programOrLocation;
+        # `pkgs.docker` is the daemon bundle; the client's main program is `docker`.
+        default = katabaticPkgs.docker-client;
+        defaultText = lib.literalExpression "pkgs.docker-client";
+        description = "The package whose main program is the `docker` every launcher runs, or the absolute location of a `docker` on the host as a string. A location is not checked when the Configuration is built.";
+      };
+      helperPrograms = lib.mkOption {
+        type = lib.types.listOf programOrLocation;
+        default = [ ];
+        description = ''
+          The packages whose main programs a launcher's `docker` needs by bare
+          name, in search-path order. An entry may instead be the absolute
+          location of a program on the host as a string, reached by its last
+          component. A declared list replaces the default.
+        '';
+      };
+    };
+
     nixProgram = lib.mkOption {
       type = programOrLocation;
       default = katabaticPkgs.nix;
