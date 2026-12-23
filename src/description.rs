@@ -38,6 +38,8 @@ pub struct Description {
     pub awake_window: Vec<Span>,
     /// The zone every Awake window is read in; the builder requires it once any window is declared.
     pub time_zone: Option<String>,
+    /// The TZif file for `time_zone` in the build's closure; absent when the Configuration names no zone.
+    pub time_zone_file: Option<PathBuf>,
     /// The enabled Projects, in name order.
     pub projects: Vec<Project>,
     /// The names of the disabled Projects, in name order: all the description says of them.
@@ -273,6 +275,7 @@ struct RawHost {
     awake_window: Vec<Span>,
     #[serde(deserialize_with = "present")]
     time_zone: Option<String>,
+    time_zone_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -474,6 +477,7 @@ pub fn parse(path: &Path, bytes: &[u8]) -> Result<Description, Error> {
         extra_vars: raw.host.extra_vars,
         awake_window: raw.host.awake_window,
         time_zone: raw.host.time_zone,
+        time_zone_file: raw.host.time_zone_file,
         projects,
         disabled,
     })

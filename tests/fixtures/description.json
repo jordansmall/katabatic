@@ -63,7 +63,8 @@
       "timeLimit": 124
     },
     "secretsFile": "/run/secrets/katabatic.env",
-    "timeZone": "Europe/London"
+    "timeZone": "Europe/London",
+    "timeZoneFile": "/nix/store/00000000000000000000000000000000-tzdata-VERSION/share/zoneinfo/Europe/London"
   },
   "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-VERSION/bin/katabatic",
   "projects": {
