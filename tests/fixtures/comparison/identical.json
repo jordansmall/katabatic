@@ -1,12 +1,31 @@
 {
   "schema": 1,
+  "earlierBuild": true,
+  "katabatic": {
+    "spindriftVersion": {
+      "old": "0.40.0",
+      "new": "0.40.0"
+    },
+    "revision": {
+      "old": null,
+      "new": null
+    }
+  },
   "projects": [
     {
       "name": "demo",
       "change": "unchanged",
+      "enabled": {
+        "old": true,
+        "new": true
+      },
       "pin": {
         "old": "0123456789abcdef0123456789abcdef01234567",
         "new": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "consumerSpindriftVersion": {
+        "old": "0.40.0",
+        "new": "0.40.0"
       },
       "host": [],
       "box": []

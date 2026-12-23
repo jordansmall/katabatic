@@ -63,7 +63,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 #[derive(Debug, Serialize)]
-pub struct Pin {
+pub struct Pair {
     pub old: Value,
     pub new: Value,
 }
@@ -76,19 +76,43 @@ pub struct Difference {
     pub new: Value,
 }
 
+/// A Consumer setting Katabatic ignores, as the build records it.
+#[derive(Debug, Serialize)]
+pub struct IgnoredSetting {
+    pub setting: String,
+    #[serde(rename = "notRun")]
+    pub not_run: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Project {
     pub name: String,
     pub change: &'static str,
-    pub pin: Pin,
+    pub enabled: Pair,
+    pub pin: Pair,
+    #[serde(rename = "consumerSpindriftVersion")]
+    pub consumer_spindrift_version: Pair,
     pub host: Vec<Difference>,
     #[serde(rename = "box")]
     pub box_: Vec<Difference>,
+    /// Only on a Project that is newly enabled.
+    #[serde(rename = "ignoredSettings", skip_serializing_if = "Option::is_none")]
+    pub ignored_settings: Option<Vec<IgnoredSetting>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Katabatic {
+    #[serde(rename = "spindriftVersion")]
+    pub spindrift_version: Pair,
+    pub revision: Pair,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Comparison {
     pub schema: u64,
+    #[serde(rename = "earlierBuild")]
+    pub earlier_build: bool,
+    pub katabatic: Katabatic,
     pub projects: Vec<Project>,
 }
 
@@ -97,15 +121,21 @@ pub fn compare(old: &Path, new: &Path) -> Result<Comparison, Error> {
     let old = load("old", old)?;
     let new = load("new", new)?;
     let mut projects = Vec::new();
-    // The descriptions' projects are keyed by name, so this walks them sorted.
-    for (name, before) in enabled(&old) {
-        let Some(after) = new["projects"].get(name).filter(|p| is_enabled(p)) else {
-            continue;
-        };
-        projects.push(project(name, before, after));
+    let names: BTreeSet<&String> = names(&old).chain(names(&new)).collect();
+    for name in names {
+        projects.push(project(
+            name,
+            old["projects"].get(name),
+            new["projects"].get(name),
+        ));
     }
     Ok(Comparison {
         schema: SCHEMA,
+        earlier_build: true,
+        katabatic: Katabatic {
+            spindrift_version: pair(&old["spindriftVersion"], &new["spindriftVersion"]),
+            revision: pair(&old["revision"], &new["revision"]),
+        },
         projects,
     })
 }
@@ -119,23 +149,68 @@ fn load(which: &'static str, build: &Path) -> Result<Value, Error> {
     serde_json::from_slice(&bytes).map_err(|e| fail(format!("{}: {e}", path.display())))
 }
 
-fn enabled(description: &Value) -> impl Iterator<Item = (&String, &Value)> {
+fn names(description: &Value) -> impl Iterator<Item = &String> {
     description["projects"]
         .as_object()
         .into_iter()
-        .flatten()
-        .filter(|(_, project)| is_enabled(project))
+        .flat_map(|projects| projects.keys())
 }
 
 fn is_enabled(project: &Value) -> bool {
     project["enabled"] == Value::Bool(true)
 }
 
-fn project(name: &str, old: &Value, new: &Value) -> Project {
+fn project(name: &str, old: Option<&Value>, new: Option<&Value>) -> Project {
+    let (old_on, new_on) = (old.filter(|p| is_enabled(p)), new.filter(|p| is_enabled(p)));
+    let absent = Value::Null;
+    let (old_entry, new_entry) = (old.unwrap_or(&absent), new.unwrap_or(&absent));
+    let (mut host, box_) = match new_on {
+        // Nothing of a Project that is gone or disabled will run.
+        None => (Vec::new(), Vec::new()),
+        // Newly enabled: every setting is listed, even one whose value is null.
+        Some(after) => differences(old_on.unwrap_or(&absent), after, old_on.is_none()),
+    };
+    host.sort_by(|a, b| a.setting.cmp(&b.setting));
+    let pin = pair(&old_entry["pin"], &new_entry["pin"]);
+    let change = if old_on.is_some() && new_on.is_some() {
+        if pin.old != pin.new || !host.is_empty() || !box_.is_empty() {
+            "changed"
+        } else {
+            "unchanged"
+        }
+    } else if old.is_none() {
+        "added"
+    } else if new.is_none() {
+        "removed"
+    } else if new_on.is_some() {
+        "enabled"
+    } else if old_on.is_some() {
+        "disabled"
+    } else {
+        "unchanged"
+    };
+    let ignored_settings = (new_on.is_some() && old_on.is_none()).then(|| ignored(new_entry));
+    Project {
+        name: name.to_string(),
+        change,
+        enabled: pair(&old_entry["enabled"], &new_entry["enabled"]),
+        pin,
+        consumer_spindrift_version: pair(
+            &old_entry["consumerSpindriftVersion"],
+            &new_entry["consumerSpindriftVersion"],
+        ),
+        host,
+        box_,
+        ignored_settings,
+    }
+}
+
+/// The host and Box differences between two enabled Projects, or every setting when `all`.
+fn differences(old: &Value, new: &Value, all: bool) -> (Vec<Difference>, Vec<Difference>) {
     let mut host = Vec::new();
     let mut box_ = Vec::new();
     for (surface, path) in FACTS {
-        differ(&mut host, surface, fact(old, path), fact(new, path));
+        differ(&mut host, surface, fact(old, path), fact(new, path), all);
     }
     let (before, after) = (settings(old), settings(new));
     let keys: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
@@ -150,24 +225,30 @@ fn project(name: &str, old: &Value, new: &Value) -> Project {
             key,
             before.get(key).unwrap_or(&Value::Null),
             after.get(key).unwrap_or(&Value::Null),
+            all,
         );
     }
-    host.sort_by(|a, b| a.setting.cmp(&b.setting));
-    let pin = Pin {
-        old: old["pin"].clone(),
-        new: new["pin"].clone(),
-    };
-    let change = if pin.old != pin.new || !host.is_empty() || !box_.is_empty() {
-        "changed"
-    } else {
-        "unchanged"
-    };
-    Project {
-        name: name.to_string(),
-        change,
-        pin,
-        host,
-        box_,
+    (host, box_)
+}
+
+fn ignored(project: &Value) -> Vec<IgnoredSetting> {
+    let mut found: Vec<IgnoredSetting> = project["ignoredSettings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| IgnoredSetting {
+            setting: entry["setting"].as_str().unwrap_or_default().to_string(),
+            not_run: entry["notRun"] == Value::Bool(true),
+        })
+        .collect();
+    found.sort_by(|a, b| a.setting.cmp(&b.setting));
+    found
+}
+
+fn pair(old: &Value, new: &Value) -> Pair {
+    Pair {
+        old: old.clone(),
+        new: new.clone(),
     }
 }
 
@@ -179,8 +260,8 @@ fn settings(project: &Value) -> Map<String, Value> {
     project["settings"].as_object().cloned().unwrap_or_default()
 }
 
-fn differ(group: &mut Vec<Difference>, setting: &str, old: &Value, new: &Value) {
-    if old != new {
+fn differ(group: &mut Vec<Difference>, setting: &str, old: &Value, new: &Value, all: bool) {
+    if all || old != new {
         group.push(Difference {
             setting: setting.to_string(),
             old: old.clone(),
@@ -202,6 +283,13 @@ pub fn human(comparison: &Comparison) -> String {
     let mut text = String::new();
     for project in &comparison.projects {
         text.push_str(&format!("{}: {}\n", project.name, project.change));
+        if project.enabled.old != project.enabled.new {
+            text.push_str(&format!(
+                "  enabled: {} -> {}\n",
+                shown(&project.enabled.old),
+                shown(&project.enabled.new)
+            ));
+        }
         text.push_str(&format!(
             "  pin: {} -> {}\n",
             plain(&project.pin.old),
@@ -220,7 +308,7 @@ pub fn human(comparison: &Comparison) -> String {
         }
     }
     if text.is_empty() {
-        text.push_str("no Project is enabled in both builds\n");
+        text.push_str("no Project in either build\n");
     }
     text
 }

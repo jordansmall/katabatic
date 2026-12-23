@@ -419,3 +419,180 @@ fn a_builds_own_program_passes_its_description_first() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, plain.stdout);
 }
+
+#[test]
+fn the_document_names_each_builds_katabatic_and_that_an_earlier_build_was_given() {
+    let document = document("projects-before", "projects-after");
+    assert_eq!(document["earlierBuild"], true);
+    // No fixture declares a Configuration revision, so only its null side can be seen here.
+    assert_eq!(
+        document["katabatic"],
+        json!({
+            "spindriftVersion": { "old": "0.40.0", "new": "0.40.1" },
+            "revision": { "old": null, "new": null },
+        })
+    );
+}
+
+#[test]
+fn a_project_enabled_in_both_builds_says_so_and_names_its_consumers_spindrift() {
+    let document = document("base", "base");
+    let demo = &document["projects"][0];
+    assert_eq!(demo["enabled"], json!({ "old": true, "new": true }));
+    assert_eq!(
+        demo["consumerSpindriftVersion"],
+        json!({ "old": "0.40.0", "new": "0.40.0" })
+    );
+    assert!(demo.get("ignoredSettings").is_none(), "{demo}");
+}
+
+/// The Project named `name` in the comparison of two fixtures.
+fn project(old: &str, new: &str, name: &str) -> Value {
+    let document = document(old, new);
+    document["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .unwrap_or_else(|| panic!("{name} in {document}"))
+        .clone()
+}
+
+#[test]
+fn a_project_only_in_the_new_build_is_added_with_every_setting_and_its_ignored_ones() {
+    let fresh = project("projects-before", "projects-after", "fresh");
+    assert_eq!(fresh["change"], "added");
+    assert_eq!(fresh["enabled"], json!({ "old": null, "new": true }));
+    assert_eq!(fresh["pin"]["old"], Value::Null);
+    assert_eq!(
+        fresh["pin"]["new"],
+        "0123456789abcdef0123456789abcdef01234567"
+    );
+    assert_eq!(
+        fresh["consumerSpindriftVersion"],
+        json!({ "old": null, "new": "0.40.0" })
+    );
+    assert_eq!(
+        fresh["ignoredSettings"],
+        json!([
+            { "setting": "extraClosures", "notRun": false },
+            { "setting": "runtime", "notRun": false },
+        ])
+    );
+    for list in ["host", "box"] {
+        let entries = fresh[list].as_array().unwrap();
+        assert!(!entries.is_empty(), "{list}");
+        assert!(entries.iter().all(|d| d["old"].is_null()), "{list}");
+    }
+    let host = fresh["host"].as_array().unwrap();
+    // Listed although its value is null, because every setting is.
+    let cap = host.iter().find(|d| d["setting"] == "cap").unwrap();
+    assert_eq!(cap["new"], Value::Null);
+    let names: Vec<_> = host
+        .iter()
+        .map(|d| d["setting"].as_str().unwrap())
+        .collect();
+    assert!(names.is_sorted(), "{names:?}");
+    assert!(names.contains(&"driver") && names.contains(&"issueTracker.scope"));
+}
+
+#[test]
+fn a_project_only_in_the_earlier_build_is_removed_and_nothing_of_it_runs() {
+    let gone = project("projects-before", "projects-after", "gone");
+    assert_eq!(gone["change"], "removed");
+    assert_eq!(gone["enabled"], json!({ "old": true, "new": null }));
+    assert_eq!(
+        gone["pin"],
+        json!({ "old": "0123456789abcdef0123456789abcdef01234567", "new": null })
+    );
+    assert_eq!(
+        gone["consumerSpindriftVersion"],
+        json!({ "old": "0.40.0", "new": null })
+    );
+    assert_eq!(gone["host"], json!([]));
+    assert_eq!(gone["box"], json!([]));
+    assert!(gone.get("ignoredSettings").is_none(), "{gone}");
+}
+
+#[test]
+fn a_project_disabled_then_enabled_lists_every_setting_and_its_ignored_ones() {
+    let waking = project("projects-before", "projects-after", "waking");
+    assert_eq!(waking["change"], "enabled");
+    assert_eq!(waking["enabled"], json!({ "old": false, "new": true }));
+    assert_eq!(waking["pin"]["old"], Value::Null);
+    assert_eq!(
+        waking["consumerSpindriftVersion"],
+        json!({ "old": null, "new": "0.40.0" })
+    );
+    assert_eq!(
+        waking["ignoredSettings"],
+        json!([{ "setting": "runtime", "notRun": false }])
+    );
+    let host = waking["host"].as_array().unwrap();
+    assert!(!host.is_empty());
+    assert!(host.iter().all(|d| d["old"].is_null()));
+}
+
+#[test]
+fn a_project_enabled_then_disabled_is_disabled_and_nothing_of_it_runs() {
+    let sleeper = project("projects-before", "projects-after", "sleeper");
+    assert_eq!(sleeper["change"], "disabled");
+    assert_eq!(sleeper["enabled"], json!({ "old": true, "new": false }));
+    assert_eq!(sleeper["pin"]["new"], Value::Null);
+    assert_eq!(
+        sleeper["consumerSpindriftVersion"],
+        json!({ "old": "0.40.0", "new": null })
+    );
+    assert_eq!(sleeper["host"], json!([]));
+    assert_eq!(sleeper["box"], json!([]));
+    assert!(sleeper.get("ignoredSettings").is_none(), "{sleeper}");
+}
+
+#[test]
+fn a_project_added_while_disabled_is_added_with_nothing_to_run() {
+    let sleeper = project("base", "projects-after", "sleeper");
+    assert_eq!(sleeper["change"], "added");
+    assert_eq!(sleeper["enabled"], json!({ "old": null, "new": false }));
+    assert_eq!(sleeper["pin"], json!({ "old": null, "new": null }));
+    assert_eq!(
+        sleeper["consumerSpindriftVersion"],
+        json!({ "old": null, "new": null })
+    );
+    assert_eq!(sleeper["host"], json!([]));
+    assert_eq!(sleeper["box"], json!([]));
+    assert!(sleeper.get("ignoredSettings").is_none(), "{sleeper}");
+}
+
+#[test]
+fn a_project_disabled_in_both_builds_is_unchanged() {
+    let waking = project("projects-before", "projects-before", "waking");
+    assert_eq!(waking["change"], "unchanged");
+    assert_eq!(waking["enabled"], json!({ "old": false, "new": false }));
+    assert_eq!(waking["pin"], json!({ "old": null, "new": null }));
+    assert_eq!(
+        waking["consumerSpindriftVersion"],
+        json!({ "old": null, "new": null })
+    );
+    assert_eq!(waking["host"], json!([]));
+    assert_eq!(waking["box"], json!([]));
+    assert!(waking.get("ignoredSettings").is_none(), "{waking}");
+}
+
+#[test]
+fn every_project_in_either_build_is_listed_sorted_by_name() {
+    let document = document("projects-before", "projects-after");
+    let names: Vec<_> = document["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["demo", "fresh", "gone", "sleeper", "waking"]);
+}
+
+#[test]
+fn a_host_wide_change_leaves_a_project_unchanged() {
+    // projects-after raises pool.size, which is not a Project's own setting.
+    let demo = project("projects-before", "projects-after", "demo");
+    assert_eq!(demo["change"], "unchanged");
+}
