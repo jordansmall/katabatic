@@ -3238,6 +3238,16 @@ happened after a crash.
   is every Project with one word for its state, the first that holds of
   `disabled`, `asleep`, `Held`, `Backing off`, `probe failing` (its latest
   probe failed), `running N`, `has Demand` (a count above zero) and `idle`.
+  Then comes Running: a card for every Child holding a Slot, one an earlier
+  Katabatic left behind included, oldest start first. It names the Project,
+  issue and kind (`claiming` and the kind before it has an issue), the Slot's
+  state, `waiting out a limit, resets HH:MM` (UTC,
+  without the time when none was reported), and how long ago the Child
+  started, from its `child-started` event (else the status file's
+  `started`). Under that is a faded peek at the last three lines of its Child
+  log, read from at most the last 4 KiB of the file and escaped; a Child with
+  no Child log yet, or one that cannot be read or is blank, has none. When no
+  Slot is busy it says `Nothing is running.`
   Each Project keeps one of eight colours, chosen from its name alone. The
   page follows the system's light or dark setting unless the query says
   `theme=light` or `theme=dark`, which pins that theme; any other value, or
