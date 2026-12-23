@@ -1,13 +1,15 @@
 //! The Ledger: the Dashboard's front page, read at a glance.
 
 use crate::pages::escape;
-use crate::status::{Project, Slot, Status};
+use crate::status::{Child, Project, Slot, Status};
+use katabatic::events::parse_rfc3339;
 
 pub fn render(status: &Status) -> String {
     format!(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul>\n{}</ul></section>\n\
-         <section aria-label=\"Projects\"><ul>\n{}</ul></section>",
+         <section aria-label=\"Projects\"><ul>\n{}</ul></section>\n\
+         {}",
         headline(status),
         status
             .pool
@@ -19,8 +21,57 @@ pub fn render(status: &Status) -> String {
             .projects
             .iter()
             .map(|project| format!("<li>{}</li>\n", project_line(project)))
-            .collect::<String>()
+            .collect::<String>(),
+        running(status)
     )
+}
+
+fn running(status: &Status) -> String {
+    let cards: String = status
+        .pool
+        .slots
+        .iter()
+        .filter(|slot| slot.state == "busy")
+        .map(|slot| card(status, slot))
+        .collect();
+    if cards.is_empty() {
+        return "<section aria-label=\"Running\"><p>Nothing is running.</p></section>".into();
+    }
+    format!("<section aria-label=\"Running\"><ul>\n{cards}</ul></section>")
+}
+
+fn card(status: &Status, slot: &Slot) -> String {
+    let project = slot.project.as_deref().unwrap_or("");
+    let waiting = live_child(status, slot)
+        .and_then(|child| child.waiting.as_ref())
+        .map_or_else(String::new, |waiting| {
+            format!(" {}", waiting_note(waiting.reset.as_deref()))
+        });
+    format!(
+        "<li data-colour=\"{}\">{} {}{}</li>\n",
+        palette_slot(project),
+        pill(status, slot, &escape(project), Pill::Card),
+        escape(&slot.state),
+        waiting
+    )
+}
+
+fn waiting_note(reset: Option<&str>) -> String {
+    match reset {
+        None => "waiting out a limit".into(),
+        // Only the exact `…Z` form parses, so its HH:MM sits at a fixed place.
+        Some(text) if parse_rfc3339(text).is_some() => {
+            format!("waiting out a limit, resets {}", &text[11..16])
+        }
+        Some(text) => format!("waiting out a limit, resets {}", escape(text)),
+    }
+}
+
+fn live_child<'a>(status: &'a Status, slot: &Slot) -> Option<&'a Child> {
+    status
+        .children
+        .iter()
+        .find(|child| child.slot == Some(slot.slot))
 }
 
 #[derive(Clone, Copy)]
@@ -95,29 +146,41 @@ fn slot_item(status: &Status, slot: &Slot) -> String {
     format!(
         "<li data-colour=\"{}\">{}</li>\n",
         palette_slot(project),
-        pill(status, slot, &escape(project))
+        pill(status, slot, &escape(project), Pill::Slots)
     )
 }
 
-fn pill(status: &Status, slot: &Slot, project: &str) -> String {
-    let live = status
-        .children
-        .iter()
-        .find(|child| child.slot == Some(slot.slot));
-    if let Some(child) = live {
-        return work(project, child.issue.as_deref(), Some(&child.kind));
+/// Where a pill is shown.
+#[derive(Clone, Copy, PartialEq)]
+enum Pill {
+    Slots,
+    Card,
+}
+
+fn pill(status: &Status, slot: &Slot, project: &str, home: Pill) -> String {
+    if let Some(child) = live_child(status, slot) {
+        return work(project, child.issue.as_deref(), Some(&child.kind), home);
     }
     let leftover = status
         .leftovers
         .iter()
         .find(|leftover| leftover.slot == slot.slot);
-    work(project, leftover.and_then(|l| l.issue.as_deref()), None)
+    work(
+        project,
+        leftover.and_then(|l| l.issue.as_deref()),
+        None,
+        home,
+    )
 }
 
-/// A Child with no issue has not claimed one yet. A leftover's record has no kind.
-fn work(project: &str, issue: Option<&str>, kind: Option<&str>) -> String {
+/// A Child with no issue has not claimed one yet; only a `Pill::Card`
+/// names its kind then. A leftover's record has no kind.
+fn work(project: &str, issue: Option<&str>, kind: Option<&str>, home: Pill) -> String {
     let Some(issue) = issue else {
-        return format!("{project} claiming");
+        return match kind {
+            Some(kind) if home == Pill::Card => format!("{project} claiming {}", escape(kind)),
+            _ => format!("{project} claiming"),
+        };
     };
     match kind {
         Some(kind) => format!("{project} #{} {}", escape(issue), escape(kind)),

@@ -91,6 +91,16 @@ pub struct Child {
     pub kind: String,
     #[serde(default)]
     pub issue: Option<String>,
+    #[serde(default)]
+    pub waiting: Option<Waiting>,
+}
+
+/// Present while the Child waits out a usage limit.
+#[derive(Deserialize)]
+pub struct Waiting {
+    /// `None` when the limit reported no reset.
+    #[serde(default)]
+    pub reset: Option<String>,
 }
 
 #[derive(Deserialize)]
