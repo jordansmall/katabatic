@@ -95,6 +95,7 @@
           "failures": 3,
           "nextTrial": "2026-01-02T03:04:35Z"
         },
+        "cap": 3,
         "demand": {
           "recover": {
             "asked": "2026-01-02T03:04:00Z",
@@ -152,11 +153,13 @@
         "probeIntervalSeconds": 8,
         "running": 3,
         "spindriftVersion": "1.4.2",
-        "sweepFailing": false
+        "sweepFailing": false,
+        "weight": 2
       },
       {
         "asleep": false,
         "backingOff": null,
+        "cap": null,
         "demand": {
           "recover": {
             "asked": "2026-01-02T03:04:01Z",
@@ -210,11 +213,37 @@
         "probeIntervalSeconds": 60,
         "running": 0,
         "spindriftVersion": "1.4.2",
-        "sweepFailing": true
+        "sweepFailing": true,
+        "weight": 1
       },
       {
         "asleep": false,
         "backingOff": null,
+        "cap": null,
+        "demand": {},
+        "enabled": true,
+        "externalBlockers": [],
+        "held": [
+          {
+            "cause": "model-account"
+          }
+        ],
+        "heldOnRoute": 0,
+        "lastSweep": null,
+        "name": "limited",
+        "olderBuildChildren": [],
+        "pin": "0123456789abcdef0123456789abcdef01234567",
+        "probeFailed": false,
+        "probeIntervalSeconds": 30,
+        "running": 0,
+        "spindriftVersion": "1.4.2",
+        "sweepFailing": false,
+        "weight": 1
+      },
+      {
+        "asleep": false,
+        "backingOff": null,
+        "cap": null,
         "demand": {},
         "enabled": false,
         "externalBlockers": [],
@@ -228,7 +257,8 @@
         "probeIntervalSeconds": null,
         "running": 0,
         "spindriftVersion": null,
-        "sweepFailing": false
+        "sweepFailing": false,
+        "weight": null
       }
     ],
     "schema": 1

@@ -78,6 +78,8 @@ Projects
   locked  enabled  0 running  probe failed  failing to sweep
     Demand: recover unknown, research unknown, work unknown
     Held: credentials, need ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN; /etc/katabatic/locked.env: absent
+  limited  enabled  0 running
+    Held: model-account
   quiet  disabled  0 running
 ";
     assert_eq!(text, expected);
