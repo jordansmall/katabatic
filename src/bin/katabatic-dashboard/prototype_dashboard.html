@@ -1,14 +1,14 @@
 <!doctype html>
 <!--
-  PROTOTYPE, throwaway. Eight variants of the Dashboard's `/` page, switchable via ?variant=A..H
+  PROTOTYPE, throwaway. Nine variants of the Dashboard's `/` page, switchable via ?variant=A..I
   (bottom bar or ← →): A Board, B Timeline, C Console, D (C's frame with A and B as tabs), E Control
   Room (a monitor per Slot running its log live, a usage trace, a tape archive), F Ledger (light and
   quiet: the pool in a sentence, a day of usage, running Children with a live peek, a dated history,
   logs opening in place), G Workbench (attention first, dense tables, a reading pane with log
-  search), H (F with stubbed writes: stopping a run, checking now, settings explained). Question:
-  what should a Dashboard over every Project look like: Slots and who holds them, what is checked
-  next, and a live tail of each Child's logs? Data: /prototype/state.json (polled) and
-  /prototype/tail<log>?from=N.
+  search), H (F with stubbed writes: stopping a run, checking now, settings explained), I (A with
+  the same stubbed writes). Question: what should a Dashboard over every Project look like: Slots
+  and who holds them, what is checked next, and a live tail of each Child's logs? Data:
+  /prototype/state.json (polled) and /prototype/tail<log>?from=N.
   Times marked "est." are guesses: the status file does not publish them.
 -->
 <html><head><meta charset="utf-8"><title>Katabatic (prototype)</title>
@@ -368,6 +368,31 @@ font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 .h-you{font-size:11.5px;font-weight:600;letter-spacing:.04em;color:#fff;background:#6b6f76;border-radius:4px;padding:0 .4rem}
 .h-act em,.h-simtag{font-style:normal;font-size:11.5px;color:#8a6a1f}
 
+/* ===== I: Board with actions ===== */
+.i-sim{display:inline-block;margin:.6rem 0 0;font-size:12.5px;color:var(--amber);border:1px solid #5c4a1a;background:#2a2412;border-radius:6px;padding:.2rem .6rem}
+.i button[data-act],.i .i-link{font:inherit;font-size:12.5px;background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:.1rem .6rem;cursor:pointer}
+.i button[data-act]:hover{border-color:var(--muted)}
+.i .i-link{background:none;border-color:transparent;color:var(--blue)} .i .i-link:hover{text-decoration:underline}
+.i button.h-primary{background:var(--blue);color:#000;border-color:var(--blue)}
+.i button.h-danger{background:var(--red);color:#000;border-color:var(--red)}
+.i button.h-dangerlink{background:none;border-color:transparent;color:var(--red)} .i button.h-dangerlink:hover{border-color:#5c2626}
+.i .i-word[data-act]{font:inherit;font-weight:600;background:none;border:0;border-radius:0;color:inherit;padding:0;text-decoration:underline dotted var(--muted);text-underline-offset:3px}
+.i #a-top{display:inline-flex;gap:1.2rem;align-items:baseline}
+.i .h-acts{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;font-size:13px;margin:.2rem 0 .7rem;padding:0}
+.i .h-acts.h-flat{margin:.6rem 0 0}
+.i .h-ask{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:.6rem .8rem}
+.i .h-ask.h-bad{border-color:#5c2626;background:#241415}
+.i .h-btns{display:inline-flex;gap:.4rem;align-items:center}
+.i .h-wait,.i-stop{color:var(--amber)} .i-stop{font-size:12.5px}
+.i-hint{font-size:12px;color:var(--muted);opacity:0;transition:opacity .15s} .a-slot:hover .i-hint{opacity:1}
+.i .h-ex{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:.7rem .9rem;margin:.6rem 0;font-size:13px}
+.i .h-ex p{margin:0 0 .5rem} .i .h-note{color:var(--muted)}
+.i .h-code{position:relative} .i .h-code pre{margin:0;background:#0b0e13;border:1px solid var(--border);border-radius:6px;padding:.5rem .7rem;font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;color:var(--text)}
+.i .h-code button{position:absolute;top:.35rem;right:.35rem}
+.i-pfoot{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin-top:.6rem;padding-top:.5rem;border-top:1px solid var(--border);font-size:13px}
+.i-pfoot .sp{flex:1}
+.i-you{font-size:11px;font-weight:600;background:#3a4252;color:var(--text);border-radius:4px;padding:0 .4rem}
+.i .feed em{font-style:normal;color:var(--amber);font-size:11.5px}
 </style></head>
 <body>
 <div id="app"></div>
@@ -1081,8 +1106,73 @@ const G={name:"Workbench",q:"",hours:12,cur:-1,
   G.last=sel;
  }};
 
+// ===================== I: Board with actions =====================
+// A's Board with H's stubbed writes: a Child is stopped from its drill-down, each Project card can
+// check for work and explain its settings, the Pool size explains itself, and the operator's own
+// requests join the history feed.
+const I={name:"Board with actions",
+ mount(root){root.innerHTML=`<div class="a i"><div class="a-top"><h1>Katabatic</h1><span id="a-top"></span></div>
+  <p class="i-sim">Actions on this page are simulated. Nothing is sent to Katabatic.</p><div id="a-ban"></div><div id="i-pool"></div>
+  <div id="a-board"><h2>Slots</h2><section class="a-slots" id="a-slots"></section>
+  <h2>Projects</h2><section class="a-projects" id="a-projects"></section>
+  <h2>History <label class="small"><input type="checkbox" id="a-rt" checked> hide routine</label></h2><section class="feed" id="a-hist"></section></div>
+  <div id="a-drill" hidden><a href="#">← every Slot</a><div class="a-facts" id="a-facts"></div><div id="i-acts"></div><div class="a-drill"><div id="a-pane" style="height:100%"></div></div></div></div>`;
+  I.W=stubDesk(()=>I.update(M));
+  $("#a-rt").onchange=()=>I.update(M);
+  $(".i",root).addEventListener("click",e=>{const a=e.target.closest("[data-act]");if(a){e.preventDefault();I.W.act(a.dataset.act,a.dataset.k,a.dataset.p,a);return}
+   const pj=e.target.closest("[data-proj]");if(pj){I.W.open=I.W.open===pj.dataset.proj?null:pj.dataset.proj;I.update(M)}});
+  I.key=e=>{if(I.W.key(e))return;if(e.key==="Escape"&&selected())location.hash=""};document.addEventListener("keydown",I.key);
+  I.clock=setInterval(()=>document.querySelectorAll("#app [data-ago]").forEach(el=>el.textContent=ago(+el.dataset.ago)),1000)},
+ unmount(){document.removeEventListener("keydown",I.key);clearInterval(I.clock)},
+ update(M){
+  const W=I.W,now=NOW(),V=W.view(M,now),size=(M.st.pool||{}).size??M.slots.length,applied=M.D&&M.D.poolSize,stopping=V.kids.filter(k=>k.live&&k.stopping).length;
+  $("#a-top").innerHTML=`<span><b>${V.busy}</b>/<button class="i-word" data-act="pool" title="Where this number comes from">${size}</button> Slots busy${stopping?` · <span class="i-stop">${stopping} stopping</span>`:""}${applied!=null&&applied!==size?` · <span class="i-stop">${applied} after your Apply</span>`:""}</span><span class="muted">status ${ago(t(M.st.at))}</span>`;
+  $("#a-ban").innerHTML=banners(M);
+  $("#i-pool").innerHTML=W.open==="@pool"?W.pool(size):"";
+  const sel=selected(),kid=sel&&V.kids.find(k=>k.key===sel);
+  $("#a-board").hidden=!!kid;$("#a-drill").hidden=!kid;
+  if(kid){$("#a-facts").innerHTML=kidFacts(kid);
+   $("#i-acts").innerHTML=kid.live?W.actions(kid):kid.sim?'<div class="h-acts"><span class="h-wait">Ended on your request (simulated).</span></div>':"";
+   pane($("#a-pane"),kid);$("#i-acts").querySelectorAll("[data-ago]").forEach(el=>el.textContent=ago(+el.dataset.ago));return}
+  unpane($("#a-pane"));
+  $("#a-slots").innerHTML=V.slots.map(s=>{const k=s.kid;
+   if(s.state!=="busy")return`<div class="a-slot idle"><span class="muted">Slot ${s.slot} · idle</span></div>`;
+   if(!k)return`<div class="a-slot" style="border-left-color:${M.colour[s.project]}"><header><span>Slot ${s.slot}</span></header><div class="proj">${esc(s.project)}</div><div class="muted">Child ${s.child}</div></div>`;
+   const box=k.boxes[k.boxes.length-1],r=k.stopping;
+   return`<a class="a-slot" href="${hashKid(k.key)}" style="border-left-color:${k.colour}"><header><span>Slot ${s.slot} · Child ${k.child}</span>${r?`<span class="pill ph-ambiguous">${r.kind==="drain"?"stopping":"aborting"}</span>`:`<span class="pill ph-${esc(k.phase)}">${esc(k.phase)}</span>`}</header>
+    <div class="proj" style="color:${k.colour}">${esc(k.project)}</div><div>${esc(k.kind)} ${issue(k.issue)}</div>
+    <div class="muted">${dur(now-k.started)} in Slot${box?` · ${esc(box.phase)} Box ${dur(now-box.at)}`:""}</div>
+    ${r?`<div class="i-stop">${r.kind==="drain"?"stopping after this issue":"aborting"} · asked <span data-ago="${r.at}">${esc(ago(r.at))}</span></div>`:'<div class="i-hint">open to stop…</div>'}
+    ${k.waiting?`<div class="ph-waiting">waiting out a limit · resets ${until(t(k.waiting.reset))}</div>`:""}
+    ${M.turn&&M.turn.child===k.child?`<div class="ph-claiming">holds the starting turn</div>`:""}</a>`}).join("");
+  $("#a-projects").innerHTML=M.projects.map(p=>{const ck=W.checking(p.name,now),open=W.open===p.name,running=V.kids.filter(k=>k.live&&k.project===p.name).length;
+   return`<article class="a-proj" style="border-top-color:${p.colour}"><h3><span style="color:${p.colour}">${esc(p.name)}</span><span class="pill st-${ck?"ready":p.state.k}">${esc(ck||p.state.l)}</span></h3>
+   ${p.causes.map(c=>`<div class="st-held">${esc(c)}</div>`).join("")}
+   ${p.backingOff?`<div class="st-backing">${p.backingOff.failures} failures in a row</div>`:""}
+   <dl><dt>Demand</dt><dd>${esc(demandText(p))}</dd>
+   <dt>running</dt><dd>${running}${p.cap!=null?` of cap ${p.cap}`:""}${p.weight!=null?` · weight ${p.weight}`:""}</dd>
+   ${p.items.map(i=>`<dt>${esc(i.what)}</dt><dd>${i.at==null?`<span class="muted">${esc(i.note||"unknown")}</span>`:when(i)+(i.note?` <span class="muted">${esc(i.note)}</span>`:"")}</dd>`).join("")}
+   ${p.sweepFailing?`<dt>sweep</dt><dd class="st-failing">failing</dd>`:""}
+   ${p.externalBlockers.length?`<dt>blocked</dt><dd>${p.externalBlockers.map(b=>esc(b.issue+" on "+b.blocker)).join("<br>")}</dd>`:""}
+   ${p.heldOnRoute?`<dt>on route</dt><dd>${p.heldOnRoute} waiting on a blocker</dd>`:""}
+   ${p.pin?`<dt>Pin</dt><dd class="mono">${esc(p.pin.slice(0,10))} · spindrift ${esc(p.spindriftVersion)}</dd>`:""}</dl>
+   <div class="i-pfoot">${W.run(p)}<span class="sp"></span><button class="i-link" data-proj="${esc(p.name)}">${open?"Hide settings":"Where these come from"}</button></div>
+   ${open?W.project(M,p,false):""}</article>`}).join("");
+  const hide=$("#a-rt").checked;
+  const sims=V.kids.filter(k=>k.sim).map(k=>({t:k.endAt,event:"child-ended",project:k.project,child:k.child,slot:k.slot,issue:k.issue,outcome:k.ended.outcome,sim:true}));
+  const rows=[...M.events.filter(e=>!hide||!routine(e)),...sims,...W.acts.map(a=>({t:a.at,act:a}))].sort((a,b)=>b.t-a.t).slice(0,120);
+  $("#a-hist").innerHTML=rows.map(e=>{
+   if(e.act)return`<div class="row"><span class="muted">${tm(e.t,clock(e.t))}</span><span><span class="i-you">You</span></span><span>${esc(e.act.text)} <em>simulated</em></span></div>`;
+   const k=e.child!=null&&V.kids.find(k=>k.project===e.project&&k.child===e.child&&k.started<=e.t+1&&(!k.ended||k.ended.at>=e.t-1));
+   const out=e.event==="child-ended"?` <span class="pill ph-${esc(e.outcome||e.reason||e.exit)}">${esc(e.outcome||e.reason||e.exit)}</span>`:"";
+   const pr=e.prUrl&&/^https?:/.test(e.prUrl)?` <a href="${esc(e.prUrl)}" target="_blank" rel="noopener">PR</a>`:"";
+   return`<div class="row"><span class="muted">${tm(e.t,clock(e.t))}</span><span>${e.project?projChip(M,e.project):'<span class="muted">host</span>'}</span>
+    <span>${k?`<a href="${hashKid(k.key)}">${esc(summary(e))}</a>`:esc(summary(e))}${out}${pr}${e.sim?" <em>simulated</em>":""}</span></div>`}).join("")||'<p class="muted">no history yet</p>';
+  document.querySelectorAll("#app [data-ago]").forEach(el=>el.textContent=ago(+el.dataset.ago));
+ }};
+
 // ---------- wiring: poll, switch ----------
-const VARIANTS={A,B,C,D,E,F,G,H},KEYS=Object.keys(VARIANTS);
+const VARIANTS={A,B,C,D,E,F,G,H,I},KEYS=Object.keys(VARIANTS);
 let cur=null;
 function setVariant(v){
   if(!VARIANTS[v])v="A";
