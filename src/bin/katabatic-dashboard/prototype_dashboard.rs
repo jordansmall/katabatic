@@ -1,5 +1,5 @@
-//! PROTOTYPE, throwaway: three variants of the Dashboard's `/` page, switchable via
-//! `?variant=A|B|C`, answering "what should a multi-Project Dashboard look like?". Live from one
+//! PROTOTYPE, throwaway: four variants of the Dashboard's `/` page, switchable via
+//! `?variant=A|B|C|D`, answering "what should a multi-Project Dashboard look like?". Live from one
 //! JSON snapshot plus an offset-based log tail. Active only with KATABATIC_DASHBOARD_PROTOTYPE=1,
 //! so tests and real builds keep the current page. Run it with `prototype-run.sh` beside this file.
 

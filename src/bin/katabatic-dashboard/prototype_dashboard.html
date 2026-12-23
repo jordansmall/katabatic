@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
-  PROTOTYPE, throwaway. Three variants of the Dashboard's `/` page, switchable via ?variant=A|B|C
-  (bottom bar or ← →): A Board, B Timeline, C Console. Question: what should a Dashboard over
+  PROTOTYPE, throwaway. Four variants of the Dashboard's `/` page, switchable via ?variant=A|B|C|D
+  (bottom bar or ← →): A Board, B Timeline, C Console, D (C's frame with A and B as tabs). Question: what should a Dashboard over
   every Project look like: Slots and who holds them, what is checked next, and a live tail of
   each Child's logs? Data: /prototype/state.json (polled) and /prototype/tail<log>?from=N.
   Times marked "est." are guesses: the status file does not publish them.
@@ -124,6 +124,19 @@ background:#fff;color:#000;border-radius:999px;padding:4px 6px;box-shadow:0 4px 
 .c-head .big{font-size:1.15rem;font-weight:600}
 .c-head b{color:var(--muted);font-weight:normal;margin-right:.3em}
 .c-pane{flex:1;min-height:0}
+
+/* ===== D: Console + Board + Timeline ===== */
+.d-main{padding-bottom:0}
+.d-tabs{display:flex;gap:2px;align-items:flex-end;border-bottom:1px solid var(--border);margin:-.2rem 0 0}
+.d-tabs button{background:none;border:1px solid transparent;border-bottom:none;color:var(--muted);padding:5px 14px;border-radius:6px 6px 0 0;cursor:pointer;font:inherit;font-size:13px}
+.d-tabs button.on{background:var(--panel);border-color:var(--border);color:var(--text)}
+.d-tabs .d-keys{margin-left:auto;font-size:11.5px;padding-bottom:4px}
+.d-view{flex:1;min-height:0;overflow:auto}
+.d-view .a,.d-view .b{max-width:none;padding:.4rem 0 5rem}
+.d-view .a-top,.d-view #b-top,.d-view .b-top h1{display:none}
+.d-child{display:flex;flex-direction:column;height:100%;padding:.5rem 0 4rem}
+.d-home{display:block;padding:.45rem .7rem;font-size:13px;font-weight:600;color:var(--text);text-decoration:none;border-bottom:1px solid var(--border)}
+.d-home:hover{background:var(--panel)} .d-home.sel{background:#203049;box-shadow:inset 3px 0 var(--blue)}
 </style></head>
 <body>
 <div id="app"></div>
@@ -431,12 +444,19 @@ const C={name:"Console",
   document.addEventListener("keydown",C.key)},
  unmount(){document.removeEventListener("keydown",C.key)},
  update(M){
+  let sel=selected();
+  if(!sel||!kidByKey(sel)){const first=M.kids.filter(k=>k.live&&k.issue).sort((a,b)=>a.started-b.started)[0]||M.kids.find(k=>k.live)||M.kids[0];sel=first&&first.key}
+  C.sel=sel;consoleChrome(M,sel);
+  const kid=sel&&kidByKey(sel);
+  if(!kid){$("#c-head").innerHTML='<span class="muted">No Child has run yet.</span>';unpane($("#c-pane"));return}
+  $("#c-head").innerHTML=`<span class="big" style="color:${kid.colour}">${esc(kid.project)} ${issue(kid.issue)}</span>`+kidFacts(kid);
+  pane($("#c-pane"),kid);
+ }};
+// The top bar and sidebar C and D share.
+function consoleChrome(M,sel){
   $("#c-pool").innerHTML=M.slots.map(s=>`<i title="Slot ${s.slot}${s.kid?`: ${esc(s.kid.project)} ${esc(s.kid.kind)} #${esc(s.kid.issue||"")}`:" idle"}" style="${s.state==="busy"?`background:${M.colour[s.project]}`:""}" ${s.kid?`onclick="location.hash='${hashKid(s.kid.key)}'"`:""}>${s.slot}</i>`).join("");
   $("#c-facts").innerHTML=`${M.busy}/${(M.st.pool||{}).size} busy · status ${ago(t(M.st.at))}`;
   $("#c-tick").innerHTML="next: "+M.upcoming.slice(0,5).map(i=>`<span><b>${i.est?`<span class="est" title="${esc("Not published: "+i.basis)}">${esc(until(i.at))}</span>`:esc(until(i.at))}</b> ${esc(i.project)} ${esc(i.what)}</span>`).join("");
-  let sel=selected();
-  if(!sel||!kidByKey(sel)){const first=M.kids.filter(k=>k.live&&k.issue).sort((a,b)=>a.started-b.started)[0]||M.kids.find(k=>k.live)||M.kids[0];sel=first&&first.key}
-  C.sel=sel;
   $("#c-side").innerHTML=M.projects.map(p=>{
    const ks=M.kids.filter(k=>k.project===p.name),live=ks.filter(k=>k.live),done=ks.filter(k=>!k.live).slice(0,4);
    const why=[...p.causes,p.backingOff?`${p.backingOff.failures} failures; Trial ${until(t(p.backingOff.nextTrial))}`:"",p.asleep?`window ${spans(p.awake)||spans(M.D.awakeWindow)}`:""].filter(Boolean);
@@ -445,14 +465,46 @@ const C={name:"Console",
    return`<div class="c-grp"><h3><span class="dot" style="color:${p.colour}"></span>${esc(p.name)}<span class="st st-${p.state.k}">${esc(p.state.l)}</span></h3>
     <div class="why">${esc(demandText(p))}${nx?` · ${esc(nx.what)} ${nx.est?`<span class="est" title="${esc(nx.basis)}">${esc(until(nx.at))}</span>`:esc(until(nx.at))}`:""}</div>
     ${why.map(w=>`<div class="why st-${p.state.k}">${esc(w)}</div>`).join("")}${live.map(row).join("")}${done.map(row).join("")}</div>`}).join("");
-  const kid=sel&&kidByKey(sel);
-  if(!kid){$("#c-head").innerHTML='<span class="muted">No Child has run yet.</span>';unpane($("#c-pane"));return}
-  $("#c-head").innerHTML=`<span class="big" style="color:${kid.colour}">${esc(kid.project)} ${issue(kid.issue)}</span>`+kidFacts(kid);
-  pane($("#c-pane"),kid);
+}
+
+// ===================== D: Console + Board + Timeline =====================
+// C's frame; the main area is tabbed. No Child selected → A's Board (or B's Timeline); a Child
+// selected → its logs. A and B mount unchanged inside #d-view.
+const D={name:"Console + Board + Timeline",tab:new URLSearchParams(location.search).get("tab")==="timeline"?"timeline":"board",last:null,view:null,
+ mount(root){root.innerHTML=`<div class="c"><div class="c-top"><b>Katabatic</b><span class="c-pool" id="c-pool"></span><span id="c-facts" class="muted"></span><span class="c-ticker" id="c-tick"></span></div>
+  <nav class="c-side"><a class="d-home" href="#" id="d-home">◧ Overview</a><div id="c-side"></div></nav>
+  <main class="c-main d-main"><div class="d-tabs" id="d-tabs"></div><div class="d-view" id="d-view"></div></main></div>`;
+  D.view=null;
+  $("#d-tabs").onclick=e=>{const b=e.target.closest("button");if(!b)return;
+   if(b.dataset.v==="child"){if(D.last)location.hash=hashKid(D.last);return}
+   D.setTab(b.dataset.v)};
+  D.key=e=>{if(e.target.closest("input,textarea,[contenteditable]"))return;
+   if(e.key==="Escape"){location.hash="";return}
+   if(e.key==="b"||e.key==="t"){D.setTab(e.key==="b"?"board":"timeline");return}
+   if(e.key!=="j"&&e.key!=="k")return;
+   const list=[...document.querySelectorAll(".c-kid")].map(a=>a.dataset.k),i=list.indexOf(selected());
+   const n=list[Math.max(0,Math.min(list.length-1,i+(e.key==="j"?1:-1)))];if(n)location.hash=hashKid(n)};
+  document.addEventListener("keydown",D.key)},
+ setTab(v){D.tab=v;const u=new URL(location);u.searchParams.set("tab",v);u.hash="";history.replaceState(null,"",u);D.update(M)},
+ unmount(){document.removeEventListener("keydown",D.key);const u=new URL(location);u.searchParams.delete("tab");history.replaceState(null,"",u)},
+ update(M){
+  let sel=selected();const kid=sel&&kidByKey(sel);if(!kid)sel=null;else D.last=sel;
+  consoleChrome(M,sel);
+  $("#d-home").classList.toggle("sel",!sel);
+  const view=sel?"child":D.tab,lk=D.last&&kidByKey(D.last);
+  $("#d-tabs").innerHTML=[["board","Board","b"],["timeline","Timeline","t"]].map(([v,l,k])=>`<button data-v="${v}" class="${view===v?"on":""}" title="${k}">${l}</button>`).join("")
+   +(lk?`<button data-v="child" class="${view==="child"?"on":""}" title="Esc to leave"><span class="dot" style="color:${lk.colour}"></span> ${esc(lk.project)} ${lk.issue?"#"+esc(lk.issue):"Child "+lk.child}</button>`:"")
+   +`<span class="muted d-keys">j/k Children · b/t views · Esc overview</span>`;
+  const v=$("#d-view");
+  if(view!==D.view){unpane($("#c-pane"));v.innerHTML="";D.view=view;
+   if(view==="board")A.mount(v);else if(view==="timeline")B.mount(v);
+   else v.innerHTML=`<div class="d-child"><div class="c-head" id="c-head"></div><div class="c-pane" id="c-pane"></div></div>`}
+  if(view==="board")A.update(M);else if(view==="timeline")B.update(M);
+  else{$("#c-head").innerHTML=`<span class="big" style="color:${kid.colour}">${esc(kid.project)} ${issue(kid.issue)}</span>`+kidFacts(kid);pane($("#c-pane"),kid)}
  }};
 
 // ---------- wiring: poll, switch ----------
-const VARIANTS={A,B,C},KEYS=Object.keys(VARIANTS);
+const VARIANTS={A,B,C,D},KEYS=Object.keys(VARIANTS);
 let cur=null;
 function setVariant(v){
   if(!VARIANTS[v])v="A";
