@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -305,6 +306,58 @@ fn stop_stand_ins(build: &Path) {
     for name in ["log", "other-log"] {
         let log = fs::read_to_string(build.join(name)).unwrap_or_default();
         kill_unexited(&log.lines().map(String::from).collect::<Vec<_>>());
+    }
+    kill_launched_from(build);
+}
+
+/// Kills every live process whose argv[0] is inside `build` and waits for each to go. A stand-in
+/// spawned just before its program was killed has not yet logged `start`, so the logs miss it, and
+/// it would then write into `build` while it is removed.
+fn kill_launched_from(build: &Path) {
+    let roots = [Some(build.to_path_buf()), build.canonicalize().ok()];
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc").unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(cmdline) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let argv0 = cmdline.split(|&b| b == 0).next().unwrap_or_default();
+        let argv0 = Path::new(std::ffi::OsStr::from_bytes(argv0));
+        if roots.iter().flatten().any(|root| argv0.starts_with(root)) {
+            found.push(name);
+        }
+    }
+    for pid in &found {
+        let _ = Command::new("kill")
+            .arg("-9")
+            .arg(pid)
+            .stderr(Stdio::null())
+            .status();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for pid in &found {
+        while process_running(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "process {pid} launched from {} outlived kill -9",
+                build.display()
+            );
+            thread::yield_now();
+        }
+    }
+}
+
+/// Whether the process is alive: a zombie has already stopped writing, and may stay until reaped.
+fn process_running(pid: &str) -> bool {
+    match fs::read_to_string(Path::new("/proc").join(pid).join("stat")) {
+        Ok(stat) => stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|rest| !rest.trim_start().starts_with('Z')),
+        Err(_) => false,
     }
 }
 
