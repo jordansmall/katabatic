@@ -1000,6 +1000,8 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             next_trial: None,
             last_box_build: None,
             next_box_build: None,
+            last_runtime_check: Some(secs(0)),
+            runtime_hold: None,
             waiting: vec![],
             weight: None,
             cap: None,
@@ -10366,8 +10368,11 @@ fn a_pass_after_a_failed_check_asks_for_the_box_build_at_once() {
         secs(3),
     ));
 
-    assert_eq!(failed, vec![]);
-    assert_eq!(passed, vec![build_box("alpha")]);
+    assert_eq!(asked_builds(&failed), vec![]);
+    assert_eq!(
+        passed,
+        vec![runtime_hold_ended("alpha", "no docker"), build_box("alpha")]
+    );
 }
 
 #[test]
@@ -10438,4 +10443,270 @@ fn a_project_waking_with_a_passing_check_is_not_checked_at_once() {
     let woke = core.handle(fired(window("alpha"), hours(9)));
 
     assert!(!woke.contains(&check_runtime("alpha")));
+}
+
+#[test]
+fn a_failing_check_holds_only_its_project_for_the_runtime() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha"), project("beta")]), secs(0));
+
+    let failed = core.handle(runtime_checked("alpha", failed_check("no docker"), secs(1)));
+    let passed = core.handle(runtime_checked("beta", RuntimeCheckResult::Passed, secs(2)));
+
+    assert_eq!(asked_builds(&failed), vec![]);
+    assert_eq!(passed, vec![build_box("beta")]);
+    assert_eq!(
+        core.status("alpha").unwrap().held,
+        vec![BOX_CAUSE, "runtime"]
+    );
+    assert_eq!(core.status("beta").unwrap().held, vec![BOX_CAUSE]);
+}
+
+#[test]
+fn a_later_passing_check_releases_the_project_and_asks_for_its_build_at_once() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(0));
+    core.handle(runtime_checked("alpha", failed_check("no docker"), secs(1)));
+
+    let passed = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(901),
+    ));
+
+    assert!(passed.contains(&build_box("alpha")));
+    assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
+}
+
+fn runtime_held(project: &str, reason: &str) -> Action {
+    Action::WriteEvent(Record::RuntimeHeld {
+        project: project.to_string(),
+        reason: reason.to_string(),
+    })
+}
+
+fn runtime_hold_ended(project: &str, reason: &str) -> Action {
+    Action::WriteEvent(Record::RuntimeHoldEnded {
+        project: project.to_string(),
+        reason: reason.to_string(),
+    })
+}
+
+#[test]
+fn a_failing_check_writes_one_event_with_its_reason_when_the_hold_begins() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(0));
+
+    let failed = core.handle(runtime_checked("alpha", failed_check("no docker"), secs(1)));
+
+    assert_eq!(failed, vec![runtime_held("alpha", "no docker")]);
+}
+
+#[test]
+fn a_second_failure_while_held_writes_no_event_and_shows_the_newer_reason() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(0));
+    core.handle(runtime_checked("alpha", failed_check("no docker"), secs(1)));
+
+    let again = core.handle(runtime_checked(
+        "alpha",
+        failed_check("daemon down"),
+        secs(901),
+    ));
+
+    assert_eq!(again, vec![]);
+    assert_eq!(
+        core.status("alpha").unwrap().runtime_hold.as_deref(),
+        Some("daemon down")
+    );
+}
+
+#[test]
+fn the_passing_check_that_ends_the_hold_writes_one_event_with_the_reason_of_the_last_failure() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(0));
+    core.handle(runtime_checked("alpha", failed_check("no docker"), secs(1)));
+    core.handle(runtime_checked(
+        "alpha",
+        failed_check("daemon down"),
+        secs(901),
+    ));
+
+    let passed = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(1801),
+    ));
+    let again = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(2701),
+    ));
+
+    assert!(passed.contains(&runtime_hold_ended("alpha", "daemon down")));
+    assert_eq!(
+        passed
+            .iter()
+            .filter(|a| matches!(a, Action::WriteEvent(Record::RuntimeHoldEnded { .. })))
+            .count(),
+        1
+    );
+    assert_eq!(again, vec![]);
+    assert_eq!(core.status("alpha").unwrap().runtime_hold, None);
+}
+
+#[test]
+fn no_child_starts_for_a_runtime_held_project_while_another_projects_children_do() {
+    let (mut core, _) = built(
+        core_at(config(4, vec![project("alpha"), project("beta")]), secs(0)),
+        secs(0),
+    );
+    core.handle(runtime_checked("alpha", failed_check("no docker"), secs(1)));
+
+    let alpha = core.handle(reading("alpha", secs(2), 2));
+    let beta = core.handle(reading("beta", secs(3), 2));
+
+    assert_eq!(starts(&alpha), vec![]);
+    assert_eq!(starts(&beta), vec![("beta".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().running, 0);
+}
+
+#[test]
+fn the_passing_check_that_ends_the_hold_starts_the_children_its_demand_waited_for() {
+    let (mut core, _) = built(core_at(config(4, vec![project("alpha")]), secs(0)), secs(0));
+    core.handle(runtime_checked("alpha", failed_check("no docker"), secs(1)));
+    core.handle(reading("alpha", secs(2), 1));
+
+    let passed = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(901),
+    ));
+
+    assert_eq!(starts(&passed), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn failed_checks_leave_the_failure_count_the_probe_interval_and_the_next_box_build_as_they_were() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Failed, secs(1)));
+    let before = core.status("alpha").unwrap();
+
+    core.handle(runtime_checked("alpha", failed_check("no docker"), secs(2)));
+    core.handle(runtime_checked(
+        "alpha",
+        failed_check("no docker"),
+        secs(902),
+    ));
+    let after = core.status("alpha").unwrap();
+
+    assert_eq!(after.failures, before.failures);
+    assert_eq!(after.probe_interval, before.probe_interval);
+    assert_eq!(after.next_box_build, before.next_box_build);
+    assert!(before.next_box_build.is_some());
+}
+
+#[test]
+fn a_failed_check_does_not_reset_the_box_build_wait() {
+    let long_ceiling = Config {
+        backing_off_ceiling: secs(7200),
+        ..config(2, vec![project("alpha")])
+    };
+    let (mut core, _) = unbuilt(long_ceiling, secs(0));
+    core.handle(box_built("alpha", BoxResult::Failed, secs(1)));
+    core.handle(runtime_checked("alpha", failed_check("no docker"), secs(2)));
+    core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(3),
+    ));
+
+    core.handle(box_built("alpha", BoxResult::Failed, secs(4)));
+
+    assert_eq!(
+        core.status("alpha").unwrap().next_box_build,
+        Some(secs(4 + 1800))
+    );
+}
+
+#[test]
+fn status_shows_when_the_last_runtime_check_ended_whatever_its_result() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(0));
+    assert_eq!(core.status("alpha").unwrap().last_runtime_check, None);
+
+    core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(1),
+    ));
+    assert_eq!(
+        core.status("alpha").unwrap().last_runtime_check,
+        Some(secs(1))
+    );
+
+    core.handle(runtime_checked(
+        "alpha",
+        failed_check("no docker"),
+        secs(901),
+    ));
+    assert_eq!(
+        core.status("alpha").unwrap().last_runtime_check,
+        Some(secs(901))
+    );
+}
+
+#[test]
+fn a_runtime_hold_kept_through_a_disable_is_not_begun_again_and_a_pass_after_it_ends_it_once() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(0));
+    core.handle(runtime_checked("alpha", failed_check("no docker"), secs(1)));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(2),
+    });
+
+    let enabled = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+    let failed = core.handle(runtime_checked("alpha", failed_check("no docker"), secs(4)));
+    let passed = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(5),
+    ));
+
+    assert!(enabled.contains(&check_runtime("alpha")));
+    assert!(
+        !enabled
+            .iter()
+            .any(|a| matches!(a, Action::WriteEvent(Record::RuntimeHeld { .. })))
+    );
+    assert_eq!(failed, vec![]);
+    assert!(passed.contains(&runtime_hold_ended("alpha", "no docker")));
+}
+
+#[test]
+fn a_disabled_project_with_a_running_child_still_shows_its_runtime_hold_and_when_it_was_last_checked()
+ {
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
+    core.handle(reading_seen(
+        "alpha",
+        secs(10),
+        secs(1),
+        Demand {
+            recover: 0,
+            research: 0,
+            work: 1,
+        },
+    ));
+    core.handle(runtime_checked(
+        "alpha",
+        failed_check("no docker"),
+        secs(901),
+    ));
+
+    core.handle(Event::Configured {
+        config: config(4, vec![disabled("alpha")]),
+        at: secs(902),
+    });
+    let status = core.status("alpha").unwrap();
+
+    assert_eq!(status.running, 1);
+    assert_eq!(status.runtime_hold.as_deref(), Some("no docker"));
+    assert_eq!(status.last_runtime_check, Some(secs(901)));
 }

@@ -97,6 +97,8 @@ fn kind_name(record: &Record) -> &'static str {
         Record::ForeignClaimEnded { .. } => "ForeignClaimEnded",
         Record::BoxHeld { .. } => "BoxHeld",
         Record::BoxHoldEnded { .. } => "BoxHoldEnded",
+        Record::RuntimeHeld { .. } => "RuntimeHeld",
+        Record::RuntimeHoldEnded { .. } => "RuntimeHoldEnded",
         Record::ClaimsMatched { .. } => "ClaimsMatched",
         Record::ModelAccountLimited { .. } => "ModelAccountLimited",
         Record::ModelAccountReleased { .. } => "ModelAccountReleased",

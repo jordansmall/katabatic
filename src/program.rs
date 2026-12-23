@@ -2572,6 +2572,8 @@ impl Edge {
             | Record::ForeignClaimEnded { .. }
             | Record::BoxHeld { .. }
             | Record::BoxHoldEnded { .. }
+            | Record::RuntimeHeld { .. }
+            | Record::RuntimeHoldEnded { .. }
             | Record::ClaimsMatched { .. } => {}
             Record::ModelAccountLimited { acct } => {
                 self.emit(&events::Event::ModelAccountLimited { acct: acct.clone() });
