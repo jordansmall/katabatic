@@ -1,11 +1,12 @@
 <!doctype html>
 <!--
-  PROTOTYPE, throwaway. Five variants of the Dashboard's `/` page, switchable via ?variant=A..E
+  PROTOTYPE, throwaway. Six variants of the Dashboard's `/` page, switchable via ?variant=A..F
   (bottom bar or ← →): A Board, B Timeline, C Console, D (C's frame with A and B as tabs), E Control
-  Room (a monitor per Slot running its log live, a usage trace, a tape archive). Question: what
-  should a Dashboard over every Project look like: Slots and who holds them, what is checked next,
-  and a live tail of each Child's logs? Data: /prototype/state.json (polled) and
-  /prototype/tail<log>?from=N.
+  Room (a monitor per Slot running its log live, a usage trace, a tape archive), F Ledger (light and
+  quiet: the pool in a sentence, a day of usage, running Children with a live peek, a dated history,
+  logs opening in place). Question: what should a Dashboard over every Project look like: Slots
+  and who holds them, what is checked next, and a live tail of each Child's logs? Data:
+  /prototype/state.json (polled) and /prototype/tail<log>?from=N.
   Times marked "est." are guesses: the status file does not publish them.
 -->
 <html><head><meta charset="utf-8"><title>Katabatic (prototype)</title>
@@ -212,6 +213,70 @@ border:1px solid #2a2f38;border-top:4px solid var(--c);border-radius:6px;color:i
 .e-ov-t{font:700 1.1rem ui-monospace,monospace;letter-spacing:.05em}
 .e-ov-in .x{margin-left:auto;background:none;border:0;color:var(--text);font-size:22px;cursor:pointer}
 .e-ovp{flex:1;min-height:0}
+
+/* ===== F: Ledger ===== */
+.f{position:fixed;inset:0;overflow:auto;background:#f7f6f3;color:#1f2328;color-scheme:light;
+font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--mut:#6b6f76;--faint:#a3a6ab;--rule:#e6e4df;--card:#fff}
+.f-in{max-width:60rem;margin:0 auto;padding:2.2rem 1.5rem 6rem}
+.f-head{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;color:var(--mut)}
+.f-brand{font-weight:600;letter-spacing:.04em;color:#1f2328}
+.f-hero{margin:2.6rem 0 0}
+.f-hero h1{font:400 2.2rem/1.2 ui-serif,"Iowan Old Style",Georgia,serif;margin:0 0 1.1rem;letter-spacing:-.01em}
+.f-slots{display:flex;gap:6px}
+.f-slot{flex:1;min-width:0;height:46px;border-radius:8px;border:1px dashed #d6d3cc;display:flex;flex-direction:column;justify-content:center;
+padding:0 .75rem;font-size:12px;line-height:1.35;color:var(--faint);overflow:hidden;white-space:nowrap}
+.f-slot.on{border:1px solid color-mix(in srgb,var(--c) 40%,#fff);background:color-mix(in srgb,var(--c) 12%,#fff);color:#1f2328;cursor:pointer}
+.f-slot.on b{font-weight:600;font-size:12.5px} .f-slot.on span{color:var(--mut)}
+.f-proj{display:flex;gap:1.5rem;flex-wrap:wrap;font-size:13.5px;margin:1rem 0 0}
+.f-proj em{font-style:normal;color:var(--mut)} .f-proj em.bad{color:#b42318} .f-proj em.warn{color:#b54708}
+.f-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--c);margin-right:.45rem;vertical-align:1px;flex:none}
+.f h2{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin:2.8rem 0 .9rem;
+display:flex;align-items:baseline;gap:1rem;border-bottom:1px solid var(--rule);padding-bottom:.5rem}
+.f h2>span{font-weight:400;letter-spacing:0;text-transform:none;margin-left:auto;font-size:12.5px}
+.f-usage{display:flex;align-items:flex-end;gap:3px;height:60px}
+.f-usage>div{flex:1;height:100%;display:flex;flex-direction:column-reverse;border-radius:3px;background:#eeece7;overflow:hidden}
+.f-usage>div.nd{background:repeating-linear-gradient(135deg,#eeece7 0 3px,#f7f6f3 3px 6px)}
+.f-usage i{display:block;background:color-mix(in srgb,var(--c) 70%,#fff)}
+.f-axis{display:flex;justify-content:space-between;font-size:11.5px;color:var(--faint);margin-top:.4rem;font-variant-numeric:tabular-nums}
+.f-empty{color:var(--faint);font-size:14px;margin:.4rem 0}
+.f-job{background:var(--card);border:1px solid var(--rule);border-radius:10px;margin-bottom:.6rem;cursor:pointer;transition:box-shadow .15s}
+.f-job:hover{box-shadow:0 1px 8px #00000010}
+.f-row{display:flex;gap:.8rem;align-items:baseline;padding:.75rem 1rem .5rem;font-size:14.5px}
+.f-row .sp{flex:1} .f-row em{font-style:normal;color:var(--mut)}
+.f-since{font-variant-numeric:tabular-nums;color:var(--mut);font-size:13px}
+.f-phase{font-size:12px;color:var(--mut);border:1px solid var(--rule);border-radius:999px;padding:0 .55rem}
+.f-note{font-size:12.5px;color:#b54708}
+.f-peek{height:6em;overflow:hidden;padding:0 1rem .75rem 2.45rem;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mut);
+white-space:pre-wrap;word-break:break-word;-webkit-mask-image:linear-gradient(#0000,#000 55%);mask-image:linear-gradient(#0000,#000 55%)}
+.f-peek .msg{color:var(--faint)}
+.f-job.open .f-peek-slot{display:none}
+.f-job .f-pane-slot{padding:0 .8rem .8rem;cursor:auto}
+.f-pane{height:62vh}
+.f-day{font-size:12.5px;color:var(--mut);margin:1.3rem 0 .25rem;font-weight:600}
+.f-day:first-child{margin-top:0}
+.f-h{display:grid;grid-template-columns:3.4rem 8.5rem minmax(0,1fr) 7.5rem 8.5rem 1.6rem;gap:.8rem;align-items:baseline;padding:.42rem .55rem;
+border-radius:6px;font-size:14px;cursor:pointer}
+.f-h:hover{background:#efede8} .f-h.open{background:#fff;box-shadow:0 0 0 1px var(--rule)}
+.f-h time{color:var(--faint);font-variant-numeric:tabular-nums;font-size:13px}
+.f-h em{font-style:normal;color:var(--mut)}
+.f-h .f-p{display:flex;align-items:baseline;overflow:hidden;white-space:nowrap}
+.f-out{font-size:13px} .f-out.ok{color:#067647} .f-out.bad{color:#b42318} .f-out.meh{color:var(--mut)}
+.f-dur{display:flex;align-items:center;gap:.5rem;font-size:12.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+.f-dur i{display:block;height:4px;border-radius:2px;background:color-mix(in srgb,var(--c) 55%,#fff);flex:none}
+.f-h a{color:var(--faint);font-size:12px;text-decoration:none} .f-h a:hover{color:#1f2328}
+.f-hpane{margin:.25rem 0 .9rem}
+.f-ctl button{background:none;border:0;font:inherit;color:var(--faint);cursor:pointer;padding:0 .25rem}
+.f-ctl button:hover{color:var(--mut)} .f-ctl button.on{color:#1f2328;text-decoration:underline;text-underline-offset:3px}
+.f-more{color:var(--faint);font-size:13px;margin:.8rem .55rem}
+/* the shared log pane, re-skinned light */
+.f .lp{background:#fbfaf8;border-color:var(--rule)}
+.f .lp-tabs,.f .lp-bar{border-color:var(--rule)} .f .lp-bar{color:var(--mut)}
+.f .lp-tabs button{color:var(--mut)} .f .lp-tabs button.on{background:#fff;border-color:var(--rule);color:#1f2328}
+.f .lp-body{color:#30343a}
+.f .lp-body .say{color:#1f2328} .f .lp-body .tool{color:#0e7490} .f .lp-body .res{color:var(--faint)} .f .lp-body .sys{color:#6d28d9}
+.f .lp-body .think{color:#c4c6ca} .f .lp-body .msg{color:#b54708}
+.f .live::before{background:#16a34a}
+.f a{color:#2563eb}
 </style></head>
 <body>
 <div id="app"></div>
@@ -669,8 +734,91 @@ const E={name:"Control Room",filter:null,hours:12,mons:{},
   else unpane($("#e-ovp"));
  }};
 
+// ===================== F: Ledger =====================
+// Quiet and light: one sentence for the pool, a day of usage as small bars, the running Children
+// with their last few log lines, and history as a dated ledger. Any row opens its logs in place.
+// Lists rebuild only when their markup changes, so open logs keep their scroll position.
+const NUM=["No","One","Two","Three","Four","Five","Six","Seven","Eight","Nine","Ten","Eleven","Twelve"];
+const hm=at=>new Date(at*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+const verdict=k=>{const o=outcomeOf(k);return o==="complete"||(k.ended&&k.ended.recover==="landed")?"ok":o==="nothing-to-do"?"meh":"bad"};
+function dayLabel(at){const d=new Date(at*1000),n=new Date(NOW()*1000),y=new Date(n);y.setDate(n.getDate()-1);
+  return d.toDateString()===n.toDateString()?"Today":d.toDateString()===y.toDateString()?"Yesterday":d.toLocaleDateString([],{weekday:"long",day:"numeric",month:"long"})}
+const F={name:"Ledger",filter:null,failedOnly:false,peeks:{},html:{},
+ mount(root){root.innerHTML=`<div class="f"><div class="f-in">
+  <header class="f-head"><span class="f-brand">Katabatic</span><span id="f-meta"></span></header>
+  <section class="f-hero"><h1 id="f-line"></h1><div class="f-slots" id="f-slots"></div><p class="f-proj" id="f-proj"></p></section>
+  <h2>Last 24 hours <span id="f-use"></span></h2><div class="f-usage" id="f-usage"></div><div class="f-axis" id="f-axis"></div>
+  <h2>Running</h2><div id="f-run"></div>
+  <h2>History <span class="f-ctl" id="f-ctl"></span></h2><div id="f-hist"></div>
+ </div></div>`;
+  F.holder=document.createElement("div");F.holder.className="f-pane";F.peeks={};F.html={};F.last=null;
+  $("#f-ctl").onclick=e=>{const b=e.target.closest("button");if(!b)return;
+   if(b.dataset.f)F.failedOnly=!F.failedOnly;else{const p=b.dataset.p||null;F.filter=p===F.filter?null:p}F.update(M)};
+  $(".f",root).addEventListener("click",e=>{const r=e.target.closest("[data-open]");if(!r||e.target.closest('a[href^="http"],.f-pane'))return;
+   location.hash=selected()===r.dataset.open?"":hashKid(r.dataset.open)});
+  F.key=e=>{if(e.key==="Escape"&&selected())location.hash=""};document.addEventListener("keydown",F.key);
+  F.tick=()=>document.querySelectorAll("#app [data-since]").forEach(el=>el.textContent=dur(NOW()-+el.dataset.since));
+  F.clock=setInterval(F.tick,1000)},
+ unmount(){document.removeEventListener("keydown",F.key);clearInterval(F.clock);Object.values(F.peeks).forEach(p=>p.tail.stop());F.peeks={};unpane(F.holder)},
+ set(id,html){if(F.html[id]===html)return false;F.html[id]=html;$("#"+id).innerHTML=html;return true},
+ update(M){
+  const now=NOW(),size=(M.st.pool||{}).size??M.slots.length,sel=selected();
+  $("#f-meta").textContent=`updated ${ago(t(M.st.at))}`;
+  // ---- the pool, in words and pills
+  F.set("f-line",M.busy?`${NUM[M.busy]??M.busy} of ${(NUM[size]??size).toLowerCase()} Slots in use.`:`All ${(NUM[size]??size).toLowerCase()} Slots are free.`);
+  F.set("f-slots",M.slots.map(s=>s.state==="busy"
+   ?`<div class="f-slot on" style="--c:${M.colour[s.project]}" ${s.kid?`data-open="${esc(s.kid.key)}"`:""} title="Slot ${s.slot}"><b>${esc(s.project)}</b><span>${s.kid?`${s.kid.issue?"#"+esc(s.kid.issue):"claiming"} · ${esc(s.kid.kind)}`:"Child "+s.child}</span></div>`
+   :`<div class="f-slot" title="Slot ${s.slot}"><span>free</span></div>`).join(""));
+  F.set("f-proj",M.projects.map(p=>{const k=p.state.k,cls=k==="failing"||k==="backing"?"bad":k==="held"?"warn":"";
+   return`<span><i class="f-dot" style="--c:${p.colour}"></i>${esc(p.name)} <em class="${cls}">${esc(p.state.l)}</em></span>`}).join(""));
+  // ---- usage: average Slots busy per half hour, by Project
+  const NB=48,span=86400,start=now-span,bw=span/NB,order=M.projects.map(p=>p.name),oldest=M.events.length?M.events[M.events.length-1].t:now;
+  const bk=[];for(let i=0;i<NB;i++){const a=start+i*bw,b=Math.min(a+bw,now),per={};let tot=0;
+   for(const k of M.kids){const o=Math.min(b,k.endAt??now)-Math.max(a,k.started);if(o>0){per[k.project]=(per[k.project]||0)+o/(b-a);tot+=o/(b-a)}}
+   bk.push({a,per,tot,nd:a+bw<oldest})}
+  const seen=bk.filter(x=>!x.nd),busiest=Math.max(0,...seen.map(x=>x.tot)),mean=seen.length?seen.reduce((s,x)=>s+x.tot,0)/seen.length:0;
+  F.set("f-use",`busiest half hour ${busiest.toFixed(1)} · average ${mean.toFixed(1)} Slots`);
+  F.set("f-usage",bk.map(x=>`<div class="${x.nd?"nd":""}" title="${esc(`${hm(x.a)}–${hm(x.a+bw)}  ${x.nd?"not loaded":x.tot.toFixed(1)+" Slots on average"}`)}">${order.filter(p=>x.per[p]).map(p=>`<i style="--c:${M.colour[p]};height:${Math.min(100,x.per[p]/size*100).toFixed(1)}%"></i>`).join("")}</div>`).join(""));
+  F.set("f-axis",[0,6,12,18].map(h=>`<span>${hm(start+h*3600)}</span>`).join("")+"<span>now</span>");
+  // ---- what is open (remember its scroll before any rebuild)
+  const lb=$(".lp-body",F.holder),keep=lb?lb.scrollTop:null;
+  // ---- running
+  const live=M.kids.filter(k=>k.live).sort((a,b)=>a.started-b.started);
+  F.set("f-run",live.map(k=>`<article class="f-job${sel===k.key?" open":""}" data-open="${esc(k.key)}" style="--c:${k.colour}">
+    <div class="f-row"><i class="f-dot"></i><b>${esc(k.project)}</b><span>${issue(k.issue,k)}</span><em>${esc(k.kind)}</em><span class="f-phase">${esc(k.phase)}</span>
+     ${k.waiting?`<span class="f-note">waiting out a limit, resets ${esc(hm(t(k.waiting.reset)))}</span>`:""}<span class="sp"></span><span class="f-since" data-since="${k.started}"></span></div>
+    <div class="f-peek-slot" data-k="${esc(k.key)}"></div>${sel===k.key?'<div class="f-pane-slot"></div>':""}</article>`).join("")
+   ||'<p class="f-empty">Nothing is running.</p>');
+  for(const k of live){let p=F.peeks[k.key];
+   if(!p){const el=document.createElement("div");el.className="f-peek";p=F.peeks[k.key]={el,tail:new Tail(el,k.childLog||(k.boxes.length?k.boxes[k.boxes.length-1].log:null),()=>{})}}
+   const slot=[...document.querySelectorAll(".f-peek-slot")].find(s=>s.dataset.k===k.key);
+   if(slot&&p.el.parentNode!==slot){slot.appendChild(p.el);p.el.scrollTop=p.el.scrollHeight}}
+  for(const key of Object.keys(F.peeks))if(!live.some(k=>k.key===key)){F.peeks[key].tail.stop();delete F.peeks[key]}
+  // ---- history
+  const done=M.kids.filter(k=>!k.live),shown=done.filter(k=>(!F.filter||k.project===F.filter)&&(!F.failedOnly||verdict(k)==="bad"));
+  F.set("f-ctl",`<button data-p="" class="${!F.filter?"on":""}">All</button>`+M.projects.map(p=>`<button data-p="${esc(p.name)}" class="${F.filter===p.name?"on":""}">${esc(p.name)}</button>`).join("")
+   +` · <button data-f="1" class="${F.failedOnly?"on":""}">failures only</button>`);
+  const longest=Math.max(60,...shown.map(k=>(k.endAt??k.started)-k.started));let day="";
+  F.set("f-hist",shown.slice(0,200).map(k=>{const d=dayLabel(k.started),head=d!==day?`<div class="f-day">${esc(d)}</div>`:"";day=d;
+   const ran=(k.endAt??k.started)-k.started,v=verdict(k),pr=k.ended&&k.ended.prUrl&&/^https?:/.test(k.ended.prUrl)?`<a href="${esc(k.ended.prUrl)}" target="_blank" rel="noopener" title="pull request">PR</a>`:"<span></span>";
+   return head+`<div class="f-h${sel===k.key?" open":""}" data-open="${esc(k.key)}" style="--c:${k.colour}"><time>${esc(hm(k.started))}</time>
+    <span class="f-p"><i class="f-dot"></i>${esc(k.project)}</span><span>${k.issue?"#"+esc(k.issue):'<em>no claim</em>'} <em>${esc(k.kind)}</em></span>
+    <span class="f-out ${v}">${esc(outcomeOf(k))}${k.ended&&k.ended.recover?` · ${esc(k.ended.recover)}`:""}</span>
+    <span class="f-dur"><i style="width:${Math.max(2,ran/longest*4.5).toFixed(2)}rem"></i>${esc(dur(ran))}</span>${pr}</div>
+    ${sel===k.key?'<div class="f-pane-slot f-hpane"></div>':""}`}).join("")
+   +(shown.length>200?`<p class="f-more">and ${shown.length-200} older</p>`:"")
+   ||'<p class="f-empty">Nothing has finished yet.</p>');
+  F.tick();
+  // ---- the open Child's logs, placed in its row
+  const kid=sel&&kidByKey(sel),slot=$(".f-pane-slot");
+  if(kid&&slot){if(F.holder.parentNode!==slot){slot.appendChild(F.holder);const b=$(".lp-body",F.holder);if(b&&keep!=null)b.scrollTop=keep}
+   pane(F.holder,kid);if(F.last!==sel)slot.scrollIntoView({block:"nearest",behavior:"smooth"})}
+  else unpane(F.holder);
+  F.last=sel;
+ }};
+
 // ---------- wiring: poll, switch ----------
-const VARIANTS={A,B,C,D,E},KEYS=Object.keys(VARIANTS);
+const VARIANTS={A,B,C,D,E,F},KEYS=Object.keys(VARIANTS);
 let cur=null;
 function setVariant(v){
   if(!VARIANTS[v])v="A";
