@@ -226,3 +226,10 @@ each Child's logs. It reads only Published surfaces and never starts, stops
 or schedules anything. Distinct from spindrift's Dashboard, which views one
 Daemon.
 _Avoid_: monitor, console, UI, status page.
+
+**Ledger**:
+The Dashboard's front page, read top to bottom at a glance: a sentence
+saying how many of the Pool's Slots are in use, one pill per Slot naming the
+Project and work that holds it, and every Project with one word for its
+state.
+_Avoid_: home page, overview, front page.
