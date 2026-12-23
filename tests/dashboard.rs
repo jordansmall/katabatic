@@ -1276,6 +1276,54 @@ fn a_child_log_an_event_names_is_served_as_plain_text() {
 }
 
 #[test]
+fn an_offset_range_answers_the_rest_of_the_log_as_partial_content() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nrange: bytes=6-\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert!(
+        response.contains("Content-Range: bytes 6-14/15\r\n"),
+        "{response}"
+    );
+    assert!(response.contains("Content-Length: 9\r\n"), "{response}");
+    assert_eq!(body_of(&response), "log text\n");
+}
+
+#[test]
+fn a_range_starting_at_the_length_is_not_satisfiable() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\nHost: localhost\nRANGE: bytes=15-\nConnection: close\n\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 416"), "{response}");
+    assert!(
+        response.contains("Content-Range: bytes */15\r\n"),
+        "{response}"
+    );
+    assert_eq!(body_of(&response), "");
+}
+
+#[test]
+fn a_range_starting_past_the_length_is_not_satisfiable() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=9999-\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 416"), "{response}");
+    assert!(
+        response.contains("Content-Range: bytes */15\r\n"),
+        "{response}"
+    );
+}
+
+#[test]
 fn a_pass_log_an_event_names_is_served() {
     let (root, _, pass_log, _) = root_with_logs();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);

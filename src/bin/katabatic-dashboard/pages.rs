@@ -5,7 +5,7 @@ use crate::http::Response;
 use crate::logs;
 use crate::status::{self, Project, Reading, Status};
 
-pub fn route(state_root: &Path, path: &str) -> Response {
+pub fn route(state_root: &Path, path: &str, range: Option<&str>) -> Response {
     match path {
         "/" => Response::html(
             200,
@@ -17,7 +17,7 @@ pub fn route(state_root: &Path, path: &str) -> Response {
         ),
         "/events" => Response::html(200, page("Events", &events::render(state_root))),
         _ => child_page(state_root, path)
-            .or_else(|| logs::serve(state_root, path))
+            .or_else(|| logs::serve(state_root, path, range))
             .unwrap_or_else(|| {
                 Response::html(
                     404,
