@@ -170,10 +170,15 @@ struct ChildFacts {
 }
 
 /// The Child `project`/`child` that started at `started`. Child ids restart on a fresh run, so
-/// its events end where the same id starts again.
+/// its own events end where the same id starts again. The next Katabatic run writes the
+/// `leftover-child-gone` / `leftover-child-ended` of a Child it finds left behind, and its
+/// `leftover-child-asked-to-stop` of one it asks to stop, possibly after that run started the
+/// same id itself, so those are read to the end of the history and kept only when their
+/// `childLog` is this Child's.
 fn child_facts(state_root: &Path, project: &str, child: &str, started: &str) -> Option<ChildFacts> {
     let mut facts = ChildFacts::default();
     let mut found = false;
+    let mut past = false;
     for event in interpreted(state_root) {
         let of_child = text(&event, "project") == Some(project)
             && event.get("child").map(plain).as_deref() == Some(child);
@@ -181,9 +186,36 @@ fn child_facts(state_root: &Path, project: &str, child: &str, started: &str) -> 
             continue;
         }
         let kind = text(&event, "event").unwrap_or("");
+        if kind == "leftover-child-asked-to-stop" {
+            // The Child may still be running, so this only freshens the log's time.
+            if found
+                && facts.child_log.is_some()
+                && text(&event, "childLog") == facts.child_log.as_deref()
+            {
+                facts.child_log_at = text(&event, "at").map(str::to_string);
+            }
+            continue;
+        }
+        if matches!(kind, "leftover-child-gone" | "leftover-child-ended") {
+            if found
+                && facts.child_log.is_some()
+                && text(&event, "childLog") == facts.child_log.as_deref()
+            {
+                facts.ended = true;
+                if facts.issue.is_none() {
+                    facts.issue = event.get("issue").map(plain);
+                }
+                facts.child_log_at = text(&event, "at").map(str::to_string);
+            }
+            continue;
+        }
+        if past {
+            continue;
+        }
         if kind == "child-started" {
             if found {
-                break;
+                past = true;
+                continue;
             }
             found = text(&event, "at") == Some(started);
         }

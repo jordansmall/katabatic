@@ -1199,6 +1199,27 @@ fn a_drill_in_stops_where_the_same_child_id_starts_again() {
 }
 
 #[test]
+fn a_leftover_child_ended_ends_the_child_even_after_the_id_starts_again() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":3,"childLog":"/logs/a.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T04:00:00Z","event":"child-started","project":"demo","child":3,"childLog":"/logs/b.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T04:00:30Z","event":"leftover-child-ended","project":"demo","slot":1,"child":3,"issue":"12","childLog":"/logs/a.log"}"#,
+        "\n",
+    );
+    let first = drill_in_page(lines, "/child/demo/3/2026-01-02T03:00:00Z");
+    let first = body_of(&first);
+    assert!(!first.contains("still running"), "{first}");
+    assert!(first.contains("none recorded"), "{first}");
+    assert!(first.contains("<dt>Issue</dt><dd>12</dd>"), "{first}");
+    let second = drill_in_page(lines, "/child/demo/3/2026-01-02T04:00:00Z");
+    let second = body_of(&second);
+    assert!(second.contains("still running"), "{second}");
+    assert!(!second.contains("<dd>12</dd>"), "{second}");
+}
+
+#[test]
 fn a_pull_request_that_is_not_http_is_not_a_link() {
     let lines = concat!(
         r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":1}"#,
@@ -1531,6 +1552,35 @@ fn an_absent_log_is_pruned_only_once_the_event_is_older_than_the_removal_days() 
 }
 
 #[test]
+fn an_asked_to_stop_event_of_a_restarted_id_keeps_the_log_missing_and_the_child_running() {
+    let root = scratch("asked-to-stop-restarted");
+    fs::create_dir_all(root.join("events")).unwrap();
+    let lines = format!(
+        "{}\n{}\n{}\n",
+        serde_json::json!({"schema":1,"at":"2000-01-01T00:00:00Z","event":"child-started","project":"demo","child":1,"childLog":"/gone/child.log"}),
+        serde_json::json!({"schema":1,"at":"2000-01-02T00:00:00Z","event":"child-started","project":"demo","child":1,"childLog":"/gone/other.log"}),
+        serde_json::json!({"schema":1,"at":"2999-01-01T00:00:00Z","event":"leftover-child-asked-to-stop","project":"demo","slot":0,"child":1,"childLog":"/gone/child.log"}),
+    );
+    fs::write(root.join("events/2000-01-01.jsonl"), lines).unwrap();
+    fs::write(
+        root.join("status.json"),
+        status_with_removal(r#"{"days":1}"#),
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/child/demo/1/2000-01-01T00:00:00Z");
+    let body = body_of(&response);
+    assert!(
+        body.contains("/gone/child.log <span class=\"missing\">missing</span>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("none yet: this Child is still running"),
+        "{body}"
+    );
+}
+
+#[test]
 fn the_history_links_a_childs_row_to_its_drill_in() {
     let response = drill_in_page(&fixture_events_text(), "/events");
     let body = body_of(&response);
@@ -1622,4 +1672,37 @@ fn a_leftover_row_without_a_child_log_is_not_linked() {
         .find(|line| line.contains("<td>leftover-child-gone</td>"))
         .unwrap();
     assert!(!row.contains("/child/"), "{row}");
+}
+
+#[test]
+fn a_leftover_child_gone_inside_the_range_ends_the_child() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":4,"childLog":"/logs/a.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T03:30:00Z","event":"leftover-child-gone","project":"demo","slot":1,"child":4,"childLog":"/logs/a.log"}"#,
+        "\n",
+    );
+    let response = drill_in_page(lines, "/child/demo/4/2026-01-02T03:00:00Z");
+    let body = body_of(&response);
+    assert!(!body.contains("still running"), "{body}");
+    assert!(body.contains("none recorded"), "{body}");
+}
+
+#[test]
+fn leftover_events_of_another_child_log_and_unstarted_children_do_not_end_the_child() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":5,"childLog":"/logs/a.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T03:10:00Z","event":"leftover-child-ended","project":"demo","slot":1,"child":5,"childLog":"/logs/other.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T03:20:00Z","event":"leftover-child-gone","project":"demo","slot":1,"child":5}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T03:25:00Z","event":"leftover-child-asked-to-stop","project":"demo","slot":1,"child":5,"childLog":"/logs/a.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T03:30:00Z","event":"child-not-started","project":"demo","slot":1,"child":5}"#,
+        "\n",
+    );
+    let response = drill_in_page(lines, "/child/demo/5/2026-01-02T03:00:00Z");
+    let body = body_of(&response);
+    assert!(body.contains("still running"), "{body}");
 }
