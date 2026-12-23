@@ -660,6 +660,60 @@ Paths are under `cmd/launcher/`; `bwrap.go` and `generation.go` are under
   and a state directory is not one. Nothing is done about it beyond recording
   that.
 
+## A Runtime check
+
+`src/runtime_check.rs` asks a Project's launcher whether the host can run its
+Boxes, by running `doctor --runtime-only`, outside any Slot.
+`runtime_check::check` takes the Host, the Project, whether the Project
+requires cgroup v2 delegation, a time limit, a `Sender<RuntimeChecked>` and a
+`Sender` for what the launch found or made of the state directory, and returns
+once the launcher has started. It is not a Child and takes no Slot.
+`DEFAULT_TIME_LIMIT` is 2 minutes, passed in as a value. When to ask is the
+scheduling core's decision and the core does not call it yet; the module
+checks once when asked.
+
+- The launcher is run, through the launch module, as `doctor --runtime-only`,
+  with `--require-cgroup-delegation` added only when the Project requires
+  cgroup v2 delegation, in the Project's state directory.
+- The start is uncredentialed (`launch::start_uncredentialed`), as a Box
+  build's is: the base environment, no credential, no Secrets file read, so a
+  missing or unusable Secrets file never Holds a check. Unlike a Box build,
+  no Nix program's directory is added to `PATH`.
+- The launcher's stdout and stderr go to
+  `katabatic-runtime-check-<nanos>-<seq>.log` in the state directory, kept on
+  every result, a pass included. `logRemoval` removes it when old, as it does
+  a Box build's log.
+- The state directory report of the launch goes to the `directories` channel
+  at once, as a Box build's does.
+- One `RuntimeChecked { project, output, result }` arrives later on the
+  channel, with `result`:
+  - `Passed`: the launcher's `v: 1` document says `pass` and it exited 0.
+  - `Failed { rows }`: the document says it did not pass. `rows` has each
+    row whose outcome is `fail`, with its `name`, `output` and `remedy`
+    unchanged from the launcher's.
+  - `TimedOut { time_limit }`: it ended at the limit and the whole process
+    group was killed.
+  - `NoResult`: the launcher ended without a readable `v: 1` document, or
+    with a pass document but a nonzero exit. The document is the last line of
+    the output file that is one, since stdout and stderr share the file.
+  - In `TimedOut` and `NoResult` the output file is the only reason.
+
+Katabatic reads no distribution setting and never ships, prints or installs a
+security profile. What each row proves is spindrift's, and Katabatic passes on
+the rows that failed.
+
+**No credential to read the configuration.** Confirmed from spindrift's
+reference and source at the pinned rev `a1ac341`, not from Katabatic's tests,
+which run the stand-in. In `cmd/launcher/main.go`, once the launcher's input
+document is resolved, the `--runtime-only` branch returns
+`doctorRuntimeOnlyReport(...)` ahead of the secret fallback and the Connector
+runtime, both of which resolve credentials, which this form must not.
+spindrift's reference says the form builds no Issue Tracker or Code Forge
+client and no Connector runtime, runs no tracker, forge, label, route, git
+identity, credential or Secret row, and resolves no credential, so it never runs
+`SECRET_CMD`, a `<KNOB>_CMD` or a `--*-cmd` flag, and an `--input` document
+with no credential is enough. So the check starts without any credential.
+
 ## The stand-in launcher
 
 `examples/stand_in.rs` is a test fixture, never part of a build an operator
@@ -708,7 +762,8 @@ report write, `signal <TERM|INT> <pid>` and `exit <pid>` just before it exits.
 The Child tests decode spindrift's producer-written fixture
 `dashboard/testdata/report-pipe/records.jsonl` from the pinned spindrift
 source, found through `KATABATIC_SPINDRIFT_SRC`, which the `ci` and default
-dev shells set.
+dev shells set. The Runtime check test likewise decodes
+`contracts/doctor-runtime-only/records.jsonl`.
 
 `cargo test` builds it. A narrower run needs it built first:
 `cargo build --examples && cargo test --test launch` (or `--test demand`).
