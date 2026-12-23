@@ -183,6 +183,8 @@ pub struct BackingOffStatus {
 pub struct ProjectStatus {
     pub name: String,
     pub enabled: bool,
+    /// Outside its Awake window or the host's: starts nothing new, and is not Held for it.
+    pub asleep: bool,
     pub held: Vec<HeldCause>,
     pub probe_failed: bool,
     /// The probe interval in force, in whole seconds; `None` while the core holds no state for

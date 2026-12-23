@@ -2331,6 +2331,7 @@ impl Edge {
                     status::ProjectStatus {
                         name: name.clone(),
                         enabled: build.is_some(),
+                        asleep: scheduled.as_ref().is_some_and(|s| s.asleep),
                         held: self.held_causes(core, name),
                         probe_failed: self.failing.contains(name),
                         probe_interval_seconds: scheduled

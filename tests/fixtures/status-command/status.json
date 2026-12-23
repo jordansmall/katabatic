@@ -90,6 +90,7 @@
     },
     "projects": [
       {
+        "asleep": true,
         "backingOff": {
           "failures": 3,
           "nextTrial": "2026-01-02T03:04:35Z"
@@ -154,6 +155,7 @@
         "sweepFailing": false
       },
       {
+        "asleep": false,
         "backingOff": null,
         "demand": {
           "recover": {
@@ -211,6 +213,7 @@
         "sweepFailing": true
       },
       {
+        "asleep": false,
         "backingOff": null,
         "demand": {},
         "enabled": false,

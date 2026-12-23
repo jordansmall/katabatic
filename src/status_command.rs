@@ -221,6 +221,9 @@ fn project_rows(project: &Value) -> Vec<String> {
         Some(false) => row.push_str("  disabled"),
         None => {}
     }
+    if project.get("asleep").and_then(Value::as_bool) == Some(true) {
+        row.push_str("  asleep");
+    }
     if let Some(running) = number(project, "running") {
         row.push_str(&format!("  {running} running"));
     }

@@ -136,10 +136,11 @@ fn render_projects(status: &Status) -> String {
 fn project_row(project: &Project) -> String {
     let cells = [
         escape(&project.name),
-        match project.enabled {
-            Some(true) => "enabled".into(),
-            Some(false) => "disabled".into(),
-            None => String::new(),
+        match (project.enabled, project.asleep) {
+            (Some(true), true) => "enabled, asleep".into(),
+            (Some(true), false) => "enabled".into(),
+            (Some(false), _) => "disabled".into(),
+            (None, _) => String::new(),
         },
         list(project.held.iter().map(held_cause)),
         probe(project),

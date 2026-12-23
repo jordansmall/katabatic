@@ -101,6 +101,8 @@ pub struct Project {
     pub name: String,
     #[serde(default)]
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub asleep: bool,
     /// Kept as written: a cause added later is shown by its name, not refused.
     #[serde(default)]
     pub held: Vec<serde_json::Value>,
