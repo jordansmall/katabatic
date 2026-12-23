@@ -444,6 +444,9 @@ struct Build {
     /// A build from before `appliedBuild.applyWait`: its description lacks the key, and its
     /// `bin/katabatic` vouches for itself (`check` exits 0) as that older program did.
     before_apply_wait: bool,
+    /// The first Project's own awake window is one minute of a weekday three days from now, in a UTC
+    /// zone read from a TZif file the build carries: closed at any time the test can run.
+    first_asleep: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -524,6 +527,7 @@ impl Default for Build {
             takes_up_no_children: false,
             breaks_after_takes_up: false,
             before_apply_wait: false,
+            first_asleep: false,
         }
     }
 }
@@ -861,6 +865,21 @@ impl Build {
             second["modelAccount"] = json!(acct);
             description["projects"][name] = second;
         }
+        if self.first_asleep {
+            let zone = root.join("UTC.tzif");
+            fs::write(&zone, utc_tzif()).unwrap();
+            description["host"]["timeZone"] = json!("UTC");
+            description["host"]["timeZoneFile"] = json!(zone);
+            let days = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                / 86_400;
+            // The epoch fell on a Thursday.
+            let day = ["thu", "fri", "sat", "sun", "mon", "tue", "wed"][((days + 3) % 7) as usize];
+            description["projects"][self.project]["awakeWindow"] =
+                json!([{ "start": "00:00", "end": "00:01", "days": [day] }]);
+        }
         if self.removed {
             description["projects"] = json!({});
         } else if self.disabled {
@@ -932,6 +951,26 @@ impl Build {
             program,
         }
     }
+}
+
+/// A TZif file for UTC: version 2, no transitions, one type, and the footer rule `UTC0`.
+fn utc_tzif() -> Vec<u8> {
+    fn header(out: &mut Vec<u8>) {
+        out.extend(b"TZif2");
+        out.extend([0; 15]);
+        for count in [0u32, 0, 0, 0, 1, 4] {
+            out.extend(count.to_be_bytes());
+        }
+    }
+    let mut out = Vec::new();
+    // The version 1 block, which readers skip, then the version 2 block with the same one type.
+    for _ in 0..2 {
+        header(&mut out);
+        out.extend([0; 6]);
+        out.extend(b"UTC\0");
+    }
+    out.extend(b"\nUTC0\n");
+    out
 }
 
 fn count(log: &[String], prefix: &str) -> usize {
@@ -7938,4 +7977,38 @@ fn the_status_shows_a_waiting_child_with_its_reset_and_every_project_on_its_acco
     assert_eq!(held("demo"), json!([{ "cause": "model-account" }]));
     assert_eq!(held("other"), json!([{ "cause": "model-account" }]));
     assert_eq!(held("third"), json!([]));
+}
+
+#[test]
+fn a_project_whose_awake_window_is_closed_is_started_nothing_while_an_awake_one_is() {
+    let run = Build {
+        work_demand: 4,
+        first_asleep: true,
+        second_project: Some("other"),
+        ..Build::default()
+    }
+    .start("asleep-project");
+
+    run.wait_for_event("project-asleep");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log_of("other-log"), "start dispatch") < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the awake Project never started: {:?}",
+            run.log_of("other-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let asleep = run.events_named("project-asleep");
+    assert_eq!(asleep.len(), 1, "{asleep:?}");
+    assert_eq!(asleep[0]["project"], "demo", "{asleep:?}");
+    assert!(run.events_named("project-awake").is_empty());
+    assert_eq!(
+        run.log().iter().filter(|l| l.starts_with("start ")).count(),
+        0,
+        "{:?}",
+        run.log()
+    );
+    run.release();
 }
