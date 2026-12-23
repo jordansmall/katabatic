@@ -1988,9 +1988,9 @@ program skips a leading `--description <path>` before these three forms.
 | `child-ended` | `project`, `slot`, `child`, `issue`?, `exit` (`exited`, `timed-out`), `code`?, `signal`?, `reason`?, `timeLimitSeconds`?, `outcome`?, `recover`?, `note`?, `why`?, `prUrl`?, `childLog`, `passLogs`, `stoppedOnRequest` | a Child ended, also while the program is stopping |
 | `report-line-undecodable` | `project`, `slot`, `child`, `line` | a Child's report line could not be decoded; `line` is clipped |
 | `turn-expired` | `project`, `slot`, `child` | a Child's turn bound expired |
-| `leftover-child-gone` | `project`, `slot`, `child`, `issue`? | at start, a Child an earlier Katabatic left a record of had already gone; its record is removed |
-| `leftover-child-asked-to-stop` | `project`, `slot`, `child`, `issue`? | at start, a Child an earlier Katabatic left running was asked to drain and then abort; nothing is started until it exits or the abort wait passes; one still alive then is counted as running until it is gone |
-| `leftover-child-ended` | `project`, `slot`, `child`, `issue`? | such a Child is gone: it exited during the wait, or, held as a leftover, its launcher was found gone, also while the program stops; its record is removed |
+| `leftover-child-gone` | `project`, `slot`, `child`, `childLog`, `issue`? | at start, a Child an earlier Katabatic left a record of had already gone; its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
+| `leftover-child-asked-to-stop` | `project`, `slot`, `child`, `childLog`, `issue`? | at start, a Child an earlier Katabatic left running was asked to drain and then abort; nothing is started until it exits or the abort wait passes; one still alive then is counted as running until it is gone; `childLog` is the Child log of that Child, the same path its `child-started` named |
+| `leftover-child-ended` | `project`, `slot`, `child`, `childLog`, `issue`? | such a Child is gone: it exited during the wait, or, held as a leftover, its launcher was found gone, also while the program stops; its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
 | `held` | `project`, `cause` (`credentials`), `need`, `files` | a Project is Held for credentials |
 | `held` | `project`, `cause` (`foreign-claim`), `issues`, `history`, `stampedAt`? | a Project is Held for a Foreign claim |
 | `held` | `project`, `cause` (`box`) | a Project is Held for its Box; internal until the Published surfaces spec |

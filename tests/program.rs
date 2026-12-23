@@ -1668,6 +1668,9 @@ fn a_restart_drains_then_aborts_a_child_left_running_and_starts_nothing_until_it
     assert_eq!(ended.len(), 1, "{:?}", second.event_lines());
     assert_eq!(ended[0]["project"], "demo");
     assert_eq!(ended[0]["issue"], "1");
+    let started = first.events_named("child-started");
+    assert_eq!(asked[0]["childLog"], started[0]["childLog"]);
+    assert_eq!(ended[0]["childLog"], started[0]["childLog"]);
     // The abort wait is 5s: starting follows the Child's exit, not the end of the wait.
     assert!(
         began.elapsed() < Duration::from_secs(4),
@@ -4479,6 +4482,8 @@ fn a_recorded_child_whose_process_is_gone_is_removed_with_an_event_naming_it_and
     assert_eq!(gone.len(), 1, "{:?}", second.event_lines());
     assert_eq!(gone[0]["project"], "demo");
     assert_eq!(gone[0]["issue"], "1");
+    let started = first.events_named("child-started");
+    assert_eq!(gone[0]["childLog"], started[0]["childLog"]);
     assert!(
         second
             .events_named("leftover-child-asked-to-stop")
