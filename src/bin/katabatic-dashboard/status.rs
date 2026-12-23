@@ -30,6 +30,9 @@ pub enum Reading {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
+    /// RFC 3339 time the file was written; kept as text so an unreadable one can still be shown.
+    #[serde(default)]
+    pub at: Option<String>,
     #[serde(default)]
     pub katabatic: Katabatic,
     pub pool: Pool,

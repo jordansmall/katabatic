@@ -338,6 +338,11 @@ fn serving_writes_nothing_under_the_state_root() {
     assert!(before.contains_key("status.json"));
     assert!(before.contains_key("events/2026-01-02.jsonl"));
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let ledger = dashboard.get("/");
+    assert!(
+        section_text(&ledger, "Projects").contains("demo"),
+        "the Ledger path is not exercised: {ledger}"
+    );
     for path in ["/", "/projects", "/events", "/nowhere"] {
         dashboard.get(path);
     }
@@ -373,9 +378,17 @@ fn root_page_for(status: &std::path::Path) -> String {
     page_for(status, "/")
 }
 
+fn section_open(label: &str) -> String {
+    format!("<section aria-label=\"{label}\">")
+}
+
+fn has_section(page: &str, label: &str) -> bool {
+    page.contains(&section_open(label))
+}
+
 /// The inner HTML of the named `<section>`.
 fn section_html<'a>(page: &'a str, label: &str) -> &'a str {
-    let open = format!("<section aria-label=\"{label}\">");
+    let open = section_open(label);
     let start = page
         .find(&open)
         .unwrap_or_else(|| panic!("no {label} section in {page}"))
@@ -463,6 +476,89 @@ fn root_page_of(document: &serde_json::Value) -> String {
     let file = scratch("ledger").join("status.json");
     fs::write(&file, serde_json::to_string(document).unwrap()).unwrap();
     root_page_for(&file)
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` for a time `ago` seconds before now (negative for after).
+fn rfc3339_ago(ago: i64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let secs = now - ago;
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from days since the epoch (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// The visible text of the element carrying `aria-label="Status age"`.
+fn status_age(page: &str) -> String {
+    let open = "aria-label=\"Status age\">";
+    let start = page
+        .find(open)
+        .unwrap_or_else(|| panic!("no status age in {page}"))
+        + open.len();
+    visible_text(&page[start..start + page[start..].find("</p>").unwrap()])
+}
+
+fn root_page_written(at: &str) -> String {
+    let mut document = status_document(
+        1,
+        &[("free", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    document["at"] = at.into();
+    root_page_of(&document)
+}
+
+#[test]
+fn the_header_says_how_long_ago_the_status_was_written() {
+    let page = root_page_written(&rfc3339_ago(2 * 3_600 + 60));
+    assert_eq!(status_age(&page), "Status written 2 hours ago");
+    assert!(page.contains("<header>"), "{page}");
+    assert!(page.contains("<a href=\"/projects\">"), "{page}");
+}
+
+#[test]
+fn a_status_written_in_the_future_reads_as_fresh() {
+    let page = root_page_written(&rfc3339_ago(-3_600));
+    assert_eq!(status_age(&page), "Status written just now");
+}
+
+#[test]
+fn the_age_is_counted_in_minutes_days_and_singulars() {
+    for (ago, said) in [
+        (300, "5 minutes ago"),
+        (3_700, "1 hour ago"),
+        (3 * 86_400 + 5, "3 days ago"),
+    ] {
+        let page = root_page_written(&rfc3339_ago(ago));
+        assert_eq!(status_age(&page), format!("Status written {said}"));
+    }
+}
+
+#[test]
+fn an_unreadable_status_time_is_said_so_and_escaped() {
+    let page = root_page_written("<b>yesterday</b>");
+    assert_eq!(
+        status_age(&page),
+        "Status written at an unreadable time: <b>yesterday</b>"
+    );
+    assert!(!page.contains("<b>yesterday"), "{page}");
 }
 
 #[test]
@@ -815,13 +911,48 @@ fn the_fixture_leftover_shows_its_issue_in_its_slot() {
     );
 }
 
-#[test]
-fn a_missing_status_file_is_said_so_with_a_200() {
-    let root = scratch("absent");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+/// The root page says `sentence` in place of the Ledger: no Headline, Slots or Projects, no age.
+fn assert_explained_instead_of_the_ledger(root: &PathBuf, sentence: &str) {
+    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get("/");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(response.contains("No status file"), "{response}");
+    let page = body_of(&response);
+    let text = visible_text(page);
+    assert!(text.contains(sentence), "{page}");
+    for label in ["Headline", "Slots", "Projects"] {
+        assert!(!has_section(page, label), "{label} in {page}");
+    }
+    assert!(!text.contains("Status written"), "{page}");
+    assert!(text.contains("Katabatic Projects Events"), "{page}");
+}
+
+#[test]
+fn a_missing_status_file_is_said_so_with_a_200_and_no_ledger() {
+    assert_explained_instead_of_the_ledger(
+        &scratch("absent"),
+        "No status file in this State root; Katabatic may not have run yet.",
+    );
+}
+
+#[test]
+fn an_unreadable_status_file_is_said_so_with_a_200_and_no_ledger() {
+    let root = scratch("unreadable-status");
+    fs::create_dir(root.join("status.json")).unwrap();
+    assert_explained_instead_of_the_ledger(&root, "The status file cannot be read:");
+}
+
+#[test]
+fn a_status_file_with_another_marker_is_explained_instead_of_the_ledger() {
+    let root = scratch("another-marker");
+    fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/dashboard/unknown-marker/status.json"
+        ),
+        root.join("status.json"),
+    )
+    .unwrap();
+    assert_explained_instead_of_the_ledger(&root, "The status file is shown raw, not interpreted.");
 }
 
 #[test]
