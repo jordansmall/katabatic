@@ -102,6 +102,8 @@ impl schedule::Source for Drawn {
 struct Edge {
     host: Host,
     projects: HashMap<String, Project>,
+    /// The Projects whose Runtime check must also find cgroup delegation.
+    requires_delegation: HashSet<String>,
     /// What each Project's `child-started` says of the build it runs.
     builds: HashMap<String, Build>,
     /// The Configuration's revision; absent for a dirty build.
@@ -383,6 +385,12 @@ pub fn run(
             .projects
             .iter()
             .map(|p| (p.name.clone(), p.launch_project()))
+            .collect(),
+        requires_delegation: description
+            .projects
+            .iter()
+            .filter(|p| p.requires_cgroup_delegation)
+            .map(|p| p.name.clone())
             .collect(),
         builds: description
             .projects
@@ -2308,11 +2316,10 @@ impl Edge {
         // Counted either way, so the decrement on the fed-back input balances.
         self.runtime_checks_running += 1;
         let started = self.projects.get(project).is_some_and(|launch_project| {
-            // No setting asks for the cgroup delegation check yet.
             match runtime_check::check(
                 &self.host,
                 launch_project,
-                false,
+                self.requires_delegation.contains(project),
                 self.runtime_check_time_limit,
                 self.runtime_checks.clone(),
                 self.directories.clone(),
