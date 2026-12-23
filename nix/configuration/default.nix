@@ -87,10 +87,10 @@ let
       else
         "its Runtime is 'rancher' (the host's `runtime`, as the Project names none)"
     }, and runtimes.rancher.program is not set. Katabatic has no default nerdctl, because the client must match the Rancher Desktop VM you installed. Ways through: set runtimes.rancher.program to the absolute location of Rancher Desktop's nerdctl (such as /home/<you>/.rd/bin/nerdctl), give the Project another Runtime, or disable the Project.";
-  # Katabatic declares Runtime programs only for bwrap (`runtimes.bwrap`), and
-  # bubblewrap and passt do not evaluate on Darwin. So on Darwin no enabled
-  # Project can be built, whatever its Runtime, and this fails before a
-  # Consumer flake is read. A disabled Project is never built, so is not checked.
+  # Katabatic builds an enabled Project only for Linux, whatever its Runtime,
+  # and bubblewrap and passt do not evaluate on Darwin. So on Darwin no enabled
+  # Project can be built, and this fails before a Consumer flake is read. A
+  # disabled Project is never built, so is not checked.
   darwinCheck =
     let
       others = lib.filter (r: r != "bwrap") runners.runtimes;
@@ -112,7 +112,7 @@ let
         if r == "bwrap" then
           "projects.${n}.runtime is 'bwrap': ${onLinuxOnly}"
         else
-          "its Runtime '${effective}' has no Runtime program on ${system}, because Katabatic declares one only for bwrap (`runtimes.bwrap`), which runs only on Linux"
+          "its Runtime is '${effective}', and Katabatic builds an enabled Project only for Linux, not ${system}"
       }. Ways through: build this Configuration for a Linux system, or disable the Project."
     else
       null;
