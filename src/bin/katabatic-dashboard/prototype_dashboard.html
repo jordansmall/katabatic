@@ -1,12 +1,13 @@
 <!doctype html>
 <!--
-  PROTOTYPE, throwaway. Six variants of the Dashboard's `/` page, switchable via ?variant=A..F
+  PROTOTYPE, throwaway. Seven variants of the Dashboard's `/` page, switchable via ?variant=A..G
   (bottom bar or ← →): A Board, B Timeline, C Console, D (C's frame with A and B as tabs), E Control
   Room (a monitor per Slot running its log live, a usage trace, a tape archive), F Ledger (light and
   quiet: the pool in a sentence, a day of usage, running Children with a live peek, a dated history,
-  logs opening in place). Question: what should a Dashboard over every Project look like: Slots
-  and who holds them, what is checked next, and a live tail of each Child's logs? Data:
-  /prototype/state.json (polled) and /prototype/tail<log>?from=N.
+  logs opening in place), G Workbench (attention first, dense tables, a reading pane with log
+  search). Question: what should a Dashboard over every Project look like: Slots and who holds
+  them, what is checked next, and a live tail of each Child's logs? Data: /prototype/state.json
+  (polled) and /prototype/tail<log>?from=N.
   Times marked "est." are guesses: the status file does not publish them.
 -->
 <html><head><meta charset="utf-8"><title>Katabatic (prototype)</title>
@@ -277,6 +278,64 @@ border-radius:6px;font-size:14px;cursor:pointer}
 .f .lp-body .think{color:#c4c6ca} .f .lp-body .msg{color:#b54708}
 .f .live::before{background:#16a34a}
 .f a{color:#2563eb}
+
+/* ===== G: Workbench ===== */
+.g{--bg:#111418;--panel:#161a20;--panel2:#1c2129;--border:#262c35;--text:#d6dbe3;--muted:#8a93a2;--hi:#1d2b3d;
+--ok:#3fb950;--bad:#f85149;--warn:#d29922;--info:#58a6ff;
+position:fixed;inset:0;display:grid;grid-template-rows:auto auto 1fr;background:var(--bg);color:var(--text);
+font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-color-scheme:light){
+ .g{--bg:#f6f7f9;--panel:#fff;--panel2:#eef1f4;--border:#dfe3e8;--text:#1f2328;--muted:#656d76;--hi:#ddeafc;
+  --ok:#1a7f37;--bad:#cf222e;--warn:#9a6700;--info:#0969da;color-scheme:light}
+ .g .lp-body .say{color:#1f2328} .g .lp-body .tool{color:#0e7490} .g .lp-body .res{color:#8c959f}
+ .g .lp-body .sys{color:#6639ba} .g .lp-body .think{color:#c4c9d0} .g .lp-body .msg{color:#9a6700}}
+.g-top{display:flex;gap:1rem;align-items:center;padding:.5rem 1rem;border-bottom:1px solid var(--border);background:var(--panel)}
+.g-top>b{font-size:14px} .g .sp{flex:1} .g-mut{color:var(--muted)}
+#g-pool b{font-size:14px}
+.g input:not([type=checkbox]){background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font:inherit;min-width:16rem;outline:none}
+.g input:not([type=checkbox]):focus{border-color:var(--info)}
+.g-att{display:flex;flex-wrap:wrap;gap:.35rem .5rem;padding:.45rem 1rem;border-bottom:1px solid var(--border);font-size:12.5px}
+.g-att-i{padding:0 8px;border-radius:999px;border:1px solid currentColor}
+.g-att-i[data-k]{cursor:pointer} .g-att-i[data-k]:hover{background:var(--panel2)}
+.g-att-i.bad{color:var(--bad)} .g-att-i.warn{color:var(--warn)} .g-att-i.info{color:var(--info)}
+.g-main{display:grid;grid-template-columns:minmax(36rem,48%) minmax(0,1fr);min-height:0}
+.g-left{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--border);overflow:hidden}
+.g-left section{padding:.55rem 1rem 0}
+.g h3{margin:.2rem 0 .3rem;font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);display:flex;gap:.7rem;align-items:baseline}
+.g h3 span{text-transform:none;letter-spacing:0;font-weight:normal}
+.g h3 button{background:none;border:0;color:var(--muted);font:inherit;cursor:pointer;padding:0 .15rem;text-transform:none;letter-spacing:0}
+.g h3 button.on{color:var(--text);text-decoration:underline;text-underline-offset:3px}
+.g-t{width:100%;border-collapse:collapse;table-layout:auto}
+.g-t th{text-align:left;font-weight:500;color:var(--muted);font-size:11.5px;padding:3px 6px;border-bottom:1px solid var(--border);white-space:nowrap;background:var(--bg)}
+.g-t td{padding:3px 6px;border-bottom:1px solid color-mix(in srgb,var(--border) 55%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:18rem}
+.g-t tr[data-k]{cursor:pointer} .g-t tr[data-k]:hover td{background:var(--panel2)} .g-t tr.sel td{background:var(--hi)}
+.g-r{text-align:right;font-variant-numeric:tabular-nums} .g-num{font-variant-numeric:tabular-nums;text-align:right;width:1.5rem}
+.g-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--c);margin-right:6px}
+.g-strip{width:42%} .g-strip>div{position:relative;height:12px;background:var(--panel2);border-radius:2px;overflow:hidden}
+.g-strip i{position:absolute;top:0;bottom:0;border-radius:1px;opacity:.85}
+.g-strip .nd{position:absolute;top:0;bottom:0;left:0;background:repeating-linear-gradient(135deg,transparent 0 3px,color-mix(in srgb,var(--muted) 22%,transparent) 3px 5px)}
+.g-ax{position:relative;height:14px} .g-ax span{position:absolute;transform:translateX(-50%);font-weight:400}
+.g-ax span:first-child{transform:none} .g-ax span:last-child{transform:translateX(-100%)}
+.g-st.ok{color:var(--ok)} .g-st.bad{color:var(--bad)} .g-st.warn{color:var(--warn)} .g-st.mut{color:var(--muted)}
+.g-left section.g-jobs{flex:1;display:flex;flex-direction:column;min-height:0;padding-bottom:3.6rem}
+.g-scroll{flex:1;overflow:auto;min-height:0}
+.g-scroll th{position:sticky;top:0;z-index:1}
+.g-live{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);animation:pulse 1.4s infinite}
+.g-o{display:inline-block;width:8px;height:8px;border-radius:2px} .g-o.ok{background:var(--ok)} .g-o.bad{background:var(--bad)} .g-o.meh{background:var(--muted)}
+.g-oc.ok{color:var(--ok)} .g-oc.bad{color:var(--bad)} .g-oc.meh,.g-oc.run{color:var(--muted)}
+.g-t a,.g-lh a{color:var(--info);text-decoration:none}
+.g-right{display:flex;flex-direction:column;min-width:0;min-height:0;padding:.55rem 1rem 3.6rem}
+.g-lh{display:flex;gap:1rem;flex-wrap:wrap;align-items:baseline;margin-bottom:.45rem}
+.g-lh b{color:var(--muted);font-weight:normal;margin-right:.3em}
+.g-lt{font-size:15px;font-weight:600}
+.g-search{display:flex;gap:.8rem;align-items:center;margin-bottom:.45rem}
+.g-search input:not([type=checkbox]){flex:1}
+.g-search label{color:var(--muted);display:flex;gap:.3rem;align-items:center;white-space:nowrap}
+.g-pane{flex:1;min-height:0}
+.g .lp{background:var(--panel)}
+.g .lp-body .g-hit{background:color-mix(in srgb,var(--warn) 24%,transparent)}
+.g .lp-body .g-cur{outline:1px solid var(--warn)}
+.g-empty{color:var(--muted);padding:.5rem 6px}
 </style></head>
 <body>
 <div id="app"></div>
@@ -817,8 +876,111 @@ const F={name:"Ledger",filter:null,failedOnly:false,peeks:{},html:{},
   F.last=sel;
  }};
 
+// ===================== G: Workbench =====================
+// Practical: what needs attention first, then three dense tables (Slots with an occupancy strip
+// each, Projects, every job) beside a reading pane for the selected job's logs, with search.
+// Keys: j/k move between jobs, / filters jobs, s searches the log, Esc clears and leaves a box.
+const G={name:"Workbench",q:"",hours:12,cur:-1,
+ mount(root){root.innerHTML=`<div class="g">
+  <header class="g-top"><b>Katabatic</b><span id="g-pool"></span><span id="g-upd" class="g-mut"></span><span class="sp"></span>
+   <input id="g-q" placeholder="Filter jobs   /" spellcheck="false" autocomplete="off"></header>
+  <div class="g-att" id="g-att"></div>
+  <div class="g-main">
+   <div class="g-left">
+    <section><h3>Slots <span id="g-hrs"></span><span id="g-slotsum" class="g-mut"></span></h3><table class="g-t" id="g-slots"></table></section>
+    <section><h3>Projects</h3><table class="g-t"><thead><tr><th>Project</th><th>State</th><th>Demand</th><th>Running</th><th>Next</th></tr></thead><tbody id="g-projs"></tbody></table></section>
+    <section class="g-jobs"><h3>Jobs <span id="g-jobsum" class="g-mut"></span></h3><div class="g-scroll" id="g-scroll"><table class="g-t">
+     <thead><tr><th></th><th>Project</th><th>Issue</th><th>Kind</th><th class="g-r">Slot</th><th>Started</th><th class="g-r">Took</th><th>Outcome</th><th></th></tr></thead><tbody id="g-jobs"></tbody></table></div></section>
+   </div>
+   <div class="g-right"><div class="g-lh" id="g-lh"></div>
+    <div class="g-search"><input id="g-s" placeholder="Search this log   s · Enter next · Shift+Enter previous" spellcheck="false" autocomplete="off">
+     <label><input type="checkbox" id="g-only"> matching lines only</label><span id="g-hits" class="g-mut"></span></div>
+    <div class="g-pane" id="g-pane"></div></div>
+  </div></div>`;
+  G.cur=-1;G.last=null;
+  $("#g-q").value=G.q;$("#g-q").oninput=e=>{G.q=e.target.value;G.update(M)};
+  $("#g-s").oninput=()=>{G.cur=-1;G.search()};$("#g-only").onchange=()=>G.search();
+  $("#g-s").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();G.step(e.shiftKey?-1:1)}};
+  $("#g-hrs").onclick=e=>{const h=+e.target.dataset.h;if(h){G.hours=h;G.update(M)}};
+  $(".g",root).addEventListener("click",e=>{const r=e.target.closest("[data-k]");if(!r||e.target.closest("a[href^=http]"))return;location.hash=hashKid(r.dataset.k)});
+  G.obs=new MutationObserver(()=>{if(!G.raf)G.raf=requestAnimationFrame(()=>{G.raf=0;G.search()})});
+  G.obs.observe($("#g-pane"),{childList:true,subtree:true});
+  G.key=e=>{const inBox=e.target.closest("input,textarea,[contenteditable]");
+   if(e.key==="Escape"&&inBox){if(e.target.value){e.target.value="";e.target.dispatchEvent(new Event("input"))}else e.target.blur();return}
+   if(inBox)return;
+   if(e.key==="/"){e.preventDefault();$("#g-q").focus();return}
+   if(e.key==="s"){e.preventDefault();$("#g-s").focus();return}
+   if(e.key!=="j"&&e.key!=="k")return;
+   const list=[...document.querySelectorAll("#g-jobs tr[data-k]")].map(r=>r.dataset.k),i=list.indexOf(G.sel);
+   const n=list[Math.max(0,Math.min(list.length-1,i+(e.key==="j"?1:-1)))];if(n)location.hash=hashKid(n)};
+  document.addEventListener("keydown",G.key);
+  G.clock=setInterval(()=>document.querySelectorAll("#app [data-since]").forEach(el=>el.textContent=dur(NOW()-+el.dataset.since)),1000)},
+ unmount(){document.removeEventListener("keydown",G.key);clearInterval(G.clock);G.obs&&G.obs.disconnect();unpane($("#g-pane"))},
+ search(){const body=$("#g-pane .lp-body");if(!body)return;const q=$("#g-s").value.trim().toLowerCase(),only=$("#g-only").checked;let n=0;
+  for(const d of body.children){if(d.classList.contains("lp-jump"))continue;const hit=!!q&&d.textContent.toLowerCase().includes(q);
+   d.classList.toggle("g-hit",hit);if(!hit)d.classList.remove("g-cur");d.hidden=!!q&&only&&!hit;if(hit)n++}
+  $("#g-hits").textContent=q?`${n} match${n===1?"":"es"}`:""},
+ step(d){const hits=[...document.querySelectorAll("#g-pane .g-hit")];if(!hits.length)return;
+  G.cur=(G.cur+d+hits.length)%hits.length;hits.forEach(h=>h.classList.remove("g-cur"));hits[G.cur].classList.add("g-cur");
+  hits[G.cur].scrollIntoView({block:"center"});$("#g-hits").textContent=`${G.cur+1} of ${hits.length}`},
+ update(M){
+  const now=NOW(),size=(M.st.pool||{}).size??M.slots.length;
+  let sel=selected();if(!sel||!kidByKey(sel)){const d=M.kids.filter(k=>k.live&&k.issue).sort((a,b)=>a.started-b.started)[0]||M.kids.find(k=>k.live)||M.kids[0];sel=d&&d.key}
+  G.sel=sel;
+  $("#g-pool").innerHTML=`<b>${M.busy}</b> of ${size} Slots busy`;
+  $("#g-upd").textContent=`status ${ago(t(M.st.at))}`;
+  // ---- needs attention
+  const att=[];
+  if(M.S.statusError)att.push({c:"bad",x:`status file: ${M.S.statusError}`});
+  for(const p of M.projects){
+   if(p.backingOff)att.push({c:"bad",x:`${p.name} backing off after ${p.backingOff.failures} failures; next Trial ${until(t(p.backingOff.nextTrial))}`});
+   if(p.sweepFailing)att.push({c:"bad",x:`${p.name}: late-merge sweep failing`});
+   for(const c of p.causes)att.push({c:"warn",x:`${p.name} held: ${c}`});
+   if(p.externalBlockers.length)att.push({c:"info",x:`${p.name}: ${p.externalBlockers.length} blocked on another repository`})}
+  for(const k of M.kids){const name=`${k.project} ${k.issue?"#"+k.issue:"Child "+k.child}`;
+   if(k.live&&k.waiting)att.push({c:"warn",k:k.key,x:`${name} waiting out a limit; resets ${until(t(k.waiting.reset))}`});
+   if(!k.live&&k.ended&&now-k.ended.at<6*3600&&verdict(k)==="bad")att.push({c:"bad",k:k.key,x:`${name} ${outcomeOf(k)} ${ago(k.ended.at)}`})}
+  $("#g-att").innerHTML=att.map(a=>`<span class="g-att-i ${a.c}" ${a.k?`data-k="${esc(a.k)}" title="open its logs"`:""}>${esc(a.x)}</span>`).join("")||'<span class="g-mut">Nothing needs attention.</span>';
+  // ---- Slots, each with its occupancy over the window
+  const span=G.hours*3600,start=now-span,oldest=M.events.length?M.events[M.events.length-1].t:now,from=Math.max(start,oldest);
+  const X=a=>Math.max(0,Math.min(100,(a-start)/span*100));let busySum=0;
+  const ax=[0,.25,.5,.75].map(f=>`<span style="left:${f*100}%">${hm(start+f*span)}</span>`).join("")+'<span style="left:100%">now</span>';
+  $("#g-hrs").innerHTML=[3,12,24].map(h=>`<button data-h="${h}" class="${h===G.hours?"on":""}">${h}h</button>`).join("");
+  $("#g-slots").innerHTML=`<thead><tr><th class="g-r">#</th><th>Holder</th><th class="g-r">For</th><th class="g-strip"><div class="g-ax">${ax}</div></th><th class="g-r">Used</th></tr></thead><tbody>`+M.slots.map(s=>{
+   const k=s.kid,mine=M.kids.filter(x=>x.slot===s.slot&&(x.endAt??now)>=start);
+   const used=mine.reduce((a,x)=>a+Math.max(0,Math.min(now,x.endAt??now)-Math.max(from,x.started)),0)/Math.max(1,now-from);busySum+=used;
+   const segs=(oldest>start?`<span class="nd" style="width:${X(oldest)}%"></span>`:"")+mine.map(x=>`<i style="left:${X(x.started)}%;width:${Math.max(.4,X(x.endAt??now)-X(x.started))}%;background:${x.colour}" title="${esc(`${x.project} ${x.issue?"#"+x.issue:""} ${hm(x.started)}–${x.live?"now":hm(x.endAt)}`)}"></i>`).join("");
+   const who=k?`<i class="g-dot" style="--c:${k.colour}"></i>${esc(k.project)} ${issue(k.issue,k)} <span class="g-mut">${esc(k.kind)} · ${esc(k.phase)}</span>`
+    :s.state==="busy"?`${esc(s.project)} <span class="g-mut">Child ${s.child}</span>`:'<span class="g-mut">idle</span>';
+   return`<tr ${k?`data-k="${esc(k.key)}"`:""} class="${k&&k.key===sel?"sel":""}"><td class="g-num g-mut">${s.slot}</td><td>${who}</td><td class="g-r g-mut">${k?`<span data-since="${k.started}">${dur(now-k.started)}</span>`:""}</td><td class="g-strip"><div>${segs}</div></td><td class="g-r g-mut">${Math.round(used*100)}%</td></tr>`}).join("")+"</tbody>";
+  $("#g-slotsum").textContent=`${busySum.toFixed(1)} busy on average${oldest>start?` since ${hm(oldest)}`:""}`;
+  // ---- Projects
+  $("#g-projs").innerHTML=M.projects.map(p=>{const k=p.state.k,cls=k==="working"?"ok":k==="failing"||k==="backing"?"bad":k==="held"?"warn":"mut",nx=p.items.find(i=>i.at!=null);
+   return`<tr><td><i class="g-dot" style="--c:${p.colour}"></i>${esc(p.name)}</td><td class="g-st ${cls}">${esc(p.state.l)}</td><td class="g-mut">${esc(demandText(p))}</td>
+    <td>${p.running}${p.cap!=null?` / ${p.cap}`:""}${p.weight!=null&&p.weight!==1?` <span class="g-mut">weight ${p.weight}</span>`:""}</td><td>${nx?`${esc(nx.what)} ${when(nx)}`:'<span class="g-mut">—</span>'}</td></tr>`}).join("");
+  // ---- Jobs: running first, then newest first; every word of the filter must match
+  const words=G.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const all=[...M.kids.filter(k=>k.live).sort((a,b)=>a.started-b.started),...M.kids.filter(k=>!k.live)];
+  const shown=all.filter(k=>{const hay=`${k.project} #${k.issue||""} ${k.kind} ${k.phase} ${k.live?"running":outcomeOf(k)} slot${k.slot}`.toLowerCase();return words.every(w=>hay.includes(w))});
+  const today=new Date(now*1000).toDateString(),started=a=>new Date(a*1000).toDateString()===today?hm(a):new Date(a*1000).toLocaleDateString([],{month:"short",day:"numeric"})+" "+hm(a);
+  $("#g-jobsum").textContent=`${shown.length===all.length?all.length:`${shown.length} of ${all.length}`} · ${all.filter(k=>!k.live&&verdict(k)==="bad").length} failed`;
+  $("#g-jobs").innerHTML=shown.map(k=>{const v=k.live?"run":verdict(k),pr=k.ended&&k.ended.prUrl&&/^https?:/.test(k.ended.prUrl)?`<a href="${esc(k.ended.prUrl)}" target="_blank" rel="noopener">PR</a>`:"";
+   return`<tr data-k="${esc(k.key)}" class="${k.key===sel?"sel":""}"><td>${k.live?'<span class="g-live"></span>':`<i class="g-o ${v}"></i>`}</td><td><i class="g-dot" style="--c:${k.colour}"></i>${esc(k.project)}</td>
+    <td>${issue(k.issue,k)}</td><td class="g-mut">${esc(k.kind)}</td><td class="g-r g-mut">${k.slot}</td><td class="g-mut">${esc(started(k.started))}</td>
+    <td class="g-r">${k.live?`<span data-since="${k.started}">${dur(now-k.started)}</span>`:esc(dur((k.endAt??k.started)-k.started))}</td>
+    <td class="g-oc ${v}">${esc(k.live?k.phase:outcomeOf(k))}</td><td>${pr}</td></tr>`}).join("")||'<tr><td colspan="9" class="g-empty">No job matches.</td></tr>';
+  if(G.last!==sel){const r=$("#g-jobs tr.sel");if(r)r.scrollIntoView({block:"nearest"})}
+  // ---- reading pane
+  const kid=sel&&kidByKey(sel);
+  if(!kid){$("#g-lh").innerHTML='<span class="g-mut">No job has run yet.</span>';unpane($("#g-pane"));G.last=sel;return}
+  $("#g-lh").innerHTML=`<span class="g-lt"><i class="g-dot" style="--c:${kid.colour}"></i>${esc(kid.project)} ${issue(kid.issue,kid)}</span>`+kidFacts(kid);
+  pane($("#g-pane"),kid);
+  if(G.last!==sel){G.cur=-1;G.search()}
+  G.last=sel;
+ }};
+
 // ---------- wiring: poll, switch ----------
-const VARIANTS={A,B,C,D,E,F},KEYS=Object.keys(VARIANTS);
+const VARIANTS={A,B,C,D,E,F,G},KEYS=Object.keys(VARIANTS);
 let cur=null;
 function setVariant(v){
   if(!VARIANTS[v])v="A";
