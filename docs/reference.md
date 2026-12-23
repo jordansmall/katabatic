@@ -3248,6 +3248,20 @@ happened after a crash.
   log, read from at most the last 4 KiB of the file and escaped; a Child with
   no Child log yet, or one that cannot be read or is blank, has none. When no
   Slot is busy it says `Nothing is running.`
+  `open=<project>/<child>/<started at>`, the drill-in's key and compared the
+  same way, as received, opens that Child in place: one tab for its Child log,
+  then one for each Pass log its events name, in order. `tab=<n>` selects a
+  tab, `0` being the Child log; a value that is not plain digits or names no
+  tab selects the Child log. The selected tab shows the last 64 KiB of its log
+  as escaped plain text, from the first whole line in that window (the whole
+  window when it holds no line break), with no script needed; a log no longer
+  on disk shows `pruned` or `missing` as the drill-in works it out, one that
+  cannot be read shows `unreadable`, and a Child with no Child log shows
+  `none`. A key that names no Child opens nothing. Each busy Slot's pill, in
+  the Slot list and on its Running card, links to `open` for its Child,
+  keeping the page's other query parameters but `tab`; a Slot whose Child has
+  no `child-started`, or whose key holds a character outside `A-Za-z0-9-._~:`,
+  is not linked.
   Below that, Last 24 hours shows 48 half-hour bars: the 47 most recent whole
   UTC half hours and the current one, measured over the time so far. Each
   bar is stacked by Project in its colour. A Project's value in a bar is the
@@ -3273,8 +3287,8 @@ happened after a crash.
   The half hours stay whole UTC half hours; only their labels move, and with
   `tz` a range drops its ` UTC` suffix. Unknown or malformed query
   parameters on `/` are ignored. When the status file cannot be shown, its
-  explanation replaces the headline, Slots, Projects and Running; Last 24
-  hours and History still show.
+  explanation replaces the headline, Slots, Projects, Running and the open
+  Child; Last 24 hours and History still show.
   History, below them, lists the Children that have finished, read from the
   Events files: newest end first, at most 200, grouped under Today, Yesterday
   and then the weekday with day and month. Each row gives the end time
