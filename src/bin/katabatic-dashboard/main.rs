@@ -10,6 +10,11 @@ mod logs;
 mod pages;
 mod query;
 mod status;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read once the Ledger's Usage is rendered (#326)")
+)]
+mod usage;
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
