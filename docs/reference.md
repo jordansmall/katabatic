@@ -687,7 +687,8 @@ same way; `tests/fixtures/status-command/` holds the `status.json` that
 command, and `tests/fixtures/disk/` holds the `disk.json` that
 `katabatic disk --json` prints, produced by the real command against a
 State root built for the purpose, and `tests/fixtures/comparison/` holds the
-`changed.json` and `identical.json` that `katabatic compare --json` prints over
+`changed.json`, `identical.json`, `set-of-projects.json` and
+`no-earlier-build.json` that `katabatic compare --json` prints over
 the builder's descriptions in `tests/fixtures/comparison-builds/`, which the
 `comparison-builds-in-step` flake check keeps in step with what the builder
 writes. A test in `tests/surfaces.rs` drives the
@@ -1904,7 +1905,7 @@ check command), a fourth for `katabatic --description <path> disk [--json]
 --state-root <dir>` (see The disk command), a fifth for `katabatic status
 [--json] --state-root <dir>` (see The status command), a sixth for `katabatic
 stats <project> --state-root <dir>` (see The stats command), a seventh for
-`katabatic compare <old-build> <new-build> [--json]` (see The comparison
+`katabatic compare [<old-build>] <new-build> [--json]` (see The comparison
 command) and an eighth for `katabatic apply <build> [--state-root <dir>]` (see
 Apply), and exits 2;
 `--state-root` with no command is such a usage error. When it cannot read the
@@ -2771,21 +2772,34 @@ Projects, so it comes first, as with `check`.
 
 #### The comparison command
 
-`katabatic compare <old-build> <new-build> [--json]` (a build's own program may
-pass `--description <path>` first; it is not read) says what changes for each
-Project between two builds before one is Applied. Each argument is a build
-result directory, the directory holding the build's `description.json`, and
-only that file is read. It is read-only: it fetches nothing, evaluates no Nix,
-takes no State root lock, asks no Issue Tracker, reads no credential and writes
-nothing. It works when no Katabatic is running, and needs no State root.
-Comparing is not accepting: Apply is the only acceptance step, and `compare`
-never changes what is Applied.
+`katabatic compare [<old-build>] <new-build> [--json]` (a build's own program
+may pass `--description <path>` first; it is not read) says what changes
+between two builds, for the host and for each Project, before one is Applied.
+Each argument is a build result directory, the directory holding the build's
+`description.json`, and only that file is read. With one build there is no
+earlier build, as when nothing is Applied yet: the new build shows as all new,
+which is for comparing before a first start. Going back is accepting an earlier
+build, so comparing against an earlier build is the same command. It is
+read-only: it fetches nothing, evaluates no Nix, takes no State root lock, asks
+no Issue Tracker, reads no credential and writes nothing. It works when no
+Katabatic is running, and needs no State root. Comparing is not accepting:
+Apply is the only acceptance step, and `compare` never changes what is
+Applied.
 
-- It lists each Project enabled in both builds, in name order. A Project
-  enabled in only one of them, or in neither, is left out.
-- For each Project it gives the pin of each build and the differences in what
-  the Project runs with, in two groups. Box-only settings change only what runs
-  inside a Box; the Box-only keys are `AUTO_FORMAT`, `AUTO_LINT`,
+- It lists every Project in either build, in name order, with a `change`:
+  `changed` (enabled in both, and its pin or a setting or fact differs),
+  `unchanged` (enabled in both with nothing differing, or disabled in both),
+  `added` (in the new build only, even when it is disabled there), `removed`
+  (in the old build only), `enabled` (disabled in the old build, enabled in the
+  new) or `disabled` (the reverse).
+- For each Project it gives whether it is enabled, the pin of each build, and
+  `consumerSpindriftVersion`, shown beside `katabatic.spindriftVersion` so a
+  Project ahead of or behind Katabatic in the spindrift series is visible. Each
+  is a pair of the old and new value, `null` on a side where the Project is
+  absent or disabled (`enabled` is `null` only where absent).
+- For each Project that will run it gives the differences in what the Project
+  runs with, in two groups. Box-only settings change only what runs inside a
+  Box; the Box-only keys are `AUTO_FORMAT`, `AUTO_LINT`,
   `DRIVER_BASH_TIMEOUT_MS`, `SPINDRIFT_PROMPT_DIR`, `SPINDRIFT_SKILLS_DIR`,
   `DEV_SHELL_NAME` and `DEV_SHELL_PROBE_TIMEOUT`. Every other settings key is
   host-affecting, and so is every Katabatic fact, so a key a newer spindrift
@@ -2793,10 +2807,29 @@ never changes what is Applied.
   `runtimeProgram`, `helperPrograms`, `issueTracker.name`,
   `issueTracker.scope`, `issueTracker.route`, `credentials`, `secretsFile`,
   `weight`, `cap`, `modelAccount`, `probeIdleCeiling` and `awakeWindow`. A
-  Project is `changed` when its pin or any setting or fact differs, and
-  `unchanged` otherwise.
-- The description's `launcher`, `spindriftVersion`, `consumerSpindriftVersion`
-  and `ignoredSettings` are not compared.
+  Project enabled in both builds is `changed` when its pin or any setting or
+  fact differs.
+- A Project newly running (`added` or `enabled`) has `null` for every old
+  value, lists every one of its settings and facts in `host` and `box`
+  whether or not the value is `null`, and carries `ignoredSettings`: the
+  Consumer settings Katabatic ignores that its Consumer flake set, as
+  `{setting, notRun}` sorted by setting, `[]` when none. No other Project has
+  the field. A Project that is `removed` or `disabled`, or `added` but disabled
+  in the new build, has `null` new values and an empty `host` and `box`:
+  nothing of it will run.
+- It also compares the builds as a whole: `katabatic.spindriftVersion` and
+  `katabatic.revision`, each as the old and new value, both sides always given
+  and `revision` `null` on a side whose build declared none; and `host`, each
+  host setting that differs.
+  A host setting is named by the path of its entry in the description's `host`,
+  which is the option path (`pool.size`, `probe.baseInterval`,
+  `dashboard.listenAddress`, `runtime`, `secretsFile`, `nixProgram`, ...), with
+  `extraVars.<NAME>` one entry per variable. `gitConfig` stands for the
+  `git.name` and `git.email` options: the description records only the store
+  path of the git configuration, so an identity change shows as that path
+  moving. `programLocations` is one entry. With no earlier build `host` lists
+  every host setting, and every old value is `null`.
+- The description's `launcher` is not compared.
 - A value is shown as each build has it. A credential is only ever a variable
   name in the list of a Project's credentials and a Secrets file only its
   location, and the builder withholds secret-marked settings from the
@@ -2805,16 +2838,25 @@ never changes what is Applied.
   Published surface.
 - `--json` is a Published surface: one pretty-printed document ending in a
   newline,
-  `{"schema": 1, "projects": [{"name": str, "change": "changed" | "unchanged",
-  "pin": {"old": str, "new": str}, "host": [<difference>], "box":
-  [<difference>]}]}`, where a difference is `{"setting": str, "old": value,
-  "new": value}`. `schema` is this form's own integer marker, currently `1`,
-  independent of the other Published surfaces'. An addition leaves it at `1`,
-  so a reader ignores fields it does not know. A side without the setting reads
-  `null`. `host` and `box` are each in setting order and both are
-  empty when nothing differs. Its fixtures are
-  `tests/fixtures/comparison/changed.json` and
-  `tests/fixtures/comparison/identical.json`.
+  `{"schema": 1, "earlierBuild": bool, "katabatic": {"spindriftVersion":
+  {"old": str | null, "new": str | null}, "revision": {"old": str | null,
+  "new": str | null}}, "host": [<difference>], "projects": [{"name": str,
+  "change": "changed" | "unchanged" | "added" | "removed" | "enabled" |
+  "disabled", "enabled": {"old": bool | null, "new": bool | null}, "pin":
+  {"old": str | null, "new": str | null}, "consumerSpindriftVersion": {"old":
+  str | null, "new": str | null}, "host": [<difference>], "box":
+  [<difference>], "ignoredSettings": [{"setting": str, "notRun": bool}]}]}`,
+  where a difference is `{"setting": str, "old": value, "new": value}` and
+  `ignoredSettings` is present only on a newly running Project. `schema` is
+  this form's own integer marker, currently `1`, independent of the other
+  Published surfaces'. An addition leaves it at `1`, so a reader ignores fields
+  it does not know; `earlierBuild`, `katabatic`, the top-level `host`, each
+  Project's `enabled`, `consumerSpindriftVersion` and `ignoredSettings`, and the
+  change values `added`, `removed`, `enabled` and `disabled` are all additions.
+  A side without the setting reads `null`.
+  `host` and `box` are each in setting order and both are empty when nothing
+  differs. Its fixtures are `tests/fixtures/comparison/changed.json`,
+  `identical.json`, `set-of-projects.json` and `no-earlier-build.json`.
 - A build with no readable `description.json` prints `katabatic: the old build:
   <reason>` (or `the new build`) on stderr, naming the directory, and exits 1.
   Otherwise both forms exit 0, whatever differs. Any other arguments print the
