@@ -14,6 +14,7 @@ pub mod old_roots;
 pub mod program;
 pub mod removal;
 mod report;
+pub mod runtime_check;
 pub mod schedule;
 pub mod secrets;
 pub mod state_root;
