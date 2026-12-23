@@ -36,10 +36,12 @@ pub enum Outcome {
     Failed {
         rows: Vec<FailingRow>,
     },
+    /// Ended at the limit; the output file is the only reason left.
     TimedOut {
         time_limit: Duration,
     },
-    /// The launcher ended without a readable verdict, or one that contradicts its exit.
+    /// The launcher ended without a readable verdict, or one that contradicts its exit; the
+    /// output file is the reason.
     NoResult,
 }
 
