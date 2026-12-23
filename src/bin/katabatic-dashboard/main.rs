@@ -6,6 +6,7 @@ mod follow;
 mod http;
 mod logs;
 mod pages;
+mod prototype_dashboard;
 mod status;
 
 use std::io::Write;

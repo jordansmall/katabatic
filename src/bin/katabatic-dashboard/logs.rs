@@ -51,5 +51,6 @@ pub fn serve(state_root: &Path, request: &str) -> Option<Response> {
         status: 200,
         content_type: "text/plain; charset=utf-8",
         body,
+        extra: String::new(),
     })
 }

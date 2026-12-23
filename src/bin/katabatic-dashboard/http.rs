@@ -23,6 +23,8 @@ pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
     pub body: Vec<u8>,
+    /// PROTOTYPE: extra header lines, each ending in CRLF.
+    pub extra: String,
 }
 
 impl Response {
@@ -31,6 +33,7 @@ impl Response {
             status,
             content_type: "text/html; charset=utf-8",
             body: body.into_bytes(),
+            extra: String::new(),
         }
     }
 }
@@ -105,7 +108,9 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
     let head_only = method == "HEAD";
     let response = if method == "GET" || head_only {
         let path = target.split(['?', '#']).next().unwrap_or("");
-        pages::route(state_root, path)
+        let query = target.split('#').next().unwrap_or("").split_once('?').map_or("", |(_, q)| q);
+        crate::prototype_dashboard::route(state_root, path, query)
+            .unwrap_or_else(|| pages::route(state_root, path))
     } else {
         pages::method_not_allowed()
     };
@@ -122,8 +127,9 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
         ""
     };
     let mut out = format!(
-        "HTTP/1.1 {} {reason}\r\n{allow}Content-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\n{allow}{}Content-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         response.status,
+        response.extra,
         response.content_type,
         response.body.len()
     )
