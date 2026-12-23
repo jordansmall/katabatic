@@ -7,6 +7,7 @@ mod http;
 mod ledger;
 mod logs;
 mod pages;
+mod query;
 mod status;
 
 use std::io::Write;
