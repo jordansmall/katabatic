@@ -3241,8 +3241,8 @@ happened after a crash.
   Then comes Running: a card for every Child holding a Slot, one an earlier
   Katabatic left behind included, oldest start first. It names the Project,
   issue and kind (`claiming` and the kind before it has an issue), the Slot's
-  state, `waiting out a limit, resets HH:MM` (UTC,
-  without the time when none was reported), and how long ago the Child
+  state, `waiting out a limit, resets HH:MM` (without the time when none was
+  reported), and how long ago the Child
   started, from its `child-started` event (else the status file's
   `started`). Under that is a faded peek at the last three lines of its Child
   log, read from at most the last 4 KiB of the file and escaped; a Child with
@@ -3258,18 +3258,26 @@ happened after a crash.
   hour is busier than the Pool. A half hour ending before the oldest Events
   line reads `no data` and is left out of the summary, which gives the
   busiest half hour and the mean busy Slots, to one decimal. Hovering a bar
-  shows its UTC time range and its average, and each Project's. Each Project
+  shows its time range and its average, and each Project's. Each Project
   keeps one of eight colours, chosen from its name alone. The page follows
   the system's light or dark setting unless the query says `theme=light` or
   `theme=dark`, which pins that theme; any other value, or none, follows the
   system. The header's switch cycles Auto, Light, Dark as plain links that
-  keep the page's other query parameters. Unknown or malformed query
+  keep the page's other query parameters. Every clock time on the Ledger is
+  UTC, and the header says `Times are in UTC.`, unless the query says
+  `tz=<minutes east of UTC>`: whole minutes, `-?digits`, from -720 to 840
+  (UTC-12 to UTC+14). With it History's day headings and its end and start
+  times, Last 24 hours' hover ranges and busiest half hour, and Running's
+  `resets HH:MM` are at that offset, and the header says nothing of UTC. Any
+  other `tz` (a `+` sign, a decimal, out of range) is ignored, as if absent.
+  The half hours stay whole UTC half hours; only their labels move, and with
+  `tz` a range drops its ` UTC` suffix. Unknown or malformed query
   parameters on `/` are ignored. When the status file cannot be shown, its
   explanation replaces the headline, Slots, Projects and Running; Last 24
   hours and History still show.
   History, below them, lists the Children that have finished, read from the
   Events files: newest end first, at most 200, grouped under Today, Yesterday
-  and then the weekday with day and month, in UTC. Each row gives the end time
+  and then the weekday with day and month. Each row gives the end time
   (the start on hover), the Project, issue and kind, the outcome as the event
   gives it (its `reason` when it has no `outcome`), and the duration as text
   and as a bar against the longest shown. The outcome is green for `complete`
