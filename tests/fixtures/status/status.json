@@ -56,7 +56,9 @@
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "spindriftVersion": "1.4.2",
       "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98",
-      "waiting": null
+      "waiting": {
+        "reset": null
+      }
     },
     {
       "child": 8,
@@ -69,7 +71,9 @@
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "spindriftVersion": "1.4.2",
       "configurationRevision": "fedcba9876543210fedcba9876543210fedcba98",
-      "waiting": null
+      "waiting": {
+        "reset": "2026-01-02T04:00:00Z"
+      }
     }
   ],
   "leftovers": [

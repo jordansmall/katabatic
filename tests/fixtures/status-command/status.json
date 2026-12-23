@@ -16,7 +16,9 @@
         "slot": 0,
         "spindriftVersion": "1.4.2",
         "started": "2026-01-02T03:04:03Z",
-        "waiting": null
+        "waiting": {
+          "reset": null
+        }
       },
       {
         "child": 8,
@@ -29,7 +31,9 @@
         "slot": 1,
         "spindriftVersion": "1.4.2",
         "started": "2026-01-02T03:00:00Z",
-        "waiting": null
+        "waiting": {
+          "reset": "2026-01-02T04:00:00Z"
+        }
       }
     ],
     "katabatic": {
