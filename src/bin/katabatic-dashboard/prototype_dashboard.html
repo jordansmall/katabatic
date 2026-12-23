@@ -2,8 +2,8 @@
 <!--
   PROTOTYPE, throwaway. Nine variants of the Dashboard's `/` page, switchable via ?variant=A..I
   (bottom bar or ← →): A Board, B Timeline, C Console, D (C's frame with A and B as tabs), E Control
-  Room (a monitor per Slot running its log live, a usage trace, a tape archive), F Ledger (light and
-  quiet: the pool in a sentence, a day of usage, running Children with a live peek, a dated history,
+  Room (a monitor per Slot running its log live, a usage trace, a tape archive), F Ledger (quiet, light or
+  dark: the pool in a sentence, a day of usage, running Children with a live peek, a dated history,
   logs opening in place), G Workbench (attention first, dense tables, a reading pane with log
   search), H (F with stubbed writes: stopping a run, checking now, settings explained), I (A with
   the same stubbed writes). Question: what should a Dashboard over every Project look like: Slots
@@ -217,37 +217,50 @@ border:1px solid #2a2f38;border-top:4px solid var(--c);border-radius:6px;color:i
 .e-ovp{flex:1;min-height:0}
 
 /* ===== F: Ledger ===== */
-.f{position:fixed;inset:0;overflow:auto;background:#f7f6f3;color:#1f2328;color-scheme:light;
-font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--mut:#6b6f76;--faint:#a3a6ab;--rule:#e6e4df;--card:#fff}
+/* Neutral greys in two themes. The theme follows the system unless ?theme=light|dark pins it. */
+.f{--bg:#fafafa;--card:#fff;--soft:#f4f4f5;--hover:#f0f0f2;--text:#18181b;--text2:#3f3f46;--mut:#71717a;--faint:#a1a1aa;
+--rule:#e4e4e7;--dash:#d4d4d8;--code:#f7f7f8;--link:#2563eb;--ok:#15803d;--bad:#b91c1c;--warn:#b45309;
+--lp-tool:#0e7490;--lp-sys:#6d28d9;--lp-think:#c4c4cc;--shadow:#0000000f;color-scheme:light}
+.f[data-theme=dark]{--bg:#0c0c0e;--card:#161618;--soft:#1c1c1f;--hover:#1f1f23;--text:#ececef;--text2:#c4c4cc;--mut:#8e8e98;--faint:#5c5c66;
+--rule:#26262b;--dash:#34343b;--code:#111113;--link:#7aa7ff;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24;
+--lp-tool:#5ad1e6;--lp-sys:#b9a3ff;--lp-think:#45454d;--shadow:#00000066;color-scheme:dark}
+@media (prefers-color-scheme:dark){.f:not([data-theme=light]){--bg:#0c0c0e;--card:#161618;--soft:#1c1c1f;--hover:#1f1f23;--text:#ececef;--text2:#c4c4cc;--mut:#8e8e98;--faint:#5c5c66;
+--rule:#26262b;--dash:#34343b;--code:#111113;--link:#7aa7ff;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24;
+--lp-tool:#5ad1e6;--lp-sys:#b9a3ff;--lp-think:#45454d;--shadow:#00000066;color-scheme:dark}}
+.f{position:fixed;inset:0;overflow:auto;background:var(--bg);color:var(--text);
+font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;transition:background .2s,color .2s}
 .f-in{max-width:60rem;margin:0 auto;padding:2.2rem 1.5rem 6rem}
-.f-head{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;color:var(--mut)}
-.f-brand{font-weight:600;letter-spacing:.04em;color:#1f2328}
+.f-head{display:flex;gap:1rem;align-items:baseline;font-size:13px;color:var(--mut)}
+.f-head .sp{flex:1}
+.f-brand{font-weight:600;color:var(--text)}
+.f-theme{font:inherit;font-size:12.5px;color:var(--mut);background:none;border:1px solid var(--rule);border-radius:999px;padding:0 .6rem;cursor:pointer}
+.f-theme:hover{color:var(--text);border-color:var(--dash)}
 .f-hero{margin:2.6rem 0 0}
-.f-hero h1{font:400 2.2rem/1.2 ui-serif,"Iowan Old Style",Georgia,serif;margin:0 0 1.1rem;letter-spacing:-.01em}
+.f-hero h1{font:300 2.15rem/1.2 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:-.025em;margin:0 0 1.1rem}
 .f-slots{display:flex;gap:6px}
-.f-slot{flex:1;min-width:0;height:46px;border-radius:8px;border:1px dashed #d6d3cc;display:flex;flex-direction:column;justify-content:center;
+.f-slot{flex:1;min-width:0;height:46px;border-radius:8px;border:1px dashed var(--dash);display:flex;flex-direction:column;justify-content:center;
 padding:0 .75rem;font-size:12px;line-height:1.35;color:var(--faint);overflow:hidden;white-space:nowrap}
-.f-slot.on{border:1px solid color-mix(in srgb,var(--c) 40%,#fff);background:color-mix(in srgb,var(--c) 12%,#fff);color:#1f2328;cursor:pointer}
+.f-slot.on{border:1px solid color-mix(in srgb,var(--c) 40%,var(--card));background:color-mix(in srgb,var(--c) 13%,var(--card));color:var(--text);cursor:pointer}
 .f-slot.on b{font-weight:600;font-size:12.5px} .f-slot.on span{color:var(--mut)}
 .f-proj{display:flex;gap:1.5rem;flex-wrap:wrap;font-size:13.5px;margin:1rem 0 0}
-.f-proj em{font-style:normal;color:var(--mut)} .f-proj em.bad{color:#b42318} .f-proj em.warn{color:#b54708}
+.f-proj em{font-style:normal;color:var(--mut)} .f-proj em.bad{color:var(--bad)} .f-proj em.warn{color:var(--warn)}
 .f-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--c);margin-right:.45rem;vertical-align:1px;flex:none}
 .f h2{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin:2.8rem 0 .9rem;
 display:flex;align-items:baseline;gap:1rem;border-bottom:1px solid var(--rule);padding-bottom:.5rem}
 .f h2>span{font-weight:400;letter-spacing:0;text-transform:none;margin-left:auto;font-size:12.5px}
 .f-usage{display:flex;align-items:flex-end;gap:3px;height:60px}
-.f-usage>div{flex:1;height:100%;display:flex;flex-direction:column-reverse;border-radius:3px;background:#eeece7;overflow:hidden}
-.f-usage>div.nd{background:repeating-linear-gradient(135deg,#eeece7 0 3px,#f7f6f3 3px 6px)}
-.f-usage i{display:block;background:color-mix(in srgb,var(--c) 70%,#fff)}
+.f-usage>div{flex:1;height:100%;display:flex;flex-direction:column-reverse;border-radius:3px;background:var(--soft);overflow:hidden}
+.f-usage>div.nd{background:repeating-linear-gradient(135deg,var(--soft) 0 3px,var(--bg) 3px 6px)}
+.f-usage i{display:block;background:color-mix(in srgb,var(--c) 70%,var(--card))}
 .f-axis{display:flex;justify-content:space-between;font-size:11.5px;color:var(--faint);margin-top:.4rem;font-variant-numeric:tabular-nums}
 .f-empty{color:var(--faint);font-size:14px;margin:.4rem 0}
 .f-job{background:var(--card);border:1px solid var(--rule);border-radius:10px;margin-bottom:.6rem;cursor:pointer;transition:box-shadow .15s}
-.f-job:hover{box-shadow:0 1px 8px #00000010}
+.f-job:hover{box-shadow:0 1px 8px var(--shadow)}
 .f-row{display:flex;gap:.8rem;align-items:baseline;padding:.75rem 1rem .5rem;font-size:14.5px}
 .f-row .sp{flex:1} .f-row em{font-style:normal;color:var(--mut)}
 .f-since{font-variant-numeric:tabular-nums;color:var(--mut);font-size:13px}
 .f-phase{font-size:12px;color:var(--mut);border:1px solid var(--rule);border-radius:999px;padding:0 .55rem}
-.f-note{font-size:12.5px;color:#b54708}
+.f-note{font-size:12.5px;color:var(--warn)}
 .f-peek{height:6em;overflow:hidden;padding:0 1rem .75rem 2.45rem;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mut);
 white-space:pre-wrap;word-break:break-word;-webkit-mask-image:linear-gradient(#0000,#000 55%);mask-image:linear-gradient(#0000,#000 55%)}
 .f-peek .msg{color:var(--faint)}
@@ -258,27 +271,27 @@ white-space:pre-wrap;word-break:break-word;-webkit-mask-image:linear-gradient(#0
 .f-day:first-child{margin-top:0}
 .f-h{display:grid;grid-template-columns:3.4rem 8.5rem minmax(0,1fr) 7.5rem 8.5rem 1.6rem;gap:.8rem;align-items:baseline;padding:.42rem .55rem;
 border-radius:6px;font-size:14px;cursor:pointer}
-.f-h:hover{background:#efede8} .f-h.open{background:#fff;box-shadow:0 0 0 1px var(--rule)}
+.f-h:hover{background:var(--hover)} .f-h.open{background:var(--card);box-shadow:0 0 0 1px var(--rule)}
 .f-h time{color:var(--faint);font-variant-numeric:tabular-nums;font-size:13px}
 .f-h em{font-style:normal;color:var(--mut)}
 .f-h .f-p{display:flex;align-items:baseline;overflow:hidden;white-space:nowrap}
-.f-out{font-size:13px} .f-out.ok{color:#067647} .f-out.bad{color:#b42318} .f-out.meh{color:var(--mut)}
+.f-out{font-size:13px} .f-out.ok{color:var(--ok)} .f-out.bad{color:var(--bad)} .f-out.meh{color:var(--mut)}
 .f-dur{display:flex;align-items:center;gap:.5rem;font-size:12.5px;color:var(--mut);font-variant-numeric:tabular-nums}
-.f-dur i{display:block;height:4px;border-radius:2px;background:color-mix(in srgb,var(--c) 55%,#fff);flex:none}
-.f-h a{color:var(--faint);font-size:12px;text-decoration:none} .f-h a:hover{color:#1f2328}
+.f-dur i{display:block;height:4px;border-radius:2px;background:color-mix(in srgb,var(--c) 55%,var(--card));flex:none}
+.f-h a{color:var(--faint);font-size:12px;text-decoration:none} .f-h a:hover{color:var(--text)}
 .f-hpane{margin:.25rem 0 .9rem}
 .f-ctl button{background:none;border:0;font:inherit;color:var(--faint);cursor:pointer;padding:0 .25rem}
-.f-ctl button:hover{color:var(--mut)} .f-ctl button.on{color:#1f2328;text-decoration:underline;text-underline-offset:3px}
+.f-ctl button:hover{color:var(--mut)} .f-ctl button.on{color:var(--text);text-decoration:underline;text-underline-offset:3px}
 .f-more{color:var(--faint);font-size:13px;margin:.8rem .55rem}
-/* the shared log pane, re-skinned light */
-.f .lp{background:#fbfaf8;border-color:var(--rule)}
+/* the shared log pane, re-skinned for both themes */
+.f .lp{background:var(--code);border-color:var(--rule)}
 .f .lp-tabs,.f .lp-bar{border-color:var(--rule)} .f .lp-bar{color:var(--mut)}
-.f .lp-tabs button{color:var(--mut)} .f .lp-tabs button.on{background:#fff;border-color:var(--rule);color:#1f2328}
-.f .lp-body{color:#30343a}
-.f .lp-body .say{color:#1f2328} .f .lp-body .tool{color:#0e7490} .f .lp-body .res{color:var(--faint)} .f .lp-body .sys{color:#6d28d9}
-.f .lp-body .think{color:#c4c6ca} .f .lp-body .msg{color:#b54708}
-.f .live::before{background:#16a34a}
-.f a{color:#2563eb}
+.f .lp-tabs button{color:var(--mut)} .f .lp-tabs button.on{background:var(--card);border-color:var(--rule);color:var(--text)}
+.f .lp-body{color:var(--text2)}
+.f .lp-body .say{color:var(--text)} .f .lp-body .tool{color:var(--lp-tool)} .f .lp-body .res{color:var(--faint)} .f .lp-body .sys{color:var(--lp-sys)}
+.f .lp-body .think{color:var(--lp-think)} .f .lp-body .msg{color:var(--warn)}
+.f .live::before{background:var(--ok)}
+.f a{color:var(--link)}
 
 /* ===== G: Workbench ===== */
 .g{--bg:#111418;--panel:#161a20;--panel2:#1c2129;--border:#262c35;--text:#d6dbe3;--muted:#8a93a2;--hi:#1d2b3d;
@@ -339,34 +352,35 @@ font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 .g-empty{color:var(--muted);padding:.5rem 6px}
 
 /* ===== H: Ledger with actions ===== */
-.h-sim{margin:1rem 0 0;font-size:12.5px;color:#8a6a1f;background:#fbf3dd;border:1px solid #f0e2b6;border-radius:6px;padding:.3rem .7rem;display:inline-block}
-.h-word{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-decoration:underline dotted #b9b5ab;text-underline-offset:6px;text-decoration-thickness:2px}
-.h-word:hover{text-decoration-color:#1f2328}
-.h-then{font-size:1rem;font-family:ui-sans-serif,system-ui,sans-serif;color:#b54708;vertical-align:middle;margin-left:.4rem}
-.h-proj{cursor:pointer;border-bottom:1px dotted transparent} .h-proj:hover,.h-proj.on{border-bottom-color:#b9b5ab}
-.h-ex{margin:1rem 0 0;padding:1rem 1.1rem;background:#fff;border:1px solid var(--rule);border-radius:10px;font-size:14px;max-width:44rem}
-.h-ex p{margin:0 0 .6rem} .h-ex .h-note{color:var(--mut);font-size:13px}
-.h-code{position:relative} .h-code pre{margin:0;background:#f7f6f3;border:1px solid var(--rule);border-radius:6px;padding:.6rem .8rem;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#30343a;white-space:pre-wrap}
-.h-code button{position:absolute;top:.4rem;right:.4rem}
-.f button[data-act]{font:inherit;font-size:13px;background:#fff;color:#1f2328;border:1px solid #d6d3cc;border-radius:6px;padding:.15rem .65rem;cursor:pointer}
-.f button[data-act]:hover{border-color:#a3a6ab}
+.f .h-sim{margin:1rem 0 0;font-size:12.5px;color:var(--warn);background:color-mix(in srgb,var(--warn) 9%,var(--card));
+border:1px solid color-mix(in srgb,var(--warn) 25%,var(--card));border-radius:6px;padding:.3rem .7rem;display:inline-block}
+.f .h-word{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-decoration:underline dotted var(--dash);text-underline-offset:6px;text-decoration-thickness:2px}
+.f .h-word:hover{text-decoration-color:var(--text)}
+.f .h-then{font-size:1rem;font-weight:400;letter-spacing:0;color:var(--warn);vertical-align:middle;margin-left:.4rem}
+.f .h-proj{cursor:pointer;border-bottom:1px dotted transparent} .f .h-proj:hover,.f .h-proj.on{border-bottom-color:var(--dash)}
+.f .h-ex{margin:1rem 0 0;padding:1rem 1.1rem;background:var(--card);border:1px solid var(--rule);border-radius:10px;font-size:14px;max-width:44rem}
+.f .h-ex p{margin:0 0 .6rem} .f .h-ex .h-note{color:var(--mut);font-size:13px}
+.f .h-code{position:relative} .f .h-code pre{margin:0;background:var(--code);border:1px solid var(--rule);border-radius:6px;padding:.6rem .8rem;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--text2);white-space:pre-wrap}
+.f .h-code button{position:absolute;top:.4rem;right:.4rem}
+.f button[data-act]{font:inherit;font-size:13px;background:var(--card);color:var(--text);border:1px solid var(--dash);border-radius:6px;padding:.15rem .65rem;cursor:pointer}
+.f button[data-act]:hover{border-color:var(--faint)}
 .f .h-word[data-act]{font-size:inherit;background:none;border:0;padding:0;border-radius:0}
-.f button.h-primary{background:#1f2328;color:#fff;border-color:#1f2328}
-.f button.h-danger{background:#b42318;color:#fff;border-color:#b42318}
-.f button.h-dangerlink{border-color:transparent;background:none;color:#b42318}
-.f button.h-dangerlink:hover{border-color:#f1c8c3}
-.h-acts{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;padding:.1rem 1rem .7rem 2.45rem;font-size:13.5px;cursor:auto}
-.h-acts.h-flat{padding:.7rem 0 0}
-.h-acts.h-ask{background:#fbfaf8;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);padding:.7rem 1rem .7rem 2.45rem;margin-bottom:.6rem}
-.h-acts.h-bad{background:#fdf6f5}
-.h-btns{display:inline-flex;gap:.4rem;align-items:center}
-.h-wait{color:#b54708;font-size:13px}
-.h-stop{color:#b54708;border-color:#f0d9b5}
-.h-hint{font-size:12.5px;color:var(--faint);opacity:0;transition:opacity .15s} .f-job:hover .h-hint{opacity:1}
-.h-act{display:grid;grid-template-columns:3.4rem auto minmax(0,1fr) auto;gap:.8rem;align-items:baseline;padding:.42rem .55rem;font-size:14px;color:#30343a}
-.h-act time{color:var(--faint);font-variant-numeric:tabular-nums;font-size:13px}
-.h-you{font-size:11.5px;font-weight:600;letter-spacing:.04em;color:#fff;background:#6b6f76;border-radius:4px;padding:0 .4rem}
-.h-act em,.h-simtag{font-style:normal;font-size:11.5px;color:#8a6a1f}
+.f button.h-primary{background:var(--text);color:var(--bg);border-color:var(--text)}
+.f button.h-danger{background:var(--bad);color:var(--bg);border-color:var(--bad)}
+.f button.h-dangerlink{border-color:transparent;background:none;color:var(--bad)}
+.f button.h-dangerlink:hover{border-color:color-mix(in srgb,var(--bad) 30%,var(--card))}
+.f .h-acts{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;padding:.1rem 1rem .7rem 2.45rem;font-size:13.5px;cursor:auto}
+.f .h-acts.h-flat{padding:.7rem 0 0}
+.f .h-acts.h-ask{background:var(--soft);border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);padding:.7rem 1rem .7rem 2.45rem;margin-bottom:.6rem}
+.f .h-acts.h-bad{background:color-mix(in srgb,var(--bad) 7%,var(--card))}
+.f .h-btns{display:inline-flex;gap:.4rem;align-items:center}
+.f .h-wait{color:var(--warn);font-size:13px}
+.f .h-stop{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 35%,var(--card))}
+.f .h-hint{font-size:12.5px;color:var(--faint);opacity:0;transition:opacity .15s} .f .f-job:hover .h-hint{opacity:1}
+.f .h-act{display:grid;grid-template-columns:3.4rem auto minmax(0,1fr) auto;gap:.8rem;align-items:baseline;padding:.42rem .55rem;font-size:14px;color:var(--text2)}
+.f .h-act time{color:var(--faint);font-variant-numeric:tabular-nums;font-size:13px}
+.f .h-you{font-size:11.5px;font-weight:600;letter-spacing:.04em;color:var(--bg);background:var(--mut);border-radius:4px;padding:0 .4rem}
+.f .h-act em,.f .h-simtag{font-style:normal;font-size:11.5px;color:var(--warn)}
 
 /* ===== I: Board with actions ===== */
 .i-sim{display:inline-block;margin:.6rem 0 0;font-size:12.5px;color:var(--amber);border:1px solid #5c4a1a;background:#2a2412;border-radius:6px;padding:.2rem .6rem}
@@ -911,9 +925,16 @@ function stubDesk(changed){const W={reqs:{},acts:[],checks:{},confirm:null,open:
    <div class="h-code"><pre>${esc(nix)}</pre><button data-act="copy">Copy</button></div>${withRun?`<div class="h-acts h-flat">${W.run(p)}</div>`:""}</div>`},
  explain(M,size){if(!W.open)return"";if(W.open==="@pool")return W.pool(size);const p=M.projects.find(x=>x.name===W.open);return p?W.project(M,p,true):""},
 };return W}
+// Ledger's theme: the system's unless ?theme=light|dark pins it.
+const THEMES=["auto","light","dark"];
+const themeOf=()=>{const v=new URLSearchParams(location.search).get("theme");return THEMES.includes(v)?v:"auto"};
+function applyTheme(){const v=themeOf(),f=$(".f"),b=$("#f-theme");if(f){if(v==="auto")delete f.dataset.theme;else f.dataset.theme=v}
+  if(b){b.textContent={auto:"Auto",light:"Light",dark:"Dark"}[v];b.title=v==="auto"?"Following your system. Click to pin light.":`Pinned ${v}. Click to change.`}}
+function cycleTheme(){const u=new URL(location),v=THEMES[(THEMES.indexOf(themeOf())+1)%THEMES.length];
+  if(v==="auto")u.searchParams.delete("theme");else u.searchParams.set("theme",v);history.replaceState(null,"",u);applyTheme()}
 function ledger(name,writes){const L={name,filter:null,failedOnly:false,peeks:{},html:{},
  mount(root){root.innerHTML=`<div class="f"><div class="f-in">
-  <header class="f-head"><span class="f-brand">Katabatic</span><span id="f-meta"></span></header>
+  <header class="f-head"><span class="f-brand">Katabatic</span><span class="sp"></span><span id="f-meta"></span><button class="f-theme" id="f-theme"></button></header>
   ${writes?'<p class="h-sim">Actions on this page are simulated. Nothing is sent to Katabatic.</p>':""}
   <section class="f-hero"><h1 id="f-line"></h1><div class="f-slots" id="f-slots"></div><p class="f-proj" id="f-proj"></p><div id="f-explain"></div></section>
   <h2>Last 24 hours <span id="f-use"></span></h2><div class="f-usage" id="f-usage"></div><div class="f-axis" id="f-axis"></div>
@@ -921,6 +942,7 @@ function ledger(name,writes){const L={name,filter:null,failedOnly:false,peeks:{}
   <h2>History <span class="f-ctl" id="f-ctl"></span></h2><div id="f-hist"></div>
  </div></div>`;
   L.holder=document.createElement("div");L.holder.className="f-pane";L.peeks={};L.html={};L.last=null;
+  applyTheme();$("#f-theme").onclick=cycleTheme;
   $("#f-ctl").onclick=e=>{const b=e.target.closest("button");if(!b)return;
    if(b.dataset.f)L.failedOnly=!L.failedOnly;else{const p=b.dataset.p||null;L.filter=p===L.filter?null:p}L.update(M)};
   $(".f",root).addEventListener("click",e=>{
