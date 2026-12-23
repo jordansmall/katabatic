@@ -298,6 +298,20 @@ fn produce_events() -> PathBuf {
             issues: blocked_sample(),
         },
         Event::PoolResized { from: 2, to: 3 },
+        Event::ModelAccountLimited {
+            acct: some("team-account"),
+        },
+        Event::ModelAccountLimited { acct: None },
+        Event::ModelAccountReleased {
+            acct: some("team-account"),
+        },
+        Event::ModelAccountReleased { acct: None },
+        Event::ProjectAsleep {
+            project: s(project),
+        },
+        Event::ProjectAwake {
+            project: s(project),
+        },
         Event::BackingOff {
             project: s(project),
         },
