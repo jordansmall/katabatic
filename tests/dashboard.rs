@@ -3149,3 +3149,151 @@ fn a_waiting_childs_unparseable_reset_is_shown_as_reported_and_escaped() {
     );
     assert!(!page.contains("<b>soon"), "{page}");
 }
+
+/// A `child-started` event as the writer makes it.
+fn child_started(at: &str, project: &str, child: u64, slot: u64) -> serde_json::Value {
+    serde_json::json!({
+        "schema": 1, "at": at, "event": "child-started", "project": project,
+        "child": child, "slot": slot, "childLog": format!("/logs/{project}-{child}.log"),
+    })
+}
+
+/// The root page for a status document served beside `events`, written in order as one day's file.
+fn root_page_with_events(document: &serde_json::Value, events: &[serde_json::Value]) -> String {
+    let root = scratch("ledger-events");
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(document).unwrap(),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
+    fs::write(root.join("events").join("2026-01-02.jsonl"), lines).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_of(&response).to_string()
+}
+
+#[test]
+fn running_is_ordered_by_start_oldest_first() {
+    let document = status_document(
+        3,
+        &[
+            ("busy", Some("demo"), Some(1)),
+            ("busy", Some("demo"), Some(2)),
+            ("busy", Some("demo"), Some(3)),
+        ],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+            {"child": 2, "project": "demo", "slot": 1, "kind": "work", "issue": "20"},
+            {"child": 3, "project": "demo", "slot": 2, "kind": "work", "issue": "30"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_with_events(
+        &document,
+        &[
+            child_started(&rfc3339_ago(3_600), "demo", 2, 1),
+            child_started(&rfc3339_ago(7_200), "demo", 3, 2),
+            child_started(&rfc3339_ago(600), "demo", 1, 0),
+        ],
+    );
+    let issues: Vec<_> = pill_texts(&page, "Running")
+        .iter()
+        .map(|card| card.split(' ').nth(1).unwrap().to_string())
+        .collect();
+    assert_eq!(issues, ["#30", "#20", "#10"]);
+}
+
+#[test]
+fn a_card_says_how_long_ago_its_child_started() {
+    let document = status_document(
+        2,
+        &[
+            ("busy", Some("demo"), Some(1)),
+            ("busy", Some("demo"), Some(2)),
+        ],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+            {"child": 2, "project": "demo", "slot": 1, "kind": "work", "issue": "20"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_with_events(
+        &document,
+        &[
+            child_started(&rfc3339_ago(2 * 3_600 + 60), "demo", 1, 0),
+            // A start in the future (a clock set back) is as recent as one can be.
+            child_started(&rfc3339_ago(-3_600), "demo", 2, 1),
+        ],
+    );
+    assert_eq!(
+        pill_texts(&page, "Running"),
+        [
+            "demo #10 work busy started 2 hours ago",
+            "demo #20 work busy started just now"
+        ]
+    );
+}
+
+#[test]
+fn a_live_child_with_no_events_falls_back_to_the_start_its_status_record_gives() {
+    let document = status_document(
+        2,
+        &[
+            ("busy", Some("demo"), Some(1)),
+            ("busy", Some("demo"), Some(2)),
+        ],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10",
+             "started": rfc3339_ago(600)},
+            {"child": 2, "project": "demo", "slot": 1, "kind": "work", "issue": "20",
+             "started": rfc3339_ago(3 * 3_600)},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(
+        pill_texts(&page, "Running"),
+        [
+            "demo #20 work busy started 3 hours ago",
+            "demo #10 work busy started 10 minutes ago"
+        ]
+    );
+}
+
+#[test]
+fn a_leftover_is_matched_to_its_events_child_by_project_and_id_not_by_slot() {
+    let document = status_document(
+        3,
+        &[
+            ("busy", Some("demo"), Some(9)),
+            ("busy", Some("demo"), Some(3)),
+            ("busy", Some("demo"), Some(3)),
+        ],
+        serde_json::json!([
+            {"child": 3, "project": "demo", "slot": 1, "kind": "work", "issue": "99"},
+        ]),
+        serde_json::json!([
+            {"child": 9, "project": "demo", "slot": 0, "issue": "5", "state": "asked-to-stop"},
+            {"child": 3, "project": "demo", "slot": 2, "issue": "17", "state": "asked-to-stop"},
+        ]),
+    );
+    // The dead Katabatic ran id 3 on Slot 5; the live one reused id 3 on Slot 1.
+    let page = root_page_with_events(
+        &document,
+        &[
+            child_started(&rfc3339_ago(5 * 3_600), "demo", 3, 5),
+            child_started(&rfc3339_ago(3_600), "demo", 3, 1),
+        ],
+    );
+    assert_eq!(
+        pill_texts(&page, "Running"),
+        [
+            "demo #17 busy started 5 hours ago",
+            "demo #99 work busy started 1 hour ago",
+            "demo #5 busy"
+        ]
+    );
+}

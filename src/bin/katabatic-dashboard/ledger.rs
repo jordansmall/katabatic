@@ -1,10 +1,13 @@
 //! The Ledger: the Dashboard's front page, read at a glance.
 
-use crate::pages::escape;
-use crate::status::{Child, Project, Slot, Status};
+use std::time::{Duration, SystemTime};
+
+use crate::events;
+use crate::pages::{ago, escape};
+use crate::status::{Child, Leftover, Project, Slot, Status};
 use katabatic::events::parse_rfc3339;
 
-pub fn render(status: &Status) -> String {
+pub fn render(status: &Status, events: &[events::Child], now: SystemTime) -> String {
     format!(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul>\n{}</ul></section>\n\
@@ -22,17 +25,28 @@ pub fn render(status: &Status) -> String {
             .iter()
             .map(|project| format!("<li>{}</li>\n", project_line(project)))
             .collect::<String>(),
-        running(status)
+        running(status, events, now)
     )
 }
 
-fn running(status: &Status) -> String {
-    let cards: String = status
+fn running(status: &Status, events: &[events::Child], now: SystemTime) -> String {
+    let live: Vec<&events::Child> = status
+        .children
+        .iter()
+        .filter_map(|child| live_match(events, child))
+        .collect();
+    let mut busy: Vec<(&Slot, Option<SystemTime>)> = status
         .pool
         .slots
         .iter()
         .filter(|slot| slot.state == "busy")
-        .map(|slot| card(status, slot))
+        .map(|slot| (slot, started(status, events, &live, slot)))
+        .collect();
+    // Stable, so Slots that started together (or not at all) keep Slot order.
+    busy.sort_by_key(|(_, started)| (started.is_none(), *started));
+    let cards: String = busy
+        .iter()
+        .map(|(slot, started)| card(status, slot, *started, now))
         .collect();
     if cards.is_empty() {
         return "<section aria-label=\"Running\"><p>Nothing is running.</p></section>".into();
@@ -40,19 +54,69 @@ fn running(status: &Status) -> String {
     format!("<section aria-label=\"Running\"><ul>\n{cards}</ul></section>")
 }
 
-fn card(status: &Status, slot: &Slot) -> String {
+/// The Events Child a live status Child is: the latest not-ended one of its project, id and Slot.
+fn live_match<'a>(events: &'a [events::Child], child: &Child) -> Option<&'a events::Child> {
+    let (project, id, slot) = (child.project.as_deref()?, child.child?, child.slot?);
+    events.iter().rev().find(|e| {
+        !e.ended
+            && e.project == project
+            && e.child == id.to_string()
+            && e.slot.as_deref() == Some(&slot.to_string())
+    })
+}
+
+/// The Events Child a leftover is: the latest not-ended one of its project and id that no live
+/// status Child is. Not matched by Slot, which a restart may have moved it from.
+fn leftover_match<'a>(
+    events: &'a [events::Child],
+    live: &[&events::Child],
+    leftover: &Leftover,
+) -> Option<&'a events::Child> {
+    let (project, id) = (leftover.project.as_deref()?, leftover.child?);
+    events.iter().rev().find(|e| {
+        !e.ended
+            && e.project == project
+            && e.child == id.to_string()
+            && !live.iter().any(|taken| std::ptr::eq(*taken, *e))
+    })
+}
+
+fn started(
+    status: &Status,
+    events: &[events::Child],
+    live: &[&events::Child],
+    slot: &Slot,
+) -> Option<SystemTime> {
+    let text = if let Some(child) = live_child(status, slot) {
+        live_match(events, child)
+            .and_then(|matched| matched.started.as_deref())
+            .or(child.started.as_deref())
+    } else {
+        let leftover = status.leftovers.iter().find(|l| l.slot == slot.slot)?;
+        leftover_match(events, live, leftover)?.started.as_deref()
+    };
+    text.and_then(parse_rfc3339)
+}
+
+fn card(status: &Status, slot: &Slot, started: Option<SystemTime>, now: SystemTime) -> String {
     let project = slot.project.as_deref().unwrap_or("");
     let waiting = live_child(status, slot)
         .and_then(|child| child.waiting.as_ref())
         .map_or_else(String::new, |waiting| {
             format!(" {}", waiting_note(waiting.reset.as_deref()))
         });
+    // A start in the future (a clock set back) is as recent as one can be.
+    let since = started.map_or_else(String::new, |started| {
+        let age = now.duration_since(started).unwrap_or(Duration::ZERO);
+        format!(" started {}", ago(age))
+    });
     format!(
-        "<li data-colour=\"{}\">{} {}{}</li>\n",
+        "<li data-colour=\"{}\">{} {}{}{}</li>\n",
         palette_slot(project),
         pill(status, slot, &escape(project), Pill::Card),
         escape(&slot.state),
-        waiting
+        waiting,
+        since
     )
 }
 

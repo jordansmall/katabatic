@@ -49,15 +49,19 @@ fn root(state_root: &Path, query: &Query) -> Response {
     let theme = Theme::from_query(query);
     let switch = theme_switch(query, theme);
     let html = match shown(status::read(state_root)) {
-        Ok(status) => layout(
-            "Katabatic",
-            theme,
-            &format!(
-                "<div>\n{}{switch}</div>\n",
-                age_paragraph(&age_line(&status))
-            ),
-            &ledger::render(&status),
-        ),
+        Ok(status) => {
+            let now = SystemTime::now();
+            let children = events::children(state_root);
+            layout(
+                "Katabatic",
+                theme,
+                &format!(
+                    "<div>\n{}{switch}</div>\n",
+                    age_paragraph(&age_line(&status, now))
+                ),
+                &ledger::render(&status, &children, now),
+            )
+        }
         Err(explanation) => layout("Katabatic", theme, &switch, &explanation),
     };
     Response::html(200, html)
@@ -89,7 +93,7 @@ fn shown(reading: Reading) -> Result<Box<Status>, String> {
     })
 }
 
-fn age_line(status: &Status) -> String {
+fn age_line(status: &Status, now: SystemTime) -> String {
     let Some(at) = status.at.as_deref() else {
         return "Status written at an unknown time".into();
     };
@@ -97,13 +101,11 @@ fn age_line(status: &Status) -> String {
         return format!("Status written at an unreadable time: {}", escape(at));
     };
     // A status written in the future (a clock set back) is as fresh as one can be.
-    let age = SystemTime::now()
-        .duration_since(written)
-        .unwrap_or(Duration::ZERO);
+    let age = now.duration_since(written).unwrap_or(Duration::ZERO);
     format!("Status written {}", ago(age))
 }
 
-fn ago(age: Duration) -> String {
+pub(crate) fn ago(age: Duration) -> String {
     let secs = age.as_secs();
     let (count, unit) = match secs {
         0..10 => return "just now".into(),
