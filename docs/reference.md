@@ -3228,12 +3228,24 @@ happened after a crash.
   and `404` for a path that is not below. It is a plain HTTP server on the
   standard library, one thread per connection and at most 32 at once; a
   connection beyond that is answered `503`.
-- `/` shows the Pool and each Slot with its Project and Child (kind and
-  issue). `/projects` shows one row per Project with the facts the status file
-  holds: whether it is enabled (`enabled, asleep` while asleep), the causes it is Held for, probe and sweep state,
-  Backing off, running Children, Children of an older build, Demand, External
-  blockers, `heldOnRoute`, `pin` and `spindriftVersion`. `/events` shows the recent
-  history, newest first, at most 200 lines, from
+- `/` is the Ledger. Its header says how long ago the status file was
+  written (`just now` for a time in the future). It opens with a headline,
+  `<busy> of <pool size> Slots in use.` or `All <pool size> Slots are free.`,
+  with zero to twelve written as words and larger numbers as digits. Below it
+  is one pill per Slot, either `free` or naming its Project with the issue and
+  kind of the Child holding it (`claiming` before the Child has claimed an
+  issue, and no kind for a Child an earlier Katabatic left behind). Below that
+  is every Project with one word for its state, the first that holds of
+  `disabled`, `asleep`, `Held`, `Backing off`, `probe failing` (its latest
+  probe failed), `running N`, `has Demand` (a count above zero) and `idle`.
+  Each Project keeps one of eight colours, chosen from its name alone. The
+  page follows the system's light or dark setting. When the status file
+  cannot be shown, its explanation replaces all of these. `/projects` shows
+  one row per Project with the facts the status file holds: whether it is
+  enabled (`enabled, asleep` while asleep), the causes it is Held for, probe
+  and sweep state, Backing off, running Children, Children of an older build,
+  Demand, External blockers, `heldOnRoute`, `pin` and `spindriftVersion`.
+  `/events` shows the recent history, newest first, at most 200 lines, from
   `<state root>/events/YYYY-MM-DD.jsonl`.
 - It reads only the status file, the Events files and the log files they name,
   afresh on every request. It holds no state and writes nothing, never starts,
