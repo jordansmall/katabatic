@@ -117,9 +117,14 @@ pub struct Comparison {
     pub projects: Vec<Project>,
 }
 
-/// Compares the builds at `old` and `new`, each a directory holding `description.json`.
-pub fn compare(old: &Path, new: &Path) -> Result<Comparison, Error> {
-    let old = load("old", old)?;
+/// Compares the builds at `old` and `new`, each a directory holding `description.json`. With no
+/// `old` there is no earlier build: it reads as an empty description, so everything in `new` is new.
+pub fn compare(old: Option<&Path>, new: &Path) -> Result<Comparison, Error> {
+    let earlier_build = old.is_some();
+    let old = match old {
+        Some(build) => load("old", build)?,
+        None => Value::Null,
+    };
     let new = load("new", new)?;
     let mut projects = Vec::new();
     let names: BTreeSet<&String> = names(&old).chain(names(&new)).collect();
@@ -132,23 +137,28 @@ pub fn compare(old: &Path, new: &Path) -> Result<Comparison, Error> {
     }
     Ok(Comparison {
         schema: SCHEMA,
-        earlier_build: true,
+        earlier_build,
         katabatic: Katabatic {
             spindrift_version: pair(&old["spindriftVersion"], &new["spindriftVersion"]),
             revision: pair(&old["revision"], &new["revision"]),
         },
-        host: host(&old["host"], &new["host"], false),
+        host: host(&old["host"], &new["host"], !earlier_build),
         projects,
     })
 }
 
+/// Host settings the description leaves out when they are `null`; they still count as settings,
+/// so a missing one reads as `null` rather than as nothing to list.
+const OMITTED_WHEN_NULL: [&str; 1] = ["secretsFile"];
+
 /// The host settings that differ between two descriptions' `host` objects, or every one when `all`.
 fn host(old: &Value, new: &Value, all: bool) -> Vec<Difference> {
     let (before, after) = (leaves(old), leaves(new));
-    let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    let omitted = OMITTED_WHEN_NULL.map(String::from);
+    let paths: BTreeSet<&String> = before.keys().chain(after.keys()).chain(&omitted).collect();
     let mut found = Vec::new();
+    let absent = Value::Null;
     for path in paths {
-        let absent = Value::Null;
         let (old, new) = (before.get(path).copied(), after.get(path).copied());
         differ(
             &mut found,
@@ -325,39 +335,77 @@ pub fn machine(comparison: &Comparison) -> String {
     text
 }
 
-/// The human form: one block per Project.
+/// The human form: a header for the build as a whole, then one block per Project.
 pub fn human(comparison: &Comparison) -> String {
-    let mut text = String::new();
+    let mut text = format!(
+        "earlier build: {}\n",
+        if comparison.earlier_build {
+            "yes"
+        } else {
+            "none"
+        }
+    );
+    for (title, pair) in [
+        (
+            "katabatic spindrift version",
+            &comparison.katabatic.spindrift_version,
+        ),
+        ("katabatic revision", &comparison.katabatic.revision),
+    ] {
+        text.push_str(&format!(
+            "{title}: {} -> {}\n",
+            plain(&pair.old),
+            plain(&pair.new)
+        ));
+    }
+    text.push_str("host:\n");
+    push_differences(&mut text, "  ", &comparison.host);
     for project in &comparison.projects {
         text.push_str(&format!("{}: {}\n", project.name, project.change));
-        if project.enabled.old != project.enabled.new {
+        for (title, pair) in [
+            ("enabled", &project.enabled),
+            ("pin", &project.pin),
+            (
+                "consumer spindrift version",
+                &project.consumer_spindrift_version,
+            ),
+        ] {
             text.push_str(&format!(
-                "  enabled: {} -> {}\n",
-                shown(&project.enabled.old),
-                shown(&project.enabled.new)
+                "  {title}: {} -> {}\n",
+                bare(&pair.old),
+                bare(&pair.new)
             ));
         }
-        text.push_str(&format!(
-            "  pin: {} -> {}\n",
-            plain(&project.pin.old),
-            plain(&project.pin.new)
-        ));
         for (title, group) in [("host", &project.host), ("box", &project.box_)] {
             text.push_str(&format!("  {title}:\n"));
-            for difference in group {
+            push_differences(&mut text, "    ", group);
+        }
+        if let Some(ignored) = &project.ignored_settings {
+            text.push_str("  ignored settings:\n");
+            for setting in ignored {
                 text.push_str(&format!(
-                    "    {}: {} -> {}\n",
-                    difference.setting,
-                    shown(&difference.old),
-                    shown(&difference.new)
+                    "    {}{}\n",
+                    setting.setting,
+                    if setting.not_run { " (not run)" } else { "" }
                 ));
             }
         }
     }
-    if text.is_empty() {
+    if comparison.projects.is_empty() {
         text.push_str("no Project in either build\n");
     }
     text
+}
+
+fn push_differences(text: &mut String, indent: &str, group: &[Difference]) {
+    for difference in group {
+        text.push_str(&format!(
+            "{indent}{}: {} -> {}\n",
+            difference.setting,
+            shown(&difference.old),
+            shown(&difference.new)
+        ));
+    }
 }
 
 fn plain(value: &Value) -> &str {
@@ -369,4 +417,9 @@ fn shown(value: &Value) -> String {
         Value::Null => "(absent)".to_string(),
         other => other.to_string(),
     }
+}
+
+/// Like `shown`, but a string without its quotes.
+fn bare(value: &Value) -> String {
+    value.as_str().map_or_else(|| shown(value), str::to_string)
 }

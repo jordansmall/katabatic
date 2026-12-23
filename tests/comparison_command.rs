@@ -170,7 +170,7 @@ fn an_unreadable_build_is_an_error_naming_it() {
 fn bad_usage_exits_2() {
     let output = Command::new(env!("CARGO_BIN_EXE_katabatic"))
         .env_clear()
-        .args(["compare", "only-one"])
+        .args(["compare"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -658,5 +658,133 @@ fn a_configuration_revision_set_in_the_new_build_is_listed_against_null() {
     assert_eq!(
         document("base", "host-settings")["katabatic"]["revision"],
         json!({ "old": null, "new": "fedcba9876543210fedcba9876543210fedcba98" })
+    );
+}
+
+/// Runs `katabatic compare <new> [flags]`: one build means there is no earlier one.
+fn compare_one(new: &Path, flags: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .env_clear()
+        .arg("compare")
+        .arg(new)
+        .args(flags)
+        .output()
+        .unwrap()
+}
+
+/// The `--json` document of comparing one fixture against no earlier build.
+fn document_alone(new: &str) -> Value {
+    let new = build(new);
+    let output = compare_one(&new, &["--json"]);
+    let _ = fs::remove_dir_all(&new);
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn a_single_build_has_no_earlier_build() {
+    assert_eq!(document_alone("projects-after")["earlierBuild"], false);
+}
+
+#[test]
+fn with_no_earlier_build_every_project_is_added_and_every_old_is_null() {
+    let document = document_alone("projects-after");
+    assert_eq!(
+        document["katabatic"]["spindriftVersion"]["old"],
+        Value::Null
+    );
+    assert_eq!(document["katabatic"]["revision"]["old"], Value::Null);
+    let projects = document["projects"].as_array().unwrap();
+    let names: Vec<_> = projects
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["demo", "fresh", "sleeper", "waking"]);
+    for project in projects {
+        assert_eq!(project["change"], "added", "{project}");
+        for pair in ["enabled", "pin", "consumerSpindriftVersion"] {
+            assert_eq!(project[pair]["old"], Value::Null, "{project}");
+        }
+        for group in ["host", "box"] {
+            for entry in project[group].as_array().unwrap() {
+                assert_eq!(entry["old"], Value::Null, "{entry}");
+            }
+        }
+    }
+    // A Project disabled in the new build has nothing that will run.
+    let sleeper = &projects[2];
+    assert_eq!(sleeper["enabled"]["new"], false);
+    assert!(sleeper["host"].as_array().unwrap().is_empty());
+    assert!(sleeper["box"].as_array().unwrap().is_empty());
+    assert!(!projects[0]["host"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn with_no_earlier_build_every_host_setting_is_listed_against_null() {
+    let document = document_alone("projects-after");
+    let host = document["host"].as_array().unwrap();
+    assert!(host.iter().all(|d| d["old"] == Value::Null), "{host:?}");
+    assert!(host.contains(&json!({"setting": "pool.size", "old": null, "new": 3})));
+    assert!(host.contains(&json!({"setting": "timeZone", "old": null, "new": null})));
+    // The description omits `secretsFile` when it is null, but it is still a host setting.
+    assert!(host.contains(&json!({"setting": "secretsFile", "old": null, "new": null})));
+}
+
+#[test]
+fn the_human_form_of_one_build_is_produced() {
+    let new = build("projects-after");
+    let output = compare_one(&new, &[]);
+    let _ = fs::remove_dir_all(&new);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!output.stdout.is_empty());
+}
+
+#[test]
+fn three_builds_or_an_unknown_flag_are_a_usage_error() {
+    let (a, b) = (build("base"), build("changed"));
+    let three = Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .env_clear()
+        .arg("compare")
+        .args([&a, &b, &a])
+        .output()
+        .unwrap();
+    let flagged = compare_one(Path::new("--yaml"), &[]);
+    let extra = compare(&a, &b, &["--yaml"]);
+    let one_flagged = compare_one(&a, &["--yaml"]);
+    let _ = fs::remove_dir_all(&a);
+    let _ = fs::remove_dir_all(&b);
+    for output in [three, flagged, extra, one_flagged] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
+    }
+}
+
+#[test]
+fn an_ignored_consumer_setting_that_was_not_run_is_flagged_with_no_earlier_build() {
+    let new = scratch();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description.json"),
+        new.join("description.json"),
+    )
+    .unwrap();
+    let json = compare_one(&new, &["--json"]);
+    let human = compare_one(&new, &[]);
+    let _ = fs::remove_dir_all(&new);
+    assert!(json.status.success(), "{json:?}");
+    assert!(human.status.success(), "{human:?}");
+    assert!(!human.stdout.is_empty());
+    let document: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let project = document["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "demo")
+        .unwrap_or_else(|| panic!("demo in {document}"));
+    assert_eq!(
+        project["ignoredSettings"],
+        json!([
+            {"setting": "defaults.butlerChores", "notRun": true},
+            {"setting": "runtime", "notRun": false},
+        ])
     );
 }

@@ -811,14 +811,21 @@ fn the_comparison_command_json_matches_its_fixtures() {
         dir
     };
     let (base, changed) = (build("base"), build("changed"));
+    let (before, after) = (build("projects-before"), build("projects-after"));
 
     let produced = scratch("comparison");
-    for (name, new) in [("changed", &changed), ("identical", &base)] {
+    // No earlier build is one argument: the new build alone.
+    let cases: [(&str, Vec<&Path>); 4] = [
+        ("changed", vec![&base, &changed]),
+        ("identical", vec![&base, &base]),
+        ("set-of-projects", vec![&before, &after]),
+        ("no-earlier-build", vec![&after]),
+    ];
+    for (name, builds) in cases {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_katabatic"))
             .env_clear()
             .arg("compare")
-            .arg(&base)
-            .arg(new)
+            .args(builds)
             .arg("--json")
             .output()
             .unwrap();

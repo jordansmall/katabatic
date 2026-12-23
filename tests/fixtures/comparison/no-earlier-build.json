@@ -1,0 +1,2143 @@
+{
+  "schema": 1,
+  "earlierBuild": false,
+  "katabatic": {
+    "spindriftVersion": {
+      "old": null,
+      "new": "0.40.1"
+    },
+    "revision": {
+      "old": null,
+      "new": null
+    }
+  },
+  "host": [
+    {
+      "setting": "appliedBuild.applyWait",
+      "old": null,
+      "new": 300
+    },
+    {
+      "setting": "appliedBuild.checkInterval",
+      "old": null,
+      "new": 2
+    },
+    {
+      "setting": "awakeWindow",
+      "old": null,
+      "new": []
+    },
+    {
+      "setting": "backingOff.ceiling",
+      "old": null,
+      "new": 3600
+    },
+    {
+      "setting": "backingOff.firstWait",
+      "old": null,
+      "new": 300
+    },
+    {
+      "setting": "backingOff.threshold",
+      "old": null,
+      "new": 3
+    },
+    {
+      "setting": "boxBuild.concurrency",
+      "old": null,
+      "new": 1
+    },
+    {
+      "setting": "boxBuild.timeLimit",
+      "old": null,
+      "new": 7200
+    },
+    {
+      "setting": "checkInterval",
+      "old": null,
+      "new": 300
+    },
+    {
+      "setting": "child.abortWait",
+      "old": null,
+      "new": 120
+    },
+    {
+      "setting": "child.leftoverCheckInterval",
+      "old": null,
+      "new": 5
+    },
+    {
+      "setting": "child.turnBound",
+      "old": null,
+      "new": 120
+    },
+    {
+      "setting": "dashboard.listenAddress",
+      "old": null,
+      "new": "127.0.0.1:8098"
+    },
+    {
+      "setting": "eventsRemoval.days",
+      "old": null,
+      "new": 120
+    },
+    {
+      "setting": "eventsRemoval.enable",
+      "old": null,
+      "new": false
+    },
+    {
+      "setting": "gitConfig",
+      "old": null,
+      "new": "/nix/store/00000000000000000000000000000000-katabatic-gitconfig"
+    },
+    {
+      "setting": "lateMergeSweep.interval",
+      "old": null,
+      "new": 600
+    },
+    {
+      "setting": "lateMergeSweep.timeLimit",
+      "old": null,
+      "new": 300
+    },
+    {
+      "setting": "logRemoval.days",
+      "old": null,
+      "new": 60
+    },
+    {
+      "setting": "logRemoval.enable",
+      "old": null,
+      "new": false
+    },
+    {
+      "setting": "nixProgram",
+      "old": null,
+      "new": "/nix/store/00000000000000000000000000000000-katabatic-program-nix/bin/nix"
+    },
+    {
+      "setting": "pool.size",
+      "old": null,
+      "new": 3
+    },
+    {
+      "setting": "probe.baseInterval",
+      "old": null,
+      "new": 60
+    },
+    {
+      "setting": "probe.idleCeiling",
+      "old": null,
+      "new": 600
+    },
+    {
+      "setting": "probe.timeLimit",
+      "old": null,
+      "new": 120
+    },
+    {
+      "setting": "programLocations",
+      "old": null,
+      "new": {}
+    },
+    {
+      "setting": "runtime",
+      "old": null,
+      "new": "bwrap"
+    },
+    {
+      "setting": "runtimeCheck.timeLimit",
+      "old": null,
+      "new": 120
+    },
+    {
+      "setting": "secretsFile",
+      "old": null,
+      "new": null
+    },
+    {
+      "setting": "timeZone",
+      "old": null,
+      "new": null
+    }
+  ],
+  "projects": [
+    {
+      "name": "demo",
+      "change": "added",
+      "enabled": {
+        "old": null,
+        "new": true
+      },
+      "pin": {
+        "old": null,
+        "new": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "consumerSpindriftVersion": {
+        "old": null,
+        "new": "0.40.0"
+      },
+      "host": [
+        {
+          "setting": "BASE_BRANCH",
+          "old": null,
+          "new": "main"
+        },
+        {
+          "setting": "BOX_FORGE_AND_ISSUE_ACCESS",
+          "old": null,
+          "new": "read-only"
+        },
+        {
+          "setting": "BRANCH_PREFIX",
+          "old": null,
+          "new": "agent/issue-"
+        },
+        {
+          "setting": "BUTLER_CHORES",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "BUTLER_CHORE_CLASSES",
+          "old": null,
+          "new": "bugs=error-handling,resource-leak refactor=dead-code docs-drift=stale-reference"
+        },
+        {
+          "setting": "BUTLER_CLAIM_TIMEOUT",
+          "old": null,
+          "new": "6h"
+        },
+        {
+          "setting": "BUTLER_DAILY_TOKEN_CEILING",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "BUTLER_EVERY",
+          "old": null,
+          "new": "6h"
+        },
+        {
+          "setting": "BUTLER_MAX_FINDINGS_PER_DAY",
+          "old": null,
+          "new": "10"
+        },
+        {
+          "setting": "BUTLER_MAX_FINDINGS_PER_SWEEP",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "BUTLER_MAX_PATCHES_PER_DAY",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "BUTLER_MAX_PROMOTIONS_PER_DAY",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "BUTLER_MAX_SWEEPS_PER_DAY",
+          "old": null,
+          "new": "8"
+        },
+        {
+          "setting": "BUTLER_PATCH_CLASSES",
+          "old": null,
+          "new": "docs-drift=stale-reference"
+        },
+        {
+          "setting": "BUTLER_PATCH_MAX_FILES",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "BUTLER_PATCH_MAX_LINES",
+          "old": null,
+          "new": "20"
+        },
+        {
+          "setting": "BUTLER_PATCH_PATHS",
+          "old": null,
+          "new": "docs/**,*.md,!docs/adr/**,!**/CLAUDE.md,!**/CONTEXT.md,!**/CONTRIBUTING.md,!**/AGENTS.md,!skills/**,!templates/**,!fragments/**,!.github/**"
+        },
+        {
+          "setting": "BUTLER_PROMOTION_MAX_FILES",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "BUTLER_TUNING_COOLDOWN",
+          "old": null,
+          "new": "720h"
+        },
+        {
+          "setting": "BUTLER_TUNING_DIGEST_BYTES",
+          "old": null,
+          "new": "49152"
+        },
+        {
+          "setting": "BUTLER_TUNING_MIN_RECORDS",
+          "old": null,
+          "new": "20"
+        },
+        {
+          "setting": "BUTLER_TUNING_MIN_SAMPLE",
+          "old": null,
+          "new": "15"
+        },
+        {
+          "setting": "BWRAP_HOST_PREBUILD",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "BWRAP_UNSHARE_NET",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "CODE_FORGE",
+          "old": null,
+          "new": "github"
+        },
+        {
+          "setting": "CODE_FORGE_ACCUMULATION_REPO_DIR",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "CODE_FORGE_REMOTE_URL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "COMPLETE_LABEL",
+          "old": null,
+          "new": "agent-complete"
+        },
+        {
+          "setting": "CONTINUOUS_DISPATCH",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DAEMON_APP",
+          "old": null,
+          "new": ".#"
+        },
+        {
+          "setting": "DAEMON_AWAKE_WINDOW",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DAEMON_BREAKER_THRESHOLD",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "DAEMON_BREAKER_WINDOW",
+          "old": null,
+          "new": "15m"
+        },
+        {
+          "setting": "DAEMON_FAILURE_BACKOFF",
+          "old": null,
+          "new": "1m"
+        },
+        {
+          "setting": "DAEMON_IDLE_CAP",
+          "old": null,
+          "new": "30m"
+        },
+        {
+          "setting": "DAEMON_IDLE_FLOOR",
+          "old": null,
+          "new": "5m"
+        },
+        {
+          "setting": "DAEMON_PROBE_INTERVAL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DAEMON_SELF_APP",
+          "old": null,
+          "new": ".#daemon"
+        },
+        {
+          "setting": "EFFORT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "FAILED_LABEL",
+          "old": null,
+          "new": "agent-failed"
+        },
+        {
+          "setting": "FILER_MODEL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "FORGEJO_BASE_URL",
+          "old": null,
+          "new": "https://codeberg.org"
+        },
+        {
+          "setting": "GH_TOKEN_REFRESH_FILE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "GIT_USER_EMAIL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "GIT_USER_NAME",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "HOLD_JITTER_SECS",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "IN_PROGRESS_LABEL",
+          "old": null,
+          "new": "agent-in-progress"
+        },
+        {
+          "setting": "ISSUE_ROUTE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "ISSUE_TRACKER",
+          "old": null,
+          "new": "github"
+        },
+        {
+          "setting": "JIRA_BASE_URL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_DEPLOYMENT",
+          "old": null,
+          "new": "cloud"
+        },
+        {
+          "setting": "JIRA_EMAIL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_INCLUDE_COMMENTS",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_ISSUE_TYPE",
+          "old": null,
+          "new": "Task"
+        },
+        {
+          "setting": "JIRA_LIFECYCLE",
+          "old": null,
+          "new": "hybrid"
+        },
+        {
+          "setting": "JIRA_PROJECT_KEY",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_STATUS_MAPPING",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "LABEL",
+          "old": null,
+          "new": "ready-for-agent"
+        },
+        {
+          "setting": "LOCAL_ISSUES_DIR",
+          "old": null,
+          "new": ".spindrift/issues"
+        },
+        {
+          "setting": "LOCAL_ISSUE_REFERENCE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "MARKER_FORMAT_RETRIES",
+          "old": null,
+          "new": "2"
+        },
+        {
+          "setting": "MAX_BUDGET_TOKENS",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "MAX_BUDGET_USD",
+          "old": null,
+          "new": "0.000000"
+        },
+        {
+          "setting": "MAX_FIX_ATTEMPTS",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MAX_JOBS",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "MAX_PARALLEL",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MAX_REBASE_ATTEMPTS",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MAX_RECOVER_ATTEMPTS",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MEMORY_LIMIT",
+          "old": null,
+          "new": "5g"
+        },
+        {
+          "setting": "MERGE_GUARD_PATHS",
+          "old": null,
+          "new": ".github/**,.forgejo/**,**/CLAUDE.md,**/AGENTS.md,.claude/**,.opencode/**,.pi/**,spindrift-connector-routes.json"
+        },
+        {
+          "setting": "MERGE_METHOD",
+          "old": null,
+          "new": "rebase"
+        },
+        {
+          "setting": "MERGE_MODE",
+          "old": null,
+          "new": "immediate"
+        },
+        {
+          "setting": "MERGE_POLL_INTERVAL",
+          "old": null,
+          "new": "30"
+        },
+        {
+          "setting": "MERGE_POLL_TIMEOUT",
+          "old": null,
+          "new": "3600"
+        },
+        {
+          "setting": "MODEL",
+          "old": null,
+          "new": "claude-sonnet-5-5"
+        },
+        {
+          "setting": "NETWORK_MODE",
+          "old": null,
+          "new": "open"
+        },
+        {
+          "setting": "OVERLAP_GATE",
+          "old": null,
+          "new": "defer"
+        },
+        {
+          "setting": "PIDS_LIMIT",
+          "old": null,
+          "new": "2048"
+        },
+        {
+          "setting": "PODMAN_NETWORK",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "PREFLIGHT_STALE_BASE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "PR_REVIEW_BOT_FEEDBACK",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "PR_REVIEW_FEEDBACK",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REGISTRY_PROXY_ROUTES_FILE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REPO_SLUG",
+          "old": null,
+          "new": "example/demo"
+        },
+        {
+          "setting": "RESEARCH_RESERVATION",
+          "old": null,
+          "new": "1"
+        },
+        {
+          "setting": "RESEARCH_VERDICTS",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REVIEW_EFFORT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REVIEW_MODEL",
+          "old": null,
+          "new": "claude-opus-5-5"
+        },
+        {
+          "setting": "SCOUT_MODEL",
+          "old": null,
+          "new": "claude-haiku-5-5"
+        },
+        {
+          "setting": "SECURITY_DAILY_TOKEN_CEILING",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "SECURITY_MAX_FINDINGS_PER_DAY",
+          "old": null,
+          "new": "10"
+        },
+        {
+          "setting": "SECURITY_MAX_FINDINGS_PER_SWEEP",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "SECURITY_MAX_PROMOTIONS_PER_DAY",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "SECURITY_MAX_SWEEPS_PER_DAY",
+          "old": null,
+          "new": "8"
+        },
+        {
+          "setting": "SECURITY_SEVERITY_FLOOR",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "SECURITY_SEVERITY_PRIORITIES",
+          "old": null,
+          "new": "critical=agent-priority-critical high=agent-priority-high"
+        },
+        {
+          "setting": "SECURITY_SOURCES",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "SECURITY_SOURCE_CLASSES",
+          "old": null,
+          "new": "dependency=dependency-bump"
+        },
+        {
+          "setting": "SYNC_METHOD",
+          "old": null,
+          "new": "rebase"
+        },
+        {
+          "setting": "TRANSIENT_BACKOFF_SECS",
+          "old": null,
+          "new": "30"
+        },
+        {
+          "setting": "TRANSIENT_RETRY_MAX",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "WORKER_MODEL",
+          "old": null,
+          "new": "claude-sonnet-5-5"
+        },
+        {
+          "setting": "awakeWindow",
+          "old": null,
+          "new": []
+        },
+        {
+          "setting": "cap",
+          "old": null,
+          "new": null
+        },
+        {
+          "setting": "credentials",
+          "old": null,
+          "new": [
+            {
+              "anyOf": [
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "ANTHROPIC_API_KEY"
+              ]
+            },
+            {
+              "anyOf": [
+                "GH_TOKEN"
+              ]
+            }
+          ]
+        },
+        {
+          "setting": "driver",
+          "old": null,
+          "new": "claude"
+        },
+        {
+          "setting": "helperPrograms",
+          "old": null,
+          "new": [
+            "/nix/store/00000000000000000000000000000000-katabatic-program-pasta/bin/pasta",
+            "/nix/store/00000000000000000000000000000000-katabatic-program-sh/bin/sh"
+          ]
+        },
+        {
+          "setting": "issueTracker.name",
+          "old": null,
+          "new": "github"
+        },
+        {
+          "setting": "issueTracker.route",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "issueTracker.scope",
+          "old": null,
+          "new": "example/demo"
+        },
+        {
+          "setting": "modelAccount",
+          "old": null,
+          "new": null
+        },
+        {
+          "setting": "probeIdleCeiling",
+          "old": null,
+          "new": null
+        },
+        {
+          "setting": "runtime",
+          "old": null,
+          "new": "bwrap"
+        },
+        {
+          "setting": "runtimeProgram",
+          "old": null,
+          "new": "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap"
+        },
+        {
+          "setting": "secretsFile",
+          "old": null,
+          "new": "/srv/secrets/demo.env"
+        },
+        {
+          "setting": "weight",
+          "old": null,
+          "new": 1
+        }
+      ],
+      "box": [
+        {
+          "setting": "AUTO_FORMAT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "AUTO_LINT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DEV_SHELL_NAME",
+          "old": null,
+          "new": "default"
+        },
+        {
+          "setting": "DEV_SHELL_PROBE_TIMEOUT",
+          "old": null,
+          "new": "300"
+        },
+        {
+          "setting": "DRIVER_BASH_TIMEOUT_MS",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "SPINDRIFT_PROMPT_DIR",
+          "old": null,
+          "new": ""
+        }
+      ],
+      "ignoredSettings": [
+        {
+          "setting": "runtime",
+          "notRun": false
+        }
+      ]
+    },
+    {
+      "name": "fresh",
+      "change": "added",
+      "enabled": {
+        "old": null,
+        "new": true
+      },
+      "pin": {
+        "old": null,
+        "new": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "consumerSpindriftVersion": {
+        "old": null,
+        "new": "0.40.0"
+      },
+      "host": [
+        {
+          "setting": "BASE_BRANCH",
+          "old": null,
+          "new": "main"
+        },
+        {
+          "setting": "BOX_FORGE_AND_ISSUE_ACCESS",
+          "old": null,
+          "new": "read-only"
+        },
+        {
+          "setting": "BRANCH_PREFIX",
+          "old": null,
+          "new": "agent/issue-"
+        },
+        {
+          "setting": "BUTLER_CHORES",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "BUTLER_CHORE_CLASSES",
+          "old": null,
+          "new": "bugs=error-handling,resource-leak refactor=dead-code docs-drift=stale-reference"
+        },
+        {
+          "setting": "BUTLER_CLAIM_TIMEOUT",
+          "old": null,
+          "new": "6h"
+        },
+        {
+          "setting": "BUTLER_DAILY_TOKEN_CEILING",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "BUTLER_EVERY",
+          "old": null,
+          "new": "6h"
+        },
+        {
+          "setting": "BUTLER_MAX_FINDINGS_PER_DAY",
+          "old": null,
+          "new": "10"
+        },
+        {
+          "setting": "BUTLER_MAX_FINDINGS_PER_SWEEP",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "BUTLER_MAX_PATCHES_PER_DAY",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "BUTLER_MAX_PROMOTIONS_PER_DAY",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "BUTLER_MAX_SWEEPS_PER_DAY",
+          "old": null,
+          "new": "8"
+        },
+        {
+          "setting": "BUTLER_PATCH_CLASSES",
+          "old": null,
+          "new": "docs-drift=stale-reference"
+        },
+        {
+          "setting": "BUTLER_PATCH_MAX_FILES",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "BUTLER_PATCH_MAX_LINES",
+          "old": null,
+          "new": "20"
+        },
+        {
+          "setting": "BUTLER_PATCH_PATHS",
+          "old": null,
+          "new": "docs/**,*.md,!docs/adr/**,!**/CLAUDE.md,!**/CONTEXT.md,!**/CONTRIBUTING.md,!**/AGENTS.md,!skills/**,!templates/**,!fragments/**,!.github/**"
+        },
+        {
+          "setting": "BUTLER_PROMOTION_MAX_FILES",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "BUTLER_TUNING_COOLDOWN",
+          "old": null,
+          "new": "720h"
+        },
+        {
+          "setting": "BUTLER_TUNING_DIGEST_BYTES",
+          "old": null,
+          "new": "49152"
+        },
+        {
+          "setting": "BUTLER_TUNING_MIN_RECORDS",
+          "old": null,
+          "new": "20"
+        },
+        {
+          "setting": "BUTLER_TUNING_MIN_SAMPLE",
+          "old": null,
+          "new": "15"
+        },
+        {
+          "setting": "BWRAP_HOST_PREBUILD",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "BWRAP_UNSHARE_NET",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "CODE_FORGE",
+          "old": null,
+          "new": "github"
+        },
+        {
+          "setting": "CODE_FORGE_ACCUMULATION_REPO_DIR",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "CODE_FORGE_REMOTE_URL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "COMPLETE_LABEL",
+          "old": null,
+          "new": "agent-complete"
+        },
+        {
+          "setting": "CONTINUOUS_DISPATCH",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DAEMON_APP",
+          "old": null,
+          "new": ".#"
+        },
+        {
+          "setting": "DAEMON_AWAKE_WINDOW",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DAEMON_BREAKER_THRESHOLD",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "DAEMON_BREAKER_WINDOW",
+          "old": null,
+          "new": "15m"
+        },
+        {
+          "setting": "DAEMON_FAILURE_BACKOFF",
+          "old": null,
+          "new": "1m"
+        },
+        {
+          "setting": "DAEMON_IDLE_CAP",
+          "old": null,
+          "new": "30m"
+        },
+        {
+          "setting": "DAEMON_IDLE_FLOOR",
+          "old": null,
+          "new": "5m"
+        },
+        {
+          "setting": "DAEMON_PROBE_INTERVAL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DAEMON_SELF_APP",
+          "old": null,
+          "new": ".#daemon"
+        },
+        {
+          "setting": "EFFORT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "FAILED_LABEL",
+          "old": null,
+          "new": "agent-failed"
+        },
+        {
+          "setting": "FILER_MODEL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "FORGEJO_BASE_URL",
+          "old": null,
+          "new": "https://codeberg.org"
+        },
+        {
+          "setting": "GH_TOKEN_REFRESH_FILE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "GIT_USER_EMAIL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "GIT_USER_NAME",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "HOLD_JITTER_SECS",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "IN_PROGRESS_LABEL",
+          "old": null,
+          "new": "agent-in-progress"
+        },
+        {
+          "setting": "ISSUE_ROUTE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "ISSUE_TRACKER",
+          "old": null,
+          "new": "github"
+        },
+        {
+          "setting": "JIRA_BASE_URL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_DEPLOYMENT",
+          "old": null,
+          "new": "cloud"
+        },
+        {
+          "setting": "JIRA_EMAIL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_INCLUDE_COMMENTS",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_ISSUE_TYPE",
+          "old": null,
+          "new": "Task"
+        },
+        {
+          "setting": "JIRA_LIFECYCLE",
+          "old": null,
+          "new": "hybrid"
+        },
+        {
+          "setting": "JIRA_PROJECT_KEY",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_STATUS_MAPPING",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "LABEL",
+          "old": null,
+          "new": "ready-for-agent"
+        },
+        {
+          "setting": "LOCAL_ISSUES_DIR",
+          "old": null,
+          "new": ".spindrift/issues"
+        },
+        {
+          "setting": "LOCAL_ISSUE_REFERENCE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "MARKER_FORMAT_RETRIES",
+          "old": null,
+          "new": "2"
+        },
+        {
+          "setting": "MAX_BUDGET_TOKENS",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "MAX_BUDGET_USD",
+          "old": null,
+          "new": "0.000000"
+        },
+        {
+          "setting": "MAX_FIX_ATTEMPTS",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MAX_JOBS",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "MAX_PARALLEL",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MAX_REBASE_ATTEMPTS",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MAX_RECOVER_ATTEMPTS",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MEMORY_LIMIT",
+          "old": null,
+          "new": "5g"
+        },
+        {
+          "setting": "MERGE_GUARD_PATHS",
+          "old": null,
+          "new": ".github/**,.forgejo/**,**/CLAUDE.md,**/AGENTS.md,.claude/**,.opencode/**,.pi/**,spindrift-connector-routes.json"
+        },
+        {
+          "setting": "MERGE_METHOD",
+          "old": null,
+          "new": "rebase"
+        },
+        {
+          "setting": "MERGE_MODE",
+          "old": null,
+          "new": "immediate"
+        },
+        {
+          "setting": "MERGE_POLL_INTERVAL",
+          "old": null,
+          "new": "30"
+        },
+        {
+          "setting": "MERGE_POLL_TIMEOUT",
+          "old": null,
+          "new": "3600"
+        },
+        {
+          "setting": "MODEL",
+          "old": null,
+          "new": "claude-sonnet-5-5"
+        },
+        {
+          "setting": "NETWORK_MODE",
+          "old": null,
+          "new": "open"
+        },
+        {
+          "setting": "OVERLAP_GATE",
+          "old": null,
+          "new": "defer"
+        },
+        {
+          "setting": "PIDS_LIMIT",
+          "old": null,
+          "new": "2048"
+        },
+        {
+          "setting": "PODMAN_NETWORK",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "PREFLIGHT_STALE_BASE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "PR_REVIEW_BOT_FEEDBACK",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "PR_REVIEW_FEEDBACK",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REGISTRY_PROXY_ROUTES_FILE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REPO_SLUG",
+          "old": null,
+          "new": "example/fresh"
+        },
+        {
+          "setting": "RESEARCH_RESERVATION",
+          "old": null,
+          "new": "1"
+        },
+        {
+          "setting": "RESEARCH_VERDICTS",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REVIEW_EFFORT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REVIEW_MODEL",
+          "old": null,
+          "new": "claude-opus-5-5"
+        },
+        {
+          "setting": "SCOUT_MODEL",
+          "old": null,
+          "new": "claude-haiku-5-5"
+        },
+        {
+          "setting": "SECURITY_DAILY_TOKEN_CEILING",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "SECURITY_MAX_FINDINGS_PER_DAY",
+          "old": null,
+          "new": "10"
+        },
+        {
+          "setting": "SECURITY_MAX_FINDINGS_PER_SWEEP",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "SECURITY_MAX_PROMOTIONS_PER_DAY",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "SECURITY_MAX_SWEEPS_PER_DAY",
+          "old": null,
+          "new": "8"
+        },
+        {
+          "setting": "SECURITY_SEVERITY_FLOOR",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "SECURITY_SEVERITY_PRIORITIES",
+          "old": null,
+          "new": "critical=agent-priority-critical high=agent-priority-high"
+        },
+        {
+          "setting": "SECURITY_SOURCES",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "SECURITY_SOURCE_CLASSES",
+          "old": null,
+          "new": "dependency=dependency-bump"
+        },
+        {
+          "setting": "SYNC_METHOD",
+          "old": null,
+          "new": "rebase"
+        },
+        {
+          "setting": "TRANSIENT_BACKOFF_SECS",
+          "old": null,
+          "new": "30"
+        },
+        {
+          "setting": "TRANSIENT_RETRY_MAX",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "WORKER_MODEL",
+          "old": null,
+          "new": "claude-sonnet-5-5"
+        },
+        {
+          "setting": "awakeWindow",
+          "old": null,
+          "new": []
+        },
+        {
+          "setting": "cap",
+          "old": null,
+          "new": null
+        },
+        {
+          "setting": "credentials",
+          "old": null,
+          "new": [
+            {
+              "anyOf": [
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "ANTHROPIC_API_KEY"
+              ]
+            },
+            {
+              "anyOf": [
+                "GH_TOKEN"
+              ]
+            }
+          ]
+        },
+        {
+          "setting": "driver",
+          "old": null,
+          "new": "claude"
+        },
+        {
+          "setting": "helperPrograms",
+          "old": null,
+          "new": [
+            "/nix/store/00000000000000000000000000000000-katabatic-program-pasta/bin/pasta",
+            "/nix/store/00000000000000000000000000000000-katabatic-program-sh/bin/sh"
+          ]
+        },
+        {
+          "setting": "issueTracker.name",
+          "old": null,
+          "new": "github"
+        },
+        {
+          "setting": "issueTracker.route",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "issueTracker.scope",
+          "old": null,
+          "new": "example/fresh"
+        },
+        {
+          "setting": "modelAccount",
+          "old": null,
+          "new": null
+        },
+        {
+          "setting": "probeIdleCeiling",
+          "old": null,
+          "new": null
+        },
+        {
+          "setting": "runtime",
+          "old": null,
+          "new": "bwrap"
+        },
+        {
+          "setting": "runtimeProgram",
+          "old": null,
+          "new": "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap"
+        },
+        {
+          "setting": "secretsFile",
+          "old": null,
+          "new": "/srv/secrets/fresh.env"
+        },
+        {
+          "setting": "weight",
+          "old": null,
+          "new": 1
+        }
+      ],
+      "box": [
+        {
+          "setting": "AUTO_FORMAT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "AUTO_LINT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DEV_SHELL_NAME",
+          "old": null,
+          "new": "default"
+        },
+        {
+          "setting": "DEV_SHELL_PROBE_TIMEOUT",
+          "old": null,
+          "new": "300"
+        },
+        {
+          "setting": "DRIVER_BASH_TIMEOUT_MS",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "SPINDRIFT_PROMPT_DIR",
+          "old": null,
+          "new": ""
+        }
+      ],
+      "ignoredSettings": [
+        {
+          "setting": "extraClosures",
+          "notRun": false
+        },
+        {
+          "setting": "runtime",
+          "notRun": false
+        }
+      ]
+    },
+    {
+      "name": "sleeper",
+      "change": "added",
+      "enabled": {
+        "old": null,
+        "new": false
+      },
+      "pin": {
+        "old": null,
+        "new": null
+      },
+      "consumerSpindriftVersion": {
+        "old": null,
+        "new": null
+      },
+      "host": [],
+      "box": []
+    },
+    {
+      "name": "waking",
+      "change": "added",
+      "enabled": {
+        "old": null,
+        "new": true
+      },
+      "pin": {
+        "old": null,
+        "new": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "consumerSpindriftVersion": {
+        "old": null,
+        "new": "0.40.0"
+      },
+      "host": [
+        {
+          "setting": "BASE_BRANCH",
+          "old": null,
+          "new": "main"
+        },
+        {
+          "setting": "BOX_FORGE_AND_ISSUE_ACCESS",
+          "old": null,
+          "new": "read-only"
+        },
+        {
+          "setting": "BRANCH_PREFIX",
+          "old": null,
+          "new": "agent/issue-"
+        },
+        {
+          "setting": "BUTLER_CHORES",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "BUTLER_CHORE_CLASSES",
+          "old": null,
+          "new": "bugs=error-handling,resource-leak refactor=dead-code docs-drift=stale-reference"
+        },
+        {
+          "setting": "BUTLER_CLAIM_TIMEOUT",
+          "old": null,
+          "new": "6h"
+        },
+        {
+          "setting": "BUTLER_DAILY_TOKEN_CEILING",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "BUTLER_EVERY",
+          "old": null,
+          "new": "6h"
+        },
+        {
+          "setting": "BUTLER_MAX_FINDINGS_PER_DAY",
+          "old": null,
+          "new": "10"
+        },
+        {
+          "setting": "BUTLER_MAX_FINDINGS_PER_SWEEP",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "BUTLER_MAX_PATCHES_PER_DAY",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "BUTLER_MAX_PROMOTIONS_PER_DAY",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "BUTLER_MAX_SWEEPS_PER_DAY",
+          "old": null,
+          "new": "8"
+        },
+        {
+          "setting": "BUTLER_PATCH_CLASSES",
+          "old": null,
+          "new": "docs-drift=stale-reference"
+        },
+        {
+          "setting": "BUTLER_PATCH_MAX_FILES",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "BUTLER_PATCH_MAX_LINES",
+          "old": null,
+          "new": "20"
+        },
+        {
+          "setting": "BUTLER_PATCH_PATHS",
+          "old": null,
+          "new": "docs/**,*.md,!docs/adr/**,!**/CLAUDE.md,!**/CONTEXT.md,!**/CONTRIBUTING.md,!**/AGENTS.md,!skills/**,!templates/**,!fragments/**,!.github/**"
+        },
+        {
+          "setting": "BUTLER_PROMOTION_MAX_FILES",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "BUTLER_TUNING_COOLDOWN",
+          "old": null,
+          "new": "720h"
+        },
+        {
+          "setting": "BUTLER_TUNING_DIGEST_BYTES",
+          "old": null,
+          "new": "49152"
+        },
+        {
+          "setting": "BUTLER_TUNING_MIN_RECORDS",
+          "old": null,
+          "new": "20"
+        },
+        {
+          "setting": "BUTLER_TUNING_MIN_SAMPLE",
+          "old": null,
+          "new": "15"
+        },
+        {
+          "setting": "BWRAP_HOST_PREBUILD",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "BWRAP_UNSHARE_NET",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "CODE_FORGE",
+          "old": null,
+          "new": "github"
+        },
+        {
+          "setting": "CODE_FORGE_ACCUMULATION_REPO_DIR",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "CODE_FORGE_REMOTE_URL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "COMPLETE_LABEL",
+          "old": null,
+          "new": "agent-complete"
+        },
+        {
+          "setting": "CONTINUOUS_DISPATCH",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DAEMON_APP",
+          "old": null,
+          "new": ".#"
+        },
+        {
+          "setting": "DAEMON_AWAKE_WINDOW",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DAEMON_BREAKER_THRESHOLD",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "DAEMON_BREAKER_WINDOW",
+          "old": null,
+          "new": "15m"
+        },
+        {
+          "setting": "DAEMON_FAILURE_BACKOFF",
+          "old": null,
+          "new": "1m"
+        },
+        {
+          "setting": "DAEMON_IDLE_CAP",
+          "old": null,
+          "new": "30m"
+        },
+        {
+          "setting": "DAEMON_IDLE_FLOOR",
+          "old": null,
+          "new": "5m"
+        },
+        {
+          "setting": "DAEMON_PROBE_INTERVAL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DAEMON_SELF_APP",
+          "old": null,
+          "new": ".#daemon"
+        },
+        {
+          "setting": "EFFORT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "FAILED_LABEL",
+          "old": null,
+          "new": "agent-failed"
+        },
+        {
+          "setting": "FILER_MODEL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "FORGEJO_BASE_URL",
+          "old": null,
+          "new": "https://codeberg.org"
+        },
+        {
+          "setting": "GH_TOKEN_REFRESH_FILE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "GIT_USER_EMAIL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "GIT_USER_NAME",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "HOLD_JITTER_SECS",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "IN_PROGRESS_LABEL",
+          "old": null,
+          "new": "agent-in-progress"
+        },
+        {
+          "setting": "ISSUE_ROUTE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "ISSUE_TRACKER",
+          "old": null,
+          "new": "github"
+        },
+        {
+          "setting": "JIRA_BASE_URL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_DEPLOYMENT",
+          "old": null,
+          "new": "cloud"
+        },
+        {
+          "setting": "JIRA_EMAIL",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_INCLUDE_COMMENTS",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_ISSUE_TYPE",
+          "old": null,
+          "new": "Task"
+        },
+        {
+          "setting": "JIRA_LIFECYCLE",
+          "old": null,
+          "new": "hybrid"
+        },
+        {
+          "setting": "JIRA_PROJECT_KEY",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "JIRA_STATUS_MAPPING",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "LABEL",
+          "old": null,
+          "new": "ready-for-agent"
+        },
+        {
+          "setting": "LOCAL_ISSUES_DIR",
+          "old": null,
+          "new": ".spindrift/issues"
+        },
+        {
+          "setting": "LOCAL_ISSUE_REFERENCE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "MARKER_FORMAT_RETRIES",
+          "old": null,
+          "new": "2"
+        },
+        {
+          "setting": "MAX_BUDGET_TOKENS",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "MAX_BUDGET_USD",
+          "old": null,
+          "new": "0.000000"
+        },
+        {
+          "setting": "MAX_FIX_ATTEMPTS",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MAX_JOBS",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "MAX_PARALLEL",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MAX_REBASE_ATTEMPTS",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MAX_RECOVER_ATTEMPTS",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "MEMORY_LIMIT",
+          "old": null,
+          "new": "5g"
+        },
+        {
+          "setting": "MERGE_GUARD_PATHS",
+          "old": null,
+          "new": ".github/**,.forgejo/**,**/CLAUDE.md,**/AGENTS.md,.claude/**,.opencode/**,.pi/**,spindrift-connector-routes.json"
+        },
+        {
+          "setting": "MERGE_METHOD",
+          "old": null,
+          "new": "rebase"
+        },
+        {
+          "setting": "MERGE_MODE",
+          "old": null,
+          "new": "immediate"
+        },
+        {
+          "setting": "MERGE_POLL_INTERVAL",
+          "old": null,
+          "new": "30"
+        },
+        {
+          "setting": "MERGE_POLL_TIMEOUT",
+          "old": null,
+          "new": "3600"
+        },
+        {
+          "setting": "MODEL",
+          "old": null,
+          "new": "claude-sonnet-5-5"
+        },
+        {
+          "setting": "NETWORK_MODE",
+          "old": null,
+          "new": "open"
+        },
+        {
+          "setting": "OVERLAP_GATE",
+          "old": null,
+          "new": "defer"
+        },
+        {
+          "setting": "PIDS_LIMIT",
+          "old": null,
+          "new": "2048"
+        },
+        {
+          "setting": "PODMAN_NETWORK",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "PREFLIGHT_STALE_BASE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "PR_REVIEW_BOT_FEEDBACK",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "PR_REVIEW_FEEDBACK",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REGISTRY_PROXY_ROUTES_FILE",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REPO_SLUG",
+          "old": null,
+          "new": "example/waking"
+        },
+        {
+          "setting": "RESEARCH_RESERVATION",
+          "old": null,
+          "new": "1"
+        },
+        {
+          "setting": "RESEARCH_VERDICTS",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REVIEW_EFFORT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "REVIEW_MODEL",
+          "old": null,
+          "new": "claude-opus-5-5"
+        },
+        {
+          "setting": "SCOUT_MODEL",
+          "old": null,
+          "new": "claude-haiku-5-5"
+        },
+        {
+          "setting": "SECURITY_DAILY_TOKEN_CEILING",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "SECURITY_MAX_FINDINGS_PER_DAY",
+          "old": null,
+          "new": "10"
+        },
+        {
+          "setting": "SECURITY_MAX_FINDINGS_PER_SWEEP",
+          "old": null,
+          "new": "5"
+        },
+        {
+          "setting": "SECURITY_MAX_PROMOTIONS_PER_DAY",
+          "old": null,
+          "new": "0"
+        },
+        {
+          "setting": "SECURITY_MAX_SWEEPS_PER_DAY",
+          "old": null,
+          "new": "8"
+        },
+        {
+          "setting": "SECURITY_SEVERITY_FLOOR",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "SECURITY_SEVERITY_PRIORITIES",
+          "old": null,
+          "new": "critical=agent-priority-critical high=agent-priority-high"
+        },
+        {
+          "setting": "SECURITY_SOURCES",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "SECURITY_SOURCE_CLASSES",
+          "old": null,
+          "new": "dependency=dependency-bump"
+        },
+        {
+          "setting": "SYNC_METHOD",
+          "old": null,
+          "new": "rebase"
+        },
+        {
+          "setting": "TRANSIENT_BACKOFF_SECS",
+          "old": null,
+          "new": "30"
+        },
+        {
+          "setting": "TRANSIENT_RETRY_MAX",
+          "old": null,
+          "new": "3"
+        },
+        {
+          "setting": "WORKER_MODEL",
+          "old": null,
+          "new": "claude-sonnet-5-5"
+        },
+        {
+          "setting": "awakeWindow",
+          "old": null,
+          "new": []
+        },
+        {
+          "setting": "cap",
+          "old": null,
+          "new": null
+        },
+        {
+          "setting": "credentials",
+          "old": null,
+          "new": [
+            {
+              "anyOf": [
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "ANTHROPIC_API_KEY"
+              ]
+            },
+            {
+              "anyOf": [
+                "GH_TOKEN"
+              ]
+            }
+          ]
+        },
+        {
+          "setting": "driver",
+          "old": null,
+          "new": "claude"
+        },
+        {
+          "setting": "helperPrograms",
+          "old": null,
+          "new": [
+            "/nix/store/00000000000000000000000000000000-katabatic-program-pasta/bin/pasta",
+            "/nix/store/00000000000000000000000000000000-katabatic-program-sh/bin/sh"
+          ]
+        },
+        {
+          "setting": "issueTracker.name",
+          "old": null,
+          "new": "github"
+        },
+        {
+          "setting": "issueTracker.route",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "issueTracker.scope",
+          "old": null,
+          "new": "example/waking"
+        },
+        {
+          "setting": "modelAccount",
+          "old": null,
+          "new": null
+        },
+        {
+          "setting": "probeIdleCeiling",
+          "old": null,
+          "new": null
+        },
+        {
+          "setting": "runtime",
+          "old": null,
+          "new": "bwrap"
+        },
+        {
+          "setting": "runtimeProgram",
+          "old": null,
+          "new": "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap"
+        },
+        {
+          "setting": "secretsFile",
+          "old": null,
+          "new": "/srv/secrets/waking.env"
+        },
+        {
+          "setting": "weight",
+          "old": null,
+          "new": 1
+        }
+      ],
+      "box": [
+        {
+          "setting": "AUTO_FORMAT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "AUTO_LINT",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "DEV_SHELL_NAME",
+          "old": null,
+          "new": "default"
+        },
+        {
+          "setting": "DEV_SHELL_PROBE_TIMEOUT",
+          "old": null,
+          "new": "300"
+        },
+        {
+          "setting": "DRIVER_BASH_TIMEOUT_MS",
+          "old": null,
+          "new": ""
+        },
+        {
+          "setting": "SPINDRIFT_PROMPT_DIR",
+          "old": null,
+          "new": ""
+        }
+      ],
+      "ignoredSettings": [
+        {
+          "setting": "runtime",
+          "notRun": false
+        }
+      ]
+    }
+  ]
+}
