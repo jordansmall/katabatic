@@ -51,29 +51,26 @@ let
     n: evaluated.config.projects.${n}.enabled && evaluated.config.projects.${n}.awakeWindow != [ ]
   ) null projectNames;
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+  # A Project's own Runtime, else the host's. Read from the options.
+  effectiveRuntime =
+    n:
+    let
+      own = evaluated.config.projects.${n}.runtime;
+    in
+    if own != null then own else evaluated.config.runtime;
   # The Runtimes an enabled Project runs on: its own, else the host's. Read
   # from the options, not the entries, so no Consumer flake is forced.
   usedRuntimes = lib.unique (
-    map (
-      n:
-      let
-        own = evaluated.config.projects.${n}.runtime;
-      in
-      if own != null then own else evaluated.config.runtime
-    ) (lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames)
+    map effectiveRuntime (lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames)
   );
   # `rancher` has no package default (the client must match the Rancher Desktop
   # VM the operator installed), so an enabled Project on it needs the location
   # set. Read from the options only, so no Consumer flake is forced.
   rancherWithoutProgram =
     let
-      onRancher = lib.findFirst (
-        n:
-        let
-          own = evaluated.config.projects.${n}.runtime;
-        in
-        (if own != null then own else evaluated.config.runtime) == "rancher"
-      ) null (lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames);
+      onRancher = lib.findFirst (n: effectiveRuntime n == "rancher") null (
+        lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames
+      );
     in
     # The program is read only once a Project runs on rancher.
     if onRancher != null && evaluated.config.runtimes.rancher.program == null then onRancher else null;
@@ -106,7 +103,7 @@ let
       let
         n = builtins.head enabledNames;
         r = evaluated.config.projects.${n}.runtime;
-        effective = if r != null then r else hostRuntime;
+        effective = effectiveRuntime n;
       in
       throw "Project '${n}' cannot be built: ${
         if r == "bwrap" then
