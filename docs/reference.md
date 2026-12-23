@@ -668,9 +668,9 @@ Boxes, by running `doctor --runtime-only`, outside any Slot.
 requires cgroup v2 delegation, a time limit, a `Sender<RuntimeChecked>` and a
 `Sender` for what the launch found or made of the state directory, and returns
 once the launcher has started. It is not a Child and takes no Slot.
-`DEFAULT_TIME_LIMIT` is 2 minutes, passed in as a value. When to ask is the
-scheduling core's decision and the core does not call it yet; the module
-checks once when asked.
+`DEFAULT_TIME_LIMIT` is 2 minutes, passed in as a value; the program passes
+`runtimeCheck.timeLimit`. When to ask is the scheduling core's decision (see
+The Runtime Hold); the module checks once when asked.
 
 - The launcher is run, through the launch module, as `doctor --runtime-only`,
   with `--require-cgroup-delegation` added only when the Project requires
@@ -806,7 +806,10 @@ came in a row with no claim by the Project's Children between
 and their claims do not reset it, and neither does a claim the core ignores as
 stamped after its Child's end. A claim drops only the exits stamped at or
 before it, and an exit stamped before a claim already seen is not counted).
-It reports `last_box_build` and `next_box_build` (see The Box Hold).
+It reports `last_box_build` and `next_box_build` (see The Box Hold), and
+`last_runtime_check` (when the latest Runtime check ended, whatever its result;
+`None` before one ends) and `runtime_hold` (the failing check's words while the
+Project is Held for its Runtime; see The Runtime Hold).
 It also reports `failures`, the Project's count of consecutive failed Children,
 `backing_off` and `next_trial`, when the next Trial Child may start (empty
 while one runs or when it is not Backing off; see Backing off).
@@ -819,7 +822,7 @@ any, holds the starting turn.
   in-progress issues), `BoxBuilt`, `ChildStarted`, `ChildClaimed`,
   `ChildNotStarted`, `ChildFoundNothing`, `ChildBoxAbsent`, `ChildEnding`,
   `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held`, `HoldEnded`, `Swept`,
-  `SweepFailed`, `StopStarting` and `ResumeStarting` (see A Handoff).
+  `SweepFailed`, `RuntimeChecked`, `StopStarting` and `ResumeStarting` (see A Handoff).
 - Actions out: `Probe`, `Sweep`, `BuildBox`, `SetTimer` (for a probe, a sweep,
   a turn, a Trial Child, a Box build or a window change),
   `StartChild` (with its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
@@ -831,7 +834,8 @@ any, holds the starting turn.
   kind's settle writes nothing), `BackingOff` and `BackingOffEnded` (see
   Backing off; the program writes them as the `backing-off` and
   `backing-off-ended` events), `BoxHeld` and `BoxHoldEnded` (see The Box
-  Hold), `ProjectAsleep` and `ProjectAwake` (see Asleep Projects), or one of
+  Hold), `RuntimeHeld` and `RuntimeHoldEnded` (see The Runtime Hold),
+  `ProjectAsleep` and `ProjectAwake` (see Asleep Projects), or one of
   the three Foreign claim records (see Foreign claims).
 - The Pool size and the turn bound (`Config.turn_bound`) are required in the
   configuration; there is no default in the core.
@@ -1182,8 +1186,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   with no trial step first.
 - Other Projects are unaffected and are started for as usual.
 - The status lists each cause in `held` (the Foreign claim as `foreign-claim`,
-  the Box as `box`, the Model account as `model-account`), and none once all
-  have ended.
+  the Box as `box`, the Runtime as `runtime`, the Model account as
+  `model-account`), and none once all have ended.
 - A Project outside its Awake window is asleep, not Held: it is missing
   nothing, and its status says `asleep` apart from `held` (see Asleep
   Projects).
@@ -1198,11 +1202,13 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 #### The Box Hold
 
 - At every start, and for each Project a new configuration enables, the core
-  Holds the Project for its Box (cause `box`, `BOX_CAUSE`) and its Box build
-  is due at once. Nothing about readiness is persisted: every start, the one
-  after each Apply included, Holds every enabled Project again.
+  Holds the Project for its Box (cause `box`, `BOX_CAUSE`). Its Box build is
+  due only once the Project's latest Runtime check has passed (see The Runtime
+  Hold). Nothing about readiness is persisted: every start, the one after each
+  Apply included, Holds every enabled Project again.
 - At most `box_builds` builds run at once (0 is taken as 1), one per Project,
-  and a free place goes to the first due Project in this order: a Project
+  and a free place goes to the first due Project, whose latest Runtime check
+  passed, in this order: a Project
   whose Child found its Box absent (below); then a Box not ready whose last
   build did not fail, or not built since this start; then a
   Project whose last build failed, once its retry wait is over; then a ready
@@ -1222,14 +1228,6 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   interval on, lengthened. Katabatic's start returns it too, since nothing is
   persisted. Such a build counts toward no failure count, Backing off or probe
   interval.
-- Each enabled Project is asked for a Runtime check (`Action::CheckRuntime`)
-  one check interval after it is enabled and every check interval after, by a
-  `Timer::RuntimeCheck` the core sets; the wait is flat, undrawn. A check takes
-  no Slot and not the starting turn. Only the asking exists: the edge runs
-  nothing for it and no result reaches the core yet, so no Project is Held
-  for its Runtime. No check is asked from `Event::StopStarting` until
-  `Event::ResumeStarting` (see A Handoff). A new configuration keeps a check already set, so a
-  changed check interval applies from the check after it.
 - A ready Box is built again each check interval after its last build ended,
   so an image lost from the runtime or store paths collected are noticed
   before a Child finds them missing. The Project is not Held while a routine
@@ -1262,6 +1260,50 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   and `output`, whatever its result; `None` before one ends) and
   `next_box_build` (when the next build falls due, after a pass as well as a
   failure; `None` only while one runs).
+
+#### The Runtime Hold
+
+- Each enabled Project is asked for a Runtime check (`Action::CheckRuntime`)
+  at every start of Katabatic and each time it is enabled, and again one check
+  interval after and every check interval after, by a `Timer::RuntimeCheck` the
+  core sets; the wait is flat, undrawn. An asleep Project is asked when it
+  wakes. No second check is asked for a Project while one runs. A check takes
+  no Slot and not the starting turn. No check is asked from
+  `Event::StopStarting` until `Event::ResumeStarting` (see A Handoff). A new
+  configuration keeps a check already set, so a changed check interval applies
+  from the check after it.
+- A Box build is due only once the Project's latest check has passed: at start,
+  the check comes first and the build after it passes, and a pass following a
+  failure makes the build due at once.
+- A check that fails (`RuntimeChecked` with `RuntimeCheckResult::Failed`)
+  Holds the Project for its Runtime (cause `runtime`, `RUNTIME_CAUSE`) with the
+  check's words as the reason, which the core does not read. The next check
+  that passes ends the Hold, and the Demand the Project has is acted on at
+  once, as when any Hold ends. A failed check leaves the failure count, the
+  probe interval and the Box build wait unchanged.
+- The core writes one record when the Hold begins (`RuntimeHeld`) and one when
+  it ends (`RuntimeHoldEnded`, carrying the reason of the Hold that ended),
+  none for a check that changes no Hold. The Hold is kept while the Project is
+  disabled, as any Hold is.
+- The program carries out `CheckRuntime` with `runtime_check::check` and
+  `runtimeCheck.timeLimit`, and tells the core how it ended. Delegation of
+  cgroup v2 is never required yet: no setting asks for it. The reason of a
+  failed check is:
+  - for `Failed { rows }`, each row's `output` and then its `remedy` on the
+    next line (an empty part is skipped), the rows joined by newlines; when
+    that gives no words, `the check failed with no failing row; its output is
+    in <path>`, the path absolute;
+  - for `TimedOut`, `the check timed out after <N>s; its output is in <path>`,
+    the path absolute;
+  - for `NoResult`, `the check gave no result; its output is in <path>`;
+  - for a check that could not be started, `the check could not be started`,
+    with `katabatic: cannot check the Runtime of <project>: <error>` on
+    stderr.
+- The program writes the Hold's records as the `held` and `hold-ended` lines
+  with `cause` `runtime` and the `reason`, escaped to one line as a probe's
+  message is. The status file's `held` lists the Hold with its `reason`.
+- The program does not stop or replace itself while a check runs, because its
+  launcher would outlive the program.
 
 #### The Model account Hold
 
@@ -2191,8 +2233,9 @@ Running a build, below, uses the Pool size, the probe interval and time limit,
 `child.turnBound`, `child.abortWait`, `appliedBuild.checkInterval`,
 `secretsFile`, `extraVars` and each
 Project's enabled flag and `secretsFile`, and for Box builds `nixProgram`,
-`boxBuild.timeLimit`, `boxBuild.concurrency` and `checkInterval`; the other
-timings and the Runtime check time limit are not used yet.
+`boxBuild.timeLimit`, `boxBuild.concurrency` and `checkInterval`, and for
+Runtime checks `runtimeCheck.timeLimit` and `checkInterval`; the other timings
+are not used yet.
 
 ### Running a build
 
@@ -2276,11 +2319,12 @@ program skips a leading `--description <path>` before these three forms.
 | `held` | `project`, `cause` (`credentials`), `need`, `files` | a Project is Held for credentials |
 | `held` | `project`, `cause` (`foreign-claim`), `issues`, `history`, `stampedAt`? | a Project is Held for a Foreign claim |
 | `held` | `project`, `cause` (`box`) | a Project is Held for its Box; internal until the Published surfaces spec |
+| `held` | `project`, `cause` (`runtime`), `reason` | a Project is Held for its Runtime; `reason` is the failed check's words, on one line |
 | `model-account-limited` | `account`? | a Child began Waiting out a limit of this Model account, which had none waiting before; `account` is the name the description gives, absent for the host's own; every Project on it is Held, and the status lists the cause `model-account` |
 | `model-account-released` | `account`? | the last Child waiting out a limit of this Model account stopped waiting or ended; its Projects are no longer Held for it |
 | `project-asleep` | `project` | a Project left its window or the host's, or was enabled outside them, and starts nothing until `project-awake`; its running Children go on. It is not a Hold, and the status shows `asleep` |
 | `project-awake` | `project` | a Project asleep is inside its window and the host's again; its first probe is placed within one base interval and a sweep is asked for at once |
-| `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`, `box`), `issues`?, `output`? | a Hold ended; `issues` is sent for a Foreign claim only, `output` for a Box only |
+| `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`, `box`, `runtime`), `issues`?, `output`?, `reason`? | a Hold ended; `issues` is sent for a Foreign claim only, `output` for a Box only, `reason` for a Runtime only (that of the Hold that ended) |
 | `box-built` | `project`, `result` (`passed`, `failed`, `timed-out`), `output` | a Box build ended, or could not be started (`failed`, empty `output`); internal until the Published surfaces spec |
 | `foreign-claims-changed` | `project`, `issues` | the Foreign claims changed while the Project stays Held for them |
 | `external-blockers-changed` | `project`, `issues` | the Project's External blockers differ from the last reading's; no earlier reading counts as empty |
@@ -2442,8 +2486,9 @@ made absolute when the program starts, as for the Events file.
 - `held` lists the Holds in the core's order, each in the shape of the `held`
   event's cause and fields: `credentials` with `need` and `files` (names and
   paths only), `foreign-claim` with `issues`, `history` and `stampedAt`?,
-  `box` or `model-account`, each with no other field. The waiting Children of a
-  `model-account` Hold are the `waiting` of their `children[]` entries.
+  `runtime` with `reason`, `box` or `model-account`, each with no other
+  field. The waiting Children of a `model-account` Hold are the `waiting` of
+  their `children[]` entries.
 - `asleep` is true while an enabled Project is outside its Awake window or the host's (see Asleep Projects); it is false for a disabled Project. It is not a Hold, so `held` does not list it, and a Project enabled while asleep with no Box built yet still lists `box` until it wakes and its build passes.
 - `weight` and `cap` are the Weight and Cap the scheduling rules read for an
   enabled Project: `weight` is never below 1, and `cap` is `null` for no Cap.
