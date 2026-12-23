@@ -469,8 +469,9 @@ function consoleChrome(M,sel){
 
 // ===================== D: Console + Board + Timeline =====================
 // C's frame; the main area is tabbed. No Child selected → A's Board (or B's Timeline); a Child
-// selected → its logs. A and B mount unchanged inside #d-view.
-const D={name:"Console + Board + Timeline",tab:new URLSearchParams(location.search).get("tab")==="timeline"?"timeline":"board",last:null,view:null,
+// selected → its logs. A and B mount unchanged inside #d-view. The URL key is `dtab` because the
+// log pane already reads `tab` as a log index.
+const D={name:"Console + Board + Timeline",tab:new URLSearchParams(location.search).get("dtab")==="timeline"?"timeline":"board",last:null,view:null,
  mount(root){root.innerHTML=`<div class="c"><div class="c-top"><b>Katabatic</b><span class="c-pool" id="c-pool"></span><span id="c-facts" class="muted"></span><span class="c-ticker" id="c-tick"></span></div>
   <nav class="c-side"><a class="d-home" href="#" id="d-home">◧ Overview</a><div id="c-side"></div></nav>
   <main class="c-main d-main"><div class="d-tabs" id="d-tabs"></div><div class="d-view" id="d-view"></div></main></div>`;
@@ -485,8 +486,8 @@ const D={name:"Console + Board + Timeline",tab:new URLSearchParams(location.sear
    const list=[...document.querySelectorAll(".c-kid")].map(a=>a.dataset.k),i=list.indexOf(selected());
    const n=list[Math.max(0,Math.min(list.length-1,i+(e.key==="j"?1:-1)))];if(n)location.hash=hashKid(n)};
   document.addEventListener("keydown",D.key)},
- setTab(v){D.tab=v;const u=new URL(location);u.searchParams.set("tab",v);u.hash="";history.replaceState(null,"",u);D.update(M)},
- unmount(){document.removeEventListener("keydown",D.key);const u=new URL(location);u.searchParams.delete("tab");history.replaceState(null,"",u)},
+ setTab(v){D.tab=v;const u=new URL(location);u.searchParams.set("dtab",v);u.hash="";history.replaceState(null,"",u);D.update(M)},
+ unmount(){document.removeEventListener("keydown",D.key);const u=new URL(location);u.searchParams.delete("dtab");history.replaceState(null,"",u)},
  update(M){
   let sel=selected();const kid=sel&&kidByKey(sel);if(!kid)sel=null;else D.last=sel;
   consoleChrome(M,sel);
