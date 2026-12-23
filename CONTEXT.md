@@ -230,6 +230,6 @@ _Avoid_: monitor, console, UI, status page.
 **Ledger**:
 The Dashboard's front page, read top to bottom at a glance: a sentence
 saying how many of the Pool's Slots are in use, one pill per Slot naming the
-Project and work that holds it, and every Project with one word for its
-state.
+Project and work that holds it, every Project with one word for its
+state, and the Children running, each with a peek at its log.
 _Avoid_: home page, overview, front page.
