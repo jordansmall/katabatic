@@ -1,4 +1,7 @@
 use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use katabatic::events::parse_rfc3339;
 
 use crate::events;
 use crate::http::Response;
@@ -8,10 +11,7 @@ use crate::status::{self, Project, Reading, Status};
 
 pub fn route(state_root: &Path, path: &str) -> Response {
     match path {
-        "/" => Response::html(
-            200,
-            page("Katabatic", &from_status(state_root, ledger::render)),
-        ),
+        "/" => root(state_root),
         "/projects" => Response::html(
             200,
             page("Projects", &from_status(state_root, render_projects)),
@@ -42,9 +42,26 @@ fn child_page(state_root: &Path, path: &str) -> Option<Response> {
     Some(Response::html(200, page("Child", &body)))
 }
 
+/// The Ledger, with the status file's age in the header; when the file cannot be shown, only why.
+fn root(state_root: &Path) -> Response {
+    let html = match shown(status::read(state_root)) {
+        Ok(status) => page_with_age("Katabatic", &age_line(&status), &ledger::render(&status)),
+        Err(explanation) => page("Katabatic", &explanation),
+    };
+    Response::html(200, html)
+}
+
 /// A page body for the status file: `render` when it decodes, else why it cannot be shown.
 fn from_status(state_root: &Path, render: fn(&Status) -> String) -> String {
-    match status::read(state_root) {
+    match shown(status::read(state_root)) {
+        Ok(status) => render(&status),
+        Err(explanation) => explanation,
+    }
+}
+
+/// The decoded status, or the page body that says why there is none.
+fn shown(reading: Reading) -> Result<Box<Status>, String> {
+    Err(match reading {
         Reading::Absent => {
             "<p>No status file in this State root; Katabatic may not have run yet.</p>".into()
         }
@@ -56,8 +73,34 @@ fn from_status(state_root: &Path, render: fn(&Status) -> String) -> String {
             escape(&why),
             escape(&text)
         ),
-        Reading::Decoded(status) => render(&status),
-    }
+        Reading::Decoded(status) => return Ok(status),
+    })
+}
+
+fn age_line(status: &Status) -> String {
+    let Some(at) = status.at.as_deref() else {
+        return "Status written at an unknown time".into();
+    };
+    let Some(written) = parse_rfc3339(at) else {
+        return format!("Status written at an unreadable time: {}", escape(at));
+    };
+    // A status written in the future (a clock set back) is as fresh as one can be.
+    let age = SystemTime::now()
+        .duration_since(written)
+        .unwrap_or(Duration::ZERO);
+    format!("Status written {}", ago(age))
+}
+
+fn ago(age: Duration) -> String {
+    let secs = age.as_secs();
+    let (count, unit) = match secs {
+        0..10 => return "just now".into(),
+        10..60 => (secs, "second"),
+        60..3_600 => (secs / 60, "minute"),
+        3_600..86_400 => (secs / 3_600, "hour"),
+        _ => (secs / 86_400, "day"),
+    };
+    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
 pub fn method_not_allowed() -> Response {
@@ -67,11 +110,85 @@ pub fn method_not_allowed() -> Response {
     )
 }
 
+/// Every colour is a custom property, so dark differs from light only in these values.
+const STYLE: &str = "\
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9; --surface: #ffffff; --text: #1d232b; --muted: #6b7684; --hairline: #dde1e7;
+  --warning: #a8620a; --failure: #c0392b;
+  --project-0: #3b78c4; --project-1: #2f9e8f; --project-2: #7a62c9; --project-3: #c2569a;
+  --project-4: #c0762a; --project-5: #5a9a2e; --project-6: #2a93b8; --project-7: #b5534a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14181d; --surface: #1c2229; --text: #e4e8ee; --muted: #8b96a5; --hairline: #2d3641;
+    --warning: #e0a050; --failure: #ef7b6c;
+    --project-0: #6aa3e8; --project-1: #4cc2b1; --project-2: #a493ea; --project-3: #e384bd;
+    --project-4: #e49c55; --project-5: #86c75a; --project-6: #55b9dc; --project-7: #dd857b;
+  }
+}
+[data-colour=\"0\"] { --project: var(--project-0); }
+[data-colour=\"1\"] { --project: var(--project-1); }
+[data-colour=\"2\"] { --project: var(--project-2); }
+[data-colour=\"3\"] { --project: var(--project-3); }
+[data-colour=\"4\"] { --project: var(--project-4); }
+[data-colour=\"5\"] { --project: var(--project-5); }
+[data-colour=\"6\"] { --project: var(--project-6); }
+[data-colour=\"7\"] { --project: var(--project-7); }
+[data-tone=\"warning\"] { color: var(--warning); }
+[data-tone=\"failure\"] { color: var(--failure); }
+[data-tone=\"muted\"] { color: var(--muted); }
+body { max-width: 62rem; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; background: var(--bg);
+  color: var(--text); font: 16px/1.5 system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif; }
+a { color: inherit; }
+header { display: flex; justify-content: space-between; align-items: baseline;
+  margin-bottom: 3rem; color: var(--muted); font-size: 0.875rem; }
+header nav a { margin-right: 1.25rem; text-decoration: none; }
+header p { margin: 0; }
+section[aria-label=\"Headline\"] p { margin: 0 0 3rem; font-size: 2.75rem; font-weight: 300;
+  letter-spacing: -0.03em; line-height: 1.1; }
+section { margin-bottom: 2.5rem; }
+section[aria-label=\"Slots\"]::before, section[aria-label=\"Projects\"]::before {
+  content: attr(aria-label); display: block; margin-bottom: 1rem; padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--hairline); color: var(--muted); font-size: 0.75rem;
+  letter-spacing: 0.1em; text-transform: uppercase; }
+section ul { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+section[aria-label=\"Slots\"] li { padding: 0.25rem 0.875rem; border: 1px solid var(--hairline);
+  border-radius: 999px; background: var(--surface); color: var(--muted); }
+section[aria-label=\"Slots\"] li[data-colour] { border-color: var(--project); color: var(--text); }
+section[aria-label=\"Projects\"] ul { display: block; }
+section[aria-label=\"Projects\"] li { padding: 0.5rem 0; border-bottom: 1px solid var(--hairline); }
+span[data-colour] { display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem;
+  border-radius: 50%; background: var(--project); }
+span[data-tone] { margin-left: 0.5rem; font-size: 0.875rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text-align: left;
+  vertical-align: top; }
+th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 0.08em;
+  text-transform: uppercase; }
+pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
+";
+
 fn page(title: &str, body: &str) -> String {
+    layout(title, "", body)
+}
+
+/// `age` is already escaped text.
+fn page_with_age(title: &str, age: &str, body: &str) -> String {
+    layout(
+        title,
+        &format!("<p aria-label=\"Status age\">{age}</p>\n"),
+        body,
+    )
+}
+
+fn layout(title: &str, under_nav: &str, body: &str) -> String {
     format!(
-        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>{title}</title></head>\n\
-         <body>\n<nav><a href=\"/\">Katabatic</a> <a href=\"/projects\">Projects</a> \
-         <a href=\"/events\">Events</a></nav>\n{body}\n</body></html>\n"
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n\
+         <meta name=\"color-scheme\" content=\"light dark\">\n<title>{title}</title>\n\
+         <style>\n{STYLE}</style></head>\n\
+         <body>\n<header>\n<nav><a href=\"/\">Katabatic</a> <a href=\"/projects\">Projects</a> \
+         <a href=\"/events\">Events</a></nav>\n{under_nav}</header>\n{body}\n</body></html>\n"
     )
 }
 
