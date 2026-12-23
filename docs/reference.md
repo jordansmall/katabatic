@@ -3254,13 +3254,23 @@ happened after a crash.
   none, follows the system. The header's switch cycles Auto, Light, Dark as
   plain links that keep the page's other query parameters. Unknown or
   malformed query parameters on `/` are ignored. When the status file
-  cannot be shown, its explanation replaces all of these. `/projects` shows
-  one row per Project with the facts the status file holds: whether it is
-  enabled (`enabled, asleep` while asleep), the causes it is Held for, probe
-  and sweep state, Backing off, running Children, Children of an older build,
-  Demand, External blockers, `heldOnRoute`, `pin` and `spindriftVersion`.
-  `/events` shows the recent history, newest first, at most 200 lines, from
-  `<state root>/events/YYYY-MM-DD.jsonl`.
+  cannot be shown, its explanation replaces all of these but History.
+  History, below them, lists the Children that have finished, read from the
+  Events files: newest end first, at most 200, grouped under Today, Yesterday
+  and then the weekday with day and month, in UTC. Each row gives the end time
+  (the start on hover), the Project, issue and kind, the outcome as the event
+  gives it (its `reason` when it has no `outcome`), and the duration as text
+  and as a bar against the longest shown. The outcome is green for `complete`
+  or a recover that `landed`, muted for `nothing-to-do` or
+  `none-dispatchable`, and red otherwise. A pull request is linked only when
+  its URL is http or https. History links to `/events`, and an Events file or the
+  `events/` directory that cannot be read is named above the rows. `/projects`
+  shows one row per Project with the facts the status file holds: whether it
+  is enabled (`enabled, asleep` while asleep), the causes it is Held for,
+  probe and sweep state, Backing off, running Children, Children of an older
+  build, Demand, External blockers, `heldOnRoute`, `pin` and
+  `spindriftVersion`. `/events` shows the recent history, newest first, at most
+  200 lines, from `<state root>/events/YYYY-MM-DD.jsonl`.
 - It reads only the status file, the Events files and the log files they name,
   afresh on every request. It holds no state and writes nothing, never starts,
   stops or schedules anything, never calls the stats passthrough, and shows no
