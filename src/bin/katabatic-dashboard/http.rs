@@ -22,6 +22,8 @@ const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
 pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
+    /// The whole value of a `Content-Range` header, for 206 and 416.
+    pub content_range: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -30,6 +32,7 @@ impl Response {
         Response {
             status,
             content_type: "text/html; charset=utf-8",
+            content_range: None,
             body: body.into_bytes(),
         }
     }
@@ -97,7 +100,7 @@ fn refuse(mut stream: TcpStream) {
 
 fn handle(mut stream: TcpStream, state_root: &Path) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    let Some(line) = request_line(&mut stream) else {
+    let Some((line, range)) = request_head(&mut stream) else {
         return;
     };
     let mut parts = line.split_whitespace();
@@ -105,14 +108,16 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
     let head_only = method == "HEAD";
     let response = if method == "GET" || head_only {
         let path = target.split(['?', '#']).next().unwrap_or("");
-        pages::route(state_root, path)
+        pages::route(state_root, path, range.as_deref())
     } else {
         pages::method_not_allowed()
     };
     let reason = match response.status {
         200 => "OK",
+        206 => "Partial Content",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        416 => "Range Not Satisfiable",
         // An empty reason phrase is valid HTTP, so a status added later still gets a reply.
         _ => "",
     };
@@ -121,8 +126,12 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
     } else {
         ""
     };
+    let content_range = match &response.content_range {
+        Some(value) => format!("Content-Range: {value}\r\n"),
+        None => String::new(),
+    };
     let mut out = format!(
-        "HTTP/1.1 {} {reason}\r\n{allow}Content-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\n{allow}{content_range}Content-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         response.status,
         response.content_type,
         response.body.len()
@@ -134,9 +143,9 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
     let _ = stream.write_all(&out);
 }
 
-/// The request line, once the whole head has arrived; `None` for a head that is too large,
-/// never finishes, or is not text.
-fn request_line(stream: &mut TcpStream) -> Option<String> {
+/// The request line and the value of any `Range` header, once the whole head has arrived;
+/// `None` for a head that is too large, never finishes, or has a request line that is not text.
+fn request_head(stream: &mut TcpStream) -> Option<(String, Option<String>)> {
     let deadline = Instant::now() + HEAD_DEADLINE;
     let mut head = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -156,7 +165,24 @@ fn request_line(stream: &mut TcpStream) -> Option<String> {
     let end = head
         .iter()
         .position(|&byte| byte == b'\r' || byte == b'\n')?;
-    String::from_utf8(head[..end].to_vec()).ok()
+    let line = String::from_utf8(head[..end].to_vec()).ok()?;
+    // The last read may carry bytes past the blank line; those are not headers.
+    let blank = (end..head.len())
+        .find(|&i| head[i..].starts_with(b"\r\n\r\n") || head[i..].starts_with(b"\n\n"))
+        .unwrap_or(head.len());
+    Some((line, range_header(&head[end..blank])))
+}
+
+/// The value of the first `Range` header; other headers may hold any bytes, so they are read
+/// lossily rather than failing the request.
+fn range_header(headers: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(headers);
+    text.split('\n').find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("range")
+            .then(|| value.trim().to_string())
+    })
 }
 
 fn head_complete(head: &[u8]) -> bool {
