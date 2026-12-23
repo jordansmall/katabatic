@@ -2339,6 +2339,8 @@ impl Edge {
                         name: name.clone(),
                         enabled: build.is_some(),
                         asleep: scheduled.as_ref().is_some_and(|s| s.asleep),
+                        weight: scheduled.as_ref().and_then(|s| s.weight).map(|w| w as u64),
+                        cap: scheduled.as_ref().and_then(|s| s.cap).map(|c| c as u64),
                         held: self.held_causes(core, name),
                         probe_failed: self.failing.contains(name),
                         probe_interval_seconds: scheduled

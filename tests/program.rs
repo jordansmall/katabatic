@@ -4044,6 +4044,16 @@ fn a_disabled_project_is_in_the_status_file_as_not_enabled_and_not_held() {
 }
 
 #[test]
+fn a_project_declaring_no_weight_or_cap_is_in_the_status_file_with_weight_one_and_no_cap() {
+    let run = Build::default().start("status-weight-cap");
+
+    let status = run.wait_for_status("the Project", |s| s["projects"][0]["name"] == "demo");
+    let demo = &status["projects"][0];
+    assert_eq!(demo["weight"], 1, "{status}");
+    assert!(demo["cap"].is_null(), "{status}");
+}
+
+#[test]
 fn a_directory_under_projects_that_is_no_project_is_not_in_the_status_file() {
     let run = Build {
         work_demand: 1,

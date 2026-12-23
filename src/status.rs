@@ -185,6 +185,11 @@ pub struct ProjectStatus {
     pub enabled: bool,
     /// Outside its Awake window or the host's: starts nothing new, and is not Held for it.
     pub asleep: bool,
+    /// The Weight the scheduling rules divide by; `None` while the core holds no state for the
+    /// Project, as when it is disabled.
+    pub weight: Option<u64>,
+    /// The most Children it may run at once; `None` when it has no Cap or is disabled.
+    pub cap: Option<u64>,
     pub held: Vec<HeldCause>,
     pub probe_failed: bool,
     /// The probe interval in force, in whole seconds; `None` while the core holds no state for

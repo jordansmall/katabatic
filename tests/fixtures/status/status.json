@@ -90,6 +90,8 @@
       "name": "demo",
       "enabled": true,
       "asleep": true,
+      "weight": 2,
+      "cap": 3,
       "held": [],
       "probeFailed": false,
       "probeIntervalSeconds": 8,
@@ -155,6 +157,8 @@
       "name": "locked",
       "enabled": true,
       "asleep": false,
+      "weight": 1,
+      "cap": null,
       "held": [
         {
           "cause": "credentials",
@@ -210,9 +214,35 @@
       "spindriftVersion": "1.4.2"
     },
     {
+      "name": "limited",
+      "enabled": true,
+      "asleep": false,
+      "weight": 1,
+      "cap": null,
+      "held": [
+        {
+          "cause": "model-account"
+        }
+      ],
+      "probeFailed": false,
+      "probeIntervalSeconds": 30,
+      "sweepFailing": false,
+      "lastSweep": null,
+      "backingOff": null,
+      "running": 0,
+      "olderBuildChildren": [],
+      "demand": {},
+      "externalBlockers": [],
+      "heldOnRoute": 0,
+      "pin": "0123456789abcdef0123456789abcdef01234567",
+      "spindriftVersion": "1.4.2"
+    },
+    {
       "name": "quiet",
       "enabled": false,
       "asleep": false,
+      "weight": null,
+      "cap": null,
       "held": [],
       "probeFailed": false,
       "probeIntervalSeconds": null,
