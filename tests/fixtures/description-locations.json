@@ -100,6 +100,7 @@
         "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap": "/nonexistent-host/bwrap-bin/bwrap",
         "/nix/store/00000000000000000000000000000000-katabatic-program-newuidmap/bin/newuidmap": "/nonexistent-host/usr/bin/newuidmap"
       },
+      "requiresCgroupDelegation": false,
       "runtime": "bwrap",
       "runtimeProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-bwrap/bin/bwrap",
       "settings": {

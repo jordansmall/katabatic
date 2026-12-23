@@ -92,6 +92,7 @@
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "probeIdleCeiling": null,
       "programLocations": {},
+      "requiresCgroupDelegation": false,
       "runtime": "podman",
       "runtimeProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-podman/bin/podman",
       "secretsFile": "/srv/secrets/demo.env",

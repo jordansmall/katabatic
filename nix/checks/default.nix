@@ -3148,6 +3148,50 @@ in
         touch $out
       '';
 
+  # A bwrap Project needs cgroup v2 delegation only when it sets a limit other
+  # than spindrift's default, which every Project carries in its settings.
+  cgroup-delegation-requirement =
+    let
+      withLimits = limits: configurationOf (mkDemoWith [ ] { infra.limits = limits; });
+      withMemory = withLimits { memory = "2g"; };
+      withPids = withLimits { pids = "512"; };
+      withNeither = configurationOf (mkDemo { });
+      withBothDisabled = withLimits {
+        memory = "";
+        pids = "";
+      };
+      withDefaultsStated = withLimits {
+        memory = "5g";
+        pids = "2048";
+      };
+      onPodman =
+        (configurationFlakeWith { demo.runtime = "podman"; } {
+          demo = mkDemoWith [ ] { infra.limits.memory = "2g"; };
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "cgroup-delegation-requirement"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit
+          withMemory
+          withPids
+          withNeither
+          withBothDisabled
+          withDefaultsStated
+          onPodman
+          ;
+      }
+      ''
+        check() { jq -e "$2" "$1/description.json" >/dev/null || { echo "description.json: expected $2" >&2; cat "$1/description.json" >&2; exit 1; }; }
+        check $withMemory '.projects.demo.requiresCgroupDelegation == true'
+        check $withPids '.projects.demo.requiresCgroupDelegation == true'
+        check $withNeither '.projects.demo.requiresCgroupDelegation == false'
+        check $withBothDisabled '.projects.demo.requiresCgroupDelegation == false'
+        check $withDefaultsStated '.projects.demo.requiresCgroupDelegation == false'
+        check $onPodman '.projects.demo.runtime == "podman" and .projects.demo.requiresCgroupDelegation == false'
+        touch $out
+      '';
+
   # Host-wide timing and limit settings: an operator who sets none gets the
   # defaults, and each setting reaches the description under its own name.
   host-settings-default =

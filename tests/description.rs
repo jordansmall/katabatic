@@ -445,6 +445,7 @@ fn a_missing_field_is_refused_naming_it() {
         (&["projects", "demo"], "probeIdleCeiling"),
         (&["projects", "demo"], "awakeWindow"),
         (&["projects", "demo"], "cap"),
+        (&["projects", "demo"], "requiresCgroupDelegation"),
         (&["projects", "demo"], "modelAccount"),
         (&["host"], "awakeWindow"),
         (&["host"], "timeZone"),
@@ -944,4 +945,20 @@ fn a_location_keyed_by_no_search_path_entry_is_refused_naming_the_field() {
             "{section}: {message}"
         );
     }
+}
+
+#[test]
+fn the_project_hands_out_whether_it_requires_cgroup_delegation() {
+    let description = description::read(&fixture()).unwrap();
+    assert!(!description.projects[0].requires_cgroup_delegation);
+
+    let build = unique_dir("requires-cgroup-delegation");
+    let path = build.join("description.json");
+    fs::write(
+        &path,
+        fixture_with(|d| d["projects"]["demo"]["requiresCgroupDelegation"] = Value::Bool(true)),
+    )
+    .unwrap();
+    let description = description::read(&path).unwrap();
+    assert!(description.projects[0].requires_cgroup_delegation);
 }
