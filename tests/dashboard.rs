@@ -911,17 +911,24 @@ fn the_fixture_leftover_shows_its_issue_in_its_slot() {
     );
 }
 
-/// The root page says `sentence` in place of the Ledger: no Headline, Slots, Projects or Running, no age.
-fn assert_explained_instead_of_the_ledger(root: &PathBuf, sentence: &str) {
+fn root_page_in(root: &PathBuf) -> String {
     let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get("/");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    let page = body_of(&response);
+    body_of(&response).to_string()
+}
+
+/// The root page says `sentence` in place of the Headline, Slots, Projects and Running, with no
+/// age; Last 24 hours still shows.
+fn assert_explained_instead_of_the_ledger(root: &PathBuf, sentence: &str) {
+    let page = root_page_in(root);
+    let page = page.as_str();
     let text = visible_text(page);
     assert!(text.contains(sentence), "{page}");
     for label in ["Headline", "Slots", "Projects", "Running"] {
         assert!(!has_section(page, label), "{label} in {page}");
     }
+    assert!(has_section(page, "Last 24 hours"), "{page}");
     assert!(!text.contains("Status written"), "{page}");
     assert!(text.contains("Katabatic Projects Events"), "{page}");
 }
@@ -1005,6 +1012,7 @@ fn a_status_file_with_another_marker_is_shown_raw() {
     for label in ["Headline", "Slots", "Projects"] {
         assert!(!has_section(&page, label), "{label} in {page}");
     }
+    assert!(has_section(&page, "Last 24 hours"), "{page}");
 }
 
 #[test]
@@ -3697,6 +3705,23 @@ fn half_hour_range(start: i64) -> String {
 /// beside a status file with a Pool of `pool` Slots.
 fn usage_page(events: &[(i64, &str, &str, u64)], pool: u64) -> String {
     let root = scratch("usage");
+    write_events(&root, events);
+    let document = status_document(
+        pool,
+        &[("free", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    root_page_in(&root)
+}
+
+/// Writes events given as `(unix seconds, event, project, child)` into day files under `root`.
+fn write_events(root: &std::path::Path, events: &[(i64, &str, &str, u64)]) {
     fs::create_dir_all(root.join("events")).unwrap();
     let mut sorted = events.to_vec();
     sorted.sort_by_key(|event| event.0);
@@ -3711,21 +3736,6 @@ fn usage_page(events: &[(i64, &str, &str, u64)], pool: u64) -> String {
     for (day, lines) in days {
         fs::write(root.join(format!("events/{day}.jsonl")), lines).unwrap();
     }
-    let document = status_document(
-        pool,
-        &[("free", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&document).unwrap(),
-    )
-    .unwrap();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/");
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    body_of(&response).to_string()
 }
 
 /// The `<li>` of the bar for the half hour starting at `start`.
@@ -3787,6 +3797,35 @@ fn a_finished_child_fills_each_whole_past_half_hour_it_ran_through() {
             half_hour_range(current - 3 * HALF_HOUR)
         )
     );
+}
+
+#[test]
+fn usage_still_renders_when_the_status_file_cannot_be_shown() {
+    let current = current_half_hour();
+    let start = current - 3 * HALF_HOUR;
+    let root = scratch("usage-without-status");
+    write_events(
+        &root,
+        &[
+            (start, "child-started", "demo", 1),
+            (start + 900, "child-ended", "demo", 1),
+        ],
+    );
+    let page = root_page_in(&root);
+    assert!(
+        visible_text(&page).contains("No status file in this State root"),
+        "{page}"
+    );
+    assert_eq!(
+        bar_text(&page, start),
+        format!("{}: 0.5 busy Slots (demo 0.5)", half_hour_range(start))
+    );
+    // No Pool size, so measured against the busiest half hour, which is this one.
+    let heights: Vec<_> = fills_of(&page, start)
+        .into_iter()
+        .map(|fill| fill.1)
+        .collect();
+    assert_eq!(heights, ["100.00"]);
 }
 
 #[test]

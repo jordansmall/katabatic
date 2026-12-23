@@ -47,7 +47,8 @@ fn child_page(state_root: &Path, path: &str) -> Option<Response> {
 }
 
 /// The Ledger, with the status file's age in the header, then History; when the status file
-/// cannot be shown, why replaces the Ledger and History still follows.
+/// cannot be shown, why in place of the Headline, Slots, Projects and Running, with Last 24 hours
+/// and History still following.
 fn root(state_root: &Path, query: &Query) -> Response {
     let theme = Theme::from_query(query);
     let switch = theme_switch(query, theme);
@@ -69,7 +70,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                         &status,
                         &children,
                         now,
-                        &usage_section(state_root, status.pool.size),
+                        &usage_section(state_root, Some(status.pool.size)),
                     )
                 ),
             )
@@ -78,24 +79,23 @@ fn root(state_root: &Path, query: &Query) -> Response {
             "Katabatic",
             theme,
             &switch,
-            &format!("{explanation}\n{history}"),
+            &format!(
+                "{explanation}{}\n{history}",
+                usage_section(state_root, None)
+            ),
         ),
     };
     Response::html(200, html)
 }
 
-/// The Last 24 hours section, worked out from the Events as of now.
-fn usage_section(state_root: &Path, pool_size: u64) -> String {
+/// The Last 24 hours section, worked out from the Events as of now; without a Pool size the bars
+/// are scaled to the busiest half hour.
+fn usage_section(state_root: &Path, pool_size: Option<u64>) -> String {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
     let spans = events::spans(state_root);
-    usage::render(&usage::build(
-        now,
-        &spans.children,
-        spans.oldest,
-        Some(pool_size),
-    ))
+    usage::render(&usage::build(now, &spans.children, spans.oldest, pool_size))
 }
 
 /// A page body for the status file: `render` when it decodes, else why it cannot be shown.
