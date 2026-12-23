@@ -33,7 +33,6 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into / next (#329)"))]
 pub fn render(history: &events::History, now: SystemTime) -> String {
     let today = day_number(now);
     let longest = history.children.iter().filter_map(duration).max();
@@ -41,7 +40,7 @@ pub fn render(history: &events::History, now: SystemTime) -> String {
     for path in &history.unreadable {
         body.push_str(&format!("<p>Could not read {}.</p>\n", escape(path)));
     }
-    if history.children.is_empty() {
+    if history.children.is_empty() && history.unreadable.is_empty() {
         body.push_str("<p>No Child has finished yet.</p>\n");
     }
     let mut current: Option<Option<u64>> = None;
@@ -65,6 +64,7 @@ pub fn render(history: &events::History, now: SystemTime) -> String {
 
 fn row(child: &events::Child, longest: Option<u64>) -> String {
     let project = escape(&child.project);
+    let slot = ledger::palette_slot(&child.project);
     let work = match (child.issue.as_deref(), child.kind.as_deref()) {
         (Some(issue), Some(kind)) => format!(" #{} {}", escape(issue), escape(kind)),
         (Some(issue), None) => format!(" #{}", escape(issue)),
@@ -75,11 +75,10 @@ fn row(child: &events::Child, longest: Option<u64>) -> String {
         format!(" {}", events::pull_request_link(url))
     });
     format!(
-        "<li data-tone=\"{}\">{} <span data-colour=\"{}\"></span> {project}{work} \
+        "<li data-tone=\"{}\" data-colour=\"{slot}\">{} <span data-colour=\"{slot}\"></span> {project}{work} \
          <span data-outcome>{}</span> {}{pull_request}</li>\n",
         tone(child).name(),
         time(child),
-        ledger::palette_slot(&child.project),
         escape(outcome_text(child)),
         run_length(duration(child), longest)
     )
@@ -393,6 +392,19 @@ mod tests {
             .unwrap();
         assert!(note < page.find("<ul>").unwrap());
         assert!(page.contains("<li data-tone"));
+    }
+
+    #[test]
+    fn nothing_read_does_not_claim_that_nothing_finished() {
+        let page = render(
+            &events::History {
+                unreadable: vec!["/state/events".into()],
+                ..history(Vec::new())
+            },
+            at("2026-12-23T12:00:00Z"),
+        );
+        assert!(page.contains("Could not read /state/events."));
+        assert!(!page.contains("No Child has finished yet."));
     }
 
     #[test]

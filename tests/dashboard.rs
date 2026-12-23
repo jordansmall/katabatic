@@ -1002,7 +1002,9 @@ fn a_status_file_with_another_marker_is_shown_raw() {
     );
     assert!(!page.contains("<b>raw"), "{page}");
     assert!(!page.contains("<table>"), "{page}");
-    assert!(!page.contains("<section"), "{page}");
+    for label in ["Headline", "Slots", "Projects"] {
+        assert!(!has_section(&page, label), "{label} in {page}");
+    }
 }
 
 #[test]
@@ -3421,4 +3423,249 @@ fn a_leftover_card_peeks_at_its_events_childs_log() {
         section_text(&page, "Running"),
         "demo #17 busy started 10 minutes ago one two"
     );
+}
+
+/// A State root whose Events files hold `lines`, each in the day file of its `at`.
+fn root_with_event_lines(lines: &[String]) -> PathBuf {
+    let root = scratch("history");
+    fs::create_dir_all(root.join("events")).unwrap();
+    for line in lines {
+        let at = line.split("\"at\":\"").nth(1).unwrap();
+        let file = root.join("events").join(format!("{}.jsonl", &at[..10]));
+        let mut text = fs::read_to_string(&file).unwrap_or_default();
+        text.push_str(line);
+        text.push('\n');
+        fs::write(file, text).unwrap();
+    }
+    root
+}
+
+/// The Unix time `back` seconds before now.
+fn ago(back: u64) -> u64 {
+    seconds_now() - back
+}
+
+fn seconds_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn child_started_line(at: u64, project: &str, child: u32, kind: &str) -> String {
+    format!(
+        r#"{{"schema":1,"at":"{}","event":"child-started","project":"{project}","child":{child},"slot":1,"kind":"{kind}","childLog":"/logs/{project}-{child}.log"}}"#,
+        rfc3339_utc(at)
+    )
+}
+
+fn child_ended_line(at: u64, project: &str, child: u32, issue: u32, outcome: &str) -> String {
+    format!(
+        r#"{{"schema":1,"at":"{}","event":"child-ended","project":"{project}","child":{child},"issue":{issue},"outcome":"{outcome}","childLog":"/logs/{project}-{child}.log","passLogs":[]}}"#,
+        rfc3339_utc(at)
+    )
+}
+
+/// The `/` page of the Dashboard serving `root`.
+fn root_page_of_root(root: &PathBuf) -> String {
+    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_of(&response).to_string()
+}
+
+#[test]
+fn the_history_lists_children_by_when_they_ended_newest_first() {
+    let root = root_with_event_lines(&[
+        child_started_line(ago(600), "alpha", 1, "work"),
+        child_started_line(ago(300), "beta", 2, "work"),
+        child_ended_line(ago(200), "beta", 2, 22, "complete"),
+        child_ended_line(ago(100), "alpha", 1, 11, "complete"),
+    ]);
+    let page = root_page_of_root(&root);
+    let rows = pill_texts(&page, "History");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].contains("alpha #11 work"), "{rows:?}");
+    assert!(rows[1].contains("beta #22 work"), "{rows:?}");
+}
+
+#[test]
+fn the_history_shows_at_most_the_200_newest_children() {
+    let mut lines = Vec::new();
+    for child in 0..201u32 {
+        let back = 10_000 - u64::from(child) * 10;
+        lines.push(child_started_line(ago(back + 5), "demo", child, "work"));
+        lines.push(child_ended_line(
+            ago(back),
+            "demo",
+            child,
+            1000 + child,
+            "complete",
+        ));
+    }
+    let page = root_page_of_root(&root_with_event_lines(&lines));
+    let rows = pill_texts(&page, "History");
+    assert_eq!(rows.len(), 200, "{}", rows.len());
+    assert!(rows[0].contains("#1200 work"), "{}", rows[0]);
+    assert!(rows[199].contains("#1001 work"), "{}", rows[199]);
+    assert!(!page.contains("#1000 "), "the oldest is dropped");
+}
+
+#[test]
+fn the_history_leaves_out_children_that_never_started_and_ends_leftovers() {
+    let at = |back: u64| rfc3339_utc(ago(back));
+    let root = root_with_event_lines(&[
+        child_started_line(ago(900), "alpha", 1, "work"),
+        format!(
+            r#"{{"schema":1,"at":"{}","event":"leftover-child-gone","project":"alpha","child":1,"issue":5,"childLog":"/logs/alpha-1.log"}}"#,
+            at(300)
+        ),
+        format!(
+            r#"{{"schema":1,"at":"{}","event":"child-not-started","project":"beta","child":9,"issue":6}}"#,
+            at(200)
+        ),
+    ]);
+    let page = root_page_of_root(&root);
+    let rows = pill_texts(&page, "History");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("alpha #5 work"), "{rows:?}");
+    assert!(!page.contains("beta"), "{page}");
+}
+
+#[test]
+fn the_history_groups_rows_under_today_and_yesterday() {
+    let day = seconds_now() / 86_400;
+    let today_noon = day * 86_400 + 43_200;
+    let root = root_with_event_lines(&[
+        child_started_line(today_noon - 60, "alpha", 1, "work"),
+        child_ended_line(today_noon, "alpha", 1, 11, "complete"),
+        child_started_line(today_noon - 86_400 - 60, "beta", 2, "work"),
+        child_ended_line(today_noon - 86_400, "beta", 2, 22, "complete"),
+    ]);
+    let text = section_text(&root_page_of_root(&root), "History");
+    let position = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("no {needle} in {text}"))
+    };
+    // The server reads its own clock; if UTC midnight passed meanwhile, alpha's day is
+    // already Yesterday there.
+    if seconds_now() / 86_400 != day {
+        assert!(position("Yesterday") < position("alpha #11"), "{text}");
+        return;
+    }
+    assert!(position("Today") < position("alpha #11"), "{text}");
+    assert!(position("alpha #11") < position("Yesterday"), "{text}");
+    assert!(position("Yesterday") < position("beta #22"), "{text}");
+}
+
+#[test]
+fn the_history_links_an_http_pull_request_and_not_a_javascript_one() {
+    let ended = |child: u32, url: &str| {
+        format!(
+            r#"{{"schema":1,"at":"{}","event":"child-ended","project":"demo","child":{child},"outcome":"complete","prUrl":"{url}"}}"#,
+            rfc3339_utc(ago(10))
+        )
+    };
+    let root = root_with_event_lines(&[
+        child_started_line(ago(20), "demo", 1, "work"),
+        child_started_line(ago(20), "demo", 2, "work"),
+        ended(1, "https://example.test/pull/1"),
+        ended(2, "javascript:alert(1)"),
+    ]);
+    let page = root_page_of_root(&root);
+    let history = section_html(&page, "History");
+    assert!(
+        history.contains("<a href=\"https://example.test/pull/1\">"),
+        "{history}"
+    );
+    assert!(history.contains("javascript:alert(1)"), "{history}");
+    assert!(!history.contains("href=\"javascript"), "{history}");
+}
+
+#[test]
+fn an_unreadable_events_file_is_named_in_the_history_and_the_other_days_render() {
+    let root = root_with_event_lines(&[
+        child_started_line(ago(20), "demo", 1, "work"),
+        child_ended_line(ago(10), "demo", 1, 7, "complete"),
+    ]);
+    // A directory cannot be read as a file, whoever runs the test.
+    fs::create_dir(root.join("events").join("2020-01-01.jsonl")).unwrap();
+    let page = root_page_of_root(&root);
+    let text = section_text(&page, "History");
+    assert!(text.contains("Could not read"), "{text}");
+    assert!(text.contains("2020-01-01.jsonl"), "{text}");
+    assert_eq!(pill_texts(&page, "History").len(), 1, "{text}");
+}
+
+#[test]
+fn an_events_directory_that_cannot_be_listed_is_named_in_the_history() {
+    let root = scratch("history-unlistable");
+    // A file cannot be listed as a directory, whoever runs the test.
+    fs::write(root.join("events"), "").unwrap();
+    let text = section_text(&root_page_of_root(&root), "History");
+    assert!(text.contains("Could not read"), "{text}");
+}
+
+#[test]
+fn the_history_still_shows_when_the_status_file_cannot_be_shown() {
+    let unknown_marker = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/dashboard/unknown-marker/status.json"
+    );
+    for state in ["absent", "unreadable", "raw"] {
+        let root = root_with_event_lines(&[
+            child_started_line(ago(20), "demo", 1, "work"),
+            child_ended_line(ago(10), "demo", 1, 7, "complete"),
+        ]);
+        match state {
+            "unreadable" => fs::create_dir(root.join("status.json")).unwrap(),
+            "raw" => drop(fs::copy(unknown_marker, root.join("status.json")).unwrap()),
+            _ => {}
+        }
+        let page = root_page_of_root(&root);
+        let rows = pill_texts(&page, "History");
+        assert_eq!(rows.len(), 1, "{state}: {page}");
+        assert!(rows[0].contains("demo #7 work"), "{state}: {rows:?}");
+        assert!(!has_section(&page, "Headline"), "{state}: {page}");
+    }
+}
+
+#[test]
+fn the_history_follows_the_ledger_when_the_status_file_decodes() {
+    let root = root_with_event_lines(&[
+        child_started_line(ago(20), "demo", 1, "work"),
+        child_ended_line(ago(10), "demo", 1, 7, "complete"),
+    ]);
+    fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/status/status.json"
+        ),
+        root.join("status.json"),
+    )
+    .unwrap();
+    let page = root_page_of_root(&root);
+    assert!(has_section(&page, "Headline"), "{page}");
+    assert!(
+        page.find(&section_open("Projects")).unwrap()
+            < page.find(&section_open("History")).unwrap(),
+        "{page}"
+    );
+    assert_eq!(pill_texts(&page, "History").len(), 1, "{page}");
+}
+
+#[test]
+fn the_history_escapes_what_the_events_say() {
+    let root = root_with_event_lines(&[
+        child_started_line(ago(20), "<script>p</script>", 1, "<i>k</i>"),
+        child_ended_line(ago(10), "<script>p</script>", 1, 7, "<b>done</b>"),
+    ]);
+    let page = root_page_of_root(&root);
+    let history = section_html(&page, "History");
+    assert!(!history.contains("<script>"), "{history}");
+    assert!(!history.contains("<i>"), "{history}");
+    assert!(!history.contains("<b>"), "{history}");
+    let text = section_text(&page, "History");
+    assert!(text.contains("<script>p</script> #7 <i>k</i>"), "{text}");
+    assert!(text.contains("<b>done</b>"), "{text}");
 }

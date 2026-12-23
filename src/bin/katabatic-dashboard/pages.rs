@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime};
 use katabatic::events::parse_rfc3339;
 
 use crate::events;
+use crate::history;
 use crate::http::Response;
 use crate::ledger;
 use crate::logs;
@@ -44,13 +45,15 @@ fn child_page(state_root: &Path, path: &str) -> Option<Response> {
     Some(Response::html(200, page("Child", &body)))
 }
 
-/// The Ledger, with the status file's age in the header; when the file cannot be shown, only why.
+/// The Ledger, with the status file's age in the header, then History; when the status file
+/// cannot be shown, why replaces the Ledger and History still follows.
 fn root(state_root: &Path, query: &Query) -> Response {
     let theme = Theme::from_query(query);
     let switch = theme_switch(query, theme);
+    let now = SystemTime::now();
+    let history = history::render(&events::history(state_root), now);
     let html = match shown(status::read(state_root)) {
         Ok(status) => {
-            let now = SystemTime::now();
             let children = events::children(state_root);
             layout(
                 "Katabatic",
@@ -59,10 +62,15 @@ fn root(state_root: &Path, query: &Query) -> Response {
                     "<div>\n{}{switch}</div>\n",
                     age_paragraph(&age_line(&status, now))
                 ),
-                &ledger::render(&status, &children, now),
+                &format!("{}\n{history}", ledger::render(&status, &children, now)),
             )
         }
-        Err(explanation) => layout("Katabatic", theme, &switch, &explanation),
+        Err(explanation) => layout(
+            "Katabatic",
+            theme,
+            &switch,
+            &format!("{explanation}\n{history}"),
+        ),
     };
     Response::html(200, html)
 }
@@ -129,7 +137,7 @@ macro_rules! dark_tokens {
     () => {
         "\
     --bg: #14181d; --surface: #1c2229; --text: #e4e8ee; --muted: #8b96a5; --hairline: #2d3641;
-    --warning: #e0a050; --failure: #ef7b6c;
+    --warning: #e0a050; --failure: #ef7b6c; --success: #5fc08a;
     --project-0: #6aa3e8; --project-1: #4cc2b1; --project-2: #a493ea; --project-3: #e384bd;
     --project-4: #e49c55; --project-5: #86c75a; --project-6: #55b9dc; --project-7: #dd857b;
 "
@@ -143,7 +151,7 @@ const STYLE: &str = concat!(
 :root {
   color-scheme: light dark;
   --bg: #f6f7f9; --surface: #ffffff; --text: #1d232b; --muted: #6b7684; --hairline: #dde1e7;
-  --warning: #a8620a; --failure: #c0392b;
+  --warning: #a8620a; --failure: #c0392b; --success: #2a7d4f;
   --project-0: #3b78c4; --project-1: #2f9e8f; --project-2: #7a62c9; --project-3: #c2569a;
   --project-4: #c0762a; --project-5: #5a9a2e; --project-6: #2a93b8; --project-7: #b5534a;
 }
@@ -183,7 +191,8 @@ header > div { display: flex; gap: 1.25rem; align-items: baseline; }
 section[aria-label=\"Headline\"] p { margin: 0 0 3rem; font-size: 2.75rem; font-weight: 300;
   letter-spacing: -0.03em; line-height: 1.1; }
 section { margin-bottom: 2.5rem; }
-section[aria-label=\"Slots\"]::before, section[aria-label=\"Projects\"]::before {
+section[aria-label=\"Slots\"]::before, section[aria-label=\"Projects\"]::before,
+section[aria-label=\"History\"]::before {
   content: attr(aria-label); display: block; margin-bottom: 1rem; padding-bottom: 0.5rem;
   border-bottom: 1px solid var(--hairline); color: var(--muted); font-size: 0.75rem;
   letter-spacing: 0.1em; text-transform: uppercase; }
@@ -196,6 +205,18 @@ section[aria-label=\"Projects\"] li { padding: 0.5rem 0; border-bottom: 1px soli
 span[data-colour] { display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem;
   border-radius: 50%; background: var(--project); }
 span[data-tone] { margin-left: 0.5rem; font-size: 0.875rem; }
+section[aria-label=\"History\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
+  font-size: 0.875rem; font-weight: 400; }
+section[aria-label=\"History\"] ul { display: block; }
+section[aria-label=\"History\"] li { position: relative; padding: 0.5rem 0 0.625rem;
+  border-bottom: 1px solid var(--hairline); color: var(--text); }
+section[aria-label=\"History\"] time { margin-right: 0.5rem; color: var(--muted);
+  font-variant-numeric: tabular-nums; }
+section[aria-label=\"History\"] [data-outcome] { margin: 0 0.5rem; font-size: 0.875rem; }
+section[aria-label=\"History\"] [data-tone=\"success\"] [data-outcome] { color: var(--success); }
+section[aria-label=\"History\"] [data-tone=\"neutral\"] [data-outcome] { color: var(--muted); }
+section[aria-label=\"History\"] [data-tone=\"failure\"] [data-outcome] { color: var(--failure); }
+[data-bar] { position: absolute; left: 0; bottom: -1px; height: 2px; background: var(--project); }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text-align: left;
   vertical-align: top; }
