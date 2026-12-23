@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::ledger::palette_slot;
 use crate::pages::escape;
+use crate::query::Offset;
 
 pub const BUCKETS: usize = 48;
 pub const BUCKET_SECS: i64 = 1800;
@@ -134,22 +135,25 @@ pub fn build(
     }
 }
 
-/// `HH:MM` of a Unix time, in UTC.
-fn clock(secs: i64) -> String {
-    let of_day = secs.rem_euclid(86_400);
+/// `HH:MM` of a Unix time on the clock at the offset.
+fn clock(secs: i64, offset: Option<Offset>) -> String {
+    let of_day = (secs + offset.map_or(0, Offset::seconds)).rem_euclid(86_400);
     format!("{:02}:{:02}", of_day / 3_600, of_day % 3_600 / 60)
 }
 
-fn range(start: i64) -> String {
-    format!("{}–{} UTC", clock(start), clock(start + BUCKET_SECS))
+/// A bucket's time range; without an offset the clock is UTC and says so.
+fn range(start: i64, offset: Option<Offset>) -> String {
+    let suffix = if offset.is_some() { "" } else { " UTC" };
+    let (from, to) = (clock(start, offset), clock(start + BUCKET_SECS, offset));
+    format!("{from}–{to}{suffix}")
 }
 
 /// The Ledger's Last 24 hours section.
-pub fn render(usage: &Usage) -> String {
+pub fn render(usage: &Usage, offset: Option<Offset>) -> String {
     let summary = match &usage.summary {
         Some(summary) => format!(
             "Busiest half hour {}, {} busy Slots. Mean {} busy Slots.",
-            range(usage.buckets[summary.busiest].start),
+            range(usage.buckets[summary.busiest].start, offset),
             format_value(summary.total),
             format_value(summary.mean)
         ),
@@ -158,13 +162,13 @@ pub fn render(usage: &Usage) -> String {
     let bars: String = usage
         .buckets
         .iter()
-        .map(|bucket| bar(usage, bucket))
+        .map(|bucket| bar(usage, bucket, offset))
         .collect();
     format!("<section aria-label=\"Last 24 hours\"><p>{summary}</p>\n<ol>\n{bars}</ol></section>")
 }
 
-fn bar(usage: &Usage, bucket: &Bucket) -> String {
-    let range = range(bucket.start);
+fn bar(usage: &Usage, bucket: &Bucket, offset: Option<Offset>) -> String {
+    let range = range(bucket.start, offset);
     let Some(segments) = &bucket.segments else {
         return format!("<li data-no-data><span>{range}: no data</span></li>\n");
     };
@@ -331,6 +335,18 @@ mod tests {
         let shrunk = build(NOW, &children, Some(0), Some(1));
         assert_eq!(shrunk.height(2.0), 1.0);
         assert_eq!(shrunk.height(1.0), 0.5);
+    }
+
+    #[test]
+    fn labels_shift_to_the_offset_while_buckets_stay_on_utc_half_hours() {
+        // The last bucket is 20:00Z to 20:30Z.
+        let usage = build(NOW, &[], Some(0), None);
+        assert!(render(&usage, None).contains("20:00–20:30 UTC: 0.0 busy Slots"));
+        let east = render(&usage, Some(Offset::minutes(60)));
+        assert!(east.contains("21:00–21:30: 0.0 busy Slots"));
+        assert!(!east.contains("UTC"));
+        assert!(render(&usage, Some(Offset::minutes(-90))).contains("18:30–19:00: 0.0 busy Slots"));
+        assert!(render(&usage, Some(Offset::minutes(345))).contains("01:45–02:15: 0.0 busy Slots"));
     }
 
     #[test]

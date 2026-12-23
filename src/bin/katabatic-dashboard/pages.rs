@@ -72,7 +72,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                         &children,
                         now,
                         offset,
-                        &usage_section(state_root, Some(status.pool.size)),
+                        &usage_section(state_root, Some(status.pool.size), offset),
                     )
                 ),
             )
@@ -83,7 +83,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
             &switch,
             &format!(
                 "{explanation}{}\n{history}",
-                usage_section(state_root, None)
+                usage_section(state_root, None, offset)
             ),
         ),
     };
@@ -92,12 +92,15 @@ fn root(state_root: &Path, query: &Query) -> Response {
 
 /// The Last 24 hours section, worked out from the Events as of now; without a Pool size the bars
 /// are scaled to the busiest half hour.
-fn usage_section(state_root: &Path, pool_size: Option<u64>) -> String {
+fn usage_section(state_root: &Path, pool_size: Option<u64>, offset: Option<Offset>) -> String {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
     let spans = events::spans(state_root);
-    usage::render(&usage::build(now, &spans.children, spans.oldest, pool_size))
+    usage::render(
+        &usage::build(now, &spans.children, spans.oldest, pool_size),
+        offset,
+    )
 }
 
 /// A page body for the status file: `render` when it decodes, else why it cannot be shown.
