@@ -27,10 +27,11 @@ use crate::lock;
 use crate::old_roots;
 use crate::removal::Removal;
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
+use crate::runtime_check::{self, RuntimeChecked};
 use crate::schedule::{
     self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
-    ForeignClaim, ForeignClaimHistory, Handed, Kind, MODEL_ACCOUNT_CAUSE, ProjectConfig, Record,
-    StateDirectory, Timer,
+    ForeignClaim, ForeignClaimHistory, Handed, Kind, MODEL_ACCOUNT_CAUSE, ProjectConfig,
+    RUNTIME_CAUSE, Record, RuntimeCheckResult, StateDirectory, Timer,
 };
 use crate::secrets::FileProblem;
 use crate::status;
@@ -53,6 +54,10 @@ enum Input {
     BoxBuilt(BoxBuilt),
     /// `box_build::build` failed outright, so no report will ever come for the build.
     BoxBuildNotStarted(String),
+    /// A Runtime check ended.
+    RuntimeChecked(RuntimeChecked),
+    /// `runtime_check::check` failed outright, so no report will ever come for the check.
+    RuntimeCheckNotStarted(String),
     /// The program was asked to stop: one SIGTERM or SIGINT.
     Stop,
     /// The Applied-build link now names another build than it last did, the running one at the
@@ -124,6 +129,8 @@ struct Edge {
     nix_dir: PathBuf,
     box_build_time_limit: Duration,
     box_builds: Sender<BoxBuilt>,
+    runtime_check_time_limit: Duration,
+    runtime_checks: Sender<RuntimeChecked>,
     directories: Sender<(String, StateDirectory)>,
     /// A Child's messages name it by Project and Slot, the core's events by id.
     live: HashMap<(String, u32), Live>,
@@ -143,6 +150,9 @@ struct Edge {
     /// Box builds started and not yet reported. Each ends within its time limit, and the program
     /// does not leave while one runs: its launcher would outlive the program.
     box_builds_running: usize,
+    /// Runtime checks started and not yet reported. Each ends within its time limit, and the
+    /// program does not leave while one runs: its launcher would outlive the program.
+    runtime_checks_running: usize,
     /// Leftover Children handed to the core and not yet gone, by the core's id for each: record
     /// ids restart in every Katabatic, so two can share one. A replacement skips the settle that
     /// finds them again, so the new build would run its Children beside them uncounted. Each comes
@@ -355,11 +365,13 @@ pub fn run(
     let (readings, reading_rx) = mpsc::channel();
     let (sweeps, sweep_rx) = mpsc::channel();
     let (box_builds, box_build_rx) = mpsc::channel();
+    let (runtime_checks, runtime_check_rx) = mpsc::channel();
     let (directories, directory_rx) = mpsc::channel();
     forward(message_rx, &inputs, Input::Child);
     forward(reading_rx, &inputs, Input::Reading);
     forward(sweep_rx, &inputs, Input::Swept);
     forward(box_build_rx, &inputs, Input::BoxBuilt);
+    forward(runtime_check_rx, &inputs, Input::RuntimeChecked);
     forward(directory_rx, &inputs, |(project, directory)| {
         Input::Reading(Reading::StateDirectory { project, directory })
     });
@@ -406,6 +418,8 @@ pub fn run(
             .unwrap_or_default(),
         box_build_time_limit: settings.box_build_time_limit,
         box_builds,
+        runtime_check_time_limit: settings.runtime_check_time_limit,
+        runtime_checks,
         directories,
         live: HashMap::new(),
         held: HashMap::new(),
@@ -414,6 +428,7 @@ pub fn run(
         probes: 0,
         sweeps_running: 0,
         box_builds_running: 0,
+        runtime_checks_running: 0,
         leftovers: HashMap::new(),
         recorded: HashMap::new(),
         rooted: None,
@@ -581,6 +596,7 @@ pub fn run(
             && edge.probes == 0
             && edge.sweeps_running == 0
             && edge.box_builds_running == 0
+            && edge.runtime_checks_running == 0
         {
             break;
         }
@@ -949,6 +965,10 @@ impl Edge {
             }
             Input::BoxBuilt(built) => vec![self.box_built(built, at)],
             Input::BoxBuildNotStarted(project) => vec![self.box_build_not_started(project, at)],
+            Input::RuntimeChecked(checked) => vec![Self::runtime_checked(checked, at)],
+            Input::RuntimeCheckNotStarted(project) => {
+                vec![Self::runtime_check_not_started(project, at)]
+            }
         }
     }
 
@@ -1010,6 +1030,67 @@ impl Edge {
         }
     }
 
+    /// What the core is told of a Runtime check that ended; a failure carries its words as the
+    /// reason, which the core does not read.
+    fn runtime_checked(checked: RuntimeChecked, at: Duration) -> Event {
+        let result = match checked.result {
+            runtime_check::Outcome::Passed => RuntimeCheckResult::Passed,
+            runtime_check::Outcome::Failed { rows } => {
+                let words = rows
+                    .iter()
+                    .map(|row| {
+                        [row.output.as_str(), row.remedy.as_str()]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                RuntimeCheckResult::Failed {
+                    reason: if words.is_empty() {
+                        format!(
+                            "the check failed with no failing row; its output is in {}",
+                            absolute_text(&checked.output)
+                        )
+                    } else {
+                        words
+                    },
+                }
+            }
+            runtime_check::Outcome::TimedOut { time_limit } => RuntimeCheckResult::Failed {
+                reason: format!(
+                    "the check timed out after {}s; its output is in {}",
+                    time_limit.as_secs(),
+                    absolute_text(&checked.output)
+                ),
+            },
+            runtime_check::Outcome::NoResult => RuntimeCheckResult::Failed {
+                reason: format!(
+                    "the check gave no result; its output is in {}",
+                    absolute_text(&checked.output)
+                ),
+            },
+        };
+        Event::RuntimeChecked {
+            project: checked.project,
+            result,
+            at,
+        }
+    }
+
+    /// A check that never started counts as failed, with no output file to name.
+    fn runtime_check_not_started(project: String, at: Duration) -> Event {
+        Event::RuntimeChecked {
+            project,
+            result: RuntimeCheckResult::Failed {
+                reason: "the check could not be started".into(),
+            },
+            at,
+        }
+    }
+
     /// Whether `input` is a message of this build's probes, sweeps or timers for them, which the
     /// core must not hear once the program is waiting to replace itself.
     fn of_the_old_build(input: &Input) -> bool {
@@ -1046,6 +1127,7 @@ impl Edge {
             && self.probes == 0
             && self.sweeps_running == 0
             && self.box_builds_running == 0
+            && self.runtime_checks_running == 0
             && self.leftovers.is_empty();
         self.replacing.as_deref().filter(|_| ready)
     }
@@ -1145,6 +1227,12 @@ impl Edge {
         }
         if matches!(input, Input::BoxBuilt(_) | Input::BoxBuildNotStarted(_)) {
             self.box_builds_running = self.box_builds_running.saturating_sub(1);
+        }
+        if matches!(
+            input,
+            Input::RuntimeChecked(_) | Input::RuntimeCheckNotStarted(_)
+        ) {
+            self.runtime_checks_running = self.runtime_checks_running.saturating_sub(1);
         }
         if discard {
             // Heard of only to count it out: the build that asked is going.
@@ -1540,6 +1628,12 @@ impl Edge {
             }
             Input::BoxBuildNotStarted(project) => {
                 told.push(self.box_build_not_started(project, at));
+            }
+            Input::RuntimeChecked(checked) => {
+                told.push(Self::runtime_checked(checked, at));
+            }
+            Input::RuntimeCheckNotStarted(project) => {
+                told.push(Self::runtime_check_not_started(project, at));
             }
             // Stopping does not wait for a leftover; one that ends meanwhile is still no longer
             // there for the next start to find, and the core has nothing to start.
@@ -2000,8 +2094,7 @@ impl Edge {
                 Action::Probe { project } => self.probe(&project),
                 Action::BuildBox { project } => self.build_box(&project),
                 Action::Sweep { project } => self.sweep(&project),
-                // Nothing runs a Runtime check until the Runtimes and Boxes spec defines one.
-                Action::CheckRuntime { .. } => {}
+                Action::CheckRuntime { project } => self.check_runtime(&project),
                 Action::SetTimer { timer, at } => self.set_timer(timer, at),
             }
         }
@@ -2205,6 +2298,36 @@ impl Edge {
             let _ = self
                 .inputs
                 .send(Input::BoxBuildNotStarted(project.to_string()));
+        }
+    }
+
+    fn check_runtime(&mut self, project: &str) {
+        if self.replacing.is_some() {
+            return;
+        }
+        // Counted either way, so the decrement on the fed-back input balances.
+        self.runtime_checks_running += 1;
+        let started = self.projects.get(project).is_some_and(|launch_project| {
+            // No setting asks for the cgroup delegation check yet.
+            match runtime_check::check(
+                &self.host,
+                launch_project,
+                false,
+                self.runtime_check_time_limit,
+                self.runtime_checks.clone(),
+                self.directories.clone(),
+            ) {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("katabatic: cannot check the Runtime of {project}: {e}");
+                    false
+                }
+            }
+        });
+        if !started {
+            let _ = self
+                .inputs
+                .send(Input::RuntimeCheckNotStarted(project.to_string()));
         }
     }
 
@@ -2440,6 +2563,9 @@ impl Edge {
                     status.foreign_claim_hold?,
                 )),
                 BOX_CAUSE => Some(events::HeldCause::Box),
+                RUNTIME_CAUSE => Some(events::HeldCause::Runtime {
+                    reason: launcher_text(status.runtime_hold.as_deref()?),
+                }),
                 MODEL_ACCOUNT_CAUSE => Some(events::HeldCause::ModelAccount),
                 _ => None,
             })
@@ -2747,7 +2873,7 @@ fn foreign_claim_cause(claims: &[ForeignClaim], history: ForeignClaimHistory) ->
     }
 }
 
-/// The event a Hold record, foreign claim or Box, is reported as; `None` for any other record.
+/// The event a Hold record, foreign claim, Box or Runtime, is reported as; `None` for any other.
 fn hold_event(record: &Record) -> Option<events::Event> {
     Some(match record {
         Record::ForeignClaimHeld {
@@ -2771,6 +2897,18 @@ fn hold_event(record: &Record) -> Option<events::Event> {
         Record::BoxHeld { project } => events::Event::Held {
             project: project.clone(),
             cause: events::HeldCause::Box,
+        },
+        Record::RuntimeHeld { project, reason } => events::Event::Held {
+            project: project.clone(),
+            cause: events::HeldCause::Runtime {
+                reason: launcher_text(reason),
+            },
+        },
+        Record::RuntimeHoldEnded { project, reason } => events::Event::HoldEnded {
+            project: project.clone(),
+            cause: events::HoldEndedCause::Runtime {
+                reason: launcher_text(reason),
+            },
         },
         Record::BoxHoldEnded { project, output } => events::Event::HoldEnded {
             project: project.clone(),
@@ -3032,6 +3170,47 @@ fn note_name(note: NoteClass) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn failed_runtime_check(rows: Vec<runtime_check::FailingRow>) -> RuntimeChecked {
+        RuntimeChecked {
+            project: "api".into(),
+            output: PathBuf::from("/var/log/api/runtime-check.log"),
+            result: runtime_check::Outcome::Failed { rows },
+        }
+    }
+
+    fn runtime_check_reason(checked: RuntimeChecked) -> String {
+        match Edge::runtime_checked(checked, Duration::ZERO) {
+            Event::RuntimeChecked {
+                result: RuntimeCheckResult::Failed { reason },
+                ..
+            } => reason,
+            _ => panic!("expected a failed Runtime check"),
+        }
+    }
+
+    #[test]
+    fn a_failing_row_with_no_output_gives_its_remedy_alone() {
+        let row = runtime_check::FailingRow {
+            name: "cgroup".into(),
+            output: String::new(),
+            remedy: "enable delegation".into(),
+        };
+
+        let reason = runtime_check_reason(failed_runtime_check(vec![row]));
+
+        assert_eq!(reason, "enable delegation");
+    }
+
+    #[test]
+    fn a_failed_runtime_check_with_no_failing_row_names_its_output_file() {
+        let reason = runtime_check_reason(failed_runtime_check(vec![]));
+
+        assert_eq!(
+            reason,
+            "the check failed with no failing row; its output is in /var/log/api/runtime-check.log"
+        );
+    }
 
     #[test]
     fn a_stop_signal_is_unheard_until_the_edge_has_heard_it() {

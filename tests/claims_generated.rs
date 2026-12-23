@@ -9,7 +9,7 @@ use std::time::Duration;
 use katabatic::awake::Zone;
 use katabatic::schedule::{
     Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, FOREIGN_CLAIM_CAUSE,
-    ForeignClaim, InProgress, Kind, ProjectConfig, Record, Source, Timer,
+    ForeignClaim, InProgress, Kind, ProjectConfig, Record, RuntimeCheckResult, Source, Timer,
 };
 
 /// Two Projects share "s1", two share "s2", and one is alone on "s3".
@@ -363,7 +363,12 @@ impl Edge {
                 self.seq += 1;
                 self.timers.insert((at, self.seq), timer);
             }
-            Action::WriteEvent(_) | Action::CheckRuntime { .. } | Action::Sweep { .. } => {}
+            Action::CheckRuntime { project } => queue.push_back(Event::RuntimeChecked {
+                project,
+                result: RuntimeCheckResult::Passed,
+                at: self.now,
+            }),
+            Action::WriteEvent(_) | Action::Sweep { .. } => {}
         }
     }
 

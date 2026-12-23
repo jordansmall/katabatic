@@ -343,6 +343,8 @@ struct Build {
     probe_runs: Option<serde_json::Value>,
     /// The `build` verb's runs, in place of one that passes.
     build_runs: Option<serde_json::Value>,
+    /// The `doctor` verb's runs (the Runtime check), in place of one that passes.
+    doctor_runs: Option<serde_json::Value>,
     /// The Project has no launcher at all, so its Box build cannot be started.
     launcher_missing: bool,
     /// The check interval in seconds, in place of 303: the wait after a failed Box build.
@@ -485,6 +487,7 @@ impl Default for Build {
             probe: None,
             probe_runs: None,
             build_runs: None,
+            doctor_runs: None,
             launcher_missing: false,
             host_check_interval: None,
             dispatch: None,
@@ -700,6 +703,7 @@ impl Build {
             "runs": {
                 "demand": demand_runs,
                 "build": self.build_runs.as_ref().map_or_else(|| json!([{}]), at_root),
+                "doctor": self.doctor_runs.as_ref().map_or_else(|| json!([passing_check()]), at_root),
                 "research": [child],
                 "recover": [recover],
                 "dispatch": dispatch,
@@ -752,6 +756,7 @@ impl Build {
                 "runs": {
                     "demand": [second_probe],
                     "dispatch": [second_dispatch],
+                    "doctor": [passing_check()],
                 },
             });
             fs::write(
@@ -973,6 +978,19 @@ fn utc_tzif() -> Vec<u8> {
     out
 }
 
+/// What the stand-in's `doctor` run does for a Runtime check that passes.
+fn passing_check() -> serde_json::Value {
+    json!({ "STAND_IN_STDOUT": format!("{PASSING_CHECK}\n") })
+}
+
+/// What it does for one that fails on a single row.
+fn failing_check() -> serde_json::Value {
+    json!({ "STAND_IN_STDOUT": format!("{FAILING_CHECK}\n"), "STAND_IN_EXIT": "1" })
+}
+
+const PASSING_CHECK: &str = r#"{"v":1,"pass":true,"rows":[{"name":"runtime","outcome":"pass","output":"bwrap found","remedy":""}]}"#;
+const FAILING_CHECK: &str = r#"{"v":1,"pass":false,"rows":[{"name":"runtime","outcome":"fail","output":"bwrap not found on PATH","remedy":"install bubblewrap"}]}"#;
+
 fn count(log: &[String], prefix: &str) -> usize {
     log.iter().filter(|l| l.starts_with(prefix)).count()
 }
@@ -984,6 +1002,7 @@ fn started(log: &[String]) -> impl Iterator<Item = &str> {
             l.starts_with("start ")
                 && !l.starts_with("start demand")
                 && !l.starts_with("start build")
+                && !l.starts_with("start doctor")
         })
         .map(|l| l.rsplit_once(' ').unwrap().0)
 }
@@ -7528,25 +7547,25 @@ fn a_program_asked_to_stop_waits_for_a_box_build_still_running() {
 }
 
 #[test]
-fn a_box_build_that_cannot_be_started_is_reported_failed_and_starts_no_child() {
+fn a_runtime_check_that_cannot_be_started_holds_the_project_with_no_box_build_or_child() {
     let mut run = Build {
         work_demand: 1,
         launcher_missing: true,
         host_check_interval: Some(1),
         ..Build::default()
     }
-    .start("box-not-started");
+    .start("check-not-started");
 
-    let built = run.wait_for_event("box-built");
-    assert_eq!(built[0]["project"], "demo", "{built:?}");
-    assert_eq!(built[0]["result"], "failed", "{built:?}");
+    let held = run.wait_for_event_where("held", |e| e["cause"] == "runtime");
+    assert_eq!(held[0]["project"], "demo", "{held:?}");
     let stderr = run.stderr();
     assert!(
         stderr
             .lines()
-            .any(|l| l.starts_with("katabatic: cannot build the Box of demo: ")),
+            .any(|l| l.starts_with("katabatic: cannot check the Runtime of demo: ")),
         "{stderr:?}"
     );
+    assert!(run.events_named("box-built").is_empty());
     assert!(run.events_named("child-started").is_empty());
     assert!(run.events_named("hold-ended").is_empty());
 
@@ -8021,4 +8040,113 @@ fn a_project_whose_awake_window_is_closed_is_started_nothing_while_an_awake_one_
         run.log()
     );
     run.release();
+}
+
+/// The verbs of the stand-in starts in `log`, in order, the probes left out.
+fn verbs(log: &[String]) -> Vec<&str> {
+    log.iter()
+        .filter_map(|l| l.strip_prefix("start "))
+        .map(|l| l.split(' ').next().unwrap())
+        .filter(|verb| *verb != "demand")
+        .collect()
+}
+
+#[test]
+fn a_project_whose_runtime_check_fails_is_held_and_gets_no_build_or_child_while_the_other_is_built_and_started()
+ {
+    let mut run = Build {
+        pool: 4,
+        second_project: Some("other"),
+        doctor_runs: Some(json!([failing_check()])),
+        ..Build::default()
+    }
+    .start("runtime-held");
+
+    let held = run.wait_for_event_where("held", |e| e["cause"] == "runtime");
+    assert_eq!(held[0]["project"], "demo", "{held:?}");
+    let reason = held[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("bwrap not found on PATH"), "{reason}");
+    assert!(reason.contains("install bubblewrap"), "{reason}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log_of("other-log"), "start dispatch") < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the other Project did not start a Child: {:?}",
+            run.log_of("other-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let other_log = run.log_of("other-log");
+    assert_eq!(
+        &verbs(&other_log)[..3],
+        ["doctor", "build", "dispatch"],
+        "{other_log:?}"
+    );
+    // Past a probe interval, so a Held Project that still built or started would have by now.
+    thread::sleep(Duration::from_millis(2500));
+    let log = run.log();
+    assert_eq!(verbs(&log), ["doctor"], "{log:?}");
+
+    run.release();
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+}
+
+#[test]
+fn a_held_project_is_built_then_started_for_once_its_runtime_check_passes_at_the_next_interval() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        host_check_interval: Some(1),
+        doctor_runs: Some(json!([failing_check(), passing_check()])),
+        ..Build::default()
+    }
+    .start("runtime-passes-later");
+
+    let log = run.wait_for("a Child start", |log| started(log).next().is_some());
+    let verbs = verbs(&log);
+    let first_start = verbs.iter().position(|verb| *verb == "dispatch").unwrap();
+    assert_eq!(
+        verbs[..=first_start],
+        ["doctor", "doctor", "build", "dispatch"],
+        "{log:?}"
+    );
+
+    let held = run.events_named("held");
+    let runtime_held: Vec<&Value> = held.iter().filter(|e| e["cause"] == "runtime").collect();
+    assert_eq!(runtime_held.len(), 1, "{held:?}");
+    let ended = run.wait_for_event_where("hold-ended", |e| e["cause"] == "runtime");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["reason"], runtime_held[0]["reason"], "{ended:?}");
+
+    run.release();
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+}
+
+#[test]
+fn a_program_asked_to_stop_waits_for_a_runtime_check_still_running() {
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        doctor_runs: Some(json!([{
+            "STAND_IN_STDOUT": format!("{PASSING_CHECK}\n"),
+            "STAND_IN_STDOUT_WAIT_FOR": "@ROOT@/check-gate",
+        }])),
+        ..Build::default()
+    }
+    .start("check-in-flight");
+
+    run.wait_for("the check", |log| count(log, "start doctor") >= 1);
+    run.signal_program("TERM");
+    thread::sleep(Duration::from_millis(1500));
+    assert!(run.program.try_wait().unwrap().is_none(), "{:?}", run.log());
+
+    fs::write(run.root.join("check-gate"), "").unwrap();
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+    let log = run.log();
+    assert_eq!(started(&log).count(), 0, "{log:?}");
+    assert_eq!(count(&log, "start build"), 0, "{log:?}");
 }

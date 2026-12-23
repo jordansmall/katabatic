@@ -425,6 +425,10 @@ pub enum HeldCause {
         stamped_at: Option<String>,
     },
     Box,
+    /// `reason` is the failed Runtime check's own words.
+    Runtime {
+        reason: String,
+    },
     ModelAccount,
 }
 
@@ -435,6 +439,10 @@ pub enum HoldEndedCause {
     Credentials,
     ForeignClaim {
         issues: Vec<ClaimedIssue>,
+    },
+    /// `reason` is what the Hold said when it began.
+    Runtime {
+        reason: String,
     },
     /// `output` is the file of the build that passed.
     Box {
