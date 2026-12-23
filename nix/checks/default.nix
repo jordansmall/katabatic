@@ -2340,6 +2340,7 @@ let
       consumers ? { },
       poolSize ? 2,
       movedSpindrift ? false,
+      revision ? null,
     }:
     let
       flakeOf =
@@ -2358,7 +2359,7 @@ let
         // pkgs.lib.optionalAttrs (name == "demo") entry;
     in
     (fixtures.mkConfigurationFlake {
-      inherit system hostSettings;
+      inherit system hostSettings revision;
       katabatic =
         if movedSpindrift then
           self
@@ -2462,6 +2463,17 @@ let
         }
       ];
       hostSettings.timeZone = "Europe/London";
+    };
+    "host-settings.json" = {
+      hostSettings = {
+        extraVars = {
+          EXTRA_ONE = "1";
+          EXTRA_TWO = "2";
+        };
+        probe.baseInterval = 30;
+        secretsFile = "/srv/secrets/host.env";
+      };
+      revision = "fedcba9876543210fedcba9876543210fedcba98";
     };
   };
 
