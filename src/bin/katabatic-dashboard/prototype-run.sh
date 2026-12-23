@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PROTOTYPE: serve the Dashboard variants on http://127.0.0.1:8097/?variant=A (B, C, D).
+# PROTOTYPE: serve the Dashboard variants on http://127.0.0.1:8097/?variant=A (B to E).
 #   prototype-run.sh            a fake, live-fed State root (wiped and rewritten each run)
 #   prototype-run.sh --real     your own State root, read-only (~/.local/state/katabatic)
 set -euo pipefail

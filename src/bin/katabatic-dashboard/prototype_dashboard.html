@@ -1,9 +1,11 @@
 <!doctype html>
 <!--
-  PROTOTYPE, throwaway. Four variants of the Dashboard's `/` page, switchable via ?variant=A|B|C|D
-  (bottom bar or ← →): A Board, B Timeline, C Console, D (C's frame with A and B as tabs). Question: what should a Dashboard over
-  every Project look like: Slots and who holds them, what is checked next, and a live tail of
-  each Child's logs? Data: /prototype/state.json (polled) and /prototype/tail<log>?from=N.
+  PROTOTYPE, throwaway. Five variants of the Dashboard's `/` page, switchable via ?variant=A..E
+  (bottom bar or ← →): A Board, B Timeline, C Console, D (C's frame with A and B as tabs), E Control
+  Room (a monitor per Slot running its log live, a usage trace, a tape archive). Question: what
+  should a Dashboard over every Project look like: Slots and who holds them, what is checked next,
+  and a live tail of each Child's logs? Data: /prototype/state.json (polled) and
+  /prototype/tail<log>?from=N.
   Times marked "est." are guesses: the status file does not publish them.
 -->
 <html><head><meta charset="utf-8"><title>Katabatic (prototype)</title>
@@ -137,6 +139,79 @@ background:#fff;color:#000;border-radius:999px;padding:4px 6px;box-shadow:0 4px 
 .d-child{display:flex;flex-direction:column;height:100%;padding:.5rem 0 4rem}
 .d-home{display:block;padding:.45rem .7rem;font-size:13px;font-weight:600;color:var(--text);text-decoration:none;border-bottom:1px solid var(--border)}
 .d-home:hover{background:var(--panel)} .d-home.sel{background:#203049;box-shadow:inset 3px 0 var(--blue)}
+
+/* ===== E: Control Room ===== */
+.e{--ph:#c9f7d6;--dim:#5f8f78;--line:#16302a;display:grid;grid-template-rows:auto 1fr auto;height:100vh;overflow:hidden;
+background:radial-gradient(ellipse at 50% 0%,#0d1a14 0%,#05070a 60%);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ph)}
+.e-crt{position:fixed;inset:0;pointer-events:none;z-index:40;
+background:repeating-linear-gradient(0deg,#0000 0 2px,#0000002e 2px 3px),radial-gradient(ellipse at center,#0000 60%,#000a 100%)}
+.e-top{display:grid;grid-template-columns:auto 1fr;gap:1.6rem;padding:.7rem 1rem .3rem;border-bottom:1px solid var(--line)}
+.e-gauge{min-width:15rem}
+.e-big{line-height:1;text-shadow:0 0 14px #34d39988}
+.e-big b{font-size:3.4rem;color:#eafff0} .e-big span{font-size:1.6rem;color:var(--dim)}
+.e-lab,.e-trace-h,.e-arch-h{font-size:11px;letter-spacing:.25em;color:var(--dim)}
+.e-segs{display:flex;gap:4px;margin:.45rem 0 .35rem}
+.e-segs i{flex:1;height:14px;min-width:14px;border-radius:2px;background:#0f1a16;border:1px solid #1d3a31}
+.e-segs i.on{background:var(--c);border-color:var(--c);box-shadow:0 0 10px var(--c),inset 0 0 4px #fff8;animation:e-glow 2.4s ease-in-out infinite}
+@keyframes e-glow{50%{filter:brightness(1.35)}}
+.e-byp{display:flex;gap:.9rem;font-size:12px;flex-wrap:wrap} .e-byp b{color:#eafff0}
+.e-trace{display:flex;flex-direction:column;min-width:0}
+.e-trace-h,.e-arch-h{display:flex;gap:.6rem;align-items:center}
+.e-trace-h button,.e-arch-h button{background:none;border:1px solid #1d3a31;color:var(--c,var(--dim));font:inherit;font-size:11px;padding:0 6px;cursor:pointer;border-radius:3px;letter-spacing:0}
+.e-trace-h button.on,.e-arch-h button.on{color:#05070a;background:var(--c,#34d399);border-color:var(--c,#34d399)}
+.e-trace-stats{margin-left:auto;letter-spacing:0;font-size:12px;color:var(--ph)} .e-trace-stats b{color:#eafff0}
+#e-svg{width:100%;height:84px;margin-top:4px;background:#030806;border:1px solid var(--line);border-radius:4px;display:block}
+#e-svg .g{stroke:#1d3a31;stroke-dasharray:4 4}
+#e-svg .nd{fill:#ffffff07}
+.e-trace-ax{position:relative;height:14px;font-size:10.5px;color:var(--dim)}
+.e-trace-ax span{position:absolute;transform:translateX(-50%)} .e-trace-ax .now{transform:translateX(-100%);color:var(--amber)}
+.e-wall{display:grid;grid-auto-rows:1fr;gap:10px;padding:10px 1rem;min-height:0}
+.e-mon{position:relative;display:flex;flex-direction:column;min-height:0;background:#020504;border:2px solid #1a2620;border-radius:10px;
+box-shadow:inset 0 0 30px #000,0 0 0 4px #0a0f0d;overflow:hidden}
+.e-mon.on{border-color:color-mix(in srgb,var(--c) 55%,#1a2620);cursor:zoom-in;
+box-shadow:inset 0 0 30px #000,0 0 0 4px #0a0f0d,0 0 18px color-mix(in srgb,var(--c) 25%,transparent)}
+.e-mon.replay{cursor:pointer}
+.e-mon-h,.e-mon-f{display:flex;gap:.7rem;align-items:center;padding:4px 10px;font-size:12px;white-space:nowrap;overflow:hidden;z-index:2;position:relative}
+.e-mon-h{border-bottom:1px solid #ffffff0d}
+.e-mon-f{border-top:1px solid #ffffff0d;color:var(--dim)}
+.e-mon .sp{flex:1}
+.e-mon .ch{color:#05070a;background:var(--dim);padding:0 5px;border-radius:2px;font-weight:700}
+.e-mon.on .ch{background:var(--c)}
+.e-mon .pj{color:var(--c);font-weight:700;text-shadow:0 0 8px var(--c)}
+.e-mon .rec{color:var(--red);animation:e-blink 1s steps(1) infinite} @keyframes e-blink{50%{opacity:0}}
+.e-mon .tc{color:#eafff0;font-variant-numeric:tabular-nums}
+.e-mon-b{position:relative;flex:1;min-height:0;overflow:auto;padding:4px 10px;font-size:11.5px;line-height:1.45;white-space:pre-wrap;
+word-break:break-word;text-shadow:0 0 4px #34d39955;scrollbar-width:none}
+.e-mon-b .tool{color:var(--cyan)} .e-mon-b .res{color:var(--dim)} .e-mon-b .sys{color:var(--violet)} .e-mon-b .think{color:#3b4a44} .e-mon-b .msg{color:var(--amber)}
+.e-mon.on .e-mon-b>div:last-child::after{content:"█";animation:e-blink 1s steps(1) infinite;margin-left:2px;color:var(--c)}
+.e-static{position:absolute;inset:0;opacity:.22;animation:e-noise .2s steps(3) infinite;
+background-image:repeating-radial-gradient(circle at 17% 32%,#fff 0 1px,transparent 1px 3px),repeating-radial-gradient(circle at 73% 61%,#ccc 0 1px,transparent 1px 2px);
+background-size:7px 5px,5px 7px}
+@keyframes e-noise{0%{background-position:0 0,0 0}33%{background-position:-3px 2px,2px -3px}66%{background-position:2px -1px,-2px 2px}}
+.e-roll{position:absolute;left:0;right:0;height:30%;background:linear-gradient(#fff0,#ffffff12,#fff0);animation:e-roll 3.5s linear infinite}
+@keyframes e-roll{from{top:-30%}to{top:100%}}
+.e-nosig{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:1.5rem;letter-spacing:.3em;color:#eafff0;text-shadow:0 0 10px #fff6}
+.e-nosig small{font-size:11px;letter-spacing:.1em;color:var(--dim);margin-top:.4rem}
+.e-arch{border-top:1px solid var(--line);padding:.4rem 1rem 3.8rem;min-width:0}
+.e-arch-h{margin-bottom:.35rem}
+.e-tapes{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;scrollbar-width:thin;scrollbar-color:#1d3a31 transparent}
+.e-day{flex:0 0 auto;writing-mode:vertical-rl;transform:rotate(180deg);font-size:10.5px;letter-spacing:.2em;color:var(--dim);border-right:1px dashed #1d3a31;padding:0 3px;text-align:center}
+.e-tape{flex:0 0 12rem;display:grid;grid-template-columns:auto 1fr;gap:2px 8px;padding:6px 8px;background:linear-gradient(#1a1d22,#111317);
+border:1px solid #2a2f38;border-top:4px solid var(--c);border-radius:6px;color:inherit;text-decoration:none;font-size:11.5px;position:relative}
+.e-tape:hover,.e-tape.sel{border-color:var(--c);box-shadow:0 0 12px color-mix(in srgb,var(--c) 40%,transparent)}
+.e-reels{grid-row:1/4;display:flex;gap:4px;align-items:center;background:#0a0b0d;border-radius:12px;padding:4px 6px}
+.e-reels i{width:16px;height:16px;border-radius:50%;border:3px dotted #8892a6;display:block}
+.e-tape:hover .e-reels i,.e-tape.sel .e-reels i{animation:e-spin 1.2s linear infinite;border-color:var(--c)} @keyframes e-spin{to{transform:rotate(360deg)}}
+.e-lbl b{color:#eafff0} .e-pj{color:var(--c)}
+.e-stamp{grid-column:2;justify-self:start;font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;border:1px solid currentColor;padding:0 4px;border-radius:2px;transform:rotate(-3deg)}
+.e-meta{grid-column:2;color:var(--dim)}
+.e-ov{position:fixed;inset:0;z-index:60;background:#000c;backdrop-filter:blur(3px);display:flex;padding:3vh 3vw 4.5rem}
+.e-ov-in{flex:1;display:flex;flex-direction:column;background:#0b0f0d;border:2px solid #1d3a31;border-radius:12px;padding:.7rem .9rem;min-height:0;box-shadow:0 0 40px #000}
+.e-ov-in header{display:flex;gap:1.1rem;align-items:baseline;flex-wrap:wrap;font:13px system-ui,sans-serif;margin-bottom:.5rem;color:var(--text)}
+.e-ov-in header b{color:var(--muted);font-weight:normal;margin-right:.3em}
+.e-ov-t{font:700 1.1rem ui-monospace,monospace;letter-spacing:.05em}
+.e-ov-in .x{margin-left:auto;background:none;border:0;color:var(--text);font-size:22px;cursor:pointer}
+.e-ovp{flex:1;min-height:0}
 </style></head>
 <body>
 <div id="app"></div>
@@ -504,8 +579,98 @@ const D={name:"Console + Board + Timeline",tab:new URLSearchParams(location.sear
   else{$("#c-head").innerHTML=`<span class="big" style="color:${kid.colour}">${esc(kid.project)} ${issue(kid.issue)}</span>`+kidFacts(kid);pane($("#c-pane"),kid)}
  }};
 
+// ===================== E: Control Room =====================
+// Every Slot is a monitor running its Child's log live; idle Slots show static. Above: the pool
+// as a meter and a stacked usage trace. Below: every finished Child as a tape you can replay.
+const tc=s=>{s=Math.max(0,Math.floor(s));const p=n=>String(n).padStart(2,"0");return`${p(Math.floor(s/3600))}:${p(Math.floor(s/60)%60)}:${p(s%60)}`};
+const outcomeOf=k=>k.ended?(k.ended.outcome||k.ended.reason||k.ended.exit):"lost";
+const E={name:"Control Room",filter:null,hours:12,mons:{},
+ mount(root){root.innerHTML=`<div class="e"><div class="e-crt"></div>
+  <header class="e-top"><div class="e-gauge" id="e-gauge"></div>
+   <div class="e-trace"><div class="e-trace-h"><span>SLOT USAGE</span><span id="e-hrs"></span><span class="e-trace-stats" id="e-stats"></span></div>
+   <svg id="e-svg" preserveAspectRatio="none"></svg><div class="e-trace-ax" id="e-ax"></div></div></header>
+  <main class="e-wall" id="e-wall"></main>
+  <footer class="e-arch"><div class="e-arch-h"><span>TAPE ARCHIVE</span><span id="e-filt"></span></div><div class="e-tapes" id="e-tapes"></div></footer>
+  <div class="e-ov" id="e-ov" hidden><div class="e-ov-in"><header id="e-ovh"></header><div class="e-ovp" id="e-ovp"></div></div></div></div>`;
+  E.mons={};
+  $("#e-hrs").onclick=e=>{const h=+e.target.dataset.h;if(h){E.hours=h;E.update(M)}};
+  $("#e-filt").onclick=e=>{const b=e.target.closest("button");if(!b)return;const p=b.dataset.p||null;E.filter=p===E.filter?null:p;E.update(M)};
+  $("#e-ov").onclick=e=>{if(e.target.id==="e-ov")location.hash=""};
+  $("#e-tapes").addEventListener("wheel",e=>{if(Math.abs(e.deltaY)>Math.abs(e.deltaX)){e.currentTarget.scrollLeft+=e.deltaY;e.preventDefault()}},{passive:false});
+  E.key=e=>{if(e.key==="Escape"&&selected())location.hash=""};
+  document.addEventListener("keydown",E.key);
+  E.clock=setInterval(()=>document.querySelectorAll("#app [data-since]").forEach(el=>el.textContent=tc(NOW()-+el.dataset.since)),1000)},
+ unmount(){document.removeEventListener("keydown",E.key);clearInterval(E.clock);Object.values(E.mons).forEach(m=>m.tail&&m.tail.stop());E.mons={}},
+ update(M){
+  const now=NOW(),size=(M.st.pool||{}).size??M.slots.length,sel=selected();
+  // ---- gauge
+  const byP={};M.slots.forEach(s=>{if(s.state==="busy")byP[s.project]=(byP[s.project]||0)+1});
+  $("#e-gauge").innerHTML=`<div class="e-big"><b>${M.busy}</b><span>/${size}</span></div><div class="e-lab">SLOTS LIVE</div>
+   <div class="e-segs">${M.slots.map(s=>`<i class="${s.state==="busy"?"on":""}" style="--c:${M.colour[s.project]||"#333"}" title="Slot ${s.slot}${s.state==="busy"?": "+esc(s.project):" idle"}"></i>`).join("")}</div>
+   <div class="e-byp">${M.projects.map(p=>`<span style="color:${p.colour}">${esc(p.name)} <b>${byP[p.name]||0}</b></span>`).join("")}</div>`;
+  // ---- usage trace: busy Slots per Project, sampled across the window, stacked
+  const span=E.hours*3600,start=now-span,N=300,W=1000,order=M.projects.map(p=>p.name);
+  const series=order.map(()=>new Array(N).fill(0)),at=i=>start+i*span/(N-1);
+  for(const k of M.kids){const pi=order.indexOf(k.project),b=k.endAt??now;if(pi<0||b<start)continue;
+   for(let i=Math.max(0,Math.floor((k.started-start)/span*(N-1)));i<N&&at(i)<=b;i++)if(at(i)>=k.started)series[pi][i]++}
+  const top=Math.max(size,1),X=i=>(i/(N-1)*W).toFixed(1),Y=v=>(100-v/top*96).toFixed(1);
+  let cum=new Array(N).fill(0),paths="";
+  order.forEach((p,pi)=>{const lo=cum;cum=cum.map((v,i)=>v+series[pi][i]);if(!series[pi].some(Boolean))return;
+   let d="M"+X(0)+","+Y(cum[0]);for(let i=1;i<N;i++)d+="L"+X(i)+","+Y(cum[i]);for(let i=N-1;i>=0;i--)d+="L"+X(i)+","+Y(lo[i]);
+   paths+=`<path d="${d}Z" fill="${M.colour[p]}" fill-opacity=".5" stroke="${M.colour[p]}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`});
+  let grid="";for(let v=1;v<top;v++)grid+=`<line x1="0" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" class="g" vector-effect="non-scaling-stroke"/>`;
+  const oldest=M.events.length?M.events[M.events.length-1].t:now,from=Math.max(start,oldest);
+  const nd=oldest>start?`<rect class="nd" x="0" y="0" width="${((oldest-start)/span*W).toFixed(1)}" height="100"/>`:"";
+  const svg=$("#e-svg");svg.setAttribute("viewBox",`0 0 ${W} 100`);svg.innerHTML=nd+grid+paths;
+  const seen=cum.filter((_,i)=>at(i)>=from),peak=Math.max(0,...seen),mean=seen.length?seen.reduce((a,b)=>a+b,0)/seen.length:0;
+  $("#e-stats").innerHTML=`now <b>${M.busy}</b> · peak <b>${peak}</b> · mean <b>${mean.toFixed(1)}</b>${oldest>start?` · <span style="color:var(--dim)">loaded from ${esc(clock(oldest))}</span>`:""}`;
+  $("#e-hrs").innerHTML=[1,3,12,24].map(h=>`<button data-h="${h}" class="${h===E.hours?"on":""}">${h}h</button>`).join(" ");
+  const step=E.hours<=1?600:E.hours<=3?1800:E.hours<=12?7200:14400;let ax="";
+  for(let a=Math.ceil(start/step)*step;a<now-step/3;a+=step)ax+=`<span style="left:${(a-start)/span*100}%">${new Date(a*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</span>`;
+  $("#e-ax").innerHTML=ax+`<span class="now" style="left:100%">now</span>`;
+  // ---- monitor wall
+  const wall=$("#e-wall"),n=M.slots.length;
+  wall.style.gridTemplateColumns=`repeat(${n<=1?1:n<=4?2:n<=9?3:4},minmax(0,1fr))`;
+  if(wall.childElementCount!==n){Object.values(E.mons).forEach(m=>m.tail&&m.tail.stop());E.mons={};wall.innerHTML="";
+   for(const s of M.slots){const el=document.createElement("div");el.className="e-mon";el.innerHTML=`<div class="e-mon-h"></div><div class="e-mon-b"></div><div class="e-mon-f"></div>`;wall.appendChild(el);E.mons[s.slot]={el}}}
+  for(const s of M.slots){const m=E.mons[s.slot];if(!m)continue;
+   const el=m.el,k=s.kid,h=$(".e-mon-h",el),b=$(".e-mon-b",el),f=$(".e-mon-f",el),state=k?"kid":s.state==="busy"?"busy":"idle";
+   if(state!=="kid"||m.key!==k.key){m.tail&&m.tail.stop();m.tail=null;if(state!=="kid")m.key=null}
+   if(state==="kid"){
+    if(m.key!==k.key){m.key=k.key;m.stat="";b.innerHTML="";const path=k.childLog||(k.boxes.length?k.boxes[k.boxes.length-1].log:null);
+     if(path)m.tail=new Tail(b,path,x=>{m.stat=x;const e=$(".stat",el);if(e)e.textContent=x});else b.innerHTML='<div class="msg">no log named yet</div>'}
+    el.className="e-mon on";el.style.setProperty("--c",k.colour);el.title="open every log of this Child";
+    el.onclick=()=>location.hash=hashKid(k.key);
+    const box=k.boxes[k.boxes.length-1];
+    h.innerHTML=`<span class="ch">CH${s.slot}</span><span class="pj">${esc(k.project)}</span><span>${issue(k.issue,k)}</span><span style="color:var(--dim)">${esc(k.kind)}</span><span class="sp"></span><span class="rec">● REC</span><span class="tc" data-since="${k.started}">${tc(now-k.started)}</span>`;
+    f.innerHTML=`<span class="ph-${esc(k.phase)}">${esc(k.phase)}</span>${box?`<span>${esc(box.phase)} Box · ${dur(now-box.at)}</span>`:""}${k.waiting?`<span class="ph-waiting">waiting out a limit · resets ${esc(until(t(k.waiting.reset)))}</span>`:""}${M.turn&&M.turn.child===k.child?'<span class="ph-claiming">holds the starting turn</span>':""}<span class="sp"></span><span class="stat">${esc(m.stat||"")}</span>`;
+   }else{
+    const last=M.kids.find(x=>x.slot===s.slot&&!x.live);
+    if(m.state!==state)b.innerHTML=`<div class="e-static"></div><div class="e-roll"></div><div class="e-nosig">${state==="busy"?"ACQUIRING":"NO SIGNAL"}<small></small></div>`;
+    $(".e-nosig small",b).textContent=state==="busy"?`${s.project} Child ${s.child}`:`Slot ${s.slot} idle`;
+    el.className="e-mon"+(last?" replay":"");el.style.removeProperty("--c");el.title=last?"replay the last tape from this Slot":"";
+    el.onclick=last?()=>location.hash=hashKid(last.key):null;
+    h.innerHTML=`<span class="ch">CH${s.slot}</span><span style="color:var(--dim)">${state==="busy"?esc(s.project):"idle"}</span><span class="sp"></span><span style="color:var(--dim)">○ STBY</span>`;
+    f.innerHTML=last?`<span>last: <span style="color:${last.colour}">${esc(last.project)}</span> ${issue(last.issue,last)} <span class="ph-${esc(outcomeOf(last))}">${esc(outcomeOf(last))}</span> · ${esc(ago(last.endAt))}</span><span class="sp"></span><span>▶ replay</span>`:"<span>no tape yet</span>";
+   }
+   m.state=state}
+  // ---- tape archive
+  const done=M.kids.filter(k=>!k.live);
+  $("#e-filt").innerHTML=`<button data-p="" class="${!E.filter?"on":""}">all ${done.length}</button> `+M.projects.map(p=>`<button data-p="${esc(p.name)}" class="${E.filter===p.name?"on":""}" style="--c:${p.colour}">${esc(p.name)} ${done.filter(k=>k.project===p.name).length}</button>`).join(" ");
+  let day="";
+  $("#e-tapes").innerHTML=done.filter(k=>!E.filter||k.project===E.filter).slice(0,150).map(k=>{
+   const out=outcomeOf(k),d=new Date(k.started*1000).toLocaleDateString([],{weekday:"short",day:"numeric",month:"short"}),div=d!==day?`<div class="e-day">${esc(d)}</div>`:"";day=d;
+   return div+`<a class="e-tape${sel===k.key?" sel":""}" href="${hashKid(k.key)}" style="--c:${k.colour}" title="${esc(`${k.project} ${k.issue?"#"+k.issue:""} · Slot ${k.slot} · started ${clock(k.started)}`)}">
+    <div class="e-reels"><i></i><i></i></div><div class="e-lbl"><b>${k.issue?"#"+esc(k.issue):"no claim"}</b> <span style="color:var(--dim)">${esc(k.kind)}</span><div class="e-pj">${esc(k.project)}</div></div>
+    <div class="e-stamp ph-${esc(out)}">${esc(out)}</div><div class="e-meta">${dur((k.endAt??k.started)-k.started)} · ${esc(ago(k.endAt))}</div></a>`}).join("")||'<span style="color:var(--dim)">no tapes yet</span>';
+  // ---- fullscreen logs for the selected Child
+  const kid=sel&&kidByKey(sel),ov=$("#e-ov");ov.hidden=!kid;
+  if(kid){$("#e-ovh").innerHTML=`<span class="e-ov-t" style="color:${kid.colour}">${kid.live?"● LIVE":"▶ REPLAY"} · ${esc(kid.project)} ${issue(kid.issue,kid)}</span>${kidFacts(kid)}<button class="x" onclick="location.hash=''" title="Esc">×</button>`;pane($("#e-ovp"),kid)}
+  else unpane($("#e-ovp"));
+ }};
+
 // ---------- wiring: poll, switch ----------
-const VARIANTS={A,B,C,D},KEYS=Object.keys(VARIANTS);
+const VARIANTS={A,B,C,D,E},KEYS=Object.keys(VARIANTS);
 let cur=null;
 function setVariant(v){
   if(!VARIANTS[v])v="A";
