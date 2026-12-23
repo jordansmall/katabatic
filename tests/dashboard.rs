@@ -608,6 +608,141 @@ fn the_ledger_escapes_what_the_status_file_says() {
     }
 }
 
+/// The root page for a status document with these Projects and one free Slot.
+fn projects_page_of(projects: serde_json::Value) -> String {
+    let mut document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    document["projects"] = projects;
+    root_page_of(&document)
+}
+
+#[test]
+fn a_quiet_project_says_running_has_demand_or_idle() {
+    let page = projects_page_of(serde_json::json!([
+        {"name": "busy", "running": 3, "demand": {"work": {"count": 2}}},
+        {"name": "asked", "running": 0, "demand": {"work": {"count": 0}, "research": {"count": 4}}},
+        {"name": "unasked", "enabled": null, "demand": {"work": {"count": null}}},
+        {"name": "quiet"},
+    ]));
+    assert_eq!(
+        pill_texts(&page, "Projects"),
+        [
+            "busy running 3",
+            "asked has Demand",
+            "unasked idle",
+            "quiet idle"
+        ]
+    );
+}
+
+/// Each Project also meets every condition below its own word, so the order is proven.
+#[test]
+fn a_project_says_the_first_word_that_holds() {
+    let conditions = [
+        ("held", serde_json::json!([{"cause": "manual"}])),
+        ("backingOff", serde_json::json!({"failures": 2})),
+        ("probeFailed", serde_json::json!(true)),
+        ("running", serde_json::json!(3)),
+        ("demand", serde_json::json!({"work": {"count": 5}})),
+    ];
+    let project = |name: &str, from: usize| {
+        let mut project = serde_json::json!({"name": name});
+        for (key, value) in &conditions[from..] {
+            project[*key] = value.clone();
+        }
+        project
+    };
+    let mut disabled = project("a", 0);
+    disabled["enabled"] = serde_json::json!(false);
+    disabled["asleep"] = serde_json::json!(true);
+    let mut asleep = project("b", 0);
+    asleep["asleep"] = serde_json::json!(true);
+    let page = projects_page_of(serde_json::json!([
+        disabled,
+        asleep,
+        project("c", 0),
+        project("d", 1),
+        project("e", 2),
+        project("f", 3),
+        project("g", 4),
+        project("h", 5),
+    ]));
+    assert_eq!(
+        pill_texts(&page, "Projects"),
+        [
+            "a disabled",
+            "b asleep",
+            "c Held",
+            "d Backing off",
+            "e probe failing",
+            "f running 3",
+            "g has Demand",
+            "h idle"
+        ]
+    );
+}
+
+/// The first colour hook in each `<li>` of the named section, as the opaque attribute value.
+/// The one exception to asserting on visible text: a colour has no text to read.
+fn colours_of(page: &str, label: &str) -> Vec<Option<String>> {
+    section_html(page, label)
+        .split("<li")
+        .skip(1)
+        .map(|item| {
+            let item = item.split("</li>").next().unwrap();
+            let value = item.split_once("data-colour=\"")?.1;
+            Some(value.split('"').next().unwrap().to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn a_projects_colour_stays_the_same_when_another_project_is_added() {
+    let render = |names: &[&str]| {
+        let mut document = status_document(
+            2,
+            &[("busy", Some("demo"), Some(1)), ("idle", None, None)],
+            serde_json::json!([{"child": 1, "project": "demo", "slot": 0, "kind": "work"}]),
+            serde_json::json!([]),
+        );
+        document["projects"] = names
+            .iter()
+            .map(|n| serde_json::json!({"name": n}))
+            .collect();
+        root_page_of(&document)
+    };
+    let colour_of_demo = |page: &str, label: &str, at: usize| {
+        colours_of(page, label)[at]
+            .clone()
+            .unwrap_or_else(|| panic!("no colour on the {label} entry: {page}"))
+    };
+    let before = render(&["demo", "other"]);
+    let after = render(&["extra", "demo", "other", "more", "again"]);
+
+    let line = colour_of_demo(&before, "Projects", 0);
+    assert_eq!(colour_of_demo(&after, "Projects", 1), line);
+    assert_eq!(colour_of_demo(&before, "Slots", 0), line);
+    assert_eq!(colour_of_demo(&after, "Slots", 0), line);
+    assert_eq!(colours_of(&before, "Slots")[1], None);
+
+    let all = colours_of(&after, "Projects");
+    assert!(
+        all.iter().any(|colour| colour.as_deref() != Some(&line)),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn the_project_line_escapes_project_names() {
+    let page = projects_page_of(serde_json::json!([{"name": "<b>demo&"}]));
+    assert_eq!(pill_texts(&page, "Projects"), ["<b>demo& idle"]);
+    assert!(!page.contains("<b>demo"), "{page}");
+}
+
 fn assert_renders_headline_and_slots(status: &std::path::Path) {
     let page = root_page_for(status);
     let document: serde_json::Value =
