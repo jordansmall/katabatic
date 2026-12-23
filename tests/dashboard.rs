@@ -3991,3 +3991,27 @@ fn project_names_in_the_last_24_hours_are_escaped() {
         "{page}"
     );
 }
+
+#[test]
+fn the_header_says_times_are_utc_unless_tz_is_usable() {
+    let says_utc = |page: &str| visible_text(page).contains("Times are in UTC.");
+    assert!(says_utc(&ledger_page_at("/")));
+    assert!(!says_utc(&ledger_page_at("/?tz=60")));
+    assert!(!says_utc(&ledger_page_at("/?tz=-300&theme=dark")));
+    for path in ["/?tz=abc", "/?tz=", "/?tz=+60", "/?tz=841", "/?tz=-721"] {
+        assert!(says_utc(&ledger_page_at(path)), "{path}");
+    }
+}
+
+#[test]
+fn the_explanation_page_header_also_says_times_are_utc_unless_tz_is_usable() {
+    let root = scratch("tz-explanation");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let says_utc = |path: &str| {
+        let response = dashboard.get(path);
+        visible_text(body_of(&response)).contains("Times are in UTC.")
+    };
+    assert!(says_utc("/"));
+    assert!(says_utc("/?tz=abc"));
+    assert!(!says_utc("/?tz=60"));
+}

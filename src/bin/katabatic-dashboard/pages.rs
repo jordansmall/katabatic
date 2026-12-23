@@ -8,7 +8,7 @@ use crate::history;
 use crate::http::Response;
 use crate::ledger;
 use crate::logs;
-use crate::query::{Query, Theme};
+use crate::query::{Offset, Query, Theme};
 use crate::status::{self, Project, Reading, Status};
 use crate::usage;
 
@@ -51,7 +51,8 @@ fn child_page(state_root: &Path, path: &str) -> Option<Response> {
 /// and History still following.
 fn root(state_root: &Path, query: &Query) -> Response {
     let theme = Theme::from_query(query);
-    let switch = theme_switch(query, theme);
+    let offset = Offset::from_query(query);
+    let switch = format!("{}{}", theme_switch(query, theme), utc_note(offset));
     let now = SystemTime::now();
     let history = history::render(&events::history(state_root), now);
     let html = match shown(status::read(state_root)) {
@@ -271,6 +272,14 @@ fn page(title: &str, body: &str) -> String {
 /// `age` is already escaped text.
 fn age_paragraph(age: &str) -> String {
     format!("<p aria-label=\"Status age\">{age}</p>\n")
+}
+
+/// The header's note that clock times are UTC; absent when the query carries a usable `tz`.
+fn utc_note(offset: Option<Offset>) -> &'static str {
+    match offset {
+        Some(_) => "",
+        None => "<p aria-label=\"Time zone\">Times are in UTC.</p>\n",
+    }
 }
 
 /// A plain link to the next theme step.
