@@ -191,10 +191,6 @@ pub(crate) struct Child {
     pub(crate) child: String,
     /// The `at` of its `child-started`.
     pub(crate) started: Option<String>,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read once History renders (#329)")
-    )]
     pub(crate) kind: Option<String>,
     pub(crate) slot: Option<String>,
     pub(crate) ended: bool,
@@ -311,29 +307,17 @@ fn children_of(events: Vec<Fields>) -> Vec<Child> {
 }
 
 /// How many Children History shows. Distinct from `LIMIT`, which counts Events lines.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read once History renders (#329)")
-)]
 const HISTORY_LIMIT: usize = 200;
 
 /// The Children that have ended, newest ended first, and the Events paths that could not be
 /// read, which may have held more. Children that ended at the same moment keep start order,
 /// oldest start first. One whose `ended_at` is not a timestamp (a hand-edited file) comes
 /// after every one that is, so it cannot split a day's group.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read once History renders (#329)")
-)]
 pub struct History {
     pub children: Vec<Child>,
     pub unreadable: Vec<String>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read once History renders (#329)")
-)]
 pub fn history(state_root: &Path) -> History {
     let (events, unreadable) = read_events(state_root);
     let mut children: Vec<Child> = children_of(events)
