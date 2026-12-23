@@ -1,3 +1,4 @@
+pub mod awake;
 pub mod box_build;
 pub mod child;
 pub mod child_record;
