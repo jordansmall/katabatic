@@ -1240,8 +1240,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   ongoing limit.
 - A second report that a Child began waiting out a limit, for a Child already
   waiting, is ignored, including any new reset time it carries.
-- The status lists `model-account` in `held` for every Project on the account,
-  and each Project's own waiting Children, with their reset, in `waiting`.
+- The status lists `model-account` in `held` for every Project on the account;
+  each waiting Child, with its reset, is the `waiting` of its `children[]` entry.
 
 #### Foreign claims
 
@@ -1527,6 +1527,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   edge still gives every Project a Weight of 1, no Cap and no idle ceiling of
   its own. It does give the core each Project's Model account and Awake window,
   and the host's window and zone.
+  The status therefore shows a Weight of 1 and a `null` Cap for every enabled
+  Project until the edge passes the declared values on.
 - Nothing damps the share across Projects: it follows running Children at
   once.
 - A credentials-Held Project and a probe that would not spawn are asked again
@@ -2375,17 +2377,21 @@ made absolute when the program starts, as for the Events file.
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`, `waiting` (`null`, or `{reset}` while the Child waits out a limit, `reset` being the time it reported, as reported and unchecked, or `null` when it reported none); sorted by `child` |
 | `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
-| `projects[]` | `name`, `enabled`, `asleep`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
+| `projects[]` | `name`, `enabled`, `asleep`, `weight`, `cap`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
-  `enabled: false`, `asleep: false`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `lastSweep: null`, `backingOff: null`, `running: 0`,
+  `enabled: false`, `asleep: false`, `weight: null`, `cap: null`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `lastSweep: null`, `backingOff: null`, `running: 0`,
   `demand: {}` and a `null` `pin` and `spindriftVersion`. A directory under
   `<state root>/projects/` that matches no Project is not listed.
 - `held` lists the Holds in the core's order, each in the shape of the `held`
   event's cause and fields: `credentials` with `need` and `files` (names and
   paths only), `foreign-claim` with `issues`, `history` and `stampedAt`?,
-  `box` with no other field.
+  `box` or `model-account`, each with no other field. The waiting Children of a
+  `model-account` Hold are the `waiting` of their `children[]` entries.
 - `asleep` is true while an enabled Project is outside its Awake window or the host's (see Asleep Projects); it is false for a disabled Project. It is not a Hold, so `held` does not list it, and a Project enabled while asleep with no Box built yet still lists `box` until it wakes and its build passes.
+- `weight` and `cap` are the Weight and Cap the scheduling rules read for an
+  enabled Project: `weight` is never below 1, and `cap` is `null` for no Cap.
+  Both are `null` for a disabled Project.
 - `running` is the number of the Project's live Children.
 - `olderBuildChildren` lists `{child, slot, build}`, by slot, for each of the
   Project's Children, live (one that crossed a Handoff included) or
