@@ -202,6 +202,8 @@ th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text
 th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 0.08em;
   text-transform: uppercase; }
 pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
+pre.peek { margin: 0.5rem 0 0; padding: 0; border: 0; background: none; color: var(--muted);
+  font-size: 0.8125rem; opacity: 0.7; }
 "
 );
 
