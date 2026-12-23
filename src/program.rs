@@ -329,6 +329,16 @@ pub fn run(
     build: PathBuf,
     handoff: Option<Handoff>,
 ) -> io::Result<()> {
+    // Before the lock, so a zone file that cannot be read stops the start with nothing taken.
+    let time_zone = match &description.time_zone_file {
+        Some(file) => Zone::load(file).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("cannot read the time zone file {e}"),
+            )
+        })?,
+        None => Zone::utc(),
+    };
     let state_root = std::path::absolute(&state_root).map_err(|e| {
         io::Error::new(
             e.kind(),
@@ -473,8 +483,8 @@ pub fn run(
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .saturating_sub(origin.elapsed()),
-        awake_window: Vec::new(),
-        time_zone: Box::new(Zone::utc()),
+        awake_window: description.awake_window.clone(),
+        time_zone: Box::new(time_zone),
         projects: description
             .projects
             .iter()
@@ -488,7 +498,7 @@ pub fn run(
                 cap: None,
                 idle_ceiling: None,
                 model_acct: p.model_acct.clone(),
-                awake_window: Vec::new(),
+                awake_window: p.awake_window.clone(),
             })
             .collect(),
     };
