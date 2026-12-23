@@ -10,6 +10,7 @@ use crate::ledger;
 use crate::logs;
 use crate::query::{Query, Theme};
 use crate::status::{self, Project, Reading, Status};
+use crate::usage;
 
 /// `query` is the raw text after `?`; only `/` reads it.
 pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) -> Response {
@@ -62,7 +63,15 @@ fn root(state_root: &Path, query: &Query) -> Response {
                     "<div>\n{}{switch}</div>\n",
                     age_paragraph(&age_line(&status, now))
                 ),
-                &format!("{}\n{history}", ledger::render(&status, &children, now)),
+                &format!(
+                    "{}\n{history}",
+                    ledger::render(
+                        &status,
+                        &children,
+                        now,
+                        &usage_section(state_root, status.pool.size),
+                    )
+                ),
             )
         }
         Err(explanation) => layout(
@@ -73,6 +82,20 @@ fn root(state_root: &Path, query: &Query) -> Response {
         ),
     };
     Response::html(200, html)
+}
+
+/// The Last 24 hours section, worked out from the Events as of now.
+fn usage_section(state_root: &Path, pool_size: u64) -> String {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
+    let spans = events::spans(state_root);
+    usage::render(&usage::build(
+        now,
+        &spans.children,
+        spans.oldest,
+        Some(pool_size),
+    ))
 }
 
 /// A page body for the status file: `render` when it decodes, else why it cannot be shown.
@@ -192,7 +215,7 @@ section[aria-label=\"Headline\"] p { margin: 0 0 3rem; font-size: 2.75rem; font-
   letter-spacing: -0.03em; line-height: 1.1; }
 section { margin-bottom: 2.5rem; }
 section[aria-label=\"Slots\"]::before, section[aria-label=\"Projects\"]::before,
-section[aria-label=\"History\"]::before {
+section[aria-label=\"History\"]::before, section[aria-label=\"Last 24 hours\"]::before {
   content: attr(aria-label); display: block; margin-bottom: 1rem; padding-bottom: 0.5rem;
   border-bottom: 1px solid var(--hairline); color: var(--muted); font-size: 0.75rem;
   letter-spacing: 0.1em; text-transform: uppercase; }
@@ -202,6 +225,19 @@ section[aria-label=\"Slots\"] li { padding: 0.25rem 0.875rem; border: 1px solid 
 section[aria-label=\"Slots\"] li[data-colour] { border-color: var(--project); color: var(--text); }
 section[aria-label=\"Projects\"] ul { display: block; }
 section[aria-label=\"Projects\"] li { padding: 0.5rem 0; border-bottom: 1px solid var(--hairline); }
+section[aria-label=\"Last 24 hours\"] p { margin: 0 0 1rem; color: var(--muted); font-size: 0.875rem; }
+section[aria-label=\"Last 24 hours\"] ol { display: flex; gap: 2px; height: 6rem; margin: 0;
+  padding: 0; list-style: none; }
+section[aria-label=\"Last 24 hours\"] li { position: relative; display: flex; flex: 1 1 0;
+  flex-direction: column-reverse; min-width: 0; background: var(--surface); }
+section[aria-label=\"Last 24 hours\"] li[data-no-data] {
+  background: repeating-linear-gradient(135deg, transparent 0 3px, var(--hairline) 3px 4px); }
+section[aria-label=\"Last 24 hours\"] i { display: block; flex: none; background: var(--project); }
+section[aria-label=\"Last 24 hours\"] li span { display: none; position: absolute; bottom: 100%;
+  left: 50%; z-index: 1; margin-bottom: 0.25rem; padding: 0.25rem 0.5rem; transform: translateX(-50%);
+  border: 1px solid var(--hairline); border-radius: 4px; background: var(--bg); color: var(--text);
+  font-size: 0.75rem; white-space: nowrap; }
+section[aria-label=\"Last 24 hours\"] li:hover span { display: block; }
 span[data-colour] { display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem;
   border-radius: 50%; background: var(--project); }
 span[data-tone] { margin-left: 0.5rem; font-size: 0.875rem; }
