@@ -996,6 +996,8 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             last_box_build: None,
             next_box_build: None,
             waiting: vec![],
+            weight: None,
+            cap: None,
         })
     );
 
@@ -1303,6 +1305,35 @@ fn weighted(name: &str, weight: usize) -> ProjectConfig {
         weight,
         ..project(name)
     }
+}
+
+#[test]
+fn the_status_shows_the_weight_and_cap_the_rules_read_and_none_once_the_project_is_disabled() {
+    let configured = ProjectConfig {
+        cap: Some(2),
+        ..weighted("alpha", 3)
+    };
+    let (mut core, _) = core_at(config(4, vec![configured, weighted("beta", 0)]), secs(0));
+
+    let alpha = core.status("alpha").unwrap();
+    assert_eq!((alpha.weight, alpha.cap), (Some(3), Some(2)));
+    let beta = core.status("beta").unwrap();
+    assert_eq!((beta.weight, beta.cap), (Some(1), None));
+
+    let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(Event::Configured {
+        config: config(4, vec![disabled("alpha"), weighted("beta", 5)]),
+        at: secs(2),
+    });
+    let alpha = core.status("alpha").unwrap();
+    assert_eq!((alpha.weight, alpha.cap), (None, None));
+    assert_eq!(core.status("beta").unwrap().weight, Some(5));
+
+    core.handle(Event::ChildEnded {
+        child: first,
+        at: secs(3),
+    });
+    assert!(core.status("alpha").is_none());
 }
 
 #[test]

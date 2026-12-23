@@ -256,6 +256,10 @@ pub struct ProjectStatus {
     pub next_box_build: Option<Duration>,
     /// The Project's running Children waiting out a limit, in start order.
     pub waiting: Vec<WaitingChild>,
+    /// The Weight the rules divide by, never below 1; `None` while the Project is disabled.
+    pub weight: Option<usize>,
+    /// The most Children it may run at once; `None` when it has no Cap or is disabled.
+    pub cap: Option<usize>,
 }
 
 pub enum Event {
@@ -1888,6 +1892,8 @@ impl Core {
                 })
                 .collect(),
             asleep: self.is_asleep(project),
+            weight: state.map(|s| s.weight),
+            cap: state.and_then(|s| s.cap),
             foreign_claims: self
                 .foreign
                 .get(project)
