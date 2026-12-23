@@ -1,5 +1,5 @@
-//! PROTOTYPE, throwaway: seven variants of the Dashboard's `/` page, switchable via
-//! `?variant=A..G`, answering "what should a multi-Project Dashboard look like?". Live from one
+//! PROTOTYPE, throwaway: eight variants of the Dashboard's `/` page, switchable via
+//! `?variant=A..H`, answering "what should a multi-Project Dashboard look like?". Live from one
 //! JSON snapshot plus an offset-based log tail. Active only with KATABATIC_DASHBOARD_PROTOTYPE=1,
 //! so tests and real builds keep the current page. Run it with `prototype-run.sh` beside this file.
 
@@ -127,6 +127,7 @@ fn pick_description(description: &Value) -> Value {
         "awakeWindow": host["awakeWindow"],
         "timeZone": host["timeZone"],
         "turnBound": host["child"]["turnBound"],
+        "poolSize": host["pool"]["size"],
         "backingOff": host["backingOff"],
         "projects": projects,
     })

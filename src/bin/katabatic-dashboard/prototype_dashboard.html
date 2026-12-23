@@ -1,13 +1,14 @@
 <!doctype html>
 <!--
-  PROTOTYPE, throwaway. Seven variants of the Dashboard's `/` page, switchable via ?variant=A..G
+  PROTOTYPE, throwaway. Eight variants of the Dashboard's `/` page, switchable via ?variant=A..H
   (bottom bar or ← →): A Board, B Timeline, C Console, D (C's frame with A and B as tabs), E Control
   Room (a monitor per Slot running its log live, a usage trace, a tape archive), F Ledger (light and
   quiet: the pool in a sentence, a day of usage, running Children with a live peek, a dated history,
   logs opening in place), G Workbench (attention first, dense tables, a reading pane with log
-  search). Question: what should a Dashboard over every Project look like: Slots and who holds
-  them, what is checked next, and a live tail of each Child's logs? Data: /prototype/state.json
-  (polled) and /prototype/tail<log>?from=N.
+  search), H (F with stubbed writes: stopping a run, checking now, settings explained). Question:
+  what should a Dashboard over every Project look like: Slots and who holds them, what is checked
+  next, and a live tail of each Child's logs? Data: /prototype/state.json (polled) and
+  /prototype/tail<log>?from=N.
   Times marked "est." are guesses: the status file does not publish them.
 -->
 <html><head><meta charset="utf-8"><title>Katabatic (prototype)</title>
@@ -336,6 +337,37 @@ font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 .g .lp-body .g-hit{background:color-mix(in srgb,var(--warn) 24%,transparent)}
 .g .lp-body .g-cur{outline:1px solid var(--warn)}
 .g-empty{color:var(--muted);padding:.5rem 6px}
+
+/* ===== H: Ledger with actions ===== */
+.h-sim{margin:1rem 0 0;font-size:12.5px;color:#8a6a1f;background:#fbf3dd;border:1px solid #f0e2b6;border-radius:6px;padding:.3rem .7rem;display:inline-block}
+.h-word{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-decoration:underline dotted #b9b5ab;text-underline-offset:6px;text-decoration-thickness:2px}
+.h-word:hover{text-decoration-color:#1f2328}
+.h-then{font-size:1rem;font-family:ui-sans-serif,system-ui,sans-serif;color:#b54708;vertical-align:middle;margin-left:.4rem}
+.h-proj{cursor:pointer;border-bottom:1px dotted transparent} .h-proj:hover,.h-proj.on{border-bottom-color:#b9b5ab}
+.h-ex{margin:1rem 0 0;padding:1rem 1.1rem;background:#fff;border:1px solid var(--rule);border-radius:10px;font-size:14px;max-width:44rem}
+.h-ex p{margin:0 0 .6rem} .h-ex .h-note{color:var(--mut);font-size:13px}
+.h-code{position:relative} .h-code pre{margin:0;background:#f7f6f3;border:1px solid var(--rule);border-radius:6px;padding:.6rem .8rem;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#30343a;white-space:pre-wrap}
+.h-code button{position:absolute;top:.4rem;right:.4rem}
+.f button[data-act]{font:inherit;font-size:13px;background:#fff;color:#1f2328;border:1px solid #d6d3cc;border-radius:6px;padding:.15rem .65rem;cursor:pointer}
+.f button[data-act]:hover{border-color:#a3a6ab}
+.f .h-word[data-act]{font-size:inherit;background:none;border:0;padding:0;border-radius:0}
+.f button.h-primary{background:#1f2328;color:#fff;border-color:#1f2328}
+.f button.h-danger{background:#b42318;color:#fff;border-color:#b42318}
+.f button.h-dangerlink{border-color:transparent;background:none;color:#b42318}
+.f button.h-dangerlink:hover{border-color:#f1c8c3}
+.h-acts{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;padding:.1rem 1rem .7rem 2.45rem;font-size:13.5px;cursor:auto}
+.h-acts.h-flat{padding:.7rem 0 0}
+.h-acts.h-ask{background:#fbfaf8;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);padding:.7rem 1rem .7rem 2.45rem;margin-bottom:.6rem}
+.h-acts.h-bad{background:#fdf6f5}
+.h-btns{display:inline-flex;gap:.4rem;align-items:center}
+.h-wait{color:#b54708;font-size:13px}
+.h-stop{color:#b54708;border-color:#f0d9b5}
+.h-hint{font-size:12.5px;color:var(--faint);opacity:0;transition:opacity .15s} .f-job:hover .h-hint{opacity:1}
+.h-act{display:grid;grid-template-columns:3.4rem auto minmax(0,1fr) auto;gap:.8rem;align-items:baseline;padding:.42rem .55rem;font-size:14px;color:#30343a}
+.h-act time{color:var(--faint);font-variant-numeric:tabular-nums;font-size:13px}
+.h-you{font-size:11.5px;font-weight:600;letter-spacing:.04em;color:#fff;background:#6b6f76;border-radius:4px;padding:0 .4rem}
+.h-act em,.h-simtag{font-style:normal;font-size:11.5px;color:#8a6a1f}
+
 </style></head>
 <body>
 <div id="app"></div>
@@ -793,88 +825,158 @@ const E={name:"Control Room",filter:null,hours:12,mons:{},
   else unpane($("#e-ovp"));
  }};
 
-// ===================== F: Ledger =====================
+// ===================== F: Ledger, and H: Ledger with actions =====================
 // Quiet and light: one sentence for the pool, a day of usage as small bars, the running Children
 // with their last few log lines, and history as a dated ledger. Any row opens its logs in place.
 // Lists rebuild only when their markup changes, so open logs keep their scroll position.
+// H adds stubbed writes: stopping a Child (drain, then abort), asking a Project to check now, and
+// explainers for the settings that live in the Configuration flake. Requests live in this page
+// only and take effect after a pretend delay; nothing is sent to Katabatic.
 const NUM=["No","One","Two","Three","Four","Five","Six","Seven","Eight","Nine","Ten","Eleven","Twelve"];
+const word=n=>(NUM[n]??String(n)).toLowerCase();
 const hm=at=>new Date(at*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 const verdict=k=>{const o=outcomeOf(k);return o==="complete"||(k.ended&&k.ended.recover==="landed")?"ok":o==="nothing-to-do"?"meh":"bad"};
 function dayLabel(at){const d=new Date(at*1000),n=new Date(NOW()*1000),y=new Date(n);y.setDate(n.getDate()-1);
   return d.toDateString()===n.toDateString()?"Today":d.toDateString()===y.toDateString()?"Yesterday":d.toLocaleDateString([],{weekday:"long",day:"numeric",month:"long"})}
-const F={name:"Ledger",filter:null,failedOnly:false,peeks:{},html:{},
+const SIM={drain:25,abort:6,check:3};
+const DAYS={mon:"Monday",tue:"Tuesday",wed:"Wednesday",thu:"Thursday",fri:"Friday",sat:"Saturday",sun:"Sunday"};
+const awakeText=w=>w.map(s=>`${s.days?"on "+s.days.map(d=>DAYS[d]||d).join(" and ").replace(/ and (?=.* and )/g,", "):"every day"} from ${s.start} to ${s.end}`).join(", and ");
+const nixSpans=w=>!w||!w.length?"[ ]":"[ "+w.map(s=>`{ start = "${s.start}"; end = "${s.end}";${s.days?` days = [ ${s.days.map(d=>`"${d}"`).join(" ")} ];`:""} }`).join(" ")+" ]";
+// The stubbed write side H and I share. Requests live in this page and take effect after a pretend
+// delay; nothing is sent to Katabatic. The markup is plain so each layout styles it, and
+// `changed` re-renders whichever layout owns the desk.
+function stubDesk(changed){const W={reqs:{},acts:[],checks:{},confirm:null,open:null,
+ act(kind,key,proj,el){const now=NOW(),k=key&&kidByKey(key),who=k?`${k.project} ${k.issue?"#"+k.issue:"Child "+k.child}`:"";
+  if(kind==="drain"||kind==="abort")W.confirm={key,kind};
+  else if(kind==="no")W.confirm=null;
+  else if(kind==="yes"&&W.confirm){const c=W.confirm;W.confirm=null;W.reqs[c.key]={kind:c.kind,at:now};
+   W.acts.push({at:now,project:k&&k.project,text:c.kind==="drain"?`asked ${who} to stop after its issue`:`asked ${who} to abort`})}
+  else if(kind==="check"||kind==="trial"){W.checks[proj]={at:now,kind};W.acts.push({at:now,project:proj,text:kind==="check"?`asked ${proj} to check for work now`:`asked ${proj} to try again now`})}
+  else if(kind==="pool")W.open=W.open==="@pool"?null:"@pool";
+  else if(kind==="copy"){const pre=el.closest(".h-ex").querySelector("pre");navigator.clipboard&&navigator.clipboard.writeText(pre.textContent).then(()=>{el.textContent="Copied";setTimeout(()=>el.textContent="Copy",1500)});return}
+  changed()},
+ // Escape closes a question first, then an explainer; true when it did either.
+ key(e){if(e.key!=="Escape")return false;if(W.confirm){W.confirm=null;changed();return true}if(W.open){W.open=null;changed();return true}return false},
+ // The model with this page's simulated requests applied.
+ view(M,now){const gone=new Set();
+  const kids=M.kids.map(k=>{const r=W.reqs[k.key];if(!r||!k.live)return k;const at=r.at+SIM[r.kind];
+   if(now<at)return{...k,stopping:r};gone.add(k.key);
+   return{...k,live:false,endAt:at,ended:{...(k.ended||{}),at,outcome:r.kind==="drain"?"stopped after its issue":"aborted"},sim:true}});
+  const slots=M.slots.map(s=>!s.kid?s:gone.has(s.kid.key)?{...s,state:"free",kid:null}:{...s,kid:kids.find(k=>k.key===s.kid.key)});
+  return{kids,slots,busy:slots.filter(s=>s.state==="busy").length}},
+ actions(k){const who=`<b>${esc(k.project)} ${k.issue?"#"+esc(k.issue):"Child "+k.child}</b>`,K=esc(k.key),c=W.confirm&&W.confirm.key===k.key?W.confirm.kind:null,r=k.stopping;
+  if(c==="drain")return`<div class="h-acts h-ask"><span>Stop ${who} once it finishes its issue? It keeps working until then, and this can't be taken back.</span>
+   <span class="h-btns"><button class="h-primary" data-act="yes" data-k="${K}">Stop after this issue</button><button data-act="no">Cancel</button></span></div>`;
+  if(c==="abort")return`<div class="h-acts h-ask h-bad"><span>Abort ${who} now? It stops mid-work, cleans up its Boxes and hands the issue back for another run. This can't be taken back.</span>
+   <span class="h-btns"><button class="h-danger" data-act="yes" data-k="${K}">Abort</button><button data-act="no">Cancel</button></span></div>`;
+  if(r&&r.kind==="drain")return`<div class="h-acts"><span class="h-wait">Stopping after this issue · asked <span data-ago="${r.at}"></span></span><span class="h-btns"><button data-act="abort" data-k="${K}">Abort now instead</button></span></div>`;
+  if(r)return`<div class="h-acts"><span class="h-wait">Aborting · asked <span data-ago="${r.at}"></span></span></div>`;
+  return`<div class="h-acts"><span class="h-btns"><button data-act="drain" data-k="${K}">Finish this issue, then stop</button><button class="h-dangerlink" data-act="abort" data-k="${K}">Abort now</button></span></div>`},
+ checking(name,now){const ck=W.checks[name];return ck&&now<ck.at+SIM.check?(ck.kind==="trial"?"trying again…":"checking for work…"):null},
+ run(p){const ck=W.checks[p.name],now=NOW();
+  if(ck&&now<ck.at+SIM.check)return`<span class="h-wait">${ck.kind==="trial"?"Trying again":"Checking for work"} · asked <span data-ago="${ck.at}"></span></span>`;
+  return`<span class="h-btns"><button data-act="check" data-p="${esc(p.name)}">Check for work now</button>${p.backingOff?`<button data-act="trial" data-p="${esc(p.name)}">Try again now</button>`:""}</span>${ck?`<span class="h-wait">${ck.kind==="trial"?"tried":"checked"} <span data-ago="${ck.at+SIM.check}"></span></span>`:""}`},
+ pool(size){return`<div class="h-ex"><p>The Pool is <b>${word(size)} Slots</b>, shared by every Project. It is set in your Configuration flake, so change it there and Apply. Applying never costs a running Child.</p>
+   <div class="h-code"><pre>katabatic.lib.mkConfiguration {\n  pool.size = ${size};\n  …\n}</pre><button data-act="copy">Copy</button></div></div>`},
+ project(M,p,withRun){const d=(M.D.projects||{})[p.name]||{};
+  const s=`${esc(p.name)} ${d.enabled===false?"is turned off":`may run ${d.cap!=null?`up to ${d.cap===1?"one Child":word(d.cap)+" Children"} at once`:"as many Children as the Pool allows"}`}, has weight ${d.weight??1} when Projects compete for Slots, and ${d.awakeWindow&&d.awakeWindow.length?`is awake ${esc(awakeText(d.awakeWindow))}`:"is awake all day"}${d.modelAccount?`, using the ${esc(d.modelAccount)} Model account`:""}.`;
+  const nix=`projects.${p.name} = {\n${d.enabled===false?"  enabled = false;\n":""}  cap = ${d.cap??"null"};\n  weight = ${d.weight??1};\n  awakeWindow = ${nixSpans(d.awakeWindow)};\n};`;
+  return`<div class="h-ex"><p>${s}${p.backingOff?` It has failed ${p.backingOff.failures} times in a row; its next Trial is ${esc(until(t(p.backingOff.nextTrial)))}.`:""}</p>
+   <p class="h-note">These are set in your Configuration flake. Change them there and Apply.</p>
+   <div class="h-code"><pre>${esc(nix)}</pre><button data-act="copy">Copy</button></div>${withRun?`<div class="h-acts h-flat">${W.run(p)}</div>`:""}</div>`},
+ explain(M,size){if(!W.open)return"";if(W.open==="@pool")return W.pool(size);const p=M.projects.find(x=>x.name===W.open);return p?W.project(M,p,true):""},
+};return W}
+function ledger(name,writes){const L={name,filter:null,failedOnly:false,peeks:{},html:{},
  mount(root){root.innerHTML=`<div class="f"><div class="f-in">
   <header class="f-head"><span class="f-brand">Katabatic</span><span id="f-meta"></span></header>
-  <section class="f-hero"><h1 id="f-line"></h1><div class="f-slots" id="f-slots"></div><p class="f-proj" id="f-proj"></p></section>
+  ${writes?'<p class="h-sim">Actions on this page are simulated. Nothing is sent to Katabatic.</p>':""}
+  <section class="f-hero"><h1 id="f-line"></h1><div class="f-slots" id="f-slots"></div><p class="f-proj" id="f-proj"></p><div id="f-explain"></div></section>
   <h2>Last 24 hours <span id="f-use"></span></h2><div class="f-usage" id="f-usage"></div><div class="f-axis" id="f-axis"></div>
   <h2>Running</h2><div id="f-run"></div>
   <h2>History <span class="f-ctl" id="f-ctl"></span></h2><div id="f-hist"></div>
  </div></div>`;
-  F.holder=document.createElement("div");F.holder.className="f-pane";F.peeks={};F.html={};F.last=null;
+  L.holder=document.createElement("div");L.holder.className="f-pane";L.peeks={};L.html={};L.last=null;
   $("#f-ctl").onclick=e=>{const b=e.target.closest("button");if(!b)return;
-   if(b.dataset.f)F.failedOnly=!F.failedOnly;else{const p=b.dataset.p||null;F.filter=p===F.filter?null:p}F.update(M)};
-  $(".f",root).addEventListener("click",e=>{const r=e.target.closest("[data-open]");if(!r||e.target.closest('a[href^="http"],.f-pane'))return;
+   if(b.dataset.f)L.failedOnly=!L.failedOnly;else{const p=b.dataset.p||null;L.filter=p===L.filter?null:p}L.update(M)};
+  $(".f",root).addEventListener("click",e=>{
+   const a=e.target.closest("[data-act]");if(a){W.act(a.dataset.act,a.dataset.k,a.dataset.p,a);return}
+   const pj=writes&&e.target.closest("[data-proj]");if(pj){W.open=W.open===pj.dataset.proj?null:pj.dataset.proj;L.update(M);return}
+   const r=e.target.closest("[data-open]");if(!r||e.target.closest('a[href^="http"],.f-pane,button,.h-acts'))return;
    location.hash=selected()===r.dataset.open?"":hashKid(r.dataset.open)});
-  F.key=e=>{if(e.key==="Escape"&&selected())location.hash=""};document.addEventListener("keydown",F.key);
-  F.tick=()=>document.querySelectorAll("#app [data-since]").forEach(el=>el.textContent=dur(NOW()-+el.dataset.since));
-  F.clock=setInterval(F.tick,1000)},
- unmount(){document.removeEventListener("keydown",F.key);clearInterval(F.clock);Object.values(F.peeks).forEach(p=>p.tail.stop());F.peeks={};unpane(F.holder)},
- set(id,html){if(F.html[id]===html)return false;F.html[id]=html;$("#"+id).innerHTML=html;return true},
+  L.key=e=>{if(W.key(e))return;if(e.key==="Escape"&&selected())location.hash=""};
+  document.addEventListener("keydown",L.key);
+  L.tick=()=>{document.querySelectorAll("#app [data-since]").forEach(el=>el.textContent=dur(NOW()-+el.dataset.since));
+   document.querySelectorAll("#app [data-ago]").forEach(el=>el.textContent=ago(+el.dataset.ago))};
+  L.clock=setInterval(L.tick,1000)},
+ unmount(){document.removeEventListener("keydown",L.key);clearInterval(L.clock);Object.values(L.peeks).forEach(p=>p.tail.stop());L.peeks={};unpane(L.holder)},
+ set(id,html){if(L.html[id]===html)return false;L.html[id]=html;$("#"+id).innerHTML=html;return true},
  update(M){
-  const now=NOW(),size=(M.st.pool||{}).size??M.slots.length,sel=selected();
+  const now=NOW(),size=(M.st.pool||{}).size??M.slots.length,sel=selected(),V=W.view(M,now),applied=M.D&&M.D.poolSize;
+  const kidOf=key=>V.kids.find(k=>k.key===key);
   $("#f-meta").textContent=`updated ${ago(t(M.st.at))}`;
   // ---- the pool, in words and pills
-  F.set("f-line",M.busy?`${NUM[M.busy]??M.busy} of ${(NUM[size]??size).toLowerCase()} Slots in use.`:`All ${(NUM[size]??size).toLowerCase()} Slots are free.`);
-  F.set("f-slots",M.slots.map(s=>s.state==="busy"
-   ?`<div class="f-slot on" style="--c:${M.colour[s.project]}" ${s.kid?`data-open="${esc(s.kid.key)}"`:""} title="Slot ${s.slot}"><b>${esc(s.project)}</b><span>${s.kid?`${s.kid.issue?"#"+esc(s.kid.issue):"claiming"} · ${esc(s.kid.kind)}`:"Child "+s.child}</span></div>`
+  const stopping=V.kids.filter(k=>k.live&&k.stopping).length,sw=writes?`<button class="h-word" data-act="pool" title="Where this number comes from">${word(size)}</button>`:word(size);
+  L.set("f-line",(V.busy?`${NUM[V.busy]??V.busy} of ${sw} Slots in use${stopping?`, ${word(stopping)} stopping`:""}.`:`All ${sw} Slots are free.`)
+   +(applied!=null&&applied!==size?` <span class="h-then">${word(applied)} once your Apply takes effect</span>`:""));
+  L.set("f-slots",V.slots.map(s=>s.state==="busy"
+   ?`<div class="f-slot on" style="--c:${M.colour[s.project]}" ${s.kid?`data-open="${esc(s.kid.key)}"`:""} title="Slot ${s.slot}"><b>${esc(s.project)}</b><span>${s.kid?`${s.kid.issue?"#"+esc(s.kid.issue):"claiming"} · ${s.kid.stopping?"stopping":esc(s.kid.kind)}`:"Child "+s.child}</span></div>`
    :`<div class="f-slot" title="Slot ${s.slot}"><span>free</span></div>`).join(""));
-  F.set("f-proj",M.projects.map(p=>{const k=p.state.k,cls=k==="failing"||k==="backing"?"bad":k==="held"?"warn":"";
-   return`<span><i class="f-dot" style="--c:${p.colour}"></i>${esc(p.name)} <em class="${cls}">${esc(p.state.l)}</em></span>`}).join(""));
+  L.set("f-proj",M.projects.map(p=>{const k=p.state.k,cls=k==="failing"||k==="backing"?"bad":k==="held"?"warn":"",ck=W.checks[p.name];
+   const st=ck&&now<ck.at+SIM.check?(ck.kind==="trial"?"trying again…":"checking for work…"):p.state.l;
+   return`<span ${writes?`data-proj="${esc(p.name)}" class="h-proj${W.open===p.name?" on":""}" title="What ${esc(p.name)} may do"`:""}><i class="f-dot" style="--c:${p.colour}"></i>${esc(p.name)} <em class="${cls}">${esc(st)}</em></span>`}).join(""));
+  L.set("f-explain",W.explain(M,size));
   // ---- usage: average Slots busy per half hour, by Project
   const NB=48,span=86400,start=now-span,bw=span/NB,order=M.projects.map(p=>p.name),oldest=M.events.length?M.events[M.events.length-1].t:now;
   const bk=[];for(let i=0;i<NB;i++){const a=start+i*bw,b=Math.min(a+bw,now),per={};let tot=0;
-   for(const k of M.kids){const o=Math.min(b,k.endAt??now)-Math.max(a,k.started);if(o>0){per[k.project]=(per[k.project]||0)+o/(b-a);tot+=o/(b-a)}}
+   for(const k of V.kids){const o=Math.min(b,k.endAt??now)-Math.max(a,k.started);if(o>0){per[k.project]=(per[k.project]||0)+o/(b-a);tot+=o/(b-a)}}
    bk.push({a,per,tot,nd:a+bw<oldest})}
   const seen=bk.filter(x=>!x.nd),busiest=Math.max(0,...seen.map(x=>x.tot)),mean=seen.length?seen.reduce((s,x)=>s+x.tot,0)/seen.length:0;
-  F.set("f-use",`busiest half hour ${busiest.toFixed(1)} · average ${mean.toFixed(1)} Slots`);
-  F.set("f-usage",bk.map(x=>`<div class="${x.nd?"nd":""}" title="${esc(`${hm(x.a)}–${hm(x.a+bw)}  ${x.nd?"not loaded":x.tot.toFixed(1)+" Slots on average"}`)}">${order.filter(p=>x.per[p]).map(p=>`<i style="--c:${M.colour[p]};height:${Math.min(100,x.per[p]/size*100).toFixed(1)}%"></i>`).join("")}</div>`).join(""));
-  F.set("f-axis",[0,6,12,18].map(h=>`<span>${hm(start+h*3600)}</span>`).join("")+"<span>now</span>");
+  L.set("f-use",`busiest half hour ${busiest.toFixed(1)} · average ${mean.toFixed(1)} Slots`);
+  L.set("f-usage",bk.map(x=>`<div class="${x.nd?"nd":""}" title="${esc(`${hm(x.a)}–${hm(x.a+bw)}  ${x.nd?"not loaded":x.tot.toFixed(1)+" Slots on average"}`)}">${order.filter(p=>x.per[p]).map(p=>`<i style="--c:${M.colour[p]};height:${Math.min(100,x.per[p]/size*100).toFixed(1)}%"></i>`).join("")}</div>`).join(""));
+  L.set("f-axis",[0,6,12,18].map(h=>`<span>${hm(start+h*3600)}</span>`).join("")+"<span>now</span>");
   // ---- what is open (remember its scroll before any rebuild)
-  const lb=$(".lp-body",F.holder),keep=lb?lb.scrollTop:null;
+  const lb=$(".lp-body",L.holder),keep=lb?lb.scrollTop:null;
   // ---- running
-  const live=M.kids.filter(k=>k.live).sort((a,b)=>a.started-b.started);
-  F.set("f-run",live.map(k=>`<article class="f-job${sel===k.key?" open":""}" data-open="${esc(k.key)}" style="--c:${k.colour}">
-    <div class="f-row"><i class="f-dot"></i><b>${esc(k.project)}</b><span>${issue(k.issue,k)}</span><em>${esc(k.kind)}</em><span class="f-phase">${esc(k.phase)}</span>
-     ${k.waiting?`<span class="f-note">waiting out a limit, resets ${esc(hm(t(k.waiting.reset)))}</span>`:""}<span class="sp"></span><span class="f-since" data-since="${k.started}"></span></div>
-    <div class="f-peek-slot" data-k="${esc(k.key)}"></div>${sel===k.key?'<div class="f-pane-slot"></div>':""}</article>`).join("")
+  const live=V.kids.filter(k=>k.live).sort((a,b)=>a.started-b.started);
+  L.set("f-run",live.map(k=>`<article class="f-job${sel===k.key?" open":""}" data-open="${esc(k.key)}" style="--c:${k.colour}">
+    <div class="f-row"><i class="f-dot"></i><b>${esc(k.project)}</b><span>${issue(k.issue,k)}</span><em>${esc(k.kind)}</em>
+     ${k.stopping?`<span class="f-phase h-stop">${k.stopping.kind==="drain"?"stopping after this issue":"aborting"}</span>`:`<span class="f-phase">${esc(k.phase)}</span>`}
+     ${k.waiting?`<span class="f-note">waiting out a limit, resets ${esc(hm(t(k.waiting.reset)))}</span>`:""}<span class="sp"></span>${writes&&sel!==k.key&&!k.stopping?'<span class="h-hint">Stop…</span>':""}<span class="f-since" data-since="${k.started}"></span></div>
+    ${writes&&sel===k.key?W.actions(k):""}<div class="f-peek-slot" data-k="${esc(k.key)}"></div>${sel===k.key?'<div class="f-pane-slot"></div>':""}</article>`).join("")
    ||'<p class="f-empty">Nothing is running.</p>');
-  for(const k of live){let p=F.peeks[k.key];
-   if(!p){const el=document.createElement("div");el.className="f-peek";p=F.peeks[k.key]={el,tail:new Tail(el,k.childLog||(k.boxes.length?k.boxes[k.boxes.length-1].log:null),()=>{})}}
+  for(const k of live){let p=L.peeks[k.key];
+   if(!p){const el=document.createElement("div");el.className="f-peek";p=L.peeks[k.key]={el,tail:new Tail(el,k.childLog||(k.boxes.length?k.boxes[k.boxes.length-1].log:null),()=>{})}}
    const slot=[...document.querySelectorAll(".f-peek-slot")].find(s=>s.dataset.k===k.key);
    if(slot&&p.el.parentNode!==slot){slot.appendChild(p.el);p.el.scrollTop=p.el.scrollHeight}}
-  for(const key of Object.keys(F.peeks))if(!live.some(k=>k.key===key)){F.peeks[key].tail.stop();delete F.peeks[key]}
-  // ---- history
-  const done=M.kids.filter(k=>!k.live),shown=done.filter(k=>(!F.filter||k.project===F.filter)&&(!F.failedOnly||verdict(k)==="bad"));
-  F.set("f-ctl",`<button data-p="" class="${!F.filter?"on":""}">All</button>`+M.projects.map(p=>`<button data-p="${esc(p.name)}" class="${F.filter===p.name?"on":""}">${esc(p.name)}</button>`).join("")
-   +` · <button data-f="1" class="${F.failedOnly?"on":""}">failures only</button>`);
+  for(const key of Object.keys(L.peeks))if(!live.some(k=>k.key===key)){L.peeks[key].tail.stop();delete L.peeks[key]}
+  // ---- history: finished Children by when they finished, and in H the operator's own requests
+  const v=k=>k.sim?"meh":verdict(k),end=k=>k.endAt??k.started;
+  const done=V.kids.filter(k=>!k.live),shown=done.filter(k=>(!L.filter||k.project===L.filter)&&(!L.failedOnly||v(k)==="bad")).sort((a,b)=>end(b)-end(a));
+  const acts=L.failedOnly?[]:W.acts.filter(a=>!L.filter||a.project===L.filter);
+  const items=[...shown.slice(0,200).map(k=>({t:end(k),k})),...acts.map(a=>({t:a.at,a}))].sort((x,y)=>y.t-x.t);
+  L.set("f-ctl",`<button data-p="" class="${!L.filter?"on":""}">All</button>`+M.projects.map(p=>`<button data-p="${esc(p.name)}" class="${L.filter===p.name?"on":""}">${esc(p.name)}</button>`).join("")
+   +` · <button data-f="1" class="${L.failedOnly?"on":""}">failures only</button>`);
   const longest=Math.max(60,...shown.map(k=>(k.endAt??k.started)-k.started));let day="";
-  F.set("f-hist",shown.slice(0,200).map(k=>{const d=dayLabel(k.started),head=d!==day?`<div class="f-day">${esc(d)}</div>`:"";day=d;
-   const ran=(k.endAt??k.started)-k.started,v=verdict(k),pr=k.ended&&k.ended.prUrl&&/^https?:/.test(k.ended.prUrl)?`<a href="${esc(k.ended.prUrl)}" target="_blank" rel="noopener" title="pull request">PR</a>`:"<span></span>";
-   return head+`<div class="f-h${sel===k.key?" open":""}" data-open="${esc(k.key)}" style="--c:${k.colour}"><time>${esc(hm(k.started))}</time>
+  L.set("f-hist",items.map(({t:at,k,a})=>{const d=dayLabel(at),head=d!==day?`<div class="f-day">${esc(d)}</div>`:"";day=d;
+   if(a)return head+`<div class="h-act"><time>${esc(hm(a.at))}</time><span class="h-you">You</span><span>${esc(a.text)}</span><em>simulated</em></div>`;
+   const ran=(k.endAt??k.started)-k.started,pr=k.ended&&k.ended.prUrl&&/^https?:/.test(k.ended.prUrl)?`<a href="${esc(k.ended.prUrl)}" target="_blank" rel="noopener" title="pull request">PR</a>`:"<span></span>";
+   return head+`<div class="f-h${sel===k.key?" open":""}" data-open="${esc(k.key)}" style="--c:${k.colour}"><time title="${esc(`started ${hm(k.started)}, ended ${hm(end(k))}`)}">${esc(hm(end(k)))}</time>
     <span class="f-p"><i class="f-dot"></i>${esc(k.project)}</span><span>${k.issue?"#"+esc(k.issue):'<em>no claim</em>'} <em>${esc(k.kind)}</em></span>
-    <span class="f-out ${v}">${esc(outcomeOf(k))}${k.ended&&k.ended.recover?` · ${esc(k.ended.recover)}`:""}</span>
+    <span class="f-out ${v(k)}">${esc(outcomeOf(k))}${k.ended&&k.ended.recover?` · ${esc(k.ended.recover)}`:""}${k.sim?' <em class="h-simtag">simulated</em>':""}</span>
     <span class="f-dur"><i style="width:${Math.max(2,ran/longest*4.5).toFixed(2)}rem"></i>${esc(dur(ran))}</span>${pr}</div>
     ${sel===k.key?'<div class="f-pane-slot f-hpane"></div>':""}`}).join("")
    +(shown.length>200?`<p class="f-more">and ${shown.length-200} older</p>`:"")
    ||'<p class="f-empty">Nothing has finished yet.</p>');
-  F.tick();
+  L.tick();
   // ---- the open Child's logs, placed in its row
-  const kid=sel&&kidByKey(sel),slot=$(".f-pane-slot");
-  if(kid&&slot){if(F.holder.parentNode!==slot){slot.appendChild(F.holder);const b=$(".lp-body",F.holder);if(b&&keep!=null)b.scrollTop=keep}
-   pane(F.holder,kid);if(F.last!==sel)slot.scrollIntoView({block:"nearest",behavior:"smooth"})}
-  else unpane(F.holder);
-  F.last=sel;
- }};
+  const kid=sel&&kidOf(sel),slot=$(".f-pane-slot");
+  if(kid&&slot){if(L.holder.parentNode!==slot){slot.appendChild(L.holder);const b=$(".lp-body",L.holder);if(b&&keep!=null)b.scrollTop=keep}
+   pane(L.holder,kid);if(L.last!==sel)slot.scrollIntoView({block:"nearest",behavior:"smooth"})}
+  else unpane(L.holder);
+  L.last=sel;
+ }};const W=L.W=stubDesk(()=>L.update(M));return L}
+const F=ledger("Ledger",false);
+const H=ledger("Ledger with actions",true);
 
 // ===================== G: Workbench =====================
 // Practical: what needs attention first, then three dense tables (Slots with an occupancy strip
@@ -980,7 +1082,7 @@ const G={name:"Workbench",q:"",hours:12,cur:-1,
  }};
 
 // ---------- wiring: poll, switch ----------
-const VARIANTS={A,B,C,D,E,F,G},KEYS=Object.keys(VARIANTS);
+const VARIANTS={A,B,C,D,E,F,G,H},KEYS=Object.keys(VARIANTS);
 let cur=null;
 function setVariant(v){
   if(!VARIANTS[v])v="A";
