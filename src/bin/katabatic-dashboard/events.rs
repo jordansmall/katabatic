@@ -350,6 +350,18 @@ pub fn pull_request_link(url: &str) -> String {
     }
 }
 
+/// The Child that started at `started`, with every segment compared as received.
+pub(crate) fn find<'a>(
+    children: &'a [Child],
+    project: &str,
+    child: &str,
+    started: &str,
+) -> Option<&'a Child> {
+    children
+        .iter()
+        .find(|c| c.project == project && c.child == child && c.started.as_deref() == Some(started))
+}
+
 /// The drill-in for one Child, or `None` when no such Child started then.
 pub fn render_child(
     state_root: &Path,
@@ -357,9 +369,8 @@ pub fn render_child(
     child: &str,
     started: &str,
 ) -> Option<String> {
-    let facts = children(state_root).into_iter().find(|c| {
-        c.project == project && c.child == child && c.started.as_deref() == Some(started)
-    })?;
+    let all = children(state_root);
+    let facts = find(&all, project, child, started)?;
     let outcome = match (&facts.outcome, facts.ended) {
         (Some(outcome), _) => escape(outcome),
         (None, true) => "none recorded".into(),

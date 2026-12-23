@@ -3190,6 +3190,15 @@ fn child_started(at: &str, project: &str, child: u64, slot: u64) -> serde_json::
 
 /// The root page for a status document served beside `events`, written in order as one day's file.
 fn root_page_with_events(document: &serde_json::Value, events: &[serde_json::Value]) -> String {
+    page_with_events(document, events, "/")
+}
+
+/// Like `root_page_with_events`, for the page at `path`.
+fn page_with_events(
+    document: &serde_json::Value,
+    events: &[serde_json::Value],
+    path: &str,
+) -> String {
     let root = scratch("ledger-events");
     fs::write(
         root.join("status.json"),
@@ -3200,7 +3209,7 @@ fn root_page_with_events(document: &serde_json::Value, events: &[serde_json::Val
     let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
     fs::write(root.join("events").join("2026-01-02.jsonl"), lines).unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/");
+    let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
 }
@@ -4099,5 +4108,69 @@ fn bars_are_labelled_at_the_tz_offset_over_the_same_utc_half_hours() {
         let label = format!("{}: 1.0 busy Slots", half_hour_range_at(start, Some(tz)));
         assert!(text.contains(&label), "tz={tz}: {text}");
         assert!(!text.contains("UTC"), "tz={tz}: {text}");
+    }
+}
+
+/// The text inside the first `<section aria-label="Open Child">`, if the page has one.
+fn open_child_section(page: &str) -> Option<&str> {
+    let start = page.find("<section aria-label=\"Open Child\">")?;
+    let rest = &page[start..];
+    Some(&rest[..rest.find("</section>")?])
+}
+
+#[test]
+fn an_open_key_opens_the_child_with_a_tab_for_its_child_log_then_each_pass_log() {
+    let at = "2026-01-02T03:00:00Z";
+    let events = [
+        child_started(at, "demo", 1, 0),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:00:05Z","event":"box-started","project":"demo","child":1,"passLog":"/logs/pass-a.log"}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:00:10Z","event":"box-started","project":"demo","child":1,"passLog":"/logs/pass-b.log"}),
+    ];
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = page_with_events(&document, &events, &format!("/?open=demo/1/{at}"));
+    let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
+    assert!(section.contains("demo"), "{section}");
+    let hrefs: Vec<&str> = section
+        .split("<a href=\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    assert_eq!(
+        hrefs,
+        [
+            format!("/?open=demo/1/{at}&amp;tab=0"),
+            format!("/?open=demo/1/{at}&amp;tab=1"),
+            format!("/?open=demo/1/{at}&amp;tab=2"),
+        ]
+    );
+    assert!(section.contains("aria-current=\"page\""), "{section}");
+}
+
+#[test]
+fn an_open_key_that_names_no_child_opens_nothing_and_the_page_still_answers() {
+    let at = "2026-01-02T03:00:00Z";
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let events = [child_started(at, "demo", 1, 0)];
+    for open in [
+        format!("demo/2/{at}"),
+        format!("other/1/{at}"),
+        "demo/1/2026-01-02T03:00:01Z".to_string(),
+        format!("demo/1/{}", at.replace(':', "%3A")),
+        format!("demo/1/{at}/extra"),
+        "demo/1".to_string(),
+        String::new(),
+    ] {
+        let page = page_with_events(&document, &events, &format!("/?open={open}"));
+        assert!(open_child_section(&page).is_none(), "{open}: {page}");
     }
 }
