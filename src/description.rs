@@ -104,6 +104,8 @@ pub struct Project {
     pub issue_tracker: IssueTracker,
     /// Whether the Project's Code Forge has pull requests.
     pub has_pull_requests: bool,
+    /// Whether the Project runs under bwrap with a memory or pids limit of its own, which only a delegated cgroup v2 subtree can enforce.
+    pub requires_cgroup_delegation: bool,
     pub credentials: Vec<CredentialRule>,
     /// The Consumer settings Katabatic ignores, sorted by `setting`.
     pub ignored_settings: Vec<IgnoredSetting>,

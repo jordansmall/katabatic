@@ -221,6 +221,22 @@ let
       route = settings.ISSUE_ROUTE;
     };
 
+  # A bwrap Box's memory and pids limits are cgroup v2 limits, which need a
+  # delegated cgroup. Defaults are always resolved into settings, so only a
+  # value other than spindrift's default is the operator asking for one; ""
+  # disables the limit.
+  requiresCgroupDelegationOf =
+    runtime: settings:
+    let
+      customised =
+        key:
+        let
+          value = settings.${envSchema.${key}.env};
+        in
+        value != "" && value != envSchema.${key}.default;
+    in
+    runtime == "bwrap" && (customised "memoryLimit" || customised "pidsLimit");
+
   # Whether the Code Forge has pull requests, as spindrift's own
   # outboxRelayCapable (not relayCapable: git relays bundles but has none). A
   # name with no first-party row is a Connector forge, which mkHarness has
@@ -829,6 +845,7 @@ let
             ;
           issueTracker = issueTrackerOf p.settings;
           hasPullRequests = hasPullRequestsOf p.settings;
+          requiresCgroupDelegation = requiresCgroupDelegationOf p.runtime p.settings;
           inherit (p) runtime;
           inherit (config.projects.${name}) weight cap modelAccount;
           inherit (config.projects.${name}) awakeWindow;
