@@ -122,6 +122,9 @@ pub const FOREIGN_CLAIM_CAUSE: &str = "foreign-claim";
 /// The hold cause for a Project whose Box is not yet made ready; the core raises it itself.
 pub const BOX_CAUSE: &str = "box";
 
+/// The hold cause for a Project whose latest Runtime check failed; the core raises it itself.
+pub const RUNTIME_CAUSE: &str = "runtime";
+
 /// The hold cause for a Project whose Model account has a Child waiting out a limit; the core
 /// raises it itself.
 pub const MODEL_ACCOUNT_CAUSE: &str = "model-account";
@@ -264,6 +267,11 @@ pub struct ProjectStatus {
     pub last_box_build: Option<BoxBuild>,
     /// When the next Box build falls due; `None` while a build runs.
     pub next_box_build: Option<Duration>,
+    /// When the Project's latest Runtime check ended, whatever its result; `None` before the first ends.
+    pub last_runtime_check: Option<Duration>,
+    /// The reason of the failing check while the Project is Held for its Runtime; opaque to the
+    /// core.
+    pub runtime_hold: Option<String>,
     /// The Project's running Children waiting out a limit, in start order.
     pub waiting: Vec<WaitingChild>,
     /// The Weight the rules divide by, never below 1; `None` while the Project is disabled.
@@ -460,6 +468,16 @@ pub enum Record {
     BoxHoldEnded {
         project: String,
         output: String,
+    },
+    /// The Project is Held for its Runtime; `reason` is the failing check's, opaque to the core.
+    RuntimeHeld {
+        project: String,
+        reason: String,
+    },
+    /// The Runtime Hold ended on a check that passed; `reason` is that of the Hold that ended.
+    RuntimeHoldEnded {
+        project: String,
+        reason: String,
     },
     /// `claims` are the issues the Hold was naming when it ended.
     ForeignClaimEnded {
@@ -760,6 +778,8 @@ pub struct Core {
     /// Projects whose Runtime check was asked for and has not ended. Kept through a disable:
     /// the result of a check asked before it still arrives, and only then is another asked.
     runtime_checking: BTreeSet<String>,
+    /// When each Project's latest Runtime check ended. Kept through a disable, as `runtime_held` is.
+    last_runtime_check: BTreeMap<String, Duration>,
     /// The undrawn retry wait a Project's last failed build was given; absent once a build
     /// passes, a new configuration arrives, or the core starts.
     box_wait: BTreeMap<String, Duration>,
@@ -781,6 +801,9 @@ pub struct Core {
     /// Projects Held for their Box, kept apart from the `holds` an edge reports. A disable leaves
     /// a Box Hold in place; enabling a Project raises one only if it is not already Held.
     box_held: BTreeSet<String>,
+    /// Projects Held for their Runtime, each with the reason of the check that failed. Kept
+    /// through a disable like `box_held`: the Hold is recorded as begun until a check passes.
+    runtime_held: BTreeMap<String, String>,
     /// Projects a Child found with no Box; their build goes first in the queue.
     box_absent: BTreeSet<String>,
     /// Projects whose Box build was asked for and has not ended.
@@ -830,10 +853,12 @@ impl Core {
             runtime_due: BTreeMap::new(),
             runtime_passing: BTreeSet::new(),
             runtime_checking: BTreeSet::new(),
+            last_runtime_check: BTreeMap::new(),
             box_wait: BTreeMap::new(),
             last_box_build: BTreeMap::new(),
             foreign: BTreeMap::new(),
             box_held: BTreeSet::new(),
+            runtime_held: BTreeMap::new(),
             box_absent: BTreeSet::new(),
             box_building: BTreeSet::new(),
             box_stale: BTreeSet::new(),
@@ -1816,15 +1841,38 @@ impl Core {
                 if !self.projects.contains_key(&project) {
                     return Vec::new();
                 }
-                if matches!(result, RuntimeCheckResult::Failed { .. }) {
+                self.last_runtime_check.insert(project.clone(), at);
+                if let RuntimeCheckResult::Failed { reason } = result {
                     self.runtime_passing.remove(&project);
-                    return Vec::new();
+                    // A Hold kept through a disable has already been recorded as begun.
+                    let began = self
+                        .runtime_held
+                        .insert(project.clone(), reason.clone())
+                        .is_none();
+                    return began
+                        .then_some(Action::WriteEvent(Record::RuntimeHeld { project, reason }))
+                        .into_iter()
+                        .collect();
                 }
                 if !self.runtime_passing.insert(project.clone()) {
                     return Vec::new();
                 }
+                let mut actions = Vec::new();
+                let mut ended = false;
+                if let Some(reason) = self.runtime_held.remove(&project) {
+                    ended = true;
+                    actions.push(Action::WriteEvent(Record::RuntimeHoldEnded {
+                        project: project.clone(),
+                        reason,
+                    }));
+                }
+                let released = ended && !self.is_held(&project);
                 self.box_due.insert(project, at);
-                self.start_due_builds(at)
+                actions.extend(self.start_due_builds(at));
+                if released {
+                    actions.extend(self.fill_all(at));
+                }
+                actions
             }
             Event::BoxBuilt {
                 project,
@@ -1919,6 +1967,9 @@ impl Core {
                 if self.box_held.contains(project) {
                     causes.insert(BOX_CAUSE.into());
                 }
+                if self.runtime_held.contains_key(project) {
+                    causes.insert(RUNTIME_CAUSE.into());
+                }
                 if self.foreign.contains_key(project) {
                     causes.insert(FOREIGN_CLAIM_CAUSE.into());
                 }
@@ -1972,6 +2023,8 @@ impl Core {
             next_box_build: state
                 .filter(|_| !self.box_building.contains(project))
                 .and_then(|_| self.box_due.get(project).copied()),
+            last_runtime_check: self.last_runtime_check.get(project).copied(),
+            runtime_hold: self.runtime_held.get(project).cloned(),
         })
     }
 
@@ -2434,6 +2487,7 @@ impl Core {
             || self.holds.contains_key(project)
             || self.foreign.contains_key(project)
             || self.box_held.contains(project)
+            || self.runtime_held.contains_key(project)
     }
 
     fn start_child(&mut self, project: &str, kind: Kind, at: Duration) -> Vec<Action> {
