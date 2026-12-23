@@ -6,8 +6,8 @@ use katabatic::description::{Span, TimeOfDay};
 use katabatic::schedule::{
     Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
     ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, MODEL_ACCOUNT_CAUSE, Matched,
-    ProjectConfig, ProjectStatus, Record, RecoverOutcome, Source, StateDirectory, Timer,
-    WaitingChild,
+    ProjectConfig, ProjectStatus, Record, RecoverOutcome, RuntimeCheckResult, Source,
+    StateDirectory, Timer, WaitingChild,
 };
 
 struct Fixed(u32);
@@ -34,15 +34,15 @@ fn core_handed(config: Config, at: Duration, handed: Vec<Handed>) -> (Core, Vec<
     built(Core::new(config, at, Box::new(Fixed(0)), handed), at)
 }
 
-/// Most stories are not about the Box: a started core has every Project's build pass at once,
-/// and the Box's own actions are left out of what it returned.
+/// Most stories are not about the Runtime or the Box: a started core has every Project's check
+/// and then its build pass at once, and their actions are left out of what it returned.
 fn built((mut core, first): (Core, Vec<Action>), at: Duration) -> (Core, Vec<Action>) {
     let actions = passing_builds(&mut core, first, at);
     (core, actions)
 }
 
-/// Answers each asked build with a pass, and those the passes ask for in turn, returning every
-/// action but the Box's own and the Runtime check's timer.
+/// Answers each asked check and build with a pass, and those the passes ask for in turn,
+/// returning every action but the Box's own and the Runtime check's.
 fn passing_builds(core: &mut Core, first: Vec<Action>, at: Duration) -> Vec<Action> {
     let mut actions = Vec::new();
     let mut pending = first;
@@ -50,6 +50,11 @@ fn passing_builds(core: &mut Core, first: Vec<Action>, at: Duration) -> Vec<Acti
         let mut next = Vec::new();
         for action in pending {
             match action {
+                Action::CheckRuntime { project } => next.extend(core.handle(runtime_checked(
+                    &project,
+                    RuntimeCheckResult::Passed,
+                    at,
+                ))),
                 Action::BuildBox { project } => {
                     next.extend(core.handle(box_built(&project, BoxResult::Passed, at)))
                 }
@@ -6800,9 +6805,26 @@ fn build_box(project: &str) -> Action {
     }
 }
 
-/// A core as it starts, its Boxes not yet built.
+/// A core as it starts, its Runtime checks passed and its Boxes not yet built.
 fn unbuilt(config: Config, at: Duration) -> (Core, Vec<Action>) {
-    Core::new(config, at, Box::new(Fixed(0)), Vec::new())
+    checked(unchecked(config, at), at)
+}
+
+/// A core whose every asked Runtime check passes at once, leaving the Boxes it then asks for
+/// unbuilt.
+fn checked((mut core, first): (Core, Vec<Action>), at: Duration) -> (Core, Vec<Action>) {
+    let mut actions = first;
+    let checks: Vec<_> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::CheckRuntime { project } => Some(project.clone()),
+            _ => None,
+        })
+        .collect();
+    for project in checks {
+        actions.extend(core.handle(runtime_checked(&project, RuntimeCheckResult::Passed, at)));
+    }
+    (core, actions)
 }
 
 #[test]
@@ -6946,10 +6968,13 @@ fn a_new_configuration_returns_the_wait_to_one_check_interval() {
         at = next_build_due(&mut core, BoxResult::Failed, at);
         run_a_build_again(&mut core, at);
     }
-    core.handle(Event::Configured {
-        config: roomy_ceiling(),
-        at,
-    });
+    pass_checks(
+        &mut core,
+        Event::Configured {
+            config: roomy_ceiling(),
+            at,
+        },
+    );
 
     let due = next_build_due(&mut core, BoxResult::Failed, at);
 
@@ -6968,10 +6993,7 @@ fn a_new_configuration_pulls_a_failing_builds_later_due_in_to_one_check_interval
     next_build_due(&mut core, BoxResult::Failed, at);
     let configured = secs(2800);
 
-    let actions = core.handle(Event::Configured {
-        config: roomy_ceiling(),
-        at: configured,
-    });
+    let actions = reconfigured(&mut core, roomy_ceiling(), configured);
 
     assert!(actions.contains(&Action::SetTimer {
         timer: Timer::BoxBuild("alpha".to_string()),
@@ -6991,10 +7013,7 @@ fn a_new_configuration_keeps_a_failing_builds_sooner_due() {
     let due = next_build_due(&mut core, BoxResult::Failed, secs(0));
     assert_eq!(due, secs(900));
 
-    let actions = core.handle(Event::Configured {
-        config: roomy_ceiling(),
-        at: secs(500),
-    });
+    let actions = reconfigured(&mut core, roomy_ceiling(), secs(500));
 
     assert!(!actions.iter().any(|a| matches!(
         a,
@@ -7087,11 +7106,14 @@ fn a_failed_builds_wait_is_lengthened_by_the_draw() {
         values: vec![u32::MAX],
         next: 0,
     };
-    let (mut core, _) = Core::new(
-        config(2, vec![project("alpha")]),
+    let (mut core, _) = checked(
+        Core::new(
+            config(2, vec![project("alpha")]),
+            secs(0),
+            Box::new(all),
+            Vec::new(),
+        ),
         secs(0),
-        Box::new(all),
-        Vec::new(),
     );
 
     let due = next_build_due(&mut core, BoxResult::Failed, secs(2));
@@ -7106,7 +7128,10 @@ fn a_failed_builds_doubling_wait_is_undrawn_so_the_largest_draw_does_not_compoun
         values: vec![u32::MAX],
         next: 0,
     };
-    let (mut core, _) = Core::new(roomy_ceiling(), secs(0), Box::new(all), Vec::new());
+    let (mut core, _) = checked(
+        Core::new(roomy_ceiling(), secs(0), Box::new(all), Vec::new()),
+        secs(0),
+    );
     let mut at = secs(0);
     let mut waits = Vec::new();
 
@@ -7182,15 +7207,9 @@ fn a_build_that_ends_for_a_project_the_core_does_not_know_does_nothing() {
 fn a_project_enabled_again_is_held_for_its_box_again() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
     core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
-    core.handle(Event::Configured {
-        config: config(2, vec![disabled("alpha")]),
-        at: secs(2),
-    });
+    reconfigured(&mut core, config(2, vec![disabled("alpha")]), secs(2));
 
-    let actions = core.handle(Event::Configured {
-        config: config(2, vec![project("alpha")]),
-        at: secs(3),
-    });
+    let actions = reconfigured(&mut core, config(2, vec![project("alpha")]), secs(3));
 
     assert!(actions.contains(&build_box("alpha")));
     assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
@@ -7200,14 +7219,8 @@ fn a_project_enabled_again_is_held_for_its_box_again() {
 fn a_check_timer_from_before_the_project_was_enabled_again_does_nothing() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
     core.handle(box_built("alpha", BoxResult::Failed, secs(1)));
-    core.handle(Event::Configured {
-        config: config(2, vec![disabled("alpha")]),
-        at: secs(2),
-    });
-    core.handle(Event::Configured {
-        config: config(2, vec![project("alpha")]),
-        at: secs(3),
-    });
+    reconfigured(&mut core, config(2, vec![disabled("alpha")]), secs(2));
+    reconfigured(&mut core, config(2, vec![project("alpha")]), secs(3));
 
     let actions = core.handle(Event::TimerFired {
         timer: Timer::BoxBuild("alpha".to_string()),
@@ -7359,10 +7372,7 @@ fn a_routine_check_that_falls_due_during_a_build_asks_for_no_second_build() {
 #[test]
 fn a_routine_rebuild_that_ends_for_a_disabled_project_sets_no_next_check() {
     let mut core = rebuilding();
-    core.handle(Event::Configured {
-        config: config(2, vec![disabled("alpha")]),
-        at: secs(905),
-    });
+    reconfigured(&mut core, config(2, vec![disabled("alpha")]), secs(905));
 
     let actions = core.handle(box_built("alpha", BoxResult::Passed, secs(910)));
 
@@ -7439,10 +7449,11 @@ fn a_build_is_asked_while_a_child_holds_the_turn_and_takes_no_slot() {
     let started = core.handle(reading("alpha", secs(1), 2));
     assert_eq!(starts(&started), vec![("alpha".to_string(), 0)]);
 
-    let actions = core.handle(Event::Configured {
-        config: config(1, vec![project("alpha"), project("beta")]),
-        at: secs(2),
-    });
+    let actions = reconfigured(
+        &mut core,
+        config(1, vec![project("alpha"), project("beta")]),
+        secs(2),
+    );
     assert!(actions.contains(&build_box("beta")));
 
     let released = core.handle(box_built("beta", BoxResult::Passed, secs(3)));
@@ -7454,14 +7465,8 @@ fn a_build_is_asked_while_a_child_holds_the_turn_and_takes_no_slot() {
 #[test]
 fn a_build_from_before_a_disable_ends_without_releasing_the_project_enabled_again() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
-    core.handle(Event::Configured {
-        config: config(2, vec![disabled("alpha")]),
-        at: secs(2),
-    });
-    let again = core.handle(Event::Configured {
-        config: config(2, vec![project("alpha")]),
-        at: secs(3),
-    });
+    reconfigured(&mut core, config(2, vec![disabled("alpha")]), secs(2));
+    let again = reconfigured(&mut core, config(2, vec![project("alpha")]), secs(3));
     assert!(
         again
             .iter()
@@ -7491,14 +7496,8 @@ fn a_build_from_before_a_disable_ends_without_releasing_the_project_enabled_agai
 #[test]
 fn a_project_enabled_again_while_its_old_build_runs_has_no_next_build_until_it_ends() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
-    core.handle(Event::Configured {
-        config: config(2, vec![disabled("alpha")]),
-        at: secs(1),
-    });
-    core.handle(Event::Configured {
-        config: config(2, vec![project("alpha")]),
-        at: secs(2),
-    });
+    reconfigured(&mut core, config(2, vec![disabled("alpha")]), secs(1));
+    reconfigured(&mut core, config(2, vec![project("alpha")]), secs(2));
     assert_eq!(core.status("alpha").unwrap().next_box_build, None);
 
     let stale = core.handle(box_built("alpha", BoxResult::Passed, secs(3)));
@@ -7520,10 +7519,11 @@ fn a_project_disabled_in_the_configuration_gets_no_build_at_start() {
 fn a_project_disabled_while_its_build_waits_is_never_asked_and_records_nothing() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha"), project("beta")]), secs(0));
 
-    let disabling = core.handle(Event::Configured {
-        config: config(2, vec![project("alpha"), disabled("beta")]),
-        at: secs(1),
-    });
+    let disabling = reconfigured(
+        &mut core,
+        config(2, vec![project("alpha"), disabled("beta")]),
+        secs(1),
+    );
     assert!(
         disabling
             .iter()
@@ -7543,15 +7543,17 @@ fn a_project_disabled_while_its_build_waits_is_never_asked_and_records_nothing()
 #[test]
 fn a_project_disabled_and_enabled_again_while_held_records_one_hold() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha"), project("beta")]), secs(0));
-    core.handle(Event::Configured {
-        config: config(2, vec![project("alpha"), disabled("beta")]),
-        at: secs(1),
-    });
+    reconfigured(
+        &mut core,
+        config(2, vec![project("alpha"), disabled("beta")]),
+        secs(1),
+    );
 
-    let again = core.handle(Event::Configured {
-        config: config(2, vec![project("alpha"), project("beta")]),
-        at: secs(2),
-    });
+    let again = reconfigured(
+        &mut core,
+        config(2, vec![project("alpha"), project("beta")]),
+        secs(2),
+    );
     assert!(
         again
             .iter()
@@ -7580,10 +7582,11 @@ fn a_project_disabled_and_enabled_again_while_held_records_one_hold() {
 fn a_build_still_running_for_a_disabled_project_keeps_its_place_until_it_ends() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha"), project("beta")]), secs(0));
 
-    let disabling = core.handle(Event::Configured {
-        config: config(2, vec![disabled("alpha"), project("beta")]),
-        at: secs(1),
-    });
+    let disabling = reconfigured(
+        &mut core,
+        config(2, vec![disabled("alpha"), project("beta")]),
+        secs(1),
+    );
     assert!(!disabling.contains(&build_box("beta")));
 
     let ended = core.handle(box_built("alpha", BoxResult::Passed, secs(2)));
@@ -7624,18 +7627,21 @@ fn with_one_build_at_a_time_a_box_not_ready_goes_before_a_failed_build_before_a_
     let (mut core, _) = unbuilt(all_at_once, secs(0));
     core.handle(box_built("rebuild", BoxResult::Passed, secs(1)));
     core.handle(box_built("failed", BoxResult::Failed, secs(2)));
-    core.handle(Event::Configured {
-        config: config(
-            3,
-            vec![
-                project("rebuild"),
-                project("failed"),
-                project("fresh"),
-                project("blocker"),
-            ],
-        ),
-        at: secs(3),
-    });
+    pass_checks(
+        &mut core,
+        Event::Configured {
+            config: config(
+                3,
+                vec![
+                    project("rebuild"),
+                    project("failed"),
+                    project("fresh"),
+                    project("blocker"),
+                ],
+            ),
+            at: secs(3),
+        },
+    );
     core.handle(Event::TimerFired {
         timer: Timer::BoxBuild("rebuild".to_string()),
         at: secs(901),
@@ -7668,10 +7674,11 @@ fn within_a_group_a_project_with_demand_is_built_before_one_without_and_the_rest
     }
     core.handle(reading("gamma", secs(2), 1));
     core.handle(reading("delta", secs(2), 1));
-    core.handle(Event::Configured {
-        config: config(3, names.iter().map(|n| project(n)).collect()),
-        at: secs(3),
-    });
+    reconfigured(
+        &mut core,
+        config(3, names.iter().map(|n| project(n)).collect()),
+        secs(3),
+    );
     for name in &names[..4] {
         core.handle(Event::TimerFired {
             timer: Timer::BoxBuild(name.to_string()),
@@ -7694,10 +7701,11 @@ fn within_a_group_a_project_with_demand_is_built_before_one_without_and_the_rest
 fn within_the_box_not_ready_group_a_project_with_demand_is_built_first() {
     let (mut core, _) = unbuilt(config(3, vec![project("blocker")]), secs(0));
     let names = ["blocker", "alpha", "beta", "gamma", "delta"];
-    core.handle(Event::Configured {
-        config: config(3, names.iter().map(|n| project(n)).collect()),
-        at: secs(1),
-    });
+    reconfigured(
+        &mut core,
+        config(3, names.iter().map(|n| project(n)).collect()),
+        secs(1),
+    );
     core.handle(reading("gamma", secs(2), 1));
     core.handle(reading("delta", secs(2), 1));
 
@@ -7725,10 +7733,11 @@ fn within_the_failed_group_a_project_with_demand_is_built_first() {
     }
     core.handle(reading("gamma", secs(2), 1));
     core.handle(reading("delta", secs(2), 1));
-    core.handle(Event::Configured {
-        config: config(3, names.iter().map(|n| project(n)).collect()),
-        at: secs(3),
-    });
+    reconfigured(
+        &mut core,
+        config(3, names.iter().map(|n| project(n)).collect()),
+        secs(3),
+    );
 
     let first = core.handle(box_built("blocker", BoxResult::Passed, secs(1000)));
     let second = core.handle(box_built("gamma", BoxResult::Failed, secs(1001)));
@@ -7777,13 +7786,16 @@ fn a_child_ending_with_its_box_absent_holds_its_project_and_its_build_goes_befor
         timer: Timer::BoxBuild("blocker".to_string()),
         at: secs(901),
     });
-    core.handle(Event::Configured {
-        config: config(
-            3,
-            vec![project("fresh"), project("alpha"), project("blocker")],
-        ),
-        at: secs(902),
-    });
+    pass_checks(
+        &mut core,
+        Event::Configured {
+            config: config(
+                3,
+                vec![project("fresh"), project("alpha"), project("blocker")],
+            ),
+            at: secs(902),
+        },
+    );
     core.handle(reading("fresh", secs(902), 1));
 
     let absent = core.handle(Event::ChildBoxAbsent {
@@ -7884,14 +7896,12 @@ fn a_box_absent_end_during_a_stale_build_keeps_its_place_at_the_front_of_the_que
         at: secs(901),
     });
     assert_eq!(asked_builds(&rebuild), vec![build_box("alpha")]);
-    core.handle(Event::Configured {
-        config: config(1, vec![]),
-        at: secs(902),
-    });
-    core.handle(Event::Configured {
-        config: config(1, vec![project("gamma"), project("beta"), project("alpha")]),
-        at: secs(903),
-    });
+    reconfigured(&mut core, config(1, vec![]), secs(902));
+    reconfigured(
+        &mut core,
+        config(1, vec![project("gamma"), project("beta"), project("alpha")]),
+        secs(903),
+    );
     core.handle(Event::ChildBoxAbsent {
         child,
         at: secs(904),
@@ -7915,13 +7925,16 @@ fn a_box_absent_projects_failed_build_ends_its_place_at_the_front_of_the_queue()
     core.handle(Event::ChildEnded { child, at: secs(3) });
     assert_eq!(asked_builds(&absent), vec![build_box("alpha")]);
     core.handle(box_built("alpha", BoxResult::Failed, secs(4)));
-    core.handle(Event::Configured {
-        config: config(
-            3,
-            vec![project("alpha"), project("blocker"), project("fresh")],
-        ),
-        at: secs(5),
-    });
+    pass_checks(
+        &mut core,
+        Event::Configured {
+            config: config(
+                3,
+                vec![project("alpha"), project("blocker"), project("fresh")],
+            ),
+            at: secs(5),
+        },
+    );
     core.handle(Event::TimerFired {
         timer: Timer::BoxBuild("alpha".to_string()),
         at: secs(904),
@@ -7937,25 +7950,26 @@ fn a_box_absent_project_disabled_and_enabled_again_waits_its_turn_in_the_queue()
     let (mut core, _) = unbuilt(config(3, vec![project("alpha")]), secs(0));
     core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
     let child = started(&core.handle(reading("alpha", secs(2), 2)))[0];
-    let busy = core.handle(Event::Configured {
-        config: config(3, vec![project("alpha"), project("blocker")]),
-        at: secs(3),
-    });
+    let busy = reconfigured(
+        &mut core,
+        config(3, vec![project("alpha"), project("blocker")]),
+        secs(3),
+    );
     assert_eq!(asked_builds(&busy), vec![build_box("blocker")]);
     let absent = core.handle(Event::ChildBoxAbsent { child, at: secs(4) });
     core.handle(Event::ChildEnded { child, at: secs(4) });
     assert_eq!(asked_builds(&absent), vec![]);
-    core.handle(Event::Configured {
-        config: config(3, vec![project("blocker")]),
-        at: secs(5),
-    });
-    core.handle(Event::Configured {
-        config: config(
-            3,
-            vec![project("fresh"), project("alpha"), project("blocker")],
-        ),
-        at: secs(6),
-    });
+    reconfigured(&mut core, config(3, vec![project("blocker")]), secs(5));
+    pass_checks(
+        &mut core,
+        Event::Configured {
+            config: config(
+                3,
+                vec![project("fresh"), project("alpha"), project("blocker")],
+            ),
+            at: secs(6),
+        },
+    );
 
     let freed = core.handle(box_built("blocker", BoxResult::Passed, secs(7)));
 
@@ -7984,6 +7998,11 @@ fn an_enabled_project_is_asked_for_a_runtime_check_each_check_interval() {
         timer: Timer::RuntimeCheck("alpha".to_string()),
         at: secs(905),
     });
+    core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(906),
+    ));
     let second = core.handle(Event::TimerFired {
         timer: Timer::RuntimeCheck("alpha".to_string()),
         at: secs(1805),
@@ -8063,14 +8082,8 @@ fn a_runtime_check_is_asked_for_while_a_child_holds_the_starting_turn_and_takes_
 #[test]
 fn a_removed_project_enabled_again_is_asked_on_one_rhythm() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
-    core.handle(Event::Configured {
-        config: config(2, vec![disabled("alpha")]),
-        at: secs(100),
-    });
-    let enabled = core.handle(Event::Configured {
-        config: config(2, vec![project("alpha")]),
-        at: secs(200),
-    });
+    reconfigured(&mut core, config(2, vec![disabled("alpha")]), secs(100));
+    let enabled = reconfigured(&mut core, config(2, vec![project("alpha")]), secs(200));
     assert!(enabled.contains(&runtime_timer("alpha", secs(1100))));
 
     let old = core.handle(Event::TimerFired {
@@ -10046,6 +10059,11 @@ fn a_project_whose_runtime_check_fell_due_asleep_is_checked_again_when_it_wakes(
         at: hours(9),
     };
     assert!(woke.contains(&rearmed), "{woke:?}");
+    core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        hours(9),
+    ));
     let checked = core.handle(fired(Timer::RuntimeCheck("alpha".into()), hours(9)));
     assert!(checked.contains(&Action::CheckRuntime {
         project: "alpha".into()
@@ -10121,4 +10139,303 @@ fn a_project_still_asleep_when_starting_resumes_is_asked_for_nothing() {
             ..
         }
     )));
+}
+
+/// A core as it starts, its Runtime checks and Box builds not yet answered.
+fn unchecked(config: Config, at: Duration) -> (Core, Vec<Action>) {
+    Core::new(config, at, Box::new(Fixed(0)), Vec::new())
+}
+
+#[test]
+fn a_started_project_is_checked_at_once_and_its_box_is_not_yet_built() {
+    let (_core, actions) = unchecked(config(2, vec![project("alpha")]), secs(5));
+
+    assert!(actions.contains(&check_runtime("alpha")));
+    assert!(actions.contains(&runtime_timer("alpha", secs(905))));
+    assert!(!actions.contains(&build_box("alpha")));
+}
+
+fn runtime_checked(project: &str, result: RuntimeCheckResult, at: Duration) -> Event {
+    Event::RuntimeChecked {
+        project: project.to_string(),
+        result,
+        at,
+    }
+}
+
+fn failed_check(reason: &str) -> RuntimeCheckResult {
+    RuntimeCheckResult::Failed {
+        reason: reason.to_string(),
+    }
+}
+
+#[test]
+fn the_first_passing_check_asks_for_the_box_build_at_once() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(5));
+
+    let actions = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(6),
+    ));
+
+    assert_eq!(actions, vec![build_box("alpha")]);
+}
+
+#[test]
+fn a_passing_check_while_already_passing_leaves_the_routine_rebuild_as_it_was() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(5));
+    core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(6),
+    ));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(7)));
+
+    let again = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(100),
+    ));
+    let rebuild = core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(907),
+    });
+
+    assert_eq!(again, vec![]);
+    assert_eq!(rebuild, vec![build_box("alpha")]);
+}
+
+#[test]
+fn a_check_result_for_a_project_that_is_not_enabled_changes_nothing() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha"), disabled("beta")]), secs(5));
+
+    let passed = core.handle(runtime_checked("beta", RuntimeCheckResult::Passed, secs(6)));
+    let reenabled = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha"), project("beta")]),
+        at: secs(7),
+    });
+
+    assert_eq!(passed, vec![]);
+    assert!(!reenabled.contains(&build_box("beta")));
+    assert!(reenabled.contains(&check_runtime("beta")));
+}
+
+#[test]
+fn a_child_finding_its_box_absent_gets_no_build_while_the_latest_check_failed() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(runtime_checked("alpha", failed_check("no docker"), secs(2)));
+
+    let absent = core.handle(Event::ChildBoxAbsent { child, at: secs(3) });
+
+    assert_eq!(asked_builds(&absent), vec![]);
+}
+
+/// A new configuration taken in with each Runtime check it asks for passing at once; the
+/// builds those passes ask for are left unanswered.
+fn reconfigured(core: &mut Core, config: Config, at: Duration) -> Vec<Action> {
+    pass_checks(core, Event::Configured { config, at })
+}
+
+/// Handles `event` at its time and answers each Runtime check it asks for with a pass.
+fn pass_checks(core: &mut Core, event: Event) -> Vec<Action> {
+    let Event::Configured { at, .. } = &event else {
+        panic!("only a configuration asks for Runtime checks");
+    };
+    let at = *at;
+    let mut actions = core.handle(event);
+    let checks: Vec<_> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::CheckRuntime { project } => Some(project.clone()),
+            _ => None,
+        })
+        .collect();
+    for project in checks {
+        actions.extend(core.handle(runtime_checked(&project, RuntimeCheckResult::Passed, at)));
+    }
+    actions
+}
+
+#[test]
+fn the_check_timer_firing_while_a_check_is_in_flight_asks_nothing_but_sets_the_next_timer() {
+    let (mut core, start) = unchecked(config(2, vec![project("alpha")]), secs(5));
+    assert!(start.contains(&check_runtime("alpha")));
+
+    let fired = core.handle(fired(Timer::RuntimeCheck("alpha".to_string()), secs(905)));
+
+    assert_eq!(fired, vec![runtime_timer("alpha", secs(1805))]);
+}
+
+#[test]
+fn a_result_frees_the_next_check_to_be_asked() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(5));
+    core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(6),
+    ));
+
+    let fired = core.handle(fired(Timer::RuntimeCheck("alpha".to_string()), secs(905)));
+
+    assert_eq!(
+        fired,
+        vec![check_runtime("alpha"), runtime_timer("alpha", secs(1805))]
+    );
+}
+
+#[test]
+fn a_project_enabled_again_while_its_check_is_in_flight_is_asked_for_no_second_check() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(5));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(6),
+    });
+
+    let again = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(7),
+    });
+    let result = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(8),
+    ));
+
+    assert!(!again.contains(&check_runtime("alpha")));
+    assert_eq!(result, vec![build_box("alpha")]);
+}
+
+#[test]
+fn a_result_for_a_disabled_project_frees_it_to_be_asked_again_when_enabled() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(5));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(6),
+    });
+    let late = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(7),
+    ));
+
+    let again = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(8),
+    });
+
+    assert_eq!(late, vec![]);
+    assert!(again.contains(&check_runtime("alpha")));
+    assert!(!again.contains(&build_box("alpha")));
+}
+
+#[test]
+fn a_project_enabled_again_must_pass_a_check_again_before_its_box_is_built() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(1),
+    });
+    core.handle(box_built("alpha", BoxResult::Passed, secs(2)));
+
+    let again = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+    let passed = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(4),
+    ));
+
+    assert!(again.contains(&check_runtime("alpha")));
+    assert!(!again.contains(&build_box("alpha")));
+    assert_eq!(passed, vec![build_box("alpha")]);
+}
+
+#[test]
+fn a_pass_after_a_failed_check_asks_for_the_box_build_at_once() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
+    let failed = core.handle(runtime_checked("alpha", failed_check("no docker"), secs(2)));
+
+    let passed = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(3),
+    ));
+
+    assert_eq!(failed, vec![]);
+    assert_eq!(passed, vec![build_box("alpha")]);
+}
+
+#[test]
+fn a_routine_rebuild_falling_due_after_a_failed_check_waits_for_a_pass() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
+    core.handle(runtime_checked("alpha", failed_check("no docker"), secs(2)));
+
+    let rebuild = core.handle(fired(Timer::BoxBuild("alpha".to_string()), secs(901)));
+
+    assert_eq!(rebuild, vec![]);
+}
+
+#[test]
+fn a_runtime_check_is_asked_while_a_child_holds_the_starting_turn() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let started = core.handle(reading("alpha", secs(1), 2));
+    assert_eq!(starts(&started), vec![("alpha".to_string(), 0)]);
+
+    let fired = core.handle(fired(Timer::RuntimeCheck("alpha".to_string()), secs(900)));
+    let passed = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(901),
+    ));
+
+    assert_eq!(
+        fired,
+        vec![check_runtime("alpha"), runtime_timer("alpha", secs(1800))]
+    );
+    assert_eq!(passed, vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+}
+
+#[test]
+fn a_first_passing_check_starts_no_child_for_demand_that_waits_on_the_box() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 1));
+
+    let passed = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(2),
+    ));
+    let built = core.handle(box_built("alpha", BoxResult::Passed, secs(3)));
+
+    assert_eq!(starts(&passed), vec![]);
+    assert_eq!(starts(&built), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_project_waking_without_a_passing_check_is_checked_once() {
+    let (mut core, start) = unchecked(daytime_host(2, vec![project("alpha")]), secs(0));
+    assert!(!start.contains(&check_runtime("alpha")));
+
+    let woke = core.handle(fired(window("alpha"), hours(9)));
+    let again = core.handle(fired(window("alpha"), hours(9)));
+
+    assert!(woke.contains(&check_runtime("alpha")));
+    assert!(!again.contains(&check_runtime("alpha")));
+}
+
+#[test]
+fn a_project_waking_with_a_passing_check_is_not_checked_at_once() {
+    let (mut core, _) = unbuilt(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    core.handle(fired(window("alpha"), hours(7)));
+
+    let woke = core.handle(fired(window("alpha"), hours(9)));
+
+    assert!(!woke.contains(&check_runtime("alpha")));
 }
