@@ -2241,25 +2241,64 @@ let
   # tests/fixtures/comparison-builds/. Each is the base build with one respect
   # changed, so a comparison of it with the base shows exactly that.
   comparisonPinMoved = "89abcdef0123456789abcdef0123456789abcdef";
+  # Katabatic's own spindrift, one patch release on. The Consumers keep the
+  # real pin, so the two versions differ within one breaking series.
+  comparisonMovedSpindrift = spindrift // {
+    outPath = pkgs.runCommand "spindrift-patch-moved" { } ''
+      cp -r --no-preserve=mode ${spindrift} $out
+      echo '{".": "${inSeriesNewerVersion}"}' > $out/.release-please-manifest.json
+    '';
+  };
   comparisonBuild =
     {
       rev ? "0123456789abcdef0123456789abcdef01234567",
       consumer ? { },
       entry ? { },
       hostSettings ? { },
+      # `demo` is the one the other arguments shape. Each other Project gets
+      # its own repo slug, as the builder rejects two sharing an Issue route.
+      projects ? [ "demo" ],
+      disabled ? [ ],
+      consumers ? { },
+      poolSize ? 2,
+      movedSpindrift ? false,
     }:
+    let
+      flakeOf =
+        name:
+        mkDemoAtWith rev [ ] (
+          pkgs.lib.recursiveUpdate (
+            if name == "demo" then consumer else { forge.repoSlug = "example/${name}"; }
+          ) (consumers.${name} or { })
+        );
+      entryOf =
+        name:
+        {
+          # Named by location only: the file does not exist.
+          secretsFile = "/srv/secrets/${name}.env";
+        }
+        // pkgs.lib.optionalAttrs (name == "demo") entry;
+    in
     (fixtures.mkConfigurationFlake {
-      inherit system;
-      katabatic = self;
-      projects.demo = mkDemoAtWith rev [ ] consumer;
-      # Named by location only: the file does not exist.
-      projectEntries.demo = {
-        secretsFile = "/srv/secrets/demo.env";
-      }
-      // entry;
-      pool.size = 2;
+      inherit system hostSettings;
+      katabatic =
+        if movedSpindrift then
+          self
+          // {
+            lib = self.lib // {
+              mkConfiguration = import ../configuration {
+                inherit nixpkgs crate;
+                spindrift = comparisonMovedSpindrift;
+              };
+            };
+          }
+        else
+          self;
+      projects = pkgs.lib.genAttrs (pkgs.lib.subtractLists disabled projects) flakeOf;
+      disabledProjects = pkgs.lib.genAttrs disabled flakeOf;
+      projectEntries = pkgs.lib.genAttrs projects entryOf;
+      pool.size = poolSize;
       runtime = "bwrap";
-      inherit hostSettings;
     }).packages.${system}.default;
 
   comparisonBoxOnly = {
@@ -2309,6 +2348,30 @@ let
     "model-account.json".entry.modelAccount = "team-b";
     # Only a longer ceiling than the host's 600 is allowed.
     "probe-idle-ceiling.json".entry.probe.idleCeiling = 1200;
+    # Projects that come, go, wake and sleep between two builds, on a host with
+    # a larger Pool and a Katabatic whose spindrift is a patch release on.
+    "projects-before.json" = {
+      projects = [
+        "demo"
+        "gone"
+        "sleeper"
+        "waking"
+      ];
+      disabled = [ "waking" ];
+    };
+    "projects-after.json" = {
+      projects = [
+        "demo"
+        "fresh"
+        "sleeper"
+        "waking"
+      ];
+      disabled = [ "sleeper" ];
+      # A setting bwrap does not honour, so `fresh` lists it as ignored.
+      consumers.fresh.infra.image.extraClosures = _: [ ];
+      poolSize = 3;
+      movedSpindrift = true;
+    };
     "awake-window.json" = {
       entry.awakeWindow = [
         {
