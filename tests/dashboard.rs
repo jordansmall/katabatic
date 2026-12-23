@@ -373,78 +373,311 @@ fn root_page_for(status: &std::path::Path) -> String {
     page_for(status, "/")
 }
 
-fn assert_renders_pool_and_slots(status: &std::path::Path) {
+/// The inner HTML of the named `<section>`.
+fn section_html<'a>(page: &'a str, label: &str) -> &'a str {
+    let open = format!("<section aria-label=\"{label}\">");
+    let start = page
+        .find(&open)
+        .unwrap_or_else(|| panic!("no {label} section in {page}"))
+        + open.len();
+    let end = start + page[start..].find("</section>").unwrap();
+    &page[start..end]
+}
+
+/// The visible text of the named `<section>`.
+fn section_text(page: &str, label: &str) -> String {
+    visible_text(section_html(page, label))
+}
+
+/// The visible text of each `<li>` in the named section, in order.
+fn pill_texts(page: &str, label: &str) -> Vec<String> {
+    section_html(page, label)
+        .split("<li")
+        .skip(1)
+        .map(|item| visible_text(&format!("<li{}", item.split("</li>").next().unwrap())))
+        .collect()
+}
+
+/// Tags stripped, the five escapes decoded, whitespace collapsed.
+fn visible_text(html: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let text = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+type SlotSpec<'a> = (&'a str, Option<&'a str>, Option<u64>);
+
+/// Zero to twelve as words, anything larger as digits.
+fn number_in_words(n: u64) -> String {
+    const WORDS: [&str; 13] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve",
+    ];
+    usize::try_from(n)
+        .ok()
+        .and_then(|index| WORDS.get(index))
+        .map_or_else(|| n.to_string(), |word| (*word).to_string())
+}
+
+/// A status document with `slots` as `(state, project, child)` triples.
+fn status_document(
+    size: u64,
+    slots: &[SlotSpec],
+    children: serde_json::Value,
+    leftovers: serde_json::Value,
+) -> serde_json::Value {
+    let slots: Vec<_> = slots
+        .iter()
+        .enumerate()
+        .map(|(slot, (state, project, child))| {
+            serde_json::json!({"slot": slot, "state": state, "project": project, "child": child})
+        })
+        .collect();
+    serde_json::json!({
+        "schema": 1,
+        "at": "2026-01-02T03:04:05Z",
+        "katabatic": {"spindriftVersion": "1.4.2", "build": "/nix/store/x-katabatic"},
+        "pool": {"size": size, "slots": slots},
+        "children": children,
+        "leftovers": leftovers,
+        "projects": [],
+    })
+}
+
+/// The root page for a status document served from a scratch State root.
+fn root_page_of(document: &serde_json::Value) -> String {
+    let file = scratch("ledger").join("status.json");
+    fs::write(&file, serde_json::to_string(document).unwrap()).unwrap();
+    root_page_for(&file)
+}
+
+#[test]
+fn the_headline_counts_the_busy_slots_in_words() {
+    let document = status_document(
+        3,
+        &[
+            ("busy", Some("demo"), Some(1)),
+            ("idle", None, None),
+            ("busy", Some("demo"), Some(2)),
+        ],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(
+        section_text(&page, "Headline"),
+        "Two of three Slots in use."
+    );
+}
+
+#[test]
+fn the_headline_says_all_when_no_slot_is_busy() {
+    let document = status_document(
+        3,
+        &[
+            ("idle", None, None),
+            ("idle", None, None),
+            ("idle", None, None),
+        ],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(section_text(&page, "Headline"), "All three Slots are free.");
+}
+
+#[test]
+fn a_pool_above_twelve_is_counted_in_digits() {
+    let mut slots = vec![("busy", Some("demo"), Some(1)); 13];
+    slots.push(("idle", None, None));
+    let page = root_page_of(&status_document(
+        14,
+        &slots,
+        serde_json::json!([]),
+        serde_json::json!([]),
+    ));
+    assert_eq!(section_text(&page, "Headline"), "13 of 14 Slots in use.");
+    let free = vec![("idle", None, None); 13];
+    let page = root_page_of(&status_document(
+        13,
+        &free,
+        serde_json::json!([]),
+        serde_json::json!([]),
+    ));
+    assert_eq!(section_text(&page, "Headline"), "All 13 Slots are free.");
+}
+
+#[test]
+fn a_pool_of_one_uses_the_same_sentences() {
+    let busy = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    assert_eq!(
+        section_text(&root_page_of(&busy), "Headline"),
+        "One of one Slots in use."
+    );
+    let free = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    assert_eq!(
+        section_text(&root_page_of(&free), "Headline"),
+        "All one Slots are free."
+    );
+}
+
+#[test]
+fn each_slot_gets_a_pill_naming_its_project_issue_and_kind() {
+    let document = status_document(
+        3,
+        &[
+            ("busy", Some("demo"), Some(1)),
+            ("idle", None, None),
+            ("busy", Some("other"), Some(2)),
+        ],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
+            {"child": 2, "project": "other", "slot": 2, "kind": "research"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(
+        pill_texts(&page, "Slots"),
+        ["demo #42 work", "free", "other claiming"]
+    );
+}
+
+#[test]
+fn a_leftover_holds_its_slot_and_shows_its_issue_even_when_a_live_child_shares_its_id() {
+    let document = status_document(
+        3,
+        &[
+            ("busy", Some("demo"), Some(3)),
+            ("busy", Some("demo"), Some(3)),
+            ("busy", Some("demo"), Some(4)),
+        ],
+        serde_json::json!([
+            {"child": 3, "project": "demo", "slot": 0, "kind": "work", "issue": "99"},
+        ]),
+        serde_json::json!([
+            {"child": 3, "project": "demo", "slot": 1, "issue": "17", "state": "asked-to-stop"},
+            {"child": 4, "project": "demo", "slot": 2, "state": "asked-to-stop"},
+        ]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(
+        pill_texts(&page, "Slots"),
+        ["demo #99 work", "demo #17", "demo claiming"]
+    );
+}
+
+#[test]
+fn the_ledger_escapes_what_the_status_file_says() {
+    let document = status_document(
+        1,
+        &[("busy", Some("<b>demo&"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "slot": 0, "kind": "<i>work", "issue": "<script>"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(pill_texts(&page, "Slots"), ["<b>demo& #<script> <i>work"]);
+    for raw in ["<b>demo", "<script>", "<i>work"] {
+        assert!(!page.contains(raw), "{raw}: {page}");
+    }
+}
+
+fn assert_renders_headline_and_slots(status: &std::path::Path) {
     let page = root_page_for(status);
     let document: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(status).unwrap()).unwrap();
-    let pool = &document["pool"];
-    assert!(
-        page.contains(&format!("Pool size: {}", pool["size"])),
-        "{status:?}: {page}"
-    );
-    let spindrift = document["katabatic"]["spindriftVersion"].as_str().unwrap();
-    assert!(
-        page.contains(&format!("Spindrift {spindrift}.")),
-        "{status:?}: {page}"
-    );
-    match pool["startingTurn"].as_object() {
-        Some(turn) => assert!(
-            page.contains(&format!(
-                "Starting a turn: Child {} since {}",
-                turn["child"],
-                turn["since"].as_str().unwrap()
-            )),
-            "{status:?}: {page}"
-        ),
-        None => assert!(!page.contains("Starting a turn"), "{status:?}: {page}"),
-    }
-    for slot in pool["slots"].as_array().unwrap() {
-        if let Some(project) = slot["project"].as_str() {
-            assert!(
-                page.contains(&format!("<td>{project}</td>")),
-                "{status:?}: {page}"
-            );
-        }
-        if let Some(child) = slot["child"].as_u64() {
-            assert!(
-                page.contains(&format!("<td>{child}</td>")),
-                "{status:?}: {page}"
-            );
-        }
-        // The Kind and Issue cells come from the Child occupying the Slot.
-        let child = document["children"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|child| !slot["child"].is_null() && child["child"] == slot["child"]);
-        let row = format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            slot["slot"],
-            slot["state"].as_str().unwrap(),
-            slot["project"].as_str().unwrap_or(""),
-            slot["child"]
-                .as_u64()
-                .map(|id| id.to_string())
-                .unwrap_or_default(),
-            child.and_then(|child| child["kind"].as_str()).unwrap_or(""),
-            child
-                .and_then(|child| child["issue"].as_str())
-                .unwrap_or(""),
+    let slots = document["pool"]["slots"].as_array().unwrap();
+    let size = document["pool"]["size"].as_u64().unwrap();
+    let size_word = number_in_words(size);
+    let busy = slots.iter().filter(|slot| slot["state"] == "busy").count();
+    let headline = section_text(&page, "Headline");
+    if busy == 0 {
+        assert_eq!(
+            headline,
+            format!("All {size_word} Slots are free."),
+            "{status:?}"
         );
-        assert!(page.contains(&row), "{status:?}: {row}: {page}");
+    } else {
+        assert!(
+            headline.ends_with(&format!(" of {size_word} Slots in use.")),
+            "{status:?}: {headline}"
+        );
+    }
+    let pills = pill_texts(&page, "Slots");
+    assert_eq!(pills.len(), slots.len(), "{status:?}: {pills:?}");
+    for (slot, pill) in slots.iter().zip(&pills) {
+        let held_by = |list: &str| {
+            document[list]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|child| child["slot"] == slot["slot"])
+                .cloned()
+        };
+        if slot["state"] != "busy" {
+            assert_eq!(pill, "free", "{status:?}");
+            continue;
+        }
+        let project = slot["project"].as_str().unwrap();
+        assert!(pill.starts_with(project), "{status:?}: {pill}");
+        match held_by("children").or_else(|| held_by("leftovers")) {
+            Some(child) => match child["issue"].as_str() {
+                Some(issue) => assert!(pill.contains(&format!("#{issue}")), "{status:?}: {pill}"),
+                None => assert!(pill.ends_with("claiming"), "{status:?}: {pill}"),
+            },
+            None => assert!(pill.ends_with("claiming"), "{status:?}: {pill}"),
+        }
     }
     assert!(!page.contains(NOT_BUILT_FOR), "{status:?}: {page}");
 }
 
 #[test]
-fn every_committed_status_fixture_renders_the_pool_and_its_slots() {
+fn every_committed_status_fixture_renders_a_headline_and_one_pill_per_slot() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/status");
     let mut seen = 0;
     for entry in fs::read_dir(dir).unwrap() {
-        assert_renders_pool_and_slots(&entry.unwrap().path());
+        assert_renders_headline_and_slots(&entry.unwrap().path());
         seen += 1;
     }
     assert!(seen > 0);
+}
+
+#[test]
+fn the_fixture_leftover_shows_its_issue_in_its_slot() {
+    let fixture = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/status/status.json"
+    ));
+    assert_eq!(
+        pill_texts(&root_page_for(fixture), "Slots"),
+        ["demo claiming", "demo #42 work", "demo #17"]
+    );
 }
 
 #[test]
@@ -467,7 +700,7 @@ fn every_committed_status_command_fixture_decodes_and_renders() {
         assert_eq!(document["schema"], 1, "{path:?}");
         let member = scratch("status-command").join("member.json");
         fs::write(&member, serde_json::to_string(&document["status"]).unwrap()).unwrap();
-        assert_renders_pool_and_slots(&member);
+        assert_renders_headline_and_slots(&member);
         assert_renders_a_row_per_project(&member);
         seen += 1;
     }
@@ -485,7 +718,7 @@ fn a_status_file_with_unknown_fields_renders_normally() {
             .unwrap()
             .contains("futureSlotField")
     );
-    assert_renders_pool_and_slots(std::path::Path::new(fixture));
+    assert_renders_headline_and_slots(std::path::Path::new(fixture));
 }
 
 #[test]
@@ -503,6 +736,7 @@ fn a_status_file_with_another_marker_is_shown_raw() {
     );
     assert!(!page.contains("<b>raw"), "{page}");
     assert!(!page.contains("<table>"), "{page}");
+    assert!(!page.contains("<section"), "{page}");
 }
 
 #[test]

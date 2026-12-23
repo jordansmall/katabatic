@@ -31,12 +31,12 @@ pub enum Reading {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     #[serde(default)]
-    pub at: String,
-    #[serde(default)]
     pub katabatic: Katabatic,
     pub pool: Pool,
     #[serde(default)]
     pub children: Vec<Child>,
+    #[serde(default)]
+    pub leftovers: Vec<Leftover>,
     #[serde(default)]
     pub projects: Vec<Project>,
 }
@@ -44,10 +44,6 @@ pub struct Status {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Katabatic {
-    #[serde(default)]
-    pub spindrift_version: String,
-    #[serde(default)]
-    pub build: String,
     /// `None` when log removal is disabled.
     #[serde(default)]
     pub log_removal: Option<LogRemoval>,
@@ -64,8 +60,6 @@ pub struct Pool {
     pub size: u64,
     #[serde(default)]
     pub slots: Vec<Slot>,
-    #[serde(default)]
-    pub starting_turn: Option<StartingTurn>,
 }
 
 #[derive(Deserialize)]
@@ -75,20 +69,21 @@ pub struct Slot {
     pub state: String,
     #[serde(default)]
     pub project: Option<String>,
-    #[serde(default)]
-    pub child: Option<u64>,
 }
 
+/// A Child left by a dead Katabatic; it holds its Slot until its process is gone.
 #[derive(Deserialize)]
-pub struct StartingTurn {
-    pub child: u64,
+pub struct Leftover {
+    pub slot: u64,
     #[serde(default)]
-    pub since: String,
+    pub issue: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct Child {
-    pub child: u64,
+    /// Child ids restart, so a Slot is matched to its Child by this, not by id.
+    #[serde(default)]
+    pub slot: Option<u64>,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
