@@ -90,7 +90,7 @@
         "route": "",
         "scope": "example/other"
       },
-      "launcher": "/nix/store/00000000000000000000000000000011-spindrift/bin/spindrift",
+      "launcher": "/nix/store/00000000000000000000000000000015-spindrift/bin/spindrift",
       "modelAccount": null,
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "probeIdleCeiling": null,
