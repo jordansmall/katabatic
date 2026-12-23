@@ -47,7 +47,7 @@ exactly:
 
 | Variable              | Value                                                              |
 | --------------------- | ------------------------------------------------------------------ |
-| `PATH`                | the Runtime program's directory, then each helper program's directory, then Katabatic's own program directories, in that order; a Box build adds the Nix program's directory last (see [A Box build](#a-box-build)) |
+| `PATH`                | the Project's own Runtime's program directory, then each of its helper programs' directories, then Katabatic's own program directories, in that order; a Box build adds the Nix program's directory last (see [A Box build](#a-box-build)) |
 | `HOME`                | the home directory of the account Katabatic runs as, from the account database |
 | `USER`                | that account's login name                                          |
 | `XDG_RUNTIME_DIR`     | `/run/user/<uid>`                                                  |
@@ -94,8 +94,11 @@ when it was written.
 The launcher's effective `PATH` holds, in order, the programs of spindrift's
 own wrapper (`git`, coreutils and `sqlite3`, its `runtimeInputs`,
 `lib/mkHarness.nix:1767-1771`), then the `PATH` from the table above, which
-only Katabatic's program sets. The declared bwrap program and helper programs
-come first in that `PATH`; by default these are `bwrap`, `pasta` and `sh`.
+only Katabatic's program sets. The Project's own Runtime's program and helper
+programs come first in that `PATH`; by default these are `bwrap`, `pasta` and
+`sh` on bwrap, `podman` alone on podman and `docker` alone on docker. A
+Runtime with no Project on it adds nothing, and rancher's program has no
+default (see [Runtime program options](#runtime-program-options)).
 Inside a
 Box, `PATH` is set by bwrap to the Box's own agent environment
 (`--setenv PATH <agentEnv>/bin`, `bwrap.go:634`), so what a Child runs inside
@@ -124,7 +127,39 @@ a large toolset onto the search path. The `nixProgram` option below is not
 this `nix`: its directory reaches the search path of a Box build only (see
 [A Box build](#a-box-build)), never of a probe, a sweep or a Child.
 
-A probe, sweep or Child start never reaches `launcher build`'s `nix` and
+On the `podman`, `docker` and `rancher` Runtimes, spindrift's oci adapter runs
+the Runtime's own client by bare name for every probe and Child
+(`cli: runner.BinaryFor(cfg.Runtime)`, `internal/runner/oci/oci.go:117`). The
+name is the Runtime's, except that `rancher`'s is `nerdctl`
+(`internal/runner/vocabulary.go:12-13`). Katabatic links each Project's
+Runtime program under that name, alone in its directory (see
+[The environment](#the-environment)):
+
+| Program    | Run for                                                                                                                                                                                      | Held by                                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `podman`   | the Runtime check (`validate.go:28-29`), its start probe (`oci/prerequisites.go:40-49`), every Box start and stop (`oci.go:1142,1273`), and `podman machine inspect` (`oci/podmanmachine.go:25,30`) | the Runtime program, Katabatic's by default                      |
+| `docker`   | the same, without the machine query                                                                                                                                                          | the Runtime program, Katabatic's docker client by default        |
+| `nerdctl`  | the same, without the machine query                                                                                                                                                          | the Runtime program, the operator's location; there is no default |
+| `git`      | as under bwrap (`internal/gitexec/gitexec.go:23`)                                                                                                                                            | spindrift's wrapper                                              |
+| `nix`      | a Box build only (`oci.go:259`, `nix build <drv>^* --no-link`)                                                                                                                               | not held on the search path; a Box build adds the `nixProgram` directory |
+
+`sh` is not held. A `*_CMD` secret command would run it
+(`internal/secretcmd/secretcmd.go:51`), but Katabatic's Secrets come from
+Secrets files, and the `sh` at `oci.go:432` runs inside the builder
+container, which is off (see [What building does](#what-building-does)). A
+probe, sweep or Child start runs no `nix` on these Runtimes either, for the
+reason given above.
+
+The helper programs of these three Runtimes are empty by default. nixpkgs'
+`podman` sets its own `PATH` and hard-codes the helpers it runs
+(`pkgs/by-name/po/podman/package.nix:128-129`), and spindrift runs nothing
+else by bare name on them, so Katabatic has none to add. Rootless `podman`
+needs `newuidmap` and `newgidmap`, which are setuid helpers the distribution
+installs; an operator adds each by its location in
+`runtimes.podman.helperPrograms`.
+
+On the bwrap Runtime, a probe, sweep or Child start never reaches
+`launcher build`'s `nix` and
 `nix-store` (`bwrap.go:1813,1817,1837,2184`; Children run with `--no-build`,
 see `src/child.rs:206`), continuous dispatch (off,
 `--continuous-dispatch=0`), `gh` (quickstart only) or `podman` (another
@@ -1445,19 +1480,28 @@ katabatic.lib.mkConfiguration {
 | `dashboard.listenAddress` | The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`; a host name, or an address with no port, is refused naming the option. Default `127.0.0.1:8098` (loopback). A non-loopback address serves every Project's logs to anyone who can reach it, unauthenticated. The Dashboard of a build listens on its own build's value (see The Dashboard). |
 | `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs, or the absolute location of a `bwrap` on the host as a string. Default: Katabatic's nixpkgs `bubblewrap`. |
 | `runtimes.bwrap.helperPrograms` | The packages whose main programs a launcher's `bwrap` runs by bare name, in search-path order; an entry may instead be the absolute location of a program on the host as a string, reached by its last component. Default, in order: `pasta` (from `passt`) and `sh` (from `dash`). A declared list replaces the default, in the order written. |
+| `runtimes.podman.program` | The package whose main program is the `podman` every launcher on the `podman` Runtime runs, or the absolute location of a `podman` on the host as a string. Default: Katabatic's nixpkgs `podman`. |
+| `runtimes.podman.helperPrograms` | The packages whose main programs a launcher's `podman` runs by bare name, in search-path order; an entry may instead be the absolute location of a program on the host as a string, reached by its last component. Default: none, because nixpkgs' `podman` sets its own `PATH` for the helpers it runs. Rootless `podman` also needs the distribution's setuid `newuidmap` and `newgidmap`, which an operator adds as locations. A declared list replaces the default. |
+| `runtimes.docker.program` | The package whose main program is the `docker` every launcher on the `docker` Runtime runs, or the absolute location of a `docker` on the host as a string. Default: Katabatic's nixpkgs `docker-client`. |
+| `runtimes.docker.helperPrograms` | As `runtimes.podman.helperPrograms`, for `docker`. Default: none. |
+| `runtimes.rancher.program` | The package whose main program is the `nerdctl` every launcher on the `rancher` Runtime runs, or the absolute location of a `nerdctl` on the host as a string, such as the one Rancher Desktop installs under `~/.rd/bin` (written out in full). Default `null`: a Project that runs on `rancher` fails the build until it is set (see below). |
+| `runtimes.rancher.helperPrograms` | As `runtimes.podman.helperPrograms`, for `nerdctl`. Default: none. |
 | `nixProgram`             | The package whose main program is the `nix` a Box build runs, or the absolute location of a `nix` on the host as a string. Default: Katabatic's nixpkgs `nix`. |
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
 `logRemoval`, `eventsRemoval`, `checkInterval`, `appliedBuild`, `child`,
-`runtimes.bwrap`, `nixProgram`, `timeZone` and `extraVars` options are
-host-wide: they are set once at the top level, and a Project entry has no such
-option, except that it may set its own `probe.idleCeiling` (and `awakeWindow`
-is set on both). There are no per-Project variables: `projects.<name>.extraVars`
-fails as an unknown option, `projects.demo.extraVars ... does not exist`.
+`runtimes.bwrap`, `runtimes.podman`, `runtimes.docker`, `runtimes.rancher`,
+`nixProgram`, `timeZone` and `extraVars` options are host-wide: they are set
+once at the top level, and a Project entry has no such option, except that it
+may set its own `probe.idleCeiling` (and `awakeWindow` is set on both). There
+are no per-Project variables: `projects.<name>.extraVars` fails as an unknown
+option, `projects.demo.extraVars ... does not exist`.
 
-Each of the three program options holds a package or, for a program already on
+Each of the program options (a Runtime's `program`, its `helperPrograms` and
+`nixProgram`) holds a package or, for a program already on
 the host, its absolute location as a string. The launcher's search path
-links the bwrap program as `bwrap` and the Nix program as `nix`, whatever the
+links a Runtime's program under the name spindrift runs (`bwrap`, `podman`,
+`docker` or, for `rancher`, `nerdctl`) and the Nix program as `nix`, whatever the
 package's `meta.mainProgram`, which only locates the executable; a helper is
 linked under its own `meta.mainProgram`. A package whose `meta.mainProgram` is
 missing, empty, `.`, `..` or contains `/` (for a helper too), a Nix path
@@ -1466,17 +1510,30 @@ store context, a location with an empty, `.` or `..` component (so one
 ending in `/` or spelling the store `/nix//store`), a location holding a
 control character, or any other type fails the build naming the option.
 
+The `podman`, `docker` and `rancher` program options are read only for a
+Runtime some enabled Project runs on (its own `runtime`, else the host's), so
+a mistyped or unset option of one no enabled Project uses fails nothing and
+changes nothing in the description; the `runtimes.bwrap` options are always
+checked. The one without a default is
+`runtimes.rancher.program`: Katabatic cannot know which `nerdctl` matches the
+Rancher Desktop VM the operator installed. An enabled Project on `rancher`
+with it unset fails the build, before its Consumer flake is read, naming the
+Project, whether the Runtime is its own or the host's, and the option. The ways
+through are to set it to the location of Rancher Desktop's `nerdctl`, to give
+the Project another Runtime, or to disable the Project.
+
 A location reaches the search path the way a package does, through a
 directory in Katabatic's build that holds only a symlink to it, so naming
 `/usr/bin/newuidmap` brings that program and nothing else from `/usr/bin`. The
-link is named `bwrap` or `nix` for those two programs and by the location's
+link is named as above for those programs and by the location's
 last component for a helper. The build does not check that a location exists;
 a missing one is for the Runtime check to catch.
 
 A program reached through such a link runs as it would at its location.
 `exec` resolves the symlink and runs the target file, so the setuid and setgid
 bits and the file capabilities applied are the target's, never the link's own
-mode, which Linux ignores. `argv[0]` is the link's name: `bwrap` or `nix`, and
+mode, which Linux ignores. `argv[0]` is the link's name: the Runtime's program's
+bare name or `nix`, and
 for a helper the last component of its location. This holds for a setuid
 id-mapping helper such as `newuidmap`. The flake check
 `runner-programs-come-from-katabatic` confirms that the launcher finds the
@@ -1585,13 +1642,13 @@ honour is read from spindrift's own declaration (`lib.unhonouredSettings`, by
 runner family), so Katabatic keeps no list of its own. See
 [ADR 0008](adr/0008-a-setting-its-runtime-does-not-honour-is-recorded-not-refused.md).
 
-A Darwin `system` fails differently, because Katabatic declares a
-Runtime program only for `bwrap` (`runtimes.bwrap`), which runs only on Linux.
+A Darwin `system` fails differently, because Katabatic builds an enabled
+Project only for Linux, and `bwrap` runs only on Linux.
 A host `runtime` of `bwrap` fails naming the setting and the Runtimes to
 declare instead; with another host Runtime and no enabled Project, the
 Configuration builds. Any enabled Project fails, before its Consumer flake is
 read, naming the Project and the setting (`projects.<name>.runtime` when that
-is `bwrap`, else the Runtime it has no program for). The ways through are to
+is `bwrap`, else its Runtime). The ways through are to
 build the Configuration for a Linux system or to disable the Project. A
 disabled Project is not checked.
 
@@ -1770,16 +1827,21 @@ spindrift's `mkHarness`:
   builds only the Box.
 - The Project's launcher is spindrift's own launcher program, with no
   Katabatic wrapper around it. Only Katabatic's program sets a launcher's
-  search path (see [The environment](#the-environment)): it puts the declared
-  bwrap program and helper programs ahead of Katabatic's own directories, in
-  that order. It builds that search path from nothing and never passes on the
-  host's `PATH`, so a `bwrap` the host happens to have is not the one that runs.
-  By default these are `bwrap`, `pasta` and a `sh` from Katabatic's nixpkgs;
-  the `sh` is there because the launcher's `pasta` runs `sh` by bare name.
+  search path (see [The environment](#the-environment)): it puts the program
+  and helper programs declared for the Project's own Runtime ahead of
+  Katabatic's own directories, in that order. It builds that search path from
+  nothing and never passes on the host's `PATH`, so a `bwrap` the host happens
+  to have is not the one that runs. By default these are `bwrap`, `pasta` and
+  a `sh` from Katabatic's nixpkgs on bwrap, where the launcher's `pasta` runs
+  `sh` by bare name, `podman` alone on podman and Katabatic's docker client
+  alone on docker. On rancher there is no default (see
+  [The Configuration flake](#the-configuration-flake)). Only the Runtimes an enabled Project
+  runs on are read.
   Each program reaches the search path through a directory in Katabatic's build,
   `katabatic-program-<name>`, that holds only that program, so no other tool
-  of its package comes with it. The bwrap program is linked there as `bwrap`
-  and the Nix program as `nix`, whatever the package's `meta.mainProgram`; a
+  of its package comes with it. A Runtime's program is linked there as the
+  bare name spindrift runs (`bwrap`, `podman`, `docker` or `nerdctl`) and the
+  Nix program as `nix`, whatever the package's `meta.mainProgram`; a
   helper is linked under its own `meta.mainProgram`. A program given as a
   location on the host is linked the same way, to that location. The Nix
   program is not on the launcher's search path; only a Box build adds its
@@ -1859,9 +1921,9 @@ the rest of its arguments.
 | `projects.<name>.pin`                | the Consumer flake's commit                    |
 | `projects.<name>.driver`             | the Driver the Project runs: the one named by the `driver` option, else the Consumer flake's default Driver |
 | `projects.<name>.runtime`            | the Project's own `runtime` option, else the host's |
-| `projects.<name>.runtimeProgram`     | the entry of the declared bwrap program's directory, which Katabatic's program puts on a launcher's `PATH` |
-| `projects.<name>.helperPrograms`     | the entries of the declared helper programs' directories it puts there, in order (`pasta`, `sh` by default) |
-| `projects.<name>.programLocations`   | each search-path entry of the bwrap program or a helper given as a location, mapped to the location the operator gave; `{}` when none |
+| `projects.<name>.runtimeProgram`     | the entry of the directory of the program declared for the Project's own Runtime, which Katabatic's program puts on a launcher's `PATH` |
+| `projects.<name>.helperPrograms`     | the entries of that Runtime's helper programs' directories it puts there, in order (`pasta`, `sh` by default on bwrap; none on the others) |
+| `projects.<name>.programLocations`   | each search-path entry of that Runtime's program or a helper given as a location, mapped to the location the operator gave; `{}` when none |
 | `projects.<name>.secretsFile`        | the Project's `secretsFile` option, as its location only, never its contents; absent when it is `null` |
 | `projects.<name>.weight`             | the Project's `weight` option, a positive integer |
 | `projects.<name>.cap`                | the Project's `cap` option; always present on an enabled Project, `null` for no Cap |
@@ -3217,7 +3279,21 @@ location as given, and that each one's search-path directory holds only the
 link to it (`programs-given-as-host-locations-link-only-themselves`). It
 checks that none
 of the three can be set on a Project entry (`bwrap-program-set-on-a-project`,
-`bwrap-helpers-set-on-a-project`, `nix-program-set-on-a-project`). It checks
+`bwrap-helpers-set-on-a-project`, `nix-program-set-on-a-project`).
+It checks that each Project's search path takes the program of its own
+Runtime, under the name spindrift runs and alone in its directory, with
+Katabatic's `podman` and docker client by default and no helpers
+(`runtime-programs-default-to-katabatics`), that a Runtime no enabled Project
+uses changes nothing (`unused-runtime-programs-change-nothing`), and that a
+`rancher` program given as a location links only itself
+(`rancher-program-given-as-host-location-links-only-it`). A Project on
+`rancher` with no `runtimes.rancher.program` fails naming the option, whether
+the Runtime is its own or the host's, and before its Consumer flake is read
+(`rancher-program-missing-for-host-runtime`,
+`rancher-program-missing-for-project-runtime`,
+`rancher-program-missing-before-consumer`), while an unused `rancher` with none
+builds (`unused-rancher-without-location-builds`).
+It checks
 that each options error above names what to fix, that unusable Project names fail,
 that the host timing and limit settings' defaults reach the description, that
 changing one leaves the others at their defaults, and that a mistyped, zero or
@@ -3323,7 +3399,8 @@ remote URL or base branch that is not a string
 (`non-string-forge-settings-consumer`). On a Darwin
 system `bwrap` as the host's Runtime fails (`bwrap-runtime-on-darwin`), and any
 enabled Project fails, whether its Runtime is `bwrap` or another
-(`project-bwrap-runtime-on-darwin`, `project-podman-runtime-on-darwin`),
+(`project-bwrap-runtime-on-darwin`, `project-podman-runtime-on-darwin`,
+`project-rancher-runtime-on-darwin`),
 while a non-`bwrap` host Runtime with no enabled Project builds
 (`podman-runtime-on-darwin-evaluates`). On Darwin a mistyped
 `runtimes.bwrap.program` still fails (`bwrap-program-mistyped-on-darwin`), and a
