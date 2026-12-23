@@ -14,7 +14,7 @@ use katabatic::events::{
 use katabatic::status::{
     self, Applied, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
     LeftoverState, LeftoverStatus, LogRemoval, OlderBuildChild, Pool, ProjectStatus, Replacement,
-    Slot, SlotState, StartingTurn, Status,
+    Slot, SlotState, StartingTurn, Status, WaitingStatus,
 };
 use katabatic::status_command;
 
@@ -519,7 +519,7 @@ fn sample_status() -> Status {
                 pin: s(pin),
                 spindrift_version: s("1.4.2"),
                 configuration_revision: some(revision),
-                waiting: None,
+                waiting: Some(WaitingStatus { reset: None }),
             },
             ChildStatus {
                 child: 8,
@@ -532,7 +532,9 @@ fn sample_status() -> Status {
                 pin: s(pin),
                 spindrift_version: s("1.4.2"),
                 configuration_revision: some(revision),
-                waiting: None,
+                waiting: Some(WaitingStatus {
+                    reset: some("2026-01-02T04:00:00Z"),
+                }),
             },
         ],
         leftovers: vec![LeftoverStatus {

@@ -66,8 +66,8 @@ Status written 2026-01-02T03:04:05Z, 3m 2s ago.
 Spindrift 1.4.2, configuration fedcba9876543210fedcba9876543210fedcba98
 
 Pool: 3 Slots
-  Slot 0  busy  demo  Child 7 (work)
-  Slot 1  busy  demo  Child 8 (work, issue 42)
+  Slot 0  busy  demo  Child 7 (work, waiting out a limit)
+  Slot 1  busy  demo  Child 8 (work, issue 42, waiting out a limit, resets 2026-01-02T04:00:00Z)
   Slot 2  busy  demo  Child 3 (leftover, issue 17, asked to stop)
   Starting turn: Child 7 since 2026-01-02T03:04:03Z
 
@@ -175,7 +175,7 @@ fn a_leftover_is_named_in_its_slot_without_borrowing_a_live_childs_details() {
     let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
     let leftover = "  Slot 2  busy  demo  Child 8 (leftover, issue 17, asked to stop)";
     assert!(text.lines().any(|l| l == leftover), "{text}");
-    let live = "  Slot 1  busy  demo  Child 8 (work, issue 42)";
+    let live = "  Slot 1  busy  demo  Child 8 (work, issue 42, waiting out a limit, resets 2026-01-02T04:00:00Z)";
     assert!(text.lines().any(|l| l == live), "{text}");
 }
 
