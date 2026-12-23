@@ -288,13 +288,13 @@ pub enum Event {
     /// Every Project on the account is Held until `model-account-released`.
     ModelAccountLimited {
         /// The name the description gives the account; absent for the host's own.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        account: Option<String>,
+        #[serde(rename = "account", skip_serializing_if = "Option::is_none")]
+        acct: Option<String>,
     },
     /// The last Child waiting out a limit of this Model account stopped waiting or ended.
     ModelAccountReleased {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        account: Option<String>,
+        #[serde(rename = "account", skip_serializing_if = "Option::is_none")]
+        acct: Option<String>,
     },
     BackingOff {
         project: String,

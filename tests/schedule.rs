@@ -97,7 +97,7 @@ fn project(name: &str) -> ProjectConfig {
         weight: 1,
         cap: None,
         idle_ceiling: None,
-        model_account: None,
+        model_acct: None,
     }
 }
 
@@ -309,7 +309,7 @@ fn disabled(name: &str) -> ProjectConfig {
         weight: 1,
         cap: None,
         idle_ceiling: None,
-        model_account: None,
+        model_acct: None,
     }
 }
 
@@ -800,7 +800,7 @@ fn a_disabled_project_is_never_probed_and_never_started_for() {
         weight: 1,
         cap: None,
         idle_ceiling: None,
-        model_account: None,
+        model_acct: None,
     };
     let (mut core, boot) = core_at(config(2, vec![disabled]), secs(0));
     assert_eq!(boot, vec![]);
@@ -897,7 +897,7 @@ fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for(
         weight: 1,
         cap: None,
         idle_ceiling: None,
-        model_account: None,
+        model_acct: None,
     };
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 1));
@@ -928,7 +928,7 @@ fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
         weight: 1,
         cap: None,
         idle_ceiling: None,
-        model_account: None,
+        model_acct: None,
     };
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
@@ -956,7 +956,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
         weight: 1,
         cap: None,
         idle_ceiling: None,
-        model_account: None,
+        model_acct: None,
     };
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -1006,7 +1006,7 @@ fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing()
         weight: 1,
         cap: None,
         idle_ceiling: None,
-        model_account: None,
+        model_acct: None,
     };
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -1097,7 +1097,7 @@ fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
                     weight: 1,
                     cap: None,
                     idle_ceiling: None,
-                    model_account: None,
+                    model_acct: None,
                 },
                 project("beta"),
             ],
@@ -1853,7 +1853,7 @@ fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
         weight: 1,
         cap: None,
         idle_ceiling: None,
-        model_account: None,
+        model_acct: None,
     };
     let (mut core, _) = core_at(config(4, vec![project("alpha"), project("beta")]), secs(0));
     let holder = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -2438,7 +2438,7 @@ fn a_stranded_claim_is_taken_up_only_on_a_project_whose_forge_has_pull_requests(
                     weight: 1,
                     cap: None,
                     idle_ceiling: None,
-                    model_account: None,
+                    model_acct: None,
                     ..project("beta")
                 },
             ],
@@ -2603,7 +2603,7 @@ fn a_new_configuration_without_pull_requests_leaves_stranded_claims_to_the_opera
                 weight: 1,
                 cap: None,
                 idle_ceiling: None,
-                model_account: None,
+                model_acct: None,
                 ..project("alpha")
             }],
         ),
@@ -3653,7 +3653,7 @@ fn a_reading_with_demand_returns_the_probe_interval_to_the_base() {
 fn a_project_with_a_longer_idle_ceiling_of_its_own_keeps_backing_off_past_the_hosts() {
     let patient = ProjectConfig {
         idle_ceiling: Some(secs(1800)),
-        model_account: None,
+        model_acct: None,
         ..project("alpha")
     };
     let (mut core, _) = core_at(config(2, vec![patient]), secs(0));
@@ -6324,7 +6324,7 @@ fn handed(id: u64, project: &str, kind: Kind, slot: usize, claimed: bool) -> Han
         claimed,
         issue: None,
         waiting: false,
-        account: None,
+        acct: None,
     }
 }
 
@@ -8943,9 +8943,9 @@ fn a_siblings_ended_child_still_discards_a_reading_that_arrives_after_the_siblin
     assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
 }
 
-fn on_account(name: &str, account: &str) -> ProjectConfig {
+fn on_acct(name: &str, acct: &str) -> ProjectConfig {
     ProjectConfig {
-        model_account: Some(account.to_string()),
+        model_acct: Some(acct.to_string()),
         ..project(name)
     }
 }
@@ -8964,9 +8964,9 @@ fn a_child_that_begins_waiting_out_a_limit_stops_every_start_on_its_model_accoun
         config(
             6,
             vec![
-                on_account("alpha", "work"),
-                on_account("beta", "work"),
-                on_account("gamma", "personal"),
+                on_acct("alpha", "work"),
+                on_acct("beta", "work"),
+                on_acct("gamma", "personal"),
             ],
         ),
         secs(0),
@@ -8998,7 +8998,7 @@ fn waiting_on_work(pool_size: usize) -> (Core, ChildId) {
     let (mut core, _) = core_at(
         config(
             pool_size,
-            vec![on_account("alpha", "work"), on_account("beta", "work")],
+            vec![on_acct("alpha", "work"), on_acct("beta", "work")],
         ),
         secs(0),
     );
@@ -9066,11 +9066,7 @@ fn projects_naming_no_model_account_share_the_hosts_and_one_naming_another_does_
     let (mut core, _) = core_at(
         config(
             6,
-            vec![
-                project("alpha"),
-                project("beta"),
-                on_account("gamma", "host"),
-            ],
+            vec![project("alpha"), project("beta"), on_acct("gamma", "host")],
         ),
         secs(0),
     );
@@ -9092,7 +9088,7 @@ fn projects_naming_no_model_account_share_the_hosts_and_one_naming_another_does_
 /// `alpha` (on "work") has a claimed Child waiting out a limit; `beta` is on another account.
 fn waiting_alpha_beside_beta(pool_size: usize, alpha: ProjectConfig) -> (Core, ChildId) {
     let (mut core, _) = core_at(
-        config(pool_size, vec![alpha, on_account("beta", "other")]),
+        config(pool_size, vec![alpha, on_acct("beta", "other")]),
         secs(0),
     );
     let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -9107,7 +9103,7 @@ fn waiting_alpha_beside_beta(pool_size: usize, alpha: ProjectConfig) -> (Core, C
 
 #[test]
 fn a_waiting_child_takes_a_slot_of_the_pool_for_the_whole_wait() {
-    let (mut core, _) = waiting_alpha_beside_beta(2, on_account("alpha", "work"));
+    let (mut core, _) = waiting_alpha_beside_beta(2, on_acct("alpha", "work"));
 
     let beta = started(&core.handle(reading("beta", secs(4), 2)));
     let next = core.handle(Event::ChildClaimed {
@@ -9125,7 +9121,7 @@ fn a_waiting_child_takes_a_slot_of_the_pool_for_the_whole_wait() {
 fn a_waiting_child_counts_against_its_projects_cap_for_the_whole_wait() {
     let capped = ProjectConfig {
         cap: Some(1),
-        ..on_account("alpha", "work")
+        ..on_acct("alpha", "work")
     };
     let (mut core, child) = waiting_alpha_beside_beta(4, capped);
 
@@ -9146,14 +9142,14 @@ fn a_waiting_child_counts_against_its_projects_cap_for_the_whole_wait() {
     assert_eq!(starts(&after), vec![]);
 }
 
-fn waiting_child_whose_project_then_moves_to(account: Option<&str>) -> (Core, Vec<Action>) {
+fn waiting_child_whose_project_then_moves_to(acct: Option<&str>) -> (Core, Vec<Action>) {
     let (mut core, _) = core_at(
         config(
             6,
             vec![
-                on_account("alpha", "team-a"),
-                on_account("beta", "team-a"),
-                on_account("gamma", "team-b"),
+                on_acct("alpha", "team-a"),
+                on_acct("beta", "team-a"),
+                on_acct("gamma", "team-b"),
             ],
         ),
         secs(0),
@@ -9166,17 +9162,13 @@ fn waiting_child_whose_project_then_moves_to(account: Option<&str>) -> (Core, Ve
     });
     core.handle(waiting(child, secs(3)));
     let moved = ProjectConfig {
-        model_account: account.map(str::to_string),
+        model_acct: acct.map(str::to_string),
         ..project("alpha")
     };
     let actions = core.handle(Event::Configured {
         config: config(
             6,
-            vec![
-                moved,
-                on_account("beta", "team-a"),
-                on_account("gamma", "team-b"),
-            ],
+            vec![moved, on_acct("beta", "team-a"), on_acct("gamma", "team-b")],
         ),
         at: secs(4),
     });
@@ -9185,23 +9177,23 @@ fn waiting_child_whose_project_then_moves_to(account: Option<&str>) -> (Core, Ve
 
 #[test]
 fn a_waiting_child_keeps_the_account_its_project_had_when_the_project_moves_to_another() {
-    for account in [Some("team-b"), None] {
-        let (mut core, configured) = waiting_child_whose_project_then_moves_to(account);
+    for acct in [Some("team-b"), None] {
+        let (mut core, configured) = waiting_child_whose_project_then_moves_to(acct);
 
         let beta = core.handle(reading("beta", secs(5), 1));
         let gamma = core.handle(reading("gamma", secs(5), 1));
 
-        assert_eq!(starts(&beta), vec![], "{account:?}");
-        assert_eq!(starts(&gamma).len(), 1, "{account:?}");
-        assert_eq!(account_records(&configured), vec![], "{account:?}");
-        assert_eq!(account_records(&beta), vec![], "{account:?}");
+        assert_eq!(starts(&beta), vec![], "{acct:?}");
+        assert_eq!(starts(&gamma).len(), 1, "{acct:?}");
+        assert_eq!(acct_records(&configured), vec![], "{acct:?}");
+        assert_eq!(acct_records(&beta), vec![], "{acct:?}");
     }
 }
 
 #[test]
 fn a_reset_time_in_the_past_or_absent_changes_nothing_about_when_the_account_is_released() {
     for reset in [Some("1970-01-01T00:00:00Z".to_string()), None] {
-        let (mut core, _) = core_at(config(4, vec![on_account("alpha", "work")]), secs(0));
+        let (mut core, _) = core_at(config(4, vec![on_acct("alpha", "work")]), secs(0));
         let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
         core.handle(Event::ChildClaimed {
             child,
@@ -9226,10 +9218,7 @@ fn a_reset_time_in_the_past_or_absent_changes_nothing_about_when_the_account_is_
 /// Child waiting out a limit.
 fn backing_off_beside_a_waiting_child() -> (Core, ChildId) {
     let (mut core, _) = core_at(
-        config(
-            4,
-            vec![on_account("alpha", "work"), on_account("beta", "work")],
-        ),
+        config(4, vec![on_acct("alpha", "work"), on_acct("beta", "work")]),
         secs(0),
     );
     backing_off_alpha(&mut core, work_demand(10));
@@ -9285,15 +9274,12 @@ fn probes_are_still_asked_for_while_the_account_is_limited() {
 #[test]
 fn a_core_created_with_a_waiting_child_treats_its_account_as_limited_at_once() {
     let (mut core, _) = core_handed(
-        config(
-            4,
-            vec![on_account("alpha", "work"), on_account("beta", "work")],
-        ),
+        config(4, vec![on_acct("alpha", "work"), on_acct("beta", "work")]),
         secs(10),
         vec![Handed {
             claimed: true,
             waiting: true,
-            account: work_account(),
+            acct: work_acct(),
             ..handed(7, "alpha", Kind::Work, 0, true)
         }],
     );
@@ -9305,7 +9291,7 @@ fn a_core_created_with_a_waiting_child_treats_its_account_as_limited_at_once() {
     assert_eq!(starts(&released).len(), 1);
 }
 
-fn account_records(actions: &[Action]) -> Vec<Record> {
+fn acct_records(actions: &[Action]) -> Vec<Record> {
     records(actions)
         .into_iter()
         .filter(|r| {
@@ -9317,13 +9303,13 @@ fn account_records(actions: &[Action]) -> Vec<Record> {
         .collect()
 }
 
-fn work_account() -> Option<String> {
+fn work_acct() -> Option<String> {
     Some("work".to_string())
 }
 
 #[test]
 fn one_event_is_asked_for_when_the_account_is_limited_and_one_when_it_is_released() {
-    let (mut core, _) = core_at(config(4, vec![on_account("alpha", "work")]), secs(0));
+    let (mut core, _) = core_at(config(4, vec![on_acct("alpha", "work")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
     let second = started(&core.handle(Event::ChildClaimed {
         child: first,
@@ -9345,18 +9331,14 @@ fn one_event_is_asked_for_when_the_account_is_limited_and_one_when_it_is_release
     });
 
     assert_eq!(
-        account_records(&first_waits),
-        vec![Record::ModelAccountLimited {
-            account: work_account()
-        }]
+        acct_records(&first_waits),
+        vec![Record::ModelAccountLimited { acct: work_acct() }]
     );
-    assert_eq!(account_records(&second_waits), vec![]);
-    assert_eq!(account_records(&first_stops), vec![]);
+    assert_eq!(acct_records(&second_waits), vec![]);
+    assert_eq!(acct_records(&first_stops), vec![]);
     assert_eq!(
-        account_records(&second_exits),
-        vec![Record::ModelAccountReleased {
-            account: work_account()
-        }]
+        acct_records(&second_exits),
+        vec![Record::ModelAccountReleased { acct: work_acct() }]
     );
 }
 
@@ -9364,20 +9346,18 @@ fn one_event_is_asked_for_when_the_account_is_limited_and_one_when_it_is_release
 fn a_core_created_with_a_waiting_child_asks_for_the_limited_event_once() {
     let waiting_child = |id, slot| Handed {
         waiting: true,
-        account: work_account(),
+        acct: work_acct(),
         ..handed(id, "alpha", Kind::Work, slot, true)
     };
     let (_, actions) = core_handed(
-        config(4, vec![on_account("alpha", "work")]),
+        config(4, vec![on_acct("alpha", "work")]),
         secs(10),
         vec![waiting_child(7, 0), waiting_child(8, 1)],
     );
 
     assert_eq!(
-        account_records(&actions),
-        vec![Record::ModelAccountLimited {
-            account: work_account()
-        }]
+        acct_records(&actions),
+        vec![Record::ModelAccountLimited { acct: work_acct() }]
     );
 }
 
@@ -9389,9 +9369,7 @@ fn the_released_event_is_asked_for_before_the_children_it_lets_start() {
 
     assert_eq!(
         released[0],
-        Action::WriteEvent(Record::ModelAccountReleased {
-            account: work_account()
-        })
+        Action::WriteEvent(Record::ModelAccountReleased { acct: work_acct() })
     );
     assert_eq!(starts(&released).len(), 1);
 }
@@ -9439,23 +9417,23 @@ fn a_handed_waiting_child_limits_the_account_it_started_under_not_its_projects_n
         config(
             4,
             vec![
-                on_account("alpha", "team-b"),
-                on_account("beta", "team-a"),
-                on_account("gamma", "team-b"),
+                on_acct("alpha", "team-b"),
+                on_acct("beta", "team-a"),
+                on_acct("gamma", "team-b"),
             ],
         ),
         secs(10),
         vec![Handed {
             waiting: true,
-            account: Some("team-a".to_string()),
+            acct: Some("team-a".to_string()),
             ..handed(7, "alpha", Kind::Work, 0, true)
         }],
     );
 
     assert_eq!(
-        account_records(&actions),
+        acct_records(&actions),
         vec![Record::ModelAccountLimited {
-            account: Some("team-a".to_string())
+            acct: Some("team-a".to_string())
         }]
     );
 

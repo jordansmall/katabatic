@@ -137,7 +137,7 @@ fn the_log_of_a_running_child_is_kept_however_old() {
             log: live.clone(),
             pin: "abc123".into(),
             spindrift_version: "1.2.3".into(),
-            model_account: None,
+            model_acct: None,
             configuration_revision: None,
             crossing: None,
         },
