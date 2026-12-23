@@ -3239,7 +3239,11 @@ happened after a crash.
   `disabled`, `asleep`, `Held`, `Backing off`, `probe failing` (its latest
   probe failed), `running N`, `has Demand` (a count above zero) and `idle`.
   Each Project keeps one of eight colours, chosen from its name alone. The
-  page follows the system's light or dark setting. When the status file
+  page follows the system's light or dark setting unless the query says
+  `theme=light` or `theme=dark`, which pins that theme; any other value, or
+  none, follows the system. The header's switch cycles Auto, Light, Dark as
+  plain links that keep the page's other query parameters. Unknown or
+  malformed query parameters on `/` are ignored. When the status file
   cannot be shown, its explanation replaces all of these. `/projects` shows
   one row per Project with the facts the status file holds: whether it is
   enabled (`enabled, asleep` while asleep), the causes it is Held for, probe
