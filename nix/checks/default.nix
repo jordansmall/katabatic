@@ -716,6 +716,70 @@ let
         "disable the Project"
       ];
     };
+    # A Runtime with no package default has no program until the operator
+    # points at one; the message names the setting however the Project came
+    # to run on it.
+    rancher-program-missing-for-host-runtime = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "rancher";
+          projects.demo = { flake = stubFlake; };
+        }
+      '';
+      expect = [
+        "runtimes.rancher.program"
+        "Project 'demo'"
+        "nerdctl"
+        "Ways through"
+        "disable the Project"
+      ];
+    };
+    rancher-program-missing-for-project-runtime = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; runtime = "rancher"; };
+        }
+      '';
+      expect = [
+        "runtimes.rancher.program"
+        "Project 'demo'"
+        "projects.demo.runtime"
+        "Ways through"
+        "disable the Project"
+      ];
+    };
+    rancher-program-missing-before-consumer = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "rancher";
+          projects.demo.flake = stubFlake // {
+            legacyPackages = throw "the outputs are broken";
+          };
+        }
+      '';
+      expect = [ "runtimes.rancher.program" ];
+    };
+    # Unfixable by a setting, so the Darwin refusal comes before the unset program's.
+    project-rancher-runtime-on-darwin = {
+      configuration = ''
+        {
+          system = "aarch64-darwin";
+          pool.size = 2;
+          runtime = "rancher";
+          projects.demo = { flake = stubFlake; };
+        }
+      '';
+      expect = [
+        "Project 'demo'"
+        "rancher"
+        "aarch64-darwin"
+        "Linux"
+      ];
+    };
     bad-project-name-before-darwin-check = {
       configuration = ''
         {
@@ -3917,10 +3981,13 @@ in
       {
         plain = withHost { };
         declared = withHost {
-          runtimes.podman.program = "/opt/x/podman";
-          runtimes.podman.helperPrograms = [ "/opt/x/helper" ];
-          runtimes.docker.program = throw "the unused docker program was read";
-          runtimes.docker.helperPrograms = throw "the unused docker helpers were read";
+          runtimes = {
+            podman.program = "/opt/x/podman";
+            podman.helperPrograms = [ "/opt/x/helper" ];
+            docker.program = throw "the unused docker program was read";
+            docker.helperPrograms = throw "the unused docker helpers were read";
+            rancher.program = throw "the unused rancher program was read";
+          };
         };
       }
       ''
@@ -3928,6 +3995,81 @@ in
           echo "programs declared for a Runtime no Project uses changed the description" >&2
           exit 1
         }
+        touch $out
+      '';
+
+  # `rancher` has no package default: given the location of Rancher Desktop's
+  # nerdctl, the Project's program directory holds only `nerdctl`, linking to
+  # it, and the description records it. The location is not checked.
+  rancher-program-given-as-host-location-links-only-it =
+    let
+      location = "/nonexistent-host/rd/bin/nerdctl";
+    in
+    pkgs.runCommand "rancher-program-given-as-host-location-links-only-it"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        built =
+          (fixtures.mkConfigurationFlake {
+            inherit system;
+            katabatic = self;
+            projects.demo = mkDemo { };
+            projectEntries.demo.runtime = "rancher";
+            pool.size = 2;
+            runtime = "bwrap";
+            hostSettings.runtimes.rancher.program = location;
+          }).packages.${system}.default;
+        inherit location;
+      }
+      ''
+        d=$built/description.json
+        program=$(jq -r .projects.demo.runtimeProgram "$d")
+        [ "$(ls "$(dirname "$program")")" = nerdctl ] || {
+          echo "the Project's program directory holds more than 'nerdctl'" >&2
+          exit 1
+        }
+        [ "$(readlink "$program")" = "$location" ] || {
+          echo "the Project's nerdctl does not link to the given location" >&2
+          exit 1
+        }
+        jq -e --arg l "$location" '.projects.demo.programLocations == { (.projects.demo.runtimeProgram): $l }' "$d" >/dev/null || {
+          echo "the description does not record the location as given:" >&2
+          jq .projects.demo.programLocations "$d" >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  # No enabled Project runs on rancher, so its unset location is not read,
+  # whether the Project is disabled, another Runtime's, or there is none.
+  unused-rancher-without-location-builds =
+    let
+      build =
+        args:
+        (fixtures.mkConfigurationFlake (
+          {
+            inherit system;
+            katabatic = self;
+            projects.demo = mkDemo { };
+            pool.size = 2;
+            runtime = "bwrap";
+          }
+          // args
+        )).packages.${system}.default;
+    in
+    pkgs.runCommand "unused-rancher-without-location-builds"
+      {
+        disabledOnRancher = build {
+          projects = { };
+          disabledProjects.off = mkDemo { };
+          projectEntries.off.runtime = "rancher";
+        };
+        elsewhere = build {
+          runtime = "rancher";
+          projectEntries.demo.runtime = "bwrap";
+        };
+        plain = build { };
+      }
+      ''
         touch $out
       '';
 
