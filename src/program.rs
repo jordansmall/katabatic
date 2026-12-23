@@ -331,12 +331,9 @@ pub fn run(
 ) -> io::Result<()> {
     // Before the lock, so a zone file that cannot be read stops the start with nothing taken.
     let time_zone = match &description.time_zone_file {
-        Some(file) => Zone::load(file).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("cannot read the time zone file {e}"),
-            )
-        })?,
+        Some(file) => {
+            Zone::load_named(file).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+        }
         None => Zone::utc(),
     };
     let state_root = std::path::absolute(&state_root).map_err(|e| {

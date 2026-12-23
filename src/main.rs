@@ -211,8 +211,15 @@ fn read_only(path: &Path) -> ExitCode {
 /// written, so it is safe beside a running Katabatic. One line per problem.
 fn check(path: &Path, state_root: &Path) -> ExitCode {
     let mut problems = Vec::new();
-    if let Err(e) = description::read(path) {
-        problems.push(e.to_string());
+    match description::read(path) {
+        Ok(description) => {
+            if let Some(file) = &description.time_zone_file
+                && let Err(e) = katabatic::awake::Zone::load_named(file)
+            {
+                problems.push(e);
+            }
+        }
+        Err(e) => problems.push(e.to_string()),
     }
     problems.extend(child_record::check(state_root));
     for problem in &problems {

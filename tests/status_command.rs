@@ -397,7 +397,12 @@ fn the_flags_of_status_may_come_in_either_order_through_a_builds_own_program() {
 #[test]
 fn the_applied_build_reports_status_through_its_own_program() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description.json");
-    let build = build_with("applied", Some(&fs::read(fixture).unwrap()));
+    let mut description: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture).unwrap()).unwrap();
+    // The fixture's zone file is a placeholder store path that is not on disk, and apply's
+    // self-check refuses a build whose zone file is unreadable.
+    description["host"]["timeZoneFile"] = serde_json::Value::Null;
+    let build = build_with("applied", Some(description.to_string().as_bytes()));
     let root = root_with_status("applied-root");
     let applied = Command::new(env!("CARGO_BIN_EXE_katabatic"))
         .arg("apply")
