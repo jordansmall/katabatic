@@ -158,20 +158,13 @@ fn pass_logs(event: &Fields) -> Vec<&str> {
 
 /// What the events of one Child say about it.
 #[derive(Default)]
-struct Child {
-    project: String,
-    child: String,
+pub(crate) struct Child {
+    pub(crate) project: String,
+    pub(crate) child: String,
     /// The `at` of its `child-started`.
-    started: Option<String>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read once the Ledger's Usage and Running land (#326, #327)"
-        )
-    )]
-    slot: Option<String>,
-    ended: bool,
+    pub(crate) started: Option<String>,
+    pub(crate) slot: Option<String>,
+    pub(crate) ended: bool,
     /// The `at` of the first event that ended it. For a `leftover-child-gone` or
     /// `leftover-child-ended` that is when the next run noticed the Child had gone,
     /// not when it ended.
@@ -192,7 +185,7 @@ struct Child {
 /// Child it finds left behind, and its `leftover-child-asked-to-stop` of one it asks to stop,
 /// possibly after that run started the same id itself, so those are applied to every Child of
 /// that id, and kept only when their `childLog` is that Child's.
-fn children(state_root: &Path) -> Vec<Child> {
+pub(crate) fn children(state_root: &Path) -> Vec<Child> {
     let mut all: Vec<Child> = Vec::new();
     // Indexes into `all` per (project, child id); the last is the one still receiving events.
     let mut by_key: HashMap<(String, String), Vec<usize>> = HashMap::new();

@@ -79,6 +79,10 @@ pub struct Slot {
 pub struct Leftover {
     pub slot: u64,
     #[serde(default)]
+    pub child: Option<u64>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
     pub issue: Option<String>,
 }
 
@@ -87,6 +91,13 @@ pub struct Child {
     /// Child ids restart, so a Slot is matched to its Child by this, not by id.
     #[serde(default)]
     pub slot: Option<u64>,
+    #[serde(default)]
+    pub child: Option<u64>,
+    #[serde(default)]
+    pub project: Option<String>,
+    /// RFC 3339 time the Child started, as the status file wrote it.
+    #[serde(default)]
+    pub started: Option<String>,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
