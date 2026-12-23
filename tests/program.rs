@@ -3342,6 +3342,77 @@ fn a_child_waiting_out_a_limit_has_an_event_when_the_wait_begins_and_one_when_it
     );
 }
 
+/// A Child that Waits out a limit until `release` and then keeps running, so the status can be
+/// seen showing it running but no longer Waiting.
+fn start_a_waiting_child_that_resumes_and_runs_on(label: &str, reset: Option<&str>) -> Run {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let limit_wait = match reset {
+        Some(reset) => format!(r#"{{"v":1,"event":"limit_wait","reset_at":"{reset}"}}"#),
+        None => r#"{"v":1,"event":"limit_wait"}"#.to_string(),
+    };
+    Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n{limit_wait}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{claim}\n"),
+            "STAND_IN_HANG": "1",
+        })),
+        ..Build::default()
+    }
+    .start(label)
+}
+
+#[test]
+fn the_status_shows_a_waiting_child_with_its_reset_and_none_once_the_wait_has_ended() {
+    let run = start_a_waiting_child_that_resumes_and_runs_on(
+        "limit-wait-status",
+        Some("2026-03-14T12:30:00Z"),
+    );
+    let status = run.wait_for_status("a waiting Child", |s| {
+        s["children"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| !c["waiting"].is_null()))
+    });
+    assert_eq!(
+        status["children"][0]["waiting"],
+        json!({ "reset": "2026-03-14T12:30:00Z" }),
+        "{status:?}"
+    );
+
+    fs::write(run.root.join("release"), "").unwrap();
+    run.wait_for_event("waiting-out-a-limit-ended");
+    let status = run.wait_for_status("a running Child that is not waiting", |s| {
+        s["children"]
+            .as_array()
+            .is_some_and(|c| c.len() == 1 && c[0]["waiting"].is_null())
+    });
+    assert_eq!(status["children"][0]["issue"], "1", "{status:?}");
+}
+
+#[test]
+fn a_limit_reported_with_no_reset_time_has_an_event_without_one_and_a_status_without_one() {
+    let run = start_a_waiting_child_that_resumes_and_runs_on("limit-wait-no-reset", None);
+    let began = &run.wait_for_event("waiting-out-a-limit")[0];
+
+    assert_eq!(began["issue"], "1", "{began:?}");
+    assert!(
+        !began.as_object().unwrap().contains_key("reset"),
+        "{began:?}"
+    );
+    let status = run.wait_for_status("a waiting Child", |s| {
+        s["children"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| !c["waiting"].is_null()))
+    });
+    assert_eq!(
+        status["children"][0]["waiting"],
+        json!({ "reset": null }),
+        "{status:?}"
+    );
+}
+
 #[test]
 fn a_child_that_found_nothing_to_do_is_not_followed_by_another_of_its_kind_on_a_stale_reading() {
     assert_eq!(
