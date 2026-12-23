@@ -537,16 +537,23 @@ fn child_href(starts: &Starts, fields: &Fields) -> Option<String> {
             .filter(same_child)
             .rfind(|(_, _, started, _)| started.as_str() <= at)?
     };
+    child_key(project, &child, started).map(|key| format!("/child/{key}"))
+}
+
+/// `<project>/<child>/<started>`, when every segment is plain: the drill-in route and the
+/// Ledger's `open` parameter compare it as received, so a segment that would need
+/// percent-encoding could not be matched.
+pub(crate) fn child_key(project: &str, child: &str, started: &str) -> Option<String> {
     let plain_segment = |segment: &str| {
         !segment.is_empty()
             && segment
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-._~:".contains(&byte))
     };
-    [project, child.as_str(), started.as_str()]
+    [project, child, started]
         .iter()
         .all(|segment| plain_segment(segment))
-        .then(|| format!("/child/{project}/{child}/{started}"))
+        .then(|| format!("{project}/{child}/{started}"))
 }
 
 fn event_row(fields: &Fields, starts: &Starts) -> String {

@@ -4403,3 +4403,82 @@ fn an_open_child_with_no_child_log_shows_none_in_place() {
     assert!(section.contains("<p>none</p>"), "{section}");
     assert!(!section.contains("<pre>"), "{section}");
 }
+
+/// The `href` of each link in the named section, in order, as written in the markup.
+fn hrefs(page: &str, label: &str) -> Vec<String> {
+    section_html(page, label)
+        .split("<a href=\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap().to_string())
+        .collect()
+}
+
+fn one_busy_demo_child(at: &str) -> (serde_json::Value, Vec<serde_json::Value>) {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
+        ]),
+        serde_json::json!([]),
+    );
+    (document, vec![child_started(at, "demo", 1, 0)])
+}
+
+#[test]
+fn a_busy_slot_pill_and_its_running_card_link_to_open_that_child() {
+    let at = rfc3339_ago(600);
+    let (document, events) = one_busy_demo_child(&at);
+    let page = root_page_with_events(&document, &events);
+    let link = format!("/?open=demo/1/{at}");
+    assert_eq!(hrefs(&page, "Slots"), std::slice::from_ref(&link), "{page}");
+    assert_eq!(hrefs(&page, "Running"), [link], "{page}");
+    assert_eq!(pill_texts(&page, "Slots"), ["demo #42 work"]);
+    assert_eq!(
+        pill_texts(&page, "Running"),
+        ["demo #42 work busy started 10 minutes ago"]
+    );
+}
+
+#[test]
+fn the_links_keep_the_other_parameters_drop_tab_and_replace_open() {
+    let at = rfc3339_ago(600);
+    let (document, events) = one_busy_demo_child(&at);
+    let page = page_with_events(&document, &events, "/?theme=dark&tab=2&open=other/1/x&junk");
+    let link = format!("/?theme=dark&amp;junk&amp;open=demo/1/{at}");
+    assert_eq!(hrefs(&page, "Slots"), std::slice::from_ref(&link), "{page}");
+    assert_eq!(hrefs(&page, "Running"), [link], "{page}");
+}
+
+#[test]
+fn a_busy_slot_with_no_events_child_has_no_link() {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_with_events(&document, &[]);
+    assert!(hrefs(&page, "Slots").is_empty(), "{page}");
+    assert!(hrefs(&page, "Running").is_empty(), "{page}");
+    assert_eq!(pill_texts(&page, "Slots"), ["demo #42 work"]);
+}
+
+#[test]
+fn a_busy_slot_whose_child_key_is_not_plain_has_no_link() {
+    let at = rfc3339_ago(600);
+    let document = status_document(
+        1,
+        &[("busy", Some("a&b"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "a&b", "slot": 0, "kind": "work", "issue": "42"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_with_events(&document, &[child_started(&at, "a&b", 1, 0)]);
+    assert!(hrefs(&page, "Slots").is_empty(), "{page}");
+    assert!(hrefs(&page, "Running").is_empty(), "{page}");
+    assert_eq!(pill_texts(&page, "Slots"), ["a&b #42 work"]);
+}

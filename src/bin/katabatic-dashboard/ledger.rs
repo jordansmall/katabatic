@@ -20,6 +20,11 @@ pub fn render(
     offset: Option<Offset>,
     usage: &str,
 ) -> String {
+    let live: Vec<&events::Child> = status
+        .children
+        .iter()
+        .filter_map(|child| live_match(events, child))
+        .collect();
     format!(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul>\n{}</ul></section>\n\
@@ -30,14 +35,14 @@ pub fn render(
             .pool
             .slots
             .iter()
-            .map(|slot| slot_item(status, slot))
+            .map(|slot| slot_item(status, slot, matched(status, events, &live, slot), query))
             .collect::<String>(),
         status
             .projects
             .iter()
             .map(|project| format!("<li>{}</li>\n", project_line(project)))
             .collect::<String>(),
-        running(status, events, now, offset),
+        running(status, events, &live, query, now, offset),
         open_child(status, events, query),
         usage
     )
@@ -46,21 +51,18 @@ pub fn render(
 fn running(
     status: &Status,
     events: &[events::Child],
+    live: &[&events::Child],
+    query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
 ) -> String {
-    let live: Vec<&events::Child> = status
-        .children
-        .iter()
-        .filter_map(|child| live_match(events, child))
-        .collect();
     let mut busy: Vec<(&Slot, Option<SystemTime>, Option<&events::Child>)> = status
         .pool
         .slots
         .iter()
         .filter(|slot| slot.state == "busy")
         .map(|slot| {
-            let matched = matched(status, events, &live, slot);
+            let matched = matched(status, events, live, slot);
             (slot, started(status, slot, matched), matched)
         })
         .collect();
@@ -68,7 +70,7 @@ fn running(
     busy.sort_by_key(|(_, started, _)| (started.is_none(), *started));
     let cards: String = busy
         .iter()
-        .map(|(slot, started, matched)| card(status, slot, *started, *matched, now, offset))
+        .map(|(slot, started, matched)| card(status, slot, *started, *matched, query, now, offset))
         .collect();
     if cards.is_empty() {
         return "<section aria-label=\"Running\"><p>Nothing is running.</p></section>".into();
@@ -131,6 +133,7 @@ fn card(
     slot: &Slot,
     started: Option<SystemTime>,
     matched: Option<&events::Child>,
+    query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
 ) -> String {
@@ -154,7 +157,11 @@ fn card(
     format!(
         "<li data-colour=\"{}\">{} {}{}{}{}</li>\n",
         palette_slot(project),
-        pill(status, slot, &escape(project), Pill::Card),
+        linked(
+            pill(status, slot, &escape(project), Pill::Card),
+            matched,
+            query
+        ),
         escape(&slot.state),
         waiting,
         since,
@@ -279,7 +286,12 @@ pub(crate) fn palette_slot(name: &str) -> u64 {
     hash % PALETTE
 }
 
-fn slot_item(status: &Status, slot: &Slot) -> String {
+fn slot_item(
+    status: &Status,
+    slot: &Slot,
+    matched: Option<&events::Child>,
+    query: &Query,
+) -> String {
     if slot.state != "busy" {
         return "<li>free</li>\n".into();
     }
@@ -287,8 +299,27 @@ fn slot_item(status: &Status, slot: &Slot) -> String {
     format!(
         "<li data-colour=\"{}\">{}</li>\n",
         palette_slot(project),
-        pill(status, slot, &escape(project), Pill::Slots)
+        linked(
+            pill(status, slot, &escape(project), Pill::Slots),
+            matched,
+            query
+        )
     )
+}
+
+/// `pill` as a link that opens `matched`, when it has a start and a plain key to name it by (see
+/// `events::child_key`). The key is raw, as `open` is compared as received. A newly opened Child
+/// starts on its Child log, so `tab` is dropped.
+fn linked(pill: String, matched: Option<&events::Child>, query: &Query) -> String {
+    let Some(child) = matched else { return pill };
+    let Some(started) = child.started.as_deref() else {
+        return pill;
+    };
+    let Some(key) = events::child_key(&child.project, &child.child, started) else {
+        return pill;
+    };
+    let href = format!("/{}", query.without("tab").with("open", Some(&key)));
+    format!("<a href=\"{}\">{pill}</a>", escape(&href))
 }
 
 /// Where a pill is shown.
