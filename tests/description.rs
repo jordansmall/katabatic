@@ -132,6 +132,12 @@ fn reading_the_fixture_hands_out_the_awake_windows_and_the_time_zone() {
 
     assert_eq!(description.time_zone.as_deref(), Some("Europe/London"));
     assert_eq!(
+        description.time_zone_file.as_deref(),
+        Some(Path::new(
+            "/nix/store/00000000000000000000000000000000-tzdata-VERSION/share/zoneinfo/Europe/London"
+        ))
+    );
+    assert_eq!(
         description.awake_window,
         vec![description::Span {
             start: at(22, 0),

@@ -2312,6 +2312,7 @@ let
     ${pkgs.gnused}/bin/sed -E \
       -e 's|/nix/store/[a-z0-9]{32}-|/nix/store/00000000000000000000000000000000-|g' \
       -e "s|/nix/store/[a-z0-9]{32}-katabatic-$katabaticVersion/|/nix/store/00000000000000000000000000000000-katabatic-VERSION/|g" \
+      -e 's|/nix/store/([a-z0-9]{32})-tzdata-[^/]+/|/nix/store/\1-tzdata-VERSION/|g' \
       "$1" | ${pkgs.jq}/bin/jq -S .
   '';
 
@@ -3604,6 +3605,40 @@ in
         ''.projects.demo.awakeWindow == [{ start: "09:00", end: "17:30", days: ["mon", "fri"] }, { start: "23:00", end: "02:00", days: null }]''
       ];
 
+  # The program reads no zone data from the host, so the description names the
+  # zone's TZif file in the build's closure, and names none without a timeZone.
+  configuration-time-zone-file =
+    let
+      zoned =
+        (fixtures.mkConfigurationFlake {
+          inherit system;
+          katabatic = self;
+          projects.demo = mkDemo { };
+          pool.size = 2;
+          runtime = "bwrap";
+          hostSettings.timeZone = "Europe/London";
+        }).packages.${system}.default;
+    in
+    pkgs.runCommand "configuration-time-zone-file"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit zoned configuration;
+      }
+      ''
+        file=$(jq -r .host.timeZoneFile "$zoned/description.json")
+        [ -f "$file" ] || { echo "description.json: .host.timeZoneFile names no file: $file" >&2; exit 1; }
+        [ "$(head -c 4 "$file")" = TZif ] || { echo "$file is not a TZif file" >&2; exit 1; }
+        case $file in
+          */share/zoneinfo/Europe/London) ;;
+          *) echo "$file is not the Europe/London zone" >&2; exit 1 ;;
+        esac
+        jq -e '.host | has("timeZoneFile") | not' "$configuration/description.json" >/dev/null || {
+          echo "description.json: a host without timeZone must name no timeZoneFile" >&2
+          exit 1
+        }
+        touch $out
+      '';
+
   # A disabled Project's window is never read, so it needs no time zone.
   configuration-disabled-project-awake-window-needs-no-time-zone =
     descriptionHolds "configuration-disabled-project-awake-window-needs-no-time-zone"
@@ -3674,7 +3709,7 @@ in
         ${builtins.concatStringsSep "\n" (
           map (
             name:
-            ''sed -E "s|/nix/store/[a-z0-9]{32}-katabatic-$katabaticVersion/|/nix/store/00000000000000000000000000000000-katabatic-VERSION/|g" ${
+            ''sed -E -e "s|/nix/store/[a-z0-9]{32}-katabatic-$katabaticVersion/|/nix/store/00000000000000000000000000000000-katabatic-VERSION/|g" -e "s|-tzdata-[^/]+/|-tzdata-VERSION/|g" ${
               comparisonBuild comparisonBuilds.${name}
             }/description.json | jq -S . > raw/${name}''
           ) names

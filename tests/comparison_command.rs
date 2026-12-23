@@ -636,7 +636,14 @@ fn a_changed_pool_size_is_the_one_host_setting_that_differs() {
 fn a_time_zone_set_in_the_new_build_is_listed_against_null() {
     assert_eq!(
         document("base", "awake-window")["host"],
-        json!([{ "setting": "timeZone", "old": null, "new": "Europe/London" }])
+        json!([
+            { "setting": "timeZone", "old": null, "new": "Europe/London" },
+            {
+                "setting": "timeZoneFile",
+                "old": null,
+                "new": "/nix/store/00000000000000000000000000000000-tzdata-VERSION/share/zoneinfo/Europe/London"
+            }
+        ])
     );
 }
 

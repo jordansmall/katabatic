@@ -801,7 +801,13 @@ let
         child
         ;
     }
-    // lib.optionalAttrs (config.secretsFile != null) { inherit (config) secretsFile; };
+    // lib.optionalAttrs (config.secretsFile != null) { inherit (config) secretsFile; }
+    # The program reads no zone data from the host; this names the zone's file
+    # in the build's closure. Whether tzdata has the zone is not known without
+    # building tzdata, so the program reports a missing one at load.
+    // lib.optionalAttrs (config.timeZone != null) {
+      timeZoneFile = "${pkgs.tzdata}/share/zoneinfo/${config.timeZone}";
+    };
     inherit spindriftVersion;
     katabatic = "${katabatic}/bin/katabatic";
   }
