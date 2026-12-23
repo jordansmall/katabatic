@@ -116,8 +116,14 @@ impl Offset {
         })
     }
 
+    #[cfg(test)]
+    pub fn minutes(minutes: i64) -> Self {
+        Offset {
+            seconds: minutes * 60,
+        }
+    }
+
     /// Seconds east of UTC.
-    #[cfg_attr(not(test), allow(dead_code))] // until the clock times are shifted
     pub fn seconds(self) -> i64 {
         self.seconds
     }

@@ -54,7 +54,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
     let offset = Offset::from_query(query);
     let switch = format!("{}{}", theme_switch(query, theme), utc_note(offset));
     let now = SystemTime::now();
-    let history = history::render(&events::history(state_root), now);
+    let history = history::render(&events::history(state_root), now, offset);
     let html = match shown(status::read(state_root)) {
         Ok(status) => {
             let children = events::children(state_root);

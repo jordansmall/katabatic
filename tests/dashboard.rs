@@ -3567,6 +3567,44 @@ fn the_history_groups_rows_under_today_and_yesterday() {
 }
 
 #[test]
+fn the_history_dates_and_times_are_at_the_requested_offset() {
+    // Far from today, so the heading is a weekday whatever the server's clock says.
+    let epoch_of_2020_01_15 = 1_579_046_400;
+    let root = root_with_event_lines(&[
+        child_started_line(epoch_of_2020_01_15 + 23 * 3600 + 1200, "alpha", 1, "work"),
+        child_ended_line(
+            epoch_of_2020_01_15 + 23 * 3600 + 1800,
+            "alpha",
+            1,
+            11,
+            "complete",
+        ),
+    ]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let history_at = |path: &str| {
+        let response = dashboard.get(path);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let body = body_of(&response);
+        (
+            section_text(body, "History"),
+            section_html(body, "History").to_string(),
+        )
+    };
+    let (utc, utc_html) = history_at("/");
+    assert!(utc.contains("Wednesday 15 January"), "{utc}");
+    assert!(
+        utc_html.contains("title=\"started 23:20\">23:30</time>"),
+        "{utc_html}"
+    );
+    let (east, east_html) = history_at("/?tz=60");
+    assert!(east.contains("Thursday 16 January"), "{east}");
+    assert!(
+        east_html.contains("title=\"started 00:20\">00:30</time>"),
+        "{east_html}"
+    );
+}
+
+#[test]
 fn the_history_links_an_http_pull_request_and_not_a_javascript_one() {
     let ended = |child: u32, url: &str| {
         format!(
