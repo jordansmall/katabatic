@@ -581,6 +581,35 @@ pub fn named_logs(state_root: &Path) -> Vec<String> {
     paths
 }
 
+/// What the Ledger's Usage is worked out from, in one reading of the Events.
+pub struct Spans {
+    /// Each Child's Project, start and end in Unix seconds; the end is `None` while it runs.
+    pub children: Vec<(String, i64, Option<i64>)>,
+    /// The earliest `at` on disk.
+    pub oldest: Option<i64>,
+}
+
+pub fn spans(state_root: &Path) -> Spans {
+    let events = interpreted(state_root);
+    let oldest = events
+        .iter()
+        .filter_map(|event| text(event, "at").and_then(unix_seconds))
+        .min();
+    let children = children_of(events)
+        .into_iter()
+        .filter_map(|child| {
+            let start = child.started.as_deref().and_then(unix_seconds)?;
+            let end = if child.ended {
+                Some(child.ended_at.as_deref().and_then(unix_seconds)?)
+            } else {
+                None
+            };
+            Some((child.project, start, end))
+        })
+        .collect();
+    Spans { children, oldest }
+}
+
 /// Whether `at`, in the writer's `YYYY-MM-DDTHH:MM:SSZ` form, is more than `days` days before
 /// now. A time that does not parse, or lies in the future, is not old.
 fn older_than(at: &str, days: u64) -> bool {

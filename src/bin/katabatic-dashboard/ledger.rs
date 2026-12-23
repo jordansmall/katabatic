@@ -10,12 +10,13 @@ use crate::pages::{ago, escape};
 use crate::status::{Child, Leftover, Project, Slot, Status};
 use katabatic::events::parse_rfc3339;
 
-pub fn render(status: &Status, events: &[events::Child], now: SystemTime) -> String {
+/// `usage` is the already rendered Last 24 hours section.
+pub fn render(status: &Status, events: &[events::Child], now: SystemTime, usage: &str) -> String {
     format!(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul>\n{}</ul></section>\n\
          <section aria-label=\"Projects\"><ul>\n{}</ul></section>\n\
-         {}",
+         {}\n{}",
         headline(status),
         status
             .pool
@@ -28,7 +29,8 @@ pub fn render(status: &Status, events: &[events::Child], now: SystemTime) -> Str
             .iter()
             .map(|project| format!("<li>{}</li>\n", project_line(project)))
             .collect::<String>(),
-        running(status, events, now)
+        running(status, events, now),
+        usage
     )
 }
 

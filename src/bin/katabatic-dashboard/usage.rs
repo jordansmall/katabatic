@@ -2,6 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::ledger::palette_slot;
+use crate::pages::escape;
+
 pub const BUCKETS: usize = 48;
 pub const BUCKET_SECS: i64 = 1800;
 
@@ -23,11 +26,12 @@ pub struct Bucket {
 
 impl Bucket {
     pub fn total(&self) -> f64 {
+        // A fold, since the sum of nothing is -0.0 and would print as such.
         self.segments
             .iter()
             .flatten()
             .map(|segment| segment.value)
-            .sum()
+            .fold(0.0, |sum, value| sum + value)
     }
 }
 
@@ -128,6 +132,67 @@ pub fn build(
         summary,
         pool_size,
     }
+}
+
+/// `HH:MM` of a Unix time, in UTC.
+fn clock(secs: i64) -> String {
+    let of_day = secs.rem_euclid(86_400);
+    format!("{:02}:{:02}", of_day / 3_600, of_day % 3_600 / 60)
+}
+
+fn range(start: i64) -> String {
+    format!("{}–{} UTC", clock(start), clock(start + BUCKET_SECS))
+}
+
+/// The Ledger's Last 24 hours section.
+pub fn render(usage: &Usage) -> String {
+    let summary = match &usage.summary {
+        Some(summary) => format!(
+            "Busiest half hour {}, {} busy Slots. Mean {} busy Slots.",
+            range(usage.buckets[summary.busiest].start),
+            format_value(summary.total),
+            format_value(summary.mean)
+        ),
+        None => "No usage recorded yet.".to_string(),
+    };
+    let bars: String = usage
+        .buckets
+        .iter()
+        .map(|bucket| bar(usage, bucket))
+        .collect();
+    format!("<section aria-label=\"Last 24 hours\"><p>{summary}</p>\n<ol>\n{bars}</ol></section>")
+}
+
+fn bar(usage: &Usage, bucket: &Bucket) -> String {
+    let range = range(bucket.start);
+    let Some(segments) = &bucket.segments else {
+        return format!("<li data-no-data><span>{range}: no data</span></li>\n");
+    };
+    let mut tip = format!("{range}: {} busy Slots", format_value(bucket.total()));
+    if !segments.is_empty() {
+        let parts: Vec<String> = segments
+            .iter()
+            .map(|segment| {
+                format!(
+                    "{} {}",
+                    escape(&segment.project),
+                    format_value(segment.value)
+                )
+            })
+            .collect();
+        tip.push_str(&format!(" ({})", parts.join(", ")));
+    }
+    let fills: String = segments
+        .iter()
+        .map(|segment| {
+            format!(
+                "<i data-colour=\"{}\" style=\"height:{:.2}%\"></i>",
+                palette_slot(&segment.project),
+                usage.height(segment.value) * 100.0
+            )
+        })
+        .collect();
+    format!("<li><span>{tip}</span>{fills}</li>\n")
 }
 
 #[cfg(test)]

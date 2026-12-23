@@ -3669,3 +3669,286 @@ fn the_history_escapes_what_the_events_say() {
     assert!(text.contains("<script>p</script> #7 <i>k</i>"), "{text}");
     assert!(text.contains("<b>done</b>"), "{text}");
 }
+
+const HALF_HOUR: i64 = 1_800;
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// Start of the half hour now falls in.
+fn current_half_hour() -> i64 {
+    unix_now().div_euclid(HALF_HOUR) * HALF_HOUR
+}
+
+/// `HH:MM–HH:MM UTC` for the half hour starting at `start`.
+fn half_hour_range(start: i64) -> String {
+    let clock = |secs: i64| {
+        let of_day = secs.rem_euclid(86_400);
+        format!("{:02}:{:02}", of_day / 3_600, of_day % 3_600 / 60)
+    };
+    format!("{}–{} UTC", clock(start), clock(start + HALF_HOUR))
+}
+
+/// The Last 24 hours page for events given as `(unix seconds, event, project, child)`,
+/// beside a status file with a Pool of `pool` Slots.
+fn usage_page(events: &[(i64, &str, &str, u64)], pool: u64) -> String {
+    let root = scratch("usage");
+    fs::create_dir_all(root.join("events")).unwrap();
+    let mut sorted = events.to_vec();
+    sorted.sort_by_key(|event| event.0);
+    let mut days: std::collections::BTreeMap<String, String> = Default::default();
+    for (at, event, project, child) in sorted {
+        let at = rfc3339_utc(u64::try_from(at).unwrap());
+        let line =
+            serde_json::json!({"schema":1,"at":at,"event":event,"project":project,"child":child});
+        let day = days.entry(at[..10].to_string()).or_default();
+        day.push_str(&format!("{line}\n"));
+    }
+    for (day, lines) in days {
+        fs::write(root.join(format!("events/{day}.jsonl")), lines).unwrap();
+    }
+    let document = status_document(
+        pool,
+        &[("free", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_of(&response).to_string()
+}
+
+/// The `<li>` of the bar for the half hour starting at `start`.
+fn bar_item(page: &str, start: i64) -> String {
+    let range = format!("{}:", half_hour_range(start));
+    section_html(page, "Last 24 hours")
+        .split("<li")
+        .skip(1)
+        .map(|item| format!("<li{}", item.split("</li>").next().unwrap()))
+        .find(|item| visible_text(item).starts_with(&range))
+        .unwrap_or_else(|| panic!("no bar for {range} in {page}"))
+}
+
+/// The text of the bar for the half hour starting at `start`.
+fn bar_text(page: &str, start: i64) -> String {
+    visible_text(&bar_item(page, start))
+}
+
+/// The `(data-colour, height)` of each fill in the bar for the half hour starting at `start`.
+/// Like `colours_of`, reads attributes because a colour and a height have no visible text.
+fn fills_of(page: &str, start: i64) -> Vec<(String, String)> {
+    let item = bar_item(page, start);
+    let attribute = |fill: &str, name: &str| {
+        let value = fill.split_once(name).unwrap().1;
+        value.split('"').next().unwrap().to_string()
+    };
+    item.split("<i ")
+        .skip(1)
+        .map(|fill| {
+            (
+                attribute(fill, "data-colour=\""),
+                attribute(fill, "height:").trim_end_matches('%').to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_finished_child_fills_each_whole_past_half_hour_it_ran_through() {
+    let current = current_half_hour();
+    let page = usage_page(
+        &[
+            (current - 4 * HALF_HOUR, "child-started", "demo", 1),
+            (current - 2 * HALF_HOUR - 900, "child-ended", "demo", 1),
+        ],
+        2,
+    );
+    assert_eq!(
+        bar_text(&page, current - 4 * HALF_HOUR),
+        format!(
+            "{}: 1.0 busy Slots (demo 1.0)",
+            half_hour_range(current - 4 * HALF_HOUR)
+        )
+    );
+    assert_eq!(
+        bar_text(&page, current - 3 * HALF_HOUR),
+        format!(
+            "{}: 0.5 busy Slots (demo 0.5)",
+            half_hour_range(current - 3 * HALF_HOUR)
+        )
+    );
+}
+
+#[test]
+fn a_running_child_counts_up_to_the_request() {
+    let current = current_half_hour();
+    let page = usage_page(&[(current - 3 * HALF_HOUR, "child-started", "demo", 1)], 2);
+    for back in [3, 2, 1] {
+        let start = current - back * HALF_HOUR;
+        assert_eq!(
+            bar_text(&page, start),
+            format!("{}: 1.0 busy Slots (demo 1.0)", half_hour_range(start))
+        );
+    }
+}
+
+#[test]
+fn two_projects_sharing_a_half_hour_each_get_their_own_value() {
+    let current = current_half_hour();
+    let start = current - 3 * HALF_HOUR;
+    let page = usage_page(
+        &[
+            (start, "child-started", "alpha", 1),
+            (start + HALF_HOUR, "child-ended", "alpha", 1),
+            (start, "child-started", "beta", 1),
+            (start + 900, "child-ended", "beta", 1),
+        ],
+        4,
+    );
+    assert_eq!(
+        bar_text(&page, start),
+        format!(
+            "{}: 1.5 busy Slots (alpha 1.0, beta 0.5)",
+            half_hour_range(start)
+        )
+    );
+}
+
+#[test]
+fn bars_are_measured_against_the_pool_in_each_projects_colour() {
+    let start = current_half_hour() - 3 * HALF_HOUR;
+    let root = scratch("usage-fills");
+    write_events(
+        &root,
+        &[
+            (start, "child-started", "alpha", 1),
+            (start + HALF_HOUR, "child-ended", "alpha", 1),
+            (start, "child-started", "beta", 1),
+            (start + 900, "child-ended", "beta", 1),
+        ],
+    );
+    let mut document = status_document(
+        4,
+        &[("free", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    document["projects"] = serde_json::json!([{"name": "alpha"}, {"name": "beta"}]);
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    let page = root_page_in(&root);
+    let colours: Vec<String> = colours_of(&page, "Projects")
+        .into_iter()
+        .map(|colour| colour.expect("a colour on each project"))
+        .collect();
+    assert_eq!(
+        fills_of(&page, start),
+        [
+            (colours[0].clone(), "25.00".to_string()),
+            (colours[1].clone(), "12.50".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn half_hours_before_the_oldest_event_have_no_data_and_stay_out_of_the_mean() {
+    let current = current_half_hour();
+    let start = current - 30 * HALF_HOUR;
+    let page = usage_page(
+        &[
+            (start, "child-started", "demo", 1),
+            (start + 10 * HALF_HOUR, "child-ended", "demo", 1),
+        ],
+        2,
+    );
+    for before in [1, 16] {
+        let at = start - before * HALF_HOUR;
+        assert_eq!(
+            bar_text(&page, at),
+            format!("{}: no data", half_hour_range(at))
+        );
+    }
+    assert_eq!(
+        bar_text(&page, current - HALF_HOUR),
+        format!("{}: 0.0 busy Slots", half_hour_range(current - HALF_HOUR))
+    );
+    assert_eq!(pill_texts(&page, "Last 24 hours").len(), 48);
+    // Ten of 31 recorded half hours are busy, so 10/31 or, if a half hour ends during the
+    // request, 10/32 both read 0.3; counting the empty ones before would read 10/48 = 0.2.
+    let text = section_text(&page, "Last 24 hours");
+    assert!(
+        text.starts_with(&format!(
+            "Busiest half hour {}, 1.0 busy Slots. Mean 0.3 busy Slots.",
+            half_hour_range(start + 9 * HALF_HOUR)
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_summary_names_the_busiest_half_hour_and_the_mean_to_one_decimal() {
+    let current = current_half_hour();
+    let busiest = current - 20 * HALF_HOUR;
+    let page = usage_page(
+        &[
+            (current - 50 * HALF_HOUR, "child-started", "alpha", 9),
+            (current - 50 * HALF_HOUR + 60, "child-ended", "alpha", 9),
+            (current - 40 * HALF_HOUR, "child-started", "alpha", 1),
+            (current - 10 * HALF_HOUR, "child-ended", "alpha", 1),
+            (busiest, "child-started", "alpha", 2),
+            (busiest + 1_200, "child-ended", "alpha", 2),
+            (busiest, "child-started", "beta", 1),
+            (busiest + HALF_HOUR, "child-ended", "beta", 1),
+        ],
+        4,
+    );
+    // Totals sum to 30 + 2/3 + 1 = 31.667 over 48 half hours, all with data, so a half hour
+    // ending during the request swaps one 0.0 bucket for another and leaves the mean alone.
+    let text = section_text(&page, "Last 24 hours");
+    assert!(
+        text.starts_with(&format!(
+            "Busiest half hour {}, 2.7 busy Slots. Mean 0.7 busy Slots.",
+            half_hour_range(busiest)
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn with_no_events_the_section_says_no_usage_was_recorded() {
+    let page = usage_page(&[], 2);
+    let text = section_text(&page, "Last 24 hours");
+    assert!(text.starts_with("No usage recorded yet."), "{text}");
+    assert!(!text.contains("busy Slots ("), "{text}");
+    assert_eq!(pill_texts(&page, "Last 24 hours").len(), 48);
+}
+
+#[test]
+fn project_names_in_the_last_24_hours_are_escaped() {
+    let start = current_half_hour() - 2 * HALF_HOUR;
+    let page = usage_page(
+        &[
+            (start, "child-started", "<b>odd&", 1),
+            (start + HALF_HOUR, "child-ended", "<b>odd&", 1),
+        ],
+        2,
+    );
+    assert!(bar_text(&page, start).ends_with("(<b>odd& 1.0)"), "{page}");
+    assert!(
+        !section_html(&page, "Last 24 hours").contains("<b>"),
+        "{page}"
+    );
+}
