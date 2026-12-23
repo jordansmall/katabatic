@@ -1287,8 +1287,11 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   disabled, as any Hold is.
 - The program carries out `CheckRuntime` with `runtime_check::check` and
   `runtimeCheck.timeLimit`, and tells the core how it ended. Delegation of
-  cgroup v2 is never required yet: no setting asks for it. The reason of a
-  failed check is:
+  cgroup v2 is required of a Project whose description says
+  `requiresCgroupDelegation`. A Project that does not require it never has
+  delegation checked. A check that finds it missing fails, and the Project is
+  Held for its Runtime with that row's output, as for any Runtime Hold. The
+  reason of a failed check is:
   - for `Failed { rows }`, each row's `output` and then its `remedy` on the
     next line (an empty part is skipped), the rows joined by newlines; when
     that gives no words, `the check failed with no failing row; its output is
@@ -2153,6 +2156,7 @@ the rest of its arguments.
 | `projects.<name>.ignoredSettings`    | on an enabled Project, the Consumer settings Katabatic ignores that its Consumer flake set, a list sorted by `setting` of `{ setting, notRun }`, `[]` when none; see Consumer settings Katabatic ignores |
 | `projects.<name>.issueTracker`       | `name`, the tracker the harness uses; `scope`, its Tracker scope, derived with spindrift's own rule; `route`, the harness's Issue route |
 | `projects.<name>.hasPullRequests`    | whether the Project's Code Forge has pull requests: spindrift's `outboxRelayCapable` for the forge the harness uses (a Connector forge gets what spindrift gives it); a Project without them never has a recover Child started |
+| `projects.<name>.requiresCgroupDelegation` | on an enabled Project, whether its Runtime check requires cgroup v2 delegation: true when the Runtime is bwrap and the resolved `MEMORY_LIMIT` (`infra.limits.memory`) or `PIDS_LIMIT` (`infra.limits.pids`) is non-empty and differs from spindrift's default (`5g` and `2048` at the pin). spindrift always resolves both defaults into a Project's settings, so only a limit the operator set can require it, and `""` disables a limit rather than setting one; the comparison is on the value as written, so a value of the same size spelled differently (for example `5G` or `5120m`) counts as one the operator set |
 | `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per credential of the Driver the Project runs with its alternatives kept together, one one-name rule for each of its env files and merges, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
 
 `credentials` come from spindrift's `lib.credentialNames` over the exported
