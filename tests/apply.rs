@@ -48,9 +48,19 @@ fn build_with(label: &str, description: &[u8]) -> PathBuf {
     build
 }
 
-fn valid_build(label: &str) -> PathBuf {
+/// A build of the fixture description with its `host.timeZoneFile` set to `zone_file`.
+fn build_with_zone_file(label: &str, zone_file: Option<&Path>) -> PathBuf {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description.json");
-    build_with(label, &fs::read(fixture).unwrap())
+    let mut description: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture).unwrap()).unwrap();
+    description["host"]["timeZoneFile"] = serde_json::json!(zone_file);
+    build_with(label, description.to_string().as_bytes())
+}
+
+/// The fixture's own zone file is a placeholder store path that is not on disk, so a valid build
+/// names no zone.
+fn valid_build(label: &str) -> PathBuf {
+    build_with_zone_file(label, None)
 }
 
 fn apply(build: &Path, state_root: &Path) -> Output {
@@ -121,6 +131,25 @@ fn a_build_that_reads_neither_its_description_nor_the_records_gives_a_message_fo
     assert_eq!(link(&root), Some(previous));
 }
 
+#[test]
+fn a_build_whose_time_zone_file_cannot_be_read_is_refused_and_nothing_changes() {
+    let (root, previous) = state_root_applied_to("zone-file");
+    let missing = scratch_dir("zone-file-dir").join("no-such-zone");
+    let build = build_with_zone_file("zone-file-build", Some(&missing));
+
+    let output = apply(&build, &root);
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("katabatic: ")
+            && stderr.contains("cannot read the time zone file ")
+            && stderr.contains(missing.to_str().unwrap()),
+        "{stderr}"
+    );
+    assert_eq!(link(&root), Some(previous));
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -181,7 +210,11 @@ fn a_build_whose_secrets_file_does_not_exist_is_still_applied() {
     let missing = scratch_dir("secrets-dir").join("katabatic.env");
     let description = fs::read_to_string(fixture)
         .unwrap()
-        .replace("/run/secrets/katabatic.env", missing.to_str().unwrap());
+        .replace("/run/secrets/katabatic.env", missing.to_str().unwrap())
+        .replace(
+            "\"/nix/store/00000000000000000000000000000000-tzdata-VERSION/share/zoneinfo/Europe/London\"",
+            "null",
+        );
     assert!(description.contains(missing.to_str().unwrap()));
     let build = build_with("secrets-build", description.as_bytes());
     let root = scratch_dir("secrets-state");

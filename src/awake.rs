@@ -102,6 +102,12 @@ impl Zone {
         Zone::from_tzif(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// `load`, with the refusal message the program starts with and `check` reports, so Apply
+    /// vets a build with the very words its program would stop on.
+    pub fn load_named(path: &std::path::Path) -> Result<Zone, String> {
+        Zone::load(path).map_err(|e| format!("cannot read the time zone file {e}"))
+    }
+
     /// The UTC offset in seconds at the Unix time `at`.
     fn offset(&self, at: i64) -> i64 {
         let after = self.transitions.partition_point(|&(time, _)| time <= at);
