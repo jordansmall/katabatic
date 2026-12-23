@@ -95,6 +95,34 @@ impl Theme {
     }
 }
 
+/// A fixed offset from UTC given by `tz=<minutes east of UTC>`; no `tz` means UTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Offset {
+    seconds: i64,
+}
+
+impl Offset {
+    /// `None` (UTC) unless the first `tz` is `-?[0-9]+` within UTC-12 to UTC+14.
+    pub fn from_query(query: &Query) -> Option<Self> {
+        let raw = query.get("tz")?;
+        let digits = raw.strip_prefix('-').unwrap_or(raw);
+        // `i64::from_str` also takes a leading `+`, so the form is checked first.
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let minutes: i64 = raw.parse().ok()?;
+        (-720..=840).contains(&minutes).then_some(Offset {
+            seconds: minutes * 60,
+        })
+    }
+
+    /// Seconds east of UTC.
+    #[cfg_attr(not(test), allow(dead_code))] // until the clock times are shifted
+    pub fn seconds(self) -> i64 {
+        self.seconds
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +176,45 @@ mod tests {
         );
         assert_eq!(Query::parse("theme=dark").with("theme", None), "");
         assert_eq!(Query::parse("").with("theme", Some("dark")), "?theme=dark");
+    }
+
+    fn tz(raw: &str) -> Option<i64> {
+        Offset::from_query(&Query::parse(raw)).map(Offset::seconds)
+    }
+
+    #[test]
+    fn tz_is_whole_minutes_east_within_the_real_zones() {
+        for (raw, seconds) in [
+            ("tz=0", 0),
+            ("tz=-0", 0),
+            ("tz=060", 3600),
+            ("tz=60", 3600),
+            ("tz=-300", -18000),
+            ("tz=840", 50400),
+            ("tz=-720", -43200),
+        ] {
+            assert_eq!(tz(raw), Some(seconds), "{raw}");
+        }
+        for raw in [
+            "",
+            "tz",
+            "tz=",
+            "tz=+",
+            "tz=+60",
+            "tz=-",
+            "tz=--1",
+            "tz=1.5",
+            "tz=abc",
+            "tz=99999",
+            "tz=841",
+            "tz=-721",
+            "tz= 60",
+            "tz=60 ",
+            "tz=6e1",
+            "tz=99999999999999999999999",
+        ] {
+            assert_eq!(tz(raw), None, "{raw}");
+        }
     }
 
     #[test]
