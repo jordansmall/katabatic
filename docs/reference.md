@@ -3269,6 +3269,16 @@ happened after a crash.
   `text/plain; charset=utf-8`; one that is not a regular file is `404`. A Pass
   log is served at the path the launcher reported, absolute or with `..`
   included, so the launcher's report decides which Pass log files are served.
+  One `Range` request header is honoured, so a client can follow a log by
+  asking only for bytes it has not seen. `bytes=N-` answers `206` with the
+  bytes from N to the end and `Content-Range: bytes N-<last>/<length>`;
+  `bytes=-N` answers `206` with the last N bytes, the whole log when N exceeds
+  it. A start at or past the file's length, any suffix on an empty log
+  included, answers `416` with `Content-Range: bytes */<length>`. Any other
+  `Range` form (a closed range such as `bytes=0-4`, several ranges, another
+  unit, `bytes=-0`) is ignored and the whole file is served `200`. The range
+  is a header, so the as-received path comparison is unchanged and a path no
+  event names is still `404`. `HEAD` answers the same headers with no body.
 - A log that is absent is shown as `pruned` or `missing`. A Child log is
   `pruned` when `katabatic.logRemoval` is set in the status file and the
   newest event naming it is older than `logRemoval.days`; any other absent
