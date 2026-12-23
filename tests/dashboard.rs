@@ -3752,11 +3752,17 @@ fn current_half_hour() -> i64 {
 
 /// `HH:MM–HH:MM UTC` for the half hour starting at `start`.
 fn half_hour_range(start: i64) -> String {
+    half_hour_range_at(start, None)
+}
+
+/// The half hour starting at `start` as the page labels it: UTC, or at `tz` minutes east of UTC.
+fn half_hour_range_at(start: i64, tz: Option<i64>) -> String {
     let clock = |secs: i64| {
-        let of_day = secs.rem_euclid(86_400);
+        let of_day = (secs + tz.unwrap_or(0) * 60).rem_euclid(86_400);
         format!("{:02}:{:02}", of_day / 3_600, of_day % 3_600 / 60)
     };
-    format!("{}–{} UTC", clock(start), clock(start + HALF_HOUR))
+    let suffix = if tz.is_some() { "" } else { " UTC" };
+    format!("{}–{}{suffix}", clock(start), clock(start + HALF_HOUR))
 }
 
 /// The Last 24 hours page for events given as `(unix seconds, event, project, child)`,
@@ -4072,4 +4078,26 @@ fn the_explanation_page_header_also_says_times_are_utc_unless_tz_is_usable() {
     assert!(says_utc("/"));
     assert!(says_utc("/?tz=abc"));
     assert!(!says_utc("/?tz=60"));
+}
+
+#[test]
+fn bars_are_labelled_at_the_tz_offset_over_the_same_utc_half_hours() {
+    let start = current_half_hour() - 3 * HALF_HOUR;
+    let root = scratch("usage-tz");
+    write_events(
+        &root,
+        &[
+            (start, "child-started", "alpha", 1),
+            (start + HALF_HOUR, "child-ended", "alpha", 1),
+        ],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for tz in [60, -90, 345] {
+        let response = dashboard.get(&format!("/?tz={tz}"));
+        let page = body_of(&response);
+        let text = visible_text(section_html(page, "Last 24 hours"));
+        let label = format!("{}: 1.0 busy Slots", half_hour_range_at(start, Some(tz)));
+        assert!(text.contains(&label), "tz={tz}: {text}");
+        assert!(!text.contains("UTC"), "tz={tz}: {text}");
+    }
 }
