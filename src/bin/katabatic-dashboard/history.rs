@@ -1,13 +1,13 @@
 //! The Ledger's History: the Children that have finished, newest first, under day headings.
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use katabatic::events::{parse_rfc3339, rfc3339};
+use katabatic::events::parse_rfc3339;
 
 use crate::events;
 use crate::ledger;
 use crate::pages::escape;
-use crate::query::Offset;
+use crate::query::{Offset, local};
 
 const DAY: u64 = 86_400;
 const WEEKDAYS: [&str; 7] = [
@@ -167,21 +167,6 @@ fn day_number(time: SystemTime, offset: Option<Offset>) -> u64 {
         .map_or(0, |since| since.as_secs())
         .saturating_add_signed(offset.map_or(0, Offset::seconds))
         / DAY
-}
-
-/// `at` as the same `YYYY-MM-DDTHH:MM:SSZ` shape on the clock at the offset; unchanged when it
-/// is not a timestamp or the shift would pass before the epoch.
-fn local(at: &str, offset: Option<Offset>) -> String {
-    let shifted = parse_rfc3339(at).and_then(|time| {
-        let seconds = offset?.seconds();
-        let by = Duration::from_secs(seconds.unsigned_abs());
-        rfc3339(if seconds < 0 {
-            time.checked_sub(by)?
-        } else {
-            time.checked_add(by)?
-        })
-    });
-    shifted.unwrap_or_else(|| at.to_string())
 }
 
 fn heading(day: Option<u64>, today: u64, at: Option<&str>) -> String {

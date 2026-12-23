@@ -71,6 +71,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                         &status,
                         &children,
                         now,
+                        offset,
                         &usage_section(state_root, Some(status.pool.size)),
                     )
                 ),

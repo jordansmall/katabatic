@@ -7,11 +7,18 @@ use std::time::{Duration, SystemTime};
 use crate::events;
 use crate::logs;
 use crate::pages::{ago, escape};
+use crate::query::{Offset, local};
 use crate::status::{Child, Leftover, Project, Slot, Status};
 use katabatic::events::parse_rfc3339;
 
 /// `usage` is the already rendered Last 24 hours section.
-pub fn render(status: &Status, events: &[events::Child], now: SystemTime, usage: &str) -> String {
+pub fn render(
+    status: &Status,
+    events: &[events::Child],
+    now: SystemTime,
+    offset: Option<Offset>,
+    usage: &str,
+) -> String {
     format!(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul>\n{}</ul></section>\n\
@@ -29,12 +36,17 @@ pub fn render(status: &Status, events: &[events::Child], now: SystemTime, usage:
             .iter()
             .map(|project| format!("<li>{}</li>\n", project_line(project)))
             .collect::<String>(),
-        running(status, events, now),
+        running(status, events, now, offset),
         usage
     )
 }
 
-fn running(status: &Status, events: &[events::Child], now: SystemTime) -> String {
+fn running(
+    status: &Status,
+    events: &[events::Child],
+    now: SystemTime,
+    offset: Option<Offset>,
+) -> String {
     let live: Vec<&events::Child> = status
         .children
         .iter()
@@ -54,7 +66,7 @@ fn running(status: &Status, events: &[events::Child], now: SystemTime) -> String
     busy.sort_by_key(|(_, started, _)| (started.is_none(), *started));
     let cards: String = busy
         .iter()
-        .map(|(slot, started, matched)| card(status, slot, *started, *matched, now))
+        .map(|(slot, started, matched)| card(status, slot, *started, *matched, now, offset))
         .collect();
     if cards.is_empty() {
         return "<section aria-label=\"Running\"><p>Nothing is running.</p></section>".into();
@@ -118,12 +130,13 @@ fn card(
     started: Option<SystemTime>,
     matched: Option<&events::Child>,
     now: SystemTime,
+    offset: Option<Offset>,
 ) -> String {
     let project = slot.project.as_deref().unwrap_or("");
     let waiting = live_child(status, slot)
         .and_then(|child| child.waiting.as_ref())
         .map_or_else(String::new, |waiting| {
-            format!(" {}", waiting_note(waiting.reset.as_deref()))
+            format!(" {}", waiting_note(waiting.reset.as_deref(), offset))
         });
     // A start in the future (a clock set back) is as recent as one can be.
     let since = started.map_or_else(String::new, |started| {
@@ -171,12 +184,15 @@ fn peek(path: &str) -> Option<String> {
     Some(lines[lines.len().saturating_sub(3)..].join("\n"))
 }
 
-fn waiting_note(reset: Option<&str>) -> String {
+fn waiting_note(reset: Option<&str>, offset: Option<Offset>) -> String {
     match reset {
         None => "waiting out a limit".into(),
         // Only the exact `…Z` form parses, so its HH:MM sits at a fixed place.
         Some(text) if parse_rfc3339(text).is_some() => {
-            format!("waiting out a limit, resets {}", &text[11..16])
+            format!(
+                "waiting out a limit, resets {}",
+                &local(text, offset)[11..16]
+            )
         }
         Some(text) => format!("waiting out a limit, resets {}", escape(text)),
     }
