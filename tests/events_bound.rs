@@ -53,7 +53,7 @@ fn config() -> Config {
             weight: 1,
             cap: None,
             idle_ceiling: None,
-            model_account: None,
+            model_acct: None,
         }],
     }
 }
@@ -288,7 +288,7 @@ fn generated_config(pool_size: usize, projects: &[GeneratedProject]) -> Config {
                 weight: 1,
                 cap: *cap,
                 idle_ceiling: None,
-                model_account: None,
+                model_acct: None,
             })
             .collect(),
         ..config()

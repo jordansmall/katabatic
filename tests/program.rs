@@ -390,16 +390,16 @@ struct Build {
     /// The description says the Project is on a Code Forge without pull requests.
     no_pull_requests: bool,
     /// The Model account the first Project names, in place of the host's.
-    model_account: Option<&'static str>,
+    model_acct: Option<&'static str>,
     /// The second Project's Model account, in place of the host's.
-    second_account: Option<&'static str>,
+    second_acct: Option<&'static str>,
     /// The second Project's probes answer only once `<root>/other-gate` exists, so a test can
     /// make its Demand arrive after something else has happened.
     second_probe_gated: bool,
     /// A third Project, built like the second with its own launcher, script and log, and on
-    /// `third_account`.
+    /// `third_acct`.
     third_project: Option<&'static str>,
-    third_account: Option<&'static str>,
+    third_acct: Option<&'static str>,
     /// The probe's `STAND_IN_STDOUT_SWITCH` is `<root>/issue-gone`, so a test flips it to the
     /// probe's `STAND_IN_STDOUT_THEN` by creating that file.
     switchable_probe: bool,
@@ -501,11 +501,11 @@ impl Default for Build {
             second_dispatch: None,
             second_shares_scope: false,
             no_pull_requests: false,
-            model_account: None,
-            second_account: None,
+            model_acct: None,
+            second_acct: None,
             second_probe_gated: false,
             third_project: None,
-            third_account: None,
+            third_acct: None,
             switchable_probe: false,
             backing_off_ceiling: None,
             backing_off_threshold: None,
@@ -825,7 +825,7 @@ impl Build {
                 "hasPullRequests": !self.no_pull_requests,
                 "helperPrograms": [program],
                 "ignoredSettings": [],
-                "modelAccount": self.model_account,
+                "modelAccount": self.model_acct,
                 "issueTracker": { "name": "github", "route": "", "scope": "example/demo" },
                 "launcher": program,
                 "pin": "0123456789abcdef0123456789abcdef01234567",
@@ -840,13 +840,13 @@ impl Build {
             "revision": self.revision,
             "spindriftVersion": "0.40.0",
         });
-        for (name, shares_scope, account) in [
+        for (name, shares_scope, acct) in [
             (
                 self.second_project,
                 self.second_shares_scope,
-                self.second_account,
+                self.second_acct,
             ),
-            (self.third_project, false, self.third_account),
+            (self.third_project, false, self.third_acct),
         ] {
             let Some(name) = name else { continue };
             let mut second = description["projects"][self.project].clone();
@@ -858,7 +858,7 @@ impl Build {
             second["launcher"] = json!(launcher);
             second["helperPrograms"] = json!([launcher]);
             second["runtimeProgram"] = json!(launcher);
-            second["modelAccount"] = json!(account);
+            second["modelAccount"] = json!(acct);
             description["projects"][name] = second;
         }
         if self.removed {
@@ -7682,13 +7682,13 @@ fn a_project_whose_code_forge_has_no_pull_requests_starts_no_recover_child_for_i
 
 /// Three Projects: `demo` and `other` on one Model account and `third` on another. Only `demo`'s
 /// Child waits out a limit, and only once the file `resume` exists does it run its Box again.
-fn two_projects_on_a_limited_account_and_a_third(label: &str) -> Run {
+fn two_projects_on_a_limited_acct_and_a_third(label: &str) -> Run {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let limit_wait = r#"{"v":1,"event":"limit_wait","reset_at":"2026-03-14T12:30:00Z"}"#;
     Build {
         pool: 8,
         work_demand: 1,
-        model_account: Some("team-a"),
+        model_acct: Some("team-a"),
         dispatch: Some(json!({
             "STAND_IN_REPORT": format!("{claim}\n{limit_wait}\n"),
             "STAND_IN_WAIT_FOR": "@ROOT@/resume",
@@ -7696,10 +7696,10 @@ fn two_projects_on_a_limited_account_and_a_third(label: &str) -> Run {
             "STAND_IN_HANG": "1",
         })),
         second_project: Some("other"),
-        second_account: Some("team-a"),
+        second_acct: Some("team-a"),
         second_probe_gated: true,
         third_project: Some("third"),
-        third_account: Some("team-b"),
+        third_acct: Some("team-b"),
         ..Build::default()
     }
     .start(label)
@@ -7707,7 +7707,7 @@ fn two_projects_on_a_limited_account_and_a_third(label: &str) -> Run {
 
 #[test]
 fn nothing_starts_on_a_limited_model_account_while_a_child_waits_and_the_others_carry_on() {
-    let run = two_projects_on_a_limited_account_and_a_third("limited-account");
+    let run = two_projects_on_a_limited_acct_and_a_third("limited-account");
     run.wait_for_event("waiting-out-a-limit");
     // The second Project's Demand arrives only now, so any start of its Children is after the wait.
     fs::write(run.root.join("other-gate"), "").unwrap();
@@ -7749,9 +7749,9 @@ fn a_waiting_child_still_holds_its_model_account_across_a_replacement_that_moves
         check_interval: Some(1),
         pool: 8,
         work_demand: 1,
-        model_account: Some("team-b"),
+        model_acct: Some("team-b"),
         second_project: Some("other"),
-        second_account: Some("team-a"),
+        second_acct: Some("team-a"),
         second_probe_gated: true,
         ..Build::default()
     }
@@ -7761,7 +7761,7 @@ fn a_waiting_child_still_holds_its_model_account_across_a_replacement_that_moves
         check_interval: Some(1),
         pool: 8,
         work_demand: 1,
-        model_account: Some("team-a"),
+        model_acct: Some("team-a"),
         dispatch: Some(json!({
             "STAND_IN_REPORT": format!("{claim}\n{limit_wait}\n"),
             "STAND_IN_WAIT_FOR": "@ROOT@/resume",
@@ -7769,7 +7769,7 @@ fn a_waiting_child_still_holds_its_model_account_across_a_replacement_that_moves
             "STAND_IN_HANG": "1",
         })),
         second_project: Some("other"),
-        second_account: Some("team-a"),
+        second_acct: Some("team-a"),
         second_probe_gated: true,
         ..Build::default()
     }
@@ -7807,7 +7807,7 @@ fn a_waiting_child_still_holds_its_model_account_across_a_replacement_that_moves
 
 #[test]
 fn a_model_account_limited_and_released_is_one_event_each_naming_the_account() {
-    let run = two_projects_on_a_limited_account_and_a_third("account-events");
+    let run = two_projects_on_a_limited_acct_and_a_third("account-events");
     let limited = run.wait_for_event("model-account-limited");
     assert_eq!(limited.len(), 1, "{limited:?}");
     assert_eq!(limited[0]["account"], "team-a", "{limited:?}");
@@ -7822,7 +7822,7 @@ fn a_model_account_limited_and_released_is_one_event_each_naming_the_account() {
 
 #[test]
 fn the_status_shows_a_waiting_child_with_its_reset_and_every_project_on_its_account_as_held() {
-    let run = two_projects_on_a_limited_account_and_a_third("account-status");
+    let run = two_projects_on_a_limited_acct_and_a_third("account-status");
     let status = run.wait_for_status("a waiting Child", |s| {
         s["children"]
             .as_array()

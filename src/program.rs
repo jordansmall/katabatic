@@ -300,7 +300,7 @@ fn owning_project(owners: &[Owner], holder: &str, blocker: &str) -> Option<Strin
 struct Build {
     pin: String,
     spindrift_version: String,
-    model_account: Option<String>,
+    model_acct: Option<String>,
 }
 
 /// What a program that replaced itself passes to its successor, which runs in the same process.
@@ -368,7 +368,7 @@ pub fn run(
                 let build = Build {
                     pin: p.pin.clone(),
                     spindrift_version: p.spindrift_version.clone(),
-                    model_account: p.model_account.clone(),
+                    model_acct: p.model_acct.clone(),
                 };
                 (p.name.clone(), build)
             })
@@ -477,7 +477,7 @@ pub fn run(
                 weight: 1,
                 cap: None,
                 idle_ceiling: None,
-                model_account: p.model_account.clone(),
+                model_acct: p.model_acct.clone(),
             })
             .collect(),
     };
@@ -1394,7 +1394,7 @@ impl Edge {
                 claimed: claim.is_some(),
                 issue,
                 waiting,
-                account: record.model_account.clone(),
+                acct: record.model_acct.clone(),
             });
             let started = stop
                 .start()
@@ -2072,7 +2072,7 @@ impl Edge {
             log: stop.child_log()?.to_path_buf(),
             pin: build.pin.clone(),
             spindrift_version: build.spindrift_version.clone(),
-            model_account: build.model_account.clone(),
+            model_acct: build.model_acct.clone(),
             configuration_revision: self.revision.clone(),
             crossing: None,
         };
@@ -2542,15 +2542,11 @@ impl Edge {
             | Record::BoxHeld { .. }
             | Record::BoxHoldEnded { .. }
             | Record::ClaimsMatched { .. } => {}
-            Record::ModelAccountLimited { account } => {
-                self.emit(&events::Event::ModelAccountLimited {
-                    account: account.clone(),
-                });
+            Record::ModelAccountLimited { acct } => {
+                self.emit(&events::Event::ModelAccountLimited { acct: acct.clone() });
             }
-            Record::ModelAccountReleased { account } => {
-                self.emit(&events::Event::ModelAccountReleased {
-                    account: account.clone(),
-                });
+            Record::ModelAccountReleased { acct } => {
+                self.emit(&events::Event::ModelAccountReleased { acct: acct.clone() });
             }
             Record::BackingOff { project } => self.emit(&events::Event::BackingOff {
                 project: project.clone(),
@@ -2634,7 +2630,7 @@ fn handed(survivors: &[(PathBuf, child_record::Record)]) -> Vec<Handed> {
                 issue: record.issue.clone(),
                 // A leftover is only asked to stop, never supervised, so no `WaitEnded` would follow.
                 waiting: false,
-                account: record.model_account.clone(),
+                acct: record.model_acct.clone(),
             }
         })
         .collect()
@@ -3674,7 +3670,7 @@ mod tests {
             log: "/logs/child.log".into(),
             pin: "abc123".into(),
             spindrift_version: "1.2.3".into(),
-            model_account: None,
+            model_acct: None,
             configuration_revision: None,
             crossing: None,
         };

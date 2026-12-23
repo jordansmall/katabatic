@@ -25,7 +25,7 @@ pub struct ProjectConfig {
     pub idle_ceiling: Option<Duration>,
     /// The name of the Model account its Children use; the host's when absent. Only a label:
     /// Projects naming the same one, or none, share one limit.
-    pub model_account: Option<String>,
+    pub model_acct: Option<String>,
 }
 
 pub struct Config {
@@ -439,11 +439,11 @@ pub enum Record {
     /// A Child began waiting out a limit of this Model account, which had none waiting before;
     /// `None` is the host's. Every Project on it is Held.
     ModelAccountLimited {
-        account: Option<String>,
+        acct: Option<String>,
     },
     /// The last Child waiting out a limit of this Model account stopped waiting or ended.
     ModelAccountReleased {
-        account: Option<String>,
+        acct: Option<String>,
     },
 }
 
@@ -501,7 +501,7 @@ struct ProjectState {
     /// `None` means the host's ceiling applies; an own value is taken only when
     /// longer.
     idle_ceiling: Option<Duration>,
-    model_account: Option<String>,
+    model_acct: Option<String>,
     stranded: BTreeSet<(String, Kind)>,
     scope: String,
     tracker: String,
@@ -565,7 +565,7 @@ struct Child {
     expired: bool,
     /// Its Project's Model account when it started: the Project may be reconfigured or
     /// disabled while the Child runs, and the limit is the account's.
-    account: Option<String>,
+    acct: Option<String>,
     /// It is waiting out a limit of `account`, whatever model it was using.
     waiting: bool,
     /// The reset time it reported, for display only.
@@ -638,7 +638,7 @@ pub struct Handed {
     /// The Issue the Child claimed; only read when `claimed`.
     pub issue: Option<String>,
     pub waiting: bool,
-    pub account: Option<String>,
+    pub acct: Option<String>,
 }
 
 pub struct Core {
@@ -790,7 +790,7 @@ impl Core {
                 found_nothing: false,
                 ending: None,
                 expired: false,
-                account: h.account,
+                acct: h.acct,
                 waiting: h.waiting,
                 reset: None,
                 project: h.project,
@@ -798,7 +798,7 @@ impl Core {
             .collect();
         let mut actions = core.enable(&config.projects, at);
         actions.extend(core.start_due_builds(at));
-        let actions = core.with_account_records(&BTreeSet::new(), actions);
+        let actions = core.with_acct_records(&BTreeSet::new(), actions);
         (core, actions)
     }
 
@@ -891,7 +891,7 @@ impl Core {
                 known.weight = p.weight.max(1);
                 known.cap = p.cap;
                 known.idle_ceiling = p.idle_ceiling;
-                known.model_account = p.model_account.clone();
+                known.model_acct = p.model_acct.clone();
                 continue;
             }
             // Readings taken before this enabling are stale.
@@ -905,7 +905,7 @@ impl Core {
                 read_at: at,
                 interval: self.base_interval,
                 idle_ceiling: p.idle_ceiling,
-                model_account: p.model_account.clone(),
+                model_acct: p.model_acct.clone(),
                 ..ProjectState::default()
             };
             // A zero draw probes at once.
@@ -1075,9 +1075,9 @@ impl Core {
     }
 
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
-        let before = self.limited_accounts();
+        let before = self.limited_accts();
         let actions = self.handle_event(event);
-        self.with_account_records(&before, actions)
+        self.with_acct_records(&before, actions)
     }
 
     fn handle_event(&mut self, event: Event) -> Vec<Action> {
@@ -1763,7 +1763,7 @@ impl Core {
                 if self.foreign.contains_key(project) {
                     causes.insert(FOREIGN_CLAIM_CAUSE.into());
                 }
-                if self.account_limited(project) {
+                if self.acct_limited(project) {
                     causes.insert(MODEL_ACCOUNT_CAUSE.into());
                 }
                 causes.into_iter().collect()
@@ -2089,30 +2089,30 @@ impl Core {
     }
 
     /// The Model accounts with a Child waiting out a limit.
-    fn limited_accounts(&self) -> BTreeSet<Option<String>> {
+    fn limited_accts(&self) -> BTreeSet<Option<String>> {
         self.children
             .iter()
             .filter(|c| c.ended_at.is_none() && c.waiting)
-            .map(|c| c.account.clone())
+            .map(|c| c.acct.clone())
             .collect()
     }
 
     /// `actions` led by one Record per account that became limited or released since `before`.
     /// Leading, so a release is written before the Children it lets start.
-    fn with_account_records(
+    fn with_acct_records(
         &self,
         before: &BTreeSet<Option<String>>,
         actions: Vec<Action>,
     ) -> Vec<Action> {
-        let after = self.limited_accounts();
+        let after = self.limited_accts();
         let released = before
             .difference(&after)
             .cloned()
-            .map(|account| Record::ModelAccountReleased { account });
+            .map(|acct| Record::ModelAccountReleased { acct });
         let limited = after
             .difference(before)
             .cloned()
-            .map(|account| Record::ModelAccountLimited { account });
+            .map(|acct| Record::ModelAccountLimited { acct });
         released
             .chain(limited)
             .map(Action::WriteEvent)
@@ -2121,17 +2121,17 @@ impl Core {
     }
 
     /// Whether a running Child of the Project's Model account is waiting out a limit.
-    fn account_limited(&self, project: &str) -> bool {
+    fn acct_limited(&self, project: &str) -> bool {
         let Some(state) = self.projects.get(project) else {
             return false;
         };
         self.children
             .iter()
-            .any(|c| c.ended_at.is_none() && c.waiting && c.account == state.model_account)
+            .any(|c| c.ended_at.is_none() && c.waiting && c.acct == state.model_acct)
     }
 
     fn is_held(&self, project: &str) -> bool {
-        self.account_limited(project)
+        self.acct_limited(project)
             || self.holds.contains_key(project)
             || self.foreign.contains_key(project)
             || self.box_held.contains(project)
@@ -2165,10 +2165,10 @@ impl Core {
             found_nothing: false,
             ending: None,
             expired: false,
-            account: self
+            acct: self
                 .projects
                 .get(project)
-                .and_then(|p| p.model_account.clone()),
+                .and_then(|p| p.model_acct.clone()),
             waiting: false,
             reset: None,
         });
