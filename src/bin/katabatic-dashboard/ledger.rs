@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use crate::events;
 use crate::logs;
 use crate::pages::{ago, escape};
-use crate::query::{Offset, local};
+use crate::query::{Offset, Query, local};
 use crate::status::{Child, Leftover, Project, Slot, Status};
 use katabatic::events::parse_rfc3339;
 
@@ -15,6 +15,7 @@ use katabatic::events::parse_rfc3339;
 pub fn render(
     status: &Status,
     events: &[events::Child],
+    query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
     usage: &str,
@@ -23,7 +24,7 @@ pub fn render(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul>\n{}</ul></section>\n\
          <section aria-label=\"Projects\"><ul>\n{}</ul></section>\n\
-         {}\n{}",
+         {}{}\n{}",
         headline(status),
         status
             .pool
@@ -37,6 +38,7 @@ pub fn render(
             .map(|project| format!("<li>{}</li>\n", project_line(project)))
             .collect::<String>(),
         running(status, events, now, offset),
+        open_child(events, query),
         usage
     )
 }
@@ -352,4 +354,44 @@ fn capitalised(sentence: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
+}
+
+/// The Child `open` names (`<project>/<child id>/<started at>`, segments as received), opened
+/// with a tab for its Child log and one per Pass log; empty when the key names no Child.
+fn open_child(events: &[events::Child], query: &Query) -> String {
+    let Some(open) = query.get("open") else {
+        return String::new();
+    };
+    let mut parts = open.split('/');
+    let (Some(project), Some(child), Some(started), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return String::new();
+    };
+    let Some(found) = events::find(events, project, child, started) else {
+        return String::new();
+    };
+    let child_log = if found.child_log.is_some() {
+        "Child log"
+    } else {
+        "Child log (none)"
+    };
+    let labels = std::iter::once(child_log.to_string())
+        .chain((1..=found.pass_logs.len()).map(|n| format!("Pass log {n}")));
+    let tabs: String = labels
+        .enumerate()
+        .map(|(n, label)| {
+            let href = format!("/{}", query.with("tab", Some(&n.to_string())));
+            let current = if n == 0 { " aria-current=\"page\"" } else { "" };
+            format!(
+                "<li><a href=\"{}\"{current}>{label}</a></li>\n",
+                escape(&href)
+            )
+        })
+        .collect();
+    format!(
+        "<section aria-label=\"Open Child\"><h2>{} #{}</h2>\n<ul aria-label=\"Logs\">\n{tabs}</ul></section>\n",
+        escape(&found.project),
+        escape(&found.child)
+    )
 }

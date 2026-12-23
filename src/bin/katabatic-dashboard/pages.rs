@@ -70,6 +70,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                     ledger::render(
                         &status,
                         &children,
+                        query,
                         now,
                         offset,
                         &usage_section(state_root, Some(status.pool.size), offset),
