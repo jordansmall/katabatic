@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use katabatic::awake::Zone;
+use katabatic::description::{Span, TimeOfDay};
 use katabatic::schedule::{
     Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
     ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, MODEL_ACCOUNT_CAUSE, Matched,
@@ -98,6 +100,7 @@ fn project(name: &str) -> ProjectConfig {
         cap: None,
         idle_ceiling: None,
         model_acct: None,
+        awake_window: Vec::new(),
     }
 }
 
@@ -113,6 +116,9 @@ fn config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
         sweep_interval: secs(600),
         check_interval: secs(900),
         box_builds: 1,
+        wall_origin: Duration::ZERO,
+        awake_window: Vec::new(),
+        time_zone: Box::new(Zone::utc()),
         projects,
     }
 }
@@ -310,6 +316,7 @@ fn disabled(name: &str) -> ProjectConfig {
         cap: None,
         idle_ceiling: None,
         model_acct: None,
+        awake_window: Vec::new(),
     }
 }
 
@@ -801,6 +808,7 @@ fn a_disabled_project_is_never_probed_and_never_started_for() {
         cap: None,
         idle_ceiling: None,
         model_acct: None,
+        awake_window: Vec::new(),
     };
     let (mut core, boot) = core_at(config(2, vec![disabled]), secs(0));
     assert_eq!(boot, vec![]);
@@ -898,6 +906,7 @@ fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for(
         cap: None,
         idle_ceiling: None,
         model_acct: None,
+        awake_window: Vec::new(),
     };
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 1));
@@ -929,6 +938,7 @@ fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
         cap: None,
         idle_ceiling: None,
         model_acct: None,
+        awake_window: Vec::new(),
     };
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 3)))[0];
@@ -957,6 +967,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
         cap: None,
         idle_ceiling: None,
         model_acct: None,
+        awake_window: Vec::new(),
     };
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -1007,6 +1018,7 @@ fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing()
         cap: None,
         idle_ceiling: None,
         model_acct: None,
+        awake_window: Vec::new(),
     };
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -1098,6 +1110,7 @@ fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
                     cap: None,
                     idle_ceiling: None,
                     model_acct: None,
+                    awake_window: Vec::new(),
                 },
                 project("beta"),
             ],
@@ -1854,6 +1867,7 @@ fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
         cap: None,
         idle_ceiling: None,
         model_acct: None,
+        awake_window: Vec::new(),
     };
     let (mut core, _) = core_at(config(4, vec![project("alpha"), project("beta")]), secs(0));
     let holder = started(&core.handle(reading("alpha", secs(1), 1)))[0];
@@ -2439,6 +2453,7 @@ fn a_stranded_claim_is_taken_up_only_on_a_project_whose_forge_has_pull_requests(
                     cap: None,
                     idle_ceiling: None,
                     model_acct: None,
+                    awake_window: Vec::new(),
                     ..project("beta")
                 },
             ],
@@ -2604,6 +2619,7 @@ fn a_new_configuration_without_pull_requests_leaves_stranded_claims_to_the_opera
                 cap: None,
                 idle_ceiling: None,
                 model_acct: None,
+                awake_window: Vec::new(),
                 ..project("alpha")
             }],
         ),
@@ -3654,6 +3670,7 @@ fn a_project_with_a_longer_idle_ceiling_of_its_own_keeps_backing_off_past_the_ho
     let patient = ProjectConfig {
         idle_ceiling: Some(secs(1800)),
         model_acct: None,
+        awake_window: Vec::new(),
         ..project("alpha")
     };
     let (mut core, _) = core_at(config(2, vec![patient]), secs(0));
@@ -9442,4 +9459,441 @@ fn a_handed_waiting_child_limits_the_account_it_started_under_not_its_projects_n
 
     assert_eq!(starts(&beta), vec![]);
     assert_eq!(starts(&gamma).len(), 1);
+}
+
+/// The hours of every day from `from` to `to`, whole hours.
+fn daily(from: u8, to: u8) -> Vec<Span> {
+    let at = |hour| TimeOfDay { hour, minute: 0 };
+    vec![Span {
+        start: at(from),
+        end: at(to),
+        days: None,
+    }]
+}
+
+fn hours(n: u64) -> Duration {
+    secs(n * 3600)
+}
+
+/// A host awake from 09:00 to 17:00 UTC; the core's origin is midnight, a Thursday.
+fn daytime_host(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
+    Config {
+        awake_window: daily(9, 17),
+        ..config(pool_size, projects)
+    }
+}
+
+#[test]
+fn an_asleep_project_with_demand_and_a_free_slot_starts_nothing() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(reading("alpha", hours(1), 1));
+
+    assert_eq!(starts(&actions), vec![]);
+}
+
+fn asked_for_work(actions: &[Action]) -> Vec<&Action> {
+    actions
+        .iter()
+        .filter(|a| {
+            matches!(
+                a,
+                Action::StartChild { .. }
+                    | Action::Probe { .. }
+                    | Action::Sweep { .. }
+                    | Action::BuildBox { .. }
+                    | Action::CheckRuntime { .. }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_asleep_project_is_not_probed_when_it_is_enabled() {
+    let (_core, actions) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+
+    assert_eq!(asked_for_work(&actions), Vec::<&Action>::new());
+}
+
+fn fired(timer: Timer, at: Duration) -> Event {
+    Event::TimerFired { timer, at }
+}
+
+#[test]
+fn an_asleep_project_ignores_its_probe_timer() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(fired(Timer::Probe("alpha".into()), secs(0)));
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn an_asleep_project_ignores_its_sweep_timer() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(fired(Timer::Sweep("alpha".into()), secs(600)));
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn an_asleep_project_ignores_its_runtime_check_timer() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(fired(Timer::RuntimeCheck("alpha".into()), secs(900)));
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn an_asleep_project_has_no_box_built() {
+    let (_core, actions) = Core::new(
+        daytime_host(2, vec![project("alpha")]),
+        secs(0),
+        Box::new(Fixed(0)),
+        Vec::new(),
+    );
+
+    assert_eq!(asked_for_work(&actions), Vec::<&Action>::new());
+}
+
+/// A host awake from 09:00 to 17:00 whose core began at 10:00 on a Thursday.
+fn mid_morning_host(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
+    Config {
+        wall_origin: hours(10),
+        ..daytime_host(pool_size, projects)
+    }
+}
+
+#[test]
+fn an_awake_project_gets_a_timer_for_its_window_closing() {
+    let (_core, actions) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Window("alpha".into()),
+        at: hours(7),
+    }));
+}
+
+fn window(project: &str) -> Timer {
+    Timer::Window(project.to_string())
+}
+
+#[test]
+fn a_project_falling_asleep_asks_for_one_event_and_a_timer_for_waking() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(fired(window("alpha"), hours(7)));
+
+    assert_eq!(
+        actions,
+        vec![
+            Action::WriteEvent(Record::ProjectAsleep {
+                project: "alpha".into()
+            }),
+            Action::SetTimer {
+                timer: window("alpha"),
+                at: hours(23),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_project_enabled_while_asleep_asks_for_one_asleep_event() {
+    let (_core, actions) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+
+    let asleep = Action::WriteEvent(Record::ProjectAsleep {
+        project: "alpha".into(),
+    });
+    assert_eq!(actions.iter().filter(|a| **a == asleep).count(), 1);
+}
+
+#[test]
+fn a_project_enabled_while_awake_asks_for_no_event() {
+    let (_core, actions) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+
+    assert_eq!(records(&actions), vec![]);
+}
+
+#[test]
+fn a_waking_project_asks_for_one_event_and_starts_the_demand_it_was_given_asleep() {
+    let (mut core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", hours(1), 1));
+
+    let woke = core.handle(fired(window("alpha"), hours(9)));
+    let actions = passing_builds(&mut core, woke, hours(9));
+
+    let awake = Record::ProjectAwake {
+        project: "alpha".into(),
+    };
+    assert_eq!(records(&actions).iter().filter(|r| **r == awake).count(), 1);
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+    assert!(actions.contains(&Action::SetTimer {
+        timer: window("alpha"),
+        at: hours(17),
+    }));
+}
+
+#[test]
+fn a_child_running_when_the_window_closes_goes_on_and_its_end_is_counted() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        child,
+        at: secs(2),
+        issue: "1".into(),
+    });
+
+    let closing = core.handle(fired(window("alpha"), hours(7)));
+
+    assert_eq!(asked_for_work(&closing), Vec::<&Action>::new());
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+    core.handle(Event::ChildEnding {
+        child,
+        ending: Ending::Failed,
+        at: hours(8),
+    });
+    core.handle(Event::ChildEnded {
+        child,
+        at: hours(8),
+    });
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.running, 0);
+    assert_eq!(status.failures, 1);
+}
+
+/// Whether a Project with one unit of Demand and a free Slot starts a Child at once, the core
+/// having begun at 10:00 on a Thursday.
+fn starts_at_ten(host: Vec<Span>, own: Vec<Span>) -> bool {
+    let config = Config {
+        wall_origin: hours(10),
+        awake_window: host,
+        ..config(
+            2,
+            vec![ProjectConfig {
+                awake_window: own,
+                ..project("alpha")
+            }],
+        )
+    };
+    let (mut core, _) = core_at(config, secs(0));
+    !starts(&core.handle(reading("alpha", secs(1), 1))).is_empty()
+}
+
+#[test]
+fn a_project_is_awake_inside_both_windows() {
+    assert!(starts_at_ten(daily(9, 17), daily(8, 12)));
+}
+
+#[test]
+fn a_project_inside_its_own_window_and_outside_the_hosts_is_asleep() {
+    assert!(!starts_at_ten(daily(12, 17), daily(8, 12)));
+}
+
+#[test]
+fn a_project_outside_its_own_window_and_inside_the_hosts_is_asleep() {
+    assert!(!starts_at_ten(daily(9, 17), daily(12, 14)));
+}
+
+#[test]
+fn a_project_with_no_window_given_to_it_or_the_host_is_always_awake() {
+    assert!(starts_at_ten(Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_project_with_only_its_own_window_follows_it() {
+    assert!(starts_at_ten(Vec::new(), daily(8, 12)));
+    assert!(!starts_at_ten(Vec::new(), daily(12, 14)));
+}
+
+#[test]
+fn a_project_with_only_the_hosts_window_follows_it() {
+    assert!(starts_at_ten(daily(9, 17), Vec::new()));
+    assert!(!starts_at_ten(daily(12, 17), Vec::new()));
+}
+
+#[test]
+fn the_timer_is_set_for_the_earlier_of_the_two_windows_changing() {
+    let host = daily(9, 17);
+    let own = ProjectConfig {
+        awake_window: daily(12, 20),
+        ..project("alpha")
+    };
+    let config = Config {
+        wall_origin: hours(10),
+        awake_window: host,
+        ..config(2, vec![own])
+    };
+
+    let (mut core, first) = core_at(config, secs(0));
+
+    assert!(first.contains(&Action::SetTimer {
+        timer: window("alpha"),
+        at: hours(2),
+    }));
+    let woke = core.handle(fired(window("alpha"), hours(2)));
+    let woke = passing_builds(&mut core, woke, hours(2));
+    assert_eq!(
+        woke,
+        vec![
+            Action::WriteEvent(Record::ProjectAwake {
+                project: "alpha".into()
+            }),
+            Action::SetTimer {
+                timer: window("alpha"),
+                at: hours(7),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_window_timer_that_changes_nothing_asks_for_no_event_and_sets_the_next() {
+    let own = ProjectConfig {
+        awake_window: daily(16, 20),
+        ..project("alpha")
+    };
+    let config = Config {
+        wall_origin: hours(10),
+        awake_window: daily(9, 17),
+        ..config(2, vec![own])
+    };
+    let (mut core, _) = core_at(config, secs(0));
+    core.handle(fired(window("alpha"), hours(6)));
+    core.handle(fired(window("alpha"), hours(7)));
+
+    // 20:00: the Project's own window closes while the host's already has.
+    let actions = core.handle(fired(window("alpha"), hours(10)));
+
+    assert_eq!(
+        actions,
+        vec![Action::SetTimer {
+            timer: window("alpha"),
+            at: hours(23),
+        }]
+    );
+}
+
+#[test]
+fn one_project_asleep_changes_nothing_for_another_that_is_awake() {
+    let sleeper = ProjectConfig {
+        awake_window: daily(12, 14),
+        ..project("alpha")
+    };
+    let both = Config {
+        wall_origin: hours(10),
+        ..config(2, vec![sleeper, project("beta")])
+    };
+    let alone = Config {
+        wall_origin: hours(10),
+        ..config(2, vec![project("beta")])
+    };
+    let (mut with_sleeper, first) = core_at(both, secs(0));
+    let (mut without, first_alone) = core_at(alone, secs(0));
+
+    let probes = |actions: &[Action]| -> Vec<Action> {
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::Probe { .. } | Action::Sweep { .. }))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        probes(&first),
+        vec![Action::Probe {
+            project: "beta".into()
+        }]
+    );
+    assert_eq!(probes(&first), probes(&first_alone));
+    core_demand(&mut with_sleeper, "alpha", 2);
+    let beside = with_sleeper.handle(reading("beta", secs(2), 2));
+    let alone = without.handle(reading("beta", secs(2), 2));
+    assert_eq!(starts(&beside), starts(&alone));
+    assert_eq!(starts(&beside), vec![("beta".to_string(), 0)]);
+}
+
+fn core_demand(core: &mut Core, project: &str, work: usize) {
+    let actions = core.handle(reading(project, secs(1), work));
+    assert_eq!(starts(&actions), vec![]);
+}
+
+#[test]
+fn resuming_sets_the_window_timer_again() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: secs(5) });
+
+    let actions = core.handle(resume_starting(10));
+
+    assert!(actions.contains(&Action::SetTimer {
+        timer: window("alpha"),
+        at: hours(7),
+    }));
+}
+
+#[test]
+fn resuming_after_the_window_closed_unheard_puts_the_project_to_sleep_before_any_start() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 1));
+    core.handle(Event::StopStarting { at: secs(5) });
+
+    let actions = core.handle(Event::ResumeStarting { at: hours(8) });
+
+    assert_eq!(
+        records(&actions),
+        vec![Record::ProjectAsleep {
+            project: "alpha".into()
+        }]
+    );
+    assert_eq!(starts(&actions), vec![]);
+}
+
+#[test]
+fn a_new_configuration_that_closes_the_hosts_window_puts_a_project_to_sleep() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    let later = Config {
+        awake_window: daily(12, 17),
+        ..mid_morning_host(2, vec![project("alpha")])
+    };
+
+    let actions = configured(&mut core, later, secs(10));
+
+    assert_eq!(
+        actions,
+        vec![
+            Action::WriteEvent(Record::ProjectAsleep {
+                project: "alpha".into()
+            }),
+            Action::SetTimer {
+                timer: window("alpha"),
+                at: hours(2),
+            },
+        ]
+    );
+    assert_eq!(starts(&core.handle(reading("alpha", secs(11), 1))), vec![]);
+}
+
+#[test]
+fn a_new_configuration_that_changes_nothing_in_the_windows_sets_no_window_timer() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+
+    let actions = configured(
+        &mut core,
+        mid_morning_host(2, vec![project("alpha")]),
+        secs(10),
+    );
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn a_window_timer_fired_twice_or_early_asks_for_nothing_the_second_time() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    assert_eq!(core.handle(fired(window("alpha"), hours(3))), vec![]);
+    core.handle(fired(window("alpha"), hours(7)));
+
+    let again = core.handle(fired(window("alpha"), hours(7)));
+
+    assert_eq!(again, vec![]);
 }

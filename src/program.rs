@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::awake::Zone;
 use crate::box_build::{self, BoxBuilt};
 use crate::child::{self, Child, Message, Stop};
 use crate::child_record::{self, Leftover};
@@ -468,6 +469,12 @@ pub fn run(
         sweep_interval: settings.late_merge_sweep_interval,
         check_interval: settings.check_interval,
         box_builds: usize::try_from(settings.box_build_concurrency).unwrap_or(usize::MAX),
+        wall_origin: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_sub(origin.elapsed()),
+        awake_window: Vec::new(),
+        time_zone: Box::new(Zone::utc()),
         projects: description
             .projects
             .iter()
@@ -481,6 +488,7 @@ pub fn run(
                 cap: None,
                 idle_ceiling: None,
                 model_acct: p.model_acct.clone(),
+                awake_window: Vec::new(),
             })
             .collect(),
     };
@@ -2558,6 +2566,12 @@ impl Edge {
             Record::ModelAccountLimited { acct } => {
                 self.emit(&events::Event::ModelAccountLimited { acct: acct.clone() });
             }
+            Record::ProjectAsleep { project } => self.emit(&events::Event::ProjectAsleep {
+                project: project.clone(),
+            }),
+            Record::ProjectAwake { project } => self.emit(&events::Event::ProjectAwake {
+                project: project.clone(),
+            }),
             Record::ModelAccountReleased { acct } => {
                 self.emit(&events::Event::ModelAccountReleased { acct: acct.clone() });
             }

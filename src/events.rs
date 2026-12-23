@@ -299,6 +299,14 @@ pub enum Event {
         #[serde(rename = "account", skip_serializing_if = "Option::is_none")]
         acct: Option<String>,
     },
+    /// The Project is outside its own window or the host's, so it starts nothing until
+    /// `project-awake`; its running Children go on.
+    ProjectAsleep {
+        project: String,
+    },
+    ProjectAwake {
+        project: String,
+    },
     BackingOff {
         project: String,
     },
