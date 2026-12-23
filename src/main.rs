@@ -16,7 +16,7 @@ const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> takes-up-children\n       \
                      katabatic status [--json] --state-root <dir>\n       \
                      katabatic stats <project> --state-root <dir>\n       \
-                     katabatic compare <old-build> <new-build> [--json]\n       \
+                     katabatic compare [<old-build>] <new-build> [--json]\n       \
                      katabatic apply <build> [--state-root <dir>]";
 
 fn main() -> ExitCode {
@@ -58,9 +58,26 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         },
+        // One build is no earlier build: matched first so `compare <new> --json` is not two builds.
+        [command, flag] if command == "compare" && flag.to_string_lossy().starts_with("--") => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+        [command, new] if command == "compare" => return compare(None, Path::new(new), false),
+        [command, new, json] if command == "compare" && json == "--json" => {
+            return compare(None, Path::new(new), true);
+        }
+        [command, _, flag, ..]
+            if command == "compare" && flag.to_string_lossy().starts_with("--") =>
+        {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
         [command, old, new, rest @ ..] if command == "compare" => match rest {
-            [] => return compare(Path::new(old), Path::new(new), false),
-            [json] if json == "--json" => return compare(Path::new(old), Path::new(new), true),
+            [] => return compare(Some(Path::new(old)), Path::new(new), false),
+            [json] if json == "--json" => {
+                return compare(Some(Path::new(old)), Path::new(new), true);
+            }
             _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
@@ -583,7 +600,7 @@ fn build_of(path: &Path) -> Option<PathBuf> {
     dir.unwrap_or(Path::new(".")).canonicalize().ok()
 }
 
-fn compare(old: &Path, new: &Path, json: bool) -> ExitCode {
+fn compare(old: Option<&Path>, new: &Path, json: bool) -> ExitCode {
     match comparison::compare(old, new) {
         Ok(comparison) => {
             print!(
