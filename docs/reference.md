@@ -2938,6 +2938,11 @@ Applied.
   description, so no credential value appears.
 - The human form is rendered for a person and is internal: it is not a
   Published surface.
+- Both forms are drawn from the same document, so the human form shows
+  exactly the facts `--json` prints (each Project's name, its `change` and
+  `enabled`, its Pin, every setting with its old and new values, the versions,
+  the host settings and the ignored Consumer settings) and nothing `--json`
+  lacks. Only its layout is internal.
 - `--json` is a Published surface: one pretty-printed document ending in a
   newline,
   `{"schema": 1, "earlierBuild": bool, "katabatic": {"spindriftVersion":
