@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use katabatic::awake::Zone;
 use katabatic::schedule::{
-    Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, ProjectConfig, Record, Source,
-    Timer,
+    Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, ProjectConfig, Record,
+    RuntimeCheckResult, Source, Timer,
 };
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -179,7 +179,11 @@ impl Driver {
                 }
             }
             Action::Sweep { project } => self.core.handle(Event::Swept { project, at }),
-            Action::CheckRuntime { .. } => Vec::new(),
+            Action::CheckRuntime { project } => self.core.handle(Event::RuntimeChecked {
+                project,
+                result: RuntimeCheckResult::Passed,
+                at,
+            }),
             Action::BuildBox { project } => self.core.handle(Event::BoxBuilt {
                 project,
                 result: BoxResult::Passed,
@@ -511,7 +515,15 @@ impl Edge {
                         self.holder = None;
                     }
                 }
-                Action::WriteEvent(_) | Action::Sweep { .. } | Action::CheckRuntime { .. } => {}
+                Action::WriteEvent(_) | Action::Sweep { .. } => {}
+                Action::CheckRuntime { project } => {
+                    let passed = self.core.handle(Event::RuntimeChecked {
+                        project,
+                        result: RuntimeCheckResult::Passed,
+                        at: self.now,
+                    });
+                    self.take_in(passed);
+                }
                 Action::SetTimer { timer, at } => {
                     self.seq += 1;
                     self.timers.insert((at, self.seq), timer);
