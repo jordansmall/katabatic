@@ -1043,8 +1043,7 @@ fn a_peek_is_pinned_to_its_newest_line_when_lines_wrap() {
     assert!(rule.contains("justify-content: flex-end"), "{rule}");
 }
 
-#[test]
-fn running_cards_are_laid_out_so_their_width_does_not_follow_their_content() {
+fn root_style_rule(selector: &str) -> String {
     let document = status_document(
         1,
         &[("idle", None, None)],
@@ -1053,16 +1052,32 @@ fn running_cards_are_laid_out_so_their_width_does_not_follow_their_content() {
     );
     let page = root_page_of(&document);
     let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
-    let rule_of = |selector: &str| {
-        let start = style.find(selector).unwrap();
-        &style[start..start + style[start..].find('}').unwrap()]
-    };
-    let list = rule_of("section[aria-label=\"Running\"] > ul {");
+    let start = style
+        .find(selector)
+        .unwrap_or_else(|| panic!("no rule for {selector}"));
+    style[start..start + style[start..].find('}').unwrap()].to_string()
+}
+
+#[test]
+fn running_cards_are_laid_out_so_their_width_does_not_follow_their_content() {
+    let list = root_style_rule("section[aria-label=\"Running\"] > ul {");
     assert!(list.contains("display: grid"), "{list}");
     assert!(
         list.contains("grid-template-columns: minmax(0, 1fr)"),
         "{list}"
     );
+}
+
+#[test]
+fn the_open_child_in_history_drops_the_general_section_margin_as_running_does() {
+    let rule =
+        root_style_rule("section[aria-label=\"Running\"] section[aria-label=\"Open Child\"],");
+    assert!(
+        rule.contains("section[aria-label=\"History\"] section[aria-label=\"Open Child\"] {"),
+        "{rule}"
+    );
+    assert!(rule.contains("margin: 0;"), "{rule}");
+    assert!(rule.contains("padding: 0 1rem 0.75rem;"), "{rule}");
 }
 
 #[test]
