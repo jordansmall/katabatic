@@ -41,6 +41,8 @@ pub enum Record {
         record_id: Option<String>,
         /// Only a recover run's settled record carries one; `None` for a value this reader does not know.
         recover: Option<RecoverOutcome>,
+        /// Why spindrift settled the issue, as reported; absent from a launcher that predates the field.
+        reason: Option<String>,
     },
     /// The Child began waiting out a limit. Names no issue: a wait is never a claim.
     LimitWait {
@@ -168,6 +170,7 @@ struct Fields {
     model_role: Option<String>,
     outcome: Option<String>,
     reset_at: Option<String>,
+    reason: Option<String>,
 }
 
 /// A line this reader cannot make sense of, as opposed to one it merely does not act on.
@@ -222,6 +225,7 @@ fn interpret(event: &str, f: Fields) -> Result<Option<Record>, Undecodable> {
             pr_url: f.pr_url,
             record_id: f.record_id,
             recover: f.outcome.as_deref().and_then(recover_outcome),
+            reason: f.reason,
         },
         "model" => Record::Event(Event::Model {
             model: need(f.model)?,
@@ -306,5 +310,24 @@ mod tests {
         assert_eq!(clipped.len(), MAX_LINE);
         assert!(clipped.chars().all(|c| c == 'é'));
         assert_eq!(launcher_text(&"x".repeat(MAX_LINE + 1)).len(), MAX_LINE);
+    }
+
+    fn settled_reason(line: &str) -> Option<String> {
+        match decode(line) {
+            Ok(Some(Record::Settled { reason, .. })) => reason,
+            other => panic!("expected a settled record, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_settled_record_carries_its_reason() {
+        let line = r#"{"v":1,"event":"settled","issue":"7","state":"complete","reason":"merged"}"#;
+        assert_eq!(settled_reason(line).as_deref(), Some("merged"));
+    }
+
+    #[test]
+    fn a_settled_record_from_an_older_launcher_has_no_reason() {
+        let line = r#"{"v":1,"event":"settled","issue":"7","state":"complete"}"#;
+        assert_eq!(settled_reason(line), None);
     }
 }
