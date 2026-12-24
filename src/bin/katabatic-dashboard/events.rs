@@ -553,7 +553,7 @@ const SCHEMA: u64 = 1;
 /// A line that is not interpreted, shown as written with why.
 fn raw_row(line: &str, why: &str) -> String {
     format!(
-        "<tr class=\"raw\"><td colspan=\"6\">{why} <code>{}</code></td></tr>\n",
+        "<li class=\"raw\">{why} <code>{}</code></li>\n",
         escape(line)
     )
 }
@@ -642,24 +642,58 @@ pub(crate) fn is_plain(segment: &str) -> bool {
 
 fn event_row(fields: &Fields, starts: &Starts) -> String {
     let cell = |key: &str| escape(&fields.get(key).map(plain).unwrap_or_default());
-    let child = match child_href(starts, fields) {
-        Some(href) => format!("<a href=\"{}\">{}</a>", escape(&href), cell("child")),
-        None => cell("child"),
+    let time = match text(fields, "at") {
+        Some(at) if parse_rfc3339(at).is_some() => {
+            let shown = &at[11..16];
+            let at = escape(at);
+            format!("<time datetime=\"{at}\" title=\"{at}\">{shown}</time>")
+        }
+        Some(at) => format!("<time title=\"{0}\">{0}</time>", escape(at)),
+        None => "<time>unknown</time>".into(),
+    };
+    let (colour, project) = match fields.get("project").filter(|v| !v.is_null()).map(plain) {
+        Some(name) => {
+            let slot = ledger::palette_slot(&name);
+            (
+                format!(" data-colour=\"{slot}\""),
+                format!(
+                    "<span data-project><span data-colour=\"{slot}\"></span>{}</span>",
+                    escape(&name)
+                ),
+            )
+        }
+        None => (String::new(), "<span>host</span>".into()),
+    };
+    let slot = match fields.get("slot") {
+        Some(_) => format!("<span>Slot {}</span>", cell("slot")),
+        None => "<span></span>".into(),
+    };
+    let child = match (fields.get("child"), child_href(starts, fields)) {
+        (Some(_), Some(href)) => format!(
+            "<span>Child <a href=\"{}\">{}</a></span>",
+            escape(&href),
+            cell("child")
+        ),
+        (Some(_), None) => format!("<span>Child {}</span>", cell("child")),
+        (None, _) => "<span></span>".into(),
     };
     let details: Vec<String> = fields
         .iter()
         .filter(|(key, _)| key.as_str() != "schema" && !COLUMNS.contains(&key.as_str()))
         .map(|(key, value)| format!("{}: {}", escape(key), escape(&plain(value))))
         .collect();
+    let disclosure = if details.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<details><summary>details</summary><p>{}</p></details>",
+            details.join("<br>")
+        )
+    };
     format!(
-        "<tr class=\"event\"><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>\
-         <td>{}</td></tr>\n",
-        cell("at"),
-        cell("event"),
-        cell("project"),
-        cell("slot"),
-        child,
-        details.join("<br>")
+        "<li class=\"event\"{colour}><div>{time} {project} <span>{}</span> {slot} {child}</div>\
+         {disclosure}</li>\n",
+        cell("event")
     )
 }
 
@@ -686,10 +720,7 @@ pub fn render(state_root: &Path) -> String {
     if entries.is_empty() {
         return "<p>No events yet in this State root.</p>".into();
     }
-    let mut out = String::from(
-        "<table>\n<tr><th>At</th><th>Event</th><th>Project</th><th>Slot</th><th>Child</th>\
-         <th>Details</th></tr>\n",
-    );
+    let mut out = String::from("<section aria-label=\"Events\">\n<ul>\n");
     let starts = starts(state_root);
     for entry in entries {
         out.push_str(&match entry {
@@ -697,7 +728,7 @@ pub fn render(state_root: &Path) -> String {
             Entry::Raw { shown, why } => raw_row(&shown, &why),
         });
     }
-    out.push_str("</table>");
+    out.push_str("</ul>\n</section>");
     out
 }
 
