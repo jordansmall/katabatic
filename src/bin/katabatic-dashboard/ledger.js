@@ -1,6 +1,7 @@
 // The server renders everything; this only re-fetches the page and swaps in the parts that
 // changed, follows the open Child's log, and ticks the elapsed times between refreshes.
 const LOG = 'section[aria-label="Open Child"] pre[data-log]';
+const READABLE = 'section[aria-label="Open Child"] ol[data-readable]';
 let latest = 0;
 let inflight = null;
 let openFor = location.search; // the query the page on screen was rendered for; a changed one is a new view
@@ -80,21 +81,24 @@ async function refresh(clicked) {
   }
   const next = new DOMParser().parseFromString(text, 'text/html');
   if (id !== latest) return; // a newer refresh has started
-  const old = document.querySelector(LOG);
-  const fresh = next.querySelector(LOG);
+  const shown = LOG + ', ' + READABLE;
+  const old = document.querySelector(shown);
+  const fresh = next.querySelector(shown);
   const active = document.activeElement;
   const href = clicked || !active ? null : active.getAttribute('href');
   const sameHref = (a) => a.getAttribute('href') === href;
   // Which of the links sharing this href had focus (Running and History can both link one `?open=`).
   const nth = href === null ? -1 : [...document.querySelectorAll('a[href]')].filter(sameHref).indexOf(active);
-  const keep = !clicked && asked === openFor && old && fresh && old.dataset.log === fresh.dataset.log;
+  const keep = !clicked && asked === openFor && old && fresh && old.localName === fresh.localName &&
+    old.dataset.log === fresh.dataset.log && old.dataset.readable === fresh.dataset.readable;
   if (!keep) openFor = asked;
   // Render the fresh times as the ones on screen are, and take the log text on screen as
   // current: otherwise Running would differ on every refresh and be swapped each time.
   const now = Math.floor(Date.now() / 1000); // one reading, so both sides age alike
   stamp(document, now);
   stamp(next, now);
-  if (keep) fresh.textContent = old.textContent;
+  const readable = keep && old.localName === 'ol';
+  if (keep && !readable) fresh.textContent = old.textContent;
   const [top, left] = keep ? [old.scrollTop, old.scrollLeft] : [];
   let detached = false;
   const whole = skeleton(document) !== skeleton(next);
@@ -103,6 +107,8 @@ async function refresh(clicked) {
     : PARTS.map((part) => [document.querySelector(part), next.querySelector(part)]).filter(([o]) => o);
   for (const [o, f] of pairs) {
     if (!whole && o.outerHTML === f.outerHTML) continue;
+    // A readable list is not followed by byte range: its new rows move into the kept element.
+    if (readable && o.contains(old)) old.replaceChildren(...fresh.childNodes);
     // Keep the `pre` follow() has grown, not the server's tail.
     if (keep && o.contains(old) && sameChain(old, fresh, o, f)) {
       graft(old, fresh, o);
