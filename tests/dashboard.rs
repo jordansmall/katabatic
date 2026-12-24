@@ -700,6 +700,57 @@ fn an_occupied_slot_has_its_project_in_bold_and_its_work_on_a_second_line() {
     );
     assert!(slots.contains("<li>free</li>"), "{slots}");
 }
+
+#[test]
+fn the_slot_strip_and_project_line_show_no_section_label() {
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
+    let labelled = style
+        .lines()
+        .filter(|line| line.contains("::before"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(labelled.contains("\"History\"]::before"), "{labelled}");
+    for label in ["Slots", "Projects"] {
+        assert!(
+            !labelled.contains(&format!("aria-label=\"{label}\"]::before")),
+            "{label} still has a label: {labelled}"
+        );
+    }
+}
+
+#[test]
+fn only_the_ledger_marks_its_body_so_only_its_links_lose_their_underline() {
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert!(page.contains("<body data-page=\"ledger\">"), "{page}");
+    let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
+    assert!(
+        style.contains("body[data-page=\"ledger\"] a { text-decoration: none; }"),
+        "{style}"
+    );
+    let root = scratch("ledger-body-marker");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let explanation = dashboard.get("/");
+    assert!(
+        body_of(&explanation).contains("<body data-page=\"ledger\">"),
+        "{explanation}"
+    );
+    let projects = dashboard.get("/projects");
+    assert!(!projects.contains("<body data-page"), "{projects}");
+}
+
 #[test]
 fn a_leftover_holds_its_slot_and_shows_its_issue_even_when_a_live_child_shares_its_id() {
     let document = status_document(
