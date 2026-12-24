@@ -28,10 +28,11 @@ pub fn render(
         .collect();
     format!(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
-         <section aria-label=\"Slots\"><ul>\n{}</ul></section>\n\
+         <section aria-label=\"Slots\"><ul style=\"--slot-width: {}ch\">\n{}</ul></section>\n\
          <section aria-label=\"Projects\"><ul>\n{}</ul></section>\n\
          {}\n{}",
         headline(status),
+        slot_width(status),
         status
             .pool
             .slots
@@ -326,7 +327,7 @@ fn slot_item(
         return "<li>free</li>\n".into();
     }
     let project = slot.project.as_deref().unwrap_or("");
-    let second = work(status, slot, " · ");
+    let second = escape(&work(status, slot, " · "));
     format!(
         "<li data-colour=\"{}\">{}</li>\n",
         palette_slot(project),
@@ -366,13 +367,52 @@ pub(crate) fn close_href(query: &Query) -> String {
     escape(&href)
 }
 
-/// The work in `slot` as text, `sep` between issue and kind. A Child with no issue has not
-/// claimed one yet.
+/// The width in `ch` of the widest Slot card's text, for the CSS to size every card from: CSS
+/// cannot make wrapping cards share the width of the widest one's content. The strip is set in
+/// proportional `system-ui`, so each glyph counts a conservative bound relative to "0" (see
+/// `glyph_width`) and the estimate errs wide: too narrow would wrap the text. The bold name counts
+/// 1.15x: 1.04 for its 0.78rem against the 0.75rem work line, and about 1.1 for weight 600.
+/// At least the free card's "free".
+fn slot_width(status: &Status) -> usize {
+    let widest = status
+        .pool
+        .slots
+        .iter()
+        .filter(|slot| slot.state == "busy")
+        .map(|slot| {
+            let name = (line_width(slot.project.as_deref().unwrap_or("")) * 115).div_ceil(100);
+            name.max(line_width(&work(status, slot, " · ")))
+        })
+        .fold(line_width("free"), usize::max);
+    widest.div_ceil(10)
+}
+
+/// The width of `text` in tenths of `ch`, the width of a regular "0".
+fn line_width(text: &str) -> usize {
+    text.chars().map(glyph_width).sum()
+}
+
+/// An upper bound on the width of `c` in tenths of `ch` across common `system-ui` fonts, bold
+/// included. Anything outside ASCII counts a full CJK em (about 1.8ch) plus margin, 2ch, which
+/// overstates accented Latin.
+fn glyph_width(c: char) -> usize {
+    match c {
+        'i' | 'j' | 'l' | 'I' | 'f' | 't' | 'r' | '.' | ',' | ':' | ';' | '\'' | '!' | '|'
+        | '(' | ')' | '[' | ']' | '{' | '}' | ' ' => 8,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 18,
+        'A'..='Z' | '#' | '+' | '=' | '<' | '>' | '~' | '^' | '&' => 14,
+        c if c.is_ascii() => 11,
+        _ => 20,
+    }
+}
+
+/// The work in `slot` as unescaped text, `sep` between issue and kind. A Child with no issue has
+/// not claimed one yet.
 fn work(status: &Status, slot: &Slot, sep: &str) -> String {
     match held(status, slot) {
-        (Some(issue), Some(kind)) => format!("#{}{sep}{}", escape(issue), escape(kind)),
-        (Some(issue), None) => format!("#{}", escape(issue)),
-        (None, Some(kind)) => format!("claiming{sep}{}", escape(kind)),
+        (Some(issue), Some(kind)) => format!("#{issue}{sep}{kind}"),
+        (Some(issue), None) => format!("#{issue}"),
+        (None, Some(kind)) => format!("claiming{sep}{kind}"),
         (None, None) => "claiming".into(),
     }
 }
