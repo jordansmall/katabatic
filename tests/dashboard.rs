@@ -661,7 +661,7 @@ fn a_pool_of_one_uses_the_same_sentences() {
 }
 
 #[test]
-fn each_slot_gets_a_pill_naming_its_project_issue_and_kind() {
+fn each_slot_gets_a_card_naming_its_project_issue_and_kind() {
     let document = status_document(
         3,
         &[
@@ -678,10 +678,28 @@ fn each_slot_gets_a_pill_naming_its_project_issue_and_kind() {
     let page = root_page_of(&document);
     assert_eq!(
         pill_texts(&page, "Slots"),
-        ["demo #42 work", "free", "other claiming"]
+        ["demo #42 · work", "free", "other claiming · research"]
     );
 }
 
+#[test]
+fn an_occupied_slot_has_its_project_in_bold_and_its_work_on_a_second_line() {
+    let document = status_document(
+        2,
+        &[("busy", Some("demo"), Some(1)), ("idle", None, None)],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    let slots = section_html(&page, "Slots");
+    assert!(
+        slots.contains("<b>demo</b> <span>#42 · work</span>"),
+        "{slots}"
+    );
+    assert!(slots.contains("<li>free</li>"), "{slots}");
+}
 #[test]
 fn a_leftover_holds_its_slot_and_shows_its_issue_even_when_a_live_child_shares_its_id() {
     let document = status_document(
@@ -702,7 +720,7 @@ fn a_leftover_holds_its_slot_and_shows_its_issue_even_when_a_live_child_shares_i
     let page = root_page_of(&document);
     assert_eq!(
         pill_texts(&page, "Slots"),
-        ["demo #99 work", "demo #17", "demo claiming"]
+        ["demo #99 · work", "demo #17", "demo claiming"]
     );
 }
 
@@ -717,7 +735,7 @@ fn the_ledger_escapes_what_the_status_file_says() {
         serde_json::json!([]),
     );
     let page = root_page_of(&document);
-    assert_eq!(pill_texts(&page, "Slots"), ["<b>demo& #<script> <i>work"]);
+    assert_eq!(pill_texts(&page, "Slots"), ["<b>demo& #<script> · <i>work"]);
     for raw in ["<b>demo", "<script>", "<i>work"] {
         assert!(!page.contains(raw), "{raw}: {page}");
     }
@@ -879,9 +897,9 @@ fn assert_renders_headline_and_slots(status: &std::path::Path) {
             "{status:?}: {headline}"
         );
     }
-    let pills = pill_texts(&page, "Slots");
-    assert_eq!(pills.len(), slots.len(), "{status:?}: {pills:?}");
-    for (slot, pill) in slots.iter().zip(&pills) {
+    let cards = pill_texts(&page, "Slots");
+    assert_eq!(cards.len(), slots.len(), "{status:?}: {cards:?}");
+    for (slot, card) in slots.iter().zip(&cards) {
         let held_by = |list: &str| {
             document[list]
                 .as_array()
@@ -891,17 +909,25 @@ fn assert_renders_headline_and_slots(status: &std::path::Path) {
                 .cloned()
         };
         if slot["state"] != "busy" {
-            assert_eq!(pill, "free", "{status:?}");
+            assert_eq!(card, "free", "{status:?}");
             continue;
         }
         let project = slot["project"].as_str().unwrap();
-        assert!(pill.starts_with(project), "{status:?}: {pill}");
+        assert!(card.starts_with(project), "{status:?}: {card}");
         match held_by("children").or_else(|| held_by("leftovers")) {
             Some(child) => match child["issue"].as_str() {
-                Some(issue) => assert!(pill.contains(&format!("#{issue}")), "{status:?}: {pill}"),
-                None => assert!(pill.ends_with("claiming"), "{status:?}: {pill}"),
+                Some(issue) => assert!(card.contains(&format!("#{issue}")), "{status:?}: {card}"),
+                None => match child["kind"].as_str() {
+                    Some(kind) => {
+                        assert!(
+                            card.ends_with(&format!("claiming · {kind}")),
+                            "{status:?}: {card}"
+                        )
+                    }
+                    None => assert!(card.ends_with("claiming"), "{status:?}: {card}"),
+                },
             },
-            None => assert!(pill.ends_with("claiming"), "{status:?}: {pill}"),
+            None => assert!(card.ends_with("claiming"), "{status:?}: {card}"),
         }
     }
     assert!(!page.contains(NOT_BUILT_FOR), "{status:?}: {page}");
@@ -926,7 +952,7 @@ fn the_fixture_leftover_shows_its_issue_in_its_slot() {
     ));
     assert_eq!(
         pill_texts(&root_page_for(fixture), "Slots"),
-        ["demo claiming", "demo #42 work", "demo #17"]
+        ["demo claiming · work", "demo #42 · work", "demo #17"]
     );
 }
 
@@ -4670,14 +4696,14 @@ fn one_busy_demo_child(at: &str) -> (serde_json::Value, Vec<serde_json::Value>) 
 }
 
 #[test]
-fn a_busy_slot_pill_and_its_running_card_link_to_open_that_child() {
+fn a_busy_slot_card_and_its_running_card_link_to_open_that_child() {
     let at = rfc3339_ago(600);
     let (document, events) = one_busy_demo_child(&at);
     let page = root_page_with_events(&document, &events);
     let link = format!("/?open=demo/1/{at}");
     assert_eq!(hrefs(&page, "Slots"), std::slice::from_ref(&link), "{page}");
     assert_eq!(hrefs(&page, "Running"), [link], "{page}");
-    assert_eq!(pill_texts(&page, "Slots"), ["demo #42 work"]);
+    assert_eq!(pill_texts(&page, "Slots"), ["demo #42 · work"]);
     assert_eq!(
         pill_texts(&page, "Running"),
         ["demo #42 work busy started 10 minutes ago"]
@@ -4707,7 +4733,7 @@ fn a_busy_slot_with_no_events_child_has_no_link() {
     let page = root_page_with_events(&document, &[]);
     assert!(hrefs(&page, "Slots").is_empty(), "{page}");
     assert!(hrefs(&page, "Running").is_empty(), "{page}");
-    assert_eq!(pill_texts(&page, "Slots"), ["demo #42 work"]);
+    assert_eq!(pill_texts(&page, "Slots"), ["demo #42 · work"]);
 }
 
 #[test]
@@ -4724,7 +4750,7 @@ fn a_busy_slot_whose_child_key_is_not_plain_has_no_link() {
     let page = root_page_with_events(&document, &[child_started(&at, "a&b", 1, 0)]);
     assert!(hrefs(&page, "Slots").is_empty(), "{page}");
     assert!(hrefs(&page, "Running").is_empty(), "{page}");
-    assert_eq!(pill_texts(&page, "Slots"), ["a&b #42 work"]);
+    assert_eq!(pill_texts(&page, "Slots"), ["a&b #42 · work"]);
 }
 
 #[test]
