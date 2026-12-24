@@ -7,7 +7,9 @@ let inflight = null;
 let openFor = location.search; // the query the page on screen was rendered for; a changed one is a new view
 
 // The parts swapped one by one; the Open Child section sits inside Running, History or the
-// drill-in's Child facts.
+// drill-in's Child facts. A part may match several times (the Projects page's cards): skeleton()
+// marks every match, so unequal counts differ and swap the whole body, and parts are otherwise
+// paired by position.
 const PARTS = [
   'p[aria-label="Status age"]',
   'section[aria-label="Headline"]',
@@ -17,17 +19,39 @@ const PARTS = [
   'section[aria-label="Running"]',
   'section[aria-label="History"]',
   'section[aria-label="Child"]',
+  'article.project',
+  'section[aria-label="Events"]',
 ];
 
 // The body's HTML with each part replaced by a marker, so a part on one side only still
 // differs. Equal skeletons mean only the parts can differ; otherwise the whole body swaps.
 function skeleton(doc) {
   const clone = doc.body.cloneNode(true);
-  // An open <details> (today only the Look menu) is the reader's doing: counting `open`
+  // An open <details> (the Look menu, an event row) is the reader's doing: counting `open`
   // would force a whole swap, shutting it every refresh.
   for (const open of clone.querySelectorAll('details[open]')) open.removeAttribute('open');
-  for (const part of PARTS) clone.querySelector(part)?.replaceWith(new Comment(part));
+  for (const part of PARTS) for (const el of clone.querySelectorAll(part)) el.replaceWith(new Comment(part));
   return clone.innerHTML;
+}
+
+// Open the disclosures under `fresh` that the reader has open under `old`. The Look menu is
+// matched by its label: its parent's text holds the ticking status age. Rows carry no ids, so
+// the others are matched by their parent's text (stable while the row is unchanged) and their
+// place among the ones sharing that text.
+function carryOpen(old, fresh) {
+  const keyed = (root) => {
+    const seen = new Map();
+    return [...root.querySelectorAll('details')].map((d) => {
+      const label = d.getAttribute('aria-label');
+      if (label !== null) return [d, 'label\0' + label];
+      const text = d.parentElement.textContent;
+      const n = seen.get(text) || 0;
+      seen.set(text, n + 1);
+      return [d, 'text\0' + n + '\0' + text];
+    });
+  };
+  const match = new Map(keyed(fresh).map(([d, key]) => [key, d]));
+  for (const [d, key] of keyed(old)) if (d.open) match.get(key)?.setAttribute('open', '');
 }
 
 const replace = (o, f) => (o === document.body ? o.replaceChildren(...f.childNodes) : o.replaceWith(f));
@@ -108,8 +132,13 @@ async function refresh(clicked) {
   const whole = skeleton(document) !== skeleton(next);
   const pairs = whole
     ? [[document.body, next.body]]
-    : PARTS.map((part) => [document.querySelector(part), next.querySelector(part)]).filter(([o]) => o);
+    : PARTS.flatMap((part) => {
+        const fresher = next.querySelectorAll(part);
+        return [...document.querySelectorAll(part)].map((o, i) => [o, fresher[i]]);
+      });
+  const [x, y] = [window.scrollX, window.scrollY];
   for (const [o, f] of pairs) {
+    carryOpen(o, f);
     if (!whole && o.outerHTML === f.outerHTML) continue;
     // Keep the log follow() has grown, not the server's tail.
     if (keep && o.contains(old) && sameChain(old, fresh, o, f)) {
@@ -124,6 +153,8 @@ async function refresh(clicked) {
       replace(o, f);
     }
   }
+  // Replacing the body's children can move the page; part swaps leave it alone.
+  if (whole && (window.scrollX !== x || window.scrollY !== y)) window.scrollTo(x, y);
   // Restore the scroll only once the log is back on the page: setting it forces layout,
   // which a detached element would skip.
   if (detached && old.isConnected) [old.scrollTop, old.scrollLeft] = [top, left];
@@ -147,6 +178,8 @@ document.addEventListener('click', (event) => {
   const link = event.target.closest && event.target.closest('a[href]');
   if (!link || event.defaultPrevented || event.button !== 0) return;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  // The list pages' own links are ordinary page loads.
+  if (location.pathname === '/projects' || location.pathname === '/events') return;
   const to = new URL(link.getAttribute('href'), location.href);
   if (to.origin !== location.origin || to.pathname !== '/') return;
   event.preventDefault();
