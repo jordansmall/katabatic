@@ -4854,7 +4854,6 @@ fn ended_child_events(child_log: &Path, pass_log: &Path) -> (String, Vec<serde_j
 }
 
 #[test]
-#[ignore = "a finished Child opens inside its History row, a later slice"]
 fn opening_a_finished_child_shows_its_tabs_and_the_selected_log() {
     let dir = scratch("open-ended");
     let (child_log, pass_log) = (dir.join("child.log"), dir.join("pass.log"));
@@ -4883,7 +4882,6 @@ fn opening_a_finished_child_shows_its_tabs_and_the_selected_log() {
 }
 
 #[test]
-#[ignore = "a finished Child opens inside its History row, a later slice"]
 fn a_finished_childs_absent_logs_show_pruned_or_missing_as_for_a_running_one() {
     let mut status = status_document(
         1,
@@ -5027,4 +5025,130 @@ fn no_open_child_section_renders_outside_the_running_card() {
         "{page}"
     );
     assert!(!page.contains("<ul aria-label=\"Logs\">"), "{page}");
+}
+
+/// Two finished `demo` Children, 1 (issue 7) ending before 2 (issue 8), so 2 is the first row.
+fn two_finished_children() -> (String, Vec<serde_json::Value>) {
+    let at = "2026-01-02T03:00:00Z";
+    let events = vec![
+        child_started(at, "demo", 1, 0),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:05:00Z","event":"child-ended","project":"demo","child":1,"issue":7,"outcome":"complete","childLog":"/logs/demo-1.log","passLogs":[]}),
+        child_started("2026-01-02T03:10:00Z", "demo", 2, 0),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:15:00Z","event":"child-ended","project":"demo","child":2,"issue":8,"outcome":"complete","childLog":"/logs/demo-2.log","passLogs":[]}),
+    ];
+    ("2026-01-02T03:10:00Z".to_string(), events)
+}
+
+fn idle_document() -> serde_json::Value {
+    status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    )
+}
+
+/// The History section's HTML with nested sections kept, ending at History's own `</section>`.
+fn history_with_nested(page: &str) -> &str {
+    let start = page.find(&section_open("History")).unwrap();
+    let mut depth = 0;
+    let mut at = start;
+    loop {
+        let rest = &page[at..];
+        let close = rest
+            .find("</section>")
+            .unwrap_or_else(|| panic!("History never closes: {page}"));
+        match rest.find("<section") {
+            Some(open) if open < close => {
+                depth += 1;
+                at += open + "<section".len();
+            }
+            _ => {
+                depth -= 1;
+                at += close + "</section>".len();
+                if depth == 0 {
+                    return &page[start..at];
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn opening_a_finished_child_puts_its_logs_in_history_after_its_row_and_before_the_next() {
+    let (at, events) = two_finished_children();
+    let page = page_with_events(&idle_document(), &events, &format!("/?open=demo/2/{at}"));
+    let history = history_with_nested(&page);
+    let logs = history
+        .find("<ul aria-label=\"Logs\">")
+        .unwrap_or_else(|| panic!("{page}"));
+    assert!(logs > history.find("demo #8").unwrap(), "{history}");
+    assert!(logs < history.find("demo #7").unwrap(), "{history}");
+    assert_eq!(
+        page.matches("<ul aria-label=\"Logs\">").count(),
+        1,
+        "{page}"
+    );
+    let open_child = "<section aria-label=\"Open Child\">";
+    assert_eq!(page.matches(open_child).count(), 1, "{page}");
+    assert_eq!(history.matches(open_child).count(), 1, "{history}");
+}
+
+#[test]
+fn a_finished_child_recorded_twice_opens_only_its_first_history_row() {
+    let (at, mut events) = two_finished_children();
+    let (started, ended) = (events[2].clone(), events[3].clone());
+    events.extend([started, ended]);
+    let page = page_with_events(&idle_document(), &events, &format!("/?open=demo/2/{at}"));
+    assert_eq!(
+        page.matches("<ul aria-label=\"Logs\">").count(),
+        1,
+        "{page}"
+    );
+}
+
+#[test]
+fn only_the_open_history_row_is_marked_open() {
+    let (at, events) = two_finished_children();
+    let page = page_with_events(&idle_document(), &events, &format!("/?open=demo/2/{at}"));
+    let history = history_with_nested(&page);
+    assert_eq!(history.matches("class=\"open\"").count(), 1, "{history}");
+    let marked = history.find("class=\"open\"").unwrap();
+    assert!(marked < history.find("demo #8").unwrap(), "{history}");
+    assert!(marked < history.find("<ul aria-label=\"Logs\">").unwrap());
+    let page = page_with_events(&idle_document(), &events, "/");
+    assert!(!page.contains("class=\"open\""), "{page}");
+}
+
+#[test]
+fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
+    let (at, events) = two_finished_children();
+    let root = scratch("open-unreadable-status");
+    fs::create_dir(root.join("status.json")).unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
+    fs::write(root.join("events").join("2026-01-02.jsonl"), lines).unwrap();
+    let page = root_page_of_root_at(&root, &format!("/?open=demo/2/{at}"));
+    let history = history_with_nested(&page);
+    // The explanation renders above History, not inside it.
+    let explanation = page
+        .find("The status file cannot be read:")
+        .unwrap_or_else(|| panic!("{page}"));
+    assert!(
+        explanation < page.find(&section_open("History")).unwrap(),
+        "{page}"
+    );
+    assert!(
+        !history.contains("The status file cannot be read:"),
+        "{history}"
+    );
+    let logs = history
+        .find("<ul aria-label=\"Logs\">")
+        .unwrap_or_else(|| panic!("{page}"));
+    assert!(logs > history.find("demo #8").unwrap(), "{history}");
+    assert!(logs < history.find("demo #7").unwrap(), "{history}");
+    assert!(
+        history.contains("<span class=\"missing\">missing</span>"),
+        "{history}"
+    );
 }
