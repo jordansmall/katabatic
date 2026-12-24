@@ -6238,10 +6238,10 @@ fn an_open_key_opens_the_child_with_a_tab_for_its_child_log_then_each_pass_log()
     assert_eq!(
         hrefs,
         [
-            "/".to_string(),
             format!("/?open=demo/1/{at}&amp;tab=0"),
             format!("/?open=demo/1/{at}&amp;tab=1"),
             format!("/?open=demo/1/{at}&amp;tab=2"),
+            "/".to_string(),
         ]
     );
     assert!(section.contains("aria-current=\"page\""), "{section}");
@@ -7263,14 +7263,35 @@ fn the_open_history_row_links_to_close_and_other_rows_to_their_own_open() {
 }
 
 #[test]
-fn the_open_child_section_has_a_close_link_before_its_logs_that_goes_to_the_bare_page() {
+fn the_open_child_section_has_a_close_link_after_its_logs_that_goes_to_the_bare_page() {
     let (at, events) = two_finished_children();
     let page = page_with_events(&idle_document(), &events, &format!("/?open=demo/2/{at}"));
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     let close = section
         .find("<a href=\"/\" class=\"close\">Close</a>")
         .unwrap_or_else(|| panic!("{section}"));
-    assert!(close < section.find("<ul aria-label=\"Logs\">").unwrap());
+    assert!(close > section.find("</ul>").unwrap());
+}
+
+#[test]
+fn close_and_the_view_toggle_sit_in_the_same_row_as_the_log_tabs() {
+    let section = open_log_section_with("tabs-row", JSON_LOG, "&tab=1");
+    let row = section
+        .split("<div class=\"tabs\">")
+        .nth(1)
+        .and_then(|rest| rest.split("</div>").next())
+        .unwrap_or_else(|| panic!("{section}"));
+    for part in [
+        "<ul aria-label=\"Logs\">",
+        "class=\"view\"",
+        "class=\"close\">Close</a>",
+    ] {
+        assert!(row.contains(part), "{part} in {row}");
+    }
+    assert!(
+        row.find("</ul>").unwrap() < row.find("class=\"view\"").unwrap(),
+        "{row}"
+    );
 }
 
 /// A `complete` child-ended for `issue` of `project` with a web pull request and, if given, a
