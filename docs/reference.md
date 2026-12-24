@@ -3305,9 +3305,17 @@ happened after a crash.
   system. The header's switch cycles Auto, Light, Dark as plain links that
   keep the page's other query parameters. The colours come from a look,
   chosen by `look` in the query: none gives the Ledger's own neutral greys,
-  and `look=solarized` gives Solarized; any other value is ignored, as if
-  absent. The theme still picks Light or Dark within the look. The header's
-  Look menu, beside the switch, lists every look (Ledger, then Solarized)
+  and `look=solarized`, `look=catppuccin-frappe`, `look=catppuccin-macchiato`,
+  `look=catppuccin-mocha`, `look=gruvbox`, `look=tokyo-night`,
+  `look=tokyo-night-storm` and `look=tokyo-night-moon` give the look of that
+  name; any other value is ignored, as if absent. The theme still picks Light
+  or Dark within the look: the three Catppuccin looks take Latte for Light and
+  Frappé, Macchiato or Mocha for Dark, Gruvbox takes Gruvbox Light and
+  Gruvbox Dark, both at medium contrast, and the three Tokyo Night looks take
+  Day for Light and Night, Storm or Moon for Dark. The header's
+  Look menu, beside the switch, lists every look (Ledger, Solarized,
+  Catppuccin Frappé, Catppuccin Macchiato, Catppuccin Mocha, Gruvbox, Tokyo
+  Night, Tokyo Night Storm, then Tokyo Night Moon)
   and marks the current one; each entry is a plain link that keeps the
   page's other query parameters, and the switch's links keep `look`. Other
   pages ignore `look`, as they ignore `theme`. Every clock time on the
