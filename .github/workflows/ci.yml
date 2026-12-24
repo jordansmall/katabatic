@@ -55,17 +55,25 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      # The job still runs for a docs-only change, with its work skipped,
-      # because the merge gate waits on a required check that must report.
-      - name: Skip if only documentation changed
+      # The job still runs for a docs-only or program-only change, with its
+      # work skipped or narrowed, because the merge gate waits on a required
+      # check that must report. An unset output means the full check.
+      - name: Decide which checks the change needs
         id: scope
         if: github.event_name == 'pull_request'
         run: |
-          # Run the base branch's classifier: a PR must not be judged by its own.
-          if git show HEAD^1:.github/ci/docs-only > "$RUNNER_TEMP/docs-only" &&
-            bash "$RUNNER_TEMP/docs-only" HEAD^1 HEAD; then
+          # Run the base branch's classifiers: a PR must not be judged by its
+          # own. program-only calls docs-only beside it, so extract both. A
+          # base without program-only falls through to the full check.
+          mkdir -p "$RUNNER_TEMP/ci"
+          if git show HEAD^1:.github/ci/docs-only > "$RUNNER_TEMP/ci/docs-only" &&
+            bash "$RUNNER_TEMP/ci/docs-only" HEAD^1 HEAD; then
             echo "docs-only=true" >> "$GITHUB_OUTPUT"
             echo "Only documentation changed, so the flake check is skipped."
+          elif git show HEAD^1:.github/ci/program-only > "$RUNNER_TEMP/ci/program-only" &&
+            bash "$RUNNER_TEMP/ci/program-only" HEAD^1 HEAD; then
+            echo "program-only=true" >> "$GITHUB_OUTPUT"
+            echo "Only the program changed, so only the program's checks run."
           fi
 
       # keep-outputs makes the garbage collection in the cache step below keep
@@ -96,15 +104,19 @@ jobs:
           purge-primary-key: never
 
       - name: Flake checks
-        if: steps.scope.outputs.docs-only != 'true'
+        if: steps.scope.outputs.docs-only != 'true' && steps.scope.outputs.program-only != 'true'
         run: nix flake check --print-build-logs
+
+      - name: Program checks
+        if: steps.scope.outputs.program-only == 'true'
+        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.program-checks
 
       # Runners can only build x86_64-linux, so the other declared systems are
       # evaluated, not built. Only aarch64-linux has checks; they are left out
       # since they repeat the x86_64-linux checks built above, so a check broken
       # only on aarch64-linux does not fail here.
       - name: Evaluate the other declared systems
-        if: steps.scope.outputs.docs-only != 'true'
+        if: steps.scope.outputs.docs-only != 'true' && steps.scope.outputs.program-only != 'true'
         run: >-
           nix eval --json --impure --expr
           'import ./nix/eval-other-systems.nix (builtins.getFlake (toString ./.))'
@@ -116,13 +128,20 @@ jobs:
       # and refetch nixpkgs. `shell: bash` enables pipefail, so a failed eval
       # fails the step instead of letting GC strip the store before it is saved.
       # A primary-key hit neither collects nor saves, so rooting is skipped.
+      # A program-only run roots just its group, not all the checks it skipped.
       - name: Root what the next run reuses
         if: steps.scope.outputs.docs-only != 'true' && steps.cache.outputs.hit-primary-key != 'true'
         shell: bash
+        env:
+          PROGRAM_ONLY: ${{ steps.scope.outputs.program-only }}
         run: |
           mkdir -p "$RUNNER_TEMP/roots"
-          checks=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames \
-            | jq -r '.[] | ".#checks.x86_64-linux.\(.)"')
+          if [ "$PROGRAM_ONLY" = true ]; then
+            checks=.#checks.x86_64-linux.program-checks
+          else
+            checks=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames \
+              | jq -r '.[] | ".#checks.x86_64-linux.\(.)"')
+          fi
           # shellcheck disable=SC2086
           if [ -n "$checks" ]; then
             nix build --out-link "$RUNNER_TEMP/roots/check" $checks
