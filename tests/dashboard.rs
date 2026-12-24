@@ -2494,6 +2494,165 @@ fn a_readable_offset_range_answers_the_rows_of_its_whole_lines() {
 }
 
 #[test]
+fn a_readable_suffix_range_starts_at_the_next_whole_line() {
+    let cut = "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"opus\"}\n";
+    let first = format!(
+        "{}\n",
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"one"}]}})
+    );
+    let second = format!(
+        "{}\n",
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"two"}]}})
+    );
+    let partial = "{\"type\":\"assis";
+    let log = format!("{cut}{first}{second}{partial}");
+    // The suffix begins 5 bytes before the end of the first line, so that line is dropped.
+    let suffix = log.len() - (cut.len() - 5);
+    let start = cut.len();
+    let end = start + first.len() + second.len() - 1;
+    let response = readable_range_response(&log, &format!("bytes=-{suffix}"));
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert!(
+        response.contains(&format!(
+            "Content-Range: bytes {start}-{end}/{}\r\n",
+            log.len()
+        )),
+        "{response}"
+    );
+    assert_eq!(
+        body_of(&response),
+        "<li data-kind=\"speech\">one</li>\n<li data-kind=\"speech\">two</li>\n",
+        "{response}"
+    );
+}
+
+#[test]
+fn a_readable_suffix_range_longer_than_the_log_keeps_its_first_line() {
+    let first = format!(
+        "{}\n",
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"one"}]}})
+    );
+    let second = format!(
+        "{}\n",
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"two"}]}})
+    );
+    let partial = "{\"type\":\"assis";
+    let log = format!("{first}{second}{partial}");
+    let end = first.len() + second.len() - 1;
+    let response = readable_range_response(&log, "bytes=-65536");
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert!(
+        response.contains(&format!("Content-Range: bytes 0-{end}/{}\r\n", log.len())),
+        "{response}"
+    );
+    assert_eq!(
+        body_of(&response),
+        "<li data-kind=\"speech\">one</li>\n<li data-kind=\"speech\">two</li>\n",
+        "{response}"
+    );
+}
+
+#[test]
+fn a_readable_range_holding_no_whole_line_or_starting_past_the_length_is_not_satisfiable() {
+    let log = "first line\nunfinished";
+    let length = log.len();
+    let after_newline = "first line\n".len();
+    for range in [
+        format!("bytes={after_newline}-"),
+        format!("bytes=-{}", length - after_newline + 3),
+        format!("bytes=-{}", length - after_newline),
+        format!("bytes={length}-"),
+        format!("bytes={}-", length + 10),
+    ] {
+        let response = readable_range_response(log, &range);
+        assert!(response.starts_with("HTTP/1.1 416"), "{range}: {response}");
+        assert!(
+            response.contains(&format!("Content-Range: bytes */{length}\r\n")),
+            "{range}: {response}"
+        );
+        assert_eq!(body_of(&response), "", "{range}: {response}");
+    }
+}
+
+#[test]
+fn a_readable_request_without_an_understood_range_is_answered_as_a_plain_one() {
+    let log = "first line\nsecond line\n";
+    for range in ["bytes=0-10", "bytes=-0", "lines=0-", "bytes=0-1,3-4"] {
+        let response = readable_range_response(log, range);
+        assert!(response.starts_with("HTTP/1.1 200"), "{range}: {response}");
+        assert!(
+            response.contains("Content-Type: text/plain; charset=utf-8\r\n"),
+            "{range}: {response}"
+        );
+        assert!(!response.contains("Content-Range"), "{range}: {response}");
+        assert_eq!(body_of(&response), log, "{range}: {response}");
+    }
+}
+
+/// A request for the Pass log in `root_with_logs`, whose text is `log`, with `headers` added.
+fn pass_log_response_with(log: &str, headers: &str) -> String {
+    let (root, _, pass_log, _) = root_with_logs();
+    fs::write(&pass_log, log).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\n{headers}Connection: close\r\n\r\n",
+        pass_log.display()
+    ))
+}
+
+#[test]
+fn a_log_view_other_than_readable_leaves_the_range_raw() {
+    let json = serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"on it"}]}});
+    let log = format!("{json}\n");
+    let response = pass_log_response_with(&log, "Log-View: raw\r\nRange: bytes=0-\r\n");
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert!(
+        response.contains("Content-Type: text/plain; charset=utf-8\r\n"),
+        "{response}"
+    );
+    assert!(!response.contains("<li"), "{response}");
+    assert_eq!(body_of(&response), log, "{response}");
+}
+
+#[test]
+fn a_readable_request_with_no_range_answers_the_raw_file_as_written() {
+    let json = serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"on it"}]}});
+    let log = format!("{json}\n");
+    let response = pass_log_response_with(&log, "Log-View: readable\r\n");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(!response.contains("Content-Range"), "{response}");
+    assert!(!response.contains("<li"), "{response}");
+    assert_eq!(body_of(&response), log, "{response}");
+}
+
+#[test]
+fn a_ranged_answer_varies_on_log_view() {
+    let log = "first line\nsecond line\n";
+    let readable = readable_range_response(log, "bytes=0-");
+    assert!(readable.starts_with("HTTP/1.1 206"), "{readable}");
+    assert!(readable.contains("Vary: Log-View\r\n"), "{readable}");
+    let raw = pass_log_response_with(log, "Range: bytes=0-\r\n");
+    assert!(raw.starts_with("HTTP/1.1 206"), "{raw}");
+    assert!(raw.contains("Vary: Log-View\r\n"), "{raw}");
+    let past = readable_range_response(log, "bytes=99-");
+    assert!(past.starts_with("HTTP/1.1 416"), "{past}");
+    assert!(past.contains("Vary: Log-View\r\n"), "{past}");
+    let whole = pass_log_response_with(log, "");
+    assert!(!whole.contains("Vary"), "{whole}");
+}
+
+#[test]
+fn a_readable_request_for_a_log_no_event_names_is_not_found() {
+    let (root, child_log, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.request(&format!(
+        "GET /log{}.other HTTP/1.1\r\nHost: localhost\r\nlog-view: readable\r\nRange: bytes=0-\r\nConnection: close\r\n\r\n",
+        child_log.display()
+    ));
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+}
+
+#[test]
 fn a_readable_range_escapes_its_rows_and_shows_non_json_lines_as_written() {
     let json = serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"<script>&"}]}});
     let response = readable_range_response(&format!("{json}\nnot <json>\n"), "bytes=0-");
