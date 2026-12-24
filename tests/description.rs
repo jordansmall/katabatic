@@ -962,3 +962,26 @@ fn the_project_hands_out_whether_it_requires_cgroup_delegation() {
     let description = description::read(&path).unwrap();
     assert!(description.projects[0].requires_cgroup_delegation);
 }
+
+#[test]
+fn a_dashboard_look_the_description_names_is_handed_out_as_written() {
+    let build = unique_dir("dashboard-look");
+    let path = build.join("description.json");
+    fs::write(
+        &path,
+        fixture_with(|d| {
+            d["host"]["dashboard"]["look"] = Value::from("nord");
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(
+        description::read(&path).unwrap().dashboard_look.as_deref(),
+        Some("nord")
+    );
+}
+
+#[test]
+fn a_description_without_a_dashboard_look_hands_out_none() {
+    assert_eq!(description::read(&fixture()).unwrap().dashboard_look, None);
+}
