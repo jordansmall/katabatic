@@ -350,11 +350,15 @@ pub fn history(state_root: &Path, keep: impl Fn(&Child) -> bool) -> History {
 /// A pull request URL, linked only when it is http or https: the value comes from an Events
 /// file, and a `javascript:` URL must not become a link.
 pub fn pull_request_link(url: &str) -> String {
-    if url.starts_with("http://") || url.starts_with("https://") {
+    if is_web_url(url) {
         format!("<a href=\"{0}\">{0}</a>", escape(url))
     } else {
         escape(url)
     }
+}
+
+pub(crate) fn is_web_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
 }
 
 /// The Child that started at `started`, with every segment compared as received.

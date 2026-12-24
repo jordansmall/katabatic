@@ -4003,11 +4003,11 @@ fn the_history_links_an_http_pull_request_and_not_a_javascript_one() {
     let page = root_page_of_root(&root);
     let history = section_html(&page, "History");
     assert!(
-        history.contains("<a href=\"https://example.test/pull/1\">"),
+        history.contains("<a data-pr href=\"https://example.test/pull/1\">PR</a>"),
         "{history}"
     );
-    assert!(history.contains("javascript:alert(1)"), "{history}");
-    assert!(!history.contains("href=\"javascript"), "{history}");
+    assert_eq!(history.matches(">PR</a>").count(), 1, "{history}");
+    assert!(!history.contains("javascript"), "{history}");
 }
 
 #[test]
@@ -4810,7 +4810,7 @@ fn an_open_child_with_no_child_log_shows_none_in_place() {
 /// The `href` of each link in the named section, in order, as written in the markup.
 fn hrefs(page: &str, label: &str) -> Vec<String> {
     section_html(page, label)
-        .split("<a href=\"")
+        .split("href=\"")
         .skip(1)
         .map(|rest| rest.split('"').next().unwrap().to_string())
         .collect()
@@ -4902,7 +4902,7 @@ fn a_history_row_links_to_open_its_child_keeping_the_other_parameters_and_droppi
     let section = section_html(&page, "History");
     let row = section.split("<li").nth(1).unwrap();
     assert!(
-        row.contains(&format!("<a href=\"{link}\">")) && row.matches("<a ").count() == 1,
+        row.contains(&format!("<a data-open href=\"{link}\">")) && row.matches("<a ").count() == 1,
         "{row}"
     );
 }
@@ -5154,8 +5154,8 @@ fn opening_a_finished_child_puts_its_logs_in_history_after_its_row_and_before_th
     let logs = history
         .find("<ul aria-label=\"Logs\">")
         .unwrap_or_else(|| panic!("{page}"));
-    assert!(logs > history.find("demo #8").unwrap(), "{history}");
-    assert!(logs < history.find("demo #7").unwrap(), "{history}");
+    assert!(logs > history.find(">#8<").unwrap(), "{history}");
+    assert!(logs < history.find(">#7<").unwrap(), "{history}");
     assert_eq!(
         page.matches("<ul aria-label=\"Logs\">").count(),
         1,
@@ -5186,7 +5186,7 @@ fn only_the_open_history_row_is_marked_open() {
     let history = history_with_nested(&page);
     assert_eq!(history.matches("class=\"open\"").count(), 1, "{history}");
     let marked = history.find("class=\"open\"").unwrap();
-    assert!(marked < history.find("demo #8").unwrap(), "{history}");
+    assert!(marked < history.find(">#8<").unwrap(), "{history}");
     assert!(marked < history.find("<ul aria-label=\"Logs\">").unwrap());
     let page = page_with_events(&idle_document(), &events, "/");
     assert!(!page.contains("class=\"open\""), "{page}");
@@ -5217,8 +5217,8 @@ fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
     let logs = history
         .find("<ul aria-label=\"Logs\">")
         .unwrap_or_else(|| panic!("{page}"));
-    assert!(logs > history.find("demo #8").unwrap(), "{history}");
-    assert!(logs < history.find("demo #7").unwrap(), "{history}");
+    assert!(logs > history.find(">#8<").unwrap(), "{history}");
+    assert!(logs < history.find(">#7<").unwrap(), "{history}");
     assert!(
         history.contains("<span class=\"missing\">missing</span>"),
         "{history}"
@@ -5256,8 +5256,8 @@ fn the_open_history_row_links_to_close_and_other_rows_to_their_own_open() {
     );
     let history = history_with_nested(&page);
     let row = |issue: &str| {
-        let label = history.find(&format!("demo #{issue}</a>")).unwrap();
-        let start = history[..label].rfind("<a href=\"").unwrap() + "<a href=\"".len();
+        let label = history.find(&format!(">#{issue}<")).unwrap();
+        let start = history[..label].rfind("href=\"").unwrap() + "href=\"".len();
         history[start..label].split('"').next().unwrap()
     };
     assert_eq!(row("8"), "/?theme=dark", "{history}");
