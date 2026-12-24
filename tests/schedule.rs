@@ -2123,6 +2123,56 @@ fn a_project_with_only_research_demand_runs_three_research_children_once_each_ha
 }
 
 #[test]
+fn a_project_capped_at_two_with_only_research_demand_never_runs_more_than_two_research_children() {
+    let capped = ProjectConfig {
+        cap: Some(2),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(6, vec![capped]), secs(0));
+
+    let first = core.handle(reading_of("alpha", secs(1), research_demand(5)));
+    let actions = claiming_each(&mut core, first, secs(2));
+    let later = core.handle(reading_of("alpha", secs(61), research_demand(5)));
+
+    assert_eq!(kinds(&actions), vec![Kind::Research, Kind::Research]);
+    assert_eq!(kinds(&later), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 2);
+}
+
+#[test]
+fn a_research_only_project_and_a_work_project_of_equal_weight_share_the_free_slots() {
+    let (mut core, _) = core_at(config(4, vec![project("alpha"), project("beta")]), secs(0));
+
+    let mut actions = core.handle(reading_of("alpha", secs(1), research_demand(4)));
+    actions.extend(core.handle(reading("beta", secs(1), 4)));
+    let actions = claiming_each(&mut core, actions, secs(2));
+
+    assert_eq!(core.status("alpha").unwrap().running, 2);
+    assert_eq!(core.status("beta").unwrap().running, 2);
+    assert_eq!(
+        kinds(&actions)
+            .iter()
+            .filter(|kind| **kind == Kind::Research)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_project_with_research_demand_fills_the_slots_another_project_leaves_free_up_to_that_demand() {
+    let (mut core, _) = core_at(config(6, vec![project("alpha"), project("beta")]), secs(0));
+    let held = core.handle(reading("beta", secs(1), 1));
+    claiming_each(&mut core, held, secs(2));
+
+    let first = core.handle(reading_of("alpha", secs(10), research_demand(5)));
+    let actions = claiming_each(&mut core, first, secs(11));
+
+    assert_eq!(kinds(&actions), vec![Kind::Research; 5]);
+    assert_eq!(core.status("alpha").unwrap().running, 5);
+    assert_eq!(core.status("beta").unwrap().running, 1);
+}
+
+#[test]
 fn a_project_with_no_demand_of_either_kind_starts_nothing() {
     let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
 
@@ -4277,6 +4327,31 @@ fn a_work_child_that_finds_nothing_leaves_no_work_child_started_on_the_old_readi
     assert_eq!(started(&actions), vec![]);
 }
 
+#[test]
+fn a_research_child_that_finds_nothing_stops_research_while_others_still_run() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let mut next = started(&core.handle(reading_of("alpha", secs(1), research_demand(5))));
+    for at in [secs(2), secs(3)] {
+        next = started(&core.handle(Event::ChildClaimed {
+            issue: "1".into(),
+            child: next[0],
+            at,
+        }));
+    }
+
+    core.handle(Event::ChildFoundNothing {
+        child: next[0],
+        at: secs(10),
+    });
+    let actions = core.handle(Event::ChildEnded {
+        child: next[0],
+        at: secs(10),
+    });
+
+    assert_eq!(started(&actions), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 2);
+}
+
 /// Starts one work Child, which finds nothing and exits at 10s, with the reading of 1s still holding Demand.
 fn core_with_work_spent() -> Core {
     let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
@@ -5426,6 +5501,14 @@ fn work_demand(work: usize) -> Demand {
     }
 }
 
+fn research_demand(research: usize) -> Demand {
+    Demand {
+        recover: 0,
+        research,
+        work: 0,
+    }
+}
+
 fn trial_timers(actions: &[Action]) -> Vec<(String, Duration)> {
     actions
         .iter()
@@ -6467,19 +6550,9 @@ fn a_handed_research_child_puts_work_first_and_a_second_research_child_after_it(
         child: started(&actions)[0],
         at: secs(2),
     });
-    let research_only = core.handle(reading_of(
-        "alpha",
-        secs(3),
-        Demand {
-            recover: 0,
-            research: 2,
-            work: 0,
-        },
-    ));
 
     assert_eq!(kinds(&actions), vec![Kind::Work]);
     assert_eq!(kinds(&after_work), vec![Kind::Research]);
-    assert_eq!(kinds(&research_only), vec![]);
 }
 
 #[test]
