@@ -5399,6 +5399,11 @@ fn open_pass_log_section(name: &str, lines: &[serde_json::Value]) -> String {
 }
 
 fn open_pass_log_text_section(name: &str, text: &str) -> String {
+    open_log_section_with(name, text, "&tab=1")
+}
+
+/// Like `open_pass_log_text_section`, with `query_tail` as the rest of the page's query.
+fn open_log_section_with(name: &str, text: &str, query_tail: &str) -> String {
     let dir = scratch(name);
     let (child_log, pass_log) = (dir.join("child.log"), dir.join("pass.log"));
     fs::write(&child_log, "child text\n").unwrap();
@@ -5410,7 +5415,11 @@ fn open_pass_log_text_section(name: &str, text: &str) -> String {
         serde_json::json!([]),
         serde_json::json!([]),
     );
-    let page = page_with_events(&document, &events, &format!("/?open=demo/1/{at}&tab=1"));
+    let page = page_with_events(
+        &document,
+        &events,
+        &format!("/?open=demo/1/{at}{query_tail}"),
+    );
     open_child_section(&page)
         .unwrap_or_else(|| panic!("{page}"))
         .to_string()
@@ -5575,6 +5584,97 @@ fn the_readable_view_escapes_everything_taken_from_the_log() {
     assert_eq!(readable_rows(&section), Some(expected), "{section}");
     assert!(
         !section.contains("<b>") && !section.contains("<i>"),
+        "{section}"
+    );
+}
+
+const JSON_LOG: &str = "{\"type\":\"result\",\"subtype\":\"success\"}\n";
+
+#[test]
+fn log_raw_shows_the_pass_log_as_written_and_an_unknown_value_is_ignored() {
+    let raw = open_log_section_with("toggle-raw", JSON_LOG, "&tab=1&log=raw");
+    assert_eq!(
+        open_log_text(&raw),
+        Some("{&quot;type&quot;:&quot;result&quot;,&quot;subtype&quot;:&quot;success&quot;}\n"),
+        "{raw}"
+    );
+    assert_eq!(readable_rows(&raw), None, "{raw}");
+
+    let unknown = open_log_section_with("toggle-unknown", JSON_LOG, "&tab=1&log=fancy");
+    assert_eq!(
+        readable_rows(&unknown),
+        Some(owned_rows(&[("system", "result success".to_string())])),
+        "{unknown}"
+    );
+}
+
+/// The `(text, href)` of the open log's view toggle, if the section offers one.
+fn view_toggle(section: &str) -> Option<(String, String)> {
+    let before = section.split("\" class=\"view\">").next()?;
+    let href = before.rsplit("<a href=\"").next()?;
+    let rest = section.split("\" class=\"view\">").nth(1)?;
+    section.contains("class=\"view\"").then(|| {
+        (
+            rest.split("</a>").next().unwrap().to_string(),
+            href.to_string(),
+        )
+    })
+}
+
+#[test]
+fn a_link_in_the_bar_names_the_other_view_and_the_choice_survives_the_other_links() {
+    let readable = open_log_section_with("toggle-link", JSON_LOG, "&tab=1");
+    let (text, href) = view_toggle(&readable).unwrap_or_else(|| panic!("{readable}"));
+    assert_eq!(text, "as written", "{readable}");
+    for part in ["open=demo/1/", "tab=1", "log=raw"] {
+        assert!(href.contains(part), "{part} in {href}");
+    }
+
+    let raw = open_log_section_with("toggle-link-raw", JSON_LOG, "&tab=1&log=raw");
+    let (text, href) = view_toggle(&raw).unwrap_or_else(|| panic!("{raw}"));
+    assert_eq!(text, "readable", "{raw}");
+    for part in ["open=demo/1/", "tab=1"] {
+        assert!(href.contains(part), "{part} in {href}");
+    }
+    assert!(!href.contains("log="), "{href}");
+
+    let kept = raw.matches("log=raw").count();
+    assert_eq!(kept, 3, "Close and two tabs keep it: {raw}");
+}
+
+#[test]
+fn the_toggle_is_offered_only_for_a_pass_log_with_a_json_object_line() {
+    for (name, text, tail) in [
+        ("toggle-plain", "just text\n[1, 2]\n", "&tab=1"),
+        ("toggle-plain-raw", "just text\n[1, 2]\n", "&tab=1&log=raw"),
+    ] {
+        let section = open_log_section_with(name, text, tail);
+        assert_eq!(view_toggle(&section), None, "{name}: {section}");
+    }
+
+    for query in ["", "&log=raw"] {
+        let page = open_child_with_log(JSON_LOG.as_bytes(), query);
+        let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
+        assert_eq!(view_toggle(section), None, "child{query}: {section}");
+        assert_eq!(readable_rows(section), None, "child{query}: {section}");
+        assert_eq!(
+            open_log_text(section),
+            Some("{&quot;type&quot;:&quot;result&quot;,&quot;subtype&quot;:&quot;success&quot;}\n"),
+            "child{query}: {section}"
+        );
+    }
+}
+
+#[test]
+fn the_as_written_view_escapes_everything_taken_from_the_log() {
+    let line = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"<b>hi</b>\"}]}}\n";
+    let section = open_log_section_with("toggle-escape", line, "&tab=1&log=raw");
+    assert!(!section.contains("<b>"), "{section}");
+    assert_eq!(
+        open_log_text(&section),
+        Some(
+            "{&quot;type&quot;:&quot;assistant&quot;,&quot;message&quot;:{&quot;content&quot;:[{&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;&lt;b&gt;hi&lt;/b&gt;&quot;}]}}\n"
+        ),
         "{section}"
     );
 }
