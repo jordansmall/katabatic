@@ -1419,8 +1419,17 @@ fn each_other_exit_without_a_claim_is_its_own_reason() {
 }
 
 #[test]
+fn a_clean_exit_with_no_claim_is_reported_as_nothing_claimed() {
+    let mut fx = Fixture::new("nothing-claimed");
+    fx.set_var("STAND_IN_EXIT", "0");
+    let end = ended_without_claim(&fx);
+    assert_eq!(end.claim, None);
+    assert_eq!(end.reason, Some(Reason::NothingClaimed));
+}
+
+#[test]
 fn an_exit_code_outside_the_table_with_no_claim_is_failed() {
-    for code in [0, 1, 4, 5, 99] {
+    for code in [1, 4, 5, 99] {
         let mut fx = Fixture::new("failed");
         fx.set_var("STAND_IN_EXIT", &code.to_string());
         let end = ended_without_claim(&fx);
