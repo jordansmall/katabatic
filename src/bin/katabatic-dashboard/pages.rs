@@ -298,6 +298,8 @@ section[aria-label=\"Last 24 hours\"] li { position: relative; display: flex; fl
 section[aria-label=\"Last 24 hours\"] li[data-no-data] {
   background: repeating-linear-gradient(135deg, transparent 0 3px, var(--hairline) 3px 4px); }
 section[aria-label=\"Last 24 hours\"] i { display: block; flex: none; background: var(--project); }
+section[aria-label=\"Last 24 hours\"] div { display: flex; justify-content: space-between;
+  margin-top: 0.4rem; color: var(--faint); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
 section[aria-label=\"Last 24 hours\"] li span { display: none; position: absolute; bottom: 100%;
   left: 50%; z-index: 1; margin-bottom: 0.25rem; padding: 0.25rem 0.5rem; transform: translateX(-50%);
   border: 1px solid var(--hairline); border-radius: 4px; background: var(--bg); color: var(--text);
