@@ -2095,13 +2095,14 @@ impl Core {
     fn next_start(&self, at: Duration) -> Option<(String, Kind)> {
         // Shares are cross-multiplied so no float decides a tie. Equal shares go
         // to the oldest last start, a Project never started being oldest of all;
-        // name order (the map's) only makes the rest deterministic.
+        // name order (the map's) only makes the rest deterministic. The product
+        // is u128 so a large declared Weight cannot overflow it.
         self.projects
             .iter()
             .filter_map(|(name, state)| Some((name, state, self.may_start(name, at)?)))
             .min_by(|(a, sa, _), (b, sb, _)| {
-                (self.running(a) * sb.weight)
-                    .cmp(&(self.running(b) * sa.weight))
+                (self.running(a) as u128 * sb.weight as u128)
+                    .cmp(&(self.running(b) as u128 * sa.weight as u128))
                     .then(self.last_starts.get(*a).cmp(&self.last_starts.get(*b)))
             })
             .map(|(name, _, kind)| (name.clone(), kind))

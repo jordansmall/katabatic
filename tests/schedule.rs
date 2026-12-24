@@ -1379,6 +1379,34 @@ fn with_weights_two_and_one_the_first_starts_follow_running_children_over_weight
 }
 
 #[test]
+fn a_declared_weight_too_large_to_multiply_by_a_running_count_still_decides_by_share() {
+    let projects = |pool_size| {
+        config(
+            pool_size,
+            vec![weighted("alpha", usize::MAX), project("beta")],
+        )
+    };
+    let (mut core, _) = core_at(projects(4), secs(0));
+    let filling = core.handle(reading("beta", secs(1), 9));
+    claiming_each(&mut core, filling, secs(2));
+    assert_eq!(core.status("beta").unwrap().running, 4);
+    core.handle(reading("alpha", secs(3), 9));
+    let first = core.handle(Event::Configured {
+        config: projects(5),
+        at: secs(4),
+    });
+    claiming_each(&mut core, first, secs(5));
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+
+    let grown = core.handle(Event::Configured {
+        config: projects(6),
+        at: secs(6),
+    });
+
+    assert_eq!(starts(&grown)[0].0, "alpha");
+}
+
+#[test]
 fn a_heavier_project_with_no_demand_gets_no_slot_and_the_lighter_uses_the_whole_pool() {
     let (mut core, _) = core_at(
         config(3, vec![project("alpha"), weighted("beta", 2)]),
