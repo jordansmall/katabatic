@@ -29,7 +29,7 @@ pub fn render(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul>\n{}</ul></section>\n\
          <section aria-label=\"Projects\"><ul>\n{}</ul></section>\n\
-         {}{}\n{}",
+         {}\n{}\n{}",
         headline(status),
         status
             .pool
@@ -42,9 +42,9 @@ pub fn render(
             .iter()
             .map(|project| format!("<li>{}</li>\n", project_line(project)))
             .collect::<String>(),
+        usage,
         running(status, events, &live, query, now, offset),
-        open_child(status, events, query),
-        usage
+        open_child(status, events, query)
     )
 }
 

@@ -241,7 +241,8 @@ header > :not(nav) a:hover { color: var(--text); border-color: var(--dash); }
 section[aria-label=\"Headline\"] p { margin: 0 0 1.1rem; font-size: 2.75rem; font-weight: 300;
   letter-spacing: -0.03em; line-height: 1.1; }
 section { margin-bottom: 2.5rem; }
-section[aria-label=\"History\"]::before, section[aria-label=\"Last 24 hours\"]::before {
+section[aria-label=\"Running\"]::before, section[aria-label=\"History\"]::before,
+section[aria-label=\"Last 24 hours\"]::before {
   content: attr(aria-label); display: block; margin-bottom: 1rem; padding-bottom: 0.5rem;
   border-bottom: 1px solid var(--hairline); color: var(--muted); font-size: 0.75rem;
   letter-spacing: 0.1em; text-transform: uppercase; }
