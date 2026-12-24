@@ -3924,6 +3924,30 @@ fn a_running_card_chip_escapes_the_phase() {
     assert!(!card.contains("<b>x"), "{card}");
 }
 
+#[test]
+fn a_leftover_card_chip_shows_the_phase_of_its_matched_events_child() {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(3))],
+        serde_json::json!([]),
+        serde_json::json!([
+            {"child": 3, "project": "demo", "slot": 0, "issue": "17", "state": "asked-to-stop"},
+        ]),
+    );
+    let page = root_page_with_events(
+        &document,
+        &[
+            child_started(&rfc3339_ago(600), "demo", 3, 5),
+            box_started(&rfc3339_ago(500), "demo", 3, Some("recover")),
+        ],
+    );
+    let card = section_html(&page, "Running");
+    assert!(
+        card.contains("<span class=\"chip\">recover</span>"),
+        "{card}"
+    );
+}
+
 /// The page for one busy Child whose started event names the Child log at `path`.
 fn page_with_child_log_at(path: &Path) -> String {
     let document = status_document(
