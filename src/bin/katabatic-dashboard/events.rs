@@ -212,6 +212,8 @@ pub(crate) struct Child {
     /// The `at` of the newest event of this Child that names the Child log.
     pub(crate) child_log_at: Option<String>,
     pub(crate) pass_logs: Vec<String>,
+    /// The `phase` of its newest `box-started`; none when that event carried none.
+    pub(crate) phase: Option<String>,
 }
 
 /// Every Child, in the order its `child-started` was written, from one reading of the Events.
@@ -299,6 +301,9 @@ fn children_of(events: Vec<Fields>) -> Vec<Child> {
         }
         if child.child_log.is_some() && text(&event, "childLog") == child.child_log.as_deref() {
             child.child_log_at = at;
+        }
+        if kind == "box-started" {
+            child.phase = text(&event, "phase").map(str::to_string);
         }
         if matches!(kind, "box-started" | "child-ended") {
             for path in pass_logs(&event) {

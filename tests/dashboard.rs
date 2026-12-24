@@ -3571,7 +3571,7 @@ fn running_says_plainly_that_nothing_is_running_when_no_slot_is_busy() {
 }
 
 #[test]
-fn running_has_a_card_per_busy_slot_naming_project_issue_kind_and_slot_state() {
+fn running_has_a_card_per_busy_slot_naming_project_issue_and_kind() {
     let document = status_document(
         3,
         &[
@@ -3588,7 +3588,7 @@ fn running_has_a_card_per_busy_slot_naming_project_issue_kind_and_slot_state() {
     let page = root_page_of(&document);
     assert_eq!(
         pill_texts(&page, "Running"),
-        ["demo #42 work busy", "other claiming research busy"]
+        ["demo #42 work", "other claiming research"]
     );
 }
 
@@ -3612,7 +3612,7 @@ fn running_lists_a_leftover_holding_a_slot_with_no_kind() {
     let page = root_page_of(&document);
     assert_eq!(
         pill_texts(&page, "Running"),
-        ["demo #99 work busy", "demo #17 busy", "demo claiming busy"]
+        ["demo #99 work", "demo #17", "demo claiming"]
     );
 }
 
@@ -3630,7 +3630,7 @@ fn a_waiting_child_says_when_its_limit_resets_in_utc() {
     let page = root_page_of(&document);
     assert_eq!(
         pill_texts(&page, "Running"),
-        ["demo #42 work busy waiting out a limit, resets 04:00"]
+        ["demo #42 work waiting out a limit, resets 04:00"]
     );
 }
 
@@ -3650,7 +3650,7 @@ fn a_waiting_childs_reset_is_shown_at_the_tz_offset() {
     let page = page_for(&file, "/?tz=60");
     assert_eq!(
         pill_texts(&page, "Running"),
-        ["demo #42 work busy waiting out a limit, resets 00:30"]
+        ["demo #42 work waiting out a limit, resets 00:30"]
     );
 }
 
@@ -3668,7 +3668,7 @@ fn a_waiting_child_without_a_reset_says_no_time() {
     let page = root_page_of(&document);
     assert_eq!(
         pill_texts(&page, "Running"),
-        ["demo #42 work busy waiting out a limit"]
+        ["demo #42 work waiting out a limit"]
     );
 }
 
@@ -3686,7 +3686,7 @@ fn a_waiting_childs_unparseable_reset_is_shown_as_reported_and_escaped() {
     let page = root_page_of(&document);
     assert_eq!(
         pill_texts(&page, "Running"),
-        ["demo #42 work busy waiting out a limit, resets <b>soon"]
+        ["demo #42 work waiting out a limit, resets <b>soon"]
     );
     assert!(!page.contains("<b>soon"), "{page}");
 }
@@ -3780,7 +3780,7 @@ fn a_card_says_how_long_ago_its_child_started() {
     );
     assert_eq!(
         pill_texts(&page, "Running"),
-        ["demo #10 work busy 2h 1m", "demo #20 work busy 0s"]
+        ["demo #10 work 2h 1m", "demo #20 work 0s"]
     );
 }
 
@@ -3803,7 +3803,7 @@ fn a_live_child_with_no_events_falls_back_to_the_start_its_status_record_gives()
     let page = root_page_of(&document);
     assert_eq!(
         pill_texts(&page, "Running"),
-        ["demo #20 work busy 3h 0m", "demo #10 work busy 10m"]
+        ["demo #20 work 3h 0m", "demo #10 work 10m"]
     );
 }
 
@@ -3834,12 +3834,94 @@ fn a_leftover_is_matched_to_its_events_child_by_project_and_id_not_by_slot() {
     );
     assert_eq!(
         pill_texts(&page, "Running"),
-        [
-            "demo #17 busy 5h 0m",
-            "demo #99 work busy 1h 0m",
-            "demo #5 busy"
-        ]
+        ["demo #17 5h 0m", "demo #99 work 1h 0m", "demo #5"]
     );
+}
+
+/// A `box-started` event as the writer makes it, carrying `phase` when there is one.
+fn box_started(at: &str, project: &str, child: u64, phase: Option<&str>) -> serde_json::Value {
+    let mut event = serde_json::json!({
+        "schema": 1, "at": at, "event": "box-started", "project": project,
+        "child": child, "passLog": format!("/logs/{project}-{child}-pass.log"),
+    });
+    if let Some(phase) = phase {
+        event["phase"] = phase.into();
+    }
+    event
+}
+
+/// The Running section's HTML for one busy Child whose Events are `events`.
+fn running_card_with_events(events: &[serde_json::Value]) -> String {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_with_events(&document, events);
+    section_html(&page, "Running").to_string()
+}
+
+#[test]
+fn a_running_card_chip_shows_the_phase_of_its_latest_box_started() {
+    let card = running_card_with_events(&[
+        child_started(&rfc3339_ago(600), "demo", 1, 0),
+        box_started(&rfc3339_ago(500), "demo", 1, Some("initial")),
+    ]);
+    assert!(
+        card.contains("<span class=\"chip\">initial</span>"),
+        "{card}"
+    );
+    assert!(!card.contains("busy"), "{card}");
+}
+
+#[test]
+fn a_running_card_chip_follows_a_later_box_started() {
+    let card = running_card_with_events(&[
+        child_started(&rfc3339_ago(600), "demo", 1, 0),
+        box_started(&rfc3339_ago(500), "demo", 1, Some("initial")),
+        box_started(&rfc3339_ago(400), "demo", 1, Some("conflict-resolve")),
+    ]);
+    assert!(
+        card.contains("<span class=\"chip\">conflict-resolve</span>"),
+        "{card}"
+    );
+    assert!(!card.contains("initial"), "{card}");
+}
+
+#[test]
+fn a_running_card_with_no_box_started_has_no_chip() {
+    let card = running_card_with_events(&[child_started(&rfc3339_ago(600), "demo", 1, 0)]);
+    assert!(!card.contains("chip"), "{card}");
+    assert!(
+        card.contains("<em>work</em> <span class=\"since\""),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_running_card_with_a_newest_box_started_lacking_a_phase_has_no_chip() {
+    let card = running_card_with_events(&[
+        child_started(&rfc3339_ago(600), "demo", 1, 0),
+        box_started(&rfc3339_ago(500), "demo", 1, Some("initial")),
+        box_started(&rfc3339_ago(400), "demo", 1, None),
+    ]);
+    assert!(!card.contains("chip"), "{card}");
+}
+
+#[test]
+fn a_running_card_chip_escapes_the_phase() {
+    let card = running_card_with_events(&[
+        child_started(&rfc3339_ago(600), "demo", 1, 0),
+        box_started(&rfc3339_ago(500), "demo", 1, Some("<b>x</b>")),
+    ]);
+    assert!(
+        card.contains("<span class=\"chip\">&lt;b&gt;x&lt;/b&gt;</span>"),
+        "{card}"
+    );
+    assert!(!card.contains("<b>x"), "{card}");
 }
 
 /// The page for one busy Child whose started event names the Child log at `path`.
@@ -3885,7 +3967,7 @@ fn a_running_card_is_one_link_around_its_line_and_its_peek() {
     let close = card.find("</a>").unwrap();
     assert!(at < line && line < peek && peek < close, "{card}");
     assert_eq!(card.matches("<a ").count(), 1, "{card}");
-    assert!(card.contains("<span class=\"chip\">busy</span>"), "{card}");
+    assert!(!card.contains("chip"), "{card}");
     let since = card
         .split("<span class=\"since\" data-since=")
         .nth(1)
@@ -3931,7 +4013,7 @@ fn an_unmatched_running_card_has_the_same_line_without_a_link() {
 #[test]
 fn a_card_peeks_at_the_last_three_lines_of_its_child_log() {
     let running = running_with_child_log(Some(b"one\ntwo\nthree\nfour\nfive\n"));
-    assert_eq!(running, "demo #10 work busy 10m three four five");
+    assert_eq!(running, "demo #10 work 10m three four five");
 }
 
 #[test]
@@ -3949,7 +4031,7 @@ fn a_peek_reads_only_the_last_four_kib_and_drops_the_partial_line_it_starts_in()
     log.extend(std::iter::repeat_n(b'x', 5_000));
     log.extend_from_slice(b"\ntail one\n");
     let running = running_with_child_log(Some(&log));
-    assert_eq!(running, "demo #10 work busy 10m tail one");
+    assert_eq!(running, "demo #10 work 10m tail one");
 }
 
 #[test]
@@ -3957,7 +4039,7 @@ fn a_peek_is_dropped_when_the_last_four_kib_hold_no_line_break() {
     let mut log = b"first\n".to_vec();
     log.extend(std::iter::repeat_n(b'x', 5_000));
     let running = running_with_child_log(Some(&log));
-    assert_eq!(running, "demo #10 work busy 10m");
+    assert_eq!(running, "demo #10 work 10m");
 }
 
 #[test]
@@ -3973,7 +4055,7 @@ fn a_child_with_no_child_log_has_no_peek() {
     let mut started = child_started(&rfc3339_ago(600), "demo", 1, 0);
     started.as_object_mut().unwrap().remove("childLog");
     let page = root_page_with_events(&document, &[started]);
-    assert_eq!(section_text(&page, "Running"), "demo #10 work busy 10m");
+    assert_eq!(section_text(&page, "Running"), "demo #10 work 10m");
     assert!(!page.contains("<pre"), "{page}");
 }
 
@@ -3981,7 +4063,7 @@ fn a_child_with_no_child_log_has_no_peek() {
 fn a_missing_or_empty_child_log_has_no_peek() {
     for log in [None, Some(&b""[..])] {
         let running = running_with_child_log(log);
-        assert_eq!(running, "demo #10 work busy 10m");
+        assert_eq!(running, "demo #10 work 10m");
     }
 }
 
@@ -3996,7 +4078,7 @@ fn a_blank_child_log_has_no_peek() {
 #[test]
 fn a_child_log_that_is_a_directory_has_no_peek() {
     let page = page_with_child_log_at(&scratch("peek-dir"));
-    assert_eq!(section_text(&page, "Running"), "demo #10 work busy 10m");
+    assert_eq!(section_text(&page, "Running"), "demo #10 work 10m");
     assert!(!page.contains("class=\"peek\""), "{page}");
 }
 
@@ -4015,7 +4097,7 @@ fn a_leftover_card_peeks_at_its_events_childs_log() {
     let mut started = child_started(&rfc3339_ago(600), "demo", 3, 5);
     started["childLog"] = path.to_str().unwrap().into();
     let page = root_page_with_events(&document, &[started]);
-    assert_eq!(section_text(&page, "Running"), "demo #17 busy 10m one two");
+    assert_eq!(section_text(&page, "Running"), "demo #17 10m one two");
 }
 
 /// A State root whose Events files hold `lines`, each in the day file of its `at`.
@@ -5237,7 +5319,7 @@ fn a_busy_slot_card_and_its_running_card_link_to_open_that_child() {
     assert_eq!(hrefs(&page, "Slots"), std::slice::from_ref(&link), "{page}");
     assert_eq!(hrefs(&page, "Running"), [link], "{page}");
     assert_eq!(pill_texts(&page, "Slots"), ["demo #42 · work"]);
-    assert_eq!(pill_texts(&page, "Running"), ["demo #42 work busy 10m"]);
+    assert_eq!(pill_texts(&page, "Running"), ["demo #42 work 10m"]);
 }
 
 #[test]
