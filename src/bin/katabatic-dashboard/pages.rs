@@ -45,23 +45,29 @@ pub fn route(
                 ),
             )
         }
-        "/events" => Response::html(
-            200,
-            page(
-                state_root,
-                path,
-                &query,
-                "Events",
-                Some(NavEntry::Events),
-                LEDGER_SCRIPT,
-                &events::render(
+        "/events" => {
+            let projects: Vec<String> = shown(status::read(state_root))
+                .map(|status| status.projects.iter().map(|p| p.name.clone()).collect())
+                .unwrap_or_default();
+            Response::html(
+                200,
+                page(
                     state_root,
-                    SystemTime::now(),
-                    Offset::from_query(&query),
-                    events::Filter::from_query(&query),
+                    path,
+                    &query,
+                    "Events",
+                    Some(NavEntry::Events),
+                    LEDGER_SCRIPT,
+                    &events::render(
+                        state_root,
+                        SystemTime::now(),
+                        Offset::from_query(&query),
+                        &query,
+                        &projects,
+                    ),
                 ),
-            ),
-        ),
+            )
+        }
         _ => child_page(state_root, &query, path)
             .or_else(|| logs::serve(state_root, path, range, readable))
             .unwrap_or_else(|| {
@@ -790,6 +796,8 @@ section[aria-label=\"Events\"] details { padding: 0 0 0.5rem 4.15rem; color: var
   font-size: 0.875rem; }
 section[aria-label=\"Events\"] details p { margin: 0.25rem 0 0; overflow-wrap: anywhere; }
 section[aria-label=\"Events\"] li.raw { padding: 0.5rem 0; color: var(--muted); }
+nav[aria-label=\"Filter events\"] { margin: 0 0 1rem; }
+nav[aria-label=\"Filter events\"] a[aria-current] { font-weight: 600; text-decoration: underline; }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text-align: left;
   vertical-align: top; }

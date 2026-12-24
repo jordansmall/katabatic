@@ -2318,7 +2318,10 @@ fn every_other_field_sits_in_the_rows_disclosure_escaped_keys_too() {
     assert!(!section.contains("<i>key"), "{section}");
     let bare = section.lines().find(|row| row.contains(">bare<")).unwrap();
     let bare = bare.split("<details>").nth(1).unwrap();
-    assert!(bare.contains("<p>event: bare</p>"), "{bare}");
+    assert!(
+        bare.contains("<p>event: <a href=\"/events?kind=bare\">bare</a></p>"),
+        "{bare}"
+    );
 }
 
 #[test]
@@ -7669,7 +7672,7 @@ fn the_disclosure_lists_the_kind_and_the_child_the_sentence_replaced() {
     let page = events_page_for(&fixture_events("unknown-field"));
     let row = event_row_with(&page, "sleeping-on-it");
     let disclosure = row.split("<details>").nth(1).unwrap();
-    assert!(disclosure.contains("event: sleeping-on-it"), "{row}");
+    assert!(disclosure.contains(">sleeping-on-it</a>"), "{row}");
     assert!(disclosure.contains("child: 7"), "{row}");
     // The time, Project and Slot are still shown as columns of the row, not repeated.
     assert!(!disclosure.contains("project:"), "{row}");
@@ -7764,4 +7767,176 @@ fn a_pull_request_in_a_sentence_is_linked_only_for_http_and_https() {
         event_row_with(&page, "03:04:00Z").contains("prUrl: ftp://example.test/pull/4"),
         "{page}"
     );
+}
+
+/// A State root with a status file naming `projects` and one event line per `(event, project)`,
+/// served; returns the page at `path`.
+fn feed_page(projects: &[&str], events: &[(&str, &str)], path: &str) -> String {
+    let root = scratch("feed");
+    let mut document = status_document(1, &[], serde_json::json!([]), serde_json::json!([]));
+    document["projects"] = projects
+        .iter()
+        .map(|name| serde_json::json!({"name": name}))
+        .collect();
+    fs::write(root.join("status.json"), document.to_string()).unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    let lines: Vec<String> = events
+        .iter()
+        .map(|(event, project)| {
+            format!(
+                r#"{{"schema":1,"at":"2026-01-02T10:00:00Z","event":"{event}","project":"{project}"}}"#
+            )
+        })
+        .collect();
+    fs::write(root.join("events/2026-01-02.jsonl"), lines.join("\n")).unwrap();
+    events_page_at(&root, path)
+}
+
+/// The feed's `Filter events` nav, up to its `</nav>`.
+fn feed_filters(page: &str) -> &str {
+    let start = page.find("<nav aria-label=\"Filter events\">").unwrap();
+    let end = page[start..].find("</nav>").unwrap();
+    &page[start..start + end]
+}
+
+#[test]
+fn the_feed_heading_links_all_and_each_project_from_the_status_file_and_the_events() {
+    let page = feed_page(
+        &["alpha", "beta"],
+        &[("child-started", "beta"), ("child-started", "gamma")],
+        "/events?look=nord&theme=dark&tz=60",
+    );
+    let filters = feed_filters(&page);
+    for href in [
+        "href=\"/events?look=nord&amp;theme=dark&amp;tz=60\" aria-current=\"true\">All</a>",
+        "href=\"/events?look=nord&amp;theme=dark&amp;tz=60&amp;project=alpha\">alpha</a>",
+        "href=\"/events?look=nord&amp;theme=dark&amp;tz=60&amp;project=beta\">beta</a>",
+        "href=\"/events?look=nord&amp;theme=dark&amp;tz=60&amp;project=gamma\">gamma</a>",
+    ] {
+        assert!(filters.contains(href), "{href} in {filters}");
+    }
+    assert_eq!(filters.matches("project=").count(), 3, "{filters}");
+}
+
+#[test]
+fn filtering_by_a_project_keeps_every_other_project_linked_and_marks_the_current_one() {
+    let page = feed_page(
+        &["alpha"],
+        &[("child-started", "beta"), ("child-started", "gamma")],
+        "/events?project=beta",
+    );
+    let filters = feed_filters(&page);
+    for href in [
+        "href=\"/events\">All</a>",
+        "href=\"/events?project=alpha\">alpha</a>",
+        "href=\"/events?project=beta\" aria-current=\"true\">beta</a>",
+        "href=\"/events?project=gamma\">gamma</a>",
+    ] {
+        assert!(filters.contains(href), "{href} in {filters}");
+    }
+}
+
+#[test]
+fn the_current_kind_is_shown_with_a_link_that_clears_only_it() {
+    let page = feed_page(
+        &[],
+        &[("child-started", "beta")],
+        "/events?look=nord&theme=dark&kind=child-started&project=beta&routine=1",
+    );
+    let filters = feed_filters(&page);
+    assert!(
+        filters.contains(
+            "<span>Kind child-started</span> \
+             <a href=\"/events?look=nord&amp;theme=dark&amp;project=beta&amp;routine=1\">clear kind</a>"
+        ),
+        "{filters}"
+    );
+    let unfiltered = feed_page(&[], &[("child-started", "beta")], "/events");
+    let none = feed_filters(&unfiltered);
+    assert!(!none.contains("clear kind"), "{none}");
+}
+
+#[test]
+fn the_feed_heading_toggles_routine_events_keeping_the_other_parameters() {
+    let events = [("child-started", "beta")];
+    let hidden = feed_page(&[], &events, "/events?look=nord&theme=dark&project=beta");
+    assert!(
+        feed_filters(&hidden).contains(
+            "<a href=\"/events?look=nord&amp;theme=dark&amp;project=beta&amp;routine=1\">show routine</a>"
+        ),
+        "{hidden}"
+    );
+    let shown = feed_page(
+        &[],
+        &events,
+        "/events?look=nord&theme=dark&routine=1&project=beta",
+    );
+    assert!(
+        feed_filters(&shown).contains(
+            "<a href=\"/events?look=nord&amp;theme=dark&amp;project=beta\">hide routine</a>"
+        ),
+        "{shown}"
+    );
+}
+
+#[test]
+fn each_row_links_its_kind_keeping_the_other_parameters() {
+    let page = feed_page(
+        &[],
+        &[("child-started", "beta")],
+        "/events?look=nord&theme=dark&project=beta&tz=60",
+    );
+    let row = &page[page.find(EVENT_ROW).unwrap()..];
+    assert!(
+        row.contains(
+            "event: <a href=\"/events?look=nord&amp;theme=dark&amp;project=beta&amp;tz=60&amp;kind=child-started\">\
+             child-started</a>"
+        ),
+        "{row}"
+    );
+}
+
+#[test]
+fn an_empty_filtered_feed_says_so_and_links_to_the_unfiltered_page() {
+    let page = feed_page(
+        &["alpha"],
+        &[("child-started", "beta")],
+        "/events?look=nord&theme=dark&tz=60&project=alpha&kind=x&routine=1",
+    );
+    assert!(!page.contains("No events yet"), "{page}");
+    assert!(
+        page.contains(
+            "<p>No events match. \
+             <a href=\"/events?look=nord&amp;theme=dark&amp;tz=60\">Clear the filters</a></p>"
+        ),
+        "{page}"
+    );
+    assert!(
+        feed_filters(&page).contains("project=alpha"),
+        "the heading stays: {page}"
+    );
+    let bare = feed_page(&["alpha"], &[], "/events");
+    assert!(
+        bare.contains("<p>No events yet in this State root.</p>"),
+        "{bare}"
+    );
+}
+
+#[test]
+fn the_routine_toggle_alone_does_not_make_an_empty_root_a_filtered_feed() {
+    let page = feed_page(&["alpha"], &[], "/events?routine=1");
+    assert!(
+        page.contains("<p>No events yet in this State root.</p>"),
+        "{page}"
+    );
+    assert!(!page.contains("No events match"), "{page}");
+}
+
+#[test]
+fn a_project_name_that_is_not_plain_gets_no_link() {
+    let page = feed_page(&["a b", "<i>", "ok"], &[("child-started", "ok")], "/events");
+    let filters = feed_filters(&page);
+    assert!(filters.contains("project=ok\">ok</a>"), "{filters}");
+    assert_eq!(filters.matches("project=").count(), 1, "{filters}");
+    assert!(!filters.contains("<i>"), "{filters}");
 }
