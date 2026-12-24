@@ -1393,6 +1393,7 @@ fn project_cards_show_the_branches_the_committed_fixtures_do_not_reach() {
                     }
                 ],
                 "probeFailed": true,
+                "probeIntervalSeconds": 30,
                 "sweepFailing": false,
                 "lastSweep": {"ended": "2026-01-02T03:03:30Z", "succeeded": false},
                 "backingOff": {"failures": 1, "nextTrial": null},
@@ -1402,10 +1403,21 @@ fn project_cards_show_the_branches_the_committed_fixtures_do_not_reach() {
                     "recover": {"count": null, "asked": "2026-01-02T03:04:00Z", "failed": false},
                     "work": {"count": 4, "asked": "2026-01-02T03:04:00Z", "failed": true}
                 },
-                "externalBlockers": [],
+                "externalBlockers": [
+                    {
+                        "issue": "owner/repo#3",
+                        "blocker": "owner/other#8",
+                        "project": "other",
+                        "state": "unreadable",
+                        "error": "could not read <it>"
+                    },
+                    {"issue": "owner/repo#4", "blocker": "owner/other#9", "state": "open"}
+                ],
                 "heldOnRoute": 2,
                 "pin": "abc123",
-                "spindriftVersion": "9.9.9"
+                "spindriftVersion": "9.9.9",
+                "weight": 2,
+                "cap": 3
             }
         ]
     });
@@ -1413,8 +1425,112 @@ fn project_cards_show_the_branches_the_committed_fixtures_do_not_reach() {
     let status = root.join("input.json");
     fs::write(&status, document.to_string()).unwrap();
     assert_renders_a_card_per_project(&status);
+    let page = page_for(&status, "/projects");
+    assert_eq!(
+        facts_of(&page, "claimed"),
+        [
+            "foreign-claim: work 7, research 9 (relabelled twice), stamped 2026-01-02T03:00:00Z",
+            "credentials: needs A_KEY + B_KEY or C_TOKEN; /etc/a.env unparsable at line 12; \
+             /etc/b.env absent",
+            "Backing off after 1 failures; a Trial Child is running",
+            "probe failing, every 30s",
+            "sweep ok; last ended 2026-01-02T03:03:30Z, failed",
+            "Demand recover: unknown, asked 2026-01-02T03:04:00Z",
+            "Demand work: failed, asked 2026-01-02T03:04:00Z",
+            "running 1 of Cap 3 \u{b7} Weight 2",
+            "owner/repo#3 blocked by owner/other#8 (other), unreadable: could not read &lt;it&gt;",
+            "owner/repo#4 blocked by owner/other#9, open",
+            "2 held on route",
+            "Child 4 runs an older build: /nix/store/x-1.0",
+            "Pin abc123 \u{b7} spindrift 9.9.9",
+        ]
+    );
 }
 
+/// The text of each `<li>` in the card of the Project called `name`.
+fn facts_of(page: &str, name: &str) -> Vec<String> {
+    let card = page
+        .split(CARD)
+        .skip(1)
+        .find(|card| {
+            card.split_once("<h2>")
+                .is_some_and(|(_, rest)| rest.starts_with(&format!("{name} ")))
+        })
+        .unwrap_or_else(|| panic!("no card for {name}: {page}"));
+    let card = card.split("</article>").next().unwrap();
+    card.split("<li>")
+        .skip(1)
+        .map(|item| item.split("</li>").next().unwrap().to_string())
+        .collect()
+}
+
+fn page_of_projects(name: &str, projects: serde_json::Value) -> String {
+    let document = serde_json::json!({
+        "schema": 1,
+        "at": "2026-01-02T03:04:05Z",
+        "katabatic": {"spindriftVersion": "1.4.2"},
+        "pool": {"size": 1, "slots": []},
+        "children": [],
+        "leftovers": [],
+        "projects": projects,
+    });
+    let status = scratch(name).join("input.json");
+    fs::write(&status, document.to_string()).unwrap();
+    page_for(&status, "/projects")
+}
+
+#[test]
+fn a_bare_enabled_project_lists_no_facts() {
+    let page = page_of_projects(
+        "bare-card",
+        serde_json::json!([{"name": "bare", "enabled": true}]),
+    );
+    assert!(page.contains(CARD), "{page}");
+    assert_eq!(facts_of(&page, "bare"), Vec::<String>::new(), "{page}");
+    let card = page
+        .split(CARD)
+        .nth(1)
+        .unwrap()
+        .split("</article>")
+        .next()
+        .unwrap();
+    assert!(!card.contains("<ul"), "{card}");
+}
+
+#[test]
+fn a_failing_sweep_with_no_last_sweep_says_none_ended_yet() {
+    let page = page_of_projects(
+        "sweep-none",
+        serde_json::json!([{"name": "p", "sweepFailing": true}]),
+    );
+    assert_eq!(facts_of(&page, "p"), ["sweep failing; none ended yet"]);
+}
+
+#[test]
+fn cap_and_weight_show_with_a_cap_without_one_and_not_when_disabled() {
+    let page = page_of_projects(
+        "cap-weight",
+        serde_json::json!([
+            {"name": "capped", "enabled": true, "running": 1, "weight": 2, "cap": 3},
+            {"name": "uncapped", "enabled": true, "running": 0, "weight": 1, "cap": null},
+            {"name": "off", "enabled": false, "running": 0, "weight": null, "cap": null},
+            {"name": "older", "enabled": true, "running": 2},
+        ]),
+    );
+    assert_eq!(
+        facts_of(&page, "capped"),
+        ["running 1 of Cap 3 \u{b7} Weight 2"]
+    );
+    assert_eq!(
+        facts_of(&page, "uncapped"),
+        ["running 0, no Cap \u{b7} Weight 1"]
+    );
+    assert_eq!(facts_of(&page, "older"), ["running 2"]);
+    let off = page.split(CARD).find(|card| card.contains("off ")).unwrap();
+    let off = off.split("</article>").next().unwrap();
+    assert!(!off.contains("running") && !off.contains("Weight"), "{off}");
+    assert!(!off.contains("<li>"), "{off}");
+}
 #[test]
 fn unknown_fields_and_held_causes_do_not_stop_the_project_cards() {
     let fixture = std::path::Path::new(concat!(

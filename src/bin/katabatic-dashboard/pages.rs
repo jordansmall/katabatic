@@ -1006,9 +1006,14 @@ fn project_card(project: &Project) -> String {
         tone.name(),
         word
     );
-    if project.enabled != Some(false) {
+    let facts = if project.enabled == Some(false) {
+        Vec::new()
+    } else {
+        facts(project)
+    };
+    if !facts.is_empty() {
         card.push_str("\n<ul class=\"facts\">");
-        for fact in facts(project) {
+        for fact in facts {
             card.push_str(&format!("<li>{fact}</li>"));
         }
         card.push_str("</ul>\n");
@@ -1017,90 +1022,112 @@ fn project_card(project: &Project) -> String {
     card
 }
 
-/// The facts a card lists, each already escaped. Empty ones are left out.
+/// The facts a card lists, one sentence each, already escaped. A fact is left out unless it holds.
 fn facts(project: &Project) -> Vec<String> {
-    let mut facts = vec![
-        list(project.held.iter().map(held_cause)),
-        probe(project),
-        sweep(project),
-        project
-            .backing_off
-            .as_ref()
-            .map_or(String::new(), |backing| {
-                let next = backing.next_trial.as_deref().map_or_else(
-                    || "a Trial Child is running".to_string(),
-                    |at| format!("next trial {}", escape(at)),
-                );
-                format!("{} failures; {next}", backing.failures)
-            }),
-        project.running.to_string(),
-        list(
-            project
-                .older_build_children
-                .iter()
-                .map(|child| format!("Child {}: {}", child.child, escape(&child.build))),
-        ),
-        list(project.demand.iter().map(|(kind, demand)| {
-            let count = match (demand.failed, demand.count) {
-                (true, _) => "failed".to_string(),
-                (false, Some(count)) => count.to_string(),
-                (false, None) => "unknown".to_string(),
-            };
-            format!("{}: {count}, asked {}", escape(kind), escape(&demand.asked))
-        })),
-        list(project.external_blockers.iter().map(|blocker| {
-            let mut text = format!("{} -> {}", escape(&blocker.issue), escape(&blocker.blocker));
-            if let Some(owner) = &blocker.project {
-                text.push_str(&format!(" ({})", escape(owner)));
-            }
-            text.push_str(&format!(", {}", escape(&blocker.state)));
-            if let Some(error) = &blocker.error {
-                text.push_str(&format!(": {}", escape(error)));
-            }
-            text
-        })),
-        project.held_on_route.to_string(),
-        escape(project.pin.as_deref().unwrap_or("")),
-        escape(project.spindrift_version.as_deref().unwrap_or("")),
-    ];
-    facts.retain(|fact| !fact.is_empty());
-    facts
-}
-
-fn list(items: impl Iterator<Item = String>) -> String {
-    items.collect::<Vec<_>>().join("<br>")
-}
-
-fn probe(project: &Project) -> String {
-    let interval = project
-        .probe_interval_seconds
-        .map_or(String::new(), |seconds| format!(", every {seconds}s"));
-    let state = if project.probe_failed {
-        "failing"
-    } else {
-        "ok"
-    };
-    format!("{state}{interval}")
-}
-
-fn sweep(project: &Project) -> String {
-    let state = if project.sweep_failing {
+    let mut facts: Vec<String> = project.held.iter().map(held_cause).collect();
+    if let Some(backing) = &project.backing_off {
+        let next = backing.next_trial.as_deref().map_or_else(
+            || "a Trial Child is running".to_string(),
+            |at| format!("next Trial Child {}", escape(at)),
+        );
+        facts.push(format!(
+            "Backing off after {} failures; {next}",
+            backing.failures
+        ));
+    }
+    if project.probe_failed || project.probe_interval_seconds.is_some() {
+        let state = if project.probe_failed {
+            "failing"
+        } else {
+            "ok"
+        };
+        let interval = project
+            .probe_interval_seconds
+            .map_or(String::new(), |seconds| format!(", every {seconds}s"));
+        facts.push(format!("probe {state}{interval}"));
+    }
+    let sweep_state = if project.sweep_failing {
         "failing"
     } else {
         "ok"
     };
     match &project.last_sweep {
-        Some(last) => format!(
-            "{state}; last ended {}, {}",
+        Some(last) => facts.push(format!(
+            "sweep {sweep_state}; last ended {}, {}",
             escape(&last.ended),
             if last.succeeded {
                 "succeeded"
             } else {
                 "failed"
             }
-        ),
-        None => format!("{state}; none yet"),
+        )),
+        None if project.sweep_failing => facts.push("sweep failing; none ended yet".to_string()),
+        None => {}
     }
+    for (kind, demand) in &project.demand {
+        let count = match (demand.failed, demand.count) {
+            (true, _) => "failed".to_string(),
+            (false, Some(count)) => count.to_string(),
+            (false, None) => "unknown".to_string(),
+        };
+        facts.push(format!(
+            "Demand {}: {count}, asked {}",
+            escape(kind),
+            escape(&demand.asked)
+        ));
+    }
+    match (project.weight, project.cap) {
+        (Some(weight), Some(cap)) => facts.push(format!(
+            "running {} of Cap {cap} \u{b7} Weight {weight}",
+            project.running
+        )),
+        (Some(weight), None) => facts.push(format!(
+            "running {}, no Cap \u{b7} Weight {weight}",
+            project.running
+        )),
+        (None, _) if project.running > 0 => facts.push(format!("running {}", project.running)),
+        (None, _) => {}
+    }
+    for blocker in &project.external_blockers {
+        let mut text = format!(
+            "{} blocked by {}",
+            escape(&blocker.issue),
+            escape(&blocker.blocker)
+        );
+        if let Some(owner) = &blocker.project {
+            text.push_str(&format!(" ({})", escape(owner)));
+        }
+        text.push_str(&format!(", {}", escape(&blocker.state)));
+        if let Some(error) = &blocker.error {
+            text.push_str(&format!(": {}", escape(error)));
+        }
+        facts.push(text);
+    }
+    if project.held_on_route > 0 {
+        facts.push(format!("{} held on route", project.held_on_route));
+    }
+    for child in &project.older_build_children {
+        facts.push(format!(
+            "Child {} runs an older build: {}",
+            child.child,
+            escape(&child.build)
+        ));
+    }
+    let build: Vec<String> = project
+        .pin
+        .iter()
+        .map(|pin| format!("Pin {}", escape(pin)))
+        .chain(
+            project
+                .spindrift_version
+                .iter()
+                .map(|version| format!("spindrift {}", escape(version))),
+        )
+        .collect();
+    if !build.is_empty() {
+        facts.push(build.join(" \u{b7} "));
+    }
+    facts
 }
 
 /// One Held cause, named by its `cause` key. Only the fields of the causes this Dashboard knows

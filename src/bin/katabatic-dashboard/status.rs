@@ -156,12 +156,9 @@ pub struct Project {
     pub pin: Option<String>,
     #[serde(default)]
     pub spindrift_version: Option<String>,
-    // Decoded ahead of the card facts that show them; drop the allow then.
-    #[allow(dead_code)]
     /// `None` while the writer holds no Weight for the Project, as when it is disabled.
     #[serde(default)]
     pub weight: Option<u64>,
-    #[allow(dead_code)]
     /// `None` when the Project has no Cap or is disabled.
     #[serde(default)]
     pub cap: Option<u64>,
