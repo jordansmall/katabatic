@@ -29,7 +29,7 @@ pub fn render(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul>\n{}</ul></section>\n\
          <section aria-label=\"Projects\"><ul>\n{}</ul></section>\n\
-         {}\n{}\n{}",
+         {}\n{}",
         headline(status),
         status
             .pool
@@ -43,8 +43,7 @@ pub fn render(
             .map(|project| format!("<li>{}</li>\n", project_line(project)))
             .collect::<String>(),
         usage,
-        running(status, events, &live, query, now, offset),
-        open_child(status, events, query)
+        running(status, events, &live, query, now, offset)
     )
 }
 
@@ -160,7 +159,10 @@ fn card(
             compact_duration(age.as_secs())
         )
     });
+    let open = matched.filter(|matched| is_open(matched, query));
+    // The logs replace the peek: they show far more of the same Child log.
     let peek = matched
+        .filter(|_| open.is_none())
         .and_then(|matched| matched.child_log.as_deref())
         .and_then(peek)
         .map_or_else(String::new, |lines| {
@@ -172,8 +174,13 @@ fn card(
         escape(project),
         escape(&slot.state),
     );
+    // The tabs are links, so the logs sit after the card's own link rather than inside it.
+    let logs = open.map_or_else(String::new, |open| {
+        let removal_days = status.katabatic.removal_days();
+        open_logs(open, query, removal_days)
+    });
     format!(
-        "<li data-colour=\"{}\">{}</li>\n",
+        "<li data-colour=\"{}\">{}{logs}</li>\n",
         palette_slot(project),
         linked(inner, matched, query)
     )
@@ -394,21 +401,23 @@ fn capitalised(sentence: &str) -> String {
     })
 }
 
-/// The Child `open` names (`<project>/<child id>/<started at>`, segments as received), opened
-/// with a tab for its Child log and one per Pass log; empty when the key names no Child.
-fn open_child(status: &Status, events: &[events::Child], query: &Query) -> String {
+/// Whether `open` (`<project>/<child id>/<started at>`) names `child`, each segment compared as
+/// received, as `events::find` does.
+pub(crate) fn is_open(child: &events::Child, query: &Query) -> bool {
     let Some(open) = query.get("open") else {
-        return String::new();
+        return false;
     };
     let mut parts = open.split('/');
-    let (Some(project), Some(child), Some(started), None) =
+    let (Some(project), Some(id), Some(started), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
-        return String::new();
+        return false;
     };
-    let Some(found) = events::find(events, project, child, started) else {
-        return String::new();
-    };
+    child.project == project && child.child == id && child.started.as_deref() == Some(started)
+}
+
+/// The open Child's logs: a tab for its Child log and one per Pass log, then the selected log.
+pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Option<u64>) -> String {
     let child_log = if found.child_log.is_some() {
         "Child log"
     } else {
@@ -442,11 +451,6 @@ fn open_child(status: &Status, events: &[events::Child], query: &Query) -> Strin
         0 => (found.child_log.as_deref(), found.child_log_at.as_deref()),
         n => (Some(found.pass_logs[n - 1].as_str()), None),
     };
-    let removal_days = status
-        .katabatic
-        .log_removal
-        .as_ref()
-        .map(|removal| removal.days);
     let body = match path {
         None => "<p>none</p>".to_string(),
         Some(path) => match events::log_state(path, removable_at, removal_days) {
@@ -463,10 +467,7 @@ fn open_child(status: &Status, events: &[events::Child], query: &Query) -> Strin
                 .unwrap_or_else(|| "<p><span class=\"unreadable\">unreadable</span></p>".into()),
         },
     };
-    // Worded as the drill-in's heading; `#` reads as an issue number, as on the Slot cards.
     format!(
-        "<section aria-label=\"Open Child\"><h2>Child {} of {}</h2>\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n",
-        escape(&found.child),
-        escape(&found.project)
+        "<section aria-label=\"Open Child\">\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n"
     )
 }

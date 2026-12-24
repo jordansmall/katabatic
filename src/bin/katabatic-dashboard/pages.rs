@@ -322,11 +322,12 @@ th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 
   text-transform: uppercase; }
 pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
 section[aria-label=\"Open Child\"] pre { max-height: 70vh; overflow-y: auto; }
-section[aria-label=\"Running\"] ul { flex-direction: column; gap: 0.6rem; }
-section[aria-label=\"Running\"] li { border: 1px solid var(--hairline); border-radius: 10px;
+section[aria-label=\"Running\"] section[aria-label=\"Open Child\"] { margin: 0; padding: 0 1rem 0.75rem; }
+section[aria-label=\"Running\"] > ul { flex-direction: column; gap: 0.6rem; }
+section[aria-label=\"Running\"] > ul > li { border: 1px solid var(--hairline); border-radius: 10px;
   background: var(--surface); transition: box-shadow 0.15s; }
-section[aria-label=\"Running\"] li:has(> a):hover { box-shadow: 0 1px 8px var(--shadow); }
-section[aria-label=\"Running\"] li > a { display: block; }
+section[aria-label=\"Running\"] > ul > li:has(> a):hover { box-shadow: 0 1px 8px var(--shadow); }
+section[aria-label=\"Running\"] > ul > li > a { display: block; }
 section[aria-label=\"Running\"] .run-line { display: flex; gap: 0.6rem; align-items: baseline;
   padding: 0.75rem 1rem 0.5rem; font-size: 0.9rem; }
 section[aria-label=\"Running\"] .dot { display: block; flex: none; width: 8px; height: 8px;

@@ -52,6 +52,13 @@ pub struct Katabatic {
     pub log_removal: Option<LogRemoval>,
 }
 
+impl Katabatic {
+    /// How many days a log is kept, or `None` when the status file names no removal.
+    pub fn removal_days(&self) -> Option<u64> {
+        self.log_removal.as_ref().map(|removal| removal.days)
+    }
+}
+
 #[derive(Deserialize)]
 pub struct LogRemoval {
     pub days: u64,
