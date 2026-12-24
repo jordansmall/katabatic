@@ -5,6 +5,10 @@
   nixpkgs,
   spindrift,
   crate,
+  # Given to describe a spindrift one version on without building a copy of it:
+  # reading the manifest from a derivation output would force that at eval.
+  spindriftVersion ?
+    (builtins.fromJSON (builtins.readFile "${spindrift}/.release-please-manifest.json")).".",
 }:
 { system, ... }@args:
 let
@@ -192,9 +196,6 @@ let
           )
       )
   );
-
-  spindriftVersion =
-    (builtins.fromJSON (builtins.readFile "${spindrift}/.release-please-manifest.json")).".";
 
   katabatic = import ./package.nix { inherit pkgs crate; };
 
