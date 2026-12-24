@@ -3818,7 +3818,12 @@ fn the_history_links_each_project_and_failures_keeping_the_other_parameters() {
         "{page}"
     );
     let section = section_html(&page, "History");
-    for label in ["All projects", "alpha", "beta", "Failures only"] {
+    assert_eq!(section.matches("<p>").count(), 1, "{section}");
+    assert!(
+        section.contains("<p><a href=\"/events\">All events</a> <a href="),
+        "{section}"
+    );
+    for label in ["All", "alpha", "beta", "failures only"] {
         assert!(section.contains(&format!(">{label}</a>")), "{section}");
     }
 }
@@ -3845,14 +3850,14 @@ fn active_filters(page: &str) -> Vec<String> {
 fn the_history_marks_the_active_filters() {
     let root = two_project_history();
     let active = |path| active_filters(&root_page_of_root_at(&root, path));
-    assert_eq!(active("/"), ["All projects"]);
+    assert_eq!(active("/"), ["All"]);
     assert_eq!(active("/?project=beta"), ["beta"]);
-    assert_eq!(active("/?failed=1"), ["All projects", "Failures only"]);
+    assert_eq!(active("/?failed=1"), ["All", "failures only"]);
     assert_eq!(
         active("/?project=alpha&failed=1"),
-        ["alpha", "Failures only"]
+        ["alpha", "failures only"]
     );
-    assert_eq!(active("/?failed=true"), ["All projects"]);
+    assert_eq!(active("/?failed=true"), ["All"]);
 }
 
 #[test]

@@ -315,8 +315,16 @@ span[data-colour] { display: inline-block; width: 0.625rem; height: 0.625rem; ma
   border-radius: 50%; background: var(--project); }
 span[data-tone] { margin-left: 0.5rem; font-size: 0.875rem; }
 section[aria-label=\"History\"] > p a[aria-current] { font-weight: 600; text-decoration: underline; }
+section[aria-label=\"History\"] { display: grid; grid-template-columns: minmax(0, 1fr); }
+section[aria-label=\"History\"]::before { grid-area: 1 / 1; line-height: 1rem; }
+section[aria-label=\"History\"] > p:first-of-type { grid-area: 1 / 1; justify-self: end;
+  align-self: start; margin: 0 0 0 9rem; text-align: right; color: var(--faint);
+  font-size: 0.78rem; line-height: 1rem; }
+section[aria-label=\"History\"] > p:first-of-type a { margin-left: 0.75rem; color: inherit; }
+section[aria-label=\"History\"] > p:first-of-type a[href=\"/events\"] { margin: 0;
+  color: var(--muted); }
 section[aria-label=\"History\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
-  font-size: 0.875rem; font-weight: 400; }
+  font-size: 0.75rem; font-weight: 600; }
 section[aria-label=\"History\"] > ul { display: block; }
 section[aria-label=\"History\"] > ul > li { border-bottom: 1px solid var(--hairline); color: var(--text); }
 section[aria-label=\"History\"] > ul > li.open { padding: 0 0.75rem 0.75rem; background: var(--surface);
