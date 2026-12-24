@@ -97,8 +97,10 @@ async function refresh(clicked) {
   const now = Math.floor(Date.now() / 1000); // one reading, so both sides age alike
   stamp(document, now);
   stamp(next, now);
-  const readable = keep && old.localName === 'ol';
-  if (keep && !readable) fresh.textContent = old.textContent;
+  if (keep) {
+    if (old.localName === 'ol') fresh.innerHTML = old.innerHTML;
+    else fresh.textContent = old.textContent;
+  }
   const [top, left] = keep ? [old.scrollTop, old.scrollLeft] : [];
   let detached = false;
   const whole = skeleton(document) !== skeleton(next);
@@ -107,9 +109,7 @@ async function refresh(clicked) {
     : PARTS.map((part) => [document.querySelector(part), next.querySelector(part)]).filter(([o]) => o);
   for (const [o, f] of pairs) {
     if (!whole && o.outerHTML === f.outerHTML) continue;
-    // A readable list is not followed by byte range: its new rows move into the kept element.
-    if (readable && o.contains(old)) old.replaceChildren(...fresh.childNodes);
-    // Keep the `pre` follow() has grown, not the server's tail.
+    // Keep the log follow() has grown, not the server's tail.
     if (keep && o.contains(old) && sameChain(old, fresh, o, f)) {
       graft(old, fresh, o);
     } else if (keep && o.contains(old)) {
@@ -156,30 +156,52 @@ document.addEventListener('click', (event) => {
 
 const visible = () => document.visibilityState === 'visible';
 // Follow the open log: ask `/log` only for the bytes past what is on screen.
-let pre = null; // the log element being followed
+let followed = null; // a `pre`, or the readable `ol`
 let offset = null; // byte length already shown, or null to start again from the end
 let decoder = null;
 let following = false;
 
 async function follow() {
-  const at = document.querySelector(LOG);
-  if (at !== pre) [pre, offset] = [at, null]; // closed, or another tab or Child
-  if (!pre || !visible() || following) return;
+  const at = document.querySelector(LOG + ', ' + READABLE);
+  if (at !== followed) [followed, offset] = [at, null]; // closed, or another tab or Child
+  if (!followed || !visible() || following) return;
   following = true;
-  const el = pre;
+  const el = followed;
+  const readable = el.localName === 'ol';
   try {
     const range = offset === null ? 'bytes=-65536' : 'bytes=' + offset + '-';
-    const response = await fetch(el.dataset.log, { headers: { Range: range }, signal: AbortSignal.timeout(10000) });
+    const headers = readable ? { Range: range, 'Log-View': 'readable' } : { Range: range };
+    const response = await fetch(readable ? el.dataset.readable : el.dataset.log, {
+      headers,
+      signal: AbortSignal.timeout(10000),
+    });
     const contentRange = response.headers.get('Content-Range') || '';
-    if (el !== pre) return; // the view changed while this was in flight
+    if (el !== followed) return; // the view changed while this was in flight
     if (response.status === 416) {
       // A start equal to the length is no news; one beyond it is a replaced log.
       if (offset !== null && offset > Number(contentRange.split('/')[1])) offset = null;
       return;
     }
     if (!response.ok) return;
+    if (readable) {
+      if (response.status !== 206) return;
+      const html = await response.text();
+      if (el !== followed) return;
+      // The server escapes the rows, so its markup is parsed inertly and moved in.
+      const rows = document.createElement('template');
+      rows.innerHTML = html;
+      const bottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+      const restart = offset === null;
+      if (restart) el.replaceChildren(rows.content);
+      else el.append(rows.content);
+      if (restart || bottom) el.scrollTop = el.scrollHeight;
+      // The range ends at the last whole line's newline, so the next one starts just past it.
+      const end = /^bytes \d+-(\d+)\//.exec(contentRange);
+      offset = end ? Number(end[1]) + 1 : null;
+      return;
+    }
     const bytes = await response.arrayBuffer();
-    if (el !== pre) return;
+    if (el !== followed) return;
     const start = response.status === 206 ? Number(/^bytes (\d+)-/.exec(contentRange)[1]) : 0;
     const restart = offset === null || response.status === 200;
     // Byte offsets, not characters: a cut can split a UTF-8 sequence, so decode as a stream.
