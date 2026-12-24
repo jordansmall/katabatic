@@ -3232,10 +3232,11 @@ happened after a crash.
   written (`just now` for a time in the future). It opens with a headline,
   `<busy> of <pool size> Slots in use.` or `All <pool size> Slots are free.`,
   with zero to twelve written as words and larger numbers as digits. Below it
-  is one pill per Slot, either `free` or naming its Project with the issue and
-  kind of the Child holding it (`claiming` before the Child has claimed an
-  issue, and no kind for a Child an earlier Katabatic left behind). Below that
-  is every Project with one word for its state, the first that holds of
+  is a strip of one card per Slot, either `free` or naming its Project, then
+  `#<issue> · <kind>` of the Child holding it (`claiming · <kind>` before the
+  Child has claimed an issue, and no kind for a Child an earlier Katabatic
+  left behind). Below that, on one line, is every Project with one word for
+  its state, the first that holds of
   `disabled`, `asleep`, `Held`, `Backing off`, `probe failing` (its latest
   probe failed), `running N`, `has Demand` (a count above zero) and `idle`.
   Then comes Running: a card for every Child holding a Slot, one an earlier
@@ -3257,8 +3258,8 @@ happened after a crash.
   window when it holds no line break), with no script needed; a log no longer
   on disk shows `pruned` or `missing` as the drill-in works it out, one that
   cannot be read shows `unreadable`, and a Child with no Child log shows
-  `none`. A key that names no Child opens nothing. Each busy Slot's pill, in
-  the Slot list and on its Running card, links to `open` for its Child,
+  `none`. A key that names no Child opens nothing. Each busy Slot's card in
+  the strip, and its Running card, links to `open` for its Child,
   keeping the page's other query parameters but `tab`; a Slot whose Child has
   no `child-started`, or whose key holds a character outside `A-Za-z0-9-._~:`,
   is not linked.

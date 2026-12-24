@@ -229,7 +229,7 @@ _Avoid_: monitor, console, UI, status page.
 
 **Ledger**:
 The Dashboard's front page, read top to bottom at a glance: a sentence
-saying how many of the Pool's Slots are in use, one pill per Slot naming the
+saying how many of the Pool's Slots are in use, one card per Slot naming the
 Project and work that holds it, every Project with one word for its
 state, the Children running, each with a peek at its log, and the last 24
 hours of Slot usage by Project.
