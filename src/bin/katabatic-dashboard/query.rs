@@ -350,6 +350,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_configurations_look_option_accepts_exactly_the_looks_the_dashboard_knows() {
+        let listed: Vec<String> =
+            serde_json::from_str(include_str!("../../../nix/configuration/looks.json"))
+                .expect("looks.json is a JSON array of strings");
+        let known: Vec<&str> = Look::ALL.map(Look::query_value).to_vec();
+        assert_eq!(listed, known);
+    }
+
+    #[test]
     fn a_look_the_query_does_not_know_is_the_default_and_ledger_is_chosen_by_name() {
         let look = |raw: &str| Look::from_query(&Query::parse(raw).with_default_look(Look::Nord));
         assert_eq!(look(""), Look::Nord);

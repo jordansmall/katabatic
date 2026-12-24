@@ -315,6 +315,13 @@ let
         "string matching the pattern"
       ];
     };
+    dashboard-look-unknown = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; git.name = "Test Operator"; git.email = "operator@example.invalid"; dashboard.look = "sepia"; }'';
+      expect = [
+        "dashboard.look"
+        "one of"
+      ];
+    };
     git-name-empty = {
       configuration = ''{ pool.size = 2; runtime = "bwrap"; git.name = ""; git.email = "operator@example.invalid"; }'';
       expect = [
@@ -3282,7 +3289,7 @@ in
           child: {abortWait: 120, leftoverCheckInterval: 5, turnBound: 120},
           boxBuild: {concurrency: 1, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
-          dashboard: {listenAddress: "127.0.0.1:8098"},
+          dashboard: {listenAddress: "127.0.0.1:8098", look: "ledger"},
           checkInterval: 300,
           appliedBuild: {checkInterval: 2, applyWait: 300},
           logRemoval: {enable: false, days: 60},
@@ -3449,7 +3456,7 @@ in
           child: {abortWait: 120, leftoverCheckInterval: 5, turnBound: 120},
           boxBuild: {concurrency: 3, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
-          dashboard: {listenAddress: "127.0.0.1:8098"},
+          dashboard: {listenAddress: "127.0.0.1:8098", look: "ledger"},
           checkInterval: 450,
           appliedBuild: {checkInterval: 2, applyWait: 300},
           logRemoval: {enable: false, days: 60},

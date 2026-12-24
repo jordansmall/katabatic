@@ -194,6 +194,18 @@ in
       '';
     };
 
+    # `looks.json` lists the Dashboard's looks in `Look::ALL` order; a test in
+    # the Dashboard fails if the two drift, so a look added to one alone
+    # never ships.
+    dashboard.look = lib.mkOption {
+      type = lib.types.enum (lib.importJSON ./looks.json);
+      default = "ledger";
+      description = ''
+        The look every Dashboard page opens in, unless the URL asks for
+        another with `?look=`. `ledger` is the Ledger's own neutral look.
+      '';
+    };
+
     probe = {
       baseInterval = seconds 60 "The base interval between probes of a Project's Demand";
       idleCeiling = seconds 600 "The ceiling the probe interval grows to while a Project stays idle";
