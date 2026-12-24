@@ -1429,9 +1429,10 @@ fn project_cards_show_the_branches_the_committed_fixtures_do_not_reach() {
     assert_eq!(
         facts_of(&page, "claimed"),
         [
-            "foreign-claim: work 7, research 9 (relabelled twice), stamped 2026-01-02T03:00:00Z",
-            "credentials: needs A_KEY + B_KEY or C_TOKEN; /etc/a.env unparsable at line 12; \
-             /etc/b.env absent",
+            "Held for a Foreign claim on work 7, research 9 (relabelled twice), stamped \
+             2026-01-02T03:00:00Z.",
+            "Held for credentials: needs A_KEY + B_KEY or C_TOKEN; /etc/a.env unparsable at \
+             line 12; /etc/b.env absent.",
             "Backing off after 1 failures; a Trial Child is running",
             "probe failing, every 30s",
             "sweep ok; last ended 2026-01-02T03:03:30Z, failed",
@@ -1531,6 +1532,41 @@ fn cap_and_weight_show_with_a_cap_without_one_and_not_when_disabled() {
     assert!(!off.contains("running") && !off.contains("Weight"), "{off}");
     assert!(!off.contains("<li>"), "{off}");
 }
+#[test]
+fn a_known_held_cause_reads_as_a_sentence_and_an_unknown_one_shows_by_name() {
+    let page = page_of_projects(
+        "held-sentences",
+        serde_json::json!([
+            {
+                "name": "held",
+                "held": [
+                    {"cause": "box"},
+                    {"cause": "runtime", "reason": "needs <b>nix</b>"},
+                    {"cause": "runtime", "reason": "ends with a stop."},
+                    {"cause": "runtime"},
+                    {"cause": "model-account"},
+                    {"cause": "sleeping-on-it"},
+                    {"cause": "<i>odd</i>"},
+                    {}
+                ]
+            }
+        ]),
+    );
+    assert_eq!(
+        facts_of(&page, "held"),
+        [
+            "Held until its Box is built.",
+            "Held for its Runtime: needs &lt;b&gt;nix&lt;/b&gt;.",
+            "Held for its Runtime: ends with a stop.",
+            "Held for its Runtime.",
+            "Held while its Model account waits out a limit.",
+            "sleeping-on-it",
+            "&lt;i&gt;odd&lt;/i&gt;",
+            "unknown cause",
+        ]
+    );
+}
+
 #[test]
 fn unknown_fields_and_held_causes_do_not_stop_the_project_cards() {
     let fixture = std::path::Path::new(concat!(
