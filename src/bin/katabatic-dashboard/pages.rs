@@ -625,6 +625,8 @@ header > div { display: flex; gap: 1.25rem; align-items: baseline; }
 header > :not(nav) a { padding: 0 0.6rem; border: 1px solid var(--hairline);
   border-radius: 999px; font-size: 0.8125rem; text-decoration: none; }
 header > :not(nav) a:hover { color: var(--text); border-color: var(--dash); }
+header p a svg { display: block; width: 1em; height: 1em; margin: 0.125rem 0; }
+header p a { display: inline-flex; align-items: center; }
 header details { position: relative; }
 header summary { padding: 0 0.6rem; border: 1px solid var(--hairline); border-radius: 999px;
   font-size: 0.8125rem; cursor: pointer; list-style: none; }
@@ -873,14 +875,42 @@ fn theme_control(path: &str, query: &Query, theme: Theme, look: Look) -> String 
     }
 }
 
-/// A plain link to the next theme step.
+/// A plain link to the next theme step, drawn as the icon of the current setting.
 fn theme_switch(path: &str, query: &Query, theme: Theme) -> String {
     let href = format!("{path}{}", query.with("theme", theme.next().value()));
+    // One text for both the accessible name and the tooltip: the icon carries no words.
+    let name = format!("Theme: {}. Switch to {}", theme.name(), theme.next().name());
     format!(
-        "<p aria-label=\"Theme\"><a href=\"{}\">Theme: {}</a></p>\n",
+        "<p aria-label=\"Theme\"><a href=\"{}\" title=\"{name}\" aria-label=\"{name}\">{}</a></p>\n",
         escape(&href),
-        theme.name()
+        theme_icon(theme)
     )
+}
+
+/// A line drawing in the text colour; no `<title>`, which would add words to the link's text.
+fn theme_icon(theme: Theme) -> &'static str {
+    match theme {
+        Theme::Light => concat!(
+            "<svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" ",
+            "stroke-width=\"1.5\" stroke-linecap=\"round\" aria-hidden=\"true\">",
+            "<circle cx=\"8\" cy=\"8\" r=\"3\"/>",
+            "<path d=\"M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1\"/>",
+            "</svg>"
+        ),
+        Theme::Dark => concat!(
+            "<svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" ",
+            "stroke-width=\"1.5\" stroke-linejoin=\"round\" aria-hidden=\"true\">",
+            "<path d=\"M13.5 9.5A5.5 5.5 0 1 1 6.5 2.5a4.5 4.5 0 0 0 7 7z\"/>",
+            "</svg>"
+        ),
+        Theme::Auto => concat!(
+            "<svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" ",
+            "stroke-width=\"1.5\" aria-hidden=\"true\">",
+            "<circle cx=\"8\" cy=\"8\" r=\"5.5\"/>",
+            "<path d=\"M8 2.5a5.5 5.5 0 0 1 0 11z\" fill=\"currentColor\"/>",
+            "</svg>"
+        ),
+    }
 }
 
 /// `data_page` names the page on `<body>` for CSS to key on, or is empty for none.
