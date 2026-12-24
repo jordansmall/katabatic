@@ -54,6 +54,11 @@ impl<'a> Query<'a> {
         }
     }
 
+    /// The query keeping only the `look`, `theme` and `tz` settings; raw, not yet HTML-escaped.
+    pub fn settings(&self) -> String {
+        self.only(&["look", "theme", "tz"])
+    }
+
     /// The query for a link that carries only the segments named in `names`, as received and in
     /// order; `?` leads unless nothing remains. The result is raw, not yet HTML-escaped.
     pub fn only(&self, names: &[&str]) -> String {
@@ -72,6 +77,18 @@ impl<'a> Query<'a> {
         } else {
             format!("?{}", kept.join("&"))
         }
+    }
+
+    /// The query for a link that keeps only the `look`, `theme` and `tz` settings, then
+    /// `name=value`. Raw, not yet HTML-escaped; `value` must need no encoding.
+    pub fn settings_with(&self, name: &str, value: &str) -> String {
+        debug_assert!(
+            crate::events::is_plain(value),
+            "settings_with value needs encoding: {value:?}"
+        );
+        let settings = self.settings();
+        let joiner = if settings.is_empty() { '?' } else { '&' };
+        format!("{settings}{joiner}{name}={value}")
     }
 
     /// The raw values of `name`, in order; segments without `=` or with an empty name never match.
@@ -360,6 +377,19 @@ mod tests {
         );
         assert_eq!(Query::parse("theme=dark").with("theme", None), "");
         assert_eq!(Query::parse("").with("theme", Some("dark")), "?theme=dark");
+    }
+
+    #[test]
+    fn settings_with_keeps_only_the_settings_and_appends_one_segment() {
+        let query = Query::parse("project=x&tz=0&open=y&look=nord&theme=dark&failed=1");
+        assert_eq!(
+            query.settings_with("project", "demo"),
+            "?tz=0&look=nord&theme=dark&project=demo"
+        );
+        assert_eq!(
+            Query::parse("open=y&project=x").settings_with("project", "demo"),
+            "?project=demo"
+        );
     }
 
     #[test]
