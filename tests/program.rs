@@ -7804,6 +7804,48 @@ fn a_sweep_that_records_late_merges_writes_one_event_for_each_issue() {
 }
 
 #[test]
+fn a_sweep_that_records_late_merges_writes_a_late_pr_merged_beside_each() {
+    let swept = json!({
+        "STAND_IN_STDOUT":
+            "reconcile: recorded 2 late merge(s): box:12@2026-05-01T10:20:30.000Z, box:7@2026-05-02T00:00:01.123Z\n",
+    });
+    let mut run = Build {
+        sweep_interval: Some(1),
+        sweep_runs: Some(json!([swept, {}])),
+        ..Build::default()
+    }
+    .start("sweep-late-pr-merged");
+
+    run.wait_for("a second sweep", |log| {
+        count(log, "start late-merges ") >= 2
+    });
+    run.wait_for_event("late-merge-recorded");
+    let merged = run.events_named("pr-merged");
+    let issues: Vec<(&str, &str)> = merged
+        .iter()
+        .map(|e| (e["project"].as_str().unwrap(), e["issue"].as_str().unwrap()))
+        .collect();
+    assert_eq!(issues, [("demo", "12"), ("demo", "7")], "{merged:?}");
+    for event in &merged {
+        assert_eq!(event["late"], true, "{event:?}");
+        for key in ["slot", "child", "prUrl"] {
+            assert!(event.get(key).is_none(), "{key}: {event:?}");
+        }
+    }
+    assert_eq!(run.events_named("late-merge-recorded").len(), 2);
+    let events = run.events();
+    for (i, event) in events.iter().enumerate() {
+        if event["event"] != "late-merge-recorded" {
+            continue;
+        }
+        let before = &events[i - 1];
+        assert_eq!(before["event"], "pr-merged", "{before:?}");
+        assert_eq!(before["issue"], event["issue"], "{before:?}");
+        assert_eq!(before["late"], true, "{before:?}");
+    }
+}
+
+#[test]
 fn a_failed_sweep_writes_its_late_merges_before_its_sweep_failed_event() {
     let failing = json!({
         "STAND_IN_STDOUT":

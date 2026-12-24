@@ -992,9 +992,18 @@ impl Edge {
     }
 
     /// One `late-merge-recorded` per issue, ahead of the sweep's own outcome: each is a new fact,
-    /// so none is held back the way a repeated failure is.
+    /// so none is held back the way a repeated failure is. Each is paired with a late `pr-merged`
+    /// that carries no slot, Child or PR URL: the sweep names only Record IDs.
     fn emit_late_merges(&mut self, project: &str, issues: Vec<String>) {
         for issue in issues {
+            self.emit(&events::Event::PrMerged {
+                project: project.to_owned(),
+                slot: None,
+                child: None,
+                issue: issue.clone(),
+                pr_url: None,
+                late: true,
+            });
             self.emit(&events::Event::LateMergeRecorded {
                 project: project.to_owned(),
                 issue,
