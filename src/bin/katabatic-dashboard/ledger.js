@@ -125,6 +125,9 @@ async function refresh(clicked) {
   const theme = next.documentElement.getAttribute('data-theme');
   if (theme) document.documentElement.setAttribute('data-theme', theme);
   else document.documentElement.removeAttribute('data-theme');
+  const look = next.documentElement.getAttribute('data-look');
+  if (look) document.documentElement.setAttribute('data-look', look);
+  else document.documentElement.removeAttribute('data-look');
   const scheme = next.querySelector('meta[name="color-scheme"]');
   if (scheme) document.querySelector('meta[name="color-scheme"]').content = scheme.content;
 }

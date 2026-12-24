@@ -113,6 +113,43 @@ impl Theme {
     }
 }
 
+/// A palette named in the query; anything but a known `look` value is the Ledger's own neutral look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Ledger,
+    Solarized,
+}
+
+impl Look {
+    /// Every look, in the order a menu lists them.
+    #[allow(dead_code, reason = "the look menu of the next slice iterates it")]
+    pub const ALL: [Look; 2] = [Look::Ledger, Look::Solarized];
+
+    pub fn from_query(query: &Query) -> Self {
+        match query.get("look") {
+            Some("solarized") => Look::Solarized,
+            _ => Look::Ledger,
+        }
+    }
+
+    /// The `look` value that selects this look; the Ledger's own is the absence of one.
+    pub fn value(self) -> Option<&'static str> {
+        match self {
+            Look::Ledger => None,
+            Look::Solarized => Some("solarized"),
+        }
+    }
+
+    /// The label a menu shows for this look.
+    #[allow(dead_code, reason = "the look menu of the next slice labels with it")]
+    pub fn name(self) -> &'static str {
+        match self {
+            Look::Ledger => "Ledger",
+            Look::Solarized => "Solarized",
+        }
+    }
+}
+
 /// A fixed offset from UTC given by `tz=<minutes east of UTC>`; no `tz` means UTC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offset {
