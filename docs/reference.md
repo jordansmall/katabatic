@@ -877,8 +877,8 @@ any, holds the starting turn.
   so the others use the whole Pool. The
   choice ignores issue priority, kind and External blockers. Whole-program
   runs in `tests/program.rs` show two Projects with deep queues sharing a Pool
-  of two with their starts alternating, and only one recover Child running at
-  a time though the probe reports more recover Demand.
+  of two with their starts alternating, and a second recover Child starting
+  after the work Children while the first still runs.
 - A Project's Cap is `ProjectConfig.cap`, none unless given. A Project with
   as many running Children as its Cap starts none, however free the Pool is. A
   Child counts against its Cap from the moment the core emits its `StartChild`
@@ -888,19 +888,21 @@ any, holds the starting turn.
   Children are below it. A Project at its Cap takes no share, so the others
   use the Slots it leaves.
 - In the Project being filled, the next Child is recover when recover Demand
-  remains and no recover Child of the Project is running, otherwise research
-  when research Demand remains and no research Child of the Project is running,
-  otherwise work when work Demand remains, otherwise research again when
-  research Demand remains, otherwise none. Research thus keeps its head start,
-  so a long work queue never starves it, and further research Children take
-  only the Slots work's Demand does not need: a Project with only research
-  Demand runs as many research Children as that Demand, its Cap and the free
-  Slots allow. Recover Demand is never served by more than one Child at a time
-  per Project. A recover Child takes the starting
-  turn like any other and counts as a running Child for the Pool and for its
-  Project's share. There is no setting for the split between kinds, nor one
-  that turns recover on or off: recover Demand only arrives in readings, and a
-  Project whose Code Forge cannot relay bundles never reports any.
+  remains, the Project may recover and no recover Child of the Project is
+  running, otherwise research when research Demand remains and no research
+  Child of the Project is running, otherwise work when work Demand remains,
+  otherwise research again when research Demand remains, otherwise recover
+  again when recover Demand remains and the Project may recover, otherwise
+  none. Recover and research thus keep their head start, so a long work queue
+  never starves either, and further recover and research Children take only
+  the Slots the kinds before them do not need: a Project with only recover
+  or only research Demand runs as many Children as that Demand, its Cap and
+  the free Slots allow. A Project may recover unless it is Backing off or
+  its Code Forge has no pull requests. A recover Child takes the starting
+  turn like any other and counts as a running Child for the Pool and for
+  its Project's share. There is no setting for the split between kinds, nor
+  one that turns recover on or off: recover Demand only arrives in readings,
+  and a Project whose Code Forge cannot relay bundles never reports any.
 - A Child that exits with no claim, having found nothing to do (exit code 2)
   or issues open but none dispatchable (exit code 3), spends its kind for the
   Project. The edge says so with `ChildFoundNothing`, sent just before
@@ -1601,8 +1603,10 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   start without a Handoff), with a fresh id, and a fresh Slot when another
   leftover holds its own, since a dead Katabatic's ids and Slots can repeat.
 - A handed Child counts against the Pool and its Project's share from the
-  start. A handed recover Child keeps a second recover Child from starting for
-  its Project. A handed research Child counts like any running research Child:
+  start. A handed recover Child counts like any running recover Child: it
+  gives the later kinds the Project's next start while they have Demand, and
+  further recover Children start once they do not. A handed research Child
+  counts like any running research Child:
   it gives work the Project's next start while work Demand remains, and further
   research Children start once it does not. Its later claim, ending and exit
   are handled as any Child's: its exit frees its Slot and its ending counts
