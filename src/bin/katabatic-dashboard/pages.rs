@@ -168,6 +168,26 @@ pub(crate) fn ago(age: Duration) -> String {
     format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
+/// Elapsed time in the Ledger's compact form: seconds show only under ten
+/// minutes, and whole days take over from hours at 48.
+pub(crate) fn compact_duration(seconds: u64) -> String {
+    if seconds < 60 {
+        return format!("{seconds}s");
+    }
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return match seconds % 60 {
+            rest if minutes < 10 && rest > 0 => format!("{minutes}m {rest}s"),
+            _ => format!("{minutes}m"),
+        };
+    }
+    let hours = minutes / 60;
+    if hours < 48 {
+        return format!("{hours}h {}m", minutes % 60);
+    }
+    format!("{}d {}h", hours / 24, hours % 24)
+}
+
 pub fn method_not_allowed() -> Response {
     Response::html(
         405,
@@ -553,4 +573,31 @@ fn held_cause(cause: &serde_json::Value) -> String {
         _ => {}
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_duration_matches_the_issue_examples() {
+        assert_eq!(compact_duration(1200), "20m");
+        assert_eq!(compact_duration(6720), "1h 52m");
+        assert_eq!(compact_duration(45), "45s");
+    }
+
+    #[test]
+    fn compact_duration_edges() {
+        assert_eq!(compact_duration(0), "0s");
+        assert_eq!(compact_duration(59), "59s");
+        assert_eq!(compact_duration(60), "1m");
+        assert_eq!(compact_duration(330), "5m 30s");
+        assert_eq!(compact_duration(300), "5m");
+        assert_eq!(compact_duration(1230), "20m");
+        assert_eq!(compact_duration(3599), "59m");
+        assert_eq!(compact_duration(3600), "1h 0m");
+        assert_eq!(compact_duration(47 * 3600 + 59 * 60 + 59), "47h 59m");
+        assert_eq!(compact_duration(48 * 3600), "2d 0h");
+        assert_eq!(compact_duration(50 * 3600), "2d 2h");
+    }
 }

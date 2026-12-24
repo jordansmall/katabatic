@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::events;
 use crate::logs;
-use crate::pages::{ago, escape};
+use crate::pages::{compact_duration, escape};
 use crate::query::{Offset, Query, local};
 use crate::status::{Child, Leftover, Project, Slot, Status};
 use katabatic::events::parse_rfc3339;
@@ -138,15 +138,27 @@ fn card(
     offset: Option<Offset>,
 ) -> String {
     let project = slot.project.as_deref().unwrap_or("");
+    let (issue, kind) = held(status, slot);
+    let issue = issue.map_or_else(
+        || "claiming".to_string(),
+        |issue| format!("#{}", escape(issue)),
+    );
+    let kind = kind.map_or_else(String::new, |kind| format!(" <em>{}</em>", escape(kind)));
     let waiting = live_child(status, slot)
         .and_then(|child| child.waiting.as_ref())
         .map_or_else(String::new, |waiting| {
-            format!(" {}", waiting_note(waiting.reset.as_deref(), offset))
+            format!(
+                " <span class=\"note\">{}</span>",
+                waiting_note(waiting.reset.as_deref(), offset)
+            )
         });
     // A start in the future (a clock set back) is as recent as one can be.
     let since = started.map_or_else(String::new, |started| {
         let age = now.duration_since(started).unwrap_or(Duration::ZERO);
-        format!(" started {}", ago(age))
+        format!(
+            " <span class=\"since\">{}</span>",
+            compact_duration(age.as_secs())
+        )
     });
     let peek = matched
         .and_then(|matched| matched.child_log.as_deref())
@@ -154,18 +166,16 @@ fn card(
         .map_or_else(String::new, |lines| {
             format!("\n<pre class=\"peek\">{}</pre>", escape(&lines))
         });
-    format!(
-        "<li data-colour=\"{}\">{} {}{}{}{}</li>\n",
-        palette_slot(project),
-        linked(
-            format!("{} {}", escape(project), work(status, slot, " ")),
-            matched,
-            query
-        ),
+    let inner = format!(
+        "<span class=\"run-line\"><i class=\"dot\"></i><b>{}</b> <span class=\"issue\">{issue}</span>{kind} \
+         <span class=\"chip\">{}</span>{waiting}{since}</span>{peek}",
+        escape(project),
         escape(&slot.state),
-        waiting,
-        since,
-        peek
+    );
+    format!(
+        "<li data-colour=\"{}\">{}</li>\n",
+        palette_slot(project),
+        linked(inner, matched, query)
     )
 }
 
