@@ -231,7 +231,7 @@ fn outcome_cell(child: &events::Child, has_pull_request: bool) -> String {
 }
 
 /// The event's own word: the outcome, else the reason it gave.
-fn outcome_text(child: &events::Child) -> &str {
+pub(crate) fn outcome_text(child: &events::Child) -> &str {
     child
         .outcome
         .as_deref()
@@ -282,7 +282,7 @@ fn time(child: &events::Child, offset: Option<Offset>) -> String {
 }
 
 /// Seconds from start to end; none when either is missing or the end is before the start.
-fn duration(child: &events::Child) -> Option<u64> {
+pub(crate) fn duration(child: &events::Child) -> Option<u64> {
     let started = parse_rfc3339(child.started.as_deref()?)?;
     let ended = parse_rfc3339(child.ended_at.as_deref()?)?;
     ended.duration_since(started).ok().map(|run| run.as_secs())
@@ -331,14 +331,14 @@ fn heading(day: Option<u64>, today: u64, at: Option<&str>) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Tone {
+pub(crate) enum Tone {
     Success,
     Neutral,
     Failure,
 }
 
 impl Tone {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Tone::Success => "success",
             Tone::Neutral => "neutral",
@@ -372,7 +372,7 @@ impl<'a> Filter<'a> {
 
 /// Success is a completed Child or a landed recovery. The reasons the program gives when it
 /// found nothing to run are neutral; anything else, including no word at all, is a failure.
-fn tone(child: &events::Child) -> Tone {
+pub(crate) fn tone(child: &events::Child) -> Tone {
     if child.outcome.as_deref() == Some("complete") || child.recover.as_deref() == Some("landed") {
         Tone::Success
     } else if matches!(

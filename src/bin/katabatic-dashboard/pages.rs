@@ -78,7 +78,15 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
     let removal_days = status
         .as_deref()
         .and_then(|status| status.katabatic.removal_days());
-    let body = events::render_child(state_root, project, child, started, removal_days)?;
+    let body = events::render_child(
+        state_root,
+        project,
+        child,
+        started,
+        removal_days,
+        Offset::from_query(query),
+        SystemTime::now(),
+    )?;
     Some(Response::html(
         200,
         page_with(status.as_deref(), path, query, "Child", None, &body),
@@ -740,6 +748,8 @@ article.project { padding: 0.75rem 1rem; background: var(--surface);
   border: 1px solid var(--hairline); border-left: 0.3rem solid var(--project); }
 article.project h2 { margin: 0 0 0.5rem; font-size: 1rem; }
 article.project .facts { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+section[aria-label=\"Child\"] [data-tone=\"success\"] { color: var(--success); }
+section[aria-label=\"Child\"] [data-tone=\"neutral\"] { color: var(--muted); }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text-align: left;
   vertical-align: top; }

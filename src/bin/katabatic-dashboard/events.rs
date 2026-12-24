@@ -5,13 +5,16 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::parse_rfc3339;
 use serde_json::Value;
 
+use crate::history;
+use crate::ledger::palette_slot;
 use crate::logs;
-use crate::pages::escape;
+use crate::pages::{compact_duration, escape};
+use crate::query::{Offset, local};
 
 /// How many of the most recent lines the page shows.
 const LIMIT: usize = 200;
@@ -201,6 +204,8 @@ pub(crate) struct Child {
     pub(crate) recover: Option<String>,
     pub(crate) reason: Option<String>,
     pub(crate) note: Option<String>,
+    /// The `why` of its `child-ended`: the settled record's note text.
+    pub(crate) why: Option<String>,
     /// The `settleReason` of its `child-ended`, when it carried one.
     pub(crate) settle_reason: Option<String>,
     pub(crate) issue: Option<String>,
@@ -292,6 +297,7 @@ fn children_of(events: Vec<Fields>) -> Vec<Child> {
             child.recover = event.get("recover").map(plain);
             child.reason = event.get("reason").map(plain);
             child.note = event.get("note").map(plain);
+            child.why = event.get("why").map(plain);
             child.settle_reason = event.get("settleReason").map(plain);
             child.pr_url = text(&event, "prUrl").map(str::to_string);
         }
@@ -452,14 +458,53 @@ pub fn render_child(
     child: &str,
     started: &str,
     removal_days: Option<u64>,
+    offset: Option<Offset>,
+    now: SystemTime,
 ) -> Option<String> {
     let all = children(state_root);
     let facts = find(&all, project, child, started)?;
-    let outcome = match (&facts.outcome, facts.ended) {
-        (Some(outcome), _) => escape(outcome),
-        (None, true) => "none recorded".into(),
-        (None, false) => "none yet: this Child is still running".into(),
+    let outcome = if facts.ended {
+        format!(
+            "<dd data-outcome data-tone=\"{}\">{}</dd>",
+            history::tone(facts).name(),
+            escape(history::outcome_text(facts))
+        )
+    } else {
+        "<dd data-outcome>none yet: this Child is still running</dd>".into()
     };
+    let instant = |at: &Option<String>| match at.as_deref() {
+        Some(at) if parse_rfc3339(at).is_some() => {
+            // Slicing out date and HH:MM drops the `Z`, which shifted text would falsely carry.
+            let shown = local(at, offset);
+            format!(
+                "<time datetime=\"{}\">{} {}</time>",
+                escape(at),
+                &shown[..10],
+                &shown[11..16]
+            )
+        }
+        Some(at) => escape(at),
+        None => "unknown".into(),
+    };
+    let duration = if facts.ended {
+        history::duration(facts).map_or("unknown".into(), compact_duration)
+    } else {
+        // A start in the future (a clock set back) is as recent as one can be.
+        let since = facts
+            .started
+            .as_deref()
+            .and_then(parse_rfc3339)
+            .and_then(|start| {
+                let epoch = start.duration_since(UNIX_EPOCH).ok()?.as_secs();
+                let age = now.duration_since(start).unwrap_or(Duration::ZERO);
+                Some(format!(
+                    ", <span class=\"since\" data-since=\"{epoch}\">{}</span>",
+                    compact_duration(age.as_secs())
+                ))
+            });
+        format!("still running{}", since.unwrap_or_default())
+    };
+    let slot = palette_slot(project);
     let pull_request = facts
         .pr_url
         .as_deref()
@@ -490,15 +535,25 @@ pub fn render_child(
         links.join("<br>")
     };
     Some(format!(
-        "<h1>Child {} of {}, started {}</h1>\n<dl>\n<dt>Outcome</dt><dd>{outcome}</dd>\n\
-         <dt>Note</dt><dd>{}</dd>\n<dt>Issue</dt><dd>{}</dd>\n\
+        "<h1>Child {} of {}, started {}</h1>\n<section aria-label=\"Child\" data-colour=\"{slot}\">\n\
+         <dl>\n<dt>Project</dt><dd><span data-colour=\"{slot}\"></span>{}</dd>\n\
+         <dt>Kind</dt><dd>{}</dd>\n<dt>Issue</dt><dd>{}</dd>\n<dt>Slot</dt><dd>{}</dd>\n\
+         <dt>Outcome</dt>{outcome}\n<dt>Note</dt><dd>{}</dd>\n<dt>Why</dt><dd>{}</dd>\n\
+         <dt>Started</dt><dd>{}</dd>\n<dt>Ended</dt><dd>{}</dd>\n\
+         <dt>Duration</dt><dd>{duration}</dd>\n\
          <dt>Pull request</dt><dd>{pull_request}</dd>\n<dt>Child log</dt><dd>{}</dd>\n\
-         <dt>Pass logs</dt><dd>{passes}</dd>\n</dl>",
+         <dt>Pass logs</dt><dd>{passes}</dd>\n</dl>\n</section>",
         escape(child),
         escape(project),
         escape(started),
-        shown(&facts.note),
+        escape(project),
+        shown(&facts.kind),
         shown(&facts.issue),
+        shown(&facts.slot),
+        shown(&facts.note),
+        shown(&facts.why),
+        instant(&facts.started),
+        instant(&facts.ended_at),
         facts
             .child_log
             .as_deref()
