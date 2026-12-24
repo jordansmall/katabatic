@@ -3467,8 +3467,18 @@ happened after a crash.
   Rows sit under day headings (Today, Yesterday, then the weekday with day and
   month) by their `at` at the `tz` offset, or UTC days without it. Each row
   shows its clock time, with the full `at` on hover, the Project's dot and name
-  in its colour (`host` for an event without a Project), the event's kind, its
-  Slot and its Child. Every other field the event carries is listed, escaped,
+  in its colour (`host` for an event without a Project), one sentence for the
+  event, such as `Child 4 (#212) ended: complete`, and its Slot. The sentence
+  names the Child by its number, linked as below, and the issue as `#N` when
+  the event has one. An event of a kind this Dashboard does not know, as from a
+  newer Katabatic, reads as its kind, then `for` its Child (linked as below) and
+  issue when it has them, then its `why` when it has one, such as
+  `sleeping-on-it for Child 7 (#212): why`; an event with no kind reads as
+  `(no kind)`. A `child-ended` sentence takes History's tone (success, neutral
+  or failure, by History's rule). The pull request of a `child-ended` or
+  `pr-merged` sentence is a link only for an `http` or `https` URL, and plain
+  text otherwise. Every field the event carries except `schema`, `at`,
+  `project` and `slot`, including its `event` and `child`, is listed, escaped,
   in a disclosure on the row. A line that is not JSON, carries another marker
   or is not valid UTF-8, and a day file that cannot be read, is shown raw with
   why beside the dated events of its file (under the file's UTC day when it has
