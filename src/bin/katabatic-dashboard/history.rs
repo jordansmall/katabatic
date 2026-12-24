@@ -44,10 +44,7 @@ pub fn render(
 ) -> String {
     let today = day_number(now, offset);
     let longest = history.children.iter().filter_map(duration).max();
-    let mut body = format!(
-        "<p><a href=\"/events\">All events</a></p>\n{}",
-        filters(history, filter, query)
-    );
+    let mut body = filters(history, filter, query);
     for path in &history.unreadable {
         body.push_str(&format!("<p>Could not read {}.</p>\n", escape(path)));
     }
@@ -94,7 +91,8 @@ pub fn render(
     format!("<section aria-label=\"History\">\n{body}</section>")
 }
 
-/// Links that set or drop one filter and keep every other parameter of the page.
+/// The heading row: the Events link, then links that set or drop one filter and keep every
+/// other parameter of the page.
 fn filters(history: &events::History, filter: &Filter, query: &Query) -> String {
     let link = |label: &str, name: &str, value: Option<&str>, active: bool| {
         let href = format!("/{}", query.with(name, value));
@@ -105,12 +103,10 @@ fn filters(history: &events::History, filter: &Filter, query: &Query) -> String 
             escape(label)
         )
     };
-    let mut links = vec![link(
-        "All projects",
-        "project",
-        None,
-        filter.project.is_none(),
-    )];
+    let mut links = vec![
+        "<a href=\"/events\">All events</a>".to_string(),
+        link("All", "project", None, filter.project.is_none()),
+    ];
     // A name that is not plain would have to be percent-encoded, which the query never undoes.
     links.extend(
         history
@@ -123,7 +119,7 @@ fn filters(history: &events::History, filter: &Filter, query: &Query) -> String 
             }),
     );
     let failed = (!filter.failed).then_some("1");
-    links.push(link("Failures only", "failed", failed, filter.failed));
+    links.push(link("failures only", "failed", failed, filter.failed));
     format!("<p>{}</p>\n", links.join(" "))
 }
 
