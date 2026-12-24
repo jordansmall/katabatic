@@ -3254,6 +3254,8 @@ happened after a crash.
   one word for its state, the first that holds of
   `disabled`, `asleep`, `Held`, `Backing off`, `probe failing` (its latest
   probe failed), `running N`, `has Demand` (a count above zero) and `idle`.
+  A Project whose name is plain is a link to its card, `/projects#<name>`,
+  keeping `look`, `theme` and `tz`; a name that is not plain is not linked.
   The query parameter
   `open=<project>/<child>/<started at>`, the drill-in's key and compared the
   same way, as received, opens that Child in place, in its Running card or, once
@@ -3463,7 +3465,11 @@ happened after a crash.
   name), Backing off, probe, sweep, Demand per kind, `running N of Cap M ·
   Weight W` (`running N, no Cap · Weight W` without a Cap), External blockers,
   held on route, Children of an older build, and the Pin (its first 12
-  characters, the full value on hover) with the spindrift version. The time
+  characters, the full value on hover) with the spindrift version. A card
+  whose name is plain, a disabled one too, has it as its anchor
+  (`id="<name>"`) and ends with two links, History to `/?project=<name>` and
+  Events to `/events?project=<name>`, each keeping only `look`, `theme` and
+  `tz`; a name that is not plain gets neither the anchor nor the links. The time
   Demand was asked, the sweep ended, the next Trial Child is due and a Foreign
   claim was stamped show as a clock time at the `tz` offset, naming the day
   when more than a day away, with the full time on hover. When the status file
