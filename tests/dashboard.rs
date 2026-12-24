@@ -833,6 +833,28 @@ fn a_peek_is_pinned_to_its_newest_line_when_lines_wrap() {
 }
 
 #[test]
+fn running_cards_are_laid_out_so_their_width_does_not_follow_their_content() {
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
+    let rule_of = |selector: &str| {
+        let start = style.find(selector).unwrap();
+        &style[start..start + style[start..].find('}').unwrap()]
+    };
+    let list = rule_of("section[aria-label=\"Running\"] > ul {");
+    assert!(list.contains("display: grid"), "{list}");
+    assert!(
+        list.contains("grid-template-columns: minmax(0, 1fr)"),
+        "{list}"
+    );
+}
+
+#[test]
 fn only_the_ledger_marks_its_body_so_only_its_links_lose_their_underline() {
     let document = status_document(
         1,
