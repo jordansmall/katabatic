@@ -325,6 +325,36 @@ macro_rules! catppuccin_mocha {
     };
 }
 
+// Gruvbox publishes seven accent hues; Project 2 borrows its bright purple (faded in light) for
+// pink and Project 4 takes the neutral purple for violet. Bases step bg1/bg0 (light) and bg0/bg1
+// (dark); soft is bg0_s. Light's muted takes fg2 rather than Dark's fg3, a step more contrast on
+// a light base.
+macro_rules! gruvbox_light {
+    () => {
+        "\
+  --bg: #ebdbb2; --surface: #fbf1c7; --text: #3c3836; --muted: #504945; --hairline: #d5c4a1;
+  --faint: #928374; --dash: #bdae93; --soft: #f2e5bc;
+  --warning: #b57614; --failure: #9d0006; --success: #79740e;
+  --project-0: #076678; --project-1: #79740e; --project-2: #8f3f71; --project-3: #b57614;
+  --project-4: #b16286; --project-5: #427b58; --project-6: #af3a03; --project-7: #9d0006;
+  --shadow: #3c38361a;
+"
+    };
+}
+
+macro_rules! gruvbox_dark {
+    () => {
+        "\
+  --bg: #282828; --surface: #3c3836; --text: #ebdbb2; --muted: #bdae93; --hairline: #504945;
+  --faint: #928374; --dash: #665c54; --soft: #32302f;
+  --warning: #fabd2f; --failure: #fb4934; --success: #b8bb26;
+  --project-0: #83a598; --project-1: #b8bb26; --project-2: #d3869b; --project-3: #fabd2f;
+  --project-4: #b16286; --project-5: #8ec07c; --project-6: #fe8019; --project-7: #fb4934;
+  --shadow: #00000066;
+"
+    };
+}
+
 /// A look's three rules: a light base, dark under the system setting unless light is pinned,
 /// and dark when pinned. Order against the neutral rules does not matter: wherever the light
 /// base only ties a neutral dark rule, the look's own dark rule also matches and outranks both.
@@ -371,6 +401,7 @@ const STYLE: &str = concat!(
     look_rules!("catppuccin-frappe", catppuccin_latte!(), catppuccin_frappe!()),
     look_rules!("catppuccin-macchiato", catppuccin_latte!(), catppuccin_macchiato!()),
     look_rules!("catppuccin-mocha", catppuccin_latte!(), catppuccin_mocha!()),
+    look_rules!("gruvbox", gruvbox_light!(), gruvbox_dark!()),
     "\
 [data-colour=\"0\"] { --project: var(--project-0); }
 [data-colour=\"1\"] { --project: var(--project-1); }
@@ -898,6 +929,8 @@ mod tests {
             ("catppuccin frappe", catppuccin_frappe!()),
             ("catppuccin macchiato", catppuccin_macchiato!()),
             ("catppuccin mocha", catppuccin_mocha!()),
+            ("gruvbox light", gruvbox_light!()),
+            ("gruvbox dark", gruvbox_dark!()),
         ];
         for (name, values) in variants {
             for token in TOKENS {
@@ -936,6 +969,12 @@ mod tests {
         let mocha = [
             "#89b4fa", "#a6e3a1", "#f5c2e7", "#f9e2af", "#cba6f7", "#94e2d5", "#fab387", "#f38ba8",
         ];
+        let gruvbox_light = [
+            "#076678", "#79740e", "#8f3f71", "#b57614", "#b16286", "#427b58", "#af3a03", "#9d0006",
+        ];
+        let gruvbox_dark = [
+            "#83a598", "#b8bb26", "#d3869b", "#fabd2f", "#b16286", "#8ec07c", "#fe8019", "#fb4934",
+        ];
         let palette_of = |values: &str| {
             (0..8)
                 .map(|n| {
@@ -954,9 +993,11 @@ mod tests {
         assert_eq!(palette_of(catppuccin_frappe!()), frappe);
         assert_eq!(palette_of(catppuccin_macchiato!()), macchiato);
         assert_eq!(palette_of(catppuccin_mocha!()), mocha);
+        assert_eq!(palette_of(gruvbox_light!()), gruvbox_light);
+        assert_eq!(palette_of(gruvbox_dark!()), gruvbox_dark);
         assert_eq!(
             STYLE.matches("--project-0:").count(),
-            15,
+            18,
             "a palette outside the looks"
         );
     }
