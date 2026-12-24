@@ -19,6 +19,8 @@ pub struct Description {
     pub host_settings: HostSettings,
     /// Where the Dashboard listens unless told otherwise, as written: not yet a parsed address.
     pub dashboard_listen_address: String,
+    /// The Dashboard look it opens in, as written: the Dashboard owns the list of looks and checks the name.
+    pub dashboard_look: Option<String>,
     pub spindrift_version: String,
     /// The program this description was built beside, not the result's wrapper.
     pub katabatic: PathBuf,
@@ -284,6 +286,7 @@ struct RawHost {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawDashboard {
     listen_address: String,
+    look: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -464,6 +467,7 @@ pub fn parse(path: &Path, bytes: &[u8]) -> Result<Description, Error> {
         pool_size: raw.host.pool.size,
         host_settings: raw.host.host_settings(),
         dashboard_listen_address: raw.host.dashboard.listen_address,
+        dashboard_look: raw.host.dashboard.look,
         runtime: raw.host.runtime,
         spindrift_version: raw.spindrift_version,
         katabatic: raw.katabatic,
