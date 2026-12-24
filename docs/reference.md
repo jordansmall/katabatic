@@ -890,10 +890,13 @@ any, holds the starting turn.
 - In the Project being filled, the next Child is recover when recover Demand
   remains and no recover Child of the Project is running, otherwise research
   when research Demand remains and no research Child of the Project is running,
-  otherwise work when work Demand remains, otherwise none. Recover and research
-  thus each run one Child at a time per Project: a Project with only research
-  Demand uses one Slot however deep its queue, and recover Demand is never
-  served by more than one Child at a time. A recover Child takes the starting
+  otherwise work when work Demand remains, otherwise research again when
+  research Demand remains, otherwise none. Research thus keeps its head start,
+  so a long work queue never starves it, and further research Children take
+  only the Slots work's Demand does not need: a Project with only research
+  Demand runs as many research Children as that Demand, its Cap and the free
+  Slots allow. Recover Demand is never served by more than one Child at a time
+  per Project. A recover Child takes the starting
   turn like any other and counts as a running Child for the Pool and for its
   Project's share. There is no setting for the split between kinds, nor one
   that turns recover on or off: recover Demand only arrives in readings, and a
@@ -1598,11 +1601,13 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   start without a Handoff), with a fresh id, and a fresh Slot when another
   leftover holds its own, since a dead Katabatic's ids and Slots can repeat.
 - A handed Child counts against the Pool and its Project's share from the
-  start, and a handed recover or research Child keeps a second of its kind
-  from starting for its Project. Its later claim, ending and exit are handled
-  as any Child's: its exit frees its Slot and its ending counts towards its
-  Project's failures. A leftover's end is told as a Child stopped on request
-  with no outcome, which counts neither way.
+  start. A handed recover Child keeps a second recover Child from starting for
+  its Project. A handed research Child counts like any running research Child:
+  it gives work the Project's next start while work Demand remains, and further
+  research Children start once it does not. Its later claim, ending and exit
+  are handled as any Child's: its exit frees its Slot and its ending counts
+  towards its Project's failures. A leftover's end is told as a Child stopped
+  on request with no outcome, which counts neither way.
 - A handed Child that has not claimed counts as started and unclaimed against
   remaining Demand, but it does not hold the starting turn, and no turn timer
   is set for it. New Children get ids past the highest handed one.
