@@ -1400,6 +1400,31 @@ fn an_idle_projects_probe_interval_in_the_status_grows_from_the_base() {
 }
 
 #[test]
+fn an_idle_projects_probe_interval_grows_past_the_hosts_ceiling_up_to_its_own_and_no_further() {
+    let mut run = Build {
+        host_idle_ceiling: Some(2),
+        declared: vec![("demo", "probeIdleCeiling", json!(3))],
+        ..Build::default()
+    }
+    .start("idle-own-ceiling");
+
+    let at_own = run.wait_for_status("demo's interval at its own ceiling", |s| {
+        s["projects"][0]["probeIntervalSeconds"] == 3
+    });
+    assert_eq!(at_own["projects"][0]["name"], "demo", "{at_own}");
+    // Doubling 2 would give 4: a probe read at the ceiling must not grow it past 3.
+    // The core sets no next probe until a reading lands, so a second start from
+    // here proves the first one's reading was taken.
+    let log = run.wait_for("a probe", |log| count(log, "start demand") >= 1);
+    let probes = count(&log, "start demand");
+    run.wait_for("a probe read at the ceiling", |log| {
+        count(log, "start demand") > probes + 1
+    });
+    let after = run.status().unwrap();
+    assert_eq!(after["projects"][0]["probeIntervalSeconds"], 3, "{after}");
+}
+
+#[test]
 fn a_child_that_hangs_before_its_claim_loses_the_turn_and_the_next_child_starts() {
     let bound = Duration::from_secs(1);
     let mut run = Build {
@@ -4317,6 +4342,20 @@ fn a_project_declaring_no_weight_or_cap_is_in_the_status_file_with_weight_one_an
     let demo = &status["projects"][0];
     assert_eq!(demo["weight"], 1, "{status}");
     assert!(demo["cap"].is_null(), "{status}");
+}
+
+#[test]
+fn a_project_declaring_a_weight_and_a_cap_is_in_the_status_file_with_them() {
+    let run = Build {
+        declared: vec![("demo", "weight", json!(2)), ("demo", "cap", json!(3))],
+        ..Build::default()
+    }
+    .start("status-declared-weight-cap");
+
+    let status = run.wait_for_status("the Project", |s| s["projects"][0]["name"] == "demo");
+    let demo = &status["projects"][0];
+    assert_eq!(demo["weight"], 2, "{status}");
+    assert_eq!(demo["cap"], 3, "{status}");
 }
 
 #[test]
