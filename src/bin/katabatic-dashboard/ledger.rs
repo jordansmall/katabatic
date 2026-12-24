@@ -581,7 +581,7 @@ pub(crate) fn open_logs(
         String::new()
     };
     format!(
-        "<section aria-label=\"Open Child\">\n{close}{toggle}<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n"
+        "<section aria-label=\"Open Child\">\n<div class=\"tabs\">\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{toggle}{close}</div>\n{body}</section>\n"
     )
 }
 

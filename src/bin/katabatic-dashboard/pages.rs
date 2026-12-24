@@ -807,9 +807,10 @@ th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text
 th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 0.08em;
   text-transform: uppercase; }
 pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
-section[aria-label=\"Open Child\"] .close { float: right; }
-section[aria-label=\"Open Child\"] .view { float: right; margin-right: 0.75rem; }
-section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] { align-items: flex-end;
+section[aria-label=\"Open Child\"] .tabs { display: flex; align-items: baseline; gap: 0.75rem; }
+section[aria-label=\"Open Child\"] .close, section[aria-label=\"Open Child\"] .view {
+  font-size: 0.8125rem; }
+section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] { align-items: flex-end; flex: 1;
   margin-bottom: -1px; }
 section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a { display: block; padding: 0.15rem 0.6rem;
   border: 1px solid var(--hairline); border-radius: 6px 6px 0 0; font-size: 0.8125rem;
@@ -1459,6 +1460,20 @@ mod tests {
         let tab_px = size(tab, "font-size:", "rem") * 16.0;
         assert!(tab_px < body, "tab {tab_px}px vs body {body}px");
     }
+
+    #[test]
+    fn close_and_view_toggle_share_the_tab_row_at_tab_size() {
+        let row = rule_at("section[aria-label=\"Open Child\"] .tabs {");
+        assert!(row.contains("display: flex"), "{row}");
+        assert!(row.contains("align-items: baseline"), "{row}");
+        let action = rule_at(
+            "section[aria-label=\"Open Child\"] .close, section[aria-label=\"Open Child\"] .view {",
+        );
+        assert!(action.contains("font-size: 0.8125rem"), "{action}");
+        assert!(!action.contains("float"), "{action}");
+        assert!(!action.contains("padding-bottom"), "{action}");
+    }
+
     #[test]
     fn selected_log_tab_joins_the_panel() {
         let tab = rule_at("section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a {");
