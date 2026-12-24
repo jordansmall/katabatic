@@ -661,6 +661,7 @@ section[aria-label=\"Headline\"] p { margin: 0 0 1.1rem; font-size: 2.75rem; fon
   letter-spacing: -0.03em; line-height: 1.1; }
 section { margin-bottom: 2.5rem; }
 section[aria-label=\"Running\"]::before, section[aria-label=\"History\"]::before,
+section[aria-label=\"Events\"]::before,
 section[aria-label=\"Last 24 hours\"]::before {
   content: attr(aria-label); display: block; margin-bottom: 1rem; padding-bottom: 0.5rem;
   border-bottom: 1px solid var(--hairline); color: var(--muted); font-size: 0.75rem;
@@ -758,6 +759,19 @@ article.project h2 { margin: 0 0 0.5rem; font-size: 1rem; }
 article.project .facts { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 section[aria-label=\"Child\"] [data-tone=\"success\"] { color: var(--success); }
 section[aria-label=\"Child\"] [data-tone=\"neutral\"] { color: var(--muted); }
+section[aria-label=\"Events\"] > ul { display: block; }
+section[aria-label=\"Events\"] > ul > li { border-bottom: 1px solid var(--hairline);
+  color: var(--text); }
+section[aria-label=\"Events\"] li > div { display: grid; align-items: center; column-gap: 0.75rem;
+  grid-template-columns: 3.4rem 8.5rem 1fr 4.5rem 6rem; padding: 0.5rem 0; }
+section[aria-label=\"Events\"] li > div > * { min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+section[aria-label=\"Events\"] li > div > span[data-project] { color: var(--project); }
+section[aria-label=\"Events\"] time { color: var(--faint); font-variant-numeric: tabular-nums; }
+section[aria-label=\"Events\"] details { padding: 0 0 0.5rem 4.15rem; color: var(--muted);
+  font-size: 0.875rem; }
+section[aria-label=\"Events\"] details p { margin: 0.25rem 0 0; overflow-wrap: anywhere; }
+section[aria-label=\"Events\"] li.raw { padding: 0.5rem 0; color: var(--muted); }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text-align: left;
   vertical-align: top; }

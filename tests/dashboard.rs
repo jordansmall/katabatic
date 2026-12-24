@@ -1950,8 +1950,8 @@ fn events_page_of(root: &PathBuf) -> String {
     body_of(&response).to_string()
 }
 
-const EVENT_ROW: &str = "<tr class=\"event\">";
-const RAW_ROW: &str = "<tr class=\"raw\">";
+const EVENT_ROW: &str = "<li class=\"event\"";
+const RAW_ROW: &str = "<li class=\"raw\">";
 
 fn event_lines_of(dir: &str) -> Vec<(String, String)> {
     let mut files = Vec::new();
@@ -2042,12 +2042,10 @@ fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
         .split(EVENT_ROW)
         .find(|row| row.contains(">sleeping-on-it<"))
         .unwrap();
-    let row = row.split("</tr>").next().unwrap();
+    let row = row.split("</li>").next().unwrap();
     for cell in [
-        "<td>2026-01-03T01:00:01Z</td>",
-        "<td>demo</td>",
-        "<td>1</td>",
-        "<td><a href=\"/child/demo/7/2026-01-03T01:00:00Z\">7</a></td>",
+        "<span>Slot 1</span>",
+        "<span>Child <a href=\"/child/demo/7/2026-01-03T01:00:00Z\">7</a></span>",
     ] {
         assert!(row.contains(cell), "{cell}: {row}");
     }
@@ -2066,6 +2064,96 @@ fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
         "{first}"
     );
     assert!(first.contains("kind: work"), "{first}");
+}
+
+#[test]
+fn an_event_shows_its_project_by_name_in_its_colour_and_a_hostless_one_says_host() {
+    let page = events_page_for(&[(
+        "2026-01-03.jsonl".into(),
+        concat!(
+            r#"{"schema":1,"at":"2026-01-03T01:00:03Z","event":"sweep-failed","project":"demo"}"#,
+            "\n",
+            r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"config-reloaded"}"#,
+            "\n",
+            r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"probe-failed","project":"demo"}"#,
+            "\n",
+        )
+        .into(),
+    )]);
+    let rows: Vec<&str> = section_html(&page, "Events").lines().collect();
+    let row = |kind: &str| *rows.iter().find(|row| row.contains(kind)).unwrap();
+    let colours = colours_of(&page, "Events");
+    assert_eq!(colours.len(), 3, "{page}");
+    assert!(colours[0].is_some(), "{page}");
+    assert_eq!(colours[0], colours[2], "{page}");
+    assert_eq!(colours[1], None, "{page}");
+    let dot = format!(
+        "<span data-colour=\"{}\"></span>demo",
+        colours[0].as_ref().unwrap()
+    );
+    assert!(row("sweep-failed").contains(&dot), "{page}");
+    assert!(
+        row("config-reloaded").contains("<span>host</span>"),
+        "{page}"
+    );
+    assert!(!row("config-reloaded").contains("data-colour"), "{page}");
+}
+
+#[test]
+fn an_event_row_shows_the_clock_time_with_the_full_at_on_hover() {
+    let page = events_page_for(&[(
+        "2026-01-03.jsonl".into(),
+        concat!(
+            r#"{"schema":1,"at":"2026-01-03T13:45:09Z","event":"one"}"#,
+            "\n",
+            r#"{"schema":1,"at":"yesterday <b>","event":"two"}"#,
+            "\n",
+            r#"{"schema":1,"event":"three"}"#,
+            "\n",
+        )
+        .into(),
+    )]);
+    let section = section_html(&page, "Events");
+    assert!(
+        section.contains(
+            "<time datetime=\"2026-01-03T13:45:09Z\" title=\"2026-01-03T13:45:09Z\">13:45</time>"
+        ),
+        "{section}"
+    );
+    assert!(
+        section.contains("<time title=\"yesterday &lt;b&gt;\">yesterday &lt;b&gt;</time>"),
+        "{section}"
+    );
+    assert!(section.contains("<time>unknown</time>"), "{section}");
+}
+
+#[test]
+fn every_other_field_sits_in_the_rows_disclosure_escaped_keys_too() {
+    let page = events_page_for(&[(
+        "2026-01-03.jsonl".into(),
+        concat!(
+            r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"bare","project":"demo"}"#,
+            "\n",
+            r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"full","project":"demo","slot":1,"child":7,"<i>key</i>":"a & b","n":3}"#,
+            "\n",
+        )
+        .into(),
+    )]);
+    let section = section_html(&page, "Events");
+    let full = section.lines().find(|row| row.contains(">full<")).unwrap();
+    let disclosure = full.split("<details>").nth(1).unwrap();
+    assert!(
+        disclosure.contains("&lt;i&gt;key&lt;/i&gt;: a &amp; b"),
+        "{full}"
+    );
+    assert!(disclosure.contains("n: 3"), "{full}");
+    assert!(
+        !disclosure.contains("project") && !disclosure.contains("slot"),
+        "{full}"
+    );
+    assert!(!section.contains("<i>key"), "{section}");
+    let bare = section.lines().find(|row| row.contains(">bare<")).unwrap();
+    assert!(!bare.contains("<details>"), "{bare}");
 }
 
 #[test]
@@ -3191,7 +3279,7 @@ fn a_row_of_a_child_that_never_started_is_not_linked() {
     let response = drill_in_page(&fixture_events_text(), "/events");
     let body = body_of(&response);
     assert!(
-        body.contains("<td>child-not-started</td><td>demo</td><td>2</td><td>8</td>"),
+        body.contains("<span>child-not-started</span> <span>Slot 2</span> <span>Child 8</span>"),
         "{body}"
     );
     assert!(!body.contains("/child/demo/8/"), "{body}");
@@ -3212,7 +3300,7 @@ fn a_row_links_to_the_latest_start_of_its_child_id_at_or_before_it() {
     let body = body_of(&drill_in_page(lines, "/events")).to_string();
     let row = |at: &str| {
         body.lines()
-            .find(|line| line.contains(&format!("<td>{at}</td>")))
+            .find(|line| line.contains(&format!("<time datetime=\"{at}\"")))
             .unwrap()
             .to_string()
     };
@@ -3231,7 +3319,7 @@ fn a_child_not_started_row_is_not_linked_to_an_earlier_runs_child_of_the_same_id
     let body = body_of(&drill_in_page(lines, "/events")).to_string();
     let row = body
         .lines()
-        .find(|line| line.contains("<td>child-not-started</td>"))
+        .find(|line| line.contains("<span>child-not-started</span>"))
         .unwrap();
     assert!(!row.contains("/child/"), "{row}");
 }
@@ -3249,7 +3337,7 @@ fn a_leftover_row_links_to_the_start_that_wrote_its_child_log() {
     let body = body_of(&drill_in_page(lines, "/events")).to_string();
     let row = body
         .lines()
-        .find(|line| line.contains("<td>leftover-child-ended</td>"))
+        .find(|line| line.contains("<span>leftover-child-ended</span>"))
         .unwrap();
     assert!(row.contains("/child/demo/3/2026-01-02T03:00:00Z"), "{row}");
 }
@@ -3265,7 +3353,7 @@ fn a_leftover_row_without_a_child_log_is_not_linked() {
     let body = body_of(&drill_in_page(lines, "/events")).to_string();
     let row = body
         .lines()
-        .find(|line| line.contains("<td>leftover-child-gone</td>"))
+        .find(|line| line.contains("<span>leftover-child-gone</span>"))
         .unwrap();
     assert!(!row.contains("/child/"), "{row}");
 }
