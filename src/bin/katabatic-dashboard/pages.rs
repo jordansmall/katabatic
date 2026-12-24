@@ -201,7 +201,7 @@ macro_rules! dark_tokens {
     () => {
         "\
     --bg: #14181d; --surface: #1c2229; --text: #e4e8ee; --muted: #8b96a5; --hairline: #2d3641;
-    --faint: #5f6a79; --dash: #38424e;
+    --faint: #5f6a79; --dash: #38424e; --soft: #232a32;
     --warning: #e0a050; --failure: #ef7b6c; --success: #5fc08a;
     --project-0: #6aa3e8; --project-1: #4cc2b1; --project-2: #a493ea; --project-3: #e384bd;
     --project-4: #e49c55; --project-5: #86c75a; --project-6: #55b9dc; --project-7: #dd857b;
@@ -217,7 +217,7 @@ const STYLE: &str = concat!(
 :root {
   color-scheme: light dark;
   --bg: #f6f7f9; --surface: #ffffff; --text: #1d232b; --muted: #6b7684; --hairline: #dde1e7;
-  --faint: #98a1ad; --dash: #c9ced6;
+  --faint: #98a1ad; --dash: #c9ced6; --soft: #eef0f3;
   --warning: #a8620a; --failure: #c0392b; --success: #2a7d4f;
   --project-0: #3b78c4; --project-1: #2f9e8f; --project-2: #7a62c9; --project-3: #c2569a;
   --project-4: #c0762a; --project-5: #5a9a2e; --project-6: #2a93b8; --project-7: #b5534a;
@@ -290,14 +290,20 @@ section[aria-label=\"Projects\"] ul { gap: 0.25rem 1.5rem; font-size: 0.84rem; }
 section[aria-label=\"Last 24 hours\"] { display: grid; }
 section[aria-label=\"Last 24 hours\"]::before { grid-area: 1 / 1; line-height: 1rem; }
 section[aria-label=\"Last 24 hours\"] p { grid-area: 1 / 1; justify-self: end; align-self: start;
-  margin: 0; color: var(--muted); font-size: 0.78rem; line-height: 1rem; }
-section[aria-label=\"Last 24 hours\"] ol { display: flex; gap: 2px; height: 6rem; margin: 0;
+  margin: 0 0 0 9rem; text-align: right; color: var(--muted); font-size: 0.78rem;
+  line-height: 1rem; }
+section[aria-label=\"Last 24 hours\"] ol { display: flex; gap: 3px; height: 60px; margin: 0;
   padding: 0; list-style: none; }
 section[aria-label=\"Last 24 hours\"] li { position: relative; display: flex; flex: 1 1 0;
-  flex-direction: column-reverse; min-width: 0; background: var(--surface); }
+  flex-direction: column-reverse; min-width: 0; border-radius: 3px; background: var(--soft); }
 section[aria-label=\"Last 24 hours\"] li[data-no-data] {
-  background: repeating-linear-gradient(135deg, transparent 0 3px, var(--hairline) 3px 4px); }
-section[aria-label=\"Last 24 hours\"] i { display: block; flex: none; background: var(--project); }
+  background: repeating-linear-gradient(135deg, var(--soft) 0 3px, var(--bg) 3px 6px); }
+section[aria-label=\"Last 24 hours\"] i { display: block; flex: none;
+  background: color-mix(in srgb, var(--project) 70%, var(--surface)); }
+/* Rounded by the segments themselves: overflow: hidden on the li would clip the tooltip. */
+section[aria-label=\"Last 24 hours\"] i:first-of-type { border-radius: 0 0 3px 3px; }
+section[aria-label=\"Last 24 hours\"] i:last-of-type { border-radius: 3px 3px 0 0; }
+section[aria-label=\"Last 24 hours\"] i:only-of-type { border-radius: 3px; }
 section[aria-label=\"Last 24 hours\"] div { display: flex; justify-content: space-between;
   margin-top: 0.4rem; color: var(--faint); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
 section[aria-label=\"Last 24 hours\"] li span { display: none; position: absolute; bottom: 100%;
