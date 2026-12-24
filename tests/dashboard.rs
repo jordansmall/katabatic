@@ -5366,3 +5366,177 @@ fn the_open_child_section_has_a_close_link_before_its_logs_that_goes_to_the_bare
         .unwrap_or_else(|| panic!("{section}"));
     assert!(close < section.find("<ul aria-label=\"Logs\">").unwrap());
 }
+
+/// A `complete` child-ended for `issue` of `project` with a web pull request and, if given, a
+/// `settleReason`.
+fn settled_line(at: u64, project: &str, child: u32, issue: u32, reason: Option<&str>) -> String {
+    let reason = reason.map_or_else(String::new, |r| format!(r#","settleReason":"{r}""#));
+    format!(
+        r#"{{"schema":1,"at":"{}","event":"child-ended","project":"{project}","child":{child},"issue":{issue},"outcome":"complete","prUrl":"https://example.test/pull/{issue}"{reason},"childLog":"/logs/{project}-{child}.log","passLogs":[]}}"#,
+        rfc3339_utc(at)
+    )
+}
+
+#[test]
+fn the_history_names_what_became_of_a_pull_request_by_its_settle_reason() {
+    let mut lines = Vec::new();
+    let reasons = [
+        (1, Some("merged")),
+        (2, Some("auto-merge-enqueued")),
+        (3, Some("manual")),
+        (4, Some("merge-blocked")),
+        (5, None),
+        (6, Some("brand-new")),
+        (7, Some("merge-guard-hit")),
+        (8, Some("merge-guard-check-error")),
+        (9, Some("tuning-provenance")),
+    ];
+    for (child, reason) in reasons {
+        lines.push(child_started_line(ago(900), "demo", child, "work"));
+        lines.push(settled_line(
+            ago(800 - u64::from(child)),
+            "demo",
+            child,
+            child,
+            reason,
+        ));
+    }
+    let page = root_page_of_root(&root_with_event_lines(&lines));
+    let history = section_html(&page, "History");
+    let outcome_of = |child: u32| {
+        let row = history
+            .split("<li")
+            .find(|row| row.contains(&format!("/pull/{child}\"")))
+            .unwrap();
+        let start = row.find("<span data-outcome").unwrap();
+        let end = start + row[start..].find("</span>").unwrap() + "</span>".len();
+        row[start..end].to_string()
+    };
+    assert_eq!(
+        outcome_of(1),
+        "<span data-outcome data-settle=\"success\" title=\"merged\">merged</span>"
+    );
+    assert_eq!(
+        outcome_of(2),
+        "<span data-outcome data-settle=\"warning\" title=\"auto-merge-enqueued\">auto-merge queued</span>"
+    );
+    assert_eq!(
+        outcome_of(3),
+        "<span data-outcome data-settle=\"warning\" title=\"manual\">left open</span>"
+    );
+    assert_eq!(
+        outcome_of(4),
+        "<span data-outcome data-settle=\"warning\" title=\"merge-blocked\">left open</span>"
+    );
+    assert_eq!(outcome_of(5), "<span data-outcome>complete</span>");
+    assert_eq!(
+        outcome_of(6),
+        "<span data-outcome title=\"brand-new\">complete</span>"
+    );
+    for (child, reason) in [
+        (7, "merge-guard-hit"),
+        (8, "merge-guard-check-error"),
+        (9, "tuning-provenance"),
+    ] {
+        assert_eq!(
+            outcome_of(child),
+            format!(
+                "<span data-outcome data-settle=\"warning\" title=\"{reason}\">left open</span>"
+            )
+        );
+    }
+}
+
+#[test]
+fn an_outcome_that_is_not_complete_keeps_its_own_word_and_gets_no_settle_title() {
+    let page = root_page_of_root(&root_with_event_lines(&[
+        child_started_line(ago(900), "demo", 1, "work"),
+        format!(
+            r#"{{"schema":1,"at":"{}","event":"child-ended","project":"demo","child":1,"issue":21,"outcome":"failed","prUrl":"https://example.test/pull/21","settleReason":"manual","childLog":"/logs/demo-1.log","passLogs":[]}}"#,
+            rfc3339_utc(ago(800))
+        ),
+    ]));
+    let history = section_html(&page, "History");
+    let row = history
+        .split("<li")
+        .find(|row| row.contains("/pull/21\""))
+        .unwrap();
+    let start = row.find("<span data-outcome").unwrap();
+    let end = start + row[start..].find("</span>").unwrap() + "</span>".len();
+    assert_eq!(&row[start..end], "<span data-outcome>failed</span>");
+}
+
+#[test]
+fn a_late_merge_turns_left_open_and_queued_rows_into_merged_later() {
+    let merged = |at: u64, project: &str, issue: u32| {
+        format!(
+            r#"{{"schema":1,"at":"{}","event":"pr-merged","project":"{project}","issue":"{issue}","late":true}}"#,
+            rfc3339_utc(at)
+        )
+    };
+    let mut lines = Vec::new();
+    let rows = [
+        (1, "demo", 11, "manual"),
+        (2, "demo", 12, "auto-merge-enqueued"),
+        (3, "demo", 13, "merged"),
+        (4, "demo", 14, "manual"),
+        (5, "other", 15, "manual"),
+    ];
+    for (child, project, issue, reason) in rows {
+        lines.push(child_started_line(ago(900), project, child, "work"));
+        lines.push(settled_line(ago(800), project, child, issue, Some(reason)));
+    }
+    lines.push(merged(ago(100), "demo", 11));
+    lines.push(merged(ago(100), "demo", 12));
+    lines.push(merged(ago(100), "demo", 13));
+    // Another Project's issue 14 and another issue of the same Project do not count.
+    lines.push(merged(ago(100), "other", 14));
+    lines.push(merged(ago(100), "demo", 15));
+    let page = root_page_of_root(&root_with_event_lines(&lines));
+    let history = section_html(&page, "History");
+    let outcome_of = |issue: u32| {
+        let row = history
+            .split("<li")
+            .find(|row| row.contains(&format!("/pull/{issue}\"")))
+            .unwrap();
+        let start = row.find("<span data-outcome").unwrap();
+        row[start..start + row[start..].find("</span>").unwrap()].to_string()
+    };
+    let shown = |issue: u32| {
+        let cell = outcome_of(issue);
+        cell[cell.find('>').unwrap() + 1..].to_string()
+    };
+    assert_eq!(shown(11), "merged later");
+    assert!(outcome_of(11).contains("data-settle=\"success\""));
+    assert!(outcome_of(11).contains("title=\"manual\""));
+    assert_eq!(shown(12), "merged later");
+    assert_eq!(shown(13), "merged");
+    assert_eq!(shown(14), "left open");
+    assert_eq!(shown(15), "left open");
+}
+
+#[test]
+fn failures_only_does_not_list_a_pull_request_left_open() {
+    let root = root_with_event_lines(&[
+        child_started_line(ago(900), "demo", 1, "work"),
+        child_started_line(ago(800), "demo", 2, "work"),
+        settled_line(ago(700), "demo", 1, 11, Some("manual")),
+        child_ended_line(ago(600), "demo", 2, 12, "failed"),
+    ]);
+    let page = root_page_of_root_at(&root, "/?failed=1");
+    let rows = pill_texts(&page, "History");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("#12"), "{rows:?}");
+    let all = root_page_of_root(&root);
+    assert!(section_html(&all, "History").contains("data-tone=\"success\""));
+}
+
+#[test]
+fn the_settle_colours_come_after_the_row_tones_so_they_win_the_tie() {
+    let page = root_page_of_root(&root_with_event_lines(&[]));
+    let at = |needle: &str| page.find(needle).unwrap_or_else(|| panic!("{needle}"));
+    let tone = at("[data-tone=\"failure\"] [data-outcome]");
+    let warning = at("[data-outcome][data-settle=\"warning\"] { color: var(--warning); }");
+    assert!(tone < warning);
+    at("[data-outcome][data-settle=\"success\"] { color: var(--success); }");
+}

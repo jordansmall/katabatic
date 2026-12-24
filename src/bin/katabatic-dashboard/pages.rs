@@ -359,6 +359,8 @@ section[aria-label=\"History\"] li > div > a[data-pr]:hover { color: var(--text)
 section[aria-label=\"History\"] [data-tone=\"success\"] [data-outcome] { color: var(--success); }
 section[aria-label=\"History\"] [data-tone=\"neutral\"] [data-outcome] { color: var(--muted); }
 section[aria-label=\"History\"] [data-tone=\"failure\"] [data-outcome] { color: var(--failure); }
+section[aria-label=\"History\"] [data-outcome][data-settle=\"success\"] { color: var(--success); }
+section[aria-label=\"History\"] [data-outcome][data-settle=\"warning\"] { color: var(--warning); }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text-align: left;
   vertical-align: top; }
