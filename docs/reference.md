@@ -3489,7 +3489,25 @@ happened after a crash.
   or is not valid UTF-8, and a day file that cannot be read, is shown raw with
   why beside the dated events of its file (under the file's UTC day when it has
   none); an Events directory that cannot be listed is shown raw with why before
-  every heading.
+  every heading. Routine events are hidden unless the query has `routine=1`
+  (only exactly `1` turns it on): a `box-built` whose result is `passed`, and
+  `demand-changed`, `box-started` and `child-claimed`. A `box-built` that failed
+  or timed out is never routine, nor is a raw row. `project=<name>` keeps only
+  the events of that Project, and `kind=<event name>` keeps only the events
+  whose `event` is that name, compared as received, routine or not. The
+  filters combine, and an empty or unknown value is ignored: a Project neither
+  the status file nor any event names, or a kind no event has. Under `project=`
+  or `kind=` a raw line has no Project or kind to match and is not shown, but a
+  file that cannot be read or listed still is. The 200 lines are counted after
+  filtering: older day files are read until 200 rows are kept or the files run
+  out. A `Filter events` line above the feed links All and each Project (read
+  from the status file and the events; a name that is not plain gets no link),
+  the current kind with a link to clear it, and show routine or hide routine.
+  Each row's kind, in its disclosure, links to its own `kind=` filter. Every
+  link keeps the page's other parameters (`look`, `theme`, `tz` and the other
+  filters) and works without the script. When nothing matches, the page says
+  `No events match.` with a link that clears the filters, keeping `look`, `theme`
+  and `tz`.
 - It reads only the status file, the Events files and the log files they name,
   afresh on every request. It holds no state and writes nothing, never starts,
   stops or schedules anything, never calls the stats passthrough, and shows no
