@@ -7,7 +7,7 @@ use katabatic::events::parse_rfc3339;
 use crate::events;
 use crate::ledger;
 use crate::pages::escape;
-use crate::query::{Offset, local};
+use crate::query::{Offset, Query, local};
 
 const DAY: u64 = 86_400;
 const WEEKDAYS: [&str; 7] = [
@@ -203,6 +203,29 @@ impl Tone {
             Tone::Neutral => "neutral",
             Tone::Failure => "failure",
         }
+    }
+}
+
+/// What the query narrows History to: one Project, failures only, or both. Values are compared
+/// as received, so a name that needs percent-encoding never matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Filter<'a> {
+    pub project: Option<&'a str>,
+    pub failed: bool,
+}
+
+impl<'a> Filter<'a> {
+    /// An empty `project` is absent, and `failed` is on only for exactly `1`.
+    pub fn from_query(query: &Query<'a>) -> Self {
+        Filter {
+            project: query.get("project").filter(|project| !project.is_empty()),
+            failed: query.get("failed") == Some("1"),
+        }
+    }
+
+    pub fn keeps(&self, child: &events::Child) -> bool {
+        self.project.is_none_or(|project| child.project == project)
+            && (!self.failed || tone(child) == Tone::Failure)
     }
 }
 
@@ -490,5 +513,33 @@ mod tests {
         let page = |child| render(&history(vec![child]), at("2026-12-23T12:00:00Z"), None);
         assert!(page(with(None, None, Some("box-absent"))).contains(">box-absent<"));
         assert!(page(with(None, None, None)).contains(">none recorded<"));
+    }
+
+    #[test]
+    fn an_empty_project_in_the_query_filters_nothing() {
+        assert_eq!(
+            Filter::from_query(&Query::parse("project=&failed=1")),
+            Filter {
+                project: None,
+                failed: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_filter_keeps_the_children_of_its_project_that_failed() {
+        let child = |project: &str, outcome: &str| events::Child {
+            project: project.into(),
+            outcome: Some(outcome.into()),
+            ..events::Child::default()
+        };
+        let filter = Filter {
+            project: Some("alpha"),
+            failed: true,
+        };
+        assert!(filter.keeps(&child("alpha", "failed")));
+        assert!(!filter.keeps(&child("alpha", "complete")));
+        assert!(!filter.keeps(&child("beta", "failed")));
+        assert!(Filter::default().keeps(&child("beta", "complete")));
     }
 }
