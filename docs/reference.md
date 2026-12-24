@@ -3311,25 +3311,28 @@ happened after a crash.
   History, below them, lists the Children that have finished, read from the
   Events files: newest end first, at most 200, grouped under Today, Yesterday
   and then the weekday with day and month. Each row gives the end time
-  (the start on hover), the Project, issue and kind, the outcome as the event
-  gives it (its `reason` when it has no `outcome`), and the duration as text
-  and as a bar against the longest shown. The outcome is green for `complete`
-  or a recover that `landed`, muted for `nothing-to-do` or
-  `none-dispatchable`, and red otherwise. A pull request is linked only when
-  its URL is http or https. `project=<name>` keeps one Project's Children,
+  (the start on hover), the Project, the issue and kind (`no claim` and the
+  kind when it has no issue), the outcome as the event gives it (its `reason`
+  when it has no `outcome`), and the duration (`5s`, `23m`, `1h 52m`: seconds
+  drop once minutes show) beside a bar against the longest shown. The outcome
+  is green for `complete` or a recover that `landed`, muted for
+  `nothing-to-do` or `none-dispatchable`, and red otherwise. A pull request
+  shows as a `PR` link only when its URL is http or https, else as nothing.
+  `project=<name>` keeps one Project's Children,
   the name compared as received (an empty one is ignored), and `failed=1`
   (exactly `1`) keeps the red ones; together they keep the Children matching
-  both, and the 200 cap counts only the Children kept. Above the rows are
-  links `All projects`, one per Project with a finished Child in the Events
-  (a name with a character outside `A-Za-z0-9-._~:` gets none), and
-  `Failures only`, which drops `failed` when it is on. Each keeps the page's
+  both, and the 200 cap counts only the Children kept. On History's heading
+  line, with the link to `/events`, are the filter links `All`, one per
+  Project with a finished Child in the Events (a name with a character
+  outside `A-Za-z0-9-._~:` gets none), and `failures only`, which drops
+  `failed` when it is on. Each keeps the page's
   other query parameters, and the active ones are marked. A filter matching
-  nothing says `No finished Child matches.` Each row's Project, issue and
-  kind link to `open` for its Child, keeping the page's other query
-  parameters but `tab`, so a finished Child opens in place with its tabs as
-  a running one does, its row marked open; a Child
-  with no `child-started`, or whose key is not plain, is not linked. History
-  links to `/events`, and an Events file or the `events/` directory that
+  nothing says `No finished Child matches.` Each row links to `open` for its
+  Child (the issue and kind cell, stretched over the row), keeping the page's
+  other query parameters but `tab`, so a finished Child opens in place with
+  its tabs as a running one does, its row marked open; a Child
+  with no `child-started`, or whose key is not plain, is not linked. An
+  Events file or the `events/` directory that
   cannot be read is named above the rows.
   While the page is visible, a small inline script fetches it again every
   five seconds, and once on load and each time the tab becomes visible again,
