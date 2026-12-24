@@ -3309,7 +3309,11 @@ happened after a crash.
   the system's light or dark setting unless the query says `theme=light` or
   `theme=dark`, which pins that theme; any other value, or none, follows the
   system. The header's switch cycles Auto, Light, Dark as plain links that
-  keep the page's other query parameters. The colours come from a look,
+  keep the page's other query parameters. It is a small pill showing an icon
+  of the current setting, an inline line drawing in the text colour: a
+  half-filled circle for Auto, a sun for Light and a moon for Dark. Its
+  accessible name and tooltip name the current setting and the next, such as
+  `Theme: Auto. Switch to Light`. The colours come from a look,
   chosen by `look` in the query: none gives the Ledger's own neutral greys,
   and `look=solarized`, `look=catppuccin-frappe`, `look=catppuccin-macchiato`,
   `look=catppuccin-mocha`, `look=gruvbox`, `look=tokyo-night`,
@@ -3323,7 +3327,8 @@ happened after a crash.
   Dracula Classic for Dark. Two looks have one side only: Nord is dark only
   and Nord Snow Storm is light only. A one-sided look ignores `theme` and the
   system's setting and always renders its one side, and in place of the
-  switch the header says `Dark only` or `Light only`. The Look menu's links
+  switch the header shows a fixed pill with that side's moon or sun, not a
+  link, labelled `Dark only` or `Light only`. The Look menu's links
   still keep `theme`, so choosing a two-sided look again restores the pin. The
   header's Look menu, beside the switch, lists every look (Ledger, Solarized,
   Catppuccin Frappé, Catppuccin Macchiato, Catppuccin Mocha, Gruvbox, Tokyo
@@ -3333,8 +3338,8 @@ happened after a crash.
   page carries this header and reads `look`, `theme` and `tz` as the Ledger
   does: `/projects`, `/events`, a Child's drill-in and the `404` and `405`
   pages show the nav, the status file's age (when it can be shown), the Look
-  menu and the switch or note, and the Look menu and switch link back to the
-  page they are on, with its query. The nav's links keep only `look`, `theme`
+  menu and the switch or fixed pill, and the Look menu and switch link back to
+  the page they are on, with its query. The nav's links keep only `look`, `theme`
   and `tz`, never another page's parameters such as `project`, `failed`,
   `open` or `tab`, and the link to the current page has
   `aria-current="page"`. Every clock time on the Ledger is UTC, and
