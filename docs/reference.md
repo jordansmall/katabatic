@@ -1627,13 +1627,6 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   edge's Child records (see "Child records") are the only state read back.
 - A handed Child's `waiting` is taken in and limits its Project's Model account
   as any wait does; the reset it reported is not handed, so it shows none.
-- A Project's declared Weight, Cap and idle ceiling are checked at build and
-  carried in the description and the reader. The core honours them, but the
-  edge still gives every Project a Weight of 1, no Cap and no idle ceiling of
-  its own. It does give the core each Project's Model account and Awake window,
-  and the host's window and zone.
-  The status therefore shows a Weight of 1 and a `null` Cap for every enabled
-  Project until the edge passes the declared values on.
 - Nothing damps the share across Projects: it follows running Children at
   once.
 - A credentials-Held Project and a probe that would not spawn are asked again
@@ -1671,10 +1664,10 @@ katabatic.lib.mkConfiguration {
 | `projects.<name>.driver` | Which of the Consumer flake's Drivers (the keys of `drivers` in its `spindriftHarnessArguments` export) the Project runs. A non-empty string, optional, default `null`, which runs the export's `defaultDriver`. Only the Driver the Project runs is evaluated; the others are never read, so a broken Driver nobody runs cannot fail the build, and naming one is the first time it is checked. |
 | `projects.<name>.secretsFile` | The Project's own Secrets file, offered to this Project only: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path, any other type, a path under the Nix store and a string that interpolates a store path (which carries store context) fail the evaluation as `projects.<name>.secretsFile ... is not of type`, the type being an absolute path outside the Nix store. The refusal stops the build, but the interpolation has already put the file in the store, so name the file by its location on the host as a plain string. The build never reads it, so the file need not exist when the Configuration is built, and the description omits it when `null`. |
 | `projects.<name>.runtime` | The Runtime this Project's harness is built for, replacing the host's `runtime` for this Project only. One of the values `runtime` accepts, optional, default `null`, which uses the host's. The Consumer flake's own Runtime is still not read. |
-| `projects.<name>.weight` | The Project's relative claim on the Pool: a Project with twice the Weight is owed twice the share of Slots. A positive integer, default 1. Declared and carried only; see Not yet built. |
-| `projects.<name>.cap`    | The most Children the Project may have running at once, however free the Pool is. A positive integer, optional, default `null`, which is no Cap. Declared and carried only. |
+| `projects.<name>.weight` | The Project's relative claim on the Pool: a Project with twice the Weight is owed twice the share of Slots. A positive integer, default 1. |
+| `projects.<name>.cap`    | The most Children the Project may have running at once, however free the Pool is. A positive integer, optional, default `null`, which is no Cap. |
 | `projects.<name>.modelAccount` | A label naming the Model account the Project draws on; it is not a credential and holds none. A non-empty string, optional, default `null`, which is the host's one Model account. Declared and carried only. |
-| `projects.<name>.probe.idleCeiling` | A ceiling for this Project's probe interval while it stays idle, in seconds, replacing the host's `probe.idleCeiling` for this Project. A positive integer, optional, default `null`, which uses the host's. It may only lengthen the host's: a shorter one fails the build (see below). It is the only `probe` option a Project entry has. A disabled Project's is not checked. Declared and carried only. |
+| `projects.<name>.probe.idleCeiling` | A ceiling for this Project's probe interval while it stays idle, in seconds, replacing the host's `probe.idleCeiling` for this Project. A positive integer, optional, default `null`, which uses the host's. It may only lengthen the host's: a shorter one fails the build (see below). It is the only `probe` option a Project entry has. A disabled Project's is not checked. |
 | `projects.<name>.awakeWindow` | The spans of the week in which Katabatic acts for this Project, inside the host's `awakeWindow`: a Project is awake only inside both. A list of spans (see `awakeWindow`), default `[]`, which narrows nothing. Needs the host's `timeZone`. A Project outside either window is asleep (see Asleep Projects). |
 
 | `probe.baseInterval`     | The base interval between probes of a Project's Demand, in seconds. A positive integer, default 60 (1 minute). |
