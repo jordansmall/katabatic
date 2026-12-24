@@ -968,15 +968,18 @@ pub enum Reason {
     BoxAbsent,
     ConfigInvalid,
     StoppedOnRequest,
+    NothingClaimed,
     Failed,
 }
 
 impl Reason {
     /// From spindrift's exit-code table (cmd/launcher/internal/exitcode,
     /// `DispatchTable`). An unknown code reads as `Failed`, as spindrift's
-    /// `LookupDispatch` does; so do 0, 4 and 5, which are read as failed too.
+    /// `LookupDispatch` does; so do 4 and 5. Only called for a Child with no
+    /// claim, so 0 is a clean exit that claimed nothing.
     fn from_code(code: i32) -> Reason {
         match code {
+            0 => Reason::NothingClaimed,
             2 => Reason::NothingToDo,
             3 => Reason::NoneDispatchable,
             6 => Reason::ConfigInvalid,

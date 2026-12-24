@@ -3139,6 +3139,7 @@ fn reason_name(reason: child::Reason) -> &'static str {
         child::Reason::BoxAbsent => "box-absent",
         child::Reason::ConfigInvalid => "config-invalid",
         child::Reason::StoppedOnRequest => "stopped-on-request",
+        child::Reason::NothingClaimed => "nothing-claimed",
         child::Reason::Failed => "failed",
     }
 }
@@ -3817,7 +3818,7 @@ mod tests {
     #[test]
     fn a_child_that_exited_cleanly_with_no_claim_is_excused() {
         let mut end = an_end(exited(0));
-        end.reason = Some(child::Reason::Failed);
+        end.reason = Some(child::Reason::NothingClaimed);
         assert_eq!(ending(&end), Some(schedule::Ending::Excused));
     }
 
@@ -3916,6 +3917,16 @@ mod tests {
         assert_eq!(
             ended_as_json(&end),
             r#"{"event":"child-ended","project":"demo","slot":0,"child":7,"exit":"exited","code":2,"reason":"nothing-to-do","childLog":"/state/demo/child.log","passLogs":[],"stoppedOnRequest":false}"#
+        );
+    }
+
+    #[test]
+    fn a_child_that_exited_cleanly_without_a_claim_names_nothing_claimed() {
+        let mut end = an_end(exited(0));
+        end.reason = Some(child::Reason::NothingClaimed);
+        assert_eq!(
+            ended_as_json(&end),
+            r#"{"event":"child-ended","project":"demo","slot":0,"child":7,"exit":"exited","code":0,"reason":"nothing-claimed","childLog":"/state/demo/child.log","passLogs":[],"stoppedOnRequest":false}"#
         );
     }
 
