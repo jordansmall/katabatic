@@ -515,7 +515,7 @@ pub fn run(
                 tracker: p.issue_tracker.name.clone(),
                 has_pull_requests: p.has_pull_requests,
                 weight: 1,
-                cap: None,
+                cap: p.cap.map(|cap| usize::try_from(cap).unwrap_or(usize::MAX)),
                 idle_ceiling: None,
                 model_acct: p.model_acct.clone(),
                 awake_window: p.awake_window.clone(),
