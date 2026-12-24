@@ -475,6 +475,9 @@ pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Opti
         0 => (found.child_log.as_deref(), found.child_log_at.as_deref()),
         n => (Some(found.pass_logs[n - 1].as_str()), None),
     };
+    let raw = query.get("log") == Some("raw");
+    // Offered when any shown line is a JSON object, even if every such line is dropped.
+    let mut toggle = String::new();
     let body = match path {
         None => "<p>none</p>".to_string(),
         Some(path) => match events::log_state(path, removable_at, removal_days) {
@@ -483,7 +486,19 @@ pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Opti
             events::LogState::Present => tail(path, 64 * 1024, true)
                 .map(|text| {
                     // The Child log is never read as rows: it is not stream-json.
-                    match readable::read(&text).filter(|_| selected > 0) {
+                    let rows = readable::read(&text).filter(|_| selected > 0);
+                    if rows.is_some() {
+                        let (label, href) = if raw {
+                            ("readable", query.with("log", None))
+                        } else {
+                            ("as written", query.with("log", Some("raw")))
+                        };
+                        toggle = format!(
+                            "<a href=\"{}\" class=\"view\">{label}</a>\n",
+                            escape(&format!("/{href}"))
+                        );
+                    }
+                    match rows.filter(|_| !raw) {
                         Some(rows) => {
                             let items: String = rows
                                 .iter()
@@ -507,7 +522,7 @@ pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Opti
         },
     };
     format!(
-        "<section aria-label=\"Open Child\">\n<a href=\"{close}\" class=\"close\">Close</a>\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n",
+        "<section aria-label=\"Open Child\">\n<a href=\"{close}\" class=\"close\">Close</a>\n{toggle}<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n",
         close = close_href(query)
     )
 }
