@@ -1205,8 +1205,21 @@ fn a_second_recover_child_starts_after_the_work_children_while_the_first_still_r
     let first = pid(log.iter().find(|l| l.starts_with("start recover")).unwrap()).to_string();
     assert!(!log.contains(&format!("exit {first}")), "{log:?}");
 
-    let kinds: Vec<_> = run
-        .events_named("child-started")
+    // The event follows the spawn, so the log alone does not yet guarantee all four.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let started = loop {
+        let started = run.events_named("child-started");
+        if started.len() >= 4 {
+            break started;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "gave up waiting for four child-started events: {:?}",
+            run.event_lines()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    let kinds: Vec<_> = started
         .iter()
         .map(|e| e["kind"].as_str().unwrap().to_string())
         .collect();
