@@ -3293,8 +3293,9 @@ happened after a crash.
   Under that comes Running: a card for every Child holding a Slot, one an
   earlier Katabatic left behind included, oldest start first, and the whole
   card is its link. Its line names the Project by its coloured dot, the
-  issue and kind (`claiming` and the kind before it has an issue), the Slot's
-  state, `waiting out a limit, resets HH:MM` (without the time when none
+  issue and kind (`claiming` and the kind before it has an issue), the phase
+  of the current Pass (that of the Child's newest `box-started`, no chip while
+  its Events name no Box), `waiting out a limit, resets HH:MM` (without the time when none
   was reported), and how long the Child has run, from its `child-started` event
   (else the status file's `started`), right-aligned in a compact form: `45s`,
   `20m`, `1h 52m`. Seconds also show under ten minutes (`5m 30s`), and days
