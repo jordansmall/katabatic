@@ -1,7 +1,7 @@
 //! The Dashboard's own reading of the Events files. It names only the fields it shows and
 //! ignores the rest, so a writer that adds a field or an event kind does not break it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -315,15 +315,21 @@ const HISTORY_LIMIT: usize = 200;
 /// after every one that is, so it cannot split a day's group.
 pub struct History {
     pub children: Vec<Child>,
+    /// The Projects of every ended Child, sorted, before `keep` narrowed them: the choices a
+    /// filter offers must not shrink to the one chosen.
+    pub projects: Vec<String>,
     pub unreadable: Vec<String>,
 }
 
 pub fn history(state_root: &Path, keep: impl Fn(&Child) -> bool) -> History {
     let (events, unreadable) = read_events(state_root);
-    let mut children: Vec<Child> = children_of(events)
+    let ended: Vec<Child> = children_of(events)
         .into_iter()
-        .filter(|child| child.ended && child.ended_at.is_some() && keep(child))
+        .filter(|child| child.ended && child.ended_at.is_some())
         .collect();
+    let projects: BTreeSet<&str> = ended.iter().map(|child| child.project.as_str()).collect();
+    let projects = projects.into_iter().map(str::to_owned).collect();
+    let mut children: Vec<Child> = ended.into_iter().filter(|child| keep(child)).collect();
     // Timestamps are UTC RFC 3339, so text order is time order. The sort is stable, so ties
     // keep start order.
     fn ordered(child: &Child) -> Option<&str> {
@@ -336,6 +342,7 @@ pub fn history(state_root: &Path, keep: impl Fn(&Child) -> bool) -> History {
     children.truncate(HISTORY_LIMIT);
     History {
         children,
+        projects,
         unreadable,
     }
 }
@@ -544,16 +551,18 @@ fn child_href(starts: &Starts, fields: &Fields) -> Option<String> {
 /// Ledger's `open` parameter compare it as received, so a segment that would need
 /// percent-encoding could not be matched.
 pub(crate) fn child_key(project: &str, child: &str, started: &str) -> Option<String> {
-    let plain_segment = |segment: &str| {
-        !segment.is_empty()
-            && segment
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~:".contains(&byte))
-    };
     [project, child, started]
         .iter()
-        .all(|segment| plain_segment(segment))
+        .all(|segment| is_plain(segment))
         .then(|| format!("{project}/{child}/{started}"))
+}
+
+/// Non-empty and made only of characters that are the same raw and percent-encoded.
+pub(crate) fn is_plain(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~:".contains(&byte))
 }
 
 fn event_row(fields: &Fields, starts: &Starts) -> String {

@@ -3635,6 +3635,114 @@ fn the_history_filters_by_project_and_failure_together_before_capping_at_200() {
     assert!(!page.contains("#2000 "), "{page}");
 }
 
+/// A History of one finished Child in each of `alpha` and `beta`; alpha's failed.
+fn two_project_history() -> PathBuf {
+    root_with_event_lines(&[
+        child_started_line(ago(600), "alpha", 1, "work"),
+        child_started_line(ago(300), "beta", 2, "work"),
+        child_ended_line(ago(200), "beta", 2, 22, "complete"),
+        child_ended_line(ago(100), "alpha", 1, 11, "failed"),
+    ])
+}
+
+#[test]
+fn the_history_links_each_project_and_failures_keeping_the_other_parameters() {
+    let root = two_project_history();
+    let page = root_page_of_root_at(&root, "/?tz=+02:00&theme=dark&open=x/1/y");
+    assert_eq!(
+        hrefs(&page, "History"),
+        [
+            "/events",
+            "/?tz=+02:00&amp;theme=dark&amp;open=x/1/y",
+            "/?tz=+02:00&amp;theme=dark&amp;open=x/1/y&amp;project=alpha",
+            "/?tz=+02:00&amp;theme=dark&amp;open=x/1/y&amp;project=beta",
+            "/?tz=+02:00&amp;theme=dark&amp;open=x/1/y&amp;failed=1",
+        ],
+        "{page}"
+    );
+    let section = section_html(&page, "History");
+    for label in ["All projects", "alpha", "beta", "Failures only"] {
+        assert!(section.contains(&format!(">{label}</a>")), "{section}");
+    }
+}
+
+/// The labels of the History links marked as the current filter.
+fn active_filters(page: &str) -> Vec<String> {
+    section_html(page, "History")
+        .split("<a ")
+        .skip(1)
+        .filter(|link| {
+            link.split('>')
+                .next()
+                .unwrap()
+                .contains("aria-current=\"true\"")
+        })
+        .map(|link| {
+            let text = link.split_once('>').unwrap().1;
+            text.split('<').next().unwrap().to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn the_history_marks_the_active_filters() {
+    let root = two_project_history();
+    let active = |path| active_filters(&root_page_of_root_at(&root, path));
+    assert_eq!(active("/"), ["All projects"]);
+    assert_eq!(active("/?project=beta"), ["beta"]);
+    assert_eq!(active("/?failed=1"), ["All projects", "Failures only"]);
+    assert_eq!(
+        active("/?project=alpha&failed=1"),
+        ["alpha", "Failures only"]
+    );
+    assert_eq!(active("/?failed=true"), ["All projects"]);
+}
+
+#[test]
+fn the_active_failures_link_drops_failed_and_all_projects_drops_project() {
+    let root = two_project_history();
+    let page = root_page_of_root_at(&root, "/?theme=dark&project=alpha&failed=1");
+    assert_eq!(
+        hrefs(&page, "History"),
+        [
+            "/events",
+            "/?theme=dark&amp;failed=1",
+            "/?theme=dark&amp;failed=1&amp;project=alpha",
+            "/?theme=dark&amp;failed=1&amp;project=beta",
+            "/?theme=dark&amp;project=alpha",
+        ],
+        "{page}"
+    );
+}
+
+#[test]
+fn the_project_links_stay_when_one_is_chosen_and_a_non_plain_name_has_none() {
+    let root = root_with_event_lines(&[
+        child_started_line(ago(600), "alpha", 1, "work"),
+        child_started_line(ago(300), "a b", 2, "work"),
+        child_ended_line(ago(200), "a b", 2, 22, "complete"),
+        child_ended_line(ago(100), "alpha", 1, 11, "complete"),
+    ]);
+    let page = root_page_of_root_at(&root, "/?project=alpha");
+    let links = hrefs(&page, "History");
+    assert_eq!(links.len(), 4, "{links:?}");
+    assert!(links[2].ends_with("project=alpha"), "{links:?}");
+}
+
+#[test]
+fn a_filter_that_matches_nothing_says_so_and_keeps_the_links() {
+    let root = two_project_history();
+    let page = root_page_of_root_at(&root, "/?project=beta&failed=1");
+    let section = section_text(&page, "History");
+    assert!(section.contains("No finished Child matches."), "{section}");
+    assert!(!section.contains("No Child has finished yet."), "{section}");
+    assert!(pill_texts(&page, "History").is_empty());
+    assert_eq!(hrefs(&page, "History").len(), 5, "{page}");
+
+    let page = root_page_of_root_at(&root, "/?project=nobody");
+    assert!(page.contains("No finished Child matches."), "{page}");
+}
+
 #[test]
 fn the_history_leaves_out_children_that_never_started_and_ends_leftovers() {
     let at = |back: u64| rfc3339_utc(ago(back));
