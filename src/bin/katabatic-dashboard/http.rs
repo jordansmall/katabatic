@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::pages;
+use crate::query::Look;
 
 /// A request head larger than this is dropped; the Dashboard reads no request bodies.
 const MAX_HEAD: usize = 8 * 1024;
@@ -38,7 +39,7 @@ impl Response {
     }
 }
 
-pub fn serve(listener: TcpListener, state_root: Arc<Path>) {
+pub fn serve(listener: TcpListener, state_root: Arc<Path>, default_look: Look) {
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let stream = match stream {
@@ -56,7 +57,7 @@ pub fn serve(listener: TcpListener, state_root: Arc<Path>) {
         let state_root = Arc::clone(&state_root);
         let spawned = thread::Builder::new().spawn(move || {
             let _slot = slot;
-            handle(stream, &state_root);
+            handle(stream, &state_root, default_look);
         });
         // On failure the closure, and with it the stream and slot, is already dropped.
         if spawned.is_err() {
@@ -98,7 +99,7 @@ fn refuse(mut stream: TcpStream) {
     let _ = stream.read(&mut [0u8; 1024]);
 }
 
-fn handle(mut stream: TcpStream, state_root: &Path) {
+fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Some((line, range, readable)) = request_head(&mut stream) else {
         return;
@@ -109,9 +110,16 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
     let target = target.split('#').next().unwrap_or("");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let response = if method == "GET" || head_only {
-        pages::route(state_root, path, query, range.as_deref(), readable)
+        pages::route(
+            state_root,
+            default_look,
+            path,
+            query,
+            range.as_deref(),
+            readable,
+        )
     } else {
-        pages::method_not_allowed(state_root, path, query)
+        pages::method_not_allowed(state_root, default_look, path, query)
     };
     let reason = match response.status {
         200 => "OK",

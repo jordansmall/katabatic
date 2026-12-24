@@ -7553,6 +7553,60 @@ fn drill_in_with_logs(query: &str) -> String {
     body_of(&response).to_string()
 }
 
+/// A description like the fixture's, its `dashboard.look` set to `look` or, for `None`, absent
+/// as in a description written before the setting existed.
+fn description_with_look(label: &str, look: Option<&str>) -> PathBuf {
+    let mut description: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/description.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let dashboard = description["host"]["dashboard"].as_object_mut().unwrap();
+    match look {
+        Some(look) => dashboard.insert("look".into(), serde_json::json!(look)),
+        None => dashboard.remove("look"),
+    };
+    let path = scratch(label).join("description.json");
+    fs::write(&path, serde_json::to_string(&description).unwrap()).unwrap();
+    path
+}
+
+/// The Ledger at `target` from a Dashboard whose description names `look` as its default.
+fn ledger_page_defaulting_to(look: &str, target: &str) -> String {
+    ledger_page_described_by(&description_with_look("default-look", Some(look)), target)
+}
+
+/// The Ledger at `target` from a Dashboard started with `--description description`.
+fn ledger_page_described_by(description: &Path, target: &str) -> String {
+    let root = scratch("default-look-root");
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(
+        &root,
+        &[
+            "--listen",
+            "127.0.0.1:0",
+            "--description",
+            description.to_str().unwrap(),
+        ],
+    );
+    let response = dashboard.get(target);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_of(&response).to_string()
+}
+
 #[test]
 fn a_drill_ins_logs_are_tabs_with_the_child_log_first_and_tab_selects_one() {
     let body = drill_in_with_logs("?tz=60");
@@ -8102,4 +8156,114 @@ fn a_non_plain_projects_card_has_no_anchor_or_links_and_is_escaped() {
     assert!(!card.contains("<a "), "{card}");
     assert!(card.contains("&lt;b&gt;demo&amp;"), "{card}");
     assert!(!page.contains("<b>demo"), "{page}");
+}
+
+#[test]
+fn a_page_with_no_look_opens_in_the_default_look_the_description_names() {
+    let page = ledger_page_defaulting_to("dracula", "/");
+    assert!(page.contains("<html data-look=\"dracula\">"), "{page}");
+}
+
+#[test]
+fn a_description_naming_the_ledger_or_no_look_opens_in_the_ledgers_own_look() {
+    for look in [Some("ledger"), None] {
+        let description = description_with_look("ledger-default", look);
+        let page = ledger_page_described_by(&description, "/");
+        assert!(page.contains("<html>"), "{look:?}: {page}");
+    }
+}
+
+#[test]
+fn a_look_in_the_query_overrides_the_default_look() {
+    let page = ledger_page_defaulting_to("dracula", "/?look=solarized");
+    assert!(page.contains("<html data-look=\"solarized\">"), "{page}");
+    let page = ledger_page_defaulting_to("dracula", "/?look=ledger");
+    assert!(page.contains("<html>"), "{page}");
+}
+
+#[test]
+fn an_unknown_look_in_the_query_falls_to_the_default_look() {
+    for target in ["/?look=sepia", "/?look=", "/?look=SOLARIZED", "/?look"] {
+        let page = ledger_page_defaulting_to("dracula", target);
+        assert!(
+            page.contains("<html data-look=\"dracula\">"),
+            "{target}: {page}"
+        );
+    }
+}
+
+#[test]
+fn the_default_look_is_the_look_of_every_page() {
+    let description = description_with_look("default-look-other", Some("dracula"));
+    let root = scratch("default-look-other-root");
+    fs::create_dir_all(root.join("events")).unwrap();
+    let dashboard = Dashboard::start(
+        &root,
+        &[
+            "--listen",
+            "127.0.0.1:0",
+            "--description",
+            description.to_str().unwrap(),
+        ],
+    );
+    for path in ["/projects", "/events", "/nowhere"] {
+        let response = dashboard.get(path);
+        assert!(
+            response.contains("<html data-look=\"dracula\">"),
+            "{path}: {response}"
+        );
+    }
+    let response = dashboard.request("POST /events HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert!(response.starts_with("HTTP/1.1 405"), "{response}");
+    assert!(
+        response.contains("<html data-look=\"dracula\">"),
+        "{response}"
+    );
+}
+
+#[test]
+fn the_look_menu_links_the_default_look_without_look_and_the_ledger_with_it() {
+    let page = ledger_page_defaulting_to("dracula", "/?theme=dark");
+    let entries = look_menu(&page);
+    let href_of = |name: &str| {
+        entries
+            .iter()
+            .find(|entry| entry.1 == name)
+            .unwrap_or_else(|| panic!("no {name} in {entries:?}"))
+            .0
+            .clone()
+    };
+    assert_eq!(href_of("Dracula"), "/?theme=dark");
+    assert_eq!(href_of("Ledger"), "/?theme=dark&amp;look=ledger");
+    assert_eq!(href_of("Nord"), "/?theme=dark&amp;look=nord");
+    let current: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry.2)
+        .map(|entry| entry.1.as_str())
+        .collect();
+    assert_eq!(current, ["Dracula"]);
+
+    let page = ledger_page_defaulting_to("dracula", "/?look=ledger");
+    let entries = look_menu(&page);
+    assert_eq!(entries[0], ("/?look=ledger".into(), "Ledger".into(), true));
+}
+
+#[test]
+fn a_one_sided_default_look_behaves_as_any_one_sided_look() {
+    let page = ledger_page_defaulting_to("nord", "/?theme=light");
+    assert!(page.contains("<html data-look=\"nord\">"), "{page}");
+    assert!(page.contains("Dark only"), "{page}");
+    assert!(
+        look_menu(&page).iter().any(|e| e.0 == "/?theme=light"),
+        "{page}"
+    );
+}
+
+#[test]
+fn an_unknown_default_look_in_the_description_is_refused_naming_the_setting() {
+    let description = description_with_look("unknown-default", Some("sepia"));
+    let (code, stderr) = refused(&["--description", description.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("dashboard.look"), "{stderr}");
+    assert!(stderr.contains("sepia"), "{stderr}");
 }

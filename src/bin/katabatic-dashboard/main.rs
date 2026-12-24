@@ -19,6 +19,8 @@ use std::os::unix::io::RawFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use query::Look;
+
 const USAGE: &str = "usage: katabatic-dashboard [--description <path>] --state-root <dir> \
                      [--listen <ip:port>] [--listener <fd>]";
 
@@ -76,6 +78,20 @@ fn main() -> ExitCode {
         }
         None => None,
     };
+    // Read once, like the listen address: serving reads only status, Events and logs.
+    let default_look = match description
+        .as_ref()
+        .and_then(|description| description.dashboard_look.as_deref())
+    {
+        None => Look::Ledger,
+        Some(value) => match Look::from_value(value) {
+            Some(look) => look,
+            None => {
+                eprintln!("katabatic-dashboard: dashboard.look is not a look: {value}");
+                return ExitCode::from(1);
+            }
+        },
+    };
     let explicit = listen.clone();
     let listen = listen
         .or(description
@@ -131,6 +147,6 @@ fn main() -> ExitCode {
             &listener,
         );
     }
-    http::serve(listener, state_root.into());
+    http::serve(listener, state_root.into(), default_look);
     ExitCode::SUCCESS
 }

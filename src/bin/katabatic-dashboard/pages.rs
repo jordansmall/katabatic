@@ -15,12 +15,13 @@ use crate::usage;
 /// `query` is the raw text after `?`.
 pub fn route(
     state_root: &Path,
+    default_look: Look,
     path: &str,
     query: &str,
     range: Option<&str>,
     readable: bool,
 ) -> Response {
-    let query = Query::parse(query);
+    let query = Query::parse(query).with_default_look(default_look);
     match path {
         "/" => root(state_root, &query),
         "/projects" => {
@@ -283,13 +284,18 @@ pub(crate) fn compact_duration(seconds: u64) -> String {
 }
 
 /// `path` and `query` are the request's, so the 405 page carries the same header.
-pub fn method_not_allowed(state_root: &Path, path: &str, query: &str) -> Response {
+pub fn method_not_allowed(
+    state_root: &Path,
+    default_look: Look,
+    path: &str,
+    query: &str,
+) -> Response {
     Response::html(
         405,
         page(
             state_root,
             path,
-            &Query::parse(query),
+            &Query::parse(query).with_default_look(default_look),
             "Method not allowed",
             None,
             "",
@@ -939,7 +945,9 @@ fn look_menu(path: &str, query: &Query, current: Look) -> String {
     let entries: String = Look::ALL
         .iter()
         .map(|&look| {
-            let href = format!("{path}{}", query.with("look", look.value()));
+            // The default look's address is the shortest: it has no `look` at all.
+            let chosen = (look != query.default_look()).then(|| look.query_value());
+            let href = format!("{path}{}", query.with("look", chosen));
             let mark = if look == current {
                 " aria-current=\"true\""
             } else {
