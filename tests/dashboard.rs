@@ -2445,6 +2445,72 @@ fn an_offset_range_answers_the_rest_of_the_log_as_partial_content() {
     assert_eq!(body_of(&response), "log text\n");
 }
 
+/// A readable range request for the Pass log in `root_with_logs`, whose text is `log`.
+fn readable_range_response(log: &str, range: &str) -> String {
+    let (root, _, pass_log, _) = root_with_logs();
+    fs::write(&pass_log, log).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    dashboard.request(&format!(
+        "GET /log{} HTTP/1.1\r\nHost: localhost\r\nlog-view: readable\r\nRange: {range}\r\nConnection: close\r\n\r\n",
+        pass_log.display()
+    ))
+}
+
+#[test]
+fn a_readable_offset_range_answers_the_rows_of_its_whole_lines() {
+    let before = format!(
+        "{}\n",
+        serde_json::json!({"type":"result","subtype":"success"})
+    );
+    let first = format!(
+        "{}\n",
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"on it"}]}})
+    );
+    let second = format!(
+        "{}\n",
+        serde_json::json!({"type":"system","subtype":"init","model":"opus"})
+    );
+    let partial = "{\"type\":\"assis";
+    let log = format!("{before}{first}{second}{partial}");
+    let start = before.len();
+    let end = start + first.len() + second.len() - 1;
+    let response = readable_range_response(&log, &format!("bytes={start}-"));
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert!(
+        response.contains(&format!(
+            "Content-Range: bytes {start}-{end}/{}\r\n",
+            log.len()
+        )),
+        "{response}"
+    );
+    assert!(
+        response.contains("Content-Type: text/html; charset=utf-8\r\n"),
+        "{response}"
+    );
+    assert_eq!(
+        body_of(&response),
+        "<li data-kind=\"speech\">on it</li>\n<li data-kind=\"system\">system init · opus</li>\n"
+    );
+}
+
+#[test]
+fn a_readable_range_escapes_its_rows_and_shows_non_json_lines_as_written() {
+    let json = serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"<script>&"}]}});
+    let response = readable_range_response(&format!("{json}\nnot <json>\n"), "bytes=0-");
+    assert_eq!(
+        body_of(&response),
+        "<li data-kind=\"speech\">&lt;script&gt;&amp;</li>\n<li data-kind=\"written\">not &lt;json&gt;</li>\n",
+        "{response}"
+    );
+    let response = readable_range_response("plain <b>\nmore\n", "bytes=0-");
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert_eq!(
+        body_of(&response),
+        "<li data-kind=\"written\">plain &lt;b&gt;</li>\n<li data-kind=\"written\">more</li>\n",
+        "{response}"
+    );
+}
+
 #[test]
 fn a_range_starting_at_the_length_is_not_satisfiable() {
     let (root, child_log, _, _) = root_with_logs();
