@@ -727,6 +727,52 @@ fn the_slot_strip_and_project_line_show_no_section_label() {
 }
 
 #[test]
+fn running_children_are_styled_as_cards_with_a_themed_shadow() {
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
+    let running = style
+        .lines()
+        .filter(|line| line.contains("aria-label=\"Running\"] li"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(running.contains("border-radius: 10px"), "{running}");
+    assert!(
+        running.contains("box-shadow: 0 1px 8px var(--shadow)"),
+        "{running}"
+    );
+    assert!(
+        running.contains("li:has(> a):hover { box-shadow: 0 1px 8px var(--shadow)"),
+        "{running}"
+    );
+    let themes = style.matches("--surface:").count();
+    assert!(themes > 0, "{style}");
+    assert_eq!(style.matches("--shadow:").count(), themes, "{style}");
+}
+
+#[test]
+fn a_peek_is_pinned_to_its_newest_line_when_lines_wrap() {
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
+    let start = style.find("aria-label=\"Running\"] pre.peek {").unwrap();
+    let rule = &style[start..start + style[start..].find('}').unwrap()];
+    assert!(rule.contains("display: flex"), "{rule}");
+    assert!(rule.contains("flex-direction: column"), "{rule}");
+    assert!(rule.contains("justify-content: flex-end"), "{rule}");
+}
+
+#[test]
 fn only_the_ledger_marks_its_body_so_only_its_links_lose_their_underline() {
     let document = status_document(
         1,

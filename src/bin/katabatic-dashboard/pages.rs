@@ -204,6 +204,7 @@ macro_rules! dark_tokens {
     --warning: #e0a050; --failure: #ef7b6c; --success: #5fc08a;
     --project-0: #6aa3e8; --project-1: #4cc2b1; --project-2: #a493ea; --project-3: #e384bd;
     --project-4: #e49c55; --project-5: #86c75a; --project-6: #55b9dc; --project-7: #dd857b;
+    --shadow: #00000066;
 "
     };
 }
@@ -219,6 +220,7 @@ const STYLE: &str = concat!(
   --warning: #a8620a; --failure: #c0392b; --success: #2a7d4f;
   --project-0: #3b78c4; --project-1: #2f9e8f; --project-2: #7a62c9; --project-3: #c2569a;
   --project-4: #c0762a; --project-5: #5a9a2e; --project-6: #2a93b8; --project-7: #b5534a;
+  --shadow: #0000000f;
 }
 :root[data-theme=\"light\"] { color-scheme: light; }
 @media (prefers-color-scheme: dark) {
@@ -320,8 +322,29 @@ th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 
   text-transform: uppercase; }
 pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
 section[aria-label=\"Open Child\"] pre { max-height: 70vh; overflow-y: auto; }
-pre.peek { margin: 0.5rem 0 0; padding: 0; border: 0; background: none; color: var(--muted);
-  font-size: 0.8125rem; opacity: 0.7; }
+section[aria-label=\"Running\"] ul { flex-direction: column; gap: 0.6rem; }
+section[aria-label=\"Running\"] li { border: 1px solid var(--hairline); border-radius: 10px;
+  background: var(--surface); transition: box-shadow 0.15s; }
+section[aria-label=\"Running\"] li:has(> a):hover { box-shadow: 0 1px 8px var(--shadow); }
+section[aria-label=\"Running\"] li > a { display: block; }
+section[aria-label=\"Running\"] .run-line { display: flex; gap: 0.6rem; align-items: baseline;
+  padding: 0.75rem 1rem 0.5rem; font-size: 0.9rem; }
+section[aria-label=\"Running\"] .dot { display: block; flex: none; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--project); }
+section[aria-label=\"Running\"] em { color: var(--muted); font-style: normal; }
+section[aria-label=\"Running\"] .chip { padding: 0 0.55rem; border: 1px solid var(--hairline);
+  border-radius: 999px; color: var(--muted); font-size: 0.75rem; }
+section[aria-label=\"Running\"] .note { color: var(--warning); font-size: 0.78rem; }
+section[aria-label=\"Running\"] .since { margin-left: auto; color: var(--muted);
+  font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+/* 2.1rem indents the peek to the Project name: card padding, dot and flex gap.
+   flex-end clips overflow at the top, so wrapped lines never hide the newest. */
+section[aria-label=\"Running\"] pre.peek { max-height: 4.5em; margin: 0;
+  display: flex; flex-direction: column; justify-content: flex-end;
+  padding: 0 1rem 0.75rem 2.1rem; overflow: hidden; border: 0; background: none;
+  color: var(--muted); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap; word-break: break-word;
+  -webkit-mask-image: linear-gradient(#0000, #000 55%); mask-image: linear-gradient(#0000, #000 55%); }
 "
 );
 
