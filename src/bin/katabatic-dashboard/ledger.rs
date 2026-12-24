@@ -8,6 +8,7 @@ use crate::events;
 use crate::logs;
 use crate::pages::{compact_duration, escape};
 use crate::query::{Offset, Query, local};
+use crate::readable;
 use crate::status::{Child, Leftover, Project, Slot, Status};
 use katabatic::events::parse_rfc3339;
 
@@ -481,11 +482,26 @@ pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Opti
             events::LogState::Missing => "<p><span class=\"missing\">missing</span></p>".into(),
             events::LogState::Present => tail(path, 64 * 1024, true)
                 .map(|text| {
-                    format!(
-                        "<pre data-log=\"{}\">{}</pre>",
-                        escape(&logs::url(path)),
-                        escape(&text)
-                    )
+                    // The Child log is never read as rows: it is not stream-json.
+                    match readable::read(&text).filter(|_| selected > 0) {
+                        Some(rows) => {
+                            let items: String = rows
+                                .iter()
+                                .map(|row| {
+                                    format!("<li data-kind=\"{}\">{}</li>\n", row.kind, escape(&row.text))
+                                })
+                                .collect();
+                            format!(
+                                "<ol aria-label=\"Readable log\" data-readable=\"{}\">\n{items}</ol>",
+                                escape(&logs::url(path))
+                            )
+                        }
+                        None => format!(
+                            "<pre data-log=\"{}\">{}</pre>",
+                            escape(&logs::url(path)),
+                            escape(&text)
+                        ),
+                    }
                 })
                 .unwrap_or_else(|| "<p><span class=\"unreadable\">unreadable</span></p>".into()),
         },
