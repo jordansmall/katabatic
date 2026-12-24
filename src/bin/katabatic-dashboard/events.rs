@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use katabatic::events::parse_rfc3339;
 use serde_json::Value;
 
-use crate::history;
+use crate::history::{self, day_number, heading};
 use crate::ledger::{self, palette_slot};
 use crate::pages::{compact_duration, escape};
 use crate::query::{Offset, Query, local};
@@ -36,8 +36,16 @@ fn is_day_file(path: &Path) -> bool {
 
 /// One thing to show: a line to interpret, or a row that is already known to be raw.
 enum Entry {
-    Line(String),
-    Raw { shown: String, why: String },
+    Line {
+        day: String,
+        line: String,
+    },
+    /// `day` is the UTC day of the file the row came from; none when no file was involved.
+    Raw {
+        day: Option<String>,
+        shown: String,
+        why: String,
+    },
 }
 
 /// The Events lines, newest first, at most `LIMIT`. Files are `<UTC day>.jsonl`, so name order
@@ -46,6 +54,7 @@ fn recent(state_root: &Path) -> Vec<Entry> {
     let dir = state_root.join("events");
     let mut entries = Vec::new();
     let unlisted = |error: std::io::Error| Entry::Raw {
+        day: None,
         shown: dir.display().to_string(),
         why: format!("Shown raw, not interpreted: this directory could not be listed ({error})."),
     };
@@ -65,11 +74,16 @@ fn recent(state_root: &Path) -> Vec<Entry> {
     }
     files.sort();
     for path in files.iter().rev() {
+        let day = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
         // Bytes, not a string: one line torn mid-character must not hide the lines around it.
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 entries.push(Entry::Raw {
+                    day: Some(day),
                     shown: path.display().to_string(),
                     why: format!(
                         "Shown raw, not interpreted: this file could not be read ({error})."
@@ -84,8 +98,12 @@ fn recent(state_root: &Path) -> Vec<Entry> {
                 .rev()
                 .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
                 .map(|line| match String::from_utf8(line.to_vec()) {
-                    Ok(line) => Entry::Line(line),
+                    Ok(line) => Entry::Line {
+                        day: day.clone(),
+                        line,
+                    },
                     Err(_) => Entry::Raw {
+                        day: Some(day.clone()),
                         shown: String::from_utf8_lossy(line).into_owned(),
                         why: "Shown raw, not interpreted: it is not valid UTF-8 (a write may \
                               have been cut short)."
@@ -640,11 +658,11 @@ pub(crate) fn is_plain(segment: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-._~:".contains(&byte))
 }
 
-fn event_row(fields: &Fields, starts: &Starts) -> String {
+fn event_row(fields: &Fields, starts: &Starts, offset: Option<Offset>) -> String {
     let cell = |key: &str| escape(&fields.get(key).map(plain).unwrap_or_default());
     let time = match text(fields, "at") {
         Some(at) if parse_rfc3339(at).is_some() => {
-            let shown = &at[11..16];
+            let shown = local(at, offset)[11..16].to_string();
             let at = escape(at);
             format!("<time datetime=\"{at}\" title=\"{at}\">{shown}</time>")
         }
@@ -697,35 +715,141 @@ fn event_row(fields: &Fields, starts: &Starts) -> String {
     )
 }
 
-fn line_row(line: &str, starts: &Starts) -> String {
+/// An Events line as the page reads it: an event to show, or why it is shown raw.
+enum Reading {
+    Event(Fields),
+    Raw(&'static str),
+}
+
+fn read_line(line: &str) -> Reading {
     match serde_json::from_str::<Value>(line) {
         Ok(Value::Object(fields))
             if fields.get("schema").and_then(Value::as_u64) == Some(SCHEMA) =>
         {
-            event_row(&fields, starts)
+            Reading::Event(fields)
         }
-        Ok(_) => raw_row(
-            line,
+        Ok(_) => Reading::Raw(
             "Shown raw, not interpreted: it carries a marker this Dashboard was not built for.",
         ),
-        Err(_) => raw_row(
-            line,
+        Err(_) => Reading::Raw(
             "Shown raw, not interpreted: it is not valid JSON (a write may have been cut short).",
         ),
     }
 }
 
-pub fn render(state_root: &Path) -> String {
+/// Which heading the rows being written sit under.
+#[derive(Clone, PartialEq)]
+enum Group {
+    /// Nothing written yet.
+    Start,
+    /// Rows with no day file to place them, before any heading.
+    Bare,
+    Day(Option<u64>),
+}
+
+/// The heading, and the day it stands for, of a day file's own date; a UTC day whatever the
+/// offset, since that is what the file name says.
+fn file_day(date: &str, today: u64) -> (Option<u64>, String) {
+    let day = parse_rfc3339(&format!("{date}T00:00:00Z")).map(|time| day_number(time, None));
+    (day, heading(day, today, Some(date)))
+}
+
+/// One Events line as a row, and for an event the day it falls on at the offset.
+enum Row {
+    Event {
+        html: String,
+        day: Option<u64>,
+        heading: String,
+    },
+    Raw(String),
+}
+
+fn line_html(line: &str, starts: &Starts, offset: Option<Offset>, today: u64) -> Row {
+    match read_line(line) {
+        Reading::Event(fields) => {
+            let at = text(&fields, "at");
+            let day = at
+                .and_then(parse_rfc3339)
+                .map(|time| day_number(time, offset));
+            Row::Event {
+                html: event_row(&fields, starts, offset),
+                day,
+                heading: heading(day, today, at.map(|at| local(at, offset)).as_deref()),
+            }
+        }
+        Reading::Raw(why) => Row::Raw(raw_row(line, why)),
+    }
+}
+
+pub fn render(state_root: &Path, now: SystemTime, offset: Option<Offset>) -> String {
     let entries = recent(state_root);
     if entries.is_empty() {
         return "<p>No events yet in this State root.</p>".into();
     }
-    let mut out = String::from("<section aria-label=\"Events\">\n<ul>\n");
     let starts = starts(state_root);
-    for entry in entries {
-        out.push_str(&match entry {
-            Entry::Line(line) => line_row(&line, &starts),
-            Entry::Raw { shown, why } => raw_row(&shown, &why),
+    let today = day_number(now, offset);
+    // A row with no day of its own (raw, or an event whose `at` does not parse) takes its
+    // neighbour's group, so placing it needs the rows after it: collect them all first.
+    let rows: Vec<(Option<String>, Row)> = entries
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::Line { day, line } => (Some(day), line_html(&line, &starts, offset, today)),
+            Entry::Raw { day, shown, why } => (day, Row::Raw(raw_row(&shown, &why))),
+        })
+        .collect();
+    let mut placed: Vec<(Group, String)> = Vec::with_capacity(rows.len());
+    for (at, (file_date, row)) in rows.iter().enumerate() {
+        if let Row::Event {
+            day: Some(day),
+            heading,
+            ..
+        } = row
+        {
+            placed.push((Group::Day(Some(*day)), heading.clone()));
+            continue;
+        }
+        let Some(date) = file_date else {
+            placed.push((Group::Bare, String::new()));
+            continue;
+        };
+        // Files come one after another, so the rows of one file are contiguous.
+        let same_file = |(other, _): &&(Option<String>, Row)| other == file_date;
+        let next_dated =
+            rows[at + 1..]
+                .iter()
+                .take_while(same_file)
+                .find_map(|(_, row)| match row {
+                    Row::Event {
+                        day: Some(day),
+                        heading,
+                        ..
+                    } => Some((Group::Day(Some(*day)), heading.clone())),
+                    _ => None,
+                });
+        let own = match placed.last() {
+            Some(previous) if at > 0 && rows[at - 1].0 == *file_date => Some(previous.clone()),
+            _ => next_dated,
+        };
+        placed.push(own.unwrap_or_else(|| {
+            let (day, heading) = file_day(date, today);
+            (Group::Day(day), heading)
+        }));
+    }
+    let mut out = String::from("<section aria-label=\"Events\">\n");
+    let mut group = Group::Start;
+    for ((_, row), (wanted, heading)) in rows.into_iter().zip(placed) {
+        if group != wanted {
+            if group != Group::Start {
+                out.push_str("</ul>\n");
+            }
+            if wanted != Group::Bare {
+                out.push_str(&format!("<h3>{heading}</h3>\n"));
+            }
+            out.push_str("<ul>\n");
+            group = wanted.clone();
+        }
+        out.push_str(match &row {
+            Row::Event { html, .. } | Row::Raw(html) => html,
         });
     }
     out.push_str("</ul>\n</section>");
@@ -927,6 +1051,94 @@ mod tests {
         assert_eq!(children[0].kind.as_deref(), Some("recover"));
         assert_eq!(children[0].recover.as_deref(), Some("true"));
         assert_eq!(children[0].reason.as_deref(), Some("out of budget"));
+    }
+
+    #[test]
+    fn the_events_page_heads_its_days_relative_to_now() {
+        let root = state_root_with(
+            "events-headings",
+            &[
+                (
+                    "2026-12-22",
+                    &[r#"{"schema":1,"at":"2026-12-22T23:59:59Z","event":"a"}"#],
+                ),
+                (
+                    "2026-12-23",
+                    &[
+                        r#"{"schema":1,"at":"2026-12-23T00:00:00Z","event":"b"}"#,
+                        r#"{"schema":1,"at":"2026-12-23T00:00:20Z","event":"c"}"#,
+                    ],
+                ),
+                (
+                    "2026-12-21",
+                    &[r#"{"schema":1,"at":"2026-12-21T09:30:00Z","event":"d"}"#],
+                ),
+            ],
+        );
+        let now = parse_rfc3339("2026-12-23T00:00:30Z").unwrap();
+        let page = render(&root, now, None);
+        let _ = fs::remove_dir_all(&root);
+
+        let headings: Vec<&str> = page
+            .split("<h3>")
+            .skip(1)
+            .map(|part| part.split("</h3>").next().unwrap())
+            .collect();
+        assert_eq!(headings, ["Today", "Yesterday", "Monday 21 December"]);
+        assert_eq!(page.matches("<ul>").count(), 3, "{page}");
+    }
+
+    #[test]
+    fn a_torn_line_sits_with_the_newest_dated_event_of_its_file() {
+        let root = state_root_with(
+            "events-torn-offset",
+            &[(
+                "2026-01-02",
+                &[
+                    r#"{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a"}"#,
+                    r#"{"schema":1,"at":"2026-01-02T23:30:00Z","event":"b"}"#,
+                    r#"{"schema":1,"at":"2026-01-0"#,
+                ],
+            )],
+        );
+        let now = parse_rfc3339("2026-12-24T00:00:00Z").unwrap();
+        let page = render(&root, now, Some(Offset::minutes(60)));
+        let _ = fs::remove_dir_all(&root);
+
+        let days: Vec<&str> = page.split("<h3>").skip(1).collect();
+        let headings: Vec<&str> = days
+            .iter()
+            .map(|part| part.split("</h3>").next().unwrap())
+            .collect();
+        assert_eq!(
+            headings,
+            ["Saturday 3 January", "Friday 2 January"],
+            "{page}"
+        );
+        assert!(days[0].contains("class=\"raw\""), "{page}");
+        assert!(!days[1].contains("class=\"raw\""), "{page}");
+    }
+
+    #[test]
+    fn an_event_whose_at_does_not_parse_stays_in_the_day_around_it() {
+        let root = state_root_with(
+            "events-unparseable-at",
+            &[(
+                "2026-01-02",
+                &[
+                    r#"{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a"}"#,
+                    r#"{"schema":1,"at":"yesterday-ish","event":"b"}"#,
+                    r#"{"schema":1,"at":"2026-01-02T11:00:00Z","event":"c"}"#,
+                ],
+            )],
+        );
+        let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
+        let page = render(&root, now, None);
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(page.matches("<h3>").count(), 1, "{page}");
+        assert!(page.contains("<h3>Today</h3>"), "{page}");
+        assert_eq!(page.matches("<li class=\"event\"").count(), 3, "{page}");
     }
 
     #[test]
@@ -1180,5 +1392,39 @@ mod tests {
             [not_a_directory.join("events").display().to_string()]
         );
         assert!(nothing.unreadable.is_empty());
+    }
+
+    #[test]
+    fn a_project_that_is_not_a_string_shows_as_written_not_as_host() {
+        let root = state_root_with(
+            "numeric-project",
+            &[(
+                "2026-01-02",
+                &[r#"{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a","project":5}"#],
+            )],
+        );
+        let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
+        let page = render(&root, now, None);
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(page.contains("</span>5</span>"), "{page}");
+        assert!(!page.contains("host"), "{page}");
+    }
+
+    #[test]
+    fn a_null_project_shows_as_host_like_an_absent_one() {
+        let root = state_root_with(
+            "null-project",
+            &[(
+                "2026-01-02",
+                &[r#"{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a","project":null}"#],
+            )],
+        );
+        let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
+        let page = render(&root, now, None);
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(page.contains("host"), "{page}");
+        assert!(!page.contains("data-colour"), "{page}");
     }
 }

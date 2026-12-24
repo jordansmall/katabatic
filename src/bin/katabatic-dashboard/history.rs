@@ -313,7 +313,7 @@ pub(crate) fn day_number(time: SystemTime, offset: Option<Offset>) -> u64 {
         / DAY
 }
 
-fn heading(day: Option<u64>, today: u64, at: Option<&str>) -> String {
+pub(crate) fn heading(day: Option<u64>, today: u64, at: Option<&str>) -> String {
     let (Some(day), Some(at)) = (day, at) else {
         return "Unknown day".into();
     };
