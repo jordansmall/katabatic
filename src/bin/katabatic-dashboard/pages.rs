@@ -738,6 +738,16 @@ th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 
   text-transform: uppercase; }
 pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
 section[aria-label=\"Open Child\"] .close { float: right; }
+section[aria-label=\"Open Child\"] .view { float: right; margin-right: 0.75rem; }
+section[aria-label=\"Open Child\"] ol[data-readable] { max-height: 70vh; overflow-y: auto;
+  font: var(--log-font); white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem;
+  background: var(--surface); border: 1px solid var(--hairline); margin: 0; list-style: none; }
+section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"speech\"] { color: var(--text); }
+section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"tool-call\"] { color: var(--success); }
+section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"tool-result\"] { color: var(--muted); }
+section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"system\"] { color: var(--warning); }
+section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"thinking\"] { color: var(--muted);
+  font-style: italic; }
 section[aria-label=\"Open Child\"] pre { max-height: 70vh; overflow-y: auto; font: var(--log-font);
   white-space: pre-wrap; overflow-wrap: anywhere; }
 section[aria-label=\"Running\"] section[aria-label=\"Open Child\"] { margin: 0; padding: 0 1rem 0.75rem; }
@@ -1148,6 +1158,28 @@ mod tests {
         let rule = STYLE[start..].split('}').next().unwrap();
         assert!(rule.contains("z-index: 1"), "{rule}");
         assert!(rule.contains("position: relative"), "{rule}");
+    }
+
+    #[test]
+    fn readable_log_rows_are_coloured_by_kind() {
+        let rule_at = |selector: &str| {
+            let start = STYLE.find(selector).unwrap_or_else(|| panic!("{selector}"));
+            STYLE[start..].split('}').next().unwrap()
+        };
+        let list = rule_at("section[aria-label=\"Open Child\"] ol[data-readable] {");
+        assert!(list.contains("font: var(--log-font)"), "{list}");
+        assert!(list.contains("white-space: pre-wrap"), "{list}");
+        assert!(list.contains("list-style: none"), "{list}");
+        for (kind, colour) in [
+            ("speech", "--text"),
+            ("tool-call", "--success"),
+            ("tool-result", "--muted"),
+            ("system", "--warning"),
+            ("thinking", "--muted"),
+        ] {
+            let row = rule_at(&format!("ol[data-readable] > li[data-kind=\"{kind}\"] {{"));
+            assert!(row.contains(&format!("color: var({colour})")), "{row}");
+        }
     }
 
     #[test]
