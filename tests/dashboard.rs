@@ -6306,6 +6306,8 @@ fn an_open_key_opens_a_running_child_inside_its_card_in_place_of_its_peek() {
         page.contains("section[aria-label=\"Open Child\"] ol[data-readable]"),
         "{page}"
     );
+    // The script follows the readable list by asking `/log` for the readable form.
+    assert!(page.contains("'Log-View': 'readable'"), "{page}");
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     assert!(section.contains("<pre data-log"), "{section}");
     assert_eq!(
