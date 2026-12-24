@@ -46,6 +46,9 @@ fn child_page(state_root: &Path, path: &str) -> Option<Response> {
     Some(Response::html(200, page("Child", &body)))
 }
 
+/// Re-fetches the Ledger every few seconds and swaps the result in; the file says what it keeps.
+const LEDGER_SCRIPT: &str = include_str!("ledger.js");
+
 /// The Ledger, with the status file's age in the header, then History; when the status file
 /// cannot be shown, why in place of the Headline, Slots, Projects and Running, with Last 24 hours
 /// and History still following.
@@ -68,6 +71,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
             layout(
                 "Katabatic",
                 theme,
+                LEDGER_SCRIPT,
                 &format!(
                     "<div>\n{}{switch}</div>\n",
                     age_paragraph(&age_line(&status, now))
@@ -88,6 +92,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
         Err(explanation) => layout(
             "Katabatic",
             theme,
+            LEDGER_SCRIPT,
             &switch,
             &format!(
                 "{explanation}{}\n{history}",
@@ -279,7 +284,7 @@ pre.peek { margin: 0.5rem 0 0; padding: 0; border: 0; background: none; color: v
 );
 
 fn page(title: &str, body: &str) -> String {
-    layout(title, Theme::Auto, "", body)
+    layout(title, Theme::Auto, "", "", body)
 }
 
 /// `age` is already escaped text.
@@ -305,16 +310,22 @@ fn theme_switch(query: &Query, theme: Theme) -> String {
     )
 }
 
-fn layout(title: &str, theme: Theme, under_nav: &str, body: &str) -> String {
+/// `script` is inline JavaScript for the head, or empty for a page that has none.
+fn layout(title: &str, theme: Theme, script: &str, under_nav: &str, body: &str) -> String {
     let (html_attr, scheme) = match theme {
         Theme::Auto => ("", "light dark"),
         Theme::Light => (" data-theme=\"light\"", "light"),
         Theme::Dark => (" data-theme=\"dark\"", "dark"),
     };
+    let script = if script.is_empty() {
+        String::new()
+    } else {
+        format!("<script type=\"module\">\n{script}</script>\n")
+    };
     format!(
         "<!doctype html>\n<html{html_attr}><head><meta charset=\"utf-8\">\n\
          <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>{title}</title>\n\
-         <style>\n{STYLE}</style></head>\n\
+         {script}<style>\n{STYLE}</style></head>\n\
          <body>\n<header>\n<nav><a href=\"/\">Katabatic</a> <a href=\"/projects\">Projects</a> \
          <a href=\"/events\">Events</a></nav>\n{under_nav}</header>\n{body}\n</body></html>\n"
     )
