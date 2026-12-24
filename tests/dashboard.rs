@@ -2178,12 +2178,11 @@ fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
         .find(|row| row.contains(">sleeping-on-it<"))
         .unwrap();
     let row = row.split("</li>").next().unwrap();
-    for cell in [
-        "<span>Slot 1</span>",
-        "<span>Child <a href=\"/child/demo/7/2026-01-03T01:00:00Z\">7</a></span>",
-    ] {
-        assert!(row.contains(cell), "{cell}: {row}");
-    }
+    assert!(
+        row.contains("Child <a href=\"/child/demo/7/2026-01-03T01:00:00Z\">7</a>"),
+        "{row}"
+    );
+    assert!(row.contains("<span>Slot 1</span>"), "{row}");
     assert!(row.contains("depth: {&quot;layers&quot;:3}"), "{row}");
     assert!(
         row.contains("note: a &lt;b&gt;future&lt;/b&gt; event"),
@@ -2192,10 +2191,16 @@ fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
     assert!(!page.contains("<b>future"), "{page}");
     let first = page
         .split(EVENT_ROW)
-        .find(|row| row.contains(">child-started<"))
+        .find(|row| row.contains("started as a work Child"))
         .unwrap();
     assert!(
         first.contains("futureEventField: ignored-by-nobody"),
+        "{first}"
+    );
+    assert!(
+        first.contains(
+            "Child <a href=\"/child/demo/7/2026-01-03T01:00:00Z\">7</a> started as a work Child"
+        ),
         "{first}"
     );
     assert!(first.contains("kind: work"), "{first}");
@@ -2306,7 +2311,8 @@ fn every_other_field_sits_in_the_rows_disclosure_escaped_keys_too() {
     );
     assert!(!section.contains("<i>key"), "{section}");
     let bare = section.lines().find(|row| row.contains(">bare<")).unwrap();
-    assert!(!bare.contains("<details>"), "{bare}");
+    let bare = bare.split("<details>").nth(1).unwrap();
+    assert!(bare.contains("<p>event: bare</p>"), "{bare}");
 }
 
 #[test]
@@ -3447,7 +3453,8 @@ fn a_row_of_a_child_that_never_started_is_not_linked() {
     let response = drill_in_page(&fixture_events_text(), "/events");
     let body = body_of(&response);
     assert!(
-        body.contains("<span>child-not-started</span> <span>Slot 2</span> <span>Child 8</span>"),
+        body.contains("<span data-sentence>Child 8 not started: ")
+            && body.contains("</span> <span>Slot 2</span>"),
         "{body}"
     );
     assert!(!body.contains("/child/demo/8/"), "{body}");
@@ -3487,7 +3494,7 @@ fn a_child_not_started_row_is_not_linked_to_an_earlier_runs_child_of_the_same_id
     let body = body_of(&drill_in_page(lines, "/events")).to_string();
     let row = body
         .lines()
-        .find(|line| line.contains("<span>child-not-started</span>"))
+        .find(|line| line.contains("Child 8 not started"))
         .unwrap();
     assert!(!row.contains("/child/"), "{row}");
 }
@@ -3505,7 +3512,7 @@ fn a_leftover_row_links_to_the_start_that_wrote_its_child_log() {
     let body = body_of(&drill_in_page(lines, "/events")).to_string();
     let row = body
         .lines()
-        .find(|line| line.contains("<span>leftover-child-ended</span>"))
+        .find(|line| line.contains(" from an earlier Katabatic ended"))
         .unwrap();
     assert!(row.contains("/child/demo/3/2026-01-02T03:00:00Z"), "{row}");
 }
@@ -3521,7 +3528,7 @@ fn a_leftover_row_without_a_child_log_is_not_linked() {
     let body = body_of(&drill_in_page(lines, "/events")).to_string();
     let row = body
         .lines()
-        .find(|line| line.contains("<span>leftover-child-gone</span>"))
+        .find(|line| line.contains("Child 3 from an earlier Katabatic had already gone"))
         .unwrap();
     assert!(!row.contains("/child/"), "{row}");
 }
@@ -7612,5 +7619,139 @@ fn the_list_pages_script_leaves_their_links_to_the_browser() {
     assert!(
         guarded < parsed,
         "the guard must precede new URL(: {handler}"
+    );
+}
+
+/// The `<li>` of the first row of `page` that contains `needle`.
+fn event_row_with<'a>(page: &'a str, needle: &str) -> &'a str {
+    let row = page
+        .split(EVENT_ROW)
+        .find(|row| row.contains(needle))
+        .unwrap_or_else(|| panic!("no row has {needle}: {page}"));
+    row.split("</li>").next().unwrap()
+}
+
+#[test]
+fn a_known_kinds_row_reads_its_sentence_naming_the_child_and_the_issue() {
+    let page = events_page_for(&[(
+        "2026-01-02.jsonl".into(),
+        concat!(
+            r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","slot":1,"child":4,"kind":"work","childLog":"/logs/a.log"}"#,
+            "\n",
+            r#"{"schema":1,"at":"2026-01-02T03:00:05Z","event":"child-claimed","project":"demo","slot":1,"child":4,"issue":"152"}"#,
+            "\n",
+        )
+        .into(),
+    )]);
+    let row = event_row_with(&page, "claimed");
+    assert!(
+        row.contains(
+            "<span data-sentence>Child <a href=\"/child/demo/4/2026-01-02T03:00:00Z\">4</a> claimed #152</span>"
+        ),
+        "{row}"
+    );
+    assert!(!row.contains("<span>child-claimed</span>"), "{row}");
+    assert!(row.contains("<span>Slot 1</span>"), "{row}");
+}
+
+#[test]
+fn the_disclosure_lists_the_kind_and_the_child_the_sentence_replaced() {
+    let page = events_page_for(&fixture_events("unknown-field"));
+    let row = event_row_with(&page, "sleeping-on-it");
+    let disclosure = row.split("<details>").nth(1).unwrap();
+    assert!(disclosure.contains("event: sleeping-on-it"), "{row}");
+    assert!(disclosure.contains("child: 7"), "{row}");
+    // The time, Project and Slot are still shown as columns of the row, not repeated.
+    assert!(!disclosure.contains("project:"), "{row}");
+    assert!(!disclosure.contains("slot:"), "{row}");
+}
+
+#[test]
+fn child_ended_rows_carry_the_success_neutral_and_failure_tones_by_historys_rule() {
+    let ended = |child: u32, rest: &str| {
+        format!(
+            r#"{{"schema":1,"at":"2026-01-02T03:0{child}:00Z","event":"child-ended","project":"demo","child":{child},"exit":"exited"{rest}}}"#
+        )
+    };
+    let lines = [
+        ended(1, r#","outcome":"complete""#),
+        ended(2, r#","recover":"landed""#),
+        ended(3, r#","reason":"nothing-to-do""#),
+        ended(4, r#","reason":"none-dispatchable""#),
+        ended(5, r#","outcome":"failed""#),
+        ended(6, r#","reason":"box-absent""#),
+        ended(7, ""),
+        r#"{"schema":1,"at":"2026-01-02T03:08:00Z","event":"child-claimed","project":"demo","child":8,"issue":"9"}"#
+            .to_string(),
+    ]
+    .join("\n");
+    let page = events_page_for(&[("2026-01-02.jsonl".into(), lines)]);
+    for (child, tone) in [
+        (1, "success"),
+        (2, "success"),
+        (3, "neutral"),
+        (4, "neutral"),
+        (5, "failure"),
+        (6, "failure"),
+        (7, "failure"),
+    ] {
+        let row = event_row_with(&page, &format!("datetime=\"2026-01-02T03:0{child}:00Z\""));
+        assert!(
+            row.contains(&format!("<span data-sentence data-tone=\"{tone}\">")),
+            "child {child} should be {tone}: {row}"
+        );
+    }
+    let claimed = event_row_with(&page, "claimed");
+    assert!(!claimed.contains("data-tone"), "{claimed}");
+}
+
+#[test]
+fn a_pull_request_in_a_sentence_is_linked_only_for_http_and_https() {
+    let line = |kind: &str, child: u32, url: &str| {
+        format!(
+            r#"{{"schema":1,"at":"2026-01-02T03:0{child}:00Z","event":"{kind}","project":"demo","child":{child},"issue":"5","outcome":"complete","prUrl":"{url}"}}"#
+        )
+    };
+    let lines = [
+        line("child-ended", 1, "https://example.test/pull/1"),
+        line("child-ended", 2, "http://example.test/pull/2"),
+        line("child-ended", 3, "javascript:alert(\\\"<b>\\\")"),
+        line("child-ended", 4, "ftp://example.test/pull/4"),
+        line("pr-merged", 5, "https://example.test/pull/5"),
+        line("pr-merged", 6, "javascript:alert(6)"),
+    ]
+    .join("\n");
+    let page = events_page_for(&[("2026-01-02.jsonl".into(), lines)]);
+    let sentence_of = |child: u32| {
+        let row = event_row_with(&page, &format!("datetime=\"2026-01-02T03:0{child}:00Z\""));
+        let start = row.find("<span data-sentence").unwrap();
+        row[start..].split("</span>").next().unwrap().to_string()
+    };
+    for (child, url) in [
+        (1, "https://example.test/pull/1"),
+        (2, "http://example.test/pull/2"),
+        (5, "https://example.test/pull/5"),
+    ] {
+        let sentence = sentence_of(child);
+        assert!(
+            sentence.contains(&format!("<a href=\"{url}\">{url}</a>")),
+            "{sentence}"
+        );
+    }
+    for (child, url) in [
+        (3, "javascript:alert(&quot;&lt;b&gt;&quot;)"),
+        (4, "ftp://example.test/pull/4"),
+        (6, "javascript:alert(6)"),
+    ] {
+        let sentence = sentence_of(child);
+        assert!(sentence.contains(url), "{sentence}");
+        assert!(!sentence.contains("<a href=\"javascript"), "{sentence}");
+        assert!(!sentence.contains("<a href=\"ftp"), "{sentence}");
+    }
+    assert!(!page.contains("<b>"), "{page}");
+    // The disclosure still lists it.
+    assert!(
+        event_row_with(&page, "03:04:00Z").contains("prUrl: ftp://example.test/pull/4"),
+        "{page}"
     );
 }
