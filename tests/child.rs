@@ -233,6 +233,20 @@ fn next(rx: &Receiver<Message>) -> Message {
         .expect("no message from the Child")
 }
 
+/// The `Merged` that the fixture's merged `settled` line sends ahead of `Ended`, then the message after it.
+fn next_after_merged(rx: &Receiver<Message>) -> Message {
+    assert_eq!(
+        next(rx),
+        Message::Merged {
+            project: "demo".into(),
+            slot: 1,
+            issue: "4242".into(),
+            pr_url: Some("https://github.com/example/repo/pull/77".into()),
+        }
+    );
+    next(rx)
+}
+
 fn labels_until_ended(rx: &Receiver<Message>) -> Vec<&'static str> {
     let mut seen = Vec::new();
     loop {
@@ -468,7 +482,7 @@ fn a_settled_complete_record_ends_the_child_with_that_outcome() {
     };
     assert!(rx.try_recv().is_err(), "nothing else while the Child waits");
     fs::write(&gate, "").unwrap();
-    let Message::Ended(end) = next(&rx) else {
+    let Message::Ended(end) = next_after_merged(&rx) else {
         panic!("expected Ended last");
     };
     assert_eq!(end.project, "demo");
@@ -520,7 +534,7 @@ fn a_child_released_after_its_claim_and_taken_up_reports_its_settle_and_end_once
     let second = release_and_take_up(&fx, &stop);
     fs::write(&gate, "").unwrap();
 
-    let Message::Ended(end) = next(&second) else {
+    let Message::Ended(end) = next_after_merged(&second) else {
         panic!("expected Ended from the new supervisor");
     };
     assert_eq!(end.issue.as_deref(), Some("4242"));
@@ -1015,7 +1029,7 @@ fn a_later_box_is_no_second_claim_and_the_exit_never_decides_the_outcome() {
     assert!(matches!(next(&rx), Message::Started { .. }));
     assert!(matches!(next(&rx), Message::Claimed { .. }));
     assert!(matches!(next(&rx), Message::Event { .. }));
-    let Message::Ended(end) = next(&rx) else {
+    let Message::Ended(end) = next_after_merged(&rx) else {
         panic!("expected Ended, not a second Claimed");
     };
     assert_eq!(
@@ -1044,7 +1058,7 @@ fn a_later_box_is_no_second_claim_and_the_exit_never_decides_the_outcome() {
 fn a_settled_failed_record_is_the_outcome_even_when_the_launcher_exits_zero() {
     let mut fx = Fixture::new("failed");
     let box_line = fixture_box();
-    let settled_complete = fixture_settled();
+    let settled_complete = settled_without_reason();
     let settled = settled_complete.replace(r#""state":"complete""#, r#""state":"failed""#);
     fx.set_var("STAND_IN_REPORT", &format!("{box_line}\n{settled}\n"));
     fx.set_var("STAND_IN_EXIT", "0");
@@ -1074,7 +1088,7 @@ fn a_relative_pass_log_is_published_under_the_state_directory() {
         panic!("expected Claimed");
     };
     assert_eq!(pass_log, Some(expected.clone()));
-    let Message::Ended(end) = next(&rx) else {
+    let Message::Ended(end) = next_after_merged(&rx) else {
         panic!("expected Ended");
     };
     assert_eq!(end.pass_logs, vec![expected]);
@@ -1154,7 +1168,7 @@ fn records_that_decide_nothing_are_reported_and_change_neither_claim_nor_outcome
             role: "main".into()
         })
     );
-    let Message::Ended(end) = next(&rx) else {
+    let Message::Ended(end) = next_after_merged(&rx) else {
         panic!("expected Ended");
     };
     assert_eq!(end.issue.as_deref(), Some("4242"));
@@ -1180,7 +1194,7 @@ fn a_line_that_is_not_utf8_is_noted_lossily_and_the_claim_still_comes() {
         })
     );
     assert!(matches!(next(&rx), Message::Claimed { .. }));
-    let Message::Ended(end) = next(&rx) else {
+    let Message::Ended(end) = next_after_merged(&rx) else {
         panic!("expected Ended");
     };
     assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Complete));
@@ -1236,12 +1250,22 @@ fn the_fixture_spindrifts_own_writer_produces_is_decoded() {
             pr_url: "https://github.com/example/repo/pull/77".into(),
             run_url: Some("https://github.com/example/repo/actions/runs/9001".into()),
         },
-        Event::ImageBuildStarted,
-        Event::ImageBuildFinished,
     ];
     for want in expected {
         assert_eq!(next(&rx), event(want));
     }
+    // The fixture's `settled` line carries `reason: merged`, and sits between the ci_wait and image_build lines.
+    assert_eq!(
+        next(&rx),
+        Message::Merged {
+            project: "demo".into(),
+            slot: 1,
+            issue: "4242".into(),
+            pr_url: Some("https://github.com/example/repo/pull/77".into()),
+        }
+    );
+    assert_eq!(next(&rx), event(Event::ImageBuildStarted));
+    assert_eq!(next(&rx), event(Event::ImageBuildFinished));
     let Message::Ended(end) = next(&rx) else {
         panic!("expected Ended, with no second Claimed");
     };
@@ -1477,9 +1501,16 @@ fn a_stand_in_killed_by_a_signal_after_its_claim_is_claimed_killed_with_no_settl
     assert_eq!(end.settle, None);
 }
 
+/// The fixture's settled line without its merged `reason`, for a settle that is not complete.
+fn settled_without_reason() -> String {
+    let mut record: Value = serde_json::from_str(&fixture_settled()).unwrap();
+    record.as_object_mut().unwrap().remove("reason");
+    record.to_string()
+}
+
 /// A settled record for the fixture's claimed issue with `note` on it.
 fn settled_with_note(state: &str, note: &str) -> String {
-    fixture_settled()
+    settled_without_reason()
         .replace(r#""state":"complete""#, &format!(r#""state":"{state}""#))
         .replace(
             r#""note":"merged after one fix pass""#,
@@ -1574,7 +1605,7 @@ fn a_line_that_is_not_json_is_noted_and_the_records_after_it_are_still_read() {
             line: "not json".into()
         })
     );
-    let Message::Ended(end) = next(&rx) else {
+    let Message::Ended(end) = next_after_merged(&rx) else {
         panic!("expected Ended");
     };
     assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Complete));
@@ -1752,7 +1783,7 @@ fn one_stop_request_reaches_a_mid_issue_child_once_and_its_end_is_normal() {
     assert!(matches!(next(&rx), Message::Started { .. }));
     assert!(matches!(next(&rx), Message::Claimed { .. }));
     stop.request();
-    let Message::Ended(end) = next(&rx) else {
+    let Message::Ended(end) = next_after_merged(&rx) else {
         panic!("expected Ended after the stop request");
     };
     assert_eq!(signals_received(&fx), ["TERM"]);

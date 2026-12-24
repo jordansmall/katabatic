@@ -102,6 +102,14 @@ pub enum Message {
         /// Absolute; `None` for a Box that has no pass log.
         pass_log: Option<PathBuf>,
     },
+    /// The Child's settled record for its claimed issue gave the reason `merged`; sent for the
+    /// first such record only, ahead of `Ended`.
+    Merged {
+        project: String,
+        slot: u32,
+        issue: String,
+        pr_url: Option<String>,
+    },
     /// Something the Child reported that changes neither its claim nor its outcome.
     Event {
         project: String,
@@ -769,8 +777,18 @@ impl Watch {
                 pr_url,
                 record_id,
                 recover,
-                ..
+                reason,
             }) if self.claim.as_ref().is_some_and(|c| c.issue == issue) => {
+                // Only the first `settled` decides `pr-merged`, even if a later one differs: that dedupes
+                // a repeat, and a PR left open then merged arrives as the sweep's late `pr-merged`.
+                if self.settled.is_none() && reason.as_deref() == Some("merged") {
+                    let _ = self.messages.send(Message::Merged {
+                        project: project.clone(),
+                        slot,
+                        issue: issue.clone(),
+                        pr_url: pr_url.clone(),
+                    });
+                }
                 self.settled = Some(Settled {
                     note,
                     why,
