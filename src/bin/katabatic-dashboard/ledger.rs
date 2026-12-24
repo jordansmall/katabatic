@@ -158,7 +158,7 @@ fn card(
         "<li data-colour=\"{}\">{} {}{}{}{}</li>\n",
         palette_slot(project),
         linked(
-            pill(status, slot, &escape(project), Pill::Card),
+            format!("{} {}", escape(project), work(status, slot, " ")),
             matched,
             query
         ),
@@ -296,22 +296,23 @@ fn slot_item(
         return "<li>free</li>\n".into();
     }
     let project = slot.project.as_deref().unwrap_or("");
+    let second = work(status, slot, " · ");
     format!(
         "<li data-colour=\"{}\">{}</li>\n",
         palette_slot(project),
         linked(
-            pill(status, slot, &escape(project), Pill::Slots),
+            format!("<b>{}</b> <span>{second}</span>", escape(project)),
             matched,
             query
         )
     )
 }
 
-/// `pill` as a link that opens `matched`, when `open_href` can name it.
-fn linked(pill: String, matched: Option<&events::Child>, query: &Query) -> String {
+/// `text` as a link that opens `matched`, when `open_href` can name it.
+fn linked(text: String, matched: Option<&events::Child>, query: &Query) -> String {
     match matched.and_then(|child| open_href(child, query)) {
-        Some(href) => format!("<a href=\"{href}\">{pill}</a>"),
-        None => pill,
+        Some(href) => format!("<a href=\"{href}\">{text}</a>"),
+        None => text,
     }
 }
 
@@ -324,42 +325,28 @@ pub(crate) fn open_href(child: &events::Child, query: &Query) -> Option<String> 
     Some(escape(&href))
 }
 
-/// Where a pill is shown.
-#[derive(Clone, Copy, PartialEq)]
-enum Pill {
-    Slots,
-    Card,
+/// The work in `slot` as text, `sep` between issue and kind. A Child with no issue has not
+/// claimed one yet.
+fn work(status: &Status, slot: &Slot, sep: &str) -> String {
+    match held(status, slot) {
+        (Some(issue), Some(kind)) => format!("#{}{sep}{}", escape(issue), escape(kind)),
+        (Some(issue), None) => format!("#{}", escape(issue)),
+        (None, Some(kind)) => format!("claiming{sep}{}", escape(kind)),
+        (None, None) => "claiming".into(),
+    }
 }
 
-fn pill(status: &Status, slot: &Slot, project: &str, home: Pill) -> String {
+/// The issue and kind of the work in `slot`: its live Child's, else its leftover's, which has no
+/// kind.
+fn held<'a>(status: &'a Status, slot: &Slot) -> (Option<&'a str>, Option<&'a str>) {
     if let Some(child) = live_child(status, slot) {
-        return work(project, child.issue.as_deref(), Some(&child.kind), home);
+        return (child.issue.as_deref(), Some(&child.kind));
     }
     let leftover = status
         .leftovers
         .iter()
         .find(|leftover| leftover.slot == slot.slot);
-    work(
-        project,
-        leftover.and_then(|l| l.issue.as_deref()),
-        None,
-        home,
-    )
-}
-
-/// A Child with no issue has not claimed one yet; only a `Pill::Card`
-/// names its kind then. A leftover's record has no kind.
-fn work(project: &str, issue: Option<&str>, kind: Option<&str>, home: Pill) -> String {
-    let Some(issue) = issue else {
-        return match kind {
-            Some(kind) if home == Pill::Card => format!("{project} claiming {}", escape(kind)),
-            _ => format!("{project} claiming"),
-        };
-    };
-    match kind {
-        Some(kind) => format!("{project} #{} {}", escape(issue), escape(kind)),
-        None => format!("{project} #{}", escape(issue)),
-    }
+    (leftover.and_then(|l| l.issue.as_deref()), None)
 }
 
 fn headline(status: &Status) -> String {
@@ -466,7 +453,7 @@ fn open_child(status: &Status, events: &[events::Child], query: &Query) -> Strin
                 .unwrap_or_else(|| "<p><span class=\"unreadable\">unreadable</span></p>".into()),
         },
     };
-    // Worded as the drill-in's heading; `#` reads as an issue number, as on the pills.
+    // Worded as the drill-in's heading; `#` reads as an issue number, as on the Slot cards.
     format!(
         "<section aria-label=\"Open Child\"><h2>Child {} of {}</h2>\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n",
         escape(&found.child),
