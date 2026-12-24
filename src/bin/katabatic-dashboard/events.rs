@@ -318,11 +318,11 @@ pub struct History {
     pub unreadable: Vec<String>,
 }
 
-pub fn history(state_root: &Path) -> History {
+pub fn history(state_root: &Path, keep: impl Fn(&Child) -> bool) -> History {
     let (events, unreadable) = read_events(state_root);
     let mut children: Vec<Child> = children_of(events)
         .into_iter()
-        .filter(|child| child.ended && child.ended_at.is_some())
+        .filter(|child| child.ended && child.ended_at.is_some() && keep(child))
         .collect();
     // Timestamps are UTC RFC 3339, so text order is time order. The sort is stable, so ties
     // keep start order.
@@ -837,7 +837,7 @@ mod tests {
                 ),
             ],
         );
-        let history = history(&root);
+        let history = history(&root, |_| true);
         let _ = fs::remove_dir_all(&root);
 
         let seen: Vec<_> = history
@@ -882,7 +882,7 @@ mod tests {
             .collect();
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let root = state_root_with("history-cap", &[("2026-06-01", &refs)]);
-        let history = history(&root);
+        let history = history(&root, |_| true);
         let _ = fs::remove_dir_all(&root);
 
         assert_eq!(history.children.len(), HISTORY_LIMIT);
@@ -906,7 +906,7 @@ mod tests {
                 ],
             )],
         );
-        let history = history(&root);
+        let history = history(&root, |_| true);
         let _ = fs::remove_dir_all(&root);
 
         let projects: Vec<_> = history
@@ -940,16 +940,16 @@ mod tests {
         );
         let unreadable_day = root.join("events").join("2026-06-02.jsonl");
         fs::create_dir(&unreadable_day).unwrap();
-        let day = history(&root);
+        let day = history(&root, |_| true);
 
         let not_a_directory = state_root_with("history-not-a-dir", &[]);
         fs::remove_dir(not_a_directory.join("events")).unwrap();
         fs::write(not_a_directory.join("events"), "").unwrap();
-        let dir = history(&not_a_directory);
+        let dir = history(&not_a_directory, |_| true);
 
         let missing = state_root_with("history-missing", &[]);
         fs::remove_dir(missing.join("events")).unwrap();
-        let nothing = history(&missing);
+        let nothing = history(&missing, |_| true);
         for path in [&root, &not_a_directory, &missing] {
             let _ = fs::remove_dir_all(path);
         }

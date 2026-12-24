@@ -3513,8 +3513,13 @@ fn child_ended_line(at: u64, project: &str, child: u32, issue: u32, outcome: &st
 
 /// The `/` page of the Dashboard serving `root`.
 fn root_page_of_root(root: &PathBuf) -> String {
+    root_page_of_root_at(root, "/")
+}
+
+/// The page at `path` of the Dashboard serving `root`.
+fn root_page_of_root_at(root: &PathBuf, path: &str) -> String {
     let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/");
+    let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
 }
@@ -3554,6 +3559,80 @@ fn the_history_shows_at_most_the_200_newest_children() {
     assert!(rows[0].contains("#1200 work"), "{}", rows[0]);
     assert!(rows[199].contains("#1001 work"), "{}", rows[199]);
     assert!(!page.contains("#1000 "), "the oldest is dropped");
+}
+
+#[test]
+fn the_history_filters_to_the_project_in_the_query() {
+    let root = root_with_event_lines(&[
+        child_started_line(ago(600), "alpha", 1, "work"),
+        child_started_line(ago(300), "beta", 2, "work"),
+        child_ended_line(ago(200), "beta", 2, 22, "complete"),
+        child_ended_line(ago(100), "alpha", 1, 11, "complete"),
+    ]);
+    let page = root_page_of_root_at(&root, "/?project=beta");
+    let rows = pill_texts(&page, "History");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("beta #22 work"), "{rows:?}");
+}
+
+#[test]
+fn the_history_with_failed_1_shows_only_failures() {
+    let neutral = format!(
+        r#"{{"schema":1,"at":"{}","event":"child-ended","project":"alpha","child":3,"issue":33,"reason":"nothing-to-do","childLog":"/logs/alpha-3.log","passLogs":[]}}"#,
+        rfc3339_utc(ago(100))
+    );
+    let root = root_with_event_lines(&[
+        child_started_line(ago(900), "alpha", 1, "work"),
+        child_started_line(ago(800), "alpha", 2, "work"),
+        child_started_line(ago(700), "alpha", 3, "work"),
+        child_ended_line(ago(300), "alpha", 1, 11, "complete"),
+        child_ended_line(ago(200), "alpha", 2, 22, "failed"),
+        neutral,
+    ]);
+    let page = root_page_of_root_at(&root, "/?failed=1");
+    let rows = pill_texts(&page, "History");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("alpha #22 work"), "{rows:?}");
+
+    let page = root_page_of_root_at(&root, "/?failed=true");
+    assert_eq!(pill_texts(&page, "History").len(), 3, "only 1 turns it on");
+}
+
+#[test]
+fn the_history_filters_by_project_and_failure_together_before_capping_at_200() {
+    let mut lines = Vec::new();
+    // 201 failures of alpha, under three newer rows that each miss one of the filters.
+    for child in 0..201u32 {
+        let back = 10_000 - u64::from(child) * 10;
+        lines.push(child_started_line(ago(back + 5), "alpha", child, "work"));
+        lines.push(child_ended_line(
+            ago(back),
+            "alpha",
+            child,
+            1000 + child,
+            "failed",
+        ));
+    }
+    for (child, project, outcome) in [
+        (500, "alpha", "complete"),
+        (501, "beta", "failed"),
+        (502, "beta", "complete"),
+    ] {
+        lines.push(child_started_line(ago(60), project, child, "work"));
+        lines.push(child_ended_line(ago(50), project, child, 2000, outcome));
+    }
+    let root = root_with_event_lines(&lines);
+
+    let page = root_page_of_root_at(&root, "/?project=alpha&failed=1");
+    let rows = pill_texts(&page, "History");
+    assert_eq!(rows.len(), 200, "{}", rows.len());
+    assert!(rows[0].contains("alpha #1200 work failed"), "{}", rows[0]);
+    assert!(
+        rows[199].contains("alpha #1001 work failed"),
+        "{}",
+        rows[199]
+    );
+    assert!(!page.contains("#2000 "), "{page}");
 }
 
 #[test]
