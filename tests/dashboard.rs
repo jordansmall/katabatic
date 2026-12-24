@@ -3213,6 +3213,10 @@ fn the_look_in_the_query_is_written_onto_the_page() {
         ),
         ("/?look=nord", "<html data-look=\"nord\">"),
         (
+            "/?look=nord-snow-storm&theme=dark",
+            "<html data-look=\"nord-snow-storm\">",
+        ),
+        (
             "/?look=solarized&theme=light",
             "<html data-theme=\"light\" data-look=\"solarized\">",
         ),
@@ -3307,6 +3311,7 @@ fn the_look_menu_lists_every_look_and_marks_the_current_one() {
         ("/?look=tokyo-night-storm", "Tokyo Night Storm"),
         ("/?look=tokyo-night-moon", "Tokyo Night Moon"),
         ("/?look=nord", "Nord"),
+        ("/?look=nord-snow-storm", "Nord Snow Storm"),
     ] {
         let page = ledger_page_at(target);
         let entries = look_menu(&page);
@@ -3323,7 +3328,8 @@ fn the_look_menu_lists_every_look_and_marks_the_current_one() {
                 "Tokyo Night",
                 "Tokyo Night Storm",
                 "Tokyo Night Moon",
-                "Nord"
+                "Nord",
+                "Nord Snow Storm"
             ],
             "{target}: {page}"
         );
@@ -3352,7 +3358,8 @@ fn the_look_menu_links_keep_the_pages_other_parameters() {
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night",
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night-storm",
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night-moon",
-            "/?theme=dark&amp;tz=60&amp;look=nord"
+            "/?theme=dark&amp;tz=60&amp;look=nord",
+            "/?theme=dark&amp;tz=60&amp;look=nord-snow-storm"
         ],
         "{page}"
     );
@@ -3370,7 +3377,8 @@ fn the_look_menu_links_keep_the_pages_other_parameters() {
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night",
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night-storm",
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night-moon",
-            "/?theme=dark&amp;tz=60&amp;look=nord"
+            "/?theme=dark&amp;tz=60&amp;look=nord",
+            "/?theme=dark&amp;tz=60&amp;look=nord-snow-storm"
         ],
         "{page}"
     );
@@ -3404,6 +3412,10 @@ fn the_look_menu_summary_names_the_current_look() {
             "<summary>Look: Tokyo Night Moon</summary>",
         ),
         ("/?look=nord", "<summary>Look: Nord</summary>"),
+        (
+            "/?look=nord-snow-storm",
+            "<summary>Look: Nord Snow Storm</summary>",
+        ),
     ] {
         let page = ledger_page_at(target);
         assert!(page.contains(summary), "{target}: {page}");
@@ -3426,37 +3438,43 @@ fn the_theme_switch_keeps_the_look() {
 }
 
 #[test]
-fn a_dark_only_look_renders_dark_whatever_the_theme_says() {
-    for target in [
-        "/?look=nord",
-        "/?look=nord&theme=light",
-        "/?look=nord&theme=dark",
-    ] {
-        let page = ledger_page_at(target);
-        assert!(
-            page.contains("<html data-look=\"nord\">"),
-            "{target}: no theme pin written: {page}"
-        );
-        assert!(
-            page.contains("<meta name=\"color-scheme\" content=\"dark\">"),
-            "{target}: {page}"
-        );
+fn a_one_sided_look_renders_its_side_whatever_the_theme_says() {
+    for (look, scheme) in [("nord", "dark"), ("nord-snow-storm", "light")] {
+        for theme in ["", "&theme=light", "&theme=dark"] {
+            let target = format!("/?look={look}{theme}");
+            let page = ledger_page_at(&target);
+            assert!(
+                page.contains(&format!("<html data-look=\"{look}\">")),
+                "{target}: no theme pin written: {page}"
+            );
+            assert!(
+                page.contains(&format!(
+                    "<meta name=\"color-scheme\" content=\"{scheme}\">"
+                )),
+                "{target}: {page}"
+            );
+        }
     }
 }
 
 #[test]
-fn a_dark_only_look_says_so_in_place_of_the_theme_switch_and_links_keep_the_theme() {
-    let page = ledger_page_at("/?look=nord&theme=light&tz=60");
-    assert!(
-        page.contains("<p aria-label=\"Theme\">Dark only</p>"),
-        "{page}"
-    );
-    assert!(!page.contains("Theme: "), "{page}");
-    assert!(!page.contains("theme=dark"), "{page}");
-    let hrefs: Vec<String> = look_menu(&page).into_iter().map(|e| e.0).collect();
-    assert_eq!(hrefs.len(), 10, "{page}");
-    for href in hrefs {
-        assert!(href.contains("theme=light&amp;tz=60"), "{href}");
+fn a_one_sided_look_says_so_in_place_of_the_theme_switch_and_links_keep_the_theme() {
+    for (look, note, kept) in [
+        ("nord", "Dark only", "theme=light"),
+        ("nord-snow-storm", "Light only", "theme=dark"),
+    ] {
+        // The query pins the side the look is not, which is what a Theme switch link would flip.
+        let page = ledger_page_at(&format!("/?look={look}&{kept}&tz=60"));
+        assert!(
+            page.contains(&format!("<p aria-label=\"Theme\">{note}</p>")),
+            "{page}"
+        );
+        assert!(!page.contains("Theme: "), "{page}");
+        let hrefs: Vec<String> = look_menu(&page).into_iter().map(|e| e.0).collect();
+        assert_eq!(hrefs.len(), 11, "{page}");
+        for href in hrefs {
+            assert!(href.contains(&format!("{kept}&amp;tz=60")), "{href}");
+        }
     }
 }
 
@@ -5851,6 +5869,7 @@ fn a_projects_palette_position_is_the_same_under_every_look() {
         "tokyo-night-storm",
         "tokyo-night-moon",
         "nord",
+        "nord-snow-storm",
     ] {
         let page = page_for(&file, &format!("/?look={look}"));
         for label in ["Projects", "Slots"] {
