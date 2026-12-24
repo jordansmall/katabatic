@@ -2098,7 +2098,13 @@ fn event_lines_of(dir: &str) -> Vec<(String, String)> {
 fn every_committed_events_fixture_renders_a_row_per_line() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/events");
     let files = event_lines_of(dir);
-    let page = events_page_for(&files);
+    let root = scratch("events-fixtures");
+    fs::create_dir_all(root.join("events")).unwrap();
+    for (name, text) in &files {
+        fs::write(root.join("events").join(name), text).unwrap();
+    }
+    // The fixtures hold routine events, which the feed hides unless asked.
+    let page = events_page_at(&root, "/events?routine=1");
     let lines: Vec<serde_json::Value> = files
         .iter()
         .flat_map(|(_, text)| text.lines())
@@ -7633,16 +7639,20 @@ fn event_row_with<'a>(page: &'a str, needle: &str) -> &'a str {
 
 #[test]
 fn a_known_kinds_row_reads_its_sentence_naming_the_child_and_the_issue() {
-    let page = events_page_for(&[(
-        "2026-01-02.jsonl".into(),
+    let root = scratch("events");
+    fs::create_dir_all(root.join("events")).unwrap();
+    fs::write(
+        root.join("events/2026-01-02.jsonl"),
         concat!(
             r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","slot":1,"child":4,"kind":"work","childLog":"/logs/a.log"}"#,
             "\n",
             r#"{"schema":1,"at":"2026-01-02T03:00:05Z","event":"child-claimed","project":"demo","slot":1,"child":4,"issue":"152"}"#,
             "\n",
-        )
-        .into(),
-    )]);
+        ),
+    )
+    .unwrap();
+    // `child-claimed` is routine, hidden without `routine=1`.
+    let page = events_page_at(&root, "/events?routine=1");
     let row = event_row_with(&page, "claimed");
     assert!(
         row.contains(
@@ -7681,7 +7691,7 @@ fn child_ended_rows_carry_the_success_neutral_and_failure_tones_by_historys_rule
         ended(5, r#","outcome":"failed""#),
         ended(6, r#","reason":"box-absent""#),
         ended(7, ""),
-        r#"{"schema":1,"at":"2026-01-02T03:08:00Z","event":"child-claimed","project":"demo","child":8,"issue":"9"}"#
+        r#"{"schema":1,"at":"2026-01-02T03:08:00Z","event":"child-started","project":"demo","child":8,"issue":"9"}"#
             .to_string(),
     ]
     .join("\n");
@@ -7701,8 +7711,8 @@ fn child_ended_rows_carry_the_success_neutral_and_failure_tones_by_historys_rule
             "child {child} should be {tone}: {row}"
         );
     }
-    let claimed = event_row_with(&page, "claimed");
-    assert!(!claimed.contains("data-tone"), "{claimed}");
+    let started = event_row_with(&page, "03:08:00Z");
+    assert!(!started.contains("data-tone"), "{started}");
 }
 
 #[test]
