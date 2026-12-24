@@ -364,6 +364,19 @@ pub enum Event {
         project: String,
         issue: String,
     },
+    /// A PR merged: a Child's settled record said so, or (`late`) a sweep recorded it after the
+    /// fact. A late one names no slot, Child or PR: those keys are absent then, not null.
+    PrMerged {
+        project: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        slot: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child: Option<u64>,
+        issue: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pr_url: Option<String>,
+        late: bool,
+    },
     /// The first request to stop.
     Stopping,
     /// The Applied-build link names a build other than the running one, so the program starts

@@ -8321,3 +8321,80 @@ fn a_project_that_requires_cgroup_delegation_is_held_with_the_failing_rows_outpu
     run.signal_program("TERM");
     run.wait_for_exit(Duration::from_secs(10));
 }
+
+fn settled_line(extra: &str) -> String {
+    format!(
+        r#"{{"v":1,"event":"settled","issue":"1","state":"complete","pr_url":"https://example.test/pr/9"{extra}}}"#
+    )
+}
+
+fn run_report(name: &str, settled_lines: &[String]) -> Run {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let report = format!("{claim}\n{}\n", settled_lines.join("\n"));
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": report })),
+        ..Build::default()
+    }
+    .start(name);
+    run.wait_for_event("child-ended");
+    run
+}
+
+fn run_settled_with(name: &str, extra: &str) -> Run {
+    run_report(name, &[settled_line(extra)])
+}
+
+#[test]
+fn a_settled_record_with_reason_merged_writes_one_pr_merged_event() {
+    let run = run_settled_with("pr-merged", r#","reason":"merged""#);
+
+    let merged = run.events_named("pr-merged");
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    let merged = &merged[0];
+    let started = &run.events_named("child-started")[0];
+    assert_eq!(merged["project"], "demo", "{merged:?}");
+    assert_eq!(merged["slot"], started["slot"], "{merged:?}");
+    assert_eq!(merged["child"], started["child"], "{merged:?}");
+    assert_eq!(merged["issue"], "1", "{merged:?}");
+    assert_eq!(merged["prUrl"], "https://example.test/pr/9", "{merged:?}");
+    assert_eq!(merged["late"], false, "{merged:?}");
+    let names: Vec<String> = run
+        .events()
+        .iter()
+        .map(|e| e["event"].as_str().unwrap().to_owned())
+        .collect();
+    let at = |name: &str| names.iter().position(|n| n == name).unwrap();
+    assert!(at("pr-merged") < at("child-ended"), "{names:?}");
+}
+
+#[test]
+fn a_settled_record_with_another_reason_or_none_writes_no_pr_merged_event() {
+    for (name, extra) in [
+        ("pr-merged-manual", r#","reason":"manual""#),
+        ("pr-merged-guard", r#","reason":"merge-guard-hit""#),
+        ("pr-merged-enqueued", r#","reason":"auto-merge-enqueued""#),
+        ("pr-merged-no-reason", ""),
+    ] {
+        let run = run_settled_with(name, extra);
+
+        // The reader sends `pr-merged` ahead of `Ended`, so the end event being there settles it.
+        assert!(run.events_named("pr-merged").is_empty(), "{name}");
+        let ended = &run.events_named("child-ended")[0];
+        assert_eq!(ended["outcome"], "complete", "{name}: {ended:?}");
+        assert_eq!(
+            ended["prUrl"], "https://example.test/pr/9",
+            "{name}: {ended:?}"
+        );
+    }
+}
+
+#[test]
+fn a_repeated_merged_settled_record_writes_one_pr_merged_event() {
+    let line = settled_line(r#","reason":"merged""#);
+    let run = run_report("pr-merged-repeated", &[line.clone(), line]);
+
+    let merged = run.events_named("pr-merged");
+    assert_eq!(merged.len(), 1, "{merged:?}");
+}

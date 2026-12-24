@@ -1624,6 +1624,12 @@ impl Edge {
                     pass_log.as_deref(),
                 );
             }
+            Input::Child(Message::Merged {
+                project,
+                slot,
+                issue,
+                pr_url,
+            }) => self.pr_merged(&project, slot, issue, pr_url),
             Input::Child(Message::Event {
                 project,
                 slot,
@@ -1786,6 +1792,22 @@ impl Edge {
             }
             _ => {}
         }
+    }
+
+    /// A Child's settle said its PR merged; a Child the edge no longer holds is skipped, its event dropped.
+    fn pr_merged(&mut self, project: &str, slot: u32, issue: String, pr_url: Option<String>) {
+        let Some(live) = self.live.get(&(project.to_string(), slot)) else {
+            return;
+        };
+        let child = live.child.0;
+        self.emit(&events::Event::PrMerged {
+            project: project.to_string(),
+            slot: Some(slot),
+            child: Some(child),
+            issue,
+            pr_url,
+            late: false,
+        });
     }
 
     /// The end of a Child the edge still holds; one without an id has nothing to name it by.
@@ -2009,6 +2031,15 @@ impl Edge {
                     .map(|child| Event::WaitingOutALimitEnded { child, at })
                     .into_iter()
                     .collect()
+            }
+            Message::Merged {
+                project,
+                slot,
+                issue,
+                pr_url,
+            } => {
+                self.pr_merged(&project, slot, issue, pr_url);
+                Vec::new()
             }
             Message::Event {
                 project,
