@@ -105,6 +105,48 @@ fn date(time: SystemTime) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
+/// Every `event` value an `Event` is written with, in the enum's order.
+pub const KINDS: &[&str] = &[
+    "child-started",
+    "leftover-child-gone",
+    "leftover-child-asked-to-stop",
+    "leftover-child-ended",
+    "child-not-started",
+    "child-claimed",
+    "box-started",
+    "waiting-out-a-limit",
+    "waiting-out-a-limit-ended",
+    "recover-outcome",
+    "child-ended",
+    "report-line-undecodable",
+    "turn-expired",
+    "held",
+    "hold-ended",
+    "box-built",
+    "foreign-claims-changed",
+    "external-blockers-changed",
+    "pool-resized",
+    "model-account-limited",
+    "model-account-released",
+    "project-asleep",
+    "project-awake",
+    "backing-off",
+    "backing-off-ended",
+    "demand-changed",
+    "probe-failed",
+    "probe-rate-limited",
+    "probe-recovered",
+    "sweep-failed",
+    "sweep-recovered",
+    "late-merge-recorded",
+    "pr-merged",
+    "stopping",
+    "began-waiting-to-replace-itself",
+    "replacement-cancelled",
+    "replacement-failed",
+    "replaced",
+];
+
 /// One thing the program reports. Value words (`kind`, `why`, `exit`, `reason`, `outcome`, ...)
 /// are the words the text log already uses; paths are absolute and lossily converted to text, and
 /// no credential value is ever a field, only names, paths and line numbers.
@@ -639,6 +681,37 @@ fn append(file: &mut File, line: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// `KINDS` is what a reader of the Events files checks its sentences against, so it must
+    /// name exactly the variants of `Event`. Read from this file's own text because a variant
+    /// cannot be listed without building one.
+    #[test]
+    fn kinds_names_every_variant_of_event() {
+        let source = include_str!("events.rs");
+        let body = source
+            .split("pub enum Event {\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("the Event enum");
+        let from_enum: Vec<String> = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_uppercase()))
+            .map(|line| {
+                let name = line.chars().take_while(|c| c.is_ascii_alphanumeric());
+                let mut kebab = String::new();
+                for (at, c) in name.enumerate() {
+                    if c.is_ascii_uppercase() && at > 0 {
+                        kebab.push('-');
+                    }
+                    kebab.push(c.to_ascii_lowercase());
+                }
+                kebab
+            })
+            .collect();
+        assert!(!from_enum.is_empty());
+        assert_eq!(KINDS, from_enum.as_slice());
+    }
 
     #[test]
     fn a_time_is_written_as_rfc_3339_in_utc_to_the_whole_second() {
