@@ -269,6 +269,62 @@ macro_rules! solarized_dark {
     };
 }
 
+// Catppuccin's official palettes; Latte is the light variant of all three flavours. Hairline,
+// dash and soft take the surface0, surface1 and crust steps, none of which is --bg or --faint.
+// Latte's faint takes overlay1, a step darker than the dark flavours' overlay0, to stay readable
+// on a light base.
+macro_rules! catppuccin_latte {
+    () => {
+        "\
+  --bg: #e6e9ef; --surface: #eff1f5; --text: #4c4f69; --muted: #6c6f85; --hairline: #ccd0da;
+  --faint: #8c8fa1; --dash: #bcc0cc; --soft: #dce0e8;
+  --warning: #df8e1d; --failure: #d20f39; --success: #40a02b;
+  --project-0: #1e66f5; --project-1: #40a02b; --project-2: #ea76cb; --project-3: #df8e1d;
+  --project-4: #8839ef; --project-5: #179299; --project-6: #fe640b; --project-7: #d20f39;
+  --shadow: #4c4f691a;
+"
+    };
+}
+
+macro_rules! catppuccin_frappe {
+    () => {
+        "\
+  --bg: #292c3c; --surface: #303446; --text: #c6d0f5; --muted: #a5adce; --hairline: #414559;
+  --faint: #737994; --dash: #51576d; --soft: #232634;
+  --warning: #e5c890; --failure: #e78284; --success: #a6d189;
+  --project-0: #8caaee; --project-1: #a6d189; --project-2: #f4b8e4; --project-3: #e5c890;
+  --project-4: #ca9ee6; --project-5: #81c8be; --project-6: #ef9f76; --project-7: #e78284;
+  --shadow: #00000066;
+"
+    };
+}
+
+macro_rules! catppuccin_macchiato {
+    () => {
+        "\
+  --bg: #1e2030; --surface: #24273a; --text: #cad3f5; --muted: #a5adcb; --hairline: #363a4f;
+  --faint: #6e738d; --dash: #494d64; --soft: #181926;
+  --warning: #eed49f; --failure: #ed8796; --success: #a6da95;
+  --project-0: #8aadf4; --project-1: #a6da95; --project-2: #f5bde6; --project-3: #eed49f;
+  --project-4: #c6a0f6; --project-5: #8bd5ca; --project-6: #f5a97f; --project-7: #ed8796;
+  --shadow: #00000066;
+"
+    };
+}
+
+macro_rules! catppuccin_mocha {
+    () => {
+        "\
+  --bg: #181825; --surface: #1e1e2e; --text: #cdd6f4; --muted: #a6adc8; --hairline: #313244;
+  --faint: #6c7086; --dash: #45475a; --soft: #11111b;
+  --warning: #f9e2af; --failure: #f38ba8; --success: #a6e3a1;
+  --project-0: #89b4fa; --project-1: #a6e3a1; --project-2: #f5c2e7; --project-3: #f9e2af;
+  --project-4: #cba6f7; --project-5: #94e2d5; --project-6: #fab387; --project-7: #f38ba8;
+  --shadow: #00000066;
+"
+    };
+}
+
 /// A look's three rules: a light base, dark under the system setting unless light is pinned,
 /// and dark when pinned. Order against the neutral rules does not matter: wherever the light
 /// base only ties a neutral dark rule, the look's own dark rule also matches and outranks both.
@@ -312,6 +368,9 @@ const STYLE: &str = concat!(
     "}
 ",
     look_rules!("solarized", solarized_light!(), solarized_dark!()),
+    look_rules!("catppuccin-frappe", catppuccin_latte!(), catppuccin_frappe!()),
+    look_rules!("catppuccin-macchiato", catppuccin_latte!(), catppuccin_macchiato!()),
+    look_rules!("catppuccin-mocha", catppuccin_latte!(), catppuccin_mocha!()),
     "\
 [data-colour=\"0\"] { --project: var(--project-0); }
 [data-colour=\"1\"] { --project: var(--project-1); }
@@ -835,6 +894,10 @@ mod tests {
             ("ledger dark", ledger_dark!()),
             ("solarized light", solarized_light!()),
             ("solarized dark", solarized_dark!()),
+            ("catppuccin latte", catppuccin_latte!()),
+            ("catppuccin frappe", catppuccin_frappe!()),
+            ("catppuccin macchiato", catppuccin_macchiato!()),
+            ("catppuccin mocha", catppuccin_mocha!()),
         ];
         for (name, values) in variants {
             for token in TOKENS {
@@ -861,6 +924,18 @@ mod tests {
         let solarized = [
             "#268bd2", "#859900", "#d33682", "#b58900", "#6c71c4", "#2aa198", "#cb4b16", "#dc322f",
         ];
+        let latte = [
+            "#1e66f5", "#40a02b", "#ea76cb", "#df8e1d", "#8839ef", "#179299", "#fe640b", "#d20f39",
+        ];
+        let frappe = [
+            "#8caaee", "#a6d189", "#f4b8e4", "#e5c890", "#ca9ee6", "#81c8be", "#ef9f76", "#e78284",
+        ];
+        let macchiato = [
+            "#8aadf4", "#a6da95", "#f5bde6", "#eed49f", "#c6a0f6", "#8bd5ca", "#f5a97f", "#ed8796",
+        ];
+        let mocha = [
+            "#89b4fa", "#a6e3a1", "#f5c2e7", "#f9e2af", "#cba6f7", "#94e2d5", "#fab387", "#f38ba8",
+        ];
         let palette_of = |values: &str| {
             (0..8)
                 .map(|n| {
@@ -875,9 +950,13 @@ mod tests {
         for values in [solarized_light!(), solarized_dark!()] {
             assert_eq!(palette_of(values), solarized);
         }
+        assert_eq!(palette_of(catppuccin_latte!()), latte);
+        assert_eq!(palette_of(catppuccin_frappe!()), frappe);
+        assert_eq!(palette_of(catppuccin_macchiato!()), macchiato);
+        assert_eq!(palette_of(catppuccin_mocha!()), mocha);
         assert_eq!(
             STYLE.matches("--project-0:").count(),
-            6,
+            15,
             "a palette outside the looks"
         );
     }

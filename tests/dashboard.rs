@@ -3168,6 +3168,18 @@ fn look_solarized_in_the_query_is_written_onto_the_page() {
     for (target, html) in [
         ("/?look=solarized", "<html data-look=\"solarized\">"),
         (
+            "/?look=catppuccin-frappe",
+            "<html data-look=\"catppuccin-frappe\">",
+        ),
+        (
+            "/?look=catppuccin-macchiato",
+            "<html data-look=\"catppuccin-macchiato\">",
+        ),
+        (
+            "/?look=catppuccin-mocha&theme=dark",
+            "<html data-theme=\"dark\" data-look=\"catppuccin-mocha\">",
+        ),
+        (
             "/?look=solarized&theme=light",
             "<html data-theme=\"light\" data-look=\"solarized\">",
         ),
@@ -3251,11 +3263,27 @@ fn look_menu(page: &str) -> Vec<(String, String, bool)> {
 
 #[test]
 fn the_look_menu_lists_every_look_and_marks_the_current_one() {
-    for (target, current) in [("/", "Ledger"), ("/?look=solarized", "Solarized")] {
+    for (target, current) in [
+        ("/", "Ledger"),
+        ("/?look=solarized", "Solarized"),
+        ("/?look=catppuccin-frappe", "Catppuccin Frappé"),
+        ("/?look=catppuccin-macchiato", "Catppuccin Macchiato"),
+        ("/?look=catppuccin-mocha", "Catppuccin Mocha"),
+    ] {
         let page = ledger_page_at(target);
         let entries = look_menu(&page);
         let names: Vec<&str> = entries.iter().map(|e| e.1.as_str()).collect();
-        assert_eq!(names, ["Ledger", "Solarized"], "{target}: {page}");
+        assert_eq!(
+            names,
+            [
+                "Ledger",
+                "Solarized",
+                "Catppuccin Frappé",
+                "Catppuccin Macchiato",
+                "Catppuccin Mocha"
+            ],
+            "{target}: {page}"
+        );
         let marked: Vec<&str> = entries
             .iter()
             .filter(|e| e.2)
@@ -3273,7 +3301,10 @@ fn the_look_menu_links_keep_the_pages_other_parameters() {
         hrefs,
         [
             "/?theme=dark&amp;tz=60",
-            "/?theme=dark&amp;tz=60&amp;look=solarized"
+            "/?theme=dark&amp;tz=60&amp;look=solarized",
+            "/?theme=dark&amp;tz=60&amp;look=catppuccin-frappe",
+            "/?theme=dark&amp;tz=60&amp;look=catppuccin-macchiato",
+            "/?theme=dark&amp;tz=60&amp;look=catppuccin-mocha"
         ],
         "{page}"
     );
@@ -3283,7 +3314,10 @@ fn the_look_menu_links_keep_the_pages_other_parameters() {
         hrefs,
         [
             "/?theme=dark&amp;tz=60",
-            "/?theme=dark&amp;tz=60&amp;look=solarized"
+            "/?theme=dark&amp;tz=60&amp;look=solarized",
+            "/?theme=dark&amp;tz=60&amp;look=catppuccin-frappe",
+            "/?theme=dark&amp;tz=60&amp;look=catppuccin-macchiato",
+            "/?theme=dark&amp;tz=60&amp;look=catppuccin-mocha"
         ],
         "{page}"
     );
@@ -3294,6 +3328,10 @@ fn the_look_menu_summary_names_the_current_look() {
     for (target, summary) in [
         ("/", "<summary>Look: Ledger</summary>"),
         ("/?look=solarized", "<summary>Look: Solarized</summary>"),
+        (
+            "/?look=catppuccin-frappe",
+            "<summary>Look: Catppuccin Frappé</summary>",
+        ),
     ] {
         let page = ledger_page_at(target);
         assert!(page.contains(summary), "{target}: {page}");
@@ -5696,10 +5734,17 @@ fn a_projects_palette_position_is_the_same_under_every_look() {
     fs::write(&file, serde_json::to_string(&document).unwrap()).unwrap();
 
     let neutral = page_for(&file, "/");
-    let solarized = page_for(&file, "/?look=solarized");
-    for label in ["Projects", "Slots"] {
-        let colours = colours_of(&neutral, label);
-        assert!(colours.iter().any(Option::is_some), "{label}: {neutral}");
-        assert_eq!(colours_of(&solarized, label), colours, "{label}");
+    for look in [
+        "solarized",
+        "catppuccin-frappe",
+        "catppuccin-macchiato",
+        "catppuccin-mocha",
+    ] {
+        let page = page_for(&file, &format!("/?look={look}"));
+        for label in ["Projects", "Slots"] {
+            let colours = colours_of(&neutral, label);
+            assert!(colours.iter().any(Option::is_some), "{label}: {neutral}");
+            assert_eq!(colours_of(&page, label), colours, "{look} {label}");
+        }
     }
 }

@@ -118,15 +118,27 @@ impl Theme {
 pub enum Look {
     Ledger,
     Solarized,
+    CatppuccinFrappe,
+    CatppuccinMacchiato,
+    CatppuccinMocha,
 }
 
 impl Look {
     /// Every look, in the order a menu lists them.
-    pub const ALL: [Look; 2] = [Look::Ledger, Look::Solarized];
+    pub const ALL: [Look; 5] = [
+        Look::Ledger,
+        Look::Solarized,
+        Look::CatppuccinFrappe,
+        Look::CatppuccinMacchiato,
+        Look::CatppuccinMocha,
+    ];
 
     pub fn from_query(query: &Query) -> Self {
         match query.get("look") {
             Some("solarized") => Look::Solarized,
+            Some("catppuccin-frappe") => Look::CatppuccinFrappe,
+            Some("catppuccin-macchiato") => Look::CatppuccinMacchiato,
+            Some("catppuccin-mocha") => Look::CatppuccinMocha,
             _ => Look::Ledger,
         }
     }
@@ -136,6 +148,9 @@ impl Look {
         match self {
             Look::Ledger => None,
             Look::Solarized => Some("solarized"),
+            Look::CatppuccinFrappe => Some("catppuccin-frappe"),
+            Look::CatppuccinMacchiato => Some("catppuccin-macchiato"),
+            Look::CatppuccinMocha => Some("catppuccin-mocha"),
         }
     }
 
@@ -144,6 +159,9 @@ impl Look {
         match self {
             Look::Ledger => "Ledger",
             Look::Solarized => "Solarized",
+            Look::CatppuccinFrappe => "Catppuccin Frappé",
+            Look::CatppuccinMacchiato => "Catppuccin Macchiato",
+            Look::CatppuccinMocha => "Catppuccin Mocha",
         }
     }
 }
