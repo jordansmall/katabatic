@@ -54,6 +54,26 @@ impl<'a> Query<'a> {
         }
     }
 
+    /// The query for a link that carries only the segments named in `names`, as received and in
+    /// order; `?` leads unless nothing remains. The result is raw, not yet HTML-escaped.
+    pub fn only(&self, names: &[&str]) -> String {
+        let kept: Vec<&str> = self
+            .segments
+            .iter()
+            .copied()
+            .filter(|segment| {
+                segment
+                    .split_once('=')
+                    .is_some_and(|(key, _)| names.contains(&key))
+            })
+            .collect();
+        if kept.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", kept.join("&"))
+        }
+    }
+
     /// The raw values of `name`, in order; segments without `=` or with an empty name never match.
     pub fn values<'s>(&'s self, name: &'s str) -> impl Iterator<Item = &'a str> + 's {
         self.segments.iter().filter_map(move |segment| {
@@ -332,6 +352,17 @@ mod tests {
         );
         assert_eq!(Query::parse("theme=dark").with("theme", None), "");
         assert_eq!(Query::parse("").with("theme", Some("dark")), "?theme=dark");
+    }
+
+    #[test]
+    fn only_keeps_the_named_segments_in_the_queries_own_order() {
+        let query = Query::parse("project=x&tz=0&%zz&look=nord&failed=1&theme=dark&open=y&tz=5");
+        assert_eq!(
+            query.only(&["look", "theme", "tz"]),
+            "?tz=0&look=nord&theme=dark&tz=5"
+        );
+        assert_eq!(query.only(&["nope"]), "");
+        assert_eq!(Query::parse("").only(&["tz"]), "");
     }
 
     fn tz(raw: &str) -> Option<i64> {

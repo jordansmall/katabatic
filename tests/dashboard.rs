@@ -596,6 +596,57 @@ fn the_header_says_how_long_ago_the_status_was_written() {
     assert!(page.contains("<a href=\"/projects\">"), "{page}");
 }
 
+/// The page at `path` served from a State root with no status file, and its header nav.
+fn nav_at(path: &str) -> String {
+    let dashboard = Dashboard::start(&scratch("nav"), &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(path);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let body = body_of(&response);
+    let start = body.find("<nav>").unwrap();
+    let end = body.find("</nav>").unwrap();
+    body[start..end].to_string()
+}
+
+#[test]
+fn the_nav_carries_look_theme_and_tz_and_nothing_else() {
+    let nav = nav_at("/?look=nord&theme=dark&tz=60&project=x&failed=1&open=y&tab=z");
+    for href in [
+        "href=\"/?look=nord&amp;theme=dark&amp;tz=60\"",
+        "href=\"/projects?look=nord&amp;theme=dark&amp;tz=60\"",
+        "href=\"/events?look=nord&amp;theme=dark&amp;tz=60\"",
+    ] {
+        assert!(nav.contains(href), "{href} in {nav}");
+    }
+    for name in ["project", "failed", "open", "tab"] {
+        assert!(!nav.contains(&format!("{name}=")), "{name} in {nav}");
+    }
+}
+
+#[test]
+fn the_nav_keeps_a_tz_of_zero() {
+    let nav = nav_at("/?tz=0");
+    assert!(nav.contains("href=\"/projects?tz=0\""), "{nav}");
+}
+
+#[test]
+fn the_nav_marks_the_current_page() {
+    for (path, current) in [
+        ("/", "<a href=\"/\" aria-current=\"page\">Katabatic</a>"),
+        (
+            "/projects",
+            "<a href=\"/projects\" aria-current=\"page\">Projects</a>",
+        ),
+        (
+            "/events",
+            "<a href=\"/events\" aria-current=\"page\">Events</a>",
+        ),
+    ] {
+        let nav = nav_at(path);
+        assert!(nav.contains(current), "{path}: {nav}");
+        assert_eq!(nav.matches("aria-current").count(), 1, "{path}: {nav}");
+    }
+}
+
 #[test]
 fn the_header_age_carries_the_instant_it_is_measured_from() {
     let page = root_page_written("2026-01-02T03:04:05Z");
