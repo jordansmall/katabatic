@@ -525,11 +525,12 @@ fn rfc3339_ago(ago: i64) -> String {
 
 /// The visible text of the element carrying `aria-label="Status age"`.
 fn status_age(page: &str) -> String {
-    let open = "aria-label=\"Status age\">";
-    let start = page
-        .find(open)
+    let label = "aria-label=\"Status age\"";
+    let at = page
+        .find(label)
         .unwrap_or_else(|| panic!("no status age in {page}"))
-        + open.len();
+        + label.len();
+    let start = at + page[at..].find('>').unwrap() + 1;
     visible_text(&page[start..start + page[start..].find("</p>").unwrap()])
 }
 
@@ -550,6 +551,22 @@ fn the_header_says_how_long_ago_the_status_was_written() {
     assert_eq!(status_age(&page), "Status written 2 hours ago");
     assert!(page.contains("<header>"), "{page}");
     assert!(page.contains("<a href=\"/projects\">"), "{page}");
+}
+
+#[test]
+fn the_header_age_carries_the_instant_it_is_measured_from() {
+    let page = root_page_written("2026-01-02T03:04:05Z");
+    assert!(
+        page.contains("<p aria-label=\"Status age\" data-ago=\"1767323045\">Status written "),
+        "{page}"
+    );
+}
+
+#[test]
+fn an_unreadable_status_time_carries_no_instant() {
+    let page = root_page_written("not a time");
+    assert!(page.contains("<p aria-label=\"Status age\">"), "{page}");
+    assert!(!page.contains("data-ago"), "{page}");
 }
 
 #[test]
@@ -3518,7 +3535,30 @@ fn a_running_card_is_one_link_around_its_line_and_its_peek() {
     assert!(at < line && line < peek && peek < close, "{card}");
     assert_eq!(card.matches("<a ").count(), 1, "{card}");
     assert!(card.contains("<span class=\"chip\">busy</span>"), "{card}");
-    assert!(card.contains("<span class=\"since\">10m</span>"), "{card}");
+    let since = card
+        .split("<span class=\"since\" data-since=")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{card}"));
+    let since = &since[..since.find("</span>").unwrap_or_else(|| panic!("{card}"))];
+    assert!(since.ends_with("\">10m"), "{card}");
+}
+
+#[test]
+fn a_running_card_carries_the_epoch_second_it_started() {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([]),
+    );
+    let started = child_started("2026-01-02T03:04:05Z", "demo", 1, 0);
+    let page = root_page_with_events(&document, &[started]);
+    assert!(
+        section_html(&page, "Running").contains("<span class=\"since\" data-since=\"1767323045\">"),
+        "{page}"
+    );
 }
 
 #[test]
