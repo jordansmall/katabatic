@@ -506,6 +506,12 @@ struct Build {
     /// The first Project's own awake window is one minute of a weekday three days from now, in a UTC
     /// zone read from a TZif file the build carries: closed at any time the test can run.
     first_asleep: bool,
+    /// Declared per-Project values (`weight`, `cap`, `probeIdleCeiling`) that replace the defaults
+    /// (1, null, null), as `(project, key, value)`. Set after the second and third Projects clone
+    /// the first, so each can differ.
+    declared: Vec<(&'static str, &'static str, serde_json::Value)>,
+    /// The host's `probe.idleCeiling` in seconds, in place of 601.
+    host_idle_ceiling: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -590,6 +596,8 @@ impl Default for Build {
             breaks_after_takes_up: false,
             before_apply_wait: false,
             first_asleep: false,
+            declared: Vec::new(),
+            host_idle_ceiling: None,
         }
     }
 }
@@ -880,7 +888,7 @@ impl Build {
                 "nixProgram": program,
                 "pool": { "size": self.pool },
                 "programLocations": {},
-                "probe": { "baseInterval": PROBE_BASE_INTERVAL_SECS, "idleCeiling": 601, "timeLimit": self.probe_time_limit.unwrap_or(30) },
+                "probe": { "baseInterval": PROBE_BASE_INTERVAL_SECS, "idleCeiling": self.host_idle_ceiling.unwrap_or(601), "timeLimit": self.probe_time_limit.unwrap_or(30) },
                 "runtime": "bwrap",
                 "runtimeCheck": { "timeLimit": 124 },
                 "secretsFile": needs_credential.then_some(&secrets),
@@ -934,6 +942,9 @@ impl Build {
             second["modelAccount"] = json!(acct);
             second["requiresCgroupDelegation"] = json!(false);
             description["projects"][name] = second;
+        }
+        for (name, key, value) in &self.declared {
+            description["projects"][name][key] = value.clone();
         }
         if self.first_asleep {
             let zone = root.join("UTC.tzif");
@@ -1128,6 +1139,50 @@ fn the_pool_fills_to_its_size_and_a_released_slot_is_refilled() {
     );
 }
 
+#[test]
+fn a_projects_cap_holds_its_running_children_below_it_while_the_other_project_fills_the_pool() {
+    let run = Build {
+        pool: 3,
+        work_demand: 6,
+        second_project: Some("other"),
+        second_work_demand: 6,
+        // The other Project's Demand arrives once demo has a Child, so demo alone would fill the
+        // Pool were it not capped.
+        second_probe_gated: true,
+        declared: vec![("demo", "cap", json!(1))],
+        ..Build::default()
+    }
+    .start("cap");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log(), "start dispatch") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "demo started no Child: {:?}",
+            run.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(run.root.join("other-gate"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log(), "start dispatch") + count(&run.log_of("other-log"), "start dispatch")
+        < 3
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the Pool did not fill: {:?} {:?}",
+            run.log(),
+            run.log_of("other-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Past a probe interval, so a Cap that only held until the next probe would have given way.
+    thread::sleep(Duration::from_millis(2500));
+    let demo = run.log();
+    let other = run.log_of("other-log");
+    assert_eq!(count(&demo, "start dispatch"), 1, "{demo:?}");
+    assert_eq!(count(&other, "start dispatch"), 2, "{other:?}");
+}
 #[test]
 fn research_demand_has_a_research_child_started_before_any_work_child() {
     let mut run = Build {
