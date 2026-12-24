@@ -98,7 +98,7 @@ fn root_answers_with_html_over_loopback() {
 }
 
 #[test]
-fn only_the_ledger_carries_its_refresh_script() {
+fn only_the_ledger_and_the_drill_in_carry_the_refresh_script() {
     let root = scratch("ledger-script");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let ledger = dashboard.get("/");
@@ -106,14 +106,27 @@ fn only_the_ledger_carries_its_refresh_script() {
         ledger.contains("<script type=\"module\">"),
         "Ledger lacks its script: {ledger}"
     );
-    for path in ["/projects", "/events"] {
+    for (path, status) in [
+        ("/projects", "HTTP/1.1 200"),
+        ("/events", "HTTP/1.1 200"),
+        ("/nowhere", "HTTP/1.1 404"),
+    ] {
         let response = dashboard.get(path);
-        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        assert!(response.starts_with(status), "{path}: {response}");
         assert!(
             !response.contains("<script"),
             "{path} carries a script: {response}"
         );
     }
+}
+
+#[test]
+fn the_drill_in_carries_the_ledgers_refresh_script() {
+    let (root, _, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/child/demo/1/2026-01-02T03:00:00Z");
+    assert!(response.contains("<script type=\"module\">"), "{response}");
+    assert!(response.contains("<pre data-log=\""), "{response}");
 }
 
 #[test]
@@ -6984,4 +6997,37 @@ fn a_drill_ins_logs_are_tabs_with_the_child_log_first_and_tab_selects_one() {
         "{body}"
     );
     assert!(!body.contains("class=\"close\""), "{body}");
+}
+
+#[test]
+fn the_drills_in_log_sits_in_the_child_section_the_script_swaps() {
+    let root = scratch("drill-in-follow");
+    let log = root.join("child-3.log");
+    fs::write(&log, "working\n").unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    let event = serde_json::json!({"schema":1,"at":"2026-01-02T03:04:05Z","event":"child-started","project":"demo","slot":1,"child":3,"childLog":log});
+    fs::write(root.join("events/2026-01-02.jsonl"), format!("{event}\n")).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = dashboard.get("/child/demo/3/2026-01-02T03:04:05Z");
+    let page = body_of(&page);
+    let child = page
+        .find("<section aria-label=\"Child\" data-colour=")
+        .unwrap_or_else(|| panic!("no Child section: {page}"));
+    let (facts_end, open) = (
+        page.find("</dl>").unwrap(),
+        page.find("<section aria-label=\"Open Child\">").unwrap(),
+    );
+    let log = page.find("<pre data-log=").unwrap();
+    assert!(
+        child < facts_end && facts_end < open && open < log,
+        "{page}"
+    );
+    // Both sections close after the log, so the Child section holds it.
+    assert!(page[log..].matches("</section>").count() >= 2, "{page}");
+    assert!(page.contains("data-since="), "{page}");
+    let script = dashboard.get("/child/demo/3/2026-01-02T03:04:05Z");
+    assert!(
+        script.contains("'section[aria-label=\"Child\"]'"),
+        "{script}"
+    );
 }
