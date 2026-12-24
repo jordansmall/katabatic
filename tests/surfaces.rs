@@ -182,6 +182,14 @@ fn produce_events() -> PathBuf {
             phase: some("implement"),
             pass_log: some(pass_log),
         },
+        Event::PrMerged {
+            project: s(project),
+            slot: Some(1),
+            child: Some(7),
+            issue: s("152"),
+            pr_url: some("https://github.com/example/demo/pull/153"),
+            late: false,
+        },
         Event::ChildEnded {
             project: s(project),
             slot: 1,
@@ -341,6 +349,14 @@ fn produce_events() -> PathBuf {
         },
         Event::ProbeRecovered {
             project: s(project),
+        },
+        Event::PrMerged {
+            project: s(project),
+            slot: None,
+            child: None,
+            issue: s("12"),
+            pr_url: None,
+            late: true,
         },
         Event::LateMergeRecorded {
             project: s(project),
