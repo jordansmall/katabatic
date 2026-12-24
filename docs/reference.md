@@ -3289,18 +3289,6 @@ happened after a crash.
   parameters on `/` are ignored. When the status file cannot be shown, its
   explanation replaces the headline, Slots, Projects, Running and the open
   Child; Last 24 hours and History still show.
-  While the page is visible, a small inline script fetches it again every
-  five seconds, and once on load and each time the tab becomes visible again,
-  and swaps the result in; it does nothing while the tab is hidden, and a
-  refresh is skipped while text is selected on the page, so a selection can
-  be copied. Each fetch sets `tz` to the browser's offset, in place of any
-  `tz` in the query, so times show in the browser's zone. A refresh keeps the
-  open Child's log body and where it is scrolled, and keyboard focus stays on
-  the same link; the rest of that section is replaced. Following any of the
-  Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
-  History filters, the theme switch) with a plain click updates the address
-  in place and refreshes, the whole page this time. Without the script, the
-  page is as served and every link is an ordinary page load.
   History, below them, lists the Children that have finished, read from the
   Events files: newest end first, at most 200, grouped under Today, Yesterday
   and then the weekday with day and month. Each row gives the end time
@@ -3323,7 +3311,20 @@ happened after a crash.
   a running one does (not while the status file cannot be shown); a Child
   with no `child-started`, or whose key is not plain, is not linked. History
   links to `/events`, and an Events file or the `events/` directory that
-  cannot be read is named above the rows. `/projects`
+  cannot be read is named above the rows.
+  While the page is visible, a small inline script fetches it again every
+  five seconds, and once on load and each time the tab becomes visible again,
+  and swaps the result in; it does nothing while the tab is hidden. Each
+  fetch sets `tz` to the browser's offset, in place of any `tz` in the
+  query, so times show in the browser's zone. A refresh keeps the open
+  Child's log body and where it is scrolled, and keyboard focus stays on the
+  same link; the rest of that section is replaced. Each refresh replaces the
+  page around the open log, so a text selection outside the open log's body
+  is cleared by the next refresh. Following any of the Ledger's own links to
+  `/` (the nav's Ledger link, `open`, `tab`, the History filters, the theme
+  switch) with a plain click updates the address in place and refreshes, the
+  whole page this time. Without the script, the page is as served and every
+  link is an ordinary page load. `/projects`
   shows one row per Project with the facts the status file holds: whether it
   is enabled (`enabled, asleep` while asleep), the causes it is Held for,
   probe and sweep state, Backing off, running Children, Children of an older
