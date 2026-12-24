@@ -332,7 +332,7 @@ fn tone(child: &events::Child) -> Tone {
 fn duration_text(seconds: u64) -> String {
     match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
         (0, 0, seconds) => format!("{seconds}s"),
-        (0, minutes, seconds) => format!("{minutes}m {seconds:02}s"),
+        (0, minutes, _) => format!("{minutes}m"),
         (hours, minutes, _) => format!("{hours}h {minutes:02}m"),
     }
 }
@@ -492,9 +492,12 @@ mod tests {
     }
 
     #[test]
-    fn a_duration_reads_in_its_two_largest_units() {
+    fn a_duration_reads_in_compact_form() {
+        assert_eq!(duration_text(5), "5s");
         assert_eq!(duration_text(45), "45s");
-        assert_eq!(duration_text(725), "12m 05s");
+        assert_eq!(duration_text(725), "12m");
+        assert_eq!(duration_text(1380), "23m");
+        assert_eq!(duration_text(6720), "1h 52m");
         assert_eq!(duration_text(3780), "1h 03m");
     }
 
@@ -517,8 +520,8 @@ mod tests {
             at("2026-12-23T12:00:00Z"),
             None,
         );
-        assert!(page.contains("10m 00s"));
-        assert!(page.contains("5m 00s"));
+        assert!(page.contains("10m"));
+        assert!(page.contains("5m"));
         assert_eq!(page.matches("style=\"width: 100%\"").count(), 1);
         assert_eq!(page.matches("style=\"width: 50%\"").count(), 1);
         assert_eq!(page.matches("style=\"width: 0%\"").count(), 1);
