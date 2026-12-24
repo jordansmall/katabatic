@@ -73,7 +73,7 @@ pub fn render(
             ));
             current = Some(day);
         }
-        body.push_str(&row(child, longest, offset));
+        body.push_str(&row(child, longest, offset, query));
     }
     if current.is_some() {
         body.push_str("</ul>\n");
@@ -114,7 +114,12 @@ fn filters(history: &events::History, filter: &Filter, query: &Query) -> String 
     format!("<p>{}</p>\n", links.join(" "))
 }
 
-fn row(child: &events::Child, longest: Option<u64>, offset: Option<Offset>) -> String {
+fn row(
+    child: &events::Child,
+    longest: Option<u64>,
+    offset: Option<Offset>,
+    query: &Query,
+) -> String {
     let project = escape(&child.project);
     let slot = ledger::palette_slot(&child.project);
     let work = match (child.issue.as_deref(), child.kind.as_deref()) {
@@ -123,11 +128,16 @@ fn row(child: &events::Child, longest: Option<u64>, offset: Option<Offset>) -> S
         (None, Some(kind)) => format!(" {}", escape(kind)),
         (None, None) => String::new(),
     };
+    let label = format!("{project}{work}");
+    let label = match ledger::open_href(child, query) {
+        Some(href) => format!("<a href=\"{href}\">{label}</a>"),
+        None => label,
+    };
     let pull_request = child.pr_url.as_deref().map_or_else(String::new, |url| {
         format!(" {}", events::pull_request_link(url))
     });
     format!(
-        "<li data-tone=\"{}\" data-colour=\"{slot}\">{} <span data-colour=\"{slot}\"></span> {project}{work} \
+        "<li data-tone=\"{}\" data-colour=\"{slot}\">{} <span data-colour=\"{slot}\"></span> {label} \
          <span data-outcome>{}</span> {}{pull_request}</li>\n",
         tone(child).name(),
         time(child, offset),
@@ -492,7 +502,9 @@ mod tests {
         let slot = crate::ledger::palette_slot("alpha");
         for part in [
             "<time datetime=\"2026-12-23T10:10:00Z\" title=\"started 10:00\">10:10</time>",
-            &format!("<span data-colour=\"{slot}\"></span> alpha"),
+            &format!(
+                "<span data-colour=\"{slot}\"></span> <a href=\"/?open=alpha/c1/2026-12-23T10:00:00Z\">alpha #12 work</a>"
+            ),
             "#12 work",
             "<span data-outcome>complete</span>",
             "<a href=\"https://example.com/pr/9\">https://example.com/pr/9</a>",

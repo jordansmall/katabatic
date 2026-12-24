@@ -307,19 +307,21 @@ fn slot_item(
     )
 }
 
-/// `pill` as a link that opens `matched`, when it has a start and a plain key to name it by (see
+/// `pill` as a link that opens `matched`, when `open_href` can name it.
+fn linked(pill: String, matched: Option<&events::Child>, query: &Query) -> String {
+    match matched.and_then(|child| open_href(child, query)) {
+        Some(href) => format!("<a href=\"{href}\">{pill}</a>"),
+        None => pill,
+    }
+}
+
+/// The escaped link that opens `child`, when it has a start and a plain key to name it by (see
 /// `events::child_key`). The key is raw, as `open` is compared as received. A newly opened Child
 /// starts on its Child log, so `tab` is dropped.
-fn linked(pill: String, matched: Option<&events::Child>, query: &Query) -> String {
-    let Some(child) = matched else { return pill };
-    let Some(started) = child.started.as_deref() else {
-        return pill;
-    };
-    let Some(key) = events::child_key(&child.project, &child.child, started) else {
-        return pill;
-    };
+pub(crate) fn open_href(child: &events::Child, query: &Query) -> Option<String> {
+    let key = events::child_key(&child.project, &child.child, child.started.as_deref()?)?;
     let href = format!("/{}", query.without("tab").with("open", Some(&key)));
-    format!("<a href=\"{}\">{pill}</a>", escape(&href))
+    Some(escape(&href))
 }
 
 /// Where a pill is shown.
