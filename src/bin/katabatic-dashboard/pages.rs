@@ -622,11 +622,11 @@ header nav a:first-child { color: var(--text); font-weight: 600; }
 header nav a[aria-current] { color: var(--text); text-decoration: underline; text-underline-offset: 0.25em; }
 header p { margin: 0; }
 header > div { display: flex; gap: 1.25rem; align-items: baseline; }
-header > :not(nav) a { padding: 0 0.6rem; border: 1px solid var(--hairline);
+header > :not(nav) a, header > :not(nav) span[role=img] { padding: 0 0.6rem; border: 1px solid var(--hairline);
   border-radius: 999px; font-size: 0.8125rem; text-decoration: none; }
 header > :not(nav) a:hover { color: var(--text); border-color: var(--dash); }
-header p a svg { display: block; width: 1em; height: 1em; margin: 0.125rem 0; }
-header p a { display: inline-flex; align-items: center; }
+header p svg { width: 1em; height: 1em; vertical-align: -0.15em; }
+header p a, header p span[role=img] { display: inline-block; }
 header details { position: relative; }
 header summary { padding: 0 0.6rem; border: 1px solid var(--hairline); border-radius: 999px;
   font-size: 0.8125rem; cursor: pointer; list-style: none; }
@@ -866,13 +866,22 @@ fn look_menu(path: &str, query: &Query, current: Look) -> String {
     )
 }
 
-/// The Theme switch, or for a look with one side only a note saying so: its page ignores the
-/// pin, but links keep `theme` so a look with both sides restores it.
+/// The Theme switch, or for a look with one side only that side's icon, not a link: its page
+/// ignores the pin, but links keep `theme` so a look with both sides restores it.
 fn theme_control(path: &str, query: &Query, theme: Theme, look: Look) -> String {
     match look.one_side() {
-        Some(side) => format!("<p aria-label=\"Theme\">{}</p>\n", side.note()),
+        Some(side) => one_side_pill(side),
         None => theme_switch(path, query, theme),
     }
+}
+
+/// The fixed icon of a one-sided look; the span names it, as the link's label names the switch.
+fn one_side_pill(side: Side) -> String {
+    let note = side.note();
+    format!(
+        "<p aria-label=\"Theme\"><span role=\"img\" aria-label=\"{note}\" title=\"{note}\">{}</span></p>\n",
+        theme_icon(side.theme())
+    )
 }
 
 /// A plain link to the next theme step, drawn as the icon of the current setting.
@@ -1325,6 +1334,21 @@ mod tests {
             assert!(!STYLE.contains(&format!(":root[data-look=\"{look}\"]:not(")));
             assert!(!STYLE.contains(&format!(":root[data-look=\"{look}\"][data-theme")));
         }
+    }
+
+    #[test]
+    fn header_pills_take_their_baseline_from_a_line_box_like_the_summary() {
+        assert!(STYLE.contains("header p a, header p span[role=img] { display: inline-block; }"));
+        assert!(
+            STYLE.contains("header p svg { width: 1em; height: 1em; vertical-align: -0.15em; }")
+        );
+        assert!(
+            !STYLE
+                .lines()
+                .any(|rule| rule.trim_start().starts_with("header p")
+                    && rule.contains("inline-flex")),
+            "a flex pill has no text baseline"
+        );
     }
 
     #[test]
