@@ -2061,7 +2061,7 @@ fn a_card_has_the_word_tone_and_colour_of_the_ledgers_project_line() {
 }
 
 #[test]
-fn a_disabled_projects_card_is_its_heading_only() {
+fn a_disabled_projects_card_has_no_facts_but_keeps_its_links() {
     let (_, _, projects) = cards_of_every_state();
     let card = projects.split(CARD).nth(1).unwrap();
     let card = card.split("</article>").next().unwrap();
@@ -2070,6 +2070,14 @@ fn a_disabled_projects_card_is_its_heading_only() {
         "{card}"
     );
     assert!(!card.contains("<ul") && !card.contains("<li"), "{card}");
+    assert!(
+        card.contains("<a href=\"/?project=p-off\">History</a>"),
+        "{card}"
+    );
+    assert!(
+        card.contains("<a href=\"/events?project=p-off\">Events</a>"),
+        "{card}"
+    );
 }
 
 /// A State root with `files` as its Events files, served; returns the `/events` page.
@@ -7965,4 +7973,87 @@ fn a_project_name_that_is_not_plain_gets_no_link() {
     assert!(filters.contains("project=ok\">ok</a>"), "{filters}");
     assert_eq!(filters.matches("project=").count(), 1, "{filters}");
     assert!(!filters.contains("<i>"), "{filters}");
+}
+
+/// A page of `path` for a status file holding these Projects.
+fn projects_page_at(name: &str, path: &str, projects: serde_json::Value) -> String {
+    let mut document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    document["projects"] = projects;
+    let file = scratch(name).join("status.json");
+    fs::write(&file, document.to_string()).unwrap();
+    page_for(&file, path)
+}
+
+#[test]
+fn a_plain_projects_card_has_an_anchor_and_history_and_events_links_keeping_only_the_settings() {
+    let page = projects_page_at(
+        "card-links",
+        "/projects?look=nord&theme=dark&tz=60&open=x&tab=y&project=z&failed=1&kind=k&routine=r",
+        serde_json::json!([{"name": "demo"}]),
+    );
+    let card = page
+        .split(CARD)
+        .nth(1)
+        .unwrap()
+        .split("</article>")
+        .next()
+        .unwrap();
+    assert!(
+        page.contains("<article class=\"project\" id=\"demo\""),
+        "{page}"
+    );
+    assert!(
+        card.contains(
+            "<a href=\"/?look=nord&amp;theme=dark&amp;tz=60&amp;project=demo\">History</a>"
+        ),
+        "{card}"
+    );
+    assert!(
+        card.contains(
+            "<a href=\"/events?look=nord&amp;theme=dark&amp;tz=60&amp;project=demo\">Events</a>"
+        ),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_plain_projects_card_links_without_settings_to_a_bare_project_filter() {
+    let page = projects_page_at(
+        "card-links-bare",
+        "/projects",
+        serde_json::json!([{"name": "demo"}]),
+    );
+    assert!(
+        page.contains("<a href=\"/?project=demo\">History</a>"),
+        "{page}"
+    );
+    assert!(
+        page.contains("<a href=\"/events?project=demo\">Events</a>"),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_non_plain_projects_card_has_no_anchor_or_links_and_is_escaped() {
+    let page = projects_page_at(
+        "card-links-escaped",
+        "/projects?look=nord",
+        serde_json::json!([{"name": "<b>demo&"}]),
+    );
+    let card = page
+        .split(CARD)
+        .nth(1)
+        .unwrap()
+        .split("</article>")
+        .next()
+        .unwrap();
+    assert!(!card.contains("id="), "{card}");
+    assert!(!card.contains("<a "), "{card}");
+    assert!(card.contains("&lt;b&gt;demo&amp;"), "{card}");
+    assert!(!page.contains("<b>demo"), "{page}");
 }

@@ -29,7 +29,10 @@ pub fn route(
             // One read, so the header's age and the cards describe the same file.
             let reading = shown(status::read(state_root));
             let (status, body) = match &reading {
-                Ok(status) => (Some(&**status), render_projects(status, offset, now)),
+                Ok(status) => (
+                    Some(&**status),
+                    render_projects(status, &query, offset, now),
+                ),
                 Err(explanation) => (None, explanation.clone()),
             };
             Response::html(
@@ -1050,10 +1053,15 @@ pub fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn render_projects(status: &Status, offset: Option<Offset>, now: SystemTime) -> String {
+fn render_projects(
+    status: &Status,
+    query: &Query,
+    offset: Option<Offset>,
+    now: SystemTime,
+) -> String {
     let mut out = String::from("<div class=\"projects\">\n");
     for project in &status.projects {
-        out.push_str(&project_card(project, offset, now));
+        out.push_str(&project_card(project, query, offset, now));
     }
     out.push_str("</div>");
     out
@@ -1094,10 +1102,21 @@ fn time_text(at: &str, offset: Option<Offset>, now: SystemTime) -> String {
     )
 }
 
-fn project_card(project: &Project, offset: Option<Offset>, now: SystemTime) -> String {
+fn project_card(
+    project: &Project,
+    query: &Query,
+    offset: Option<Offset>,
+    now: SystemTime,
+) -> String {
     let (word, tone) = ledger::state_word(project);
+    let plain = events::is_plain(&project.name);
+    let id = if plain {
+        format!(" id=\"{}\"", escape(&project.name))
+    } else {
+        String::new()
+    };
     let mut card = format!(
-        "<article class=\"project\" data-colour=\"{}\"><h2>{} <span data-tone=\"{}\">{}</span></h2>",
+        "<article class=\"project\"{id} data-colour=\"{}\"><h2>{} <span data-tone=\"{}\">{}</span></h2>",
         ledger::palette_slot(&project.name),
         escape(&project.name),
         tone.name(),
@@ -1114,6 +1133,14 @@ fn project_card(project: &Project, offset: Option<Offset>, now: SystemTime) -> S
             card.push_str(&format!("<li>{fact}</li>"));
         }
         card.push_str("</ul>\n");
+    }
+    if plain {
+        let filter = query.settings_with("project", &project.name);
+        card.push_str(&format!(
+            "<p class=\"links\"><a href=\"{}\">History</a> <a href=\"{}\">Events</a></p>\n",
+            escape(&format!("/{filter}")),
+            escape(&format!("/events{filter}"))
+        ));
     }
     card.push_str("</article>\n");
     card

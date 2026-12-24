@@ -274,7 +274,7 @@ fn project_line(project: &Project, query: &Query) -> String {
     let (word, tone) = state_word(project);
     let name = escape(&project.name);
     let name = if events::is_plain(&project.name) {
-        let settings = query.only(&["look", "theme", "tz"]);
+        let settings = query.settings();
         let href = escape(&format!("/projects{settings}#{}", project.name));
         format!("<a href=\"{href}\">{name}</a>")
     } else {
