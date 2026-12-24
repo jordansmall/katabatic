@@ -2511,7 +2511,8 @@ in
       nix/checks/fixtures/tracker-fragments/fixturetracker/filer-dedup.md \
       examples/stand_in.rs \
       .github/workflows/ci.yml \
-      .github/ci/docs-only; do
+      .github/ci/docs-only \
+      .github/ci/program-only; do
       expect 1 "$path"
     done
     expect 1 $'docs/reference.md\nsrc/main.rs'
@@ -2547,6 +2548,84 @@ in
     git mv src/lib.rs docs/lib.rs
     git commit -qm rename
     expect_range 1 "src/lib.rs renamed into docs/"
+    cd ..
+
+    [ "$status" -eq 0 ]
+    touch $out
+  '';
+
+  ci-program-only = pkgs.runCommand "ci-program-only" { nativeBuildInputs = [ pkgs.git ]; } ''
+    status=0
+    expect() {
+      want=$1
+      got=0
+      printf '%s' "$2" | bash ${../../.github/ci}/program-only || got=$?
+      if [ "$got" -ne "$want" ]; then
+        echo "misclassified (want exit $want, got $got): $2" >&2
+        status=1
+      fi
+    }
+
+    for path in src/main.rs tests/cli.rs tests/common/mod.rs; do
+      expect 0 "$path"
+    done
+    expect 0 $'docs/reference.md\nsrc/main.rs\ntests/cli.rs'
+    expect 0 $'docs/reference.md\nCHANGELOG.md'
+    for path in \
+      flake.nix \
+      flake.lock \
+      nix/checks/default.nix \
+      Cargo.toml \
+      Cargo.lock \
+      tests/fixtures/description.json \
+      tests/fixtures/x.rs \
+      examples/stand_in.rs \
+      .github/workflows/ci.yml \
+      .github/ci/docs-only \
+      .github/ci/program-only \
+      src/foo.nix \
+      src/sub/default.nix; do
+      expect 1 "$path"
+    done
+    expect 1 $'src/main.rs\nCargo.toml'
+    expect 1 ""
+
+    export HOME=$TMPDIR GIT_CONFIG_NOSYSTEM=1
+    git init -q repo
+    cd repo
+    git config user.name ci
+    git config user.email ci@example.invalid
+    mkdir src tests
+    echo 'fn main() {}' > src/lib.rs
+    mkdir tests/fixtures
+    echo '{}' > tests/fixtures/f.json
+    git add .
+    git commit -qm base
+    expect_range() {
+      want=$1
+      got=0
+      bash ${../../.github/ci}/program-only HEAD^1 HEAD || got=$?
+      if [ "$got" -ne "$want" ]; then
+        echo "misclassified range (want exit $want, got $got): $2" >&2
+        status=1
+      fi
+    }
+
+    echo '// x' >> src/lib.rs
+    git commit -qam src
+    expect_range 0 "src/lib.rs edited"
+
+    echo '[]' > tests/fixtures/f.json
+    git commit -qam fixture
+    expect_range 1 "tests/fixtures/f.json edited"
+
+    git mv src/lib.rs src/lib.nix
+    git commit -qm nix
+    expect_range 1 "src/lib.rs renamed to src/lib.nix"
+
+    git mv tests/fixtures/f.json tests/f.rs
+    git commit -qm fixture-rename
+    expect_range 1 "tests/fixtures/f.json renamed to tests/f.rs"
     cd ..
 
     [ "$status" -eq 0 ]

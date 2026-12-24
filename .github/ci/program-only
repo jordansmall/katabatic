@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Exits 0 iff the change list is non-empty and every path is program code (src/, or a Rust
+# test outside tests/fixtures/) or something docs-only accepts. Same interface as docs-only:
+# `<base> <head>` diffs those commits itself; with no arguments it reads paths on stdin.
+set -euo pipefail
+
+if [ "$#" -eq 2 ]; then
+  # Captured first so a git failure aborts here and the full check runs.
+  list=$(git diff --name-only --no-renames "$1" "$2")
+else
+  list=$(cat)
+fi
+
+rest=
+found=0
+while IFS= read -r path || [ -n "$path" ]; do
+  [ -n "$path" ] || continue
+  found=1
+  case "$path" in
+    tests/fixtures/*) exit 1 ;;  # two checks compare these with the builder's output
+    *.nix) exit 1 ;;  # nix-format and nix-lint check every Nix file, src/ included
+    src/* | tests/*.rs) ;;
+    *) rest+="$path"$'\n' ;;
+  esac
+done <<<"$list"
+
+[ "$found" -eq 1 ] || exit 1
+[ -z "$rest" ] || bash "$(dirname "${BASH_SOURCE[0]}")/docs-only" <<<"$rest"
