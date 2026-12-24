@@ -3454,13 +3454,23 @@ happened after a crash.
   claim was stamped show as a clock time at the `tz` offset, naming the day
   when more than a day away, with the full time on hover. When the status file
   is absent, cannot be read or has another marker, the page says so in place of
-  the cards, as the Ledger does. `/events` shows the recent history, newest
-  first, at most 200 lines, from `<state root>/events/YYYY-MM-DD.jsonl`.
+  the cards, as the Ledger does. `/events` shows the recent history as a feed,
+  newest first, at most 200 lines, from `<state root>/events/YYYY-MM-DD.jsonl`.
+  Rows sit under day headings (Today, Yesterday, then the weekday with day and
+  month) by their `at` at the `tz` offset, or UTC days without it. Each row
+  shows its clock time, with the full `at` on hover, the Project's dot and name
+  in its colour (`host` for an event without a Project), the event's kind, its
+  Slot and its Child. Every other field the event carries is listed, escaped,
+  in a disclosure on the row. A line that is not JSON, carries another marker
+  or is not valid UTF-8, and a day file that cannot be read, is shown raw with
+  why beside the dated events of its file (under the file's UTC day when it has
+  none); an Events directory that cannot be listed is shown raw with why before
+  every heading.
 - It reads only the status file, the Events files and the log files they name,
   afresh on every request. It holds no state and writes nothing, never starts,
   stops or schedules anything, never calls the stats passthrough, and shows no
   cost.
-- On `/events`, the Child cell of an event that belongs to a Child links to
+- On `/events`, the Child of an event that belongs to a Child links to
   that Child's drill-in. The Child is the latest `child-started` of the same
   Project and Child id at or before the event, since ids restart on a fresh
   run. A `leftover-child-gone`, `leftover-child-asked-to-stop` or
@@ -3468,7 +3478,7 @@ happened after a crash.
   `child-started` of the same Project and Child id whose `childLog` it repeats,
   and is plain text when it has no `childLog`. A `child-not-started` event is
   never linked, as that Child has no start. With no such `child-started` known
-  (it was in a removed Events file, or the Child was never started), the cell
+  (it was in a removed Events file, or the Child was never started), the Child
   is plain text.
 - `/child/<project>/<child>/<started at>`, with `<started at>` the `at` of the
   Child's `child-started` event, shows one Child. Its section lists the
