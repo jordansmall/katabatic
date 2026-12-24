@@ -2315,6 +2315,7 @@ program skips a leading `--description <path>` before these three forms.
 | `waiting-out-a-limit-ended` | `project`, `slot`, `child`, `issue`, `reset`? | a Child stopped Waiting out a limit; `reset` is the one it reported when that wait began, when it reported one; a Child handed across a replacement carries no reset, so its stopped event has none |
 | `recover-outcome` | `project`, `issue`, `outcome` (`landed`, `released`, `parked`) | a recover Child settled its issue; written right after that Child's `child-ended` |
 | `child-ended` | `project`, `slot`, `child`, `issue`?, `exit` (`exited`, `timed-out`), `code`?, `signal`?, `reason`?, `timeLimitSeconds`?, `outcome`?, `recover`?, `note`?, `why`?, `prUrl`?, `childLog`, `passLogs`, `stoppedOnRequest` | a Child ended, also while the program is stopping |
+| `pr-merged` | `project`, `slot`?, `child`?, `issue`, `prUrl`?, `late` | a pull request of `issue` merged. From a Child's settled record whose reason is `merged`, written when that record arrives, before the Child's `child-ended`, with `late` false and the Child's `slot`, `child` and `prUrl`; or from a sweep's late merge, beside each `late-merge-recorded`, with `late` true and no `slot`, `child` or `prUrl` |
 | `report-line-undecodable` | `project`, `slot`, `child`, `line` | a Child's report line could not be decoded; `line` is clipped |
 | `turn-expired` | `project`, `slot`, `child` | a Child's turn bound expired |
 | `leftover-child-gone` | `project`, `slot`, `child`, `childLog`, `issue`? | at start, a Child an earlier Katabatic left a record of had already gone; its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
@@ -2361,6 +2362,11 @@ program skips a leading `--description <path>` before these three forms.
   the note is not empty, with or without a `note`. `passLogs` lists every Pass
   log in order and is present, empty if there is none; `stoppedOnRequest` is
   true when the launcher was still running when the abort reached it.
+- On `pr-merged` from a Child, only the settle reason `merged` writes one,
+  once per Child. Any other reason, such as `manual`, `merge-guard-hit` or
+  `auto-merge-enqueued`, writes none, and neither does a settled record with
+  no reason, from a launcher older than the reason. `child-ended` is the same
+  either way.
 - On `held` for credentials, `need` has one entry per unmet rule, itself the
   list of variable names of which any one meets it. `files` has one entry per
   unusable Secrets file: `path` and `problem` (`absent`, `unreadable`,
@@ -2408,7 +2414,8 @@ program skips a leading `--description <path>` before these three forms.
   `output` file is still kept. The first success after a failure writes
   `sweep-recovered`. A sweep that went as the last one did writes neither.
   `late-merge-recorded` is written for each issue a sweep reported, before
-  that sweep's `sweep-failed` or `sweep-recovered`.
+  that sweep's `sweep-failed` or `sweep-recovered`, each just after a
+  `pr-merged` with `late` true for the same issue.
 - `box-started` is written for each Box: the first at the claim, from the
   Claimed message, and later ones as the Child reports them.
 - Other failures go to stderr as `katabatic: ...` lines; a failed probe is a
