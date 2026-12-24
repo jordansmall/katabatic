@@ -98,6 +98,25 @@ fn root_answers_with_html_over_loopback() {
 }
 
 #[test]
+fn only_the_ledger_carries_its_refresh_script() {
+    let root = scratch("ledger-script");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let ledger = dashboard.get("/");
+    assert!(
+        ledger.contains("<script type=\"module\">"),
+        "Ledger lacks its script: {ledger}"
+    );
+    for path in ["/projects", "/events"] {
+        let response = dashboard.get(path);
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        assert!(
+            !response.contains("<script"),
+            "{path} carries a script: {response}"
+        );
+    }
+}
+
+#[test]
 fn without_a_listen_address_it_binds_loopback_8098() {
     let root = scratch("default");
     let mut child = Command::new(env!("CARGO_BIN_EXE_katabatic-dashboard"))
