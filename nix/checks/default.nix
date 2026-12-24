@@ -2320,14 +2320,6 @@ let
   # tests/fixtures/comparison-builds/. Each is the base build with one respect
   # changed, so a comparison of it with the base shows exactly that.
   comparisonPinMoved = "89abcdef0123456789abcdef0123456789abcdef";
-  # Katabatic's own spindrift, one patch release on. The Consumers keep the
-  # real pin, so the two versions differ within one breaking series.
-  comparisonMovedSpindrift = spindrift // {
-    outPath = pkgs.runCommand "spindrift-patch-moved" { } ''
-      cp -r --no-preserve=mode ${spindrift} $out
-      echo '{".": "${inSeriesNewerVersion}"}' > $out/.release-please-manifest.json
-    '';
-  };
   comparisonBuild =
     {
       rev ? "0123456789abcdef0123456789abcdef01234567",
@@ -2367,8 +2359,11 @@ let
           // {
             lib = self.lib // {
               mkConfiguration = import ../configuration {
-                inherit nixpkgs crate;
-                spindrift = comparisonMovedSpindrift;
+                inherit nixpkgs spindrift crate;
+                # Katabatic's own spindrift, one patch release on. The Consumers
+                # keep the real pin, so the two versions differ within one
+                # breaking series.
+                spindriftVersion = inSeriesNewerVersion;
               };
             };
           }
