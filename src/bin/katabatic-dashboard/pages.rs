@@ -8,7 +8,7 @@ use crate::history;
 use crate::http::Response;
 use crate::ledger;
 use crate::logs;
-use crate::query::{Look, Offset, Query, Side, Theme};
+use crate::query::{self, Look, Offset, Query, Side, Theme};
 use crate::status::{self, Project, Reading, Status};
 use crate::usage;
 
@@ -18,10 +18,12 @@ pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) ->
     match path {
         "/" => root(state_root, &query),
         "/projects" => {
-            // One read, so the header's age and the table describe the same file.
+            let offset = Offset::from_query(&query);
+            let now = SystemTime::now();
+            // One read, so the header's age and the cards describe the same file.
             let reading = shown(status::read(state_root));
             let (status, body) = match &reading {
-                Ok(status) => (Some(&**status), render_projects(status)),
+                Ok(status) => (Some(&**status), render_projects(status, offset, now)),
                 Err(explanation) => (None, explanation.clone()),
             };
             Response::html(
@@ -988,16 +990,51 @@ pub fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn render_projects(status: &Status) -> String {
+fn render_projects(status: &Status, offset: Option<Offset>, now: SystemTime) -> String {
     let mut out = String::from("<div class=\"projects\">\n");
     for project in &status.projects {
-        out.push_str(&project_card(project));
+        out.push_str(&project_card(project, offset, now));
     }
     out.push_str("</div>");
     out
 }
 
-fn project_card(project: &Project) -> String {
+/// A card time as `<time>`: the clock time at the offset, naming the day once it is more than a
+/// day away, past or ahead, with the full local time on hover. Echoed from the status file, so a value that is
+/// not a timestamp is escaped rather than trusted.
+fn time_text(at: &str, offset: Option<Offset>, now: SystemTime) -> String {
+    let Some(time) = parse_rfc3339(at) else {
+        return escape(at);
+    };
+    let local = query::local(at, offset);
+    let zone = if offset.is_none() { " UTC" } else { "" };
+    let recent = match now.duration_since(time) {
+        Ok(age) => age.as_secs() <= history::DAY,
+        Err(_) => time
+            .duration_since(now)
+            .map_or(true, |ahead| ahead.as_secs() <= history::DAY),
+    };
+    let shown = if recent {
+        local[11..16].to_string()
+    } else {
+        // `at` parsed, so `local` is the fixed-width form and these slices are in range.
+        let month = local[5..7].parse::<usize>().unwrap_or(1);
+        format!(
+            "{} {} {} {}",
+            &history::WEEKDAYS[((history::day_number(time, offset) + 4) % 7) as usize][..3],
+            local[8..10].trim_start_matches('0'),
+            &history::MONTHS[month.saturating_sub(1) % 12][..3],
+            &local[11..16]
+        )
+    };
+    format!(
+        "<time datetime=\"{at}\" title=\"{} {}{zone}\">{shown}</time>",
+        &local[..10],
+        &local[11..19]
+    )
+}
+
+fn project_card(project: &Project, offset: Option<Offset>, now: SystemTime) -> String {
     let (word, tone) = ledger::state_word(project);
     let mut card = format!(
         "<article class=\"project\" data-colour=\"{}\"><h2>{} <span data-tone=\"{}\">{}</span></h2>",
@@ -1009,7 +1046,7 @@ fn project_card(project: &Project) -> String {
     let facts = if project.enabled == Some(false) {
         Vec::new()
     } else {
-        facts(project)
+        facts(project, offset, now)
     };
     if !facts.is_empty() {
         card.push_str("\n<ul class=\"facts\">");
@@ -1023,16 +1060,21 @@ fn project_card(project: &Project) -> String {
 }
 
 /// The facts a card lists, one sentence each, already escaped. A fact is left out unless it holds.
-fn facts(project: &Project) -> Vec<String> {
-    let mut facts: Vec<String> = project.held.iter().map(held_cause).collect();
+fn facts(project: &Project, offset: Option<Offset>, now: SystemTime) -> Vec<String> {
+    let mut facts: Vec<String> = project
+        .held
+        .iter()
+        .map(|cause| held_cause(cause, offset, now))
+        .collect();
     if let Some(backing) = &project.backing_off {
         let next = backing.next_trial.as_deref().map_or_else(
             || "a Trial Child is running".to_string(),
-            |at| format!("next Trial Child {}", escape(at)),
+            |at| format!("next Trial Child {}", time_text(at, offset, now)),
         );
+        let failures = backing.failures;
+        let plural = if failures == 1 { "" } else { "s" };
         facts.push(format!(
-            "Backing off after {} failures; {next}",
-            backing.failures
+            "Backing off after {failures} failure{plural}; {next}"
         ));
     }
     if project.probe_failed || project.probe_interval_seconds.is_some() {
@@ -1054,7 +1096,7 @@ fn facts(project: &Project) -> Vec<String> {
     match &project.last_sweep {
         Some(last) => facts.push(format!(
             "sweep {sweep_state}; last ended {}, {}",
-            escape(&last.ended),
+            time_text(&last.ended, offset, now),
             if last.succeeded {
                 "succeeded"
             } else {
@@ -1073,7 +1115,7 @@ fn facts(project: &Project) -> Vec<String> {
         facts.push(format!(
             "Demand {}: {count}, asked {}",
             escape(kind),
-            escape(&demand.asked)
+            time_text(&demand.asked, offset, now)
         ));
     }
     match (project.weight, project.cap) {
@@ -1116,7 +1158,15 @@ fn facts(project: &Project) -> Vec<String> {
     let build: Vec<String> = project
         .pin
         .iter()
-        .map(|pin| format!("Pin {}", escape(pin)))
+        .map(|pin| {
+            // Characters, not bytes: a byte slice could split a multi-byte one.
+            let head: String = pin.chars().take(12).collect();
+            format!(
+                "Pin <code title=\"{}\">{}</code>",
+                escape(pin),
+                escape(&head)
+            )
+        })
         .chain(
             project
                 .spindrift_version
@@ -1132,7 +1182,7 @@ fn facts(project: &Project) -> Vec<String> {
 
 /// One Held cause as a sentence. Only the causes this Dashboard knows are spelled out; any other
 /// cause, including one added later, shows by its `cause` name alone.
-fn held_cause(cause: &serde_json::Value) -> String {
+fn held_cause(cause: &serde_json::Value, offset: Option<Offset>, now: SystemTime) -> String {
     let name = cause
         .get("cause")
         .and_then(serde_json::Value::as_str)
@@ -1194,7 +1244,7 @@ fn held_cause(cause: &serde_json::Value) -> String {
                 text.push_str(&format!(" ({})", escape(history)));
             }
             if let Some(at) = cause.get("stampedAt").and_then(serde_json::Value::as_str) {
-                text.push_str(&format!(", stamped {}", escape(at)));
+                text.push_str(&format!(", stamped {}", time_text(at, offset, now)));
             }
             text.push('.');
             text
