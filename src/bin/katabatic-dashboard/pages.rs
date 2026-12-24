@@ -743,11 +743,11 @@ section[aria-label=\"History\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--mute
   font-size: 0.75rem; font-weight: 600; }
 section[aria-label=\"History\"] > ul { display: block; }
 section[aria-label=\"History\"] > ul > li { border-bottom: 1px solid var(--hairline); color: var(--text); }
-section[aria-label=\"History\"] > ul > li.open { padding: 0 0.75rem 0.75rem; background: var(--surface);
+section[aria-label=\"History\"] > ul > li.open { padding: 0; background: var(--surface);
   box-shadow: 0 0 0 1px var(--hairline); }
 section[aria-label=\"History\"] li > div { position: relative; display: grid; align-items: center;
   grid-template-columns: 3.4rem 8.5rem 1fr 7.5rem 8.5rem 1.6rem; column-gap: 0.75rem;
-  padding: 0.5rem 0; }
+  padding: 0.5rem 1rem; }
 section[aria-label=\"History\"] > ul > li:not(.open) > div:hover { background: var(--surface); }
 section[aria-label=\"History\"] li > div > * { min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }

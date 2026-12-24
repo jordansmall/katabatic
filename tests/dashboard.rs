@@ -1081,6 +1081,16 @@ fn the_open_child_in_history_drops_the_general_section_margin_as_running_does() 
 }
 
 #[test]
+fn a_closed_history_row_and_an_open_one_share_one_side_padding() {
+    let closed_item = root_style_rule("section[aria-label=\"History\"] > ul > li {");
+    let open_item = root_style_rule("section[aria-label=\"History\"] > ul > li.open {");
+    let row = root_style_rule("section[aria-label=\"History\"] li > div {");
+    assert!(!closed_item.contains("padding"), "{closed_item}");
+    assert!(open_item.contains("padding: 0;"), "{open_item}");
+    assert!(row.contains("padding: 0.5rem 1rem;"), "{row}");
+}
+
+#[test]
 fn only_the_ledger_marks_its_body_so_only_its_links_lose_their_underline() {
     let document = status_document(
         1,
