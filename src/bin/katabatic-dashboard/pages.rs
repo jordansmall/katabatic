@@ -809,6 +809,16 @@ th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 
 pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
 section[aria-label=\"Open Child\"] .close { float: right; }
 section[aria-label=\"Open Child\"] .view { float: right; margin-right: 0.75rem; }
+section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] { align-items: flex-end;
+  margin-bottom: -1px; }
+section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a { display: block; padding: 0.15rem 0.6rem;
+  border: 1px solid var(--hairline); border-radius: 6px 6px 0 0; font-size: 0.8125rem;
+  background: var(--bg); color: var(--muted); text-decoration: none; }
+/* The strip's -1px margin pulls the panel's top border under the tab; the positioned tab paints
+   over it and its surface-coloured bottom border hides that line. */
+section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a[aria-current] { position: relative;
+  background: var(--surface); border-bottom-color: var(--surface); color: var(--text);
+  font-weight: 600; }
 section[aria-label=\"Open Child\"] ol[data-readable] { max-height: 70vh; overflow-y: auto;
   font: var(--log-font); white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem;
   background: var(--surface); border: 1px solid var(--hairline); margin: 0; list-style: none; }
@@ -818,7 +828,7 @@ section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"tool-resul
 section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"system\"] { color: var(--warning); }
 section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"thinking\"] { color: var(--muted);
   font-style: italic; }
-section[aria-label=\"Open Child\"] pre { max-height: 70vh; overflow-y: auto; font: var(--log-font);
+section[aria-label=\"Open Child\"] pre { margin: 0; max-height: 70vh; overflow-y: auto; font: var(--log-font);
   white-space: pre-wrap; overflow-wrap: anywhere; }
 section[aria-label=\"Running\"] section[aria-label=\"Open Child\"],
 section[aria-label=\"History\"] section[aria-label=\"Open Child\"] { margin: 0;
@@ -1355,6 +1365,11 @@ fn held_cause(cause: &serde_json::Value, offset: Option<Offset>, now: SystemTime
 mod tests {
     use super::*;
 
+    fn rule_at(selector: &str) -> &'static str {
+        let start = STYLE.find(selector).unwrap_or_else(|| panic!("{selector}"));
+        STYLE[start..].split('}').next().unwrap()
+    }
+
     #[test]
     fn compact_duration_matches_the_issue_examples() {
         assert_eq!(compact_duration(1200), "20m");
@@ -1379,20 +1394,13 @@ mod tests {
 
     #[test]
     fn history_time_is_raised_above_the_stretched_link() {
-        let start = STYLE
-            .find("section[aria-label=\"History\"] time {")
-            .expect("History time rule");
-        let rule = STYLE[start..].split('}').next().unwrap();
+        let rule = rule_at("section[aria-label=\"History\"] time {");
         assert!(rule.contains("z-index: 1"), "{rule}");
         assert!(rule.contains("position: relative"), "{rule}");
     }
 
     #[test]
     fn readable_log_rows_are_coloured_by_kind() {
-        let rule_at = |selector: &str| {
-            let start = STYLE.find(selector).unwrap_or_else(|| panic!("{selector}"));
-            STYLE[start..].split('}').next().unwrap()
-        };
         let list = rule_at("section[aria-label=\"Open Child\"] ol[data-readable] {");
         assert!(list.contains("font: var(--log-font)"), "{list}");
         assert!(list.contains("white-space: pre-wrap"), "{list}");
@@ -1411,10 +1419,6 @@ mod tests {
 
     #[test]
     fn open_log_and_peek_share_one_font_and_the_log_wraps() {
-        let rule_at = |selector: &str| {
-            let start = STYLE.find(selector).unwrap_or_else(|| panic!("{selector}"));
-            STYLE[start..].split('}').next().unwrap()
-        };
         let root = rule_at(":root {");
         let decl = root
             .lines()
@@ -1440,6 +1444,41 @@ mod tests {
         assert!(STYLE.contains("li > div > a[data-open]::after"));
         assert!(STYLE.contains("li > div > a[data-pr] {"));
         assert!(!STYLE.contains("\n[data-bar]"), "global bar rule is dead");
+    }
+
+    #[test]
+    fn log_tabs_are_small_bordered_tabs() {
+        let tab = rule_at("section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a {");
+        assert!(tab.contains("border: 1px solid var(--hairline)"), "{tab}");
+        let size = |rule: &str, prefix: &str, suffix: &str| -> f32 {
+            let rest = rule
+                .split(prefix)
+                .nth(1)
+                .unwrap_or_else(|| panic!("{prefix} in {rule}"));
+            rest.split(suffix).next().unwrap().trim().parse().unwrap()
+        };
+        let body = size(rule_at("body {"), "font:", "px");
+        let tab_px = size(tab, "font-size:", "rem") * 16.0;
+        assert!(tab_px < body, "tab {tab_px}px vs body {body}px");
+    }
+    #[test]
+    fn selected_log_tab_joins_the_panel() {
+        let tab = rule_at("section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a {");
+        assert!(tab.contains("background: var(--bg)"), "{tab}");
+        let selected =
+            rule_at("section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a[aria-current] {");
+        assert!(
+            selected.contains("background: var(--surface)"),
+            "{selected}"
+        );
+        assert!(
+            selected.contains("border-bottom-color: var(--surface)"),
+            "{selected}"
+        );
+        assert!(selected.contains("font-weight: 600"), "{selected}");
+        assert!(selected.contains("position: relative"), "{selected}");
+        let strip = rule_at("section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] {");
+        assert!(strip.contains("margin-bottom: -1px"), "{strip}");
     }
 
     const TOKENS: [&str; 20] = [
