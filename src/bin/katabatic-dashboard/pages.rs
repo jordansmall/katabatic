@@ -668,18 +668,19 @@ section[aria-label=\"Last 24 hours\"]::before {
   letter-spacing: 0.1em; text-transform: uppercase; }
 section ul { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
 section[aria-label=\"Slots\"] { margin-bottom: 0; }
-section[aria-label=\"Slots\"] ul { flex-wrap: nowrap; gap: 6px; }
-section[aria-label=\"Slots\"] li { display: flex; flex: 1 1 0; flex-direction: column;
-  justify-content: center; box-sizing: border-box; min-width: 0; height: 46px; padding: 0 0.75rem;
-  overflow: hidden; border: 1px dashed var(--dash); border-radius: 8px; color: var(--faint);
-  font-size: 0.75rem; line-height: 1.35; white-space: nowrap; }
+/* font-size sits on the ul so the ch in --slot-width resolves at the card text size. */
+section[aria-label=\"Slots\"] ul { display: grid; gap: 6px; font-size: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--slot-width) + 1.5rem + 2px)), 1fr));
+  grid-auto-rows: 1fr; }
+section[aria-label=\"Slots\"] li { display: flex; flex-direction: column; justify-content: center;
+  box-sizing: border-box; min-width: 0; min-height: 46px; padding: 0.4rem 0.75rem;
+  border: 1px dashed var(--dash); border-radius: 8px; color: var(--faint);
+  line-height: 1.35; overflow-wrap: anywhere; }
 section[aria-label=\"Slots\"] li[data-colour] {
   border: 1px solid color-mix(in srgb, var(--project) 40%, var(--surface));
   background: color-mix(in srgb, var(--project) 13%, var(--surface)); color: var(--text); }
 section[aria-label=\"Slots\"] li > a { display: flex; flex: 1; flex-direction: column;
-  justify-content: center; min-width: 0; margin: 0 -0.75rem; padding: 0 0.75rem; }
-section[aria-label=\"Slots\"] b, section[aria-label=\"Slots\"] li span { overflow: hidden;
-  text-overflow: ellipsis; }
+  justify-content: center; min-width: 0; margin: -0.4rem -0.75rem; padding: 0.4rem 0.75rem; }
 section[aria-label=\"Slots\"] b { font-size: 0.78rem; font-weight: 600; }
 section[aria-label=\"Slots\"] li span { color: var(--muted); }
 section[aria-label=\"Projects\"] { margin-top: 1rem; }
@@ -1597,6 +1598,119 @@ mod tests {
             32,
             "a palette outside the looks"
         );
+    }
+
+    /// Whether a single selector (no commas) can match something inside a Slot card, whose
+    /// markup is `section[aria-label="Slots"] > ul > li > a > b, span` under `body`.
+    fn reaches_slot_cards(selector: &str) -> bool {
+        let selector = selector.trim();
+        if selector.contains("aria-label=") && !selector.contains("aria-label=\"Slots\"") {
+            return false;
+        }
+        let mut outside_brackets = String::new();
+        let mut depth = 0usize;
+        for c in selector.chars() {
+            match c {
+                '[' => depth += 1,
+                ']' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => outside_brackets.push(c),
+                _ => {}
+            }
+        }
+        if outside_brackets.contains('.') {
+            return false;
+        }
+        let compounds: Vec<&str> = selector.split_whitespace().collect();
+        if compounds.len() == 1 && compounds[0].starts_with(":root") {
+            return false;
+        }
+        let card_span_attribute = ["span[data-colour]", "span[data-tone]"];
+        let last = compounds.last().copied().unwrap_or_default();
+        if card_span_attribute
+            .iter()
+            .any(|span| last.starts_with(span))
+        {
+            return false;
+        }
+        let outside = ["header", "article", "table", "th", "td", "pre"];
+        !compounds.iter().any(|compound| {
+            let tag = compound.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+            tag.into_iter()
+                .next()
+                .is_some_and(|tag| outside.contains(&tag))
+        })
+    }
+
+    /// The clipping declarations found in rules whose selector could reach a Slot card.
+    fn slot_card_clippers(css: &str) -> Vec<String> {
+        let mut bare = String::new();
+        for (index, piece) in css.split("/*").enumerate() {
+            match (index, piece.split_once("*/")) {
+                (0, _) => bare.push_str(piece),
+                (_, Some((_, after))) => bare.push_str(after),
+                (_, None) => {}
+            }
+        }
+        bare.split('}')
+            .filter_map(|rule| rule.rsplit_once('{'))
+            .filter(|(selectors, _)| selectors.split(',').any(reaches_slot_cards))
+            .flat_map(|(_, declarations)| {
+                declarations
+                    .split(';')
+                    .filter_map(|declaration| declaration.split_once(':'))
+                    .map(|(property, value)| (property.trim(), value.trim()))
+                    .filter(|(property, value)| {
+                        let overflow =
+                            matches!(*property, "overflow" | "overflow-x" | "overflow-y")
+                                && (value.contains("hidden") || value.contains("clip"));
+                        overflow
+                            || matches!(*property, "text-overflow" | "height" | "max-height")
+                            || property.ends_with("line-clamp")
+                            || value.contains("nowrap")
+                    })
+                    .map(move |(property, _)| format!("{property} in {declarations}"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn slot_card_scan_reaches_cards_through_broad_selectors() {
+        for rule in [
+            "section li { overflow: hidden; }",
+            ":root[data-look=\"x\"] section li { text-overflow: ellipsis; }",
+            "a, .x { white-space: nowrap; }",
+            "section[aria-label=\"Slots\"] b { height: 1rem; }",
+            "section li { max-height: 2rem; }",
+            "li { overflow:hidden; }",
+            "a { overflow-x: clip; }",
+            "b { -webkit-line-clamp: 2; }",
+            "a[href$=\".x\"] { overflow: hidden; }",
+        ] {
+            assert_eq!(slot_card_clippers(rule).len(), 1, "{rule}");
+        }
+        for rule in [
+            "header a { white-space: nowrap; }",
+            "section[aria-label=\"History\"] li { overflow: hidden; }",
+            ".peek { overflow: hidden; }",
+            "pre { overflow: hidden; }",
+            ":root[data-look=\"x\"] { height: 1px; }",
+            "span[data-colour] { height: 1px; }",
+            "section[aria-label=\"Slots\"] li { line-height: 1.2; min-height: 0; overflow-wrap: anywhere; }",
+        ] {
+            assert!(slot_card_clippers(rule).is_empty(), "{rule}");
+        }
+    }
+
+    #[test]
+    fn slot_cards_show_their_whole_text_in_a_wrapping_grid() {
+        assert_eq!(slot_card_clippers(STYLE), Vec::<String>::new());
+        let strip = STYLE
+            .split('}')
+            .find(|rule| rule.contains("section[aria-label=\"Slots\"] ul {"))
+            .expect("Slots ul rule");
+        for wrapping in ["var(--slot-width)", "grid-auto-rows: 1fr"] {
+            assert!(strip.contains(wrapping), "{wrapping} missing: {strip}");
+        }
     }
 
     #[test]
