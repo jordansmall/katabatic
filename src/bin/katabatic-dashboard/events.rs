@@ -48,9 +48,9 @@ enum Entry {
     },
 }
 
-/// The Events lines, newest first, at most `LIMIT`. Files are `<UTC day>.jsonl`, so name order
-/// is time order; a line within a file is appended after the ones before it.
-fn recent(state_root: &Path) -> Vec<Entry> {
+/// The Events lines `filter` keeps, newest first, at most `LIMIT`. Files are `<UTC day>.jsonl`,
+/// so name order is time order; a line within a file is appended after the ones before it.
+fn recent(state_root: &Path, filter: Filter<'_>) -> Vec<Entry> {
     let dir = state_root.join("events");
     let mut entries = Vec::new();
     let unlisted = |error: std::io::Error| Entry::Raw {
@@ -97,18 +97,22 @@ fn recent(state_root: &Path) -> Vec<Entry> {
                 .split(|&byte| byte == b'\n')
                 .rev()
                 .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-                .map(|line| match String::from_utf8(line.to_vec()) {
-                    Ok(line) => Entry::Line {
+                .filter_map(|line| match String::from_utf8(line.to_vec()) {
+                    Ok(line) => match read_line(&line) {
+                        Reading::Event(fields) => filter.keeps(Some(&fields)),
+                        Reading::Raw(_) => filter.keeps(None),
+                    }
+                    .then(|| Entry::Line {
                         day: day.clone(),
                         line,
-                    },
-                    Err(_) => Entry::Raw {
+                    }),
+                    Err(_) => filter.keeps(None).then(|| Entry::Raw {
                         day: Some(day.clone()),
                         shown: String::from_utf8_lossy(line).into_owned(),
                         why: "Shown raw, not interpreted: it is not valid UTF-8 (a write may \
                               have been cut short)."
                             .into(),
-                    },
+                    }),
                 }),
         );
         if entries.len() >= LIMIT {
@@ -117,6 +121,52 @@ fn recent(state_root: &Path) -> Vec<Entry> {
     }
     entries.truncate(LIMIT);
     entries
+}
+
+/// What the query narrows the feed to. Values are compared as received.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Filter<'a> {
+    project: Option<&'a str>,
+    kind: Option<&'a str>,
+    routine: bool,
+}
+
+impl<'a> Filter<'a> {
+    /// An empty `project` or `kind` is absent, and `routine` is on only for exactly `1`.
+    fn from_query(query: &Query<'a>) -> Self {
+        let named = |name| query.get(name).filter(|value| !value.is_empty());
+        Filter {
+            project: named("project"),
+            kind: named("kind"),
+            routine: query.get("routine") == Some("1"),
+        }
+    }
+
+    /// Whether the feed shows a row: `event` is the interpreted event, none for a line shown
+    /// raw. A raw row has no project or kind to match, so it stays only while neither is asked
+    /// for, and it is never routine.
+    fn keeps(&self, event: Option<&Fields>) -> bool {
+        let Some(fields) = event else {
+            return self.project.is_none() && self.kind.is_none();
+        };
+        let project = fields.get("project").filter(|value| !value.is_null());
+        self.project
+            .is_none_or(|wanted| project.map(plain).as_deref() == Some(wanted))
+            && self
+                .kind
+                .is_none_or(|wanted| text(fields, "event") == Some(wanted))
+            && (self.routine || self.kind.is_some() || !is_routine(fields))
+    }
+}
+
+/// An event that is the feed's background noise: a box that built and passed, a change of
+/// demand, a box starting, a Child claimed. A box that failed or timed out is never routine.
+fn is_routine(fields: &Fields) -> bool {
+    match text(fields, "event") {
+        Some("box-built") => text(fields, "result") == Some("passed"),
+        Some("demand-changed" | "box-started" | "child-claimed") => true,
+        _ => false,
+    }
 }
 
 /// One interpreted event: an object that carries the marker this Dashboard was built for.
@@ -1056,8 +1106,13 @@ fn line_html(line: &str, starts: &Starts, offset: Option<Offset>, today: u64) ->
     }
 }
 
-pub fn render(state_root: &Path, now: SystemTime, offset: Option<Offset>) -> String {
-    let entries = recent(state_root);
+pub fn render(
+    state_root: &Path,
+    now: SystemTime,
+    offset: Option<Offset>,
+    filter: Filter<'_>,
+) -> String {
+    let entries = recent(state_root, filter);
     if entries.is_empty() {
         return "<p>No events yet in this State root.</p>".into();
     }
@@ -1529,7 +1584,7 @@ mod tests {
             ],
         );
         let now = parse_rfc3339("2026-12-23T00:00:30Z").unwrap();
-        let page = render(&root, now, None);
+        let page = render(&root, now, None, Filter::default());
         let _ = fs::remove_dir_all(&root);
 
         let headings: Vec<&str> = page
@@ -1555,7 +1610,7 @@ mod tests {
             )],
         );
         let now = parse_rfc3339("2026-12-24T00:00:00Z").unwrap();
-        let page = render(&root, now, Some(Offset::minutes(60)));
+        let page = render(&root, now, Some(Offset::minutes(60)), Filter::default());
         let _ = fs::remove_dir_all(&root);
 
         let days: Vec<&str> = page.split("<h3>").skip(1).collect();
@@ -1586,7 +1641,7 @@ mod tests {
             )],
         );
         let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let page = render(&root, now, None);
+        let page = render(&root, now, None, Filter::default());
         let _ = fs::remove_dir_all(&root);
 
         assert_eq!(page.matches("<h3>").count(), 1, "{page}");
@@ -1857,7 +1912,7 @@ mod tests {
             )],
         );
         let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let page = render(&root, now, None);
+        let page = render(&root, now, None, Filter::default());
         let _ = fs::remove_dir_all(&root);
 
         assert!(page.contains("</span>5</span>"), "{page}");
@@ -1874,10 +1929,151 @@ mod tests {
             )],
         );
         let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let page = render(&root, now, None);
+        let page = render(&root, now, None, Filter::default());
         let _ = fs::remove_dir_all(&root);
 
         assert!(page.contains("host"), "{page}");
         assert!(!page.contains("data-colour"), "{page}");
+    }
+
+    fn feed_of(label: &str, lines: &[&str], query: &str) -> String {
+        let root = state_root_with(label, &[("2026-01-02", lines)]);
+        let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
+        let query = Query::parse(query);
+        let page = render(&root, now, None, Filter::from_query(&query));
+        let _ = fs::remove_dir_all(&root);
+        page
+    }
+
+    fn event_line(event: &str, extra: &str) -> String {
+        format!(r#"{{"schema":1,"at":"2026-01-02T10:00:00Z","event":"{event}"{extra}}}"#)
+    }
+
+    #[test]
+    fn routine_events_are_hidden_unless_asked_for() {
+        let lines = [
+            event_line("box-built", r#","result":"passed""#),
+            event_line("box-built", r#","result":"failed""#),
+            event_line("box-built", r#","result":"timed-out""#),
+            event_line("demand-changed", ""),
+            event_line("box-started", ""),
+            event_line("child-claimed", ""),
+            event_line("child-started", ""),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+
+        let hidden = feed_of("routine-hidden", &refs, "");
+        assert_eq!(hidden.matches("<li class=\"event\"").count(), 3, "{hidden}");
+        assert!(hidden.contains("<span>child-started</span>"), "{hidden}");
+        assert!(!hidden.contains("<span>demand-changed</span>"), "{hidden}");
+        assert!(!hidden.contains("<span>box-started</span>"), "{hidden}");
+        assert!(!hidden.contains("<span>child-claimed</span>"), "{hidden}");
+        assert!(!hidden.contains("passed"), "{hidden}");
+
+        let shown = feed_of("routine-shown", &refs, "routine=1");
+        assert_eq!(shown.matches("<li class=\"event\"").count(), 7, "{shown}");
+    }
+
+    fn shown_events(page: &str) -> Vec<String> {
+        page.split("<li class=\"event\"")
+            .skip(1)
+            .map(|row| {
+                let spans: Vec<&str> = row.split("<span>").skip(1).collect();
+                spans[0].split("</span>").next().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn project_and_kind_narrow_the_feed_alone_and_together() {
+        let lines = [
+            event_line("child-started", r#","project":"a","kind":"work""#),
+            event_line("child-ended", r#","project":"b""#),
+            event_line("box-built", r#","project":"a","result":"passed""#),
+            event_line("box-built", r#","project":"b","result":"failed""#),
+            event_line("box-started", r#","project":"a""#),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let events = |label, query| shown_events(&feed_of(label, &refs, query));
+
+        // The Project's routine events stay hidden.
+        assert_eq!(events("project", "project=a"), ["child-started"]);
+        assert_eq!(events("kind", "kind=child-ended"), ["child-ended"]);
+        // A kind shows even when it is routine, and a Child's own `kind` field is not the kind.
+        assert_eq!(
+            events("kind-routine", "kind=box-built"),
+            ["box-built", "box-built"]
+        );
+        assert_eq!(events("child-kind", "kind=work"), Vec::<String>::new());
+        assert_eq!(events("both", "project=a&kind=box-built"), ["box-built"]);
+        assert_eq!(
+            events("both-empty", "project=b&kind=box-started"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn the_cap_counts_only_the_rows_the_filter_kept() {
+        let routine: Vec<String> = (0..LIMIT + 50)
+            .map(|_| {
+                r#"{"schema":1,"at":"2026-01-03T10:00:00Z","event":"box-started"}"#.to_string()
+            })
+            .collect();
+        let routine: Vec<&str> = routine.iter().map(String::as_str).collect();
+        let older: Vec<String> = (0..LIMIT + 50)
+            .map(|n| {
+                format!(r#"{{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a","project":"p","child":{n}}}"#)
+            })
+            .collect();
+        let older: Vec<&str> = older.iter().map(String::as_str).collect();
+        let root = state_root_with(
+            "post-filter-cap",
+            &[("2026-01-03", &routine), ("2026-01-02", &older)],
+        );
+        let now = parse_rfc3339("2026-01-03T12:00:00Z").unwrap();
+        let page = render(&root, now, None, Filter::default());
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(shown_events(&page).len(), LIMIT, "{page}");
+        assert!(shown_events(&page).iter().all(|event| event == "a"));
+        assert!(page.contains("Child 249"), "the newest kept row leads");
+    }
+
+    #[test]
+    fn a_value_that_is_not_understood_is_ignored() {
+        let lines = [
+            event_line("box-started", r#","project":"a""#),
+            event_line("child-started", r#","project":"a""#),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        for query in [
+            "routine=yes",
+            "routine=",
+            "project=",
+            "kind=",
+            "routine=0&project=&kind=",
+        ] {
+            let shown = shown_events(&feed_of("ignored", &refs, query));
+            assert_eq!(shown, ["child-started"], "{query}");
+        }
+        assert_eq!(
+            Filter::from_query(&Query::parse("project=&kind=&routine=yes")),
+            Filter::default()
+        );
+    }
+
+    #[test]
+    fn a_raw_row_stays_unless_a_project_or_kind_is_asked_for() {
+        let lines = [r#"{"schema":1,"at":"#, r#"{"schema":2}"#];
+        let raw = |query| {
+            feed_of("raw-rows", &lines, query)
+                .matches("class=\"raw\"")
+                .count()
+        };
+
+        assert_eq!(raw(""), 2);
+        assert_eq!(raw("routine=1"), 2);
+        assert_eq!(raw("project=a"), 0);
+        assert_eq!(raw("kind=a"), 0);
     }
 }

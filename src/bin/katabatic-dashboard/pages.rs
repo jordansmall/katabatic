@@ -54,7 +54,12 @@ pub fn route(
                 "Events",
                 Some(NavEntry::Events),
                 LEDGER_SCRIPT,
-                &events::render(state_root, SystemTime::now(), Offset::from_query(&query)),
+                &events::render(
+                    state_root,
+                    SystemTime::now(),
+                    Offset::from_query(&query),
+                    events::Filter::from_query(&query),
+                ),
             ),
         ),
         _ => child_page(state_root, &query, path)
