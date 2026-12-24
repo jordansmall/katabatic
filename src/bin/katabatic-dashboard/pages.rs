@@ -287,7 +287,10 @@ section[aria-label=\"Slots\"] b { font-size: 0.78rem; font-weight: 600; }
 section[aria-label=\"Slots\"] li span { color: var(--muted); }
 section[aria-label=\"Projects\"] { margin-top: 1rem; }
 section[aria-label=\"Projects\"] ul { gap: 0.25rem 1.5rem; font-size: 0.84rem; }
-section[aria-label=\"Last 24 hours\"] p { margin: 0 0 1rem; color: var(--muted); font-size: 0.875rem; }
+section[aria-label=\"Last 24 hours\"] { display: grid; }
+section[aria-label=\"Last 24 hours\"]::before { grid-area: 1 / 1; line-height: 1rem; }
+section[aria-label=\"Last 24 hours\"] p { grid-area: 1 / 1; justify-self: end; align-self: start;
+  margin: 0; color: var(--muted); font-size: 0.78rem; line-height: 1rem; }
 section[aria-label=\"Last 24 hours\"] ol { display: flex; gap: 2px; height: 6rem; margin: 0;
   padding: 0; list-style: none; }
 section[aria-label=\"Last 24 hours\"] li { position: relative; display: flex; flex: 1 1 0;
