@@ -3440,8 +3440,15 @@ happened after a crash.
   except that the open log is not kept. A drill-in carries the same
   script: it refreshes its own path and query, with `tz` set as above,
   rewrites a running Child's elapsed time and follows the open log; its tab
-  links are ordinary page loads. Without the script, the page is as
-  served and every link is an ordinary page load. `/projects` shows one card
+  links are ordinary page loads. `/projects` and `/events` carry the same
+  script: it refreshes the page's own path and query, with `tz` set as above,
+  every five seconds while the tab is visible and once on load, and swaps in
+  only the status age, each Project card and the Events feed with its day
+  headings, when they differ. The status age ticks between refreshes, and an
+  open disclosure (an event row's fields, the Look menu) and the scroll
+  position survive a swap. On these two pages every link stays an ordinary
+  page load. Without the script, the page is as served and every link is an
+  ordinary page load. `/projects` shows one card
   per Project, in the status file's order, in its palette colour, headed by
   its name and the same word and tone as the Ledger's Project line; a disabled
   Project's card says only that. Otherwise a card lists, in order and each only
