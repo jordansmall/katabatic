@@ -113,6 +113,25 @@ impl Theme {
     }
 }
 
+/// The one side of the theme a look is drawn in, when it has no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    // No look is light only yet; Nord Snow Storm will be.
+    #[expect(dead_code)]
+    Light,
+    Dark,
+}
+
+impl Side {
+    /// The header's note in place of the Theme switch.
+    pub fn note(self) -> &'static str {
+        match self {
+            Side::Light => "Light only",
+            Side::Dark => "Dark only",
+        }
+    }
+}
+
 /// A palette named in the query; anything but a known `look` value is the Ledger's own neutral look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
@@ -125,11 +144,12 @@ pub enum Look {
     TokyoNight,
     TokyoNightStorm,
     TokyoNightMoon,
+    Nord,
 }
 
 impl Look {
     /// Every look, in the order a menu lists them.
-    pub const ALL: [Look; 9] = [
+    pub const ALL: [Look; 10] = [
         Look::Ledger,
         Look::Solarized,
         Look::CatppuccinFrappe,
@@ -139,6 +159,7 @@ impl Look {
         Look::TokyoNight,
         Look::TokyoNightStorm,
         Look::TokyoNightMoon,
+        Look::Nord,
     ];
 
     pub fn from_query(query: &Query) -> Self {
@@ -151,6 +172,7 @@ impl Look {
             Some("tokyo-night") => Look::TokyoNight,
             Some("tokyo-night-storm") => Look::TokyoNightStorm,
             Some("tokyo-night-moon") => Look::TokyoNightMoon,
+            Some("nord") => Look::Nord,
             _ => Look::Ledger,
         }
     }
@@ -167,6 +189,15 @@ impl Look {
             Look::TokyoNight => Some("tokyo-night"),
             Look::TokyoNightStorm => Some("tokyo-night-storm"),
             Look::TokyoNightMoon => Some("tokyo-night-moon"),
+            Look::Nord => Some("nord"),
+        }
+    }
+
+    /// The side a look with only one is drawn in whatever the theme says; `None` for a look with both.
+    pub fn one_side(self) -> Option<Side> {
+        match self {
+            Look::Nord => Some(Side::Dark),
+            _ => None,
         }
     }
 
@@ -182,6 +213,7 @@ impl Look {
             Look::TokyoNight => "Tokyo Night",
             Look::TokyoNightStorm => "Tokyo Night Storm",
             Look::TokyoNightMoon => "Tokyo Night Moon",
+            Look::Nord => "Nord",
         }
     }
 }
