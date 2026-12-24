@@ -12,32 +12,50 @@ use crate::query::{Look, Offset, Query, Side, Theme};
 use crate::status::{self, Project, Reading, Status};
 use crate::usage;
 
-/// `query` is the raw text after `?`; only `/` reads it.
+/// `query` is the raw text after `?`.
 pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) -> Response {
+    let query = Query::parse(query);
     match path {
-        "/" => root(state_root, &Query::parse(query)),
-        "/projects" => Response::html(
-            200,
-            page(
-                "Projects",
-                Some(NavEntry::Projects),
-                &from_status(state_root, render_projects),
-            ),
-        ),
+        "/" => root(state_root, &query),
+        "/projects" => {
+            // One read, so the header's age and the table describe the same file.
+            let reading = shown(status::read(state_root));
+            let (status, body) = match &reading {
+                Ok(status) => (Some(&**status), render_projects(status)),
+                Err(explanation) => (None, explanation.clone()),
+            };
+            Response::html(
+                200,
+                page_with(
+                    status,
+                    path,
+                    &query,
+                    "Projects",
+                    Some(NavEntry::Projects),
+                    &body,
+                ),
+            )
+        }
         "/events" => Response::html(
             200,
             page(
+                state_root,
+                path,
+                &query,
                 "Events",
                 Some(NavEntry::Events),
                 &events::render(state_root),
             ),
         ),
-        _ => child_page(state_root, path)
+        _ => child_page(state_root, &query, path)
             .or_else(|| logs::serve(state_root, path, range))
             .unwrap_or_else(|| {
                 Response::html(
                     404,
                     page(
+                        state_root,
+                        path,
+                        &query,
                         "Not found",
                         None,
                         &format!("<p>No such page: {}</p>", escape(path)),
@@ -48,14 +66,21 @@ pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) ->
 }
 
 /// `/child/<project>/<child id>/<at of its child-started event>`.
-fn child_page(state_root: &Path, path: &str) -> Option<Response> {
+fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> {
     let mut parts = path.strip_prefix("/child/")?.split('/');
     let (project, child, started) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() {
         return None;
     }
-    let body = events::render_child(state_root, project, child, started)?;
-    Some(Response::html(200, page("Child", None, &body)))
+    let status = shown(status::read(state_root)).ok();
+    let removal_days = status
+        .as_deref()
+        .and_then(|status| status.katabatic.removal_days());
+    let body = events::render_child(state_root, project, child, started, removal_days)?;
+    Some(Response::html(
+        200,
+        page_with(status.as_deref(), path, query, "Child", None, &body),
+    ))
 }
 
 /// Re-fetches the Ledger every few seconds and swaps the result in; the file says what it keeps.
@@ -65,15 +90,7 @@ const LEDGER_SCRIPT: &str = include_str!("ledger.js");
 /// cannot be shown, why in place of the Headline, Slots, Projects and Running, with Last 24 hours
 /// and History still following.
 fn root(state_root: &Path, query: &Query) -> Response {
-    let theme = Theme::from_query(query);
-    let look = Look::from_query(query);
     let offset = Offset::from_query(query);
-    let switch = format!(
-        "{}{}{}",
-        look_menu(query, look),
-        theme_control(query, theme, look),
-        utc_note(offset)
-    );
     let now = SystemTime::now();
     let filter = history::Filter::from_query(query);
     let history_data = events::history(state_root, |c| filter.keeps(c));
@@ -89,10 +106,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                 Some(NavEntry::Ledger),
                 "ledger",
                 LEDGER_SCRIPT,
-                &format!(
-                    "<div>\n{}{switch}</div>\n",
-                    age_paragraph(&age_line(&status, now), status_epoch(&status))
-                ),
+                &header("/", query, Some(&status), now),
                 &format!(
                     "{}\n{history}",
                     ledger::render(
@@ -115,7 +129,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                 Some(NavEntry::Ledger),
                 "ledger",
                 LEDGER_SCRIPT,
-                &switch,
+                &header("/", query, None, now),
                 &format!(
                     "{explanation}{}\n{history}",
                     usage_section(state_root, None, offset)
@@ -124,6 +138,30 @@ fn root(state_root: &Path, query: &Query) -> Response {
         }
     };
     Response::html(200, html)
+}
+
+/// What sits under the nav on every page: the status file's age when `status` is the file as
+/// decoded, then the Look menu, the theme control and the UTC note. The Look and theme links
+/// lead back to `path` with its own query.
+fn header(path: &str, query: &Query, status: Option<&Status>, now: SystemTime) -> String {
+    // The 404 page passes the raw request path; a leading `//` or `/\` would make the
+    // self-links protocol-relative and leave this host.
+    let path = format!("/{}", path.trim_start_matches(['/', '\\']));
+    let path = path.as_str();
+    let (theme, look) = (Theme::from_query(query), Look::from_query(query));
+    let switch = format!(
+        "{}{}{}",
+        look_menu(path, query, look),
+        theme_control(path, query, theme, look),
+        utc_note(Offset::from_query(query))
+    );
+    match status {
+        Some(status) => format!(
+            "<div>\n{}{switch}</div>\n",
+            age_paragraph(&age_line(status, now), status_epoch(status))
+        ),
+        None => switch,
+    }
 }
 
 /// The Last 24 hours section, worked out from the Events as of now; without a Pool size the bars
@@ -137,14 +175,6 @@ fn usage_section(state_root: &Path, pool_size: Option<u64>, offset: Option<Offse
         &usage::build(now, &spans.children, spans.oldest, pool_size),
         offset,
     )
-}
-
-/// A page body for the status file: `render` when it decodes, else why it cannot be shown.
-fn from_status(state_root: &Path, render: fn(&Status) -> String) -> String {
-    match shown(status::read(state_root)) {
-        Ok(status) => render(&status),
-        Err(explanation) => explanation,
-    }
 }
 
 /// The decoded status, or the page body that says why there is none.
@@ -217,10 +247,14 @@ pub(crate) fn compact_duration(seconds: u64) -> String {
     format!("{}d {}h", hours / 24, hours % 24)
 }
 
-pub fn method_not_allowed() -> Response {
+/// `path` and `query` are the request's, so the 405 page carries the same header.
+pub fn method_not_allowed(state_root: &Path, path: &str, query: &str) -> Response {
     Response::html(
         405,
         page(
+            state_root,
+            path,
+            &Query::parse(query),
             "Method not allowed",
             None,
             "<p>This view only answers GET.</p>",
@@ -734,9 +768,30 @@ section[aria-label=\"Running\"] pre.peek { max-height: 4.5em; margin: 0;
 "
 );
 
-/// Only `/` parses its query so far; the others lay out as if none was sent.
-fn page(title: &str, current: Option<NavEntry>, body: &str) -> String {
-    layout(title, &Query::parse(""), current, "", "", "", body)
+/// A page that is not the Ledger; the status file is read for the header's age.
+fn page(
+    state_root: &Path,
+    path: &str,
+    query: &Query,
+    title: &str,
+    current: Option<NavEntry>,
+    body: &str,
+) -> String {
+    let status = shown(status::read(state_root)).ok();
+    page_with(status.as_deref(), path, query, title, current, body)
+}
+
+/// `status` is the decoded status file when there is one to show.
+fn page_with(
+    status: Option<&Status>,
+    path: &str,
+    query: &Query,
+    title: &str,
+    current: Option<NavEntry>,
+    body: &str,
+) -> String {
+    let under_nav = header(path, query, status, SystemTime::now());
+    layout(title, query, current, "", "", &under_nav, body)
 }
 
 /// The pages the header's nav links to.
@@ -786,11 +841,11 @@ fn utc_note(offset: Option<Offset>) -> &'static str {
 }
 
 /// A disclosure listing every look as a plain link; the current one is marked.
-fn look_menu(query: &Query, current: Look) -> String {
+fn look_menu(path: &str, query: &Query, current: Look) -> String {
     let entries: String = Look::ALL
         .iter()
         .map(|&look| {
-            let href = format!("/{}", query.with("look", look.value()));
+            let href = format!("{path}{}", query.with("look", look.value()));
             let mark = if look == current {
                 " aria-current=\"true\""
             } else {
@@ -811,16 +866,16 @@ fn look_menu(query: &Query, current: Look) -> String {
 
 /// The Theme switch, or for a look with one side only a note saying so: its page ignores the
 /// pin, but links keep `theme` so a look with both sides restores it.
-fn theme_control(query: &Query, theme: Theme, look: Look) -> String {
+fn theme_control(path: &str, query: &Query, theme: Theme, look: Look) -> String {
     match look.one_side() {
         Some(side) => format!("<p aria-label=\"Theme\">{}</p>\n", side.note()),
-        None => theme_switch(query, theme),
+        None => theme_switch(path, query, theme),
     }
 }
 
 /// A plain link to the next theme step.
-fn theme_switch(query: &Query, theme: Theme) -> String {
-    let href = format!("/{}", query.with("theme", theme.next().value()));
+fn theme_switch(path: &str, query: &Query, theme: Theme) -> String {
+    let href = format!("{path}{}", query.with("theme", theme.next().value()));
     format!(
         "<p aria-label=\"Theme\"><a href=\"{}\">Theme: {}</a></p>\n",
         escape(&href),
