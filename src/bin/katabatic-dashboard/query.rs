@@ -7,6 +7,8 @@ use katabatic::events::{parse_rfc3339, rfc3339};
 /// The `&`-separated segments of a raw query, kept in order so a link can rebuild it.
 pub struct Query<'a> {
     segments: Vec<&'a str>,
+    /// The look a page has when the query names none; it is not part of the query's text.
+    default_look: Look,
 }
 
 impl<'a> Query<'a> {
@@ -14,7 +16,21 @@ impl<'a> Query<'a> {
     pub fn parse(raw: &'a str) -> Self {
         Query {
             segments: raw.split('&').filter(|s| !s.is_empty()).collect(),
+            default_look: Look::Ledger,
         }
+    }
+
+    /// This query, its pages taking `default` when its `look` parameter names no known look.
+    pub fn with_default_look(self, default: Look) -> Self {
+        Query {
+            default_look: default,
+            ..self
+        }
+    }
+
+    /// The look a page has when the query names none.
+    pub fn default_look(&self) -> Look {
+        self.default_look
     }
 
     /// Every segment as received, in order.
@@ -31,6 +47,7 @@ impl<'a> Query<'a> {
                 .copied()
                 .filter(|segment| segment.split('=').next() != Some(name))
                 .collect(),
+            default_look: self.default_look,
         }
     }
 
@@ -175,7 +192,8 @@ impl Side {
     }
 }
 
-/// A palette named in the query; anything but a known `look` value is the Ledger's own neutral look.
+/// A palette named in the query; anything but a known `look` value is as if absent, which is the
+/// query's default look (the Ledger's own neutral one unless the description names another).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
     Ledger,
@@ -209,24 +227,21 @@ impl Look {
         Look::NordSnowStorm,
     ];
 
-    pub fn from_query(query: &Query) -> Self {
-        match query.get("look") {
-            Some("solarized") => Look::Solarized,
-            Some("catppuccin-frappe") => Look::CatppuccinFrappe,
-            Some("catppuccin-macchiato") => Look::CatppuccinMacchiato,
-            Some("catppuccin-mocha") => Look::CatppuccinMocha,
-            Some("gruvbox") => Look::Gruvbox,
-            Some("tokyo-night") => Look::TokyoNight,
-            Some("tokyo-night-storm") => Look::TokyoNightStorm,
-            Some("tokyo-night-moon") => Look::TokyoNightMoon,
-            Some("dracula") => Look::Dracula,
-            Some("nord") => Look::Nord,
-            Some("nord-snow-storm") => Look::NordSnowStorm,
-            _ => Look::Ledger,
-        }
+    /// The look a `look` value selects, in the query or in the description.
+    pub fn from_value(value: &str) -> Option<Self> {
+        Look::ALL
+            .into_iter()
+            .find(|look| look.query_value() == value)
     }
 
-    /// The `look` value that selects this look; the Ledger's own is the absence of one.
+    pub fn from_query(query: &Query) -> Self {
+        query
+            .get("look")
+            .and_then(Look::from_value)
+            .unwrap_or(query.default_look)
+    }
+
+    /// The `data-look` value this look is written as; the Ledger's own is the absence of one.
     pub fn value(self) -> Option<&'static str> {
         match self {
             Look::Ledger => None,
@@ -242,6 +257,12 @@ impl Look {
             Look::Nord => Some("nord"),
             Look::NordSnowStorm => Some("nord-snow-storm"),
         }
+    }
+
+    /// The `look` query value that selects this look. Unlike `value`, the Ledger has one, for
+    /// choosing it when another look is the default.
+    pub fn query_value(self) -> &'static str {
+        self.value().unwrap_or("ledger")
     }
 
     /// The side a look with only one is drawn in whatever the theme says; `None` for a look with both.
@@ -327,6 +348,16 @@ pub fn local(at: &str, offset: Option<Offset>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_the_query_does_not_know_is_the_default_and_ledger_is_chosen_by_name() {
+        let look = |raw: &str| Look::from_query(&Query::parse(raw).with_default_look(Look::Nord));
+        assert_eq!(look(""), Look::Nord);
+        assert_eq!(look("look=sepia"), Look::Nord);
+        assert_eq!(look("look=ledger"), Look::Ledger);
+        assert_eq!(look("look=dracula&look=ledger"), Look::Dracula);
+        assert_eq!(Look::from_query(&Query::parse("look=sepia")), Look::Ledger);
+    }
 
     fn theme(raw: &str) -> Theme {
         Theme::from_query(&Query::parse(raw))
