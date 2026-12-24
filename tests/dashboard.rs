@@ -3211,6 +3211,7 @@ fn the_look_in_the_query_is_written_onto_the_page() {
             "/?look=tokyo-night-moon&theme=dark",
             "<html data-theme=\"dark\" data-look=\"tokyo-night-moon\">",
         ),
+        ("/?look=dracula", "<html data-look=\"dracula\">"),
         ("/?look=nord", "<html data-look=\"nord\">"),
         (
             "/?look=nord-snow-storm&theme=dark",
@@ -3310,6 +3311,7 @@ fn the_look_menu_lists_every_look_and_marks_the_current_one() {
         ("/?look=tokyo-night", "Tokyo Night"),
         ("/?look=tokyo-night-storm", "Tokyo Night Storm"),
         ("/?look=tokyo-night-moon", "Tokyo Night Moon"),
+        ("/?look=dracula", "Dracula"),
         ("/?look=nord", "Nord"),
         ("/?look=nord-snow-storm", "Nord Snow Storm"),
     ] {
@@ -3328,6 +3330,7 @@ fn the_look_menu_lists_every_look_and_marks_the_current_one() {
                 "Tokyo Night",
                 "Tokyo Night Storm",
                 "Tokyo Night Moon",
+                "Dracula",
                 "Nord",
                 "Nord Snow Storm"
             ],
@@ -3358,6 +3361,7 @@ fn the_look_menu_links_keep_the_pages_other_parameters() {
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night",
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night-storm",
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night-moon",
+            "/?theme=dark&amp;tz=60&amp;look=dracula",
             "/?theme=dark&amp;tz=60&amp;look=nord",
             "/?theme=dark&amp;tz=60&amp;look=nord-snow-storm"
         ],
@@ -3377,6 +3381,7 @@ fn the_look_menu_links_keep_the_pages_other_parameters() {
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night",
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night-storm",
             "/?theme=dark&amp;tz=60&amp;look=tokyo-night-moon",
+            "/?theme=dark&amp;tz=60&amp;look=dracula",
             "/?theme=dark&amp;tz=60&amp;look=nord",
             "/?theme=dark&amp;tz=60&amp;look=nord-snow-storm"
         ],
@@ -3411,6 +3416,7 @@ fn the_look_menu_summary_names_the_current_look() {
             "/?look=tokyo-night-moon",
             "<summary>Look: Tokyo Night Moon</summary>",
         ),
+        ("/?look=dracula", "<summary>Look: Dracula</summary>"),
         ("/?look=nord", "<summary>Look: Nord</summary>"),
         (
             "/?look=nord-snow-storm",
@@ -3471,7 +3477,7 @@ fn a_one_sided_look_says_so_in_place_of_the_theme_switch_and_links_keep_the_them
         );
         assert!(!page.contains("Theme: "), "{page}");
         let hrefs: Vec<String> = look_menu(&page).into_iter().map(|e| e.0).collect();
-        assert_eq!(hrefs.len(), 11, "{page}");
+        assert_eq!(hrefs.len(), 12, "{page}");
         for href in hrefs {
             assert!(href.contains(&format!("{kept}&amp;tz=60")), "{href}");
         }
@@ -5868,6 +5874,7 @@ fn a_projects_palette_position_is_the_same_under_every_look() {
         "tokyo-night",
         "tokyo-night-storm",
         "tokyo-night-moon",
+        "dracula",
         "nord",
         "nord-snow-storm",
     ] {

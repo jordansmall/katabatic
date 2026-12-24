@@ -142,13 +142,14 @@ pub enum Look {
     TokyoNight,
     TokyoNightStorm,
     TokyoNightMoon,
+    Dracula,
     Nord,
     NordSnowStorm,
 }
 
 impl Look {
     /// Every look, in the order a menu lists them.
-    pub const ALL: [Look; 11] = [
+    pub const ALL: [Look; 12] = [
         Look::Ledger,
         Look::Solarized,
         Look::CatppuccinFrappe,
@@ -158,6 +159,7 @@ impl Look {
         Look::TokyoNight,
         Look::TokyoNightStorm,
         Look::TokyoNightMoon,
+        Look::Dracula,
         Look::Nord,
         Look::NordSnowStorm,
     ];
@@ -172,6 +174,7 @@ impl Look {
             Some("tokyo-night") => Look::TokyoNight,
             Some("tokyo-night-storm") => Look::TokyoNightStorm,
             Some("tokyo-night-moon") => Look::TokyoNightMoon,
+            Some("dracula") => Look::Dracula,
             Some("nord") => Look::Nord,
             Some("nord-snow-storm") => Look::NordSnowStorm,
             _ => Look::Ledger,
@@ -190,6 +193,7 @@ impl Look {
             Look::TokyoNight => Some("tokyo-night"),
             Look::TokyoNightStorm => Some("tokyo-night-storm"),
             Look::TokyoNightMoon => Some("tokyo-night-moon"),
+            Look::Dracula => Some("dracula"),
             Look::Nord => Some("nord"),
             Look::NordSnowStorm => Some("nord-snow-storm"),
         }
@@ -216,6 +220,7 @@ impl Look {
             Look::TokyoNight => "Tokyo Night",
             Look::TokyoNightStorm => "Tokyo Night Storm",
             Look::TokyoNightMoon => "Tokyo Night Moon",
+            Look::Dracula => "Dracula",
             Look::Nord => "Nord",
             Look::NordSnowStorm => "Nord Snow Storm",
         }

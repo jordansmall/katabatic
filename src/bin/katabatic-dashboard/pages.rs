@@ -412,6 +412,39 @@ macro_rules! tokyo_night_moon {
     };
 }
 
+// Dracula's official spec: Classic is the dark side, Alucard the light. It publishes seven accents,
+// so Project 0 borrows a blue: Classic's Comment, its blue-grey, and Alucard's Functional Cyan, the
+// bluest published colour, as Alucard's Comment is an olive brown. Classic grounds are Background
+// Dark, Background, Background Light, Selection and Background Lighter; Alucard's are Background
+// Lighter, Background, Floating, Background Light and Background Dark. No published neutral sits
+// between Classic's Foreground and Comment, so its muted shares text's Foreground. Alucard's
+// Comment is the one neutral readable on its Background, so muted and faint share it there.
+macro_rules! alucard {
+    () => {
+        "\
+  --bg: #ece9df; --surface: #fffbeb; --text: #1f1f1f; --muted: #6c664b; --hairline: #dedccf;
+  --faint: #6c664b; --dash: #ceccc0; --soft: #efeddc;
+  --warning: #846e15; --failure: #cb3a2a; --success: #14710a;
+  --project-0: #0081d6; --project-1: #14710a; --project-2: #a3144d; --project-3: #846e15;
+  --project-4: #644ac9; --project-5: #036a96; --project-6: #a34d14; --project-7: #cb3a2a;
+  --shadow: #1f1f1f1a;
+"
+    };
+}
+
+macro_rules! dracula {
+    () => {
+        "\
+  --bg: #21222c; --surface: #282a36; --text: #f8f8f2; --muted: #f8f8f2; --hairline: #44475a;
+  --faint: #6272a4; --dash: #424450; --soft: #343746;
+  --warning: #f1fa8c; --failure: #ff5555; --success: #50fa7b;
+  --project-0: #6272a4; --project-1: #50fa7b; --project-2: #ff79c6; --project-3: #f1fa8c;
+  --project-4: #bd93f9; --project-5: #8be9fd; --project-6: #ffb86c; --project-7: #ff5555;
+  --shadow: #00000066;
+"
+    };
+}
+
 // Nord's official palette, which has no light theme. Its one purple is a mauve that reads pink,
 // so Project 2 takes it, and Project 4's violet borrows Frost's deepest blue. Polar Night's four
 // shades cover bg, surface, hairline and dash, so soft shares hairline's, which keeps empty hours
@@ -513,6 +546,7 @@ const STYLE: &str = concat!(
     look_rules!("tokyo-night", tokyo_night_day!(), tokyo_night_night!()),
     look_rules!("tokyo-night-storm", tokyo_night_day!(), tokyo_night_storm!()),
     look_rules!("tokyo-night-moon", tokyo_night_day!(), tokyo_night_moon!()),
+    look_rules!("dracula", alucard!(), dracula!()),
     one_sided_look!("nord", "dark", nord!()),
     one_sided_look!("nord-snow-storm", "light", nord_snow_storm!()),
     "\
@@ -1083,6 +1117,8 @@ mod tests {
             ("tokyo night night", tokyo_night_night!()),
             ("tokyo night storm", tokyo_night_storm!()),
             ("tokyo night moon", tokyo_night_moon!()),
+            ("alucard", alucard!()),
+            ("dracula", dracula!()),
             ("nord", nord!()),
             ("nord snow storm", nord_snow_storm!()),
         ];
@@ -1114,6 +1150,7 @@ mod tests {
             ("tokyo-night", "#e1e2e7", "#1a1b26"),
             ("tokyo-night-storm", "#e1e2e7", "#24283b"),
             ("tokyo-night-moon", "#e1e2e7", "#222436"),
+            ("dracula", "#fffbeb", "#282a36"),
         ];
         let rule = |selector: String| {
             let rest = STYLE.split(&format!("{selector} {{")).nth(1).unwrap();
@@ -1189,6 +1226,12 @@ mod tests {
         let tokyo_moon = [
             "#82aaff", "#c3e88d", "#fca7ea", "#ffc777", "#c099ff", "#86e1fc", "#ff966c", "#ff757f",
         ];
+        let alucard = [
+            "#0081d6", "#14710a", "#a3144d", "#846e15", "#644ac9", "#036a96", "#a34d14", "#cb3a2a",
+        ];
+        let dracula = [
+            "#6272a4", "#50fa7b", "#ff79c6", "#f1fa8c", "#bd93f9", "#8be9fd", "#ffb86c", "#ff5555",
+        ];
         let nord = [
             "#81a1c1", "#a3be8c", "#b48ead", "#ebcb8b", "#5e81ac", "#88c0d0", "#d08770", "#bf616a",
         ];
@@ -1220,11 +1263,13 @@ mod tests {
             assert_eq!(palette_of(values), tokyo_night);
         }
         assert_eq!(palette_of(tokyo_night_moon!()), tokyo_moon);
+        assert_eq!(palette_of(alucard!()), alucard);
+        assert_eq!(palette_of(dracula!()), dracula);
         assert_eq!(palette_of(nord!()), nord);
         assert_eq!(palette_of(nord_snow_storm!()), nord_snow_storm);
         assert_eq!(
             STYLE.matches("--project-0:").count(),
-            29,
+            32,
             "a palette outside the looks"
         );
     }
