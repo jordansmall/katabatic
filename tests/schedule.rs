@@ -1993,6 +1993,35 @@ fn while_a_recover_child_runs_the_work_children_start_before_a_second_recover_ch
 }
 
 #[test]
+fn a_project_with_every_demand_starts_work_and_research_out_before_any_further_recover_child() {
+    let (mut core, _) = core_at(config(8, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 3,
+            research: 2,
+            work: 2,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+
+    assert_eq!(
+        kinds(&actions),
+        vec![
+            Kind::Recover,
+            Kind::Research,
+            Kind::Work,
+            Kind::Work,
+            Kind::Research,
+            Kind::Recover,
+            Kind::Recover,
+        ]
+    );
+}
+
+#[test]
 fn a_second_recover_child_starts_with_the_work_child_so_the_exit_of_the_first_starts_nothing() {
     let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = core.handle(reading_of(
@@ -5679,6 +5708,32 @@ fn a_failed_trial_child_is_followed_by_another_after_twice_the_first_wait() {
 }
 
 #[test]
+fn a_backing_off_project_starts_no_recover_child_beside_its_trial_child() {
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
+    backing_off_alpha(
+        &mut core,
+        Demand {
+            recover: 5,
+            research: 1,
+            work: 0,
+        },
+    );
+
+    let fired = core.handle(trial_fired(secs(330)));
+    let trial = started(&fired)[0];
+    let claimed = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
+        child: trial,
+        at: secs(331),
+    });
+    let later = core.handle(trial_fired(secs(400)));
+
+    assert_eq!(kinds(&fired), vec![Kind::Research]);
+    assert_eq!(kinds(&claimed), vec![]);
+    assert_eq!(kinds(&later), vec![]);
+}
+
+#[test]
 fn the_wait_stops_growing_at_the_backing_off_ceiling() {
     let cfg = Config {
         backing_off_ceiling: secs(900),
@@ -6592,6 +6647,31 @@ fn a_handed_research_child_puts_work_first_and_a_second_research_child_after_it(
 
     assert_eq!(kinds(&actions), vec![Kind::Work]);
     assert_eq!(kinds(&after_work), vec![Kind::Research]);
+}
+
+#[test]
+fn a_handed_recover_child_puts_the_later_kinds_first_and_a_second_recover_child_after_them() {
+    let (mut core, _) = core_handed(
+        config(4, vec![project("alpha")]),
+        secs(0),
+        vec![handed(0, "alpha", Kind::Recover, 0, true)],
+    );
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 2,
+            research: 1,
+            work: 1,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+
+    assert_eq!(
+        kinds(&actions),
+        vec![Kind::Research, Kind::Work, Kind::Recover]
+    );
 }
 
 #[test]
