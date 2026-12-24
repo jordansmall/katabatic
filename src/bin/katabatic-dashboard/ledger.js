@@ -6,7 +6,8 @@ let latest = 0;
 let inflight = null;
 let openFor = location.search; // the query the page on screen was rendered for; a changed one is a new view
 
-// The parts swapped one by one; the Open Child section sits inside Running or History.
+// The parts swapped one by one; the Open Child section sits inside Running, History or the
+// drill-in's Child facts.
 const PARTS = [
   'p[aria-label="Status age"]',
   'section[aria-label="Headline"]',
@@ -15,6 +16,7 @@ const PARTS = [
   'section[aria-label="Last 24 hours"]',
   'section[aria-label="Running"]',
   'section[aria-label="History"]',
+  'section[aria-label="Child"]',
 ];
 
 // The body's HTML with each part replaced by a marker, so a part on one side only still

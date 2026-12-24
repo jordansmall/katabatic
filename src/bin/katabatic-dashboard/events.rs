@@ -524,7 +524,7 @@ pub fn render_child(
          <dt>Outcome</dt>{outcome}\n<dt>Note</dt><dd>{}</dd>\n<dt>Why</dt><dd>{}</dd>\n\
          <dt>Started</dt><dd>{}</dd>\n<dt>Ended</dt><dd>{}</dd>\n\
          <dt>Duration</dt><dd>{duration}</dd>\n\
-         <dt>Pull request</dt><dd>{pull_request}</dd>\n</dl>\n</section>\n{logs}",
+         <dt>Pull request</dt><dd>{pull_request}</dd>\n</dl>\n{logs}\n</section>",
         escape(child),
         escape(project),
         escape(started),
