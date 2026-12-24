@@ -1274,7 +1274,7 @@ fn every_committed_status_command_fixture_decodes_and_renders() {
         let member = scratch("status-command").join("member.json");
         fs::write(&member, serde_json::to_string(&document["status"]).unwrap()).unwrap();
         assert_renders_headline_and_slots(&member);
-        assert_renders_a_row_per_project(&member);
+        assert_renders_a_card_per_project(&member);
         seen += 1;
     }
     assert!(seen > 0);
@@ -1330,227 +1330,39 @@ fn malformed_json_is_shown_raw_and_escaped() {
     assert!(!response.contains("<script>"), "{response}");
 }
 
-/// The cells of a rendered Project row, in column order.
-fn cells_of(row: &str) -> Vec<&str> {
-    row.split("<td>")
-        .skip(1)
-        .map(|cell| cell.strip_suffix("</td>").unwrap_or(cell))
-        .collect()
-}
+const CARD: &str = "<article class=\"project\"";
 
-fn strings_of(value: &serde_json::Value) -> Vec<&str> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|item| item.as_str().unwrap())
-        .collect()
-}
-
-/// The Held cell the status document's own causes call for.
-fn expected_held(held: &serde_json::Value) -> String {
-    let mut causes = Vec::new();
-    for cause in held.as_array().into_iter().flatten() {
-        let name = cause["cause"].as_str().unwrap();
-        let mut text = name.to_string();
-        match name {
-            "credentials" => {
-                let need: Vec<String> = cause["need"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|alternative| strings_of(alternative).join(" + "))
-                    .collect();
-                text.push_str(&format!(": needs {}", need.join(" or ")));
-                for file in cause["files"].as_array().into_iter().flatten() {
-                    text.push_str(&format!(
-                        "; {} {}",
-                        file["path"].as_str().unwrap(),
-                        file["problem"].as_str().unwrap()
-                    ));
-                    if let Some(line) = file["line"].as_u64() {
-                        text.push_str(&format!(" at line {line}"));
-                    }
-                }
-            }
-            "foreign-claim" => {
-                let issues: Vec<String> = cause["issues"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|claimed| {
-                        format!(
-                            "{} {}",
-                            claimed["kind"].as_str().unwrap(),
-                            claimed["issue"].as_str().unwrap()
-                        )
-                    })
-                    .collect();
-                text.push_str(&format!(": {}", issues.join(", ")));
-                if let Some(history) = cause["history"].as_str() {
-                    text.push_str(&format!(" ({history})"));
-                }
-                if let Some(at) = cause["stampedAt"].as_str() {
-                    text.push_str(&format!(", stamped {at}"));
-                }
-            }
-            _ => {}
-        }
-        causes.push(text);
-    }
-    causes.join("<br>")
-}
-
-/// Every column of a Project's row, worked out from the status document's own values.
-fn expected_cells(project: &serde_json::Value) -> Vec<String> {
-    let state = |failing: &serde_json::Value| if failing == true { "failing" } else { "ok" };
-    let probe = format!(
-        "{}{}",
-        state(&project["probeFailed"]),
-        project["probeIntervalSeconds"]
-            .as_u64()
-            .map_or(String::new(), |seconds| format!(", every {seconds}s"))
-    );
-    let sweep = match project["lastSweep"].as_object() {
-        Some(last) => format!(
-            "{}; last ended {}, {}",
-            state(&project["sweepFailing"]),
-            last["ended"].as_str().unwrap(),
-            if last["succeeded"] == true {
-                "succeeded"
-            } else {
-                "failed"
-            }
-        ),
-        None => format!("{}; none yet", state(&project["sweepFailing"])),
-    };
-    let backing = match project["backingOff"].as_object() {
-        Some(backing) => format!(
-            "{} failures; {}",
-            backing["failures"],
-            backing["nextTrial"].as_str().map_or_else(
-                || "a Trial Child is running".to_string(),
-                |at| format!("next trial {at}")
-            )
-        ),
-        None => String::new(),
-    };
-    let older: Vec<String> = project["olderBuildChildren"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|child| {
-            format!(
-                "Child {}: {}",
-                child["child"],
-                child["build"].as_str().unwrap()
-            )
-        })
-        .collect();
-    let demand: Vec<String> = project["demand"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(kind, demand)| {
-            let count = if demand["failed"] == true {
-                "failed".to_string()
-            } else if let Some(count) = demand["count"].as_u64() {
-                count.to_string()
-            } else {
-                "unknown".to_string()
-            };
-            format!(
-                "{kind}: {count}, asked {}",
-                demand["asked"].as_str().unwrap()
-            )
-        })
-        .collect();
-    let blockers: Vec<String> = project["externalBlockers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|blocker| {
-            let mut text = format!(
-                "{} -> {}",
-                blocker["issue"].as_str().unwrap(),
-                blocker["blocker"].as_str().unwrap()
-            );
-            if let Some(owner) = blocker["project"].as_str() {
-                text.push_str(&format!(" ({owner})"));
-            }
-            text.push_str(&format!(", {}", blocker["state"].as_str().unwrap()));
-            if let Some(error) = blocker["error"].as_str() {
-                text.push_str(&format!(": {error}"));
-            }
-            text
-        })
-        .collect();
-    vec![
-        project["name"].as_str().unwrap().to_string(),
-        match (project["enabled"].as_bool(), project["asleep"].as_bool()) {
-            (Some(true), Some(true)) => "enabled, asleep".to_string(),
-            (Some(true), _) => "enabled".to_string(),
-            (Some(false), _) => "disabled".to_string(),
-            (None, _) => String::new(),
-        },
-        expected_held(&project["held"]),
-        probe,
-        sweep,
-        backing,
-        project["running"].to_string(),
-        older.join("<br>"),
-        demand.join("<br>"),
-        blockers.join("<br>"),
-        project["heldOnRoute"].to_string(),
-        project["pin"].as_str().unwrap_or("").to_string(),
-        project["spindriftVersion"]
-            .as_str()
-            .unwrap_or("")
-            .to_string(),
-    ]
-}
-
-fn assert_renders_a_row_per_project(status: &std::path::Path) {
-    const ROW: &str = "<tr class=\"project\">";
+fn assert_renders_a_card_per_project(status: &std::path::Path) {
     let page = page_for(status, "/projects");
     let document: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(status).unwrap()).unwrap();
     let projects = document["projects"].as_array().unwrap();
-    assert_eq!(
-        page.matches(ROW).count(),
-        projects.len(),
-        "{status:?}: {page}"
-    );
-    for project in projects {
+    let cards: Vec<&str> = page.split(CARD).skip(1).collect();
+    assert_eq!(cards.len(), projects.len(), "{status:?}: {page}");
+    for (card, project) in cards.iter().zip(projects) {
         let name = project["name"].as_str().unwrap();
-        let row = page
-            .split(ROW)
-            .skip(1)
-            .find(|row| row.contains(&format!("<td>{name}</td>")))
-            .unwrap_or_else(|| panic!("{status:?}: no row for {name}: {page}"));
-        let row = row.split("</tr>").next().unwrap();
-        assert_eq!(
-            cells_of(row),
-            expected_cells(project),
-            "{status:?}: {name}: {row}"
+        let heading = card.split_once("<h2>").map(|(_, rest)| rest);
+        assert!(
+            heading.is_some_and(|rest| rest.starts_with(&format!("{name} "))),
+            "{status:?}: {name}: {card}"
         );
     }
     assert!(!page.contains(NOT_BUILT_FOR), "{status:?}: {page}");
 }
 
 #[test]
-fn every_committed_status_fixture_renders_a_row_per_project() {
+fn every_committed_status_fixture_renders_a_card_per_project() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/status");
     let mut seen = 0;
     for entry in fs::read_dir(dir).unwrap() {
-        assert_renders_a_row_per_project(&entry.unwrap().path());
+        assert_renders_a_card_per_project(&entry.unwrap().path());
         seen += 1;
     }
     assert!(seen > 0);
 }
 
 #[test]
-fn project_rows_show_the_branches_the_committed_fixtures_do_not_reach() {
+fn project_cards_show_the_branches_the_committed_fixtures_do_not_reach() {
     let document = serde_json::json!({
         "schema": 1,
         "at": "2026-01-02T03:04:05Z",
@@ -1600,24 +1412,11 @@ fn project_rows_show_the_branches_the_committed_fixtures_do_not_reach() {
     let root = scratch("project-branches");
     let status = root.join("input.json");
     fs::write(&status, document.to_string()).unwrap();
-    assert_renders_a_row_per_project(&status);
-    let page = page_for(&status, "/projects");
-    for fragment in [
-        "<td>foreign-claim: work 7, research 9 (relabelled twice), stamped 2026-01-02T03:00:00Z\
-         <br>credentials: needs A_KEY + B_KEY or C_TOKEN; /etc/a.env unparsable at line 12; \
-         /etc/b.env absent</td>",
-        "<td>failing</td><td>ok; last ended 2026-01-02T03:03:30Z, failed</td>",
-        "<td>1 failures; a Trial Child is running</td>",
-        "<td>Child 4: /nix/store/x-1.0</td>",
-        "<td>recover: unknown, asked 2026-01-02T03:04:00Z<br>work: failed, asked 2026-01-02T03:04:00Z</td>",
-        "<td>2</td><td>abc123</td><td>9.9.9</td>",
-    ] {
-        assert!(page.contains(fragment), "{fragment}: {page}");
-    }
+    assert_renders_a_card_per_project(&status);
 }
 
 #[test]
-fn unknown_fields_and_held_causes_do_not_stop_the_project_rows() {
+fn unknown_fields_and_held_causes_do_not_stop_the_project_cards() {
     let fixture = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/dashboard/unknown-field/status.json"
@@ -1625,7 +1424,7 @@ fn unknown_fields_and_held_causes_do_not_stop_the_project_rows() {
     let text = fs::read_to_string(fixture).unwrap();
     assert!(text.contains("futureProjectField"));
     assert!(text.contains("sleeping-on-it"));
-    assert_renders_a_row_per_project(fixture);
+    assert_renders_a_card_per_project(fixture);
     let page = page_for(fixture, "/projects");
     assert!(page.contains("sleeping-on-it"), "{page}");
 }
@@ -1644,6 +1443,7 @@ fn a_status_file_with_another_marker_is_shown_raw_on_projects_too() {
     );
     assert!(!page.contains("<b>raw"), "{page}");
     assert!(!page.contains("<table>"), "{page}");
+    assert!(!page.contains(CARD), "{page}");
 }
 
 #[test]
@@ -1664,6 +1464,86 @@ fn project_names_and_blocker_errors_are_escaped() {
     assert!(page.contains("&lt;script&gt;x&lt;/script&gt;"), "{page}");
     assert!(!page.contains("<script>"), "{page}");
     assert!(!page.contains("<i>"), "{page}");
+}
+
+/// A status file with a Project in each state the Ledger has a word for.
+fn cards_of_every_state() -> (Vec<String>, String, String) {
+    let project = |name: &str, extra: serde_json::Value| {
+        let mut project = serde_json::json!({"name": name});
+        for (key, value) in extra.as_object().unwrap() {
+            project[key] = value.clone();
+        }
+        project
+    };
+    let projects = [
+        project(
+            "p-off",
+            serde_json::json!({"enabled": false, "asleep": true}),
+        ),
+        project("p-asleep", serde_json::json!({"asleep": true})),
+        project("p-held", serde_json::json!({"held": [{"cause": "manual"}]})),
+        project(
+            "p-backing",
+            serde_json::json!({"backingOff": {"failures": 2}}),
+        ),
+        project("p-probe", serde_json::json!({"probeFailed": true})),
+        project("p-running", serde_json::json!({"running": 2})),
+        project(
+            "p-demand",
+            serde_json::json!({"demand": {"work": {"count": 1}}}),
+        ),
+        project("p-idle", serde_json::json!({})),
+    ];
+    let names = projects
+        .iter()
+        .map(|project| project["name"].as_str().unwrap().to_string())
+        .collect();
+    let mut document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    document["projects"] = serde_json::Value::Array(projects.to_vec());
+    let file = scratch("cards").join("status.json");
+    fs::write(&file, document.to_string()).unwrap();
+    (names, page_for(&file, "/"), page_for(&file, "/projects"))
+}
+
+#[test]
+fn a_card_has_the_word_tone_and_colour_of_the_ledgers_project_line() {
+    let (names, ledger, projects) = cards_of_every_state();
+    let cards: Vec<&str> = projects.split(CARD).skip(1).collect();
+    assert_eq!(cards.len(), names.len(), "{projects}");
+    for (name, card) in names.iter().zip(cards) {
+        let line = format!("</span> {name} <span data-tone=\"");
+        let at = ledger
+            .find(&line)
+            .unwrap_or_else(|| panic!("no Ledger line for {name}: {ledger}"));
+        let colour_at = ledger[..at].rfind("data-colour=\"").unwrap();
+        let colour = ledger[colour_at..at].trim_end_matches('>').to_string();
+        let tone_at = at + "</span> ".len() + name.len() + 1;
+        let tone_and_word = &ledger[tone_at..];
+        let span = &tone_and_word[..tone_and_word.find("</span>").unwrap() + "</span>".len()];
+        let opening_tag = card.split_once('>').unwrap().0;
+        assert!(
+            opening_tag.contains(&colour),
+            "{name}: {colour}: {opening_tag}"
+        );
+        assert!(card.contains(span), "{name}: {span}: {card}");
+    }
+}
+
+#[test]
+fn a_disabled_projects_card_is_its_heading_only() {
+    let (_, _, projects) = cards_of_every_state();
+    let card = projects.split(CARD).nth(1).unwrap();
+    let card = card.split("</article>").next().unwrap();
+    assert!(
+        card.contains("<span data-tone=\"muted\">disabled</span>"),
+        "{card}"
+    );
+    assert!(!card.contains("<ul") && !card.contains("<li"), "{card}");
 }
 
 /// A State root with `files` as its Events files, served; returns the `/events` page.

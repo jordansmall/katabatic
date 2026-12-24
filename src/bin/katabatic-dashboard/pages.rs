@@ -733,6 +733,11 @@ section[aria-label=\"History\"] [data-tone=\"neutral\"] [data-outcome] { color: 
 section[aria-label=\"History\"] [data-tone=\"failure\"] [data-outcome] { color: var(--failure); }
 section[aria-label=\"History\"] [data-outcome][data-settle=\"success\"] { color: var(--success); }
 section[aria-label=\"History\"] [data-outcome][data-settle=\"warning\"] { color: var(--warning); }
+.projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 1rem; }
+article.project { padding: 0.75rem 1rem; background: var(--surface);
+  border: 1px solid var(--hairline); border-left: 0.3rem solid var(--project); }
+article.project h2 { margin: 0 0 0.5rem; font-size: 1rem; }
+article.project .facts { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text-align: left;
   vertical-align: top; }
@@ -984,27 +989,37 @@ pub fn escape(text: &str) -> String {
 }
 
 fn render_projects(status: &Status) -> String {
-    let mut out = String::from(
-        "<table>\n<tr><th>Project</th><th>State</th><th>Held</th><th>Probe</th><th>Sweep</th>\
-         <th>Backing off</th><th>Running</th><th>Older builds</th><th>Demand</th>\
-         <th>External blockers</th><th>Held on route</th><th>Pin</th><th>Spindrift</th></tr>\n",
-    );
+    let mut out = String::from("<div class=\"projects\">\n");
     for project in &status.projects {
-        out.push_str(&project_row(project));
+        out.push_str(&project_card(project));
     }
-    out.push_str("</table>");
+    out.push_str("</div>");
     out
 }
 
-fn project_row(project: &Project) -> String {
-    let cells = [
+fn project_card(project: &Project) -> String {
+    let (word, tone) = ledger::state_word(project);
+    let mut card = format!(
+        "<article class=\"project\" data-colour=\"{}\"><h2>{} <span data-tone=\"{}\">{}</span></h2>",
+        ledger::palette_slot(&project.name),
         escape(&project.name),
-        match (project.enabled, project.asleep) {
-            (Some(true), true) => "enabled, asleep".into(),
-            (Some(true), false) => "enabled".into(),
-            (Some(false), _) => "disabled".into(),
-            (None, _) => String::new(),
-        },
+        tone.name(),
+        word
+    );
+    if project.enabled != Some(false) {
+        card.push_str("\n<ul class=\"facts\">");
+        for fact in facts(project) {
+            card.push_str(&format!("<li>{fact}</li>"));
+        }
+        card.push_str("</ul>\n");
+    }
+    card.push_str("</article>\n");
+    card
+}
+
+/// The facts a card lists, each already escaped. Empty ones are left out.
+fn facts(project: &Project) -> Vec<String> {
+    let mut facts = vec![
         list(project.held.iter().map(held_cause)),
         probe(project),
         sweep(project),
@@ -1048,12 +1063,8 @@ fn project_row(project: &Project) -> String {
         escape(project.pin.as_deref().unwrap_or("")),
         escape(project.spindrift_version.as_deref().unwrap_or("")),
     ];
-    let mut row = String::from("<tr class=\"project\">");
-    for cell in cells {
-        row.push_str(&format!("<td>{cell}</td>"));
-    }
-    row.push_str("</tr>\n");
-    row
+    facts.retain(|fact| !fact.is_empty());
+    facts
 }
 
 fn list(items: impl Iterator<Item = String>) -> String {
