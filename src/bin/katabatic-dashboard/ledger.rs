@@ -456,7 +456,13 @@ fn open_child(status: &Status, events: &[events::Child], query: &Query) -> Strin
             events::LogState::Pruned => "<p><span class=\"pruned\">pruned</span></p>".into(),
             events::LogState::Missing => "<p><span class=\"missing\">missing</span></p>".into(),
             events::LogState::Present => tail(path, 64 * 1024, true)
-                .map(|text| format!("<pre>{}</pre>", escape(&text)))
+                .map(|text| {
+                    format!(
+                        "<pre data-log=\"{}\">{}</pre>",
+                        escape(&logs::url(path)),
+                        escape(&text)
+                    )
+                })
                 .unwrap_or_else(|| "<p><span class=\"unreadable\">unreadable</span></p>".into()),
         },
     };
