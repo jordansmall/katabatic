@@ -141,11 +141,19 @@ pub enum Side {
 }
 
 impl Side {
-    /// The header's note in place of the Theme switch.
+    /// The fixed pill's accessible name and tooltip, in place of the Theme switch.
     pub fn note(self) -> &'static str {
         match self {
             Side::Light => "Light only",
             Side::Dark => "Dark only",
+        }
+    }
+
+    /// The theme setting whose icon the fixed pill shows.
+    pub fn theme(self) -> Theme {
+        match self {
+            Side::Light => Theme::Light,
+            Side::Dark => Theme::Dark,
         }
     }
 }

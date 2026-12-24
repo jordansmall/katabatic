@@ -3415,11 +3415,22 @@ fn the_look_menu_and_theme_switch_link_to_the_page_they_are_on_with_its_query() 
 }
 
 #[test]
-fn a_one_sided_look_gives_other_pages_a_note_in_place_of_the_switch() {
-    for (path, response) in other_pages_with("?look=nord") {
-        let page = body_of(&response);
-        assert!(visible_text(page).contains("Dark only"), "{path}: {page}");
-        assert!(!page.contains("Theme: "), "{path}: {page}");
+fn a_one_sided_look_gives_other_pages_a_fixed_icon_in_place_of_the_switch() {
+    for (look, note) in [("nord", "Dark only"), ("nord-snow-storm", "Light only")] {
+        for (path, response) in other_pages_with(&format!("?look={look}")) {
+            let page = body_of(&response);
+            let element = theme_element(page);
+            assert!(!element.contains("<a"), "{look} {path}: {page}");
+            assert!(
+                element.contains(&format!(
+                    "role=\"img\" aria-label=\"{note}\" title=\"{note}\""
+                )),
+                "{look} {path}: {page}"
+            );
+            assert!(element.contains("<svg"), "{look} {path}: {page}");
+            assert!(!visible_text(page).contains(note), "{look} {path}: {page}");
+            assert!(!page.contains("Theme: "), "{look} {path}: {page}");
+        }
     }
 }
 
@@ -3504,12 +3515,7 @@ fn theme_switch(page: &str) -> (String, String) {
 
 /// The `(href, accessible name, icon markup)` of the link inside the header's `Theme` element.
 fn theme_switch_parts(page: &str) -> (String, String, String) {
-    let open = "<p aria-label=\"Theme\">";
-    let start = page
-        .find(open)
-        .unwrap_or_else(|| panic!("no Theme switch in {page}"))
-        + open.len();
-    let element = &page[start..start + page[start..].find("</p>").unwrap()];
+    let element = theme_element(page);
     let attribute = |name: &str| {
         let value = element
             .split_once(&format!(" {name}=\""))
@@ -3517,12 +3523,26 @@ fn theme_switch_parts(page: &str) -> (String, String, String) {
             .1;
         value.split_once('"').unwrap().0.to_string()
     };
+    (attribute("href"), attribute("aria-label"), icon_in(element))
+}
+
+/// What sits inside the header's `Theme` element.
+fn theme_element(page: &str) -> &str {
+    let open = "<p aria-label=\"Theme\">";
+    let start = page
+        .find(open)
+        .unwrap_or_else(|| panic!("no Theme switch in {page}"))
+        + open.len();
+    &page[start..start + page[start..].find("</p>").unwrap()]
+}
+
+/// The `<svg>` markup inside an element.
+fn icon_in(element: &str) -> String {
     let icon = element
         .find("<svg")
-        .unwrap_or_else(|| panic!("no icon in the Theme link: {element}"));
+        .unwrap_or_else(|| panic!("no icon in the Theme element: {element}"));
     let icon = &element[icon..];
-    let icon = &icon[..icon.find("</svg>").unwrap() + "</svg>".len()];
-    (attribute("href"), attribute("aria-label"), icon.to_string())
+    icon[..icon.find("</svg>").unwrap() + "</svg>".len()].to_string()
 }
 
 /// The `(href, text, current)` of each entry in the header's Look menu, in order.
@@ -3713,17 +3733,24 @@ fn a_one_sided_look_renders_its_side_whatever_the_theme_says() {
 }
 
 #[test]
-fn a_one_sided_look_says_so_in_place_of_the_theme_switch_and_links_keep_the_theme() {
-    for (look, note, kept) in [
-        ("nord", "Dark only", "theme=light"),
-        ("nord-snow-storm", "Light only", "theme=dark"),
+fn a_one_sided_look_shows_its_side_as_a_fixed_icon_and_links_keep_the_theme() {
+    for (look, note, kept, side) in [
+        ("nord", "Dark only", "theme=light", "theme=dark"),
+        ("nord-snow-storm", "Light only", "theme=dark", "theme=light"),
     ] {
         // The query pins the side the look is not, which is what a Theme switch link would flip.
         let page = ledger_page_at(&format!("/?look={look}&{kept}&tz=60"));
+        let element = theme_element(&page);
+        assert!(!element.contains("<a"), "{page}");
         assert!(
-            page.contains(&format!("<p aria-label=\"Theme\">{note}</p>")),
+            element.contains(&format!(
+                "<span role=\"img\" aria-label=\"{note}\" title=\"{note}\">"
+            )),
             "{page}"
         );
+        // The same drawing the two-sided switch shows for that side.
+        let (_, _, icon) = theme_switch_parts(&ledger_page_at(&format!("/?{side}")));
+        assert_eq!(icon_in(element), icon, "{page}");
         assert!(!page.contains("Theme: "), "{page}");
         let hrefs: Vec<String> = look_menu(&page).into_iter().map(|e| e.0).collect();
         assert_eq!(hrefs.len(), 12, "{page}");
