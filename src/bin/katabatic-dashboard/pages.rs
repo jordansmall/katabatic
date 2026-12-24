@@ -84,7 +84,7 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
         child,
         started,
         removal_days,
-        Offset::from_query(query),
+        query,
         SystemTime::now(),
     )?;
     Some(Response::html(

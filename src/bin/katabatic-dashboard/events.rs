@@ -11,10 +11,9 @@ use katabatic::events::parse_rfc3339;
 use serde_json::Value;
 
 use crate::history;
-use crate::ledger::palette_slot;
-use crate::logs;
+use crate::ledger::{self, palette_slot};
 use crate::pages::{compact_duration, escape};
-use crate::query::{Offset, local};
+use crate::query::{Offset, Query, local};
 
 /// How many of the most recent lines the page shows.
 const LIMIT: usize = 200;
@@ -458,11 +457,12 @@ pub fn render_child(
     child: &str,
     started: &str,
     removal_days: Option<u64>,
-    offset: Option<Offset>,
+    query: &Query,
     now: SystemTime,
 ) -> Option<String> {
     let all = children(state_root);
     let facts = find(&all, project, child, started)?;
+    let offset = Offset::from_query(query);
     let outcome = if facts.ended {
         format!(
             "<dd data-outcome data-tone=\"{}\">{}</dd>",
@@ -510,30 +510,13 @@ pub fn render_child(
         .as_deref()
         .map_or("none".into(), pull_request_link);
     let shown = |value: &Option<String>| value.as_deref().map_or("none".into(), escape);
-    let log_link = |path: &str, removable_at: Option<&str>| {
-        let word = match log_state(path, removable_at, removal_days) {
-            LogState::Pruned => "pruned",
-            LogState::Missing => "missing",
-            LogState::Present => {
-                return format!(
-                    "<a href=\"{}\">{}</a>",
-                    escape(&logs::url(path)),
-                    escape(path)
-                );
-            }
-        };
-        format!("{} <span class=\"{word}\">{word}</span>", escape(path))
-    };
-    let passes = if facts.pass_logs.is_empty() {
-        "none".into()
-    } else {
-        let links: Vec<String> = facts
-            .pass_logs
-            .iter()
-            .map(|path| log_link(path, None))
-            .collect();
-        links.join("<br>")
-    };
+    let logs = ledger::open_logs(
+        facts,
+        query,
+        removal_days,
+        &format!("/child/{project}/{child}/{started}"),
+        false,
+    );
     Some(format!(
         "<h1>Child {} of {}, started {}</h1>\n<section aria-label=\"Child\" data-colour=\"{slot}\">\n\
          <dl>\n<dt>Project</dt><dd><span data-colour=\"{slot}\"></span>{}</dd>\n\
@@ -541,8 +524,7 @@ pub fn render_child(
          <dt>Outcome</dt>{outcome}\n<dt>Note</dt><dd>{}</dd>\n<dt>Why</dt><dd>{}</dd>\n\
          <dt>Started</dt><dd>{}</dd>\n<dt>Ended</dt><dd>{}</dd>\n\
          <dt>Duration</dt><dd>{duration}</dd>\n\
-         <dt>Pull request</dt><dd>{pull_request}</dd>\n<dt>Child log</dt><dd>{}</dd>\n\
-         <dt>Pass logs</dt><dd>{passes}</dd>\n</dl>\n</section>",
+         <dt>Pull request</dt><dd>{pull_request}</dd>\n</dl>\n</section>\n{logs}",
         escape(child),
         escape(project),
         escape(started),
@@ -554,13 +536,6 @@ pub fn render_child(
         shown(&facts.why),
         instant(&facts.started),
         instant(&facts.ended_at),
-        facts
-            .child_log
-            .as_deref()
-            .map_or("none".into(), |path| log_link(
-                path,
-                facts.child_log_at.as_deref()
-            )),
     ))
 }
 

@@ -164,7 +164,10 @@ fn row(
     let (open, logs) = if is_open {
         (
             " class=\"open\"",
-            format!("\n{}", ledger::open_logs(child, query, removal_days)),
+            format!(
+                "\n{}",
+                ledger::open_logs(child, query, removal_days, "/", true)
+            ),
         )
     } else {
         ("", String::new())
