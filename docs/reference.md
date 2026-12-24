@@ -3335,12 +3335,21 @@ happened after a crash.
   five seconds, and once on load and each time the tab becomes visible again,
   and swaps the result in; it does nothing while the tab is hidden. Each
   fetch sets `tz` to the browser's offset, in place of any `tz` in the
-  query, so times show in the browser's zone. A refresh replaces the whole
-  page but keeps the open log's body, a selection in it and where it is
-  scrolled, in a Running card or a History row, unless the view changed
-  (a click, or another tab or Child), and keyboard focus stays on the same
-  link. A text selection outside the open log's body is cleared by the next
-  refresh.
+  query, so times show in the browser's zone. A refresh replaces only the
+  parts whose markup differs from what is on screen: the status age, the
+  headline, the Slots, the Projects line, Last 24 hours, Running and
+  History; when anything else differs, it replaces the whole page. A part
+  left alone keeps a hover, a selection and focus in it. Any refresh keeps
+  the open log's body, a selection in it and where it is scrolled, in a
+  Running card or a History row, unless the view changed (a click, or
+  another tab or Child), and keyboard focus stays on the same link. A text
+  selection outside the open log's body is cleared when its part is
+  replaced.
+  The server writes, beside a Running card's elapsed time and the status
+  age, the instant each is measured from (`data-since` and `data-ago`, in
+  Unix seconds). While the page is visible the script rewrites both once a
+  second from the browser's clock, in the same forms; without the script
+  the server's text stands.
   The script also follows the open Child's log. On opening a tab it asks
   `/log` for the log's last 64 KiB (from the first whole line), and every two
   seconds while the page is visible, for only the bytes past what it has; no
@@ -3351,8 +3360,9 @@ happened after a crash.
   tab is hidden, and the log's text is shown uninterpreted. Following any of
   the Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
   History filters, the theme switch) with a plain click updates the address
-  in place and refreshes, the whole page this time. Without the script, the
-  page is as served and every link is an ordinary page load. `/projects`
+  in place and refreshes by the same per-part swap, except that the open
+  log is not kept. Without the script, the page is as served and every link
+  is an ordinary page load. `/projects`
   shows one row per Project with the facts the status file holds: whether it
   is enabled (`enabled, asleep` while asleep), the causes it is Held for,
   probe and sweep state, Backing off, running Children, Children of an older
