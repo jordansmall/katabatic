@@ -717,6 +717,7 @@ fn the_slot_strip_and_project_line_show_no_section_label() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(labelled.contains("\"History\"]::before"), "{labelled}");
+    assert!(labelled.contains("\"Running\"]::before"), "{labelled}");
     for label in ["Slots", "Projects"] {
         assert!(
             !labelled.contains(&format!("aria-label=\"{label}\"]::before")),
@@ -4917,4 +4918,15 @@ fn a_history_row_whose_child_key_is_not_plain_has_no_link() {
         "{links:?}"
     );
     assert_eq!(pill_texts(&page, "History").len(), 1, "{page}");
+}
+
+#[test]
+fn the_running_section_sits_between_last_24_hours_and_history() {
+    let page = usage_page(&[], 1);
+    let at = |label: &str| {
+        page.find(&section_open(label))
+            .unwrap_or_else(|| panic!("no {label} section in {page}"))
+    };
+    assert!(at("Last 24 hours") < at("Running"), "{page}");
+    assert!(at("Running") < at("History"), "{page}");
 }
