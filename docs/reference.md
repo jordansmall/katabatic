@@ -3241,7 +3241,8 @@ happened after a crash.
   probe failed), `running N`, `has Demand` (a count above zero) and `idle`.
   The query parameter
   `open=<project>/<child>/<started at>`, the drill-in's key and compared the
-  same way, as received, opens that Child in place: one tab for its Child log,
+  same way, as received, opens that Child in place, in its Running card or, once
+  finished, in its History row: one tab for its Child log,
   then one for each Pass log its events name, in order. `tab=<n>` selects a
   tab, `0` being the Child log; a value that is not plain digits or names no
   tab selects the Child log. The selected tab shows the last 64 KiB of its log
@@ -3249,11 +3250,15 @@ happened after a crash.
   window when it holds no line break), with no script needed; a log no longer
   on disk shows `pruned` or `missing` as the drill-in works it out, one that
   cannot be read shows `unreadable`, and a Child with no Child log shows
-  `none`. A key that names no Child opens nothing. Each busy Slot's card in
+  `none`. A key that names no Child shown in Running or History (one filtered
+  out of History, or beyond its 200) opens nothing. Each busy Slot's card in
   the strip, and the whole of its Running card, links to `open` for its Child,
   keeping the page's other query parameters but `tab`; a Slot whose Child has
   no `child-started`, or whose key holds a character outside `A-Za-z0-9-._~:`,
-  is not linked.
+  is not linked. A Slot's card always links to `open`; the open Running card's
+  link, and the open History row's, go to `/` without `open` and `tab` (other
+  parameters kept), so opening it again closes it, and the open logs also
+  carry a `Close` link to the same place.
   Below that, Last 24 hours shows 48 half-hour bars: the 47 most recent whole
   UTC half hours and the current one, measured over the time so far. Each
   bar is stacked by Project in its colour. A Project's value in a bar is the
@@ -3277,7 +3282,9 @@ happened after a crash.
   take over from hours past 48 (`2d 2h`). Under that line is a faded peek at
   the last three lines of its Child log, indented to the Project's name, read
   from at most the last 4 KiB of the file and escaped; a Child with no Child
-  log yet, or one that cannot be read or is blank, has none. When no Slot is
+  log yet, or one that cannot be read or is blank, has none, and the peek is
+  left out while the card is open, its tabs and selected log showing below its
+  line. When no Slot is
   busy it says `Nothing is running.` The page follows
   the system's light or dark setting unless the query says `theme=light` or
   `theme=dark`, which pins that theme; any other value, or none, follows the
@@ -3292,8 +3299,10 @@ happened after a crash.
   The half hours stay whole UTC half hours; only their labels move, and with
   `tz` a range drops its ` UTC` suffix. Unknown or malformed query
   parameters on `/` are ignored. When the status file cannot be shown, its
-  explanation replaces the headline, Slots, Projects, Running and the open
-  Child; Last 24 hours and History still show.
+  explanation replaces the headline, Slots, Projects and Running; Last 24 hours
+  and History still show, and a finished Child still opens in its History row,
+  where an absent log reads `missing` (`pruned` needs the status file's log
+  removal days).
   History, below them, lists the Children that have finished, read from the
   Events files: newest end first, at most 200, grouped under Today, Yesterday
   and then the weekday with day and month. Each row gives the end time
@@ -3313,7 +3322,7 @@ happened after a crash.
   nothing says `No finished Child matches.` Each row's Project, issue and
   kind link to `open` for its Child, keeping the page's other query
   parameters but `tab`, so a finished Child opens in place with its tabs as
-  a running one does (not while the status file cannot be shown); a Child
+  a running one does, its row marked open; a Child
   with no `child-started`, or whose key is not plain, is not linked. History
   links to `/events`, and an Events file or the `events/` directory that
   cannot be read is named above the rows.
@@ -3321,11 +3330,12 @@ happened after a crash.
   five seconds, and once on load and each time the tab becomes visible again,
   and swaps the result in; it does nothing while the tab is hidden. Each
   fetch sets `tz` to the browser's offset, in place of any `tz` in the
-  query, so times show in the browser's zone. A refresh keeps the open
-  Child's log body and where it is scrolled, and keyboard focus stays on the
-  same link; the rest of that section is replaced. Each refresh replaces the
-  page around the open log, so a text selection outside the open log's body
-  is cleared by the next refresh.
+  query, so times show in the browser's zone. A refresh replaces the whole
+  page but keeps the open log's body, a selection in it and where it is
+  scrolled, in a Running card or a History row, unless the view changed
+  (a click, or another tab or Child), and keyboard focus stays on the same
+  link. A text selection outside the open log's body is cleared by the next
+  refresh.
   The script also follows the open Child's log. On opening a tab it asks
   `/log` for the log's last 64 KiB (from the first whole line), and every two
   seconds while the page is visible, for only the bytes past what it has; no
