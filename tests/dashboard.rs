@@ -850,6 +850,125 @@ fn an_occupied_slot_has_its_project_in_bold_and_its_work_on_a_second_line() {
 }
 
 #[test]
+fn a_busy_card_shows_its_whole_project_name_and_work_line() {
+    let project = "a-very-long-project-name-that-would-not-fit-a-card";
+    let document = status_document(
+        1,
+        &[("busy", Some(project), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": project, "slot": 0, "kind": "research-and-review", "issue": "42"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert_eq!(
+        pill_texts(&page, "Slots"),
+        [format!("{project} #42 · research-and-review")]
+    );
+}
+
+#[test]
+fn the_slot_strip_carries_the_width_of_its_widest_card_in_ch() {
+    // Bold name "twenty-char-project!" = 20.6ch * 1.15 = 23.69, so 24ch. Work lines:
+    // "#42 · research" = 15.4ch, "#7 · work" = 10.9ch; "demo" = 5.9ch.
+    let document = status_document(
+        3,
+        &[
+            ("busy", Some("twenty-char-project!"), Some(1)),
+            ("idle", None, None),
+            ("busy", Some("demo"), Some(2)),
+        ],
+        serde_json::json!([
+            {"child": 1, "project": "twenty-char-project!", "slot": 0, "kind": "research", "issue": "42"},
+            {"child": 2, "project": "demo", "slot": 2, "kind": "work", "issue": "7"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert!(
+        page.contains("<section aria-label=\"Slots\"><ul style=\"--slot-width: 24ch\">"),
+        "{}",
+        section_html(&page, "Slots")
+    );
+}
+
+#[test]
+fn a_name_of_wide_glyphs_sets_the_slot_width_from_their_widths() {
+    // 20 glyphs of M/W at 1.8ch = 36ch; the bold name's 1.15 allowance makes 41.4, so 42ch.
+    // The work line "#1 · work" is far narrower.
+    let project = "MMMMWWWWMMMMWWWWMMMM";
+    let document = status_document(
+        1,
+        &[("busy", Some(project), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": project, "slot": 0, "kind": "work", "issue": "1"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert!(page.contains("<ul style=\"--slot-width: 42ch\">"), "{page}");
+}
+
+#[test]
+fn a_name_of_symbols_sets_the_slot_width_from_their_wide_glyphs() {
+    // 10 symbols at 1.4ch = 14ch; the bold name's 1.15 allowance makes 16.1, so 17ch.
+    let project = "++++++++++";
+    let document = status_document(
+        1,
+        &[("busy", Some(project), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": project, "slot": 0, "kind": "work", "issue": "1"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert!(page.contains("<ul style=\"--slot-width: 17ch\">"), "{page}");
+}
+
+#[test]
+fn a_cjk_name_sets_the_slot_width_at_a_full_em_per_character() {
+    // 9 characters at 2.0ch = 18ch; * 1.15 = 20.7, so 21ch. The work line "#1 · work" is 10.9ch.
+    let project = "日本語プロジェクト";
+    let document = status_document(
+        1,
+        &[("busy", Some(project), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": project, "slot": 0, "kind": "work", "issue": "1"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert!(page.contains("<ul style=\"--slot-width: 21ch\">"), "{page}");
+}
+
+#[test]
+fn a_work_line_wider_than_every_bold_name_sets_the_slot_width() {
+    // "#42 · research-and-review" = 27.6ch against "demo" = 5.9ch; the free card is 3.8ch.
+    let document = status_document(
+        2,
+        &[("busy", Some("demo"), Some(1)), ("idle", None, None)],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "research-and-review", "issue": "42"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert!(page.contains("<ul style=\"--slot-width: 28ch\">"), "{page}");
+}
+
+#[test]
+fn an_all_free_pool_still_sets_the_slot_width_to_the_free_card() {
+    let document = status_document(
+        2,
+        &[("idle", None, None), ("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    assert!(page.contains("<ul style=\"--slot-width: 4ch\">"), "{page}");
+}
+
+#[test]
 fn the_slot_strip_and_project_line_show_no_section_label() {
     let document = status_document(
         1,
