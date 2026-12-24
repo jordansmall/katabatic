@@ -156,6 +156,15 @@ pub struct Project {
     pub pin: Option<String>,
     #[serde(default)]
     pub spindrift_version: Option<String>,
+    // Decoded ahead of the card facts that show them; drop the allow then.
+    #[allow(dead_code)]
+    /// `None` while the writer holds no Weight for the Project, as when it is disabled.
+    #[serde(default)]
+    pub weight: Option<u64>,
+    #[allow(dead_code)]
+    /// `None` when the Project has no Cap or is disabled.
+    #[serde(default)]
+    pub cap: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -228,5 +237,18 @@ pub fn read(state_root: &Path) -> Reading {
         Err(error) => raw(format!(
             "It does not have the shape this Dashboard reads ({error})."
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Project;
+
+    #[test]
+    fn a_projects_weight_and_cap_decode_and_default_to_absent() {
+        let both: Project = serde_json::from_str(r#"{"name":"a","weight":2,"cap":3}"#).unwrap();
+        assert_eq!((both.weight, both.cap), (Some(2), Some(3)));
+        let neither: Project = serde_json::from_str(r#"{"name":"a"}"#).unwrap();
+        assert_eq!((neither.weight, neither.cap), (None, None));
     }
 }
