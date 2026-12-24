@@ -1785,6 +1785,31 @@ fn a_status_file_with_another_marker_is_shown_raw_on_projects_too() {
     assert!(!page.contains(CARD), "{page}");
 }
 
+/// `/projects` says `sentence` in place of the cards.
+fn assert_projects_explained_instead_of_cards(root: &PathBuf, sentence: &str) {
+    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/projects");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let page = body_of(&response);
+    assert!(visible_text(page).contains(sentence), "{page}");
+    assert!(!page.contains(CARD), "{page}");
+}
+
+#[test]
+fn a_missing_status_file_is_said_so_on_projects_in_place_of_the_cards() {
+    assert_projects_explained_instead_of_cards(
+        &scratch("projects-absent"),
+        "No status file in this State root; Katabatic may not have run yet.",
+    );
+}
+
+#[test]
+fn an_unreadable_status_file_is_said_so_on_projects_in_place_of_the_cards() {
+    let root = scratch("projects-unreadable");
+    fs::create_dir(root.join("status.json")).unwrap();
+    assert_projects_explained_instead_of_cards(&root, "The status file cannot be read:");
+}
+
 #[test]
 fn project_names_and_blocker_errors_are_escaped() {
     let root = scratch("escape");
