@@ -40,6 +40,7 @@ pub fn route(
                     &query,
                     "Projects",
                     Some(NavEntry::Projects),
+                    LEDGER_SCRIPT,
                     &body,
                 ),
             )
@@ -52,6 +53,7 @@ pub fn route(
                 &query,
                 "Events",
                 Some(NavEntry::Events),
+                LEDGER_SCRIPT,
                 &events::render(state_root, SystemTime::now(), Offset::from_query(&query)),
             ),
         ),
@@ -66,6 +68,7 @@ pub fn route(
                         &query,
                         "Not found",
                         None,
+                        "",
                         &format!("<p>No such page: {}</p>", escape(path)),
                     ),
                 )
@@ -275,6 +278,7 @@ pub fn method_not_allowed(state_root: &Path, path: &str, query: &str) -> Respons
             &Query::parse(query),
             "Method not allowed",
             None,
+            "",
             "<p>This view only answers GET.</p>",
         ),
     )
@@ -828,10 +832,11 @@ fn page(
     query: &Query,
     title: &str,
     current: Option<NavEntry>,
+    script: &str,
     body: &str,
 ) -> String {
     let status = shown(status::read(state_root)).ok();
-    page_with(status.as_deref(), path, query, title, current, body)
+    page_with(status.as_deref(), path, query, title, current, script, body)
 }
 
 /// `status` is the decoded status file when there is one to show.
@@ -841,10 +846,11 @@ fn page_with(
     query: &Query,
     title: &str,
     current: Option<NavEntry>,
+    script: &str,
     body: &str,
 ) -> String {
     let under_nav = header(path, query, status, SystemTime::now());
-    layout(title, query, current, "", "", &under_nav, body)
+    layout(title, query, current, "", script, &under_nav, body)
 }
 
 /// The pages the header's nav links to.

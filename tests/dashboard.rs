@@ -98,26 +98,30 @@ fn root_answers_with_html_over_loopback() {
 }
 
 #[test]
-fn only_the_ledger_and_the_drill_in_carry_the_refresh_script() {
+fn the_list_pages_carry_the_refresh_script_and_others_do_not() {
     let root = scratch("ledger-script");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let ledger = dashboard.get("/");
-    assert!(
-        ledger.contains("<script type=\"module\">"),
-        "Ledger lacks its script: {ledger}"
-    );
-    for (path, status) in [
-        ("/projects", "HTTP/1.1 200"),
-        ("/events", "HTTP/1.1 200"),
-        ("/nowhere", "HTTP/1.1 404"),
+    for (path, status, scripted) in [
+        ("/", "HTTP/1.1 200", true),
+        ("/projects", "HTTP/1.1 200", true),
+        ("/events", "HTTP/1.1 200", true),
+        ("/nowhere", "HTTP/1.1 404", false),
     ] {
         let response = dashboard.get(path);
         assert!(response.starts_with(status), "{path}: {response}");
-        assert!(
-            !response.contains("<script"),
-            "{path} carries a script: {response}"
+        assert_eq!(
+            response.contains("<script type=\"module\">"),
+            scripted,
+            "{path}: {response}"
         );
+        if !scripted {
+            assert!(!response.contains("<script"), "{path}: {response}");
+        }
     }
+    let refused =
+        dashboard.request("POST /projects HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n");
+    assert!(refused.starts_with("HTTP/1.1 405"), "{refused}");
+    assert!(!refused.contains("<script"), "{refused}");
 }
 
 #[test]
@@ -4198,6 +4202,8 @@ fn other_pages_omit_the_age_when_the_status_file_cannot_be_shown() {
     let dashboard = Dashboard::start(&scratch("no-status-header"), &["--listen", "127.0.0.1:0"]);
     for path in ["/projects", "/events", "/nowhere"] {
         let response = dashboard.get(path);
+        // The refresh script names the selector, so look only at the markup after it.
+        let response = without_script(&response);
         assert!(!response.contains("aria-label=\"Status age\""), "{path}");
         assert!(response.contains("aria-label=\"Look\""), "{path}");
         assert!(response.contains("aria-label=\"Theme\""), "{path}");
@@ -7390,4 +7396,79 @@ fn the_drills_in_log_sits_in_the_child_section_the_script_swaps() {
         script.contains("'section[aria-label=\"Child\"]'"),
         "{script}"
     );
+}
+
+/// A State root whose status file, written at `at`, names one Project, and with one event.
+fn root_with_a_project_and_an_event(at: &str) -> PathBuf {
+    let mut document = status_document(
+        1,
+        &[("free", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    document["at"] = at.into();
+    document["projects"] = serde_json::json!([{"name": "demo"}]);
+    let root = scratch("list-pages");
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    fs::write(
+        root.join("events/2026-01-02.jsonl"),
+        event_line("2026-01-02T03:04:06Z", "sweep-failed"),
+    )
+    .unwrap();
+    root
+}
+
+#[test]
+fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
+    let root = root_with_a_project_and_an_event("2026-01-02T03:04:05Z");
+    for (path, part) in [
+        ("/projects", CARD),
+        ("/events", "<section aria-label=\"Events\">"),
+    ] {
+        let page = root_page_of_root_at(&root, path);
+        assert!(page.contains("<script type=\"module\">"), "{path}: {page}");
+        assert!(page.contains(part), "{path}: {page}");
+        assert!(
+            page.contains("<p aria-label=\"Status age\""),
+            "{path}: {page}"
+        );
+        let anchors: Vec<&str> = without_script(&page).split("<a ").skip(1).collect();
+        assert!(!anchors.is_empty(), "{path}: {page}");
+        for anchor in anchors {
+            let href = anchor
+                .strip_prefix("href=\"")
+                .and_then(|rest| rest.split('"').next());
+            assert!(
+                href.is_some_and(|href| {
+                    !href.is_empty() && !href.starts_with('#') && !href.starts_with("javascript:")
+                }),
+                "{path}: not an ordinary link: <a {anchor}"
+            );
+        }
+        let markup = without_script(&page);
+        assert!(!markup.contains(" onclick="), "{path}: {page}");
+        assert!(!markup.contains(" onmouse"), "{path}: {page}");
+    }
+}
+
+#[test]
+fn the_list_pages_header_age_carries_the_instant_it_is_measured_from() {
+    let root = root_with_a_project_and_an_event("2026-01-02T03:04:05Z");
+    for path in ["/projects", "/events"] {
+        let page = root_page_of_root_at(&root, path);
+        assert!(
+            page.contains("<p aria-label=\"Status age\" data-ago=\"1767323045\">Status written "),
+            "{path}: {page}"
+        );
+    }
+}
+
+/// The page after its script, which names selectors the markup checks must not mistake for markup.
+fn without_script(page: &str) -> &str {
+    page.split_once("</script>").map_or(page, |(_, rest)| rest)
 }
