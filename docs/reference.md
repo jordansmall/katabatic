@@ -3297,8 +3297,21 @@ happened after a crash.
   and as a bar against the longest shown. The outcome is green for `complete`
   or a recover that `landed`, muted for `nothing-to-do` or
   `none-dispatchable`, and red otherwise. A pull request is linked only when
-  its URL is http or https. History links to `/events`, and an Events file or the
-  `events/` directory that cannot be read is named above the rows. `/projects`
+  its URL is http or https. `project=<name>` keeps one Project's Children,
+  the name compared as received (an empty one is ignored), and `failed=1`
+  (exactly `1`) keeps the red ones; together they keep the Children matching
+  both, and the 200 cap counts only the Children kept. Above the rows are
+  links `All projects`, one per Project with a finished Child in the Events
+  (a name with a character outside `A-Za-z0-9-._~:` gets none), and
+  `Failures only`, which drops `failed` when it is on. Each keeps the page's
+  other query parameters, and the active ones are marked. A filter matching
+  nothing says `No finished Child matches.` Each row's Project, issue and
+  kind link to `open` for its Child, keeping the page's other query
+  parameters but `tab`, so a finished Child opens in place with its tabs as
+  a running one does (not while the status file cannot be shown); a Child
+  with no `child-started`, or whose key is not plain, is not linked. History
+  links to `/events`, and an Events file or the `events/` directory that
+  cannot be read is named above the rows. `/projects`
   shows one row per Project with the facts the status file holds: whether it
   is enabled (`enabled, asleep` while asleep), the causes it is Held for,
   probe and sweep state, Backing off, running Children, Children of an older
