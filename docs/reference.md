@@ -3303,8 +3303,15 @@ happened after a crash.
   the system's light or dark setting unless the query says `theme=light` or
   `theme=dark`, which pins that theme; any other value, or none, follows the
   system. The header's switch cycles Auto, Light, Dark as plain links that
-  keep the page's other query parameters. Every clock time on the Ledger is
-  UTC, and the header says `Times are in UTC.`, unless the query says
+  keep the page's other query parameters. The colours come from a look,
+  chosen by `look` in the query: none gives the Ledger's own neutral greys,
+  and `look=solarized` gives Solarized; any other value is ignored, as if
+  absent. The theme still picks Light or Dark within the look. The header's
+  Look menu, beside the switch, lists every look (Ledger, then Solarized)
+  and marks the current one; each entry is a plain link that keeps the
+  page's other query parameters, and the switch's links keep `look`. Other
+  pages ignore `look`, as they ignore `theme`. Every clock time on the
+  Ledger is UTC, and the header says `Times are in UTC.`, unless the query says
   `tz=<minutes east of UTC>`: whole minutes, `-?digits`, from -720 to 840
   (UTC-12 to UTC+14). With it History's day headings and its end and start
   times, Last 24 hours' hover ranges, summary and axis, and Running's
@@ -3380,11 +3387,11 @@ happened after a crash.
   operator is already there. Following stops when the Child is closed or the
   tab is hidden, and the log's text is shown uninterpreted. Following any of
   the Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
-  History filters, the theme switch) with a plain click updates the address
-  in place and refreshes by the same per-part swap, except that the open
-  log is not kept. Without the script, the page is as served and every link
-  is an ordinary page load. `/projects`
-  shows one row per Project with the facts the status file holds: whether it
+  History filters, the theme switch, the Look menu) with a plain click
+  updates the address in place and refreshes by the same per-part swap,
+  except that the open log is not kept. Without the script, the page is as
+  served and every link is an ordinary page load. `/projects` shows one row
+  per Project with the facts the status file holds: whether it
   is enabled (`enabled, asleep` while asleep), the causes it is Held for,
   probe and sweep state, Backing off, running Children, Children of an older
   build, Demand, External blockers, `heldOnRoute`, `pin` and
