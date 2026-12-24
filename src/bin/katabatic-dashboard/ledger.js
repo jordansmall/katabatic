@@ -20,6 +20,9 @@ const PARTS = [
 // differs. Equal skeletons mean only the parts can differ; otherwise the whole body swaps.
 function skeleton(doc) {
   const clone = doc.body.cloneNode(true);
+  // An open <details> (today only the Look menu) is the reader's doing: counting `open`
+  // would force a whole swap, shutting it every refresh.
+  for (const open of clone.querySelectorAll('details[open]')) open.removeAttribute('open');
   for (const part of PARTS) clone.querySelector(part)?.replaceWith(new Comment(part));
   return clone.innerHTML;
 }
@@ -139,6 +142,8 @@ document.addEventListener('click', (event) => {
   const to = new URL(link.getAttribute('href'), location.href);
   if (to.origin !== location.origin || to.pathname !== '/') return;
   event.preventDefault();
+  // Choosing the look already shown leaves the body as it was, so nothing would shut the menu.
+  link.closest('details[open]')?.removeAttribute('open');
   history.replaceState(null, '', to);
   refresh(true).then(follow);
 });

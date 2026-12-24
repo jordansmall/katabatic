@@ -3226,6 +3226,95 @@ fn theme_switch(page: &str) -> (String, String) {
     (href, visible_text(element))
 }
 
+/// The `(href, text, current)` of each entry in the header's Look menu, in order.
+fn look_menu(page: &str) -> Vec<(String, String, bool)> {
+    let open = "<details aria-label=\"Look\">";
+    let start = page
+        .find(open)
+        .unwrap_or_else(|| panic!("no Look menu in {page}"))
+        + open.len();
+    let menu = &page[start..start + page[start..].find("</details>").unwrap()];
+    menu.split("<a ")
+        .skip(1)
+        .map(|link| {
+            let (tag, rest) = link.split_once('>').unwrap();
+            let href = tag.split_once("href=\"").unwrap().1;
+            let href = href.split_once('"').unwrap().0.to_string();
+            (
+                href,
+                visible_text(rest.split_once("</a>").unwrap().0),
+                tag.contains("aria-current=\"true\""),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_look_menu_lists_every_look_and_marks_the_current_one() {
+    for (target, current) in [("/", "Ledger"), ("/?look=solarized", "Solarized")] {
+        let page = ledger_page_at(target);
+        let entries = look_menu(&page);
+        let names: Vec<&str> = entries.iter().map(|e| e.1.as_str()).collect();
+        assert_eq!(names, ["Ledger", "Solarized"], "{target}: {page}");
+        let marked: Vec<&str> = entries
+            .iter()
+            .filter(|e| e.2)
+            .map(|e| e.1.as_str())
+            .collect();
+        assert_eq!(marked, [current], "{target}: {page}");
+    }
+}
+
+#[test]
+fn the_look_menu_links_keep_the_pages_other_parameters() {
+    let page = ledger_page_at("/?theme=dark&tz=60");
+    let hrefs: Vec<String> = look_menu(&page).into_iter().map(|e| e.0).collect();
+    assert_eq!(
+        hrefs,
+        [
+            "/?theme=dark&amp;tz=60",
+            "/?theme=dark&amp;tz=60&amp;look=solarized"
+        ],
+        "{page}"
+    );
+    let page = ledger_page_at("/?theme=dark&look=solarized&tz=60");
+    let hrefs: Vec<String> = look_menu(&page).into_iter().map(|e| e.0).collect();
+    assert_eq!(
+        hrefs,
+        [
+            "/?theme=dark&amp;tz=60",
+            "/?theme=dark&amp;tz=60&amp;look=solarized"
+        ],
+        "{page}"
+    );
+}
+
+#[test]
+fn the_look_menu_summary_names_the_current_look() {
+    for (target, summary) in [
+        ("/", "<summary>Look: Ledger</summary>"),
+        ("/?look=solarized", "<summary>Look: Solarized</summary>"),
+    ] {
+        let page = ledger_page_at(target);
+        assert!(page.contains(summary), "{target}: {page}");
+    }
+}
+
+#[test]
+fn the_theme_switch_keeps_the_look() {
+    let page = ledger_page_at("/?look=solarized");
+    assert_eq!(
+        theme_switch(&page),
+        (
+            "/?look=solarized&amp;theme=light".to_string(),
+            "Theme: Auto".to_string()
+        ),
+        "{page}"
+    );
+    let page = ledger_page_at("/?look=solarized&theme=dark");
+    assert_eq!(theme_switch(&page).0, "/?look=solarized", "{page}");
+}
+
 #[test]
 fn the_header_switch_names_auto_and_links_to_light() {
     let page = ledger_page_at("/");
