@@ -3307,16 +3307,22 @@ happened after a crash.
   chosen by `look` in the query: none gives the Ledger's own neutral greys,
   and `look=solarized`, `look=catppuccin-frappe`, `look=catppuccin-macchiato`,
   `look=catppuccin-mocha`, `look=gruvbox`, `look=tokyo-night`,
-  `look=tokyo-night-storm` and `look=tokyo-night-moon` give the look of that
-  name; any other value is ignored, as if absent. The theme still picks Light
-  or Dark within the look: the three Catppuccin looks take Latte for Light and
-  Frappé, Macchiato or Mocha for Dark, Gruvbox takes Gruvbox Light and
-  Gruvbox Dark, both at medium contrast, and the three Tokyo Night looks take
-  Day for Light and Night, Storm or Moon for Dark. The header's
-  Look menu, beside the switch, lists every look (Ledger, Solarized,
+  `look=tokyo-night-storm`, `look=tokyo-night-moon`, `look=dracula`,
+  `look=nord` and `look=nord-snow-storm` give the look of that name; any other
+  value is ignored, as if absent. The theme still picks Light or Dark within
+  the look: the three Catppuccin looks take Latte for Light and Frappé,
+  Macchiato or Mocha for Dark, Gruvbox takes Gruvbox Light and Gruvbox Dark,
+  both at medium contrast, the three Tokyo Night looks take Day for Light and
+  Night, Storm or Moon for Dark, and Dracula takes Alucard for Light and
+  Dracula Classic for Dark. Two looks have one side only: Nord is dark only
+  and Nord Snow Storm is light only. A one-sided look ignores `theme` and the
+  system's setting and always renders its one side, and in place of the
+  switch the header says `Dark only` or `Light only`. The Look menu's links
+  still keep `theme`, so choosing a two-sided look again restores the pin. The
+  header's Look menu, beside the switch, lists every look (Ledger, Solarized,
   Catppuccin Frappé, Catppuccin Macchiato, Catppuccin Mocha, Gruvbox, Tokyo
-  Night, Tokyo Night Storm, then Tokyo Night Moon)
-  and marks the current one; each entry is a plain link that keeps the
+  Night, Tokyo Night Storm, Tokyo Night Moon, Dracula, Nord, then Nord Snow
+  Storm) and marks the current one; each entry is a plain link that keeps the
   page's other query parameters, and the switch's links keep `look`. Other
   pages ignore `look`, as they ignore `theme`. Every clock time on the
   Ledger is UTC, and the header says `Times are in UTC.`, unless the query says
