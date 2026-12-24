@@ -1944,8 +1944,13 @@ fn events_page_for_bytes(files: &[(String, Vec<u8>)]) -> String {
 
 /// The `/events` page of the Dashboard serving `root`.
 fn events_page_of(root: &PathBuf) -> String {
+    events_page_at(root, "/events")
+}
+
+/// The page at `path`, an `/events` URL with whatever query, of the Dashboard serving `root`.
+fn events_page_at(root: &PathBuf, path: &str) -> String {
     let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/events");
+    let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
 }
@@ -2014,6 +2019,13 @@ fn events_are_newest_first_across_day_files_and_only_the_latest_are_shown() {
     assert!(position("new-0") < position("old-199"));
     assert!(position("old-199") < position("old-5"));
     assert!(!page.contains(">old-4<"), "{page}");
+    assert!(position("new-0") > page.find("<h3>Friday 2 January</h3>").unwrap());
+    assert!(
+        page.find("<h3>Friday 2 January</h3>").unwrap()
+            < page.find("<h3>Thursday 1 January</h3>").unwrap()
+    );
+    assert!(page.find("<h3>Thursday 1 January</h3>").unwrap() < position("old-199"));
+    assert_eq!(page.matches("<h3>").count(), 2, "{page}");
 }
 
 fn fixture_events(name: &str) -> Vec<(String, String)> {
@@ -2100,6 +2112,24 @@ fn an_event_shows_its_project_by_name_in_its_colour_and_a_hostless_one_says_host
 }
 
 #[test]
+fn day_headings_shift_with_tz_and_are_utc_days_without_it() {
+    let root = scratch("events-tz");
+    fs::create_dir_all(root.join("events")).unwrap();
+    fs::write(
+        root.join("events").join("2026-01-02.jsonl"),
+        event_line("2026-01-02T23:30:00Z", "late"),
+    )
+    .unwrap();
+    let utc = events_page_at(&root, "/events");
+    assert!(utc.contains("<h3>Friday 2 January</h3>"), "{utc}");
+    assert!(utc.contains(">23:30</time>"), "{utc}");
+    let east = events_page_at(&root, "/events?tz=60");
+    assert!(east.contains("<h3>Saturday 3 January</h3>"), "{east}");
+    assert!(east.contains(">00:30</time>"), "{east}");
+    assert!(east.contains("title=\"2026-01-02T23:30:00Z\""), "{east}");
+}
+
+#[test]
 fn an_event_row_shows_the_clock_time_with_the_full_at_on_hover() {
     let page = events_page_for(&[(
         "2026-01-03.jsonl".into(),
@@ -2183,6 +2213,10 @@ fn a_torn_last_line_is_shown_raw_while_the_others_render() {
         page.contains("&quot;event&quot;:&quot;chi</code>"),
         "{page}"
     );
+    assert!(
+        page.contains(&format!("<h3>Friday 2 January</h3>\n<ul>\n{RAW_ROW}")),
+        "{page}"
+    );
 }
 
 #[test]
@@ -2195,6 +2229,10 @@ fn a_last_line_torn_inside_a_multibyte_character_is_shown_raw_while_the_others_r
     assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
     assert!(page.contains("not valid UTF-8"), "{page}");
     assert!(page.contains("&quot;note&quot;:&quot;caf"), "{page}");
+    assert!(
+        page.contains(&format!("<h3>Friday 2 January</h3>\n<ul>\n{RAW_ROW}")),
+        "{page}"
+    );
 }
 
 #[test]
@@ -2213,6 +2251,12 @@ fn a_day_file_that_cannot_be_read_is_named_in_a_raw_row_and_the_other_days_rende
     assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
     assert!(page.contains("could not be read"), "{page}");
     assert!(page.contains("2026-01-04.jsonl"), "{page}");
+    let at = |needle: &str| {
+        page.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {page}"))
+    };
+    assert!(at("<h3>Sunday 4 January</h3>") < at(RAW_ROW), "{page}");
+    assert!(at(RAW_ROW) < at("<h3>Saturday 3 January</h3>"), "{page}");
 }
 
 #[test]
@@ -2224,6 +2268,7 @@ fn an_events_directory_that_cannot_be_listed_is_named_not_taken_for_no_events() 
     assert!(!page.contains("No events yet"), "{page}");
     assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
     assert!(page.contains("could not be listed"), "{page}");
+    assert!(!page.contains("<h3>"), "{page}");
 }
 
 #[test]

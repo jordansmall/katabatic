@@ -46,7 +46,7 @@ pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) ->
                 &query,
                 "Events",
                 Some(NavEntry::Events),
-                &events::render(state_root),
+                &events::render(state_root, SystemTime::now(), Offset::from_query(&query)),
             ),
         ),
         _ => child_page(state_root, &query, path)
@@ -753,6 +753,8 @@ article.project h2 { margin: 0 0 0.5rem; font-size: 1rem; }
 article.project .facts { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 section[aria-label=\"Child\"] [data-tone=\"success\"] { color: var(--success); }
 section[aria-label=\"Child\"] [data-tone=\"neutral\"] { color: var(--muted); }
+section[aria-label=\"Events\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
+  font-size: 0.75rem; font-weight: 600; }
 section[aria-label=\"Events\"] > ul { display: block; }
 section[aria-label=\"Events\"] > ul > li { border-bottom: 1px solid var(--hairline);
   color: var(--text); }
