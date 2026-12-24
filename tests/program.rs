@@ -3304,6 +3304,52 @@ fn a_settle_note_with_control_characters_is_escaped() {
     assert_eq!(ended["why"], r"a\nb\u{1b}[31mc", "{ended:?}");
 }
 
+fn end_after_settle_reason(name: &str, reason: Option<&str>) -> Value {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let mut settled = json!({"v": 1, "event": "settled", "issue": "1", "state": "complete"});
+    if let Some(reason) = reason {
+        settled["reason"] = json!(reason);
+    }
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
+        ..Build::default()
+    }
+    .start(name);
+    run.wait_for_event("child-ended").remove(0)
+}
+
+#[test]
+fn a_settled_reason_is_written_escaped_as_settle_reason_on_child_ended() {
+    let ended = end_after_settle_reason("end-settle-reason", Some("pr-open\u{1b}[31m"));
+    assert_eq!(ended["settleReason"], r"pr-open\u{1b}[31m", "{ended:?}");
+    assert!(ended.get("reason").is_none(), "{ended:?}");
+}
+
+#[test]
+fn a_settled_without_a_reason_writes_no_settle_reason() {
+    let ended = end_after_settle_reason("end-no-settle-reason", None);
+    assert!(ended.get("settleReason").is_none(), "{ended:?}");
+}
+
+#[test]
+fn the_first_settled_reason_is_the_one_written_when_a_later_settled_differs() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let first = r#"{"v":1,"event":"settled","issue":"1","state":"complete","reason":"manual"}"#;
+    let later = r#"{"v":1,"event":"settled","issue":"1","state":"complete","reason":"merged"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{first}\n{later}\n") })),
+        ..Build::default()
+    }
+    .start("end-first-settle-reason");
+    let ended = run.wait_for_event("child-ended").remove(0);
+    assert_eq!(ended["settleReason"], "manual", "{ended:?}");
+    assert!(run.events_named("pr-merged").is_empty());
+}
+
 #[test]
 fn a_project_name_that_needs_quoting_is_the_project_of_every_event_that_names_it() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;

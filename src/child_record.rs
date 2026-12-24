@@ -100,6 +100,8 @@ pub struct SettledRecord {
     pub pr_url: Option<String>,
     pub record_id: Option<String>,
     pub recover: Option<RecoverOutcome>,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// `child::Exit`.
@@ -241,6 +243,7 @@ impl Record {
                 pr_url: s.pr_url,
                 record_id: s.record_id,
                 recover: s.recover,
+                reason: s.reason,
             }),
             waiting: crossing.waiting,
             pass_logs: crossing.pass_logs,
@@ -277,6 +280,7 @@ impl Crossing {
                 pr_url: s.pr_url.clone(),
                 record_id: s.record_id.clone(),
                 recover: s.recover,
+                reason: s.reason.clone(),
             }),
             pass_logs: released.pass_logs.clone(),
             requests: released.requests,
@@ -682,6 +686,7 @@ mod tests {
                 pr_url: Some("https://example.test/pr/1".into()),
                 record_id: Some("r-2".into()),
                 recover: Some(RecoverOutcome::Parked),
+                reason: Some("merged".into()),
             }),
             pass_logs: vec!["/logs/pass-1.log".into(), "/logs/pass-2.log".into()],
             requests: 2,
@@ -713,6 +718,7 @@ mod tests {
                 pr_url: None,
                 record_id: Some("r-2".into()),
                 recover: Some(RecoverOutcome::Landed),
+                reason: Some("merged".into()),
             }),
             waiting: true,
             pass_logs: vec!["/logs/pass-1.log".into()],
