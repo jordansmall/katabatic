@@ -7426,13 +7426,18 @@ fn root_with_a_project_and_an_event(at: &str) -> PathBuf {
 #[test]
 fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
     let root = root_with_a_project_and_an_event("2026-01-02T03:04:05Z");
-    for (path, part) in [
-        ("/projects", CARD),
-        ("/events", "<section aria-label=\"Events\">"),
+    for (path, part, selector) in [
+        ("/projects", CARD, "'article.project'"),
+        (
+            "/events",
+            "<section aria-label=\"Events\">",
+            "'section[aria-label=\"Events\"]'",
+        ),
     ] {
         let page = root_page_of_root_at(&root, path);
         assert!(page.contains("<script type=\"module\">"), "{path}: {page}");
         assert!(page.contains(part), "{path}: {page}");
+        assert!(page.contains(selector), "{path} script lacks {selector}");
         assert!(
             page.contains("<p aria-label=\"Status age\""),
             "{path}: {page}"
@@ -7471,4 +7476,22 @@ fn the_list_pages_header_age_carries_the_instant_it_is_measured_from() {
 /// The page after its script, which names selectors the markup checks must not mistake for markup.
 fn without_script(page: &str) -> &str {
     page.split_once("</script>").map_or(page, |(_, rest)| rest)
+}
+
+#[test]
+fn the_list_pages_script_leaves_their_links_to_the_browser() {
+    let root = root_with_a_project_and_an_event("2026-01-02T03:04:05Z");
+    let page = root_page_of_root_at(&root, "/projects");
+    let script = page.split_once("<script type=\"module\">").unwrap().1;
+    let click = script.split("addEventListener('click'").nth(1).unwrap();
+    let handler = click.split("\n});").next().unwrap();
+    let guard = "if (location.pathname === '/projects' || location.pathname === '/events') return;";
+    let guarded = handler
+        .find(guard)
+        .unwrap_or_else(|| panic!("click handler lacks `{guard}`: {handler}"));
+    let parsed = handler.find("new URL(").unwrap();
+    assert!(
+        guarded < parsed,
+        "the guard must precede new URL(: {handler}"
+    );
 }
