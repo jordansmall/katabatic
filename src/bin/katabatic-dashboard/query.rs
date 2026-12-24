@@ -116,8 +116,6 @@ impl Theme {
 /// The one side of the theme a look is drawn in, when it has no other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
-    // No look is light only yet; Nord Snow Storm will be.
-    #[expect(dead_code)]
     Light,
     Dark,
 }
@@ -145,11 +143,12 @@ pub enum Look {
     TokyoNightStorm,
     TokyoNightMoon,
     Nord,
+    NordSnowStorm,
 }
 
 impl Look {
     /// Every look, in the order a menu lists them.
-    pub const ALL: [Look; 10] = [
+    pub const ALL: [Look; 11] = [
         Look::Ledger,
         Look::Solarized,
         Look::CatppuccinFrappe,
@@ -160,6 +159,7 @@ impl Look {
         Look::TokyoNightStorm,
         Look::TokyoNightMoon,
         Look::Nord,
+        Look::NordSnowStorm,
     ];
 
     pub fn from_query(query: &Query) -> Self {
@@ -173,6 +173,7 @@ impl Look {
             Some("tokyo-night-storm") => Look::TokyoNightStorm,
             Some("tokyo-night-moon") => Look::TokyoNightMoon,
             Some("nord") => Look::Nord,
+            Some("nord-snow-storm") => Look::NordSnowStorm,
             _ => Look::Ledger,
         }
     }
@@ -190,6 +191,7 @@ impl Look {
             Look::TokyoNightStorm => Some("tokyo-night-storm"),
             Look::TokyoNightMoon => Some("tokyo-night-moon"),
             Look::Nord => Some("nord"),
+            Look::NordSnowStorm => Some("nord-snow-storm"),
         }
     }
 
@@ -197,6 +199,7 @@ impl Look {
     pub fn one_side(self) -> Option<Side> {
         match self {
             Look::Nord => Some(Side::Dark),
+            Look::NordSnowStorm => Some(Side::Light),
             _ => None,
         }
     }
@@ -214,6 +217,7 @@ impl Look {
             Look::TokyoNightStorm => "Tokyo Night Storm",
             Look::TokyoNightMoon => "Tokyo Night Moon",
             Look::Nord => "Nord",
+            Look::NordSnowStorm => "Nord Snow Storm",
         }
     }
 }

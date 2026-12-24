@@ -429,6 +429,24 @@ macro_rules! nord {
     };
 }
 
+// Nord Snow Storm: Nord's Snow Storm shades as the ground, as its documentation suggests for
+// bright designs, with Polar Night text. Frost and Aurora are too pale on #eceff4, so every
+// accent under 3:1 there is darkened in its own hue to 3:1; nord11 already passes. Project 4
+// goes deeper than nord10, which passes, to stay apart from Project 0's darkened nord9. Soft is nord5,
+// which stays visible on the surface; hairline, dash and faint step down from the ground.
+macro_rules! nord_snow_storm {
+    () => {
+        "\
+  --bg: #d8dee9; --surface: #eceff4; --text: #2e3440; --muted: #4c566a; --hairline: #c0c8d6;
+  --faint: #7b88a1; --dash: #a3adc0; --soft: #e5e9f0;
+  --warning: #b2811f; --failure: #bf616a; --success: #719454;
+  --project-0: #668db4; --project-1: #719454; --project-2: #a87ca0; --project-3: #b2811f;
+  --project-4: #44648f; --project-5: #4494ab; --project-6: #c87358; --project-7: #bf616a;
+  --shadow: #2e34401a;
+"
+    };
+}
+
 /// A look's three rules: a light base, dark under the system setting unless light is pinned,
 /// and dark when pinned. Order against the neutral rules does not matter: wherever the light
 /// base only ties a neutral dark rule, the look's own dark rule also matches and outranks both.
@@ -496,6 +514,7 @@ const STYLE: &str = concat!(
     look_rules!("tokyo-night-storm", tokyo_night_day!(), tokyo_night_storm!()),
     look_rules!("tokyo-night-moon", tokyo_night_day!(), tokyo_night_moon!()),
     one_sided_look!("nord", "dark", nord!()),
+    one_sided_look!("nord-snow-storm", "light", nord_snow_storm!()),
     "\
 [data-colour=\"0\"] { --project: var(--project-0); }
 [data-colour=\"1\"] { --project: var(--project-1); }
@@ -1042,6 +1061,7 @@ mod tests {
             ("tokyo night storm", tokyo_night_storm!()),
             ("tokyo night moon", tokyo_night_moon!()),
             ("nord", nord!()),
+            ("nord snow storm", nord_snow_storm!()),
         ];
         for (name, values) in variants {
             for token in TOKENS {
@@ -1090,7 +1110,10 @@ mod tests {
     #[test]
     fn a_one_sided_look_has_one_rule_holding_its_side_and_scheme() {
         // Written apart from the macro so a swapped side fails.
-        let looks = [("nord", "dark", "#3b4252")];
+        let looks = [
+            ("nord", "dark", "#3b4252"),
+            ("nord-snow-storm", "light", "#eceff4"),
+        ];
         for (look, scheme, surface) in looks {
             let selector = format!(":root[data-look=\"{look}\"] {{");
             assert_eq!(STYLE.matches(&selector).count(), 1, "{look}");
@@ -1146,6 +1169,9 @@ mod tests {
         let nord = [
             "#81a1c1", "#a3be8c", "#b48ead", "#ebcb8b", "#5e81ac", "#88c0d0", "#d08770", "#bf616a",
         ];
+        let nord_snow_storm = [
+            "#668db4", "#719454", "#a87ca0", "#b2811f", "#44648f", "#4494ab", "#c87358", "#bf616a",
+        ];
         let palette_of = |values: &str| {
             (0..8)
                 .map(|n| {
@@ -1172,9 +1198,10 @@ mod tests {
         }
         assert_eq!(palette_of(tokyo_night_moon!()), tokyo_moon);
         assert_eq!(palette_of(nord!()), nord);
+        assert_eq!(palette_of(nord_snow_storm!()), nord_snow_storm);
         assert_eq!(
             STYLE.matches("--project-0:").count(),
-            28,
+            29,
             "a palette outside the looks"
         );
     }
