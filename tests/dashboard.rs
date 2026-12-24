@@ -4975,6 +4975,11 @@ fn an_open_key_opens_a_running_child_inside_its_card_in_place_of_its_peek() {
         logs > card.find("</a>").unwrap(),
         "tabs sit outside the card link: {card}"
     );
+    // The inlined ledger.js follows the log by this selector, so the markup it names must render.
+    assert!(
+        page.contains("section[aria-label=\"Open Child\"] pre[data-log]"),
+        "{page}"
+    );
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     assert!(section.contains("<pre data-log"), "{section}");
     assert_eq!(
