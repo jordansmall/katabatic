@@ -4092,22 +4092,42 @@ and files ending in `.md` outside `nix/`, `src/`, `tests/`, `examples/` and
 `.github/`, still gets a `flake-check` run, which passes without running
 `nix flake check`. Other extensions, such as `.markdown`, run the full
 check. The job cannot be path-filtered away, because the merge
-gate would then wait for a required check that never reports. Any other
-change, and every push to `main`, runs the full check.
-The base branch's copy of `.github/ci/docs-only` decides which case applies,
-and `ci-docs-only` pins its rule.
+gate would then wait for a required check that never reports.
 
-The job runs `nix flake check` on x86_64-linux, which builds the checks, and
-then evaluates, without building, the packages, apps, dev shells and formatter
-of aarch64-linux and aarch64-darwin with `nix/eval-other-systems.nix`. A change
-that stops any of those from evaluating fails the pull request, though only
-x86_64-linux is built. The aarch64-linux checks are not evaluated, so a check
-broken only on aarch64-linux does not fail the job; the checks are defined only
-on Linux, and the darwin rules of the Configuration have their own checks on
-x86_64-linux. The Home Manager module and the Configuration library are not
-per-system, so the x86_64-linux checks exercise them. As with `nix flake
-check`, the contents of `legacyPackages` are not evaluated. The same
-evaluation runs locally from the repository root and needs no prior build:
+A pull request that changes only the program, meaning files under `src/`
+other than Nix files (which run the full check), Rust tests (`.rs`) under
+`tests/` but not under `tests/fixtures/`, and documentation, builds only
+the `program-checks` group
+(`nix build .#checks.x86_64-linux.program-checks`), which skips
+`nix flake check` and the evaluation of the other systems. The fixtures run
+the full check, because two checks compare them with the builder's output.
+The group, defined at the end of `nix/checks/default.nix`, holds
+`configuration-builds`,
+`result-holds-the-program`, `result-holds-the-dashboard`,
+`result-applies-and-reports-like-the-program`,
+`program-refuses-an-unreadable-description` and `launcher-base-vars-in-step`;
+building any of them builds the package, which catches a crate that builds
+under cargo but not under Nix. A new check that runs the build's program or
+Dashboard, or reads the crate's sources, belongs in that group.
+
+Any other change runs the full check: a Nix file, `flake.lock`, `Cargo.toml`,
+`Cargo.lock`, the test fixtures, the examples, and `.github/`, classifiers
+included. So does every push to `main`. The base branch's copies of
+`.github/ci/docs-only` and `.github/ci/program-only` decide which case
+applies, and `ci-docs-only` and `ci-program-only` pin their rules.
+
+In the full case the job runs `nix flake check` on x86_64-linux, which builds
+the checks, and then evaluates, without building, the packages, apps, dev
+shells and formatter of aarch64-linux and aarch64-darwin with
+`nix/eval-other-systems.nix`. A change that stops any of those from evaluating
+fails the pull request, though only x86_64-linux is built. The aarch64-linux
+checks are not evaluated, so a check broken only on aarch64-linux does not fail
+the job; the checks are defined only on Linux, and the darwin rules of the
+Configuration have their own checks on x86_64-linux. The Home Manager module and
+the Configuration library are not per-system, so the x86_64-linux checks
+exercise them. As with `nix flake check`, the contents of `legacyPackages` are
+not evaluated. The same evaluation runs locally from the repository root and
+needs no prior build:
 
 ```sh
 nix eval --json --impure --expr 'import ./nix/eval-other-systems.nix (builtins.getFlake (toString ./.))' > /dev/null
