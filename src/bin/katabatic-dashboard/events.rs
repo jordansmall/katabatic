@@ -313,6 +313,15 @@ fn children_of(events: Vec<Fields>) -> Vec<Child> {
             child.outcome = event.get("outcome").map(plain);
             child.recover = event.get("recover").map(plain);
             child.reason = event.get("reason").map(plain);
+            // Rows written before `nothing-claimed` existed called this ending `failed`.
+            if child.reason.as_deref() == Some("failed")
+                && child.issue.is_none()
+                && event
+                    .get("code")
+                    .is_some_and(|code| code.as_u64() == Some(0))
+            {
+                child.reason = Some("nothing-claimed".into());
+            }
             child.note = event.get("note").map(plain);
             child.why = event.get("why").map(plain);
             child.settle_reason = event.get("settleReason").map(plain);
@@ -1504,6 +1513,40 @@ mod tests {
         assert_eq!(children[0].kind.as_deref(), Some("recover"));
         assert_eq!(children[0].recover.as_deref(), Some("true"));
         assert_eq!(children[0].reason.as_deref(), Some("out of budget"));
+    }
+
+    #[test]
+    fn an_old_clean_exit_with_no_issue_reads_as_nothing_claimed() {
+        let root = state_root_with(
+            "legacy-nothing-claimed",
+            &[(
+                "2026-06-01",
+                &[
+                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-ended","project":"a","child":1,"code":0,"reason":"failed"}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:02:00Z","event":"child-started","project":"a","child":2}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:03:00Z","event":"child-ended","project":"a","child":2,"issue":5,"code":0,"reason":"failed"}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:04:00Z","event":"child-started","project":"a","child":3}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:04:30Z","event":"child-claimed","project":"a","child":3,"issue":6}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:05:00Z","event":"child-ended","project":"a","child":3,"code":0,"reason":"failed"}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:06:00Z","event":"child-started","project":"a","child":4}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:07:00Z","event":"child-ended","project":"a","child":4,"code":1,"reason":"failed"}"#,
+                ],
+            )],
+        );
+        let children = children(&root);
+        let _ = fs::remove_dir_all(&root);
+
+        let reasons: Vec<_> = children.iter().map(|c| c.reason.as_deref()).collect();
+        assert_eq!(
+            reasons,
+            vec![
+                Some("nothing-claimed"),
+                Some("failed"),
+                Some("failed"),
+                Some("failed")
+            ]
+        );
     }
 
     #[test]

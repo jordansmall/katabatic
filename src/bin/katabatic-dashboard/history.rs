@@ -387,7 +387,10 @@ pub(crate) fn tone(child: &events::Child) -> Tone {
 pub(crate) fn tone_of(outcome: Option<&str>, recover: Option<&str>, reason: Option<&str>) -> Tone {
     if outcome == Some("complete") || recover == Some("landed") {
         Tone::Success
-    } else if matches!(reason, Some("nothing-to-do" | "none-dispatchable")) {
+    } else if matches!(
+        reason,
+        Some("nothing-to-do" | "none-dispatchable" | "nothing-claimed")
+    ) {
         Tone::Neutral
     } else {
         Tone::Failure
@@ -495,6 +498,10 @@ mod tests {
         assert_eq!(tone(with(None, None, Some("nothing-to-do"))), Tone::Neutral);
         assert_eq!(
             tone(with(None, None, Some("none-dispatchable"))),
+            Tone::Neutral
+        );
+        assert_eq!(
+            tone(with(None, None, Some("nothing-claimed"))),
             Tone::Neutral
         );
         assert_eq!(tone(with(Some("failed"), None, None)), Tone::Failure);
@@ -747,5 +754,19 @@ mod tests {
         assert!(!filter.keeps(&child("alpha", "complete")));
         assert!(!filter.keeps(&child("beta", "failed")));
         assert!(Filter::default().keeps(&child("beta", "complete")));
+    }
+
+    #[test]
+    fn failures_only_drops_a_child_that_claimed_nothing() {
+        let child = events::Child {
+            reason: Some("nothing-claimed".into()),
+            ..events::Child::default()
+        };
+        let failed = Filter {
+            project: None,
+            failed: true,
+        };
+        assert!(!failed.keeps(&child));
+        assert!(Filter::default().keeps(&child));
     }
 }
