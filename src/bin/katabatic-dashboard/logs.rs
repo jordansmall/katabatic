@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::events;
 use crate::http::Response;
+use crate::readable;
 
 const PREFIX: &str = "/log";
 
@@ -70,7 +71,15 @@ fn parse_range(value: &str) -> Option<ByteRange> {
 /// The request is compared as received against the encoded form of each named path. It is
 /// never decoded, joined or normalised: any such step could turn a request into a path no
 /// event named.
-pub fn serve(state_root: &Path, request: &str, range: Option<&str>) -> Option<Response> {
+///
+/// `readable` asks for the rows of a satisfiable range instead of its bytes; it changes nothing
+/// without a range this understands, and never which log is served.
+pub fn serve(
+    state_root: &Path,
+    request: &str,
+    range: Option<&str>,
+    readable: bool,
+) -> Option<Response> {
     if !request.starts_with(PREFIX) {
         return None;
     }
@@ -107,6 +116,21 @@ pub fn serve(state_root: &Path, request: &str, range: Option<&str>) -> Option<Re
     file.seek(SeekFrom::Start(start)).ok()?;
     // Bounded by the length the Content-Range reports, in case the log grows meanwhile.
     file.take(length - start).read_to_end(&mut body).ok()?;
+    if readable {
+        // The rows end at the last whole line, so the next request starts on a line boundary.
+        // With no newline in the range there are no rows; the whole range is reported.
+        let end = body
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(length - 1, |last| start + last as u64);
+        let text = String::from_utf8_lossy(&body);
+        return Some(Response {
+            status: 206,
+            content_type: "text/html; charset=utf-8",
+            content_range: Some(format!("bytes {start}-{end}/{length}")),
+            body: readable::items(&readable::all_rows(&text)).into_bytes(),
+        });
+    }
     Some(Response {
         status: 206,
         content_type,

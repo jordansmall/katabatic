@@ -508,12 +508,7 @@ pub(crate) fn open_logs(
                     }
                     match rows.filter(|_| !raw) {
                         Some(rows) => {
-                            let items: String = rows
-                                .iter()
-                                .map(|row| {
-                                    format!("<li data-kind=\"{}\">{}</li>\n", row.kind, escape(&row.text))
-                                })
-                                .collect();
+                            let items = readable::items(&rows);
                             format!(
                                 "<ol aria-label=\"Readable log\" data-readable=\"{}\">\n{items}</ol>",
                                 escape(&logs::url(path))

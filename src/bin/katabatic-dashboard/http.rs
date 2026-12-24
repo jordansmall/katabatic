@@ -100,7 +100,7 @@ fn refuse(mut stream: TcpStream) {
 
 fn handle(mut stream: TcpStream, state_root: &Path) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    let Some((line, range)) = request_head(&mut stream) else {
+    let Some((line, range, readable)) = request_head(&mut stream) else {
         return;
     };
     let mut parts = line.split_whitespace();
@@ -109,7 +109,7 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
     let target = target.split('#').next().unwrap_or("");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let response = if method == "GET" || head_only {
-        pages::route(state_root, path, query, range.as_deref())
+        pages::route(state_root, path, query, range.as_deref(), readable)
     } else {
         pages::method_not_allowed(state_root, path, query)
     };
@@ -128,7 +128,8 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
         ""
     };
     let content_range = match &response.content_range {
-        Some(value) => format!("Content-Range: {value}\r\n"),
+        // The same URL and Range answer rows or bytes by `Log-View`, so a cache must key on it.
+        Some(value) => format!("Content-Range: {value}\r\nVary: Log-View\r\n"),
         None => String::new(),
     };
     let mut out = format!(
@@ -144,9 +145,10 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
     let _ = stream.write_all(&out);
 }
 
-/// The request line and the value of any `Range` header, once the whole head has arrived;
-/// `None` for a head that is too large, never finishes, or has a request line that is not text.
-fn request_head(stream: &mut TcpStream) -> Option<(String, Option<String>)> {
+/// The request line, the value of any `Range` header and whether a `Log-View: readable` header
+/// came, once the whole head has arrived; `None` for a head that is too large, never finishes,
+/// or has a request line that is not text.
+fn request_head(stream: &mut TcpStream) -> Option<(String, Option<String>, bool)> {
     let deadline = Instant::now() + HEAD_DEADLINE;
     let mut head = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -171,7 +173,8 @@ fn request_head(stream: &mut TcpStream) -> Option<(String, Option<String>)> {
     let blank = (end..head.len())
         .find(|&i| head[i..].starts_with(b"\r\n\r\n") || head[i..].starts_with(b"\n\n"))
         .unwrap_or(head.len());
-    Some((line, range_header(&head[end..blank])))
+    let headers = &head[end..blank];
+    Some((line, range_header(headers), log_view_readable(headers)))
 }
 
 /// The value of the first `Range` header; other headers may hold any bytes, so they are read
@@ -183,6 +186,16 @@ fn range_header(headers: &[u8]) -> Option<String> {
         name.trim()
             .eq_ignore_ascii_case("range")
             .then(|| value.trim().to_string())
+    })
+}
+
+/// Whether any `Log-View` header asks for the readable form.
+fn log_view_readable(headers: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(headers);
+    text.split('\n').any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("log-view") && value.trim() == "readable"
+        })
     })
 }
 
