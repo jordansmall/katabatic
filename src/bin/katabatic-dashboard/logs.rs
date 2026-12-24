@@ -99,17 +99,20 @@ pub fn serve(
             body,
         });
     };
-    let start = match range {
-        ByteRange::From(start) => start,
-        ByteRange::Suffix(n) => length.saturating_sub(n),
+    let (mut start, suffix) = match range {
+        ByteRange::From(start) => (start, false),
+        ByteRange::Suffix(n) => (length.saturating_sub(n), true),
     };
-    if start >= length {
-        return Some(Response {
+    let unsatisfiable = || {
+        Some(Response {
             status: 416,
             content_type,
             content_range: Some(format!("bytes */{length}")),
             body: Vec::new(),
-        });
+        })
+    };
+    if start >= length {
+        return unsatisfiable();
     }
     let mut body = Vec::new();
     let mut file = &file;
@@ -117,13 +120,21 @@ pub fn serve(
     // Bounded by the length the Content-Range reports, in case the log grows meanwhile.
     file.take(length - start).read_to_end(&mut body).ok()?;
     if readable {
+        if suffix && start > 0 {
+            // A suffix cut mid-file starts inside a line, as the server's own tail does.
+            let Some(first) = body.iter().position(|&byte| byte == b'\n') else {
+                return unsatisfiable();
+            };
+            body.drain(..=first);
+            start += first as u64 + 1;
+        }
         // The rows end at the last whole line, so the next request starts on a line boundary.
-        // With no newline in the range there are no rows; the whole range is reported.
-        let end = body
-            .iter()
-            .rposition(|&byte| byte == b'\n')
-            .map_or(length - 1, |last| start + last as u64);
-        let text = String::from_utf8_lossy(&body);
+        // No whole line yet is a deliberate 416: an empty 206 could state no Content-Range.
+        let Some(last) = body.iter().rposition(|&byte| byte == b'\n') else {
+            return unsatisfiable();
+        };
+        let end = start + last as u64;
+        let text = String::from_utf8_lossy(&body[..=last]);
         return Some(Response {
             status: 206,
             content_type: "text/html; charset=utf-8",
