@@ -3366,10 +3366,7 @@ fn a_card_says_how_long_ago_its_child_started() {
     );
     assert_eq!(
         pill_texts(&page, "Running"),
-        [
-            "demo #10 work busy started 2 hours ago",
-            "demo #20 work busy started just now"
-        ]
+        ["demo #10 work busy 2h 1m", "demo #20 work busy 0s"]
     );
 }
 
@@ -3392,10 +3389,7 @@ fn a_live_child_with_no_events_falls_back_to_the_start_its_status_record_gives()
     let page = root_page_of(&document);
     assert_eq!(
         pill_texts(&page, "Running"),
-        [
-            "demo #20 work busy started 3 hours ago",
-            "demo #10 work busy started 10 minutes ago"
-        ]
+        ["demo #20 work busy 3h 0m", "demo #10 work busy 10m"]
     );
 }
 
@@ -3427,8 +3421,8 @@ fn a_leftover_is_matched_to_its_events_child_by_project_and_id_not_by_slot() {
     assert_eq!(
         pill_texts(&page, "Running"),
         [
-            "demo #17 busy started 5 hours ago",
-            "demo #99 work busy started 1 hour ago",
+            "demo #17 busy 5h 0m",
+            "demo #99 work busy 1h 0m",
             "demo #5 busy"
         ]
     );
@@ -3463,19 +3457,51 @@ fn running_with_child_log(log: Option<&[u8]>) -> String {
 }
 
 #[test]
+fn a_running_card_is_one_link_around_its_line_and_its_peek() {
+    let page = page_with_child_log(Some(b"one\ntwo\n"));
+    let cards: Vec<_> = section_html(&page, "Running")
+        .split("<li")
+        .skip(1)
+        .collect();
+    assert_eq!(cards.len(), 1, "{page}");
+    let card = cards[0];
+    let at = card.find("<a href=\"").unwrap_or_else(|| panic!("{card}"));
+    let line = card.find("<span class=\"run-line\">").unwrap();
+    let peek = card.find("<pre class=\"peek\">").unwrap();
+    let close = card.find("</a>").unwrap();
+    assert!(at < line && line < peek && peek < close, "{card}");
+    assert_eq!(card.matches("<a ").count(), 1, "{card}");
+    assert!(card.contains("<span class=\"chip\">busy</span>"), "{card}");
+    assert!(card.contains("<span class=\"since\">10m</span>"), "{card}");
+}
+
+#[test]
+fn an_unmatched_running_card_has_the_same_line_without_a_link() {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([]),
+    );
+    let page = root_page_of(&document);
+    let running = section_html(&page, "Running");
+    assert!(!running.contains("<a "), "{running}");
+    assert!(running.contains("<span class=\"run-line\">"), "{running}");
+}
+
+#[test]
 fn a_card_peeks_at_the_last_three_lines_of_its_child_log() {
     let running = running_with_child_log(Some(b"one\ntwo\nthree\nfour\nfive\n"));
-    assert_eq!(
-        running,
-        "demo #10 work busy started 10 minutes ago three four five"
-    );
+    assert_eq!(running, "demo #10 work busy 10m three four five");
 }
 
 #[test]
 fn a_peek_shows_markup_in_a_log_line_as_text() {
     let running = running_with_child_log(Some(b"<b>bold</b> & \"quoted\"\n"));
     assert!(
-        running.ends_with("ago <b>bold</b> & \"quoted\""),
+        running.ends_with("10m <b>bold</b> & \"quoted\""),
         "{running}"
     );
 }
@@ -3486,10 +3512,7 @@ fn a_peek_reads_only_the_last_four_kib_and_drops_the_partial_line_it_starts_in()
     log.extend(std::iter::repeat_n(b'x', 5_000));
     log.extend_from_slice(b"\ntail one\n");
     let running = running_with_child_log(Some(&log));
-    assert_eq!(
-        running,
-        "demo #10 work busy started 10 minutes ago tail one"
-    );
+    assert_eq!(running, "demo #10 work busy 10m tail one");
 }
 
 #[test]
@@ -3497,7 +3520,7 @@ fn a_peek_is_dropped_when_the_last_four_kib_hold_no_line_break() {
     let mut log = b"first\n".to_vec();
     log.extend(std::iter::repeat_n(b'x', 5_000));
     let running = running_with_child_log(Some(&log));
-    assert_eq!(running, "demo #10 work busy started 10 minutes ago");
+    assert_eq!(running, "demo #10 work busy 10m");
 }
 
 #[test]
@@ -3513,10 +3536,7 @@ fn a_child_with_no_child_log_has_no_peek() {
     let mut started = child_started(&rfc3339_ago(600), "demo", 1, 0);
     started.as_object_mut().unwrap().remove("childLog");
     let page = root_page_with_events(&document, &[started]);
-    assert_eq!(
-        section_text(&page, "Running"),
-        "demo #10 work busy started 10 minutes ago"
-    );
+    assert_eq!(section_text(&page, "Running"), "demo #10 work busy 10m");
     assert!(!page.contains("<pre"), "{page}");
 }
 
@@ -3524,7 +3544,7 @@ fn a_child_with_no_child_log_has_no_peek() {
 fn a_missing_or_empty_child_log_has_no_peek() {
     for log in [None, Some(&b""[..])] {
         let running = running_with_child_log(log);
-        assert_eq!(running, "demo #10 work busy started 10 minutes ago");
+        assert_eq!(running, "demo #10 work busy 10m");
     }
 }
 
@@ -3539,10 +3559,7 @@ fn a_blank_child_log_has_no_peek() {
 #[test]
 fn a_child_log_that_is_a_directory_has_no_peek() {
     let page = page_with_child_log_at(&scratch("peek-dir"));
-    assert_eq!(
-        section_text(&page, "Running"),
-        "demo #10 work busy started 10 minutes ago"
-    );
+    assert_eq!(section_text(&page, "Running"), "demo #10 work busy 10m");
     assert!(!page.contains("class=\"peek\""), "{page}");
 }
 
@@ -3561,10 +3578,7 @@ fn a_leftover_card_peeks_at_its_events_childs_log() {
     let mut started = child_started(&rfc3339_ago(600), "demo", 3, 5);
     started["childLog"] = path.to_str().unwrap().into();
     let page = root_page_with_events(&document, &[started]);
-    assert_eq!(
-        section_text(&page, "Running"),
-        "demo #17 busy started 10 minutes ago one two"
-    );
+    assert_eq!(section_text(&page, "Running"), "demo #17 busy 10m one two");
 }
 
 /// A State root whose Events files hold `lines`, each in the day file of its `at`.
@@ -4756,10 +4770,7 @@ fn a_busy_slot_card_and_its_running_card_link_to_open_that_child() {
     assert_eq!(hrefs(&page, "Slots"), std::slice::from_ref(&link), "{page}");
     assert_eq!(hrefs(&page, "Running"), [link], "{page}");
     assert_eq!(pill_texts(&page, "Slots"), ["demo #42 · work"]);
-    assert_eq!(
-        pill_texts(&page, "Running"),
-        ["demo #42 work busy started 10 minutes ago"]
-    );
+    assert_eq!(pill_texts(&page, "Running"), ["demo #42 work busy 10m"]);
 }
 
 #[test]
