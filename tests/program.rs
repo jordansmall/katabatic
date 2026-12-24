@@ -1183,6 +1183,87 @@ fn a_projects_cap_holds_its_running_children_below_it_while_the_other_project_fi
     assert_eq!(count(&demo, "start dispatch"), 1, "{demo:?}");
     assert_eq!(count(&other, "start dispatch"), 2, "{other:?}");
 }
+
+#[test]
+fn a_project_of_weight_two_gets_twice_the_starts_of_a_project_of_weight_one_as_slots_come_free() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    // A Child that ends without settling is a failure, which would back its Project off.
+    let held = |until: &str| {
+        json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": format!("@ROOT@/{until}"),
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })
+    };
+    let run = Build {
+        pool: 6,
+        work_demand: 8,
+        // The first six Children end together on `release`; the ones after them are held for good,
+        // so the Slots that come free are filled once and the split stays readable.
+        dispatch_runs: Some(json!([
+            held("release"),
+            held("release"),
+            held("release"),
+            held("release"),
+            held("release"),
+            held("release"),
+            held("never"),
+        ])),
+        second_project: Some("other"),
+        second_work_demand: 8,
+        // Demo fills the Pool before the other Project has any Demand, so the Slots that come
+        // free are the first it can take.
+        second_probe_gated: true,
+        second_dispatch: Some(held("never")),
+        declared: vec![("demo", "weight", json!(2)), ("other", "weight", json!(1))],
+        ..Build::default()
+    }
+    .start("weight");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&run.log(), "start dispatch") < 6 {
+        assert!(
+            Instant::now() < deadline,
+            "demo did not fill the Pool: {:?}",
+            run.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(run.root.join("other-gate"), "").unwrap();
+    // Probes run one at a time, so a second `start demand` means the gated first one was answered.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while count(&run.log_of("other-log"), "start demand") < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the other Project's Demand was not read: {:?}",
+            run.log_of("other-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    run.release();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while count(&run.log(), "start dispatch") + count(&run.log_of("other-log"), "start dispatch")
+        < 12
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the freed Slots were not refilled: {:?} {:?}",
+            run.log(),
+            run.log_of("other-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(2500));
+    let demo = run.log();
+    let other = run.log_of("other-log");
+    // Six held Slots freed at once: Weights 2 and 1 give demo four of them and the other two,
+    // where equal Weights would give three each.
+    assert_eq!(count(&demo, "start dispatch"), 10, "{demo:?}");
+    assert_eq!(count(&other, "start dispatch"), 2, "{other:?}");
+}
+
 #[test]
 fn research_demand_has_a_research_child_started_before_any_work_child() {
     let mut run = Build {
