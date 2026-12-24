@@ -4453,17 +4453,57 @@ fn open_child_with_log(log: &[u8], query: &str) -> String {
     page_with_events(&document, &[started], &format!("/?open=demo/1/{at}{query}"))
 }
 
+/// The escaped text inside the open log's `<pre data-log="...">`, if the section has one.
+fn open_log_text(section: &str) -> Option<&str> {
+    let rest = section.split("<pre data-log=\"").nth(1)?;
+    let (_, rest) = rest.split_once("\">")?;
+    rest.split("</pre>").next()
+}
+
+#[test]
+fn the_open_log_names_the_log_url_a_script_can_follow_by_byte_range() {
+    let at = "2026-01-02T03:00:00Z";
+    let root = scratch("open-child-follow");
+    let log = root.join("child.log");
+    fs::write(&log, "0123456789\n").unwrap();
+    let mut started = child_started(at, "demo", 1, 0);
+    started["childLog"] = log.to_str().unwrap().into();
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    fs::write(root.join("status.json"), document.to_string()).unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    fs::write(
+        root.join("events").join("2026-01-02.jsonl"),
+        format!("{started}\n"),
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = body_of(&dashboard.get(&format!("/?open=demo/1/{at}"))).to_string();
+    let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
+    let url = section
+        .split("<pre data-log=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_else(|| panic!("{section}"));
+    assert!(url.starts_with("/log"), "{url}");
+    let response = dashboard.request(&format!(
+        "GET {url} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=-4\r\nConnection: close\r\n\r\n"
+    ));
+    assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+    assert_eq!(body_of(&response), "789\n");
+}
+
 #[test]
 fn the_open_tab_shows_the_last_64_kib_of_its_log_escaped_from_a_whole_line() {
     let mut log: String = (0..7000).map(|i| format!("line {i:05}\n")).collect();
     log.push_str("tail <b> & more\n");
     let page = open_child_with_log(log.as_bytes(), "");
     let section = open_child_section(&page).unwrap();
-    let body = section
-        .split("<pre>")
-        .nth(1)
-        .and_then(|rest| rest.split("</pre>").next())
-        .unwrap_or_else(|| panic!("{section}"));
+    let body = open_log_text(section).unwrap_or_else(|| panic!("{section}"));
     let lines: Vec<&str> = body.lines().collect();
     assert_eq!(lines.last(), Some(&"tail &lt;b&gt; &amp; more"), "{body}");
     assert!(lines.len() > 5000 && lines.len() < 6000, "{}", lines.len());
@@ -4502,8 +4542,9 @@ fn a_pass_log_tab_shows_its_own_log_on_disk_escaped() {
     );
     let page = page_with_events(&document, &events, &format!("/?open=demo/1/{at}&tab=2"));
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
-    assert!(
-        section.contains("<pre>second &lt;pass&gt; text\n</pre>"),
+    assert_eq!(
+        open_log_text(section),
+        Some("second &lt;pass&gt; text\n"),
         "{section}"
     );
     assert!(!section.contains("first pass"), "{section}");
@@ -4535,11 +4576,7 @@ fn a_log_longer_than_the_window_with_no_line_break_shows_the_whole_window() {
     let log = format!("{}END <tail>", "x".repeat(70 * 1024));
     let page = open_child_with_log(log.as_bytes(), "");
     let section = open_child_section(&page).unwrap();
-    let body = section
-        .split("<pre>")
-        .nth(1)
-        .and_then(|rest| rest.split("</pre>").next())
-        .unwrap_or_else(|| panic!("{section}"));
+    let body = open_log_text(section).unwrap_or_else(|| panic!("{section}"));
     assert!(body.ends_with("xxxEND &lt;tail&gt;"), "{section}");
     assert!(body.len() > 60 * 1024, "{}", body.len());
 }
@@ -4740,14 +4777,15 @@ fn opening_a_finished_child_shows_its_tabs_and_the_selected_log() {
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     assert_eq!(current_tabs(section), ["Child log"], "{section}");
     assert!(section.contains("Pass log 1"), "{section}");
-    assert!(
-        section.contains("<pre>child &lt;text&gt;\n</pre>"),
+    assert_eq!(
+        open_log_text(section),
+        Some("child &lt;text&gt;\n"),
         "{section}"
     );
     let page = page_with_events(&document, &events, &format!("/?open=demo/1/{at}&tab=1"));
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     assert_eq!(current_tabs(section), ["Pass log 1"], "{section}");
-    assert!(section.contains("<pre>pass text\n</pre>"), "{section}");
+    assert_eq!(open_log_text(section), Some("pass text\n"), "{section}");
 }
 
 #[test]
