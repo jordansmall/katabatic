@@ -78,6 +78,7 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
     let removal_days = status
         .as_deref()
         .and_then(|status| status.katabatic.removal_days());
+    let now = SystemTime::now();
     let body = events::render_child(
         state_root,
         project,
@@ -85,11 +86,12 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
         started,
         removal_days,
         query,
-        SystemTime::now(),
+        now,
     )?;
+    let under_nav = header(path, query, status.as_deref(), now);
     Some(Response::html(
         200,
-        page_with(status.as_deref(), path, query, "Child", None, &body),
+        layout("Child", query, None, "", LEDGER_SCRIPT, &under_nav, &body),
     ))
 }
 
