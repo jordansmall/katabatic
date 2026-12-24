@@ -747,7 +747,7 @@ section[aria-label=\"History\"] > ul > li.open { padding: 0; background: var(--s
   box-shadow: 0 0 0 1px var(--hairline); }
 section[aria-label=\"History\"] li > div { position: relative; display: grid; align-items: center;
   grid-template-columns: 3.4rem 8.5rem 1fr 7.5rem 8.5rem 1.6rem; column-gap: 0.75rem;
-  padding: 0.5rem 1rem; }
+  padding: 0.5rem 1rem; font-size: 0.9rem; }
 section[aria-label=\"History\"] > ul > li:not(.open) > div:hover { background: var(--surface); }
 section[aria-label=\"History\"] li > div > * { min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
@@ -755,10 +755,9 @@ section[aria-label=\"History\"] li > div > a[data-open] { color: inherit; text-d
 section[aria-label=\"History\"] li > div > a[data-open]::after { content: ''; position: absolute; inset: 0; }
 section[aria-label=\"History\"] time { position: relative; z-index: 1; justify-self: start;
   color: var(--faint); font-variant-numeric: tabular-nums; }
-section[aria-label=\"History\"] [data-outcome] { font-size: 0.875rem; }
 section[aria-label=\"History\"] [data-run] { display: flex; align-items: center; gap: 0.5rem; }
 section[aria-label=\"History\"] [data-track] { flex: 1; min-width: 0; }
-section[aria-label=\"History\"] [data-run] > span:last-child { color: var(--muted); font-size: 0.875rem;
+section[aria-label=\"History\"] [data-run] > span:last-child { color: var(--muted);
   font-variant-numeric: tabular-nums; }
 section[aria-label=\"History\"] [data-bar] { display: block; height: 4px;
   border-radius: 2px;
@@ -1385,6 +1384,62 @@ mod tests {
         let rule = STYLE[start..].split('}').next().unwrap();
         assert!(rule.contains("z-index: 1"), "{rule}");
         assert!(rule.contains("position: relative"), "{rule}");
+    }
+
+    const HISTORY: &str = "section[aria-label=\"History\"]";
+
+    fn history_rule(selector: &str) -> &'static str {
+        let head = format!("{HISTORY} {selector} {{");
+        let start = STYLE.find(&head).unwrap_or_else(|| panic!("{head}"));
+        STYLE[start..].split('}').next().unwrap()
+    }
+
+    fn rem_font_size(rule: &str) -> f32 {
+        let value = rule
+            .split("font-size:")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no font-size in {rule}"));
+        let value = value.split(';').next().unwrap().trim();
+        value
+            .strip_suffix("rem")
+            .unwrap_or_else(|| panic!("not rem: {value}"))
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn history_rows_share_one_font_size_below_the_body() {
+        // The body is 16px, i.e. 1rem.
+        assert!(rem_font_size(history_rule("li > div")) < 1.0);
+
+        // The pull request link stays small.
+        assert!(
+            rem_font_size(history_rule("li > div > a[data-pr]"))
+                < rem_font_size(history_rule("li > div"))
+        );
+
+        // Columns inherit the row size, so only the PR link may set its own.
+        let overriding: Vec<&str> = STYLE
+            .split('}')
+            .filter_map(|rule| rule.split_once('{'))
+            .filter(|(_, body)| body.contains("font-size") || body.contains("font:"))
+            .flat_map(|(selectors, _)| selectors.split(','))
+            .map(str::trim)
+            .filter(|selector| selector.contains(HISTORY) && !selector.contains("::before"))
+            .filter(|selector| {
+                let selector = selector.strip_prefix(HISTORY).unwrap_or(selector).trim();
+                !matches!(
+                    selector,
+                    "li > div" | "li > div > a[data-pr]" | "h3" | "> p:first-of-type"
+                )
+            })
+            .collect();
+        assert!(overriding.is_empty(), "{overriding:?}");
+    }
+
+    #[test]
+    fn history_day_headings_are_smaller_than_rows() {
+        assert!(rem_font_size(history_rule("h3")) < rem_font_size(history_rule("li > div")));
     }
 
     #[test]
