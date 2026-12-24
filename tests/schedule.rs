@@ -1494,7 +1494,7 @@ fn a_project_with_no_kind_to_start_now_passes_the_slot_on_though_its_share_is_lo
         secs(1),
         Demand {
             recover: 0,
-            research: 3,
+            research: 1,
             work: 0,
         },
     ));
@@ -2047,7 +2047,7 @@ fn a_project_whose_readings_report_no_recover_demand_never_has_a_recover_child_s
 }
 
 #[test]
-fn while_a_research_child_runs_further_starts_are_work_whatever_research_remains() {
+fn research_starts_first_then_work_then_research_again_while_research_remains() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_of(
@@ -2063,13 +2063,13 @@ fn while_a_research_child_runs_further_starts_are_work_whatever_research_remains
 
     assert_eq!(
         kinds(&actions),
-        vec![Kind::Research, Kind::Work, Kind::Work]
+        vec![Kind::Research, Kind::Work, Kind::Work, Kind::Research]
     );
 }
 
 #[test]
 fn when_the_research_child_exits_and_research_demand_remains_the_next_start_is_research() {
-    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = core.handle(reading_of(
         "alpha",
         secs(1),
@@ -2091,7 +2091,7 @@ fn when_the_research_child_exits_and_research_demand_remains_the_next_start_is_r
 }
 
 #[test]
-fn a_project_with_only_research_demand_never_has_two_research_children_running() {
+fn a_project_with_only_research_demand_runs_three_research_children_once_each_has_claimed() {
     let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_of(
@@ -2114,9 +2114,12 @@ fn a_project_with_only_research_demand_never_has_two_research_children_running()
         },
     ));
 
-    assert_eq!(kinds(&actions), vec![Kind::Research]);
+    assert_eq!(
+        kinds(&actions),
+        vec![Kind::Research, Kind::Research, Kind::Research]
+    );
     assert_eq!(kinds(&later), vec![]);
-    assert_eq!(core.status("alpha").unwrap().running, 1);
+    assert_eq!(core.status("alpha").unwrap().running, 3);
 }
 
 #[test]
@@ -2182,7 +2185,7 @@ fn a_project_whose_research_is_running_passes_a_freed_slot_to_the_next_project()
         secs(1),
         Demand {
             recover: 0,
-            research: 3,
+            research: 1,
             work: 0,
         },
     ));
@@ -6443,7 +6446,7 @@ fn a_project_with_handed_children_is_behind_an_equal_project_with_none_when_a_sl
 }
 
 #[test]
-fn a_handed_research_child_prevents_a_second_research_child_for_its_project() {
+fn a_handed_research_child_puts_work_first_and_a_second_research_child_after_it() {
     let (mut core, _) = core_handed(
         config(3, vec![project("alpha")]),
         secs(0),
@@ -6459,14 +6462,14 @@ fn a_handed_research_child_prevents_a_second_research_child_for_its_project() {
             work: 1,
         },
     ));
-    core.handle(Event::ChildClaimed {
+    let after_work = core.handle(Event::ChildClaimed {
         issue: "1".into(),
         child: started(&actions)[0],
-        at: secs(1),
+        at: secs(2),
     });
     let research_only = core.handle(reading_of(
         "alpha",
-        secs(2),
+        secs(3),
         Demand {
             recover: 0,
             research: 2,
@@ -6475,6 +6478,7 @@ fn a_handed_research_child_prevents_a_second_research_child_for_its_project() {
     ));
 
     assert_eq!(kinds(&actions), vec![Kind::Work]);
+    assert_eq!(kinds(&after_work), vec![Kind::Research]);
     assert_eq!(kinds(&research_only), vec![]);
 }
 

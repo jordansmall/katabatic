@@ -2133,8 +2133,9 @@ impl Core {
         }
     }
 
-    /// Recover first, then research, each only while no Child of that kind
-    /// runs for the Project; otherwise work. `None` when no kind has Demand left.
+    /// Recover first; then research while none runs for the Project, so a long
+    /// work queue never starves it; then work; then research again while its
+    /// Demand remains. `None` when no kind has Demand left.
     /// A Trial Child never recovers: it is there to show whether new work succeeds.
     /// A Project whose Code Forge has no pull requests never recovers: the
     /// operator relabels its Stranded claims.
@@ -2167,6 +2168,8 @@ impl Core {
             Some(Kind::Research)
         } else if !spent(Kind::Work) && self.remaining(project, Kind::Work) > 0 {
             Some(Kind::Work)
+        } else if !spent(Kind::Research) && self.remaining(project, Kind::Research) > 0 {
+            Some(Kind::Research)
         } else {
             None
         }
