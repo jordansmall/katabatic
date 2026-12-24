@@ -3417,13 +3417,22 @@ happened after a crash.
   History filters, and the theme switch and Look menu on `/`) with a plain click
   updates the address in place and refreshes by the same per-part swap,
   except that the open log is not kept. Without the script, the page is as
-  served and every link is an ordinary page load. `/projects` shows one row
-  per Project with the facts the status file holds: whether it
-  is enabled (`enabled, asleep` while asleep), the causes it is Held for,
-  probe and sweep state, Backing off, running Children, Children of an older
-  build, Demand, External blockers, `heldOnRoute`, `pin` and
-  `spindriftVersion`. `/events` shows the recent history, newest first, at most
-  200 lines, from `<state root>/events/YYYY-MM-DD.jsonl`.
+  served and every link is an ordinary page load. `/projects` shows one card
+  per Project, in the status file's order, in its palette colour, headed by
+  its name and the same word and tone as the Ledger's Project line; a disabled
+  Project's card says only that. Otherwise a card lists, in order and each only
+  when it holds: the causes it is Held for as sentences (credentials,
+  foreign-claim, box, runtime and model-account; any other by its `cause`
+  name), Backing off, probe, sweep, Demand per kind, `running N of Cap M ·
+  Weight W` (`running N, no Cap · Weight W` without a Cap), External blockers,
+  held on route, Children of an older build, and the Pin (its first 12
+  characters, the full value on hover) with the spindrift version. The time
+  Demand was asked, the sweep ended, the next Trial Child is due and a Foreign
+  claim was stamped show as a clock time at the `tz` offset, naming the day
+  when more than a day away, with the full time on hover. When the status file
+  is absent, cannot be read or has another marker, the page says so in place of
+  the cards, as the Ledger does. `/events` shows the recent history, newest
+  first, at most 200 lines, from `<state root>/events/YYYY-MM-DD.jsonl`.
 - It reads only the status file, the Events files and the log files they name,
   afresh on every request. It holds no state and writes nothing, never starts,
   stops or schedules anything, never calls the stats passthrough, and shows no
