@@ -8,7 +8,7 @@ use crate::history;
 use crate::http::Response;
 use crate::ledger;
 use crate::logs;
-use crate::query::{Offset, Query, Theme};
+use crate::query::{Look, Offset, Query, Theme};
 use crate::status::{self, Project, Reading, Status};
 use crate::usage;
 
@@ -54,6 +54,7 @@ const LEDGER_SCRIPT: &str = include_str!("ledger.js");
 /// and History still following.
 fn root(state_root: &Path, query: &Query) -> Response {
     let theme = Theme::from_query(query);
+    let look = Look::from_query(query);
     let offset = Offset::from_query(query);
     let switch = format!("{}{}", theme_switch(query, theme), utc_note(offset));
     let now = SystemTime::now();
@@ -68,6 +69,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
             layout(
                 "Katabatic",
                 theme,
+                look,
                 "ledger",
                 LEDGER_SCRIPT,
                 &format!(
@@ -93,6 +95,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
             layout(
                 "Katabatic",
                 theme,
+                look,
                 "ledger",
                 LEDGER_SCRIPT,
                 &switch,
@@ -397,7 +400,7 @@ section[aria-label=\"Running\"] pre.peek { max-height: 4.5em; margin: 0;
 );
 
 fn page(title: &str, body: &str) -> String {
-    layout(title, Theme::Auto, "", "", "", body)
+    layout(title, Theme::Auto, Look::Ledger, "", "", "", body)
 }
 
 /// `age` is already escaped text.
@@ -429,6 +432,7 @@ fn theme_switch(query: &Query, theme: Theme) -> String {
 fn layout(
     title: &str,
     theme: Theme,
+    look: Look,
     data_page: &str,
     script: &str,
     under_nav: &str,
@@ -439,6 +443,9 @@ fn layout(
         Theme::Light => (" data-theme=\"light\"", "light"),
         Theme::Dark => (" data-theme=\"dark\"", "dark"),
     };
+    let look_attr = look
+        .value()
+        .map_or(String::new(), |value| format!(" data-look=\"{value}\""));
     let body_attr = if data_page.is_empty() {
         String::new()
     } else {
@@ -450,7 +457,7 @@ fn layout(
         format!("<script type=\"module\">\n{script}</script>\n")
     };
     format!(
-        "<!doctype html>\n<html{html_attr}><head><meta charset=\"utf-8\">\n\
+        "<!doctype html>\n<html{html_attr}{look_attr}><head><meta charset=\"utf-8\">\n\
          <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>{title}</title>\n\
          {script}<style>\n{STYLE}</style></head>\n\
          <body{body_attr}>\n<header>\n<nav><a href=\"/\">Katabatic</a> <a href=\"/projects\">Projects</a> \

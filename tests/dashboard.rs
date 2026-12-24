@@ -3163,6 +3163,56 @@ fn other_pages_ignore_the_theme() {
     assert!(!response.contains("<html data-theme"), "{response}");
 }
 
+#[test]
+fn look_solarized_in_the_query_is_written_onto_the_page() {
+    for (target, html) in [
+        ("/?look=solarized", "<html data-look=\"solarized\">"),
+        (
+            "/?look=solarized&theme=light",
+            "<html data-theme=\"light\" data-look=\"solarized\">",
+        ),
+        (
+            "/?theme=dark&look=solarized",
+            "<html data-theme=\"dark\" data-look=\"solarized\">",
+        ),
+    ] {
+        let page = ledger_page_at(target);
+        assert!(page.contains(html), "{target}: {page}");
+    }
+}
+
+#[test]
+fn an_unknown_or_absent_look_is_the_ledgers_own() {
+    for target in [
+        "/",
+        "/?look=sepia",
+        "/?look=",
+        "/?look=SOLARIZED",
+        "/?look=%zz",
+        "/?look",
+    ] {
+        let page = ledger_page_at(target);
+        assert!(page.contains("<html>"), "{target}: {page}");
+    }
+}
+
+#[test]
+fn other_pages_ignore_the_look() {
+    let root = scratch("look-other");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for path in ["/projects?look=solarized", "/events?look=solarized"] {
+        let response = dashboard.get(path);
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        assert!(response.contains("<html>"), "{path}: {response}");
+    }
+    let response = drill_in_page(
+        &fixture_events_text(),
+        "/child/demo/7/2026-01-02T03:04:05Z?look=solarized",
+    );
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("<html>"), "{response}");
+}
+
 /// The `(href, text)` of the link inside the header's `Theme` element, the href as written in the HTML.
 fn theme_switch(page: &str) -> (String, String) {
     let open = "<p aria-label=\"Theme\">";
