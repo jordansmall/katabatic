@@ -450,11 +450,11 @@ when nothing was started (the Project is Held).
   settle. A Child that exits without a claim ends with `Ended` carrying no
   issue, claim or settle.
 - The reason is why a Child that exited with a code and made no claim ended:
-  nothing to do (exit 2), none dispatchable (3), configuration invalid (6),
-  stopped on request (7), Box absent (8). Every other code, unknown ones
-  included, reads as failed, so 0, 4 and 5 read as failed too. A Child killed
-  by a signal is reported as a signal, never as a code, and a timed-out Child
-  as timed out; neither has a reason.
+  nothing claimed (exit 0), nothing to do (2), none dispatchable (3),
+  configuration invalid (6), stopped on request (7), Box absent (8). Every
+  other code, unknown ones included, reads as failed, so 4 and 5 read as
+  failed too. A Child killed by a signal is reported as a signal, never as a
+  code, and a timed-out Child as timed out; neither has a reason.
 - The settle is present only when a settled record for the claimed issue
   arrived. A claimed Child that exited, or was killed, without one is reported
   as claimed with no settle. The settle carries the outcome (complete, failed,
@@ -2355,12 +2355,13 @@ program skips a leading `--description <path>` before these three forms.
   issue's id as text.
 - On `child-ended`, `issue` is present only when the Child claimed one and
   `reason` only when it exited with a code and made no claim (`nothing-to-do`,
-  `none-dispatchable`, `box-absent`, `config-invalid`, `stopped-on-request` or
-  `failed`). `outcome` (`complete`, `failed`, `ambiguous`, `recoverable`) and
-  `note` (`budget-exhausted`, `limit-give-up`) come from the Child's settled
-  record, `prUrl` from it too. `recover` (`landed`, `released`, `parked`) is
-  present when that record carries a recognised recover outcome, which a
-  recover Child's settle does. `why` is that record's note text, present when
+  `nothing-claimed`, `none-dispatchable`, `box-absent`, `config-invalid`,
+  `stopped-on-request` or `failed`). `outcome` (`complete`, `failed`,
+  `ambiguous`, `recoverable`) and `note` (`budget-exhausted`,
+  `limit-give-up`) come from the Child's settled record, `prUrl` from it
+  too. `recover` (`landed`, `released`, `parked`) is present when that
+  record carries a recognised recover outcome, which a recover Child's
+  settle does. `why` is that record's note text, present when
   the note is not empty, with or without a `note`. `settleReason` is the
   settled record's reason, escaped and clipped like `why`, and absent when the
   launcher sent none. `passLogs` lists every Pass log in order and is present,
@@ -3379,8 +3380,10 @@ happened after a crash.
   when it has no `outcome`), and the duration (`5s`, `23m`, `1h 52m`: seconds
   drop once minutes show) beside a bar against the longest shown. The outcome
   is green for `complete` or a recover that `landed`, muted for
-  `nothing-to-do` or `none-dispatchable`, and red otherwise. A pull request
-  shows as a `PR` link only when its URL is http or https, else as nothing.
+  `nothing-to-do`, `nothing-claimed` or `none-dispatchable`, and red
+  otherwise; an older row with code 0, no issue and `reason` `failed` reads as
+  `nothing-claimed`. A pull request shows as a `PR` link only when its URL is
+  http or https, else as nothing.
   On a row with a `PR` link whose outcome is `complete`, the settle reason
   reads `merged` (green), `auto-merge queued` for `auto-merge-enqueued`
   (amber), and `left open` (amber) for `manual`, `merge-guard-hit`,
