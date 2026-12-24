@@ -438,7 +438,7 @@ macro_rules! look_rules {
 /// Every colour is a custom property, so a look and a variant differ only in these values.
 /// A pin on `<html>` outranks the system setting, so the media query yields to a light pin.
 const STYLE: &str = concat!(
-    ":root {\n  color-scheme: light dark;\n",
+    ":root {\n  color-scheme: light dark;\n  --log-font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;\n",
     ledger_light!(),
     "}
 :root[data-theme=\"light\"] { color-scheme: light; }
@@ -600,7 +600,8 @@ th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 
   text-transform: uppercase; }
 pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
 section[aria-label=\"Open Child\"] .close { float: right; }
-section[aria-label=\"Open Child\"] pre { max-height: 70vh; overflow-y: auto; }
+section[aria-label=\"Open Child\"] pre { max-height: 70vh; overflow-y: auto; font: var(--log-font);
+  white-space: pre-wrap; overflow-wrap: anywhere; }
 section[aria-label=\"Running\"] section[aria-label=\"Open Child\"] { margin: 0; padding: 0 1rem 0.75rem; }
 section[aria-label=\"Running\"] > ul { flex-direction: column; gap: 0.6rem; }
 section[aria-label=\"Running\"] > ul > li { border: 1px solid var(--hairline); border-radius: 10px;
@@ -622,7 +623,7 @@ section[aria-label=\"Running\"] .since { margin-left: auto; color: var(--muted);
 section[aria-label=\"Running\"] pre.peek { max-height: 4.5em; margin: 0;
   display: flex; flex-direction: column; justify-content: flex-end;
   padding: 0 1rem 0.75rem 2.1rem; overflow: hidden; border: 0; background: none;
-  color: var(--muted); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--muted); font: var(--log-font);
   white-space: pre-wrap; word-break: break-word;
   -webkit-mask-image: linear-gradient(#0000, #000 55%); mask-image: linear-gradient(#0000, #000 55%); }
 "
@@ -941,6 +942,27 @@ mod tests {
         let rule = STYLE[start..].split('}').next().unwrap();
         assert!(rule.contains("z-index: 1"), "{rule}");
         assert!(rule.contains("position: relative"), "{rule}");
+    }
+
+    #[test]
+    fn open_log_and_peek_share_one_font_and_the_log_wraps() {
+        let rule_at = |selector: &str| {
+            let start = STYLE.find(selector).unwrap_or_else(|| panic!("{selector}"));
+            STYLE[start..].split('}').next().unwrap()
+        };
+        let root = rule_at(":root {");
+        let decl = root
+            .lines()
+            .find(|l| l.trim_start().starts_with("--log-font:"))
+            .expect("shared --log-font in the neutral :root");
+        assert!(decl.contains("12px/1.5 ui-monospace"), "{decl}");
+        let font = "font: var(--log-font);";
+        let peek = rule_at("section[aria-label=\"Running\"] pre.peek {");
+        assert!(peek.contains(font), "{peek}");
+        let log = rule_at("section[aria-label=\"Open Child\"] pre {");
+        assert!(log.contains(font), "{log}");
+        assert!(log.contains("white-space: pre-wrap"), "{log}");
+        assert!(log.contains("overflow-wrap: anywhere"), "{log}");
     }
 
     #[test]
