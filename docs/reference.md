@@ -3265,7 +3265,22 @@ happened after a crash.
   on disk shows `pruned` or `missing` as the drill-in works it out, one that
   cannot be read shows `unreadable`, and a Child with no Child log shows
   `none`. A key that names no Child shown in Running or History (one filtered
-  out of History, or beyond its 200) opens nothing. Each busy Slot's card in
+  out of History, or beyond its 200) opens nothing. A Pass log whose shown
+  lines include a JSON object reads as rows by default, each whole line on
+  its own; a line that is not a JSON object is shown as written. Assistant
+  text is a speech row; a `tool_use` is `→ <name>  <first of the input's
+  description, command, file_path, pattern, prompt>` cut to 400 characters;
+  thinking is `(thinking)`. A user `tool_result` is `← <content, whitespace
+  collapsed>` cut to 240 characters; a user line whose content is a string
+  shows that string cut to 240. A system
+  line is dropped for `thinking_tokens`, else is `subagent <subtype>` for a
+  `task_*` subtype or `system <subtype>`, then ` · <model>` and
+  ` · <description or summary>`; a result is `result <subtype>`; any other
+  type is dropped. Each row is coloured by its kind from the look, and all
+  text is escaped. `log=raw` shows the log as written; an unknown value is
+  ignored. The bar's link names the other view (`as written` or `readable`)
+  and is offered only for such a Pass log, never the Child log; tab links,
+  `Close` and the refresh keep `log`. Each busy Slot's card in
   the strip, and the whole of its Running card, links to `open` for its Child,
   keeping the page's other query parameters but `tab`; a Slot whose Child has
   no `child-started`, or whose key holds a character outside `A-Za-z0-9-._~:`,
@@ -3412,8 +3427,10 @@ happened after a crash.
   the script has) starts again from its end. The log stays where the
   operator scrolled it as it grows, and keeps to the bottom only when the
   operator is already there. Following stops when the Child is closed or the
-  tab is hidden, and the log's text is shown uninterpreted. Following any of
-  the Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
+  tab is hidden, and the log's text is shown uninterpreted. A readable view
+  is not followed by byte range: the five-second refresh brings its new
+  rows, keeping its scroll as it does for the rest of the page. Following any
+  of the Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
   History filters, and the theme switch and Look menu on `/`) with a plain click
   updates the address in place and refreshes by the same per-part swap,
   except that the open log is not kept. Without the script, the page is as
