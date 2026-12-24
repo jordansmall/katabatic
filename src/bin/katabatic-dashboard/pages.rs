@@ -211,8 +211,6 @@ macro_rules! dark_tokens {
     --bg: #14181d; --surface: #1c2229; --text: #e4e8ee; --muted: #8b96a5; --hairline: #2d3641;
     --faint: #5f6a79; --dash: #38424e; --soft: #232a32;
     --warning: #e0a050; --failure: #ef7b6c; --success: #5fc08a;
-    --project-0: #6aa3e8; --project-1: #4cc2b1; --project-2: #a493ea; --project-3: #e384bd;
-    --project-4: #e49c55; --project-5: #86c75a; --project-6: #55b9dc; --project-7: #dd857b;
     --shadow: #00000066;
 "
     };
@@ -227,8 +225,8 @@ const STYLE: &str = concat!(
   --bg: #f6f7f9; --surface: #ffffff; --text: #1d232b; --muted: #6b7684; --hairline: #dde1e7;
   --faint: #98a1ad; --dash: #c9ced6; --soft: #eef0f3;
   --warning: #a8620a; --failure: #c0392b; --success: #2a7d4f;
-  --project-0: #3b78c4; --project-1: #2f9e8f; --project-2: #7a62c9; --project-3: #c2569a;
-  --project-4: #c0762a; --project-5: #5a9a2e; --project-6: #2a93b8; --project-7: #b5534a;
+  --project-0: #60a5fa; --project-1: #34d399; --project-2: #f472b6; --project-3: #fbbf24;
+  --project-4: #a78bfa; --project-5: #22d3ee; --project-6: #fb923c; --project-7: #f87171;
   --shadow: #0000000f;
 }
 :root[data-theme=\"light\"] { color-scheme: light; }
@@ -353,7 +351,8 @@ section[aria-label=\"History\"] [data-track] { flex: 1; min-width: 0; }
 section[aria-label=\"History\"] [data-run] > span:last-child { color: var(--muted); font-size: 0.875rem;
   font-variant-numeric: tabular-nums; }
 section[aria-label=\"History\"] [data-bar] { display: block; height: 4px;
-  border-radius: 2px; background: var(--project); }
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--project) 55%, var(--surface)); }
 section[aria-label=\"History\"] li > div > a[data-pr] { position: relative; z-index: 1;
   color: var(--faint); font-size: 0.75rem; text-decoration: none; }
 section[aria-label=\"History\"] li > div > a[data-pr]:hover { color: var(--text); text-decoration: underline; }
@@ -692,5 +691,43 @@ mod tests {
         assert!(STYLE.contains("li > div > a[data-open]::after"));
         assert!(STYLE.contains("li > div > a[data-pr] {"));
         assert!(!STYLE.contains("\n[data-bar]"), "global bar rule is dead");
+    }
+
+    #[test]
+    fn one_pastel_palette_serves_both_themes() {
+        let palette = [
+            "#60a5fa", "#34d399", "#f472b6", "#fbbf24", "#a78bfa", "#22d3ee", "#fb923c", "#f87171",
+        ];
+        for (n, hex) in palette.iter().enumerate() {
+            let declaration = format!("--project-{n}: {hex};");
+            assert!(STYLE.contains(&declaration), "{declaration}");
+        }
+        assert_eq!(STYLE.matches("--project-0:").count(), 1, "second palette");
+    }
+
+    #[test]
+    fn project_marks_mix_at_the_issues_strengths() {
+        let mix =
+            |percent: u32| format!("color-mix(in srgb, var(--project) {percent}%, var(--surface))");
+        let marks = [
+            ("section[aria-label=\"Slots\"] li[data-colour] {", mix(13)),
+            ("section[aria-label=\"Slots\"] li[data-colour] {", mix(40)),
+            ("section[aria-label=\"Last 24 hours\"] i {", mix(70)),
+            ("section[aria-label=\"History\"] [data-bar] {", mix(55)),
+            (
+                "section[aria-label=\"Running\"] .dot {",
+                "background: var(--project);".to_string(),
+            ),
+        ];
+        for (selector, declaration) in marks {
+            let start = STYLE
+                .find(selector)
+                .unwrap_or_else(|| panic!("rule {selector}"));
+            let rule = STYLE[start..].split('}').next().unwrap();
+            assert!(
+                rule.contains(&declaration),
+                "{selector} lacks {declaration}: {rule}"
+            );
+        }
     }
 }
