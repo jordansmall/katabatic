@@ -3320,11 +3320,19 @@ happened after a crash.
   Child's log body and where it is scrolled, and keyboard focus stays on the
   same link; the rest of that section is replaced. Each refresh replaces the
   page around the open log, so a text selection outside the open log's body
-  is cleared by the next refresh. Following any of the Ledger's own links to
-  `/` (the nav's Ledger link, `open`, `tab`, the History filters, the theme
-  switch) with a plain click updates the address in place and refreshes, the
-  whole page this time. Without the script, the page is as served and every
-  link is an ordinary page load. `/projects`
+  is cleared by the next refresh.
+  The script also follows the open Child's log. On opening a tab it asks
+  `/log` for the log's last 64 KiB (from the first whole line), and every two
+  seconds while the page is visible, for only the bytes past what it has; no
+  new bytes changes nothing, and a log replaced underneath (shorter than what
+  the script has) starts again from its end. The log stays where the
+  operator scrolled it as it grows, and keeps to the bottom only when the
+  operator is already there. Following stops when the Child is closed or the
+  tab is hidden, and the log's text is shown uninterpreted. Following any of
+  the Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
+  History filters, the theme switch) with a plain click updates the address
+  in place and refreshes, the whole page this time. Without the script, the
+  page is as served and every link is an ordinary page load. `/projects`
   shows one row per Project with the facts the status file holds: whether it
   is enabled (`enabled, asleep` while asleep), the causes it is Held for,
   probe and sweep state, Backing off, running Children, Children of an older
