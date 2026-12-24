@@ -240,6 +240,8 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         why: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        settle_reason: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         pr_url: Option<String>,
         child_log: String,
         /// Always present, empty when the Child announced none.

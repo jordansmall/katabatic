@@ -3118,6 +3118,9 @@ fn end_event(child: u64, end: &child::End) -> events::Event {
             .map(|r| core_recover_name(core_recover(r)).into()),
         note: settle.and_then(|s| s.note).map(|n| note_name(n).into()),
         why: settle.and_then(|s| s.why.as_deref()).map(launcher_text),
+        settle_reason: settle
+            .and_then(|s| s.settle_reason.as_deref())
+            .map(launcher_text),
         pr_url: end.pr_url.clone(),
         child_log: end.child_log.to_string_lossy().into_owned(),
         pass_logs: end
@@ -3727,6 +3730,7 @@ mod tests {
             note,
             why: None,
             recover: None,
+            settle_reason: None,
         }
     }
 
@@ -3889,6 +3893,7 @@ mod tests {
             note: Some(NoteClass::BudgetExhausted),
             why: Some("spent 12 of 10\npasses".into()),
             recover: Some(RecoverOutcome::Landed),
+            settle_reason: None,
         });
         end.pr_url = Some("https://example.test/pr/9".into());
         end.pass_logs = vec![

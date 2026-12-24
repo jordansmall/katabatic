@@ -780,7 +780,8 @@ impl Watch {
                 reason,
             }) if self.claim.as_ref().is_some_and(|c| c.issue == issue) => {
                 // Only the first `settled` decides `pr-merged`, even if a later one differs: that dedupes
-                // a repeat, and a PR left open then merged arrives as the sweep's late `pr-merged`.
+                // a repeat, and a PR left open then merged arrives as the sweep's late `pr-merged`. The
+                // reason stays the first's so `settleReason` agrees with it.
                 if self.settled.is_none() && reason.as_deref() == Some("merged") {
                     let _ = self.messages.send(Message::Merged {
                         project: project.clone(),
@@ -789,6 +790,7 @@ impl Watch {
                         pr_url: pr_url.clone(),
                     });
                 }
+                let reason = self.settled.take().map_or(reason, |first| first.reason);
                 self.settled = Some(Settled {
                     note,
                     why,
@@ -796,6 +798,7 @@ impl Watch {
                     pr_url,
                     record_id,
                     recover,
+                    reason,
                 });
             }
             _ => {}
@@ -842,6 +845,7 @@ impl Watch {
                 note: s.note,
                 why: s.why,
                 recover: s.recover,
+                settle_reason: s.reason,
             }),
         }));
     }
@@ -912,6 +916,7 @@ pub struct Settled {
     pub pr_url: Option<String>,
     pub record_id: Option<String>,
     pub recover: Option<RecoverOutcome>,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -951,6 +956,8 @@ pub struct Settle {
     /// Read from the settled record's `outcome` field, which the pinned spindrift writes only for a
     /// recover settle; the Child's kind is not consulted.
     pub recover: Option<RecoverOutcome>,
+    /// The record's `reason` as the launcher wrote it; absent from a launcher that predates it.
+    pub settle_reason: Option<String>,
 }
 
 /// Why a Child ended without a claim.

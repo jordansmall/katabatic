@@ -1534,7 +1534,8 @@ fn a_settle_with_the_budget_exhausted_note_is_reported_with_that_note_class() {
             outcome: Some(Outcome::Failed),
             note: Some(NoteClass::BudgetExhausted),
             why: Some("budget-exhausted: spent 12 of 10 passes".into()),
-            recover: None
+            recover: None,
+            settle_reason: None
         })
     );
 }
@@ -1558,7 +1559,8 @@ fn a_settle_with_the_limit_give_up_note_is_reported_with_that_note_class() {
             outcome: Some(Outcome::Failed),
             note: Some(NoteClass::LimitGiveUp),
             why: Some("limit-exhausted: model-account limit still in force after 3 hold(s)".into()),
-            recover: None
+            recover: None,
+            settle_reason: None
         })
     );
 }
@@ -1584,7 +1586,8 @@ fn a_plain_failed_settle_and_one_with_another_note_have_no_note_class() {
                 outcome: Some(Outcome::Failed),
                 note: None,
                 why: (!note.is_empty()).then(|| note.to_string()),
-                recover: None
+                recover: None,
+                settle_reason: None
             }),
             "note {note:?}"
         );
