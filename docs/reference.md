@@ -3261,14 +3261,19 @@ happened after a crash.
   carry a `Close` link to the same place.
   Below that, Last 24 hours shows 48 half-hour bars: the 47 most recent whole
   UTC half hours and the current one, measured over the time so far. Each
-  bar is stacked by Project in its colour. A Project's value in a bar is the
-  time its Children held Slots within the half hour divided by its length; a
-  Child counts from its `child-started` to what ends it, or to the request
-  while it is still running. Heights are against the Pool size, or against
-  the busiest half hour when the status file cannot be shown or that half
-  hour is busier than the Pool. A half hour ending before the oldest Events
-  line reads `no data` and is left out of the summary, which gives the
-  busiest half hour and the mean busy Slots, to one decimal. Hovering a bar
+  bar is stacked by Project in its colour, softened toward the card, on a
+  faint track, so an idle half hour shows as an empty bar. A Project's value
+  in a bar is the time its Children held Slots within the half hour divided
+  by its length; a Child counts from its `child-started` to what ends it, or
+  to the request while it is still running. Heights are against the Pool
+  size, or against the busiest half hour when the status file cannot be
+  shown or that half hour is busier than the Pool. A half hour ending before
+  the oldest Events line reads `no data`, is hatched, and is left out of the
+  summary. The summary sits right-aligned on the section's label line, muted
+  and in normal case: `busiest half hour 21:30–22:00, 3.1 · average 0.5
+  Slots`, the busiest half hour's range, then its total and the mean busy
+  Slots, each to one decimal. Under the bars an axis gives the window's
+  start, then every six hours after it, ending with `now`. Hovering a bar
   shows its time range and its average, and each Project's. Each Project
   keeps one of eight colours, chosen from its name alone.
   Under that comes Running: a card for every Child holding a Slot, one an
@@ -3293,7 +3298,7 @@ happened after a crash.
   UTC, and the header says `Times are in UTC.`, unless the query says
   `tz=<minutes east of UTC>`: whole minutes, `-?digits`, from -720 to 840
   (UTC-12 to UTC+14). With it History's day headings and its end and start
-  times, Last 24 hours' hover ranges and busiest half hour, and Running's
+  times, Last 24 hours' hover ranges, summary and axis, and Running's
   `resets HH:MM` are at that offset, and the header says nothing of UTC. Any
   other `tz` (a `+` sign, a decimal, out of range) is ignored, as if absent.
   The half hours stay whole UTC half hours; only their labels move, and with
