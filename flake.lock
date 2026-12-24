@@ -184,11 +184,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1798011837,
-        "narHash": "sha256-ighAzoCo0kdv6MUCuRC5XfPdloWbwuBmv4la7pHNYAc=",
+        "lastModified": 1798129766,
+        "narHash": "sha256-L/wscQ5bQi22UwteiMzSlMGKm+ttSBz5xN7hx+xhjWU=",
         "owner": "jordansmall",
         "repo": "spindrift",
-        "rev": "a1ac341c6347e2527da2e807bbd24141b540c66e",
+        "rev": "aef93ff30c053f43a62aa9b4b8154952c3b15b3f",
         "type": "github"
       },
       "original": {
