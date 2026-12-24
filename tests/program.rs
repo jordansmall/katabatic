@@ -1184,10 +1184,10 @@ fn recover_demand_has_a_recover_child_started_first_that_holds_the_turn_until_it
 }
 
 #[test]
-fn only_one_recover_child_runs_at_a_time_though_the_probe_reports_more_recover_demand() {
+fn a_second_recover_child_starts_after_the_work_children_while_the_first_still_runs() {
     let recover_claim = r#"{"v":1,"event":"box","issue":"1","phase":"recover"}"#;
     let mut run = Build {
-        // A free Slot is left over once the recover Child and both work Children run.
+        // Recover, both work Children, then recover again fill the Pool.
         pool: 4,
         recover_demand: 3,
         work_demand: 2,
@@ -1197,44 +1197,20 @@ fn only_one_recover_child_runs_at_a_time_though_the_probe_reports_more_recover_d
         })),
         ..Build::default()
     }
-    .start("recover-one-at-a-time");
+    .start("recover-again");
 
-    let log = run.wait_for("the work Children", |log| count(log, "start dispatch") >= 2);
-    let first = pid(log.iter().find(|l| l.starts_with("start recover")).unwrap()).to_string();
-    // Past a probe interval, so a core that took the remaining recover Demand for more Children
-    // would have started one by now.
-    thread::sleep(Duration::from_millis(1500));
-    let log = run.log();
-    assert_eq!(count(&log, "start recover"), 1, "{log:?}");
-    assert!(!log.contains(&format!("exit {first}")), "{log:?}");
-
-    fs::write(run.root.join("recover-release"), "").unwrap();
     let log = run.wait_for("a second recover Child", |log| {
-        count(log, "start recover") >= 2
+        count(log, "start recover") >= 2 && count(log, "start dispatch") >= 2
     });
-    let exited = log
-        .iter()
-        .position(|l| *l == format!("exit {first}"))
-        .unwrap_or_else(|| panic!("no exit {first}: {log:?}"));
-    let second = log
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.starts_with("start recover"))
-        .nth(1)
-        .map(|(i, _)| i)
-        .unwrap_or_else(|| panic!("no second start recover: {log:?}"));
-    assert!(exited < second, "{log:?}");
+    let first = pid(log.iter().find(|l| l.starts_with("start recover")).unwrap()).to_string();
+    assert!(!log.contains(&format!("exit {first}")), "{log:?}");
 
     let kinds: Vec<_> = run
         .events_named("child-started")
         .iter()
         .map(|e| e["kind"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(
-        kinds.first().map(String::as_str),
-        Some("recover"),
-        "{kinds:?}"
-    );
+    assert_eq!(kinds, ["recover", "work", "work", "recover"], "{kinds:?}");
 }
 
 #[test]
