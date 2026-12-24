@@ -13,7 +13,13 @@ use crate::status::{self, Project, Reading, Status};
 use crate::usage;
 
 /// `query` is the raw text after `?`.
-pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) -> Response {
+pub fn route(
+    state_root: &Path,
+    path: &str,
+    query: &str,
+    range: Option<&str>,
+    readable: bool,
+) -> Response {
     let query = Query::parse(query);
     match path {
         "/" => root(state_root, &query),
@@ -48,7 +54,7 @@ pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) ->
             ),
         ),
         _ => child_page(state_root, &query, path)
-            .or_else(|| logs::serve(state_root, path, range))
+            .or_else(|| logs::serve(state_root, path, range, readable))
             .unwrap_or_else(|| {
                 Response::html(
                     404,

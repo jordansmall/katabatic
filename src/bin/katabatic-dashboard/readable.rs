@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use crate::pages::escape;
+
 pub(crate) struct Row {
     pub(crate) kind: &'static str,
     pub(crate) text: String,
@@ -9,6 +11,30 @@ pub(crate) struct Row {
 
 /// The rows of `text`, or None when no line is a JSON object, so the log stays as written.
 pub(crate) fn read(text: &str) -> Option<Vec<Row>> {
+    let (rows, any_object) = scan(text);
+    any_object.then_some(rows)
+}
+
+/// The rows of `text` whether or not any line is a JSON object; a line that is not one is a
+/// "written" row.
+pub(crate) fn all_rows(text: &str) -> Vec<Row> {
+    scan(text).0
+}
+
+/// The list items for `rows`, one line each.
+pub(crate) fn items(rows: &[Row]) -> String {
+    rows.iter()
+        .map(|row| {
+            format!(
+                "<li data-kind=\"{}\">{}</li>\n",
+                row.kind,
+                escape(&row.text)
+            )
+        })
+        .collect()
+}
+
+fn scan(text: &str) -> (Vec<Row>, bool) {
     let mut any_object = false;
     let mut rows = Vec::new();
     for line in text.split_inclusive('\n') {
@@ -28,7 +54,7 @@ pub(crate) fn read(text: &str) -> Option<Vec<Row>> {
             }),
         }
     }
-    any_object.then_some(rows)
+    (rows, any_object)
 }
 
 fn cut(text: &str, chars: usize) -> String {
