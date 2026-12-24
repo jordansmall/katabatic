@@ -127,6 +127,33 @@ fn the_ledger_script_ticks_the_times_the_server_stamps() {
 }
 
 #[test]
+fn the_ledger_script_swaps_only_the_parts_the_page_renders() {
+    let page = root_page_of(&status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    ));
+    let root = scratch("ledger-parts");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let script = dashboard.get("/");
+    for label in [
+        "Headline",
+        "Slots",
+        "Projects",
+        "Last 24 hours",
+        "Running",
+        "History",
+    ] {
+        assert!(has_section(&page, label), "{label} missing: {page}");
+        let part = format!("section[aria-label=\"{label}\"]");
+        assert!(script.contains(&part), "script lacks {part}: {script}");
+    }
+    assert!(page.contains("<p aria-label=\"Status age\""), "{page}");
+    assert!(script.contains("p[aria-label=\"Status age\"]"), "{script}");
+}
+
+#[test]
 fn without_a_listen_address_it_binds_loopback_8098() {
     let root = scratch("default");
     let mut child = Command::new(env!("CARGO_BIN_EXE_katabatic-dashboard"))
@@ -539,9 +566,9 @@ fn rfc3339_ago(ago: i64) -> String {
     )
 }
 
-/// The visible text of the element carrying `aria-label="Status age"`.
+/// The visible text of the `<p>` carrying `aria-label="Status age"` (not the script's selector for it).
 fn status_age(page: &str) -> String {
-    let label = "aria-label=\"Status age\"";
+    let label = "<p aria-label=\"Status age\"";
     let at = page
         .find(label)
         .unwrap_or_else(|| panic!("no status age in {page}"))

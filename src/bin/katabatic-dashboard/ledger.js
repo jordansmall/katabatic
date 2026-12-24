@@ -1,29 +1,50 @@
-// The server renders everything; this only re-fetches the page and swaps it in,
-// follows the open Child's log, and ticks the elapsed times between refreshes.
+// The server renders everything; this only re-fetches the page and swaps in the parts that
+// changed, follows the open Child's log, and ticks the elapsed times between refreshes.
 const LOG = 'section[aria-label="Open Child"] pre[data-log]';
 let latest = 0;
 let inflight = null;
 let openFor = location.search; // the query the page on screen was rendered for; a changed one is a new view
 
-// Whether `fresh` sits under `next.body` exactly as `old` sits under `document.body`.
-function sameChain(old, fresh, nextBody) {
+// The parts swapped one by one; the Open Child section sits inside Running or History.
+const PARTS = [
+  'p[aria-label="Status age"]',
+  'section[aria-label="Headline"]',
+  'section[aria-label="Slots"]',
+  'section[aria-label="Projects"]',
+  'section[aria-label="Last 24 hours"]',
+  'section[aria-label="Running"]',
+  'section[aria-label="History"]',
+];
+
+// The body's HTML with each part replaced by a marker, so a part on one side only still
+// differs. Equal skeletons mean only the parts can differ; otherwise the whole body swaps.
+function skeleton(doc) {
+  const clone = doc.body.cloneNode(true);
+  for (const part of PARTS) clone.querySelector(part)?.replaceWith(new Comment(part));
+  return clone.innerHTML;
+}
+
+const replace = (o, f) => (o === document.body ? o.replaceChildren(...f.childNodes) : o.replaceWith(f));
+
+// Whether `fresh` sits under `freshRoot` exactly as `old` sits under `oldRoot`.
+function sameChain(old, fresh, oldRoot, freshRoot) {
   let o = old;
   let f = fresh;
-  while (o !== document.body) {
-    if (!f || f === nextBody || o.tagName !== f.tagName) return false;
+  while (o !== oldRoot) {
+    if (!f || f === freshRoot || o.tagName !== f.tagName) return false;
     o = o.parentNode;
     f = f.parentNode;
   }
-  return f === nextBody;
+  return f === freshRoot;
 }
 
-// Swap in the fresh page around `old`, keeping it and its ancestors attached: detaching
-// a node collapses a selection inside it and resets its scroll. Each ancestor keeps its
-// place and takes the fresh one's attributes and siblings.
-function graft(old, fresh) {
+// Swap in the fresh part around `old`, keeping it and its ancestors up to `root` attached:
+// detaching a node collapses a selection inside it and resets its scroll. Each ancestor
+// keeps its place and takes the fresh one's attributes and siblings (the body's stay).
+function graft(old, fresh, root) {
   let o = old;
   let f = fresh;
-  while (o !== document.body) {
+  while (o !== root) {
     const kids = [...f.parentNode.childNodes];
     const at = kids.indexOf(f);
     for (const node of [...o.parentNode.childNodes]) if (node !== o) node.remove();
@@ -65,21 +86,36 @@ async function refresh(clicked) {
   const nth = href === null ? -1 : [...document.querySelectorAll('a[href]')].filter(sameHref).indexOf(active);
   const keep = !clicked && asked === openFor && old && fresh && old.dataset.log === fresh.dataset.log;
   if (!keep) openFor = asked;
-  // Keep the `pre` follow() has grown, not the server's tail.
-  if (keep && sameChain(old, fresh, next.body)) {
-    graft(old, fresh);
-  } else if (keep) {
-    // The log's new place is nested differently, so it must be detached (a guard: no
-    // current markup takes this branch). That resets its scroll and clears a selection in
-    // it; restore the scroll (setting it forces layout, which a detached element would skip).
-    const { scrollTop, scrollLeft } = old;
-    document.body.replaceChildren(...next.body.childNodes);
-    fresh.replaceWith(old);
-    old.scrollTop = scrollTop;
-    old.scrollLeft = scrollLeft;
-  } else {
-    document.body.replaceChildren(...next.body.childNodes);
+  // Render the fresh times as the ones on screen are, and take the log text on screen as
+  // current: otherwise Running would differ on every refresh and be swapped each time.
+  const now = Math.floor(Date.now() / 1000); // one reading, so both sides age alike
+  stamp(document, now);
+  stamp(next, now);
+  if (keep) fresh.textContent = old.textContent;
+  const [top, left] = keep ? [old.scrollTop, old.scrollLeft] : [];
+  let detached = false;
+  const whole = skeleton(document) !== skeleton(next);
+  const pairs = whole
+    ? [[document.body, next.body]]
+    : PARTS.map((part) => [document.querySelector(part), next.querySelector(part)]).filter(([o]) => o);
+  for (const [o, f] of pairs) {
+    if (!whole && o.outerHTML === f.outerHTML) continue;
+    // Keep the `pre` follow() has grown, not the server's tail.
+    if (keep && o.contains(old) && sameChain(old, fresh, o, f)) {
+      graft(old, fresh, o);
+    } else if (keep && o.contains(old)) {
+      // The log's new place is nested differently, or in another part, so it must be
+      // detached. That resets its scroll and clears a selection in it.
+      replace(o, f);
+      fresh.replaceWith(old);
+      detached = true;
+    } else {
+      replace(o, f);
+    }
   }
+  // Restore the scroll only once the log is back on the page: setting it forces layout,
+  // which a detached element would skip.
+  if (detached && old.isConnected) [old.scrollTop, old.scrollLeft] = [top, left];
   // The swap drops keyboard focus; put it back on the same link.
   if (href !== null && !active.isConnected) {
     const links = [...document.querySelectorAll('a[href]')].filter(sameHref);
@@ -171,8 +207,7 @@ function ago(s) {
 
 // Rewrite the times under `root` from their epoch seconds. Only a changed text is set:
 // replacing the text node would drop a selection inside it.
-function stamp(root) {
-  const now = Math.floor(Date.now() / 1000);
+function stamp(root, now = Math.floor(Date.now() / 1000)) {
   const set = (el, text) => {
     if (el.textContent !== text) el.textContent = text;
   };
