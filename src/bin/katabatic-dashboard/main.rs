@@ -9,6 +9,7 @@ mod ledger;
 mod logs;
 mod pages;
 mod query;
+mod readable;
 mod status;
 mod usage;
 
