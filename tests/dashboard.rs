@@ -3650,7 +3650,7 @@ fn the_history_links_each_project_and_failures_keeping_the_other_parameters() {
     let root = two_project_history();
     let page = root_page_of_root_at(&root, "/?tz=+02:00&theme=dark&open=x/1/y");
     assert_eq!(
-        hrefs(&page, "History"),
+        hrefs(&page, "History")[..5],
         [
             "/events",
             "/?tz=+02:00&amp;theme=dark&amp;open=x/1/y",
@@ -3703,7 +3703,7 @@ fn the_active_failures_link_drops_failed_and_all_projects_drops_project() {
     let root = two_project_history();
     let page = root_page_of_root_at(&root, "/?theme=dark&project=alpha&failed=1");
     assert_eq!(
-        hrefs(&page, "History"),
+        hrefs(&page, "History")[..5],
         [
             "/events",
             "/?theme=dark&amp;failed=1",
@@ -3725,8 +3725,9 @@ fn the_project_links_stay_when_one_is_chosen_and_a_non_plain_name_has_none() {
     ]);
     let page = root_page_of_root_at(&root, "/?project=alpha");
     let links = hrefs(&page, "History");
-    assert_eq!(links.len(), 4, "{links:?}");
+    assert_eq!(links.len(), 5, "{links:?}");
     assert!(links[2].ends_with("project=alpha"), "{links:?}");
+    assert!(links[4].contains("open=alpha/1/"), "{links:?}");
 }
 
 #[test]
@@ -4668,4 +4669,118 @@ fn a_busy_slot_whose_child_key_is_not_plain_has_no_link() {
     assert!(hrefs(&page, "Slots").is_empty(), "{page}");
     assert!(hrefs(&page, "Running").is_empty(), "{page}");
     assert_eq!(pill_texts(&page, "Slots"), ["a&b #42 work"]);
+}
+
+#[test]
+fn a_history_row_links_to_open_its_child_keeping_the_other_parameters_and_dropping_tab() {
+    let (started, ended) = (ago(300), ago(100));
+    let root = root_with_event_lines(&[
+        child_started_line(started, "alpha", 1, "work"),
+        child_ended_line(ended, "alpha", 1, 11, "complete"),
+    ]);
+    let page = root_page_of_root_at(&root, "/?theme=dark&tab=2&open=other/1/x&junk");
+    let link = format!(
+        "/?theme=dark&amp;junk&amp;open=alpha/1/{}",
+        rfc3339_utc(started)
+    );
+    let section = section_html(&page, "History");
+    let row = section.split("<li").nth(1).unwrap();
+    assert!(
+        row.contains(&format!("<a href=\"{link}\">")) && row.matches("<a ").count() == 1,
+        "{row}"
+    );
+}
+
+/// A finished Child's events at 2026-01-02 whose logs are `child_log` and `pass_log`.
+fn ended_child_events(child_log: &Path, pass_log: &Path) -> (String, Vec<serde_json::Value>) {
+    let at = "2026-01-02T03:00:00Z";
+    let mut started = child_started(at, "demo", 1, 0);
+    started["childLog"] = child_log.to_str().unwrap().into();
+    let events = vec![
+        started,
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:00:05Z","event":"box-started","project":"demo","child":1,"passLog":pass_log}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:05:00Z","event":"child-ended","project":"demo","child":1,"issue":7,"outcome":"complete","childLog":child_log,"passLogs":[pass_log]}),
+    ];
+    (at.to_string(), events)
+}
+
+#[test]
+fn opening_a_finished_child_shows_its_tabs_and_the_selected_log() {
+    let dir = scratch("open-ended");
+    let (child_log, pass_log) = (dir.join("child.log"), dir.join("pass.log"));
+    fs::write(&child_log, "child <text>\n").unwrap();
+    fs::write(&pass_log, "pass text\n").unwrap();
+    let (at, events) = ended_child_events(&child_log, &pass_log);
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = page_with_events(&document, &events, &format!("/?open=demo/1/{at}"));
+    let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(current_tabs(section), ["Child log"], "{section}");
+    assert!(section.contains("Pass log 1"), "{section}");
+    assert!(
+        section.contains("<pre>child &lt;text&gt;\n</pre>"),
+        "{section}"
+    );
+    let page = page_with_events(&document, &events, &format!("/?open=demo/1/{at}&tab=1"));
+    let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(current_tabs(section), ["Pass log 1"], "{section}");
+    assert!(section.contains("<pre>pass text\n</pre>"), "{section}");
+}
+
+#[test]
+fn a_finished_childs_absent_logs_show_pruned_or_missing_as_for_a_running_one() {
+    let mut status = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    status["katabatic"]["logRemoval"] = serde_json::json!({"days": 1});
+    let gone = |at: &str, tab: usize, status: &serde_json::Value| {
+        let ended = format!("{}05:00Z", &at[..14]);
+        let events = [
+            serde_json::json!({"schema":1,"at":at,"event":"child-started","project":"demo","child":1,"childLog":"/gone/child.log"}),
+            serde_json::json!({"schema":1,"at":at,"event":"box-started","project":"demo","child":1,"passLog":"/gone/pass.log"}),
+            serde_json::json!({"schema":1,"at":ended,"event":"child-ended","project":"demo","child":1,"outcome":"complete","childLog":"/gone/child.log","passLogs":["/gone/pass.log"]}),
+        ];
+        let page = page_with_events(status, &events, &format!("/?open=demo/1/{at}&tab={tab}"));
+        open_child_section(&page)
+            .unwrap_or_else(|| panic!("{page}"))
+            .to_string()
+    };
+    let old = "2000-01-01T00:00:00Z";
+    let section = gone(old, 0, &status);
+    assert!(
+        section.contains("<span class=\"pruned\">pruned</span>"),
+        "{section}"
+    );
+    let section = gone(old, 1, &status);
+    assert!(
+        section.contains("<span class=\"missing\">missing</span>"),
+        "{section}"
+    );
+    let section = gone("2999-01-01T00:00:00Z", 0, &status);
+    assert!(
+        section.contains("<span class=\"missing\">missing</span>"),
+        "{section}"
+    );
+}
+
+#[test]
+fn a_history_row_whose_child_key_is_not_plain_has_no_link() {
+    let root = root_with_event_lines(&[
+        child_started_line(ago(300), "my project", 1, "work"),
+        child_ended_line(ago(100), "my project", 1, 11, "complete"),
+    ]);
+    let page = root_page_of_root(&root);
+    let links = hrefs(&page, "History");
+    assert!(
+        links.iter().all(|link| !link.contains("open=")),
+        "{links:?}"
+    );
+    assert_eq!(pill_texts(&page, "History").len(), 1, "{page}");
 }
