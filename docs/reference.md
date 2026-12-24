@@ -3432,8 +3432,9 @@ happened after a crash.
   operator scrolled it as it grows, and keeps to the bottom only when the
   operator is already there. Following stops when the Child is closed or the
   tab is hidden, and the log's text is shown uninterpreted. A readable view
-  is not followed by byte range: the five-second refresh brings its new
-  rows, keeping its scroll as it does for the rest of the page. Following any
+  is followed the same way with readable ranges and its new rows appended;
+  the five-second refresh keeps the grown log rather than the server's
+  tail. Following any
   of the Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
   History filters, and the theme switch and Look menu on `/`) with a plain click
   updates the address in place and refreshes by the same per-part swap,
@@ -3488,7 +3489,17 @@ happened after a crash.
   `Range` form (a closed range such as `bytes=0-4`, several ranges, another
   unit, `bytes=-0`) is ignored and the whole file is served `200`. The range
   is a header, so the as-received path comparison is unchanged and a path no
-  event names is still `404`. `HEAD` answers the same headers with no body.
+  event names is still `404`. A `Log-View: readable` header beside an honoured
+  range asks for the range's readable rows instead of its bytes: `206` as
+  `text/html; charset=utf-8`, one escaped `<li data-kind="<kind>">` per row by
+  the readable view's rules, a line that is not JSON shown as written. Its
+  `Content-Range` still counts raw bytes and ends at the last whole line's
+  newline, so the next range starts on a line boundary; a `bytes=-N` range
+  starts at the next whole line, as the page's own tail does. A range holding
+  no whole line yet answers `416` with `Content-Range: bytes */<length>`, as no
+  new bytes. A ranged answer carries `Vary: Log-View`, as its body differs by
+  that header. Without an honoured range the header changes nothing. `HEAD`
+  answers the same headers with no body.
 - A log that is absent is shown as `pruned` or `missing`. A Child log is
   `pruned` when `katabatic.logRemoval` is set in the status file and the
   newest event naming it is older than `logRemoval.days`; any other absent
