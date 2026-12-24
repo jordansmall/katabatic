@@ -1,10 +1,41 @@
 // The server renders everything; this only re-fetches the page and swaps it in,
 // and follows the open Child's log.
-const OPEN = 'section[aria-label="Open Child"]';
-const LOGS = 'ul[aria-label="Logs"]';
+const LOG = 'section[aria-label="Open Child"] pre[data-log]';
 let latest = 0;
 let inflight = null;
-let openFor = location.search; // the query the Open Child section on screen was rendered for
+let openFor = location.search; // the query the page on screen was rendered for; a changed one is a new view
+
+// Whether `fresh` sits under `next.body` exactly as `old` sits under `document.body`.
+function sameChain(old, fresh, nextBody) {
+  let o = old;
+  let f = fresh;
+  while (o !== document.body) {
+    if (!f || f === nextBody || o.tagName !== f.tagName) return false;
+    o = o.parentNode;
+    f = f.parentNode;
+  }
+  return f === nextBody;
+}
+
+// Swap in the fresh page around `old`, keeping it and its ancestors attached: detaching
+// a node collapses a selection inside it and resets its scroll. Each ancestor keeps its
+// place and takes the fresh one's attributes and siblings.
+function graft(old, fresh) {
+  let o = old;
+  let f = fresh;
+  while (o !== document.body) {
+    const kids = [...f.parentNode.childNodes];
+    const at = kids.indexOf(f);
+    for (const node of [...o.parentNode.childNodes]) if (node !== o) node.remove();
+    o.before(...kids.slice(0, at));
+    o.after(...kids.slice(at + 1));
+    o = o.parentNode;
+    f = f.parentNode;
+    if (o === document.body) break;
+    for (const { name } of [...o.attributes]) if (!f.hasAttribute(name)) o.removeAttribute(name);
+    for (const { name, value } of [...f.attributes]) o.setAttribute(name, value);
+  }
+}
 
 async function refresh(clicked) {
   const id = ++latest;
@@ -25,34 +56,28 @@ async function refresh(clicked) {
   }
   const next = new DOMParser().parseFromString(text, 'text/html');
   if (id !== latest) return; // a newer refresh has started
-  const old = document.querySelector(OPEN);
-  const fresh = next.querySelector(OPEN);
-  // Look the parts up before mutating: a missing one must not leave a half-done swap.
-  const parts = [old, fresh].flatMap((s) => (s ? [s.querySelector('h2'), s.querySelector(LOGS)] : []));
+  const old = document.querySelector(LOG);
+  const fresh = next.querySelector(LOG);
   const active = document.activeElement;
   const href = clicked || !active ? null : active.getAttribute('href');
   const sameHref = (a) => a.getAttribute('href') === href;
   // Which of the links sharing this href had focus (Running and History can both link one `?open=`).
   const nth = href === null ? -1 : [...document.querySelectorAll('a[href]')].filter(sameHref).indexOf(active);
-  // Keep the open log's body and its scroll unless a click chose a different view
-  // or a log appeared or vanished (it must be swapped in to be followed).
-  if (
-    parts.length === 4 &&
-    parts.every(Boolean) &&
-    !clicked &&
-    asked === openFor &&
-    !old.querySelector('pre[data-log]') === !fresh.querySelector('pre[data-log]')
-  ) {
-    parts[0].replaceWith(parts[2]);
-    parts[1].replaceWith(parts[3]);
-    // Never detach `old`: taking a scrolled element out of the document resets its scroll.
-    const kids = [...next.body.childNodes];
-    const at = kids.indexOf(fresh);
-    for (const node of [...document.body.childNodes]) if (node !== old) node.remove();
-    old.before(...kids.slice(0, at));
-    old.after(...kids.slice(at + 1));
+  const keep = !clicked && asked === openFor && old && fresh && old.dataset.log === fresh.dataset.log;
+  if (!keep) openFor = asked;
+  // Keep the `pre` follow() has grown, not the server's tail.
+  if (keep && sameChain(old, fresh, next.body)) {
+    graft(old, fresh);
+  } else if (keep) {
+    // The log's new place is nested differently, so it must be detached (a guard: no
+    // current markup takes this branch). That resets its scroll and clears a selection in
+    // it; restore the scroll (setting it forces layout, which a detached element would skip).
+    const { scrollTop, scrollLeft } = old;
+    document.body.replaceChildren(...next.body.childNodes);
+    fresh.replaceWith(old);
+    old.scrollTop = scrollTop;
+    old.scrollLeft = scrollLeft;
   } else {
-    openFor = asked;
     document.body.replaceChildren(...next.body.childNodes);
   }
   // The swap drops keyboard focus; put it back on the same link.
@@ -87,7 +112,7 @@ let decoder = null;
 let following = false;
 
 async function follow() {
-  const at = document.querySelector(OPEN + ' pre[data-log]');
+  const at = document.querySelector(LOG);
   if (at !== pre) [pre, offset] = [at, null]; // closed, or another tab or Child
   if (!pre || !visible() || following) return;
   following = true;
