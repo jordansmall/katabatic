@@ -151,14 +151,15 @@ fn row(
         Some(href) => format!("<a data-open href=\"{href}\">{work}</a>"),
         None => format!("<span>{work}</span>"),
     };
-    let pull_request = child
+    let web_pr = child
         .pr_url
         .as_deref()
-        .filter(|url| events::is_web_url(url))
-        .map_or_else(
-            || "<span></span>".into(),
-            |url| format!("<a data-pr href=\"{}\">PR</a>", escape(url)),
-        );
+        .filter(|url| events::is_web_url(url));
+    let outcome = outcome_cell(child, web_pr.is_some());
+    let pull_request = web_pr.map_or_else(
+        || "<span></span>".into(),
+        |url| format!("<a data-pr href=\"{}\">PR</a>", escape(url)),
+    );
     // The logs sit inside the row's `<li>` so the open marking wraps both.
     let (open, logs) = if is_open {
         (
@@ -171,12 +172,62 @@ fn row(
     format!(
         "<li{open} data-tone=\"{}\" data-colour=\"{slot}\"><div>{} \
          <span><span data-colour=\"{slot}\"></span>{project}</span> {work} \
-         <span data-outcome>{}</span> {} {pull_request}</div>{logs}</li>\n",
+         {outcome} {} {pull_request}</div>{logs}</li>\n",
         tone(child).name(),
         time(child, offset),
-        escape(outcome_text(child)),
         run_length(duration(child), longest)
     )
+}
+
+fn is_complete(child: &events::Child) -> bool {
+    child.outcome.as_deref() == Some("complete")
+}
+
+/// What became of a completed Child's pull request, from the reason its settle gave. An unknown
+/// reason has no label, so the outcome keeps its own word.
+fn settle_label(child: &events::Child) -> Option<(&'static str, &'static str)> {
+    if !is_complete(child) {
+        return None;
+    }
+    let (label, colour) = match child.settle_reason.as_deref()? {
+        "merged" => ("merged", "success"),
+        "auto-merge-enqueued" => ("auto-merge queued", "warning"),
+        "manual"
+        | "merge-guard-hit"
+        | "merge-guard-check-error"
+        | "tuning-provenance"
+        | "merge-blocked" => ("left open", "warning"),
+        _ => return None,
+    };
+    if child.merged_later && colour == "warning" {
+        return Some(("merged later", "success"));
+    }
+    Some((label, colour))
+}
+
+/// The outcome span, for a row with a pull request carrying the settle reason, as written, in
+/// its title. `data-settle` colours the label on its own: the row's tone is still success for a
+/// pull request left open, and it must stay that way for `failures only`.
+fn outcome_cell(child: &events::Child, has_pull_request: bool) -> String {
+    if !has_pull_request {
+        return format!("<span data-outcome>{}</span>", escape(outcome_text(child)));
+    }
+    let title = child
+        .settle_reason
+        .as_deref()
+        .filter(|_| is_complete(child))
+        .map_or_else(String::new, |reason| {
+            format!(" title=\"{}\"", escape(reason))
+        });
+    match settle_label(child) {
+        Some((text, colour)) => {
+            format!("<span data-outcome data-settle=\"{colour}\"{title}>{text}</span>")
+        }
+        None => format!(
+            "<span data-outcome{title}>{}</span>",
+            escape(outcome_text(child))
+        ),
+    }
 }
 
 /// The event's own word: the outcome, else the reason it gave.
