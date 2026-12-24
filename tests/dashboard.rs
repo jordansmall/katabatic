@@ -1265,6 +1265,31 @@ fn the_project_line_escapes_project_names() {
     let page = projects_page_of(serde_json::json!([{"name": "<b>demo&"}]));
     assert_eq!(pill_texts(&page, "Projects"), ["<b>demo& idle"]);
     assert!(!page.contains("<b>demo"), "{page}");
+    let line = section_html(&page, "Projects");
+    assert!(!line.contains("<a "), "{line}");
+    assert!(line.contains("&lt;b&gt;demo&amp;"), "{line}");
+}
+
+#[test]
+fn a_plain_project_links_to_its_card_keeping_only_the_settings() {
+    let mut document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    document["projects"] = serde_json::json!([{"name": "demo"}]);
+    let file = scratch("ledger-link").join("status.json");
+    fs::write(&file, document.to_string()).unwrap();
+    let page = page_for(
+        &file,
+        "/?look=nord&theme=dark&tz=60&open=x&tab=y&project=z&failed=1",
+    );
+    let line = section_html(&page, "Projects");
+    assert!(
+        line.contains("<a href=\"/projects?look=nord&amp;theme=dark&amp;tz=60#demo\">demo</a>"),
+        "{line}"
+    );
 }
 
 fn assert_renders_headline_and_slots(status: &std::path::Path) {
@@ -2016,13 +2041,14 @@ fn a_card_has_the_word_tone_and_colour_of_the_ledgers_project_line() {
     let cards: Vec<&str> = projects.split(CARD).skip(1).collect();
     assert_eq!(cards.len(), names.len(), "{projects}");
     for (name, card) in names.iter().zip(cards) {
-        let line = format!("</span> {name} <span data-tone=\"");
+        let linked = format!("<a href=\"/projects#{name}\">{name}</a>");
+        let line = format!("</span> {linked} <span data-tone=\"");
         let at = ledger
             .find(&line)
             .unwrap_or_else(|| panic!("no Ledger line for {name}: {ledger}"));
         let colour_at = ledger[..at].rfind("data-colour=\"").unwrap();
         let colour = ledger[colour_at..at].trim_end_matches('>').to_string();
-        let tone_at = at + "</span> ".len() + name.len() + 1;
+        let tone_at = at + "</span> ".len() + linked.len() + 1;
         let tone_and_word = &ledger[tone_at..];
         let span = &tone_and_word[..tone_and_word.find("</span>").unwrap() + "</span>".len()];
         let opening_tag = card.split_once('>').unwrap().0;
