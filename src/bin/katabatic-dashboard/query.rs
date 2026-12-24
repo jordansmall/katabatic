@@ -122,7 +122,6 @@ pub enum Look {
 
 impl Look {
     /// Every look, in the order a menu lists them.
-    #[allow(dead_code, reason = "the look menu of the next slice iterates it")]
     pub const ALL: [Look; 2] = [Look::Ledger, Look::Solarized];
 
     pub fn from_query(query: &Query) -> Self {
@@ -141,7 +140,6 @@ impl Look {
     }
 
     /// The label a menu shows for this look.
-    #[allow(dead_code, reason = "the look menu of the next slice labels with it")]
     pub fn name(self) -> &'static str {
         match self {
             Look::Ledger => "Ledger",

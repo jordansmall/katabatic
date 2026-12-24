@@ -56,7 +56,12 @@ fn root(state_root: &Path, query: &Query) -> Response {
     let theme = Theme::from_query(query);
     let look = Look::from_query(query);
     let offset = Offset::from_query(query);
-    let switch = format!("{}{}", theme_switch(query, theme), utc_note(offset));
+    let switch = format!(
+        "{}{}{}",
+        look_menu(query, look),
+        theme_switch(query, theme),
+        utc_note(offset)
+    );
     let now = SystemTime::now();
     let filter = history::Filter::from_query(query);
     let history_data = events::history(state_root, |c| filter.keeps(c));
@@ -270,6 +275,18 @@ header > div { display: flex; gap: 1.25rem; align-items: baseline; }
 header > :not(nav) a { padding: 0 0.6rem; border: 1px solid var(--hairline);
   border-radius: 999px; font-size: 0.8125rem; text-decoration: none; }
 header > :not(nav) a:hover { color: var(--text); border-color: var(--dash); }
+header details { position: relative; }
+header summary { padding: 0 0.6rem; border: 1px solid var(--hairline); border-radius: 999px;
+  font-size: 0.8125rem; cursor: pointer; list-style: none; }
+header summary::-webkit-details-marker { display: none; }
+header summary:hover { color: var(--text); border-color: var(--dash); }
+header details ul { position: absolute; right: 0; z-index: 1; min-width: 100%; margin: 0.4rem 0 0;
+  padding: 0.25rem; list-style: none; background: var(--surface); border: 1px solid var(--hairline);
+  border-radius: 0.5rem; box-shadow: 0 4px 12px var(--shadow); }
+header details a, header details a:hover { display: block; padding: 0.15rem 0.6rem; border: 0;
+  border-radius: 0.25rem; font-size: 0.8125rem; text-decoration: none; white-space: nowrap; }
+header details a:hover { color: var(--text); }
+header details a[aria-current] { color: var(--text); font-weight: 600; }
 section[aria-label=\"Headline\"] p { margin: 0 0 1.1rem; font-size: 2.75rem; font-weight: 300;
   letter-spacing: -0.03em; line-height: 1.1; }
 section { margin-bottom: 2.5rem; }
@@ -415,6 +432,30 @@ fn utc_note(offset: Option<Offset>) -> &'static str {
         Some(_) => "",
         None => "<p aria-label=\"Time zone\">Times are in UTC.</p>\n",
     }
+}
+
+/// A disclosure listing every look as a plain link; the current one is marked.
+fn look_menu(query: &Query, current: Look) -> String {
+    let entries: String = Look::ALL
+        .iter()
+        .map(|&look| {
+            let href = format!("/{}", query.with("look", look.value()));
+            let mark = if look == current {
+                " aria-current=\"true\""
+            } else {
+                ""
+            };
+            format!(
+                "<li><a href=\"{}\"{mark}>{}</a></li>",
+                escape(&href),
+                look.name()
+            )
+        })
+        .collect();
+    format!(
+        "<details aria-label=\"Look\"><summary>Look: {}</summary>\n<ul>{entries}</ul></details>\n",
+        current.name()
+    )
 }
 
 /// A plain link to the next theme step.
