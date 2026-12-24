@@ -186,7 +186,7 @@ fn card(
     // The tabs are links, so the logs sit after the card's own link rather than inside it.
     let logs = open.map_or_else(String::new, |open| {
         let removal_days = status.katabatic.removal_days();
-        open_logs(open, query, removal_days)
+        open_logs(open, query, removal_days, "/", true)
     });
     let card_link = match open {
         Some(_) => Some(close_href(query)),
@@ -441,7 +441,15 @@ pub(crate) fn is_open(child: &events::Child, query: &Query) -> bool {
 }
 
 /// The open Child's logs: a tab for its Child log and one per Pass log, then the selected log.
-pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Option<u64>) -> String {
+/// The tabs and view toggle link to `page` (a path, as received) with the query kept; `close`
+/// adds a link that closes the Child, which only the Ledger's and History's open Child have.
+pub(crate) fn open_logs(
+    found: &events::Child,
+    query: &Query,
+    removal_days: Option<u64>,
+    page: &str,
+    close: bool,
+) -> String {
     let child_log = if found.child_log.is_some() {
         "Child log"
     } else {
@@ -459,7 +467,7 @@ pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Opti
     let tabs: String = labels
         .enumerate()
         .map(|(n, label)| {
-            let href = format!("/{}", query.with("tab", Some(&n.to_string())));
+            let href = format!("{page}{}", query.with("tab", Some(&n.to_string())));
             let current = if n == selected {
                 " aria-current=\"page\""
             } else {
@@ -495,7 +503,7 @@ pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Opti
                         };
                         toggle = format!(
                             "<a href=\"{}\" class=\"view\">{label}</a>\n",
-                            escape(&format!("/{href}"))
+                            escape(&format!("{page}{href}"))
                         );
                     }
                     match rows.filter(|_| !raw) {
@@ -521,9 +529,16 @@ pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Opti
                 .unwrap_or_else(|| "<p><span class=\"unreadable\">unreadable</span></p>".into()),
         },
     };
+    let close = if close {
+        format!(
+            "<a href=\"{}\" class=\"close\">Close</a>\n",
+            close_href(query)
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "<section aria-label=\"Open Child\">\n<a href=\"{close}\" class=\"close\">Close</a>\n{toggle}<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n",
-        close = close_href(query)
+        "<section aria-label=\"Open Child\">\n{close}{toggle}<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n"
     )
 }
 
