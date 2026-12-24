@@ -3410,11 +3410,12 @@ happened after a crash.
   query, so times show in the browser's zone. A refresh replaces only the
   parts whose markup differs from what is on screen: the status age, the
   headline, the Slots, the Projects line, Last 24 hours, Running and
-  History; when anything else differs, it replaces the whole page. A part
-  left alone keeps a hover, a selection and focus in it. Any refresh keeps
-  the open log's body, a selection in it and where it is scrolled, in a
-  Running card or a History row, unless the view changed (a click, or
-  another tab or Child), and keyboard focus stays on the same link. A text
+  History (on a drill-in, the Child section); when anything else differs,
+  it replaces the whole page. A part left alone keeps a hover, a selection
+  and focus in it. Any refresh keeps the open log's body, a selection in it
+  and where it is scrolled, in a Running card, a History row or a
+  drill-in's Child section, unless the view changed (a click, or another
+  tab or Child), and keyboard focus stays on the same link. A text
   selection outside the open log's body is cleared when its part is
   replaced.
   The server writes, beside a Running card's elapsed time and the status
@@ -3435,7 +3436,10 @@ happened after a crash.
   of the Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
   History filters, and the theme switch and Look menu on `/`) with a plain click
   updates the address in place and refreshes by the same per-part swap,
-  except that the open log is not kept. Without the script, the page is as
+  except that the open log is not kept. A drill-in carries the same
+  script: it refreshes its own path and query, with `tz` set as above,
+  rewrites a running Child's elapsed time and follows the open log; its tab
+  links are ordinary page loads. Without the script, the page is as
   served and every link is an ordinary page load. `/projects` shows one card
   per Project, in the status file's order, in its palette colour, headed by
   its name and the same word and tone as the Ledger's Project line; a disabled
@@ -3467,9 +3471,17 @@ happened after a crash.
   (it was in a removed Events file, or the Child was never started), the cell
   is plain text.
 - `/child/<project>/<child>/<started at>`, with `<started at>` the `at` of the
-  Child's `child-started` event, shows one Child: outcome and note, issue, the
-  pull request (a link only for an `http` or `https` URL), the Child log and
-  the Pass logs. Its events end where the same Child id starts again. A key no
+  Child's `child-started` event, shows one Child. Its section lists the
+  Project (in its colour), Kind, Issue, Slot, Outcome (in History's tone;
+  `none yet: this Child is still running` while it has no end), Note, Why,
+  Started and Ended (the date and `HH:MM` at the request's `tz`), Duration
+  (in the compact form; `still running` and for how long, while it has no
+  end) and the pull request (a link only for an `http` or `https` URL).
+  Absent facts read `none` or `unknown`. The Child log and the Pass logs
+  are in the same section, as on the Ledger: a tab for each, linking to the
+  drill-in itself with `tab=<n>` and the query kept, the log of the selected
+  tab (`pruned`, `missing`, `unreadable` or `none` as on the Ledger), and no
+  Close link. Its events end where the same Child id starts again. A key no
   `child-started` matches is `404`. A Child an earlier Katabatic left behind is
   shown ended by the `leftover-child-gone` or `leftover-child-ended` of the same
   Project and Child id that repeats its `childLog`, wherever that event sits in
