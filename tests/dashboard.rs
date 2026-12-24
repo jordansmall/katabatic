@@ -399,11 +399,35 @@ fn serving_writes_nothing_under_the_state_root() {
         section_text(&ledger, "Projects").contains("demo"),
         "the Ledger path is not exercised: {ledger}"
     );
-    for path in ["/", "/projects", "/events", "/nowhere"] {
+    for path in [
+        "/",
+        "/projects",
+        "/events",
+        "/nowhere",
+        "/child/demo/7/2026-01-02T03:04:05Z",
+        "/projects?look=nord&theme=dark&tz=60",
+        "/events?look=solarized&theme=light",
+        "/nowhere?look=dracula",
+    ] {
         dashboard.get(path);
     }
     dashboard.request("POST / HTTP/1.1\r\nHost: x\r\n\r\n");
     assert_eq!(tree(&root), before);
+}
+
+#[test]
+fn the_look_links_on_an_unknown_path_stay_on_this_host() {
+    let root = scratch("self-links");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = dashboard.get("//evil.example?look=nord");
+    assert!(
+        !page.contains("href=\"//"),
+        "a protocol-relative link leaves the host: {page}"
+    );
+    assert!(page.contains("href=\"/evil.example?"), "{page}");
+    let page = dashboard.get("/\\evil.example?look=nord");
+    assert!(!page.contains("href=\"/\\"), "{page}");
+    assert!(page.contains("href=\"/evil.example?"), "{page}");
 }
 
 #[test]
@@ -3228,15 +3252,6 @@ fn the_explanation_page_at_root_is_pinned_too() {
 }
 
 #[test]
-fn other_pages_ignore_the_theme() {
-    let root = scratch("theme-projects");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/projects?theme=dark");
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(!response.contains("<html data-theme"), "{response}");
-}
-
-#[test]
 fn the_look_in_the_query_is_written_onto_the_page() {
     for (target, html) in [
         ("/?look=solarized", "<html data-look=\"solarized\">"),
@@ -3297,21 +3312,180 @@ fn an_unknown_or_absent_look_is_the_ledgers_own() {
     }
 }
 
-#[test]
-fn other_pages_ignore_the_look() {
-    let root = scratch("look-other");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    for path in ["/projects?look=solarized", "/events?look=solarized"] {
-        let response = dashboard.get(path);
-        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
-        assert!(response.contains("<html>"), "{path}: {response}");
-    }
-    let response = drill_in_page(
-        &fixture_events_text(),
-        "/child/demo/7/2026-01-02T03:04:05Z?look=solarized",
+/// The reply to each page that is not the Ledger, as `(path, response)`, over a State root with
+/// a status file and the committed events fixture: `/projects`, `/events`, a Child's drill-in
+/// and a path with no page. `query` is `""` or a query such as `"?look=nord"`.
+fn other_pages_with(query: &str) -> Vec<(String, String)> {
+    let root = scratch("other-pages");
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
     );
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(response.contains("<html>"), "{response}");
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    fs::write(root.join("events/2026-01-02.jsonl"), fixture_events_text()).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    [
+        "/projects",
+        "/events",
+        "/child/demo/7/2026-01-02T03:04:05Z",
+        "/nowhere",
+    ]
+    .iter()
+    .map(|path| {
+        let response = dashboard.get(&format!("{path}{query}"));
+        let status_line = if *path == "/nowhere" {
+            "HTTP/1.1 404"
+        } else {
+            "HTTP/1.1 200"
+        };
+        assert!(response.starts_with(status_line), "{path}: {response}");
+        (path.to_string(), response)
+    })
+    .collect()
+}
+
+#[test]
+fn other_pages_take_the_look_and_theme_from_the_query() {
+    for (path, response) in other_pages_with("?look=catppuccin-mocha&theme=dark") {
+        assert!(
+            response.contains("<html data-theme=\"dark\" data-look=\"catppuccin-mocha\">"),
+            "{path}: {response}"
+        );
+    }
+    for (path, response) in other_pages_with("?look=nord&theme=light") {
+        assert!(
+            response.contains("<html data-look=\"nord\">"),
+            "{path}: {response}"
+        );
+    }
+}
+
+#[test]
+fn every_other_page_carries_the_ledgers_header() {
+    for (path, response) in other_pages_with("") {
+        let page = body_of(&response);
+        assert!(
+            status_age(page).starts_with("Status written"),
+            "{path}: {page}"
+        );
+        assert_eq!(look_menu(page).len(), 12, "{path}: {page}");
+        assert_eq!(theme_switch(page).1, "Theme: Auto", "{path}: {page}");
+        assert!(
+            visible_text(page).contains("Times are in UTC."),
+            "{path}: {page}"
+        );
+    }
+    for (path, response) in other_pages_with("?tz=60") {
+        let page = body_of(&response);
+        assert!(!page.contains("aria-label=\"Time zone\""), "{path}: {page}");
+    }
+}
+
+#[test]
+fn the_look_menu_and_theme_switch_link_to_the_page_they_are_on_with_its_query() {
+    for (path, response) in other_pages_with("?open=x&theme=light") {
+        let page = body_of(&response);
+        assert_eq!(
+            theme_switch(page).0,
+            format!("{path}?open=x&amp;theme=dark"),
+            "{path}: {page}"
+        );
+        assert_eq!(
+            look_menu(page)[1].0,
+            format!("{path}?open=x&amp;theme=light&amp;look=solarized"),
+            "{path}: {page}"
+        );
+        assert_eq!(
+            look_menu(page)[0].0,
+            format!("{path}?open=x&amp;theme=light"),
+            "{path}: {page}"
+        );
+    }
+}
+
+#[test]
+fn a_one_sided_look_gives_other_pages_a_note_in_place_of_the_switch() {
+    for (path, response) in other_pages_with("?look=nord") {
+        let page = body_of(&response);
+        assert!(visible_text(page).contains("Dark only"), "{path}: {page}");
+        assert!(!page.contains("Theme: "), "{path}: {page}");
+    }
+}
+
+#[test]
+fn other_pages_ignore_unknown_and_malformed_settings() {
+    for query in ["?look=nope&theme=purple&tz=abc", "?tz=99999&look=&theme="] {
+        for (path, response) in other_pages_with(query) {
+            let page = body_of(&response);
+            assert!(page.contains("<html>"), "{path}{query}: {page}");
+            assert_eq!(theme_switch(page).1, "Theme: Auto", "{path}{query}");
+            assert!(
+                visible_text(page).contains("Times are in UTC."),
+                "{path}{query}: {page}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_nav_on_other_pages_carries_only_the_settings() {
+    let query = "?project=x&failed=1&look=nord&open=y&tab=2&theme=dark&tz=60";
+    for (path, response) in other_pages_with(query) {
+        let nav = response
+            .split_once("<nav>")
+            .unwrap()
+            .1
+            .split_once("</nav>")
+            .unwrap()
+            .0;
+        for dropped in ["project=", "failed=", "open=", "tab="] {
+            assert!(!nav.contains(dropped), "{path}: {nav}");
+        }
+        assert!(
+            nav.contains("look=nord&amp;theme=dark&amp;tz=60"),
+            "{path}: {nav}"
+        );
+        let current = |page: &str| {
+            format!("<a href=\"{page}?look=nord&amp;theme=dark&amp;tz=60\" aria-current=\"page\">")
+        };
+        match path.as_str() {
+            "/projects" => assert!(nav.contains(&current("/projects")), "{path}: {nav}"),
+            "/events" => assert!(nav.contains(&current("/events")), "{path}: {nav}"),
+            _ => assert!(!nav.contains("aria-current"), "{path}: {nav}"),
+        }
+    }
+}
+
+#[test]
+fn the_method_not_allowed_page_carries_the_header_too() {
+    let root = scratch("405-header");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard
+        .request("POST /projects?look=catppuccin-mocha&theme=dark HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert!(response.starts_with("HTTP/1.1 405"), "{response}");
+    assert!(
+        response.contains("<html data-theme=\"dark\" data-look=\"catppuccin-mocha\">"),
+        "{response}"
+    );
+    assert!(response.contains("aria-label=\"Look\""), "{response}");
+}
+
+#[test]
+fn other_pages_omit_the_age_when_the_status_file_cannot_be_shown() {
+    let dashboard = Dashboard::start(&scratch("no-status-header"), &["--listen", "127.0.0.1:0"]);
+    for path in ["/projects", "/events", "/nowhere"] {
+        let response = dashboard.get(path);
+        assert!(!response.contains("aria-label=\"Status age\""), "{path}");
+        assert!(response.contains("aria-label=\"Look\""), "{path}");
+        assert!(response.contains("aria-label=\"Theme\""), "{path}");
+    }
 }
 
 /// The `(href, text)` of the link inside the header's `Theme` element, the href as written in the HTML.
@@ -3591,7 +3765,7 @@ fn the_header_switch_escapes_the_parameters_it_echoes() {
 }
 
 #[test]
-fn the_explanation_page_has_the_switch_and_other_pages_do_not() {
+fn the_explanation_page_has_the_switch() {
     let root = scratch("theme-switch-absent");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get("/?theme=light");
@@ -3605,8 +3779,6 @@ fn the_explanation_page_has_the_switch_and_other_pages_do_not() {
         visible_text(page).contains("Katabatic Projects Events"),
         "{page}"
     );
-    let projects = dashboard.get("/projects");
-    assert!(!projects.contains("aria-label=\"Theme\""), "{projects}");
 }
 
 #[test]

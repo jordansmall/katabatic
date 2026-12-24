@@ -106,12 +106,12 @@ fn handle(mut stream: TcpStream, state_root: &Path) {
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let head_only = method == "HEAD";
+    let target = target.split('#').next().unwrap_or("");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let response = if method == "GET" || head_only {
-        let target = target.split('#').next().unwrap_or("");
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
         pages::route(state_root, path, query, range.as_deref())
     } else {
-        pages::method_not_allowed()
+        pages::method_not_allowed(state_root, path, query)
     };
     let reason = match response.status {
         200 => "OK",

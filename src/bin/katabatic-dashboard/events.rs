@@ -12,7 +12,6 @@ use serde_json::Value;
 
 use crate::logs;
 use crate::pages::escape;
-use crate::status::{self, Reading};
 
 /// How many of the most recent lines the page shows.
 const LIMIT: usize = 200;
@@ -452,6 +451,7 @@ pub fn render_child(
     project: &str,
     child: &str,
     started: &str,
+    removal_days: Option<u64>,
 ) -> Option<String> {
     let all = children(state_root);
     let facts = find(&all, project, child, started)?;
@@ -465,10 +465,6 @@ pub fn render_child(
         .as_deref()
         .map_or("none".into(), pull_request_link);
     let shown = |value: &Option<String>| value.as_deref().map_or("none".into(), escape);
-    let removal_days = match status::read(state_root) {
-        Reading::Decoded(status) => status.katabatic.log_removal.map(|removal| removal.days),
-        _ => None,
-    };
     let log_link = |path: &str, removable_at: Option<&str>| {
         let word = match log_state(path, removable_at, removal_days) {
             LogState::Pruned => "pruned",
