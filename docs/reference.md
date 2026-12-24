@@ -3329,21 +3329,28 @@ happened after a crash.
   Catppuccin Frappé, Catppuccin Macchiato, Catppuccin Mocha, Gruvbox, Tokyo
   Night, Tokyo Night Storm, Tokyo Night Moon, Dracula, Nord, then Nord Snow
   Storm) and marks the current one; each entry is a plain link that keeps the
-  page's other query parameters, and the switch's links keep `look`. Other
-  pages ignore `look`, as they ignore `theme`. Every clock time on the
-  Ledger is UTC, and the header says `Times are in UTC.`, unless the query says
+  page's other query parameters, and the switch's links keep `look`. Every
+  page carries this header and reads `look`, `theme` and `tz` as the Ledger
+  does: `/projects`, `/events`, a Child's drill-in and the `404` and `405`
+  pages show the nav, the status file's age (when it can be shown), the Look
+  menu and the switch or note, and the Look menu and switch link back to the
+  page they are on, with its query. The nav's links keep only `look`, `theme`
+  and `tz`, never another page's parameters such as `project`, `failed`,
+  `open` or `tab`, and the link to the current page has
+  `aria-current="page"`. Every clock time on the Ledger is UTC, and
+  every page's header says `Times are in UTC.`, unless the query says
   `tz=<minutes east of UTC>`: whole minutes, `-?digits`, from -720 to 840
   (UTC-12 to UTC+14). With it History's day headings and its end and start
   times, Last 24 hours' hover ranges, summary and axis, and Running's
-  `resets HH:MM` are at that offset, and the header says nothing of UTC. Any
-  other `tz` (a `+` sign, a decimal, out of range) is ignored, as if absent.
-  The half hours stay whole UTC half hours; only their labels move, and with
-  `tz` a range drops its ` UTC` suffix. Unknown or malformed query
-  parameters on `/` are ignored. When the status file cannot be shown, its
-  explanation replaces the headline, Slots, Projects and Running; Last 24 hours
-  and History still show, and a finished Child still opens in its History row,
-  where an absent log reads `missing` (`pruned` needs the status file's log
-  removal days).
+  `resets HH:MM` are at that offset, and the header says nothing of
+  UTC. Any other `tz` (a `+` sign, a decimal, out of range) is ignored,
+  as if absent. The half hours stay whole UTC half hours; only their labels
+  move, and with `tz` a range drops its ` UTC` suffix. Unknown or malformed
+  query parameters are ignored on every page. When the status file cannot be
+  shown, its explanation replaces the headline, Slots, Projects and Running;
+  Last 24 hours and History still show, and a finished Child still opens
+  in its History row, where an absent log reads `missing` (`pruned` needs
+  the status file's log removal days).
   History, below them, lists the Children that have finished, read from the
   Events files: newest end first, at most 200, grouped under Today, Yesterday
   and then the weekday with day and month. Each row gives the end time
@@ -3407,7 +3414,7 @@ happened after a crash.
   operator is already there. Following stops when the Child is closed or the
   tab is hidden, and the log's text is shown uninterpreted. Following any of
   the Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
-  History filters, the theme switch, the Look menu) with a plain click
+  History filters, and the theme switch and Look menu on `/`) with a plain click
   updates the address in place and refreshes by the same per-part swap,
   except that the open log is not kept. Without the script, the page is as
   served and every link is an ordinary page load. `/projects` shows one row
