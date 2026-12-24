@@ -1,5 +1,5 @@
 // The server renders everything; this only re-fetches the page and swaps it in,
-// and follows the open Child's log.
+// follows the open Child's log, and ticks the elapsed times between refreshes.
 const LOG = 'section[aria-label="Open Child"] pre[data-log]';
 let latest = 0;
 let inflight = null;
@@ -149,9 +149,42 @@ async function follow() {
   }
 }
 
+// Mirror compact_duration and ago in pages.rs; keep the formats identical.
+function compact(s) {
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m < 10 && s % 60 > 0 ? m + 'm ' + (s % 60) + 's' : m + 'm';
+  const h = Math.floor(m / 60);
+  if (h < 48) return h + 'h ' + (m % 60) + 'm';
+  return Math.floor(h / 24) + 'd ' + (h % 24) + 'h';
+}
+
+function ago(s) {
+  if (s < 10) return 'just now';
+  const [count, unit] =
+    s < 60 ? [s, 'second']
+    : s < 3600 ? [Math.floor(s / 60), 'minute']
+    : s < 86400 ? [Math.floor(s / 3600), 'hour']
+    : [Math.floor(s / 86400), 'day'];
+  return count + ' ' + unit + (count === 1 ? '' : 's') + ' ago';
+}
+
+// Rewrite the times under `root` from their epoch seconds. Only a changed text is set:
+// replacing the text node would drop a selection inside it.
+function stamp(root) {
+  const now = Math.floor(Date.now() / 1000);
+  const set = (el, text) => {
+    if (el.textContent !== text) el.textContent = text;
+  };
+  // The server clamps a future stamp to zero; so must a browser whose clock runs behind.
+  for (const el of root.querySelectorAll('[data-since]')) set(el, compact(Math.max(0, now - Number(el.dataset.since))));
+  for (const el of root.querySelectorAll('[data-ago]')) set(el, 'Status written ' + ago(Math.max(0, now - Number(el.dataset.ago))));
+}
+
 const tick = () => visible() && refresh(false);
 setInterval(tick, 5000);
 setInterval(follow, 2000);
+setInterval(() => visible() && stamp(document), 1000);
 document.addEventListener('visibilitychange', tick);
 document.addEventListener('visibilitychange', follow);
 if (visible()) refresh(false);

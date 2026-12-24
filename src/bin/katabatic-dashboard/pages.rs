@@ -163,6 +163,7 @@ fn age_line(status: &Status, now: SystemTime) -> String {
     format!("Status written {}", ago(age))
 }
 
+// ledger.js's `ago` mirrors this and must change with it.
 pub(crate) fn ago(age: Duration) -> String {
     let secs = age.as_secs();
     let (count, unit) = match secs {
@@ -177,6 +178,7 @@ pub(crate) fn ago(age: Duration) -> String {
 
 /// Elapsed time in the Ledger's compact form: seconds show only under ten
 /// minutes, and whole days take over from hours at 48.
+// ledger.js's `compact` mirrors this and must change with it.
 pub(crate) fn compact_duration(seconds: u64) -> String {
     if seconds < 60 {
         return format!("{seconds}s");

@@ -117,6 +117,16 @@ fn only_the_ledger_carries_its_refresh_script() {
 }
 
 #[test]
+fn the_ledger_script_ticks_the_times_the_server_stamps() {
+    let root = scratch("ledger-ticks");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let ledger = dashboard.get("/");
+    for key in ["dataset.since", "dataset.ago", "[data-since]", "[data-ago]"] {
+        assert!(ledger.contains(key), "Ledger script lacks {key}: {ledger}");
+    }
+}
+
+#[test]
 fn without_a_listen_address_it_binds_loopback_8098() {
     let root = scratch("default");
     let mut child = Command::new(env!("CARGO_BIN_EXE_katabatic-dashboard"))
@@ -432,6 +442,12 @@ fn pill_texts(page: &str, label: &str) -> Vec<String> {
 
 /// Tags stripped, the five escapes decoded, whitespace collapsed.
 fn visible_text(html: &str) -> String {
+    // The script is code, not text, and its `<` comparisons would pass for tags.
+    let (head, rest) = html.split_once("<script").unwrap_or((html, ""));
+    let html = match rest.split_once("</script>") {
+        Some((_, tail)) => format!("{head}{tail}"),
+        None => head.to_string(),
+    };
     let mut text = String::new();
     let mut in_tag = false;
     for c in html.chars() {
@@ -566,7 +582,7 @@ fn the_header_age_carries_the_instant_it_is_measured_from() {
 fn an_unreadable_status_time_carries_no_instant() {
     let page = root_page_written("not a time");
     assert!(page.contains("<p aria-label=\"Status age\">"), "{page}");
-    assert!(!page.contains("data-ago"), "{page}");
+    assert!(!page.contains("data-ago=\""), "{page}");
 }
 
 #[test]
