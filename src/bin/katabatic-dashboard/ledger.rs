@@ -42,7 +42,7 @@ pub fn render(
         status
             .projects
             .iter()
-            .map(|project| format!("<li>{}</li>\n", project_line(project)))
+            .map(|project| format!("<li>{}</li>\n", project_line(project, query)))
             .collect::<String>(),
         usage,
         running(status, events, &live, query, now, offset)
@@ -270,12 +270,20 @@ impl Tone {
     }
 }
 
-fn project_line(project: &Project) -> String {
+fn project_line(project: &Project, query: &Query) -> String {
     let (word, tone) = state_word(project);
+    let name = escape(&project.name);
+    let name = if events::is_plain(&project.name) {
+        let settings = query.only(&["look", "theme", "tz"]);
+        let href = escape(&format!("/projects{settings}#{}", project.name));
+        format!("<a href=\"{href}\">{name}</a>")
+    } else {
+        name
+    };
     format!(
         "<span data-colour=\"{}\"></span> {} <span data-tone=\"{}\">{}</span>",
         palette_slot(&project.name),
-        escape(&project.name),
+        name,
         tone.name(),
         word
     )
