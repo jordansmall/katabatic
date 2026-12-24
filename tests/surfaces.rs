@@ -218,7 +218,7 @@ fn produce_events() -> PathBuf {
             exit: s("exited"),
             code: Some(0),
             signal: None,
-            reason: some("nothing-to-do"),
+            reason: some("nothing-claimed"),
             time_limit_seconds: None,
             outcome: None,
             recover: None,
