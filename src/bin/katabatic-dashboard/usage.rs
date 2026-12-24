@@ -152,12 +152,12 @@ fn range(start: i64, offset: Option<Offset>) -> String {
 pub fn render(usage: &Usage, offset: Option<Offset>) -> String {
     let summary = match &usage.summary {
         Some(summary) => format!(
-            "Busiest half hour {}, {} busy Slots. Mean {} busy Slots.",
+            "busiest half hour {}, {} · average {} Slots",
             range(usage.buckets[summary.busiest].start, offset),
             format_value(summary.total),
             format_value(summary.mean)
         ),
-        None => "No usage recorded yet.".to_string(),
+        None => "no usage recorded yet".to_string(),
     };
     let bars: String = usage
         .buckets

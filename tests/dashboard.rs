@@ -4356,7 +4356,7 @@ fn half_hours_before_the_oldest_event_have_no_data_and_stay_out_of_the_mean() {
     let text = section_text(&page, "Last 24 hours");
     assert!(
         text.starts_with(&format!(
-            "Busiest half hour {}, 1.0 busy Slots. Mean 0.3 busy Slots.",
+            "busiest half hour {}, 1.0 · average 0.3 Slots",
             half_hour_range(start + 9 * HALF_HOUR)
         )),
         "{text}"
@@ -4385,7 +4385,7 @@ fn the_summary_names_the_busiest_half_hour_and_the_mean_to_one_decimal() {
     let text = section_text(&page, "Last 24 hours");
     assert!(
         text.starts_with(&format!(
-            "Busiest half hour {}, 2.7 busy Slots. Mean 0.7 busy Slots.",
+            "busiest half hour {}, 2.7 · average 0.7 Slots",
             half_hour_range(busiest)
         )),
         "{text}"
@@ -4396,7 +4396,8 @@ fn the_summary_names_the_busiest_half_hour_and_the_mean_to_one_decimal() {
 fn with_no_events_the_section_says_no_usage_was_recorded() {
     let page = usage_page(&[], 2);
     let text = section_text(&page, "Last 24 hours");
-    assert!(text.starts_with("No usage recorded yet."), "{text}");
+    assert!(text.starts_with("no usage recorded yet"), "{text}");
+    assert!(!text.starts_with("no usage recorded yet."), "{text}");
     assert!(!text.contains("busy Slots ("), "{text}");
     assert_eq!(pill_texts(&page, "Last 24 hours").len(), 48);
 }
@@ -4461,6 +4462,12 @@ fn bars_are_labelled_at_the_tz_offset_over_the_same_utc_half_hours() {
         let label = format!("{}: 1.0 busy Slots", half_hour_range_at(start, Some(tz)));
         assert!(text.contains(&label), "tz={tz}: {text}");
         assert!(!text.contains("UTC"), "tz={tz}: {text}");
+        // The summary names the busiest half hour on the offset's clock.
+        let summary = format!(
+            "busiest half hour {}, 1.0 · average",
+            half_hour_range_at(start, Some(tz))
+        );
+        assert!(text.starts_with(&summary), "tz={tz}: {text}");
     }
 }
 
