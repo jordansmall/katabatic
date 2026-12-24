@@ -326,17 +326,32 @@ section[aria-label=\"History\"] > p a[aria-current] { font-weight: 600; text-dec
 section[aria-label=\"History\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
   font-size: 0.875rem; font-weight: 400; }
 section[aria-label=\"History\"] > ul { display: block; }
-section[aria-label=\"History\"] > ul > li { position: relative; padding: 0.5rem 0 0.625rem;
-  border-bottom: 1px solid var(--hairline); color: var(--text); }
-section[aria-label=\"History\"] > ul > li.open { padding: 0.5rem 0.75rem 0.75rem; background: var(--surface);
+section[aria-label=\"History\"] > ul > li { border-bottom: 1px solid var(--hairline); color: var(--text); }
+section[aria-label=\"History\"] > ul > li.open { padding: 0 0.75rem 0.75rem; background: var(--surface);
   box-shadow: 0 0 0 1px var(--hairline); }
-section[aria-label=\"History\"] time { margin-right: 0.5rem; color: var(--muted);
+section[aria-label=\"History\"] li > div { position: relative; display: grid; align-items: center;
+  grid-template-columns: 3.4rem 8.5rem 1fr 7.5rem 8.5rem 1.6rem; column-gap: 0.75rem;
+  padding: 0.5rem 0; }
+section[aria-label=\"History\"] > ul > li:not(.open) > div:hover { background: var(--surface); }
+section[aria-label=\"History\"] li > div > * { min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+section[aria-label=\"History\"] li > div > a[data-open] { color: inherit; text-decoration: none; }
+section[aria-label=\"History\"] li > div > a[data-open]::after { content: ''; position: absolute; inset: 0; }
+section[aria-label=\"History\"] time { position: relative; z-index: 1; justify-self: start;
+  color: var(--faint); font-variant-numeric: tabular-nums; }
+section[aria-label=\"History\"] [data-outcome] { font-size: 0.875rem; }
+section[aria-label=\"History\"] [data-run] { display: flex; align-items: center; gap: 0.5rem; }
+section[aria-label=\"History\"] [data-track] { flex: 1; min-width: 0; }
+section[aria-label=\"History\"] [data-run] > span:last-child { color: var(--muted); font-size: 0.875rem;
   font-variant-numeric: tabular-nums; }
-section[aria-label=\"History\"] [data-outcome] { margin: 0 0.5rem; font-size: 0.875rem; }
+section[aria-label=\"History\"] [data-bar] { display: block; height: 4px;
+  border-radius: 2px; background: var(--project); }
+section[aria-label=\"History\"] li > div > a[data-pr] { position: relative; z-index: 1;
+  color: var(--faint); font-size: 0.75rem; text-decoration: none; }
+section[aria-label=\"History\"] li > div > a[data-pr]:hover { color: var(--text); text-decoration: underline; }
 section[aria-label=\"History\"] [data-tone=\"success\"] [data-outcome] { color: var(--success); }
 section[aria-label=\"History\"] [data-tone=\"neutral\"] [data-outcome] { color: var(--muted); }
 section[aria-label=\"History\"] [data-tone=\"failure\"] [data-outcome] { color: var(--failure); }
-[data-bar] { position: absolute; left: 0; bottom: -1px; height: 2px; background: var(--project); }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text-align: left;
   vertical-align: top; }
@@ -647,5 +662,27 @@ mod tests {
         assert_eq!(compact_duration(47 * 3600 + 59 * 60 + 59), "47h 59m");
         assert_eq!(compact_duration(48 * 3600), "2d 0h");
         assert_eq!(compact_duration(50 * 3600), "2d 2h");
+    }
+
+    #[test]
+    fn history_time_is_raised_above_the_stretched_link() {
+        let start = STYLE
+            .find("section[aria-label=\"History\"] time {")
+            .expect("History time rule");
+        let rule = STYLE[start..].split('}').next().unwrap();
+        assert!(rule.contains("z-index: 1"), "{rule}");
+        assert!(rule.contains("position: relative"), "{rule}");
+    }
+
+    #[test]
+    fn history_links_are_styled_by_attribute_not_column_position() {
+        assert!(!STYLE.contains("nth-child"), "column position in the CSS");
+        assert!(
+            !STYLE.contains("a:last-child"),
+            "column position in the CSS"
+        );
+        assert!(STYLE.contains("li > div > a[data-open]::after"));
+        assert!(STYLE.contains("li > div > a[data-pr] {"));
+        assert!(!STYLE.contains("\n[data-bar]"), "global bar rule is dead");
     }
 }

@@ -137,25 +137,32 @@ fn row(
 ) -> String {
     let project = escape(&child.project);
     let slot = ledger::palette_slot(&child.project);
-    let work = match (child.issue.as_deref(), child.kind.as_deref()) {
-        (Some(issue), Some(kind)) => format!(" #{} {}", escape(issue), escape(kind)),
-        (Some(issue), None) => format!(" #{}", escape(issue)),
-        (None, Some(kind)) => format!(" {}", escape(kind)),
-        (None, None) => String::new(),
+    let issue = child
+        .issue
+        .as_deref()
+        .map_or_else(|| "no claim".into(), |issue| format!("#{}", escape(issue)));
+    let work = match child.kind.as_deref() {
+        Some(kind) => format!("{issue} {}", escape(kind)),
+        None => issue,
     };
-    let label = format!("{project}{work}");
     let href = if is_open {
         Some(ledger::close_href(query))
     } else {
         ledger::open_href(child, query)
     };
-    let label = match href {
-        Some(href) => format!("<a href=\"{href}\">{label}</a>"),
-        None => label,
+    // The anchor's `::after` is stretched over the row, so the PR link cannot nest inside it.
+    let work = match href {
+        Some(href) => format!("<a data-open href=\"{href}\">{work}</a>"),
+        None => format!("<span>{work}</span>"),
     };
-    let pull_request = child.pr_url.as_deref().map_or_else(String::new, |url| {
-        format!(" {}", events::pull_request_link(url))
-    });
+    let pull_request = child
+        .pr_url
+        .as_deref()
+        .filter(|url| events::is_web_url(url))
+        .map_or_else(
+            || "<span></span>".into(),
+            |url| format!("<a data-pr href=\"{}\">PR</a>", escape(url)),
+        );
     // The logs sit inside the row's `<li>` so the open marking wraps both.
     let (open, logs) = if is_open {
         (
@@ -166,8 +173,9 @@ fn row(
         ("", String::new())
     };
     format!(
-        "<li{open} data-tone=\"{}\" data-colour=\"{slot}\">{} <span data-colour=\"{slot}\"></span> {label} \
-         <span data-outcome>{}</span> {}{pull_request}{logs}</li>\n",
+        "<li{open} data-tone=\"{}\" data-colour=\"{slot}\"><div>{} \
+         <span><span data-colour=\"{slot}\"></span>{project}</span> {work} \
+         <span data-outcome>{}</span> {} {pull_request}</div>{logs}</li>\n",
         tone(child).name(),
         time(child, offset),
         escape(outcome_text(child)),
@@ -235,13 +243,14 @@ fn duration(child: &events::Child) -> Option<u64> {
 
 fn run_length(seconds: Option<u64>, longest: Option<u64>) -> String {
     let Some(seconds) = seconds else {
-        return String::new();
+        return "<span></span>".into();
     };
     let percent = (seconds * 100)
         .checked_div(longest.unwrap_or(0))
         .unwrap_or(0);
     format!(
-        "<span>{}</span> <span data-bar style=\"width: {percent}%\"></span>",
+        "<span data-run><span data-track><span data-bar style=\"width: {percent}%\"></span></span>\
+         <span>{}</span></span>",
         duration_text(seconds)
     )
 }
@@ -520,8 +529,8 @@ mod tests {
             at("2026-12-23T12:00:00Z"),
             None,
         );
-        assert!(page.contains("10m"));
-        assert!(page.contains("5m"));
+        assert!(page.contains("<span>10m</span>"), "{page}");
+        assert!(page.contains("<span>5m</span>"), "{page}");
         assert_eq!(page.matches("style=\"width: 100%\"").count(), 1);
         assert_eq!(page.matches("style=\"width: 50%\"").count(), 1);
         assert_eq!(page.matches("style=\"width: 0%\"").count(), 1);
@@ -542,17 +551,56 @@ mod tests {
         for part in [
             "<time datetime=\"2026-12-23T10:10:00Z\" title=\"started 10:00\">10:10</time>",
             &format!(
-                "<span data-colour=\"{slot}\"></span> <a href=\"/?open=alpha/c1/2026-12-23T10:00:00Z\">alpha #12 work</a>"
+                "<span><span data-colour=\"{slot}\"></span>alpha</span> <a data-open href=\"/?open=alpha/c1/2026-12-23T10:00:00Z\">#12 work</a>"
             ),
-            "#12 work",
             "<span data-outcome>complete</span>",
-            "<a href=\"https://example.com/pr/9\">https://example.com/pr/9</a>",
+            "<a data-pr href=\"https://example.com/pr/9\">PR</a>",
             "data-tone=\"success\"",
         ] {
             assert!(page.contains(part), "{part} missing from {page}");
         }
     }
 
+    #[test]
+    fn only_an_http_or_https_pull_request_is_linked() {
+        for url in ["javascript:alert(1)", "file:///etc/passwd", "ftp://x/y"] {
+            let child = events::Child {
+                pr_url: Some(url.into()),
+                ..run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z")
+            };
+            let page = show(&history(vec![child]), at("2026-12-23T12:00:00Z"), None);
+            assert!(!page.contains(">PR</a>"), "{url}: {page}");
+            assert!(!page.contains("href=\"javascript"), "{url}: {page}");
+        }
+        let child = events::Child {
+            pr_url: Some("http://example.com/p?a=1&b=\"2\"".into()),
+            ..run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z")
+        };
+        let page = show(&history(vec![child]), at("2026-12-23T12:00:00Z"), None);
+        assert!(
+            page.contains(
+                "<a data-pr href=\"http://example.com/p?a=1&amp;b=&quot;2&quot;\">PR</a>"
+            ),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn a_child_with_no_issue_reads_no_claim() {
+        let child = events::Child {
+            kind: Some("work".into()),
+            ..run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z")
+        };
+        let page = show(&history(vec![child]), at("2026-12-23T12:00:00Z"), None);
+        assert!(page.contains(">no claim work</"), "{page}");
+        let claimed = events::Child {
+            issue: Some("7".into()),
+            kind: Some("work".into()),
+            ..run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z")
+        };
+        let page = show(&history(vec![claimed]), at("2026-12-23T12:00:00Z"), None);
+        assert!(!page.contains("no claim"), "{page}");
+    }
     #[test]
     fn unreadable_events_are_named_above_the_rows_that_still_render() {
         let page = show(
