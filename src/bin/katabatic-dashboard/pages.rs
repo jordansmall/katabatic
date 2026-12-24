@@ -57,6 +57,8 @@ fn root(state_root: &Path, query: &Query) -> Response {
     let filter = history::Filter::from_query(query);
     let history = history::render(
         &events::history(state_root, |c| filter.keeps(c)),
+        &filter,
+        query,
         now,
         offset,
     );
@@ -252,6 +254,7 @@ section[aria-label=\"Last 24 hours\"] li:hover span { display: block; }
 span[data-colour] { display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem;
   border-radius: 50%; background: var(--project); }
 span[data-tone] { margin-left: 0.5rem; font-size: 0.875rem; }
+section[aria-label=\"History\"] a[aria-current] { font-weight: 600; text-decoration: underline; }
 section[aria-label=\"History\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
   font-size: 0.875rem; font-weight: 400; }
 section[aria-label=\"History\"] ul { display: block; }
