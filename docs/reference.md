@@ -2314,7 +2314,7 @@ program skips a leading `--description <path>` before these three forms.
 | `waiting-out-a-limit` | `project`, `slot`, `child`, `issue`, `reset`? | a Child began Waiting out a limit; `reset` is what it reported as the limit's reset, written as given and unchecked, when it reported one; a wait before the Child has claimed is not reported, nor is its end |
 | `waiting-out-a-limit-ended` | `project`, `slot`, `child`, `issue`, `reset`? | a Child stopped Waiting out a limit; `reset` is the one it reported when that wait began, when it reported one; a Child handed across a replacement carries no reset, so its stopped event has none |
 | `recover-outcome` | `project`, `issue`, `outcome` (`landed`, `released`, `parked`) | a recover Child settled its issue; written right after that Child's `child-ended` |
-| `child-ended` | `project`, `slot`, `child`, `issue`?, `exit` (`exited`, `timed-out`), `code`?, `signal`?, `reason`?, `timeLimitSeconds`?, `outcome`?, `recover`?, `note`?, `why`?, `prUrl`?, `childLog`, `passLogs`, `stoppedOnRequest` | a Child ended, also while the program is stopping |
+| `child-ended` | `project`, `slot`, `child`, `issue`?, `exit` (`exited`, `timed-out`), `code`?, `signal`?, `reason`?, `timeLimitSeconds`?, `outcome`?, `recover`?, `note`?, `why`?, `settleReason`?, `prUrl`?, `childLog`, `passLogs`, `stoppedOnRequest` | a Child ended, also while the program is stopping |
 | `pr-merged` | `project`, `slot`?, `child`?, `issue`, `prUrl`?, `late` | a pull request of `issue` merged. From a Child's settled record whose reason is `merged`, written when that record arrives, before the Child's `child-ended`, with `late` false and the Child's `slot`, `child` and `prUrl`; or from a sweep's late merge, beside each `late-merge-recorded`, with `late` true and no `slot`, `child` or `prUrl` |
 | `report-line-undecodable` | `project`, `slot`, `child`, `line` | a Child's report line could not be decoded; `line` is clipped |
 | `turn-expired` | `project`, `slot`, `child` | a Child's turn bound expired |
@@ -2359,9 +2359,11 @@ program skips a leading `--description <path>` before these three forms.
   record, `prUrl` from it too. `recover` (`landed`, `released`, `parked`) is
   present when that record carries a recognised recover outcome, which a
   recover Child's settle does. `why` is that record's note text, present when
-  the note is not empty, with or without a `note`. `passLogs` lists every Pass
-  log in order and is present, empty if there is none; `stoppedOnRequest` is
-  true when the launcher was still running when the abort reached it.
+  the note is not empty, with or without a `note`. `settleReason` is the
+  settled record's reason, escaped and clipped like `why`, and absent when the
+  launcher sent none. `passLogs` lists every Pass log in order and is present,
+  empty if there is none; `stoppedOnRequest` is true when the launcher was still
+  running when the abort reached it.
 - On `pr-merged` from a Child, only the settle reason `merged` writes one,
   once per Child. Any other reason, such as `manual`, `merge-guard-hit` or
   `auto-merge-enqueued`, writes none, and neither does a settled record with
@@ -3325,6 +3327,15 @@ happened after a crash.
   is green for `complete` or a recover that `landed`, muted for
   `nothing-to-do` or `none-dispatchable`, and red otherwise. A pull request
   shows as a `PR` link only when its URL is http or https, else as nothing.
+  On a row with a `PR` link whose outcome is `complete`, the settle reason
+  reads `merged` (green), `auto-merge queued` for `auto-merge-enqueued`
+  (amber), and `left open` (amber) for `manual`, `merge-guard-hit`,
+  `merge-guard-check-error`, `tuning-provenance` or `merge-blocked`. A later
+  `pr-merged` with `late` true for the same Project and issue, after the
+  Child ended, turns `left open` and `auto-merge queued` into `merged later`
+  (green). Hovering over the outcome shows the reason as written. A row
+  with no reason, or one not listed, keeps the outcome as above; the row's
+  colour and `failed=1` are unchanged, so `left open` is not a failure.
   `project=<name>` keeps one Project's Children,
   the name compared as received (an empty one is ignored), and `failed=1`
   (exactly `1`) keeps the red ones; together they keep the Children matching
