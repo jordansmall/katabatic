@@ -3246,8 +3246,11 @@ happened after a crash.
   is a strip of one card per Slot, either `free` or naming its Project, then
   `#<issue> · <kind>` of the Child holding it (`claiming · <kind>` before the
   Child has claimed an issue, and no kind for a Child an earlier Katabatic
-  left behind). Below that, on one line, is every Project with one word for
-  its state, the first that holds of
+  left behind). Every card is one size, wide enough for the widest card's
+  text, and shows its whole text: the strip wraps onto more rows in Slot
+  order, and on a page too narrow for a card the text wraps inside the cards,
+  which grow taller together. Below that, on one line, is every Project with
+  one word for its state, the first that holds of
   `disabled`, `asleep`, `Held`, `Backing off`, `probe failing` (its latest
   probe failed), `running N`, `has Demand` (a count above zero) and `idle`.
   The query parameter
