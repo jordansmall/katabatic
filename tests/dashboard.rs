@@ -5374,6 +5374,211 @@ fn open_log_text(section: &str) -> Option<&str> {
     rest.split("</pre>").next()
 }
 
+/// The `(kind, escaped text)` rows of the open log's readable view, if the section has one.
+fn readable_rows(section: &str) -> Option<Vec<(String, String)>> {
+    let rest = section.split("<ol aria-label=\"Readable log\"").nth(1)?;
+    let list = rest.split("</ol>").next()?;
+    Some(
+        list.split("<li data-kind=\"")
+            .skip(1)
+            .map(|item| {
+                let (kind, rest) = item.split_once("\">").unwrap();
+                (
+                    kind.to_string(),
+                    rest.split("</li>").next().unwrap().to_string(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The page section for a finished Child whose only Pass log holds `lines`, opened on that log.
+fn open_pass_log_section(name: &str, lines: &[serde_json::Value]) -> String {
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    open_pass_log_text_section(name, &text)
+}
+
+fn open_pass_log_text_section(name: &str, text: &str) -> String {
+    let dir = scratch(name);
+    let (child_log, pass_log) = (dir.join("child.log"), dir.join("pass.log"));
+    fs::write(&child_log, "child text\n").unwrap();
+    fs::write(&pass_log, text).unwrap();
+    let (at, events) = ended_child_events(&child_log, &pass_log);
+    let document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let page = page_with_events(&document, &events, &format!("/?open=demo/1/{at}&tab=1"));
+    open_child_section(&page)
+        .unwrap_or_else(|| panic!("{page}"))
+        .to_string()
+}
+
+fn owned_rows(rows: &[(&str, String)]) -> Vec<(String, String)> {
+    rows.iter()
+        .map(|(kind, text)| (kind.to_string(), text.clone()))
+        .collect()
+}
+
+#[test]
+fn an_open_pass_log_reads_as_rows_by_default() {
+    let long_command = "x".repeat(500);
+    let long_result = "é".repeat(300);
+    let section = open_pass_log_section(
+        "readable-rows",
+        &[
+            serde_json::json!({"type":"system","subtype":"init","model":"opus"}),
+            serde_json::json!({"type":"assistant","message":{"content":[
+                {"type":"text","text":"on it"},
+                {"type":"tool_use","name":"Read","input":{"file_path":"/a/b.rs"}},
+                {"type":"tool_use","name":"Bash","input":{"command":long_command}},
+                {"type":"tool_use","name":"Task","input":{}}
+            ]}}),
+            serde_json::json!({"type":"user","message":{"content":[
+                {"type":"tool_result","content":"two   words\nhere"},
+                {"type":"tool_result","content":long_result}
+            ]}}),
+            serde_json::json!({"type":"system","subtype":"task_started","description":"dig"}),
+            serde_json::json!({"type":"system","subtype":"task_notification","model":"haiku","summary":"done"}),
+            serde_json::json!({"type":"result","subtype":"success"}),
+        ],
+    );
+    assert!(!section.contains("data-log"), "{section}");
+    let rows = readable_rows(&section).unwrap_or_else(|| panic!("{section}"));
+    let tool_call = format!("→ Bash  {}", "x".repeat(400 - "→ Bash  ".chars().count()));
+    let expected = owned_rows(&[
+        ("system", "system init · opus".to_string()),
+        ("speech", "on it".to_string()),
+        ("tool-call", "→ Read  /a/b.rs".to_string()),
+        ("tool-call", tool_call),
+        ("tool-call", "→ Task".to_string()),
+        ("tool-result", "← two words here".to_string()),
+        (
+            "tool-result",
+            format!("← {}", "é".repeat(240 - "← ".chars().count())),
+        ),
+        ("system", "subagent task_started · dig".to_string()),
+        (
+            "system",
+            "subagent task_notification · haiku · done".to_string(),
+        ),
+        ("system", "result success".to_string()),
+    ]);
+    assert_eq!(rows, expected, "{section}");
+}
+
+#[test]
+fn readable_rows_name_thinking_and_read_every_tool_result_shape() {
+    let section = open_pass_log_section(
+        "readable-shapes",
+        &[
+            serde_json::json!({"type":"assistant","message":{"content":[
+                {"type":"thinking","thinking":"hmm"}
+            ]}}),
+            serde_json::json!({"type":"user","message":{"content":[
+                {"type":"tool_result","content":[
+                    {"type":"text","text":"a  b"},
+                    {"type":"image"},
+                    {"type":"text","text":"c"}
+                ]},
+                {"type":"tool_result","content":7},
+                {"type":"tool_result"}
+            ]}}),
+        ],
+    );
+    let rows = readable_rows(&section).unwrap_or_else(|| panic!("{section}"));
+    let expected = owned_rows(&[
+        ("thinking", "(thinking)".to_string()),
+        ("tool-result", "← a b c".to_string()),
+        ("tool-result", "← 7".to_string()),
+        ("tool-result", "←".to_string()),
+    ]);
+    assert_eq!(rows, expected, "{section}");
+}
+
+#[test]
+fn readable_pass_logs_drop_noise_and_keep_lines_that_are_not_events_as_written() {
+    let section = open_pass_log_text_section(
+        "readable-noise",
+        concat!(
+            "starting up\n",
+            "{\"type\":\"system\",\"subtype\":\"thinking_tokens\"}\n",
+            "{\"type\":\"spindrift_op\",\"op\":1}\n",
+            "{\"type\":\"tool_progress\"}\n",
+            "[1, 2]\n",
+            "{\"type\":\"result\",\"subtype\":\"success\"}\n",
+        ),
+    );
+    let expected = owned_rows(&[
+        ("written", "starting up".to_string()),
+        ("written", "[1, 2]".to_string()),
+        ("system", "result success".to_string()),
+    ]);
+    assert_eq!(readable_rows(&section), Some(expected), "{section}");
+}
+
+#[test]
+fn a_readable_pass_log_caught_mid_write_shows_no_row_for_its_unfinished_last_line() {
+    let section = open_pass_log_text_section(
+        "readable-mid-write",
+        concat!(
+            "{\"type\":\"result\",\"subtype\":\"success\"}\n",
+            "{\"type\":\"assistant\",\"mess",
+        ),
+    );
+    let expected = owned_rows(&[("system", "result success".to_string())]);
+    assert_eq!(readable_rows(&section), Some(expected), "{section}");
+}
+
+#[test]
+fn readable_rows_skip_empty_strings_when_picking_what_to_show() {
+    let section = open_pass_log_section(
+        "readable-empty",
+        &[
+            serde_json::json!({"type":"assistant","message":{"content":[
+                {"type":"tool_use","name":"Bash","input":{"description":"","command":"ls"}}
+            ]}}),
+            serde_json::json!({"type":"system","subtype":"init","model":"","description":""}),
+            serde_json::json!({"type":"system","subtype":"task_progress","description":"","summary":"half"}),
+        ],
+    );
+    let expected = owned_rows(&[
+        ("tool-call", "→ Bash  ls".to_string()),
+        ("system", "system init".to_string()),
+        ("system", "subagent task_progress · half".to_string()),
+    ]);
+    assert_eq!(readable_rows(&section), Some(expected), "{section}");
+}
+
+#[test]
+fn the_readable_view_escapes_everything_taken_from_the_log() {
+    let section = open_pass_log_section(
+        "readable-escape",
+        &[
+            serde_json::json!({"type":"assistant","message":{"content":[
+                {"type":"text","text":"<b>\"hi\"</b>"},
+                {"type":"tool_use","name":"<i>\"T\"","input":{"command":"echo <u>"}}
+            ]}}),
+            serde_json::json!({"type":"user","message":{"content":"<s>"}}),
+        ],
+    );
+    let expected = owned_rows(&[
+        ("speech", "&lt;b&gt;&quot;hi&quot;&lt;/b&gt;".to_string()),
+        (
+            "tool-call",
+            "→ &lt;i&gt;&quot;T&quot;  echo &lt;u&gt;".to_string(),
+        ),
+        ("tool-result", "&lt;s&gt;".to_string()),
+    ]);
+    assert_eq!(readable_rows(&section), Some(expected), "{section}");
+    assert!(
+        !section.contains("<b>") && !section.contains("<i>"),
+        "{section}"
+    );
+}
+
 #[test]
 fn the_open_log_names_the_log_url_a_script_can_follow_by_byte_range() {
     let at = "2026-01-02T03:00:00Z";
