@@ -9,8 +9,8 @@ use crate::ledger;
 use crate::pages::escape;
 use crate::query::{Offset, Query, local};
 
-const DAY: u64 = 86_400;
-const WEEKDAYS: [&str; 7] = [
+pub(crate) const DAY: u64 = 86_400;
+pub(crate) const WEEKDAYS: [&str; 7] = [
     "Sunday",
     "Monday",
     "Tuesday",
@@ -19,7 +19,7 @@ const WEEKDAYS: [&str; 7] = [
     "Friday",
     "Saturday",
 ];
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -303,7 +303,7 @@ fn run_length(seconds: Option<u64>, longest: Option<u64>) -> String {
 }
 
 /// Whole days since 1970-01-01, which was a Thursday, at the offset.
-fn day_number(time: SystemTime, offset: Option<Offset>) -> u64 {
+pub(crate) fn day_number(time: SystemTime, offset: Option<Offset>) -> u64 {
     time.duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
         .saturating_add_signed(offset.map_or(0, Offset::seconds))

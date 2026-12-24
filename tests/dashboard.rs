@@ -1430,20 +1430,20 @@ fn project_cards_show_the_branches_the_committed_fixtures_do_not_reach() {
         facts_of(&page, "claimed"),
         [
             "Held for a Foreign claim on work 7, research 9 (relabelled twice), stamped \
-             2026-01-02T03:00:00Z.",
+             <time datetime=\"2026-01-02T03:00:00Z\" title=\"2026-01-02 03:00:00 UTC\">Fri 2 Jan 03:00</time>.",
             "Held for credentials: needs A_KEY + B_KEY or C_TOKEN; /etc/a.env unparsable at \
              line 12; /etc/b.env absent.",
-            "Backing off after 1 failures; a Trial Child is running",
+            "Backing off after 1 failure; a Trial Child is running",
             "probe failing, every 30s",
-            "sweep ok; last ended 2026-01-02T03:03:30Z, failed",
-            "Demand recover: unknown, asked 2026-01-02T03:04:00Z",
-            "Demand work: failed, asked 2026-01-02T03:04:00Z",
+            "sweep ok; last ended <time datetime=\"2026-01-02T03:03:30Z\" title=\"2026-01-02 03:03:30 UTC\">Fri 2 Jan 03:03</time>, failed",
+            "Demand recover: unknown, asked <time datetime=\"2026-01-02T03:04:00Z\" title=\"2026-01-02 03:04:00 UTC\">Fri 2 Jan 03:04</time>",
+            "Demand work: failed, asked <time datetime=\"2026-01-02T03:04:00Z\" title=\"2026-01-02 03:04:00 UTC\">Fri 2 Jan 03:04</time>",
             "running 1 of Cap 3 \u{b7} Weight 2",
             "owner/repo#3 blocked by owner/other#8 (other), unreadable: could not read &lt;it&gt;",
             "owner/repo#4 blocked by owner/other#9, open",
             "2 held on route",
             "Child 4 runs an older build: /nix/store/x-1.0",
-            "Pin abc123 \u{b7} spindrift 9.9.9",
+            "Pin <code title=\"abc123\">abc123</code> \u{b7} spindrift 9.9.9",
         ]
     );
 }
@@ -1478,6 +1478,193 @@ fn page_of_projects(name: &str, projects: serde_json::Value) -> String {
     let status = scratch(name).join("input.json");
     fs::write(&status, document.to_string()).unwrap();
     page_for(&status, "/projects")
+}
+
+/// A page of `/projects{query}` for one Project holding all three card times.
+fn page_of_timed_project(name: &str, query: &str, at: &str) -> String {
+    let document = serde_json::json!({
+        "schema": 1,
+        "at": "2026-01-02T03:04:05Z",
+        "katabatic": {"spindriftVersion": "1.4.2"},
+        "pool": {"size": 1, "slots": []},
+        "children": [],
+        "leftovers": [],
+        "projects": [{
+            "name": "timed",
+            "enabled": true,
+            "lastSweep": {"ended": at, "succeeded": true},
+            "backingOff": {"failures": 2, "nextTrial": at},
+            "demand": {"work": {"count": 1, "asked": at, "failed": false}},
+        }],
+    });
+    let status = scratch(name).join("input.json");
+    fs::write(&status, document.to_string()).unwrap();
+    page_for(&status, &format!("/projects{query}"))
+}
+
+fn timed(at: &str, title: &str, shown: &str) -> String {
+    format!("<time datetime=\"{at}\" title=\"{title}\">{shown}</time>")
+}
+
+#[test]
+fn card_times_are_clock_times_at_the_requests_offset_with_the_full_time_on_hover() {
+    let then = ago(600);
+    let at = rfc3339_utc(then);
+    for (query, shift, zone) in [
+        ("?tz=60", 3_600, ""),
+        ("?tz=-90", -5_400, ""),
+        ("", 0, " UTC"),
+    ] {
+        let local = rfc3339_utc(then.checked_add_signed(shift).unwrap());
+        let time = timed(
+            &at,
+            &format!("{} {}{zone}", &local[..10], &local[11..19]),
+            &local[11..16],
+        );
+        let page = page_of_timed_project("card-times-offset", query, &at);
+        assert_eq!(
+            facts_of(&page, "timed"),
+            [
+                format!("Backing off after 2 failures; next Trial Child {time}"),
+                format!("sweep ok; last ended {time}, succeeded"),
+                format!("Demand work: 1, asked {time}"),
+            ],
+            "{query}: {page}"
+        );
+    }
+}
+
+#[test]
+fn a_card_time_more_than_a_day_old_names_the_day_by_the_clock_at_the_offset() {
+    let at = "2026-01-02T03:04:05Z";
+    for (query, title, shown) in [
+        ("", "2026-01-02 03:04:05 UTC", "Fri 2 Jan 03:04"),
+        ("?tz=60", "2026-01-02 04:04:05", "Fri 2 Jan 04:04"),
+        ("?tz=-240", "2026-01-01 23:04:05", "Thu 1 Jan 23:04"),
+    ] {
+        let page = page_of_timed_project("card-times-old", query, at);
+        let time = timed(at, title, shown);
+        assert!(
+            facts_of(&page, "timed")
+                .iter()
+                .all(|fact| fact.contains(&time)),
+            "{query}: {page}"
+        );
+    }
+}
+
+#[test]
+fn a_next_trial_more_than_a_day_ahead_names_the_day_like_one_that_far_back() {
+    let trial_text = |at: &str| {
+        let page = page_of_next_trial("card-times-ahead", at);
+        let facts = facts_of(&page, "timed");
+        let fact = facts.first().unwrap_or_else(|| panic!("{page}"));
+        let text = fact.split_once("<time ").unwrap().1;
+        text.split_once('>')
+            .unwrap()
+            .1
+            .split("</time>")
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let soon = rfc3339_utc(seconds_now() + 3_600);
+    assert_eq!(trial_text(&soon).len(), 5, "{soon}");
+    assert_eq!(trial_text("2999-01-02T03:04:05Z"), "Wed 2 Jan 03:04");
+}
+
+/// A page of `/projects` for one Project backing off until `next_trial`.
+fn page_of_next_trial(name: &str, next_trial: &str) -> String {
+    page_of_projects(
+        name,
+        serde_json::json!([{
+            "name": "timed",
+            "enabled": true,
+            "backingOff": {"failures": 2, "nextTrial": next_trial},
+        }]),
+    )
+}
+
+#[test]
+fn a_foreign_claims_stamp_is_a_card_time_and_one_that_is_not_a_timestamp_is_escaped() {
+    let page_stamped = |name: &str, query: &str, stamped: &str| {
+        let document = serde_json::json!({
+            "schema": 1,
+            "at": "2026-01-02T03:04:05Z",
+            "katabatic": {"spindriftVersion": "1.4.2"},
+            "pool": {"size": 1, "slots": []},
+            "children": [],
+            "leftovers": [],
+            "projects": [{
+                "name": "claimed",
+                "enabled": true,
+                "held": [{
+                    "cause": "foreign-claim",
+                    "issues": [{"kind": "work", "issue": "7"}],
+                    "stampedAt": stamped
+                }]
+            }],
+        });
+        let status = scratch(name).join("input.json");
+        fs::write(&status, document.to_string()).unwrap();
+        page_for(&status, &format!("/projects{query}"))
+    };
+    let page = page_stamped("stamp-time", "?tz=60", "2026-01-02T03:00:00Z");
+    let time = timed(
+        "2026-01-02T03:00:00Z",
+        "2026-01-02 04:00:00",
+        "Fri 2 Jan 04:00",
+    );
+    assert_eq!(
+        facts_of(&page, "claimed"),
+        [format!(
+            "Held for a Foreign claim on work 7, stamped {time}."
+        )]
+    );
+    let page = page_stamped("stamp-raw", "", "<soon>");
+    assert_eq!(
+        facts_of(&page, "claimed"),
+        ["Held for a Foreign claim on work 7, stamped &lt;soon&gt;."]
+    );
+}
+
+#[test]
+fn a_card_time_that_is_not_a_timestamp_stays_escaped_text() {
+    let page = page_of_timed_project("card-times-raw", "", "<soon>");
+    assert!(!page.contains("<time"), "{page}");
+    assert!(
+        facts_of(&page, "timed").contains(&"Demand work: 1, asked &lt;soon&gt;".to_string()),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_pin_shows_its_first_twelve_characters_with_the_full_value_on_hover() {
+    let long = "0123456789abcdef0123456789abcdef01234567";
+    let page = page_of_projects(
+        "card-pin",
+        serde_json::json!([
+            {"name": "long", "enabled": true, "pin": long},
+            {"name": "short", "enabled": true, "pin": "abc123"},
+            {"name": "wide", "enabled": true, "pin": "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}<"},
+        ]),
+    );
+    assert_eq!(
+        facts_of(&page, "long"),
+        [format!("Pin <code title=\"{long}\">{}</code>", &long[..12])]
+    );
+    assert_eq!(
+        facts_of(&page, "short"),
+        ["Pin <code title=\"abc123\">abc123</code>"]
+    );
+    assert_eq!(
+        facts_of(&page, "wide"),
+        [format!(
+            "Pin <code title=\"{}&lt;\">{}</code>",
+            "\u{e9}".repeat(13),
+            "\u{e9}".repeat(12)
+        )]
+    );
 }
 
 #[test]
