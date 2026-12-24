@@ -5394,3 +5394,18 @@ in
     ;
 }
 // builtins.mapAttrs (name: case: evalFails ({ inherit name; } // case)) failures
+// {
+  # What CI builds for a program-only change (see .github/ci/program-only).
+  # A new check that runs the program or the Dashboard, or reads the crate's
+  # sources, belongs in this list.
+  program-checks = pkgs.linkFarm "program-checks" (
+    pkgs.lib.genAttrs [
+      "configuration-builds"
+      "result-holds-the-program"
+      "result-holds-the-dashboard"
+      "result-applies-and-reports-like-the-program"
+      "program-refuses-an-unreadable-description"
+      "launcher-base-vars-in-step"
+    ] (name: self.checks.${system}.${name})
+  );
+}
