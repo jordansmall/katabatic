@@ -603,7 +603,8 @@ section[aria-label=\"Open Child\"] .close { float: right; }
 section[aria-label=\"Open Child\"] pre { max-height: 70vh; overflow-y: auto; font: var(--log-font);
   white-space: pre-wrap; overflow-wrap: anywhere; }
 section[aria-label=\"Running\"] section[aria-label=\"Open Child\"] { margin: 0; padding: 0 1rem 0.75rem; }
-section[aria-label=\"Running\"] > ul { flex-direction: column; gap: 0.6rem; }
+section[aria-label=\"Running\"] > ul { display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: 0.6rem; }
 section[aria-label=\"Running\"] > ul > li { border: 1px solid var(--hairline); border-radius: 10px;
   background: var(--surface); transition: box-shadow 0.15s; }
 section[aria-label=\"Running\"] > ul > li:has(> a):hover { box-shadow: 0 1px 8px var(--shadow); }
