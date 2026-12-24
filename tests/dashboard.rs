@@ -4364,6 +4364,26 @@ fn half_hours_before_the_oldest_event_have_no_data_and_stay_out_of_the_mean() {
 }
 
 #[test]
+fn only_half_hours_before_the_oldest_event_are_marked_for_hatching() {
+    let current = current_half_hour();
+    let start = current - 6 * HALF_HOUR;
+    let page = usage_page(
+        &[
+            (start, "child-started", "demo", 1),
+            (start + HALF_HOUR, "child-ended", "demo", 1),
+        ],
+        2,
+    );
+    let marked = |at: i64| bar_item(&page, at).contains("data-no-data");
+    for before in [1, 5, 40] {
+        assert!(marked(start - before * HALF_HOUR), "{before} before");
+    }
+    for after in [0, 1, 5] {
+        assert!(!marked(start + after * HALF_HOUR), "{after} after");
+    }
+}
+
+#[test]
 fn the_summary_names_the_busiest_half_hour_and_the_mean_to_one_decimal() {
     let current = current_half_hour();
     let busiest = current - 20 * HALF_HOUR;
