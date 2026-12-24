@@ -2195,12 +2195,12 @@ fn a_childs_drill_in_shows_its_outcome_issue_pull_request_and_logs() {
         body.contains("<a href=\"https://github.com/example/demo/pull/153\">"),
         "{body}"
     );
+    assert!(body.contains(">Child log</a>"), "{body}");
+    assert!(body.contains(">Pass log 1</a>"), "{body}");
+    assert!(!body.contains("<dt>Child log</dt>"), "{body}");
+    assert!(!body.contains("<dt>Pass logs</dt>"), "{body}");
     assert!(
-        body.contains("/var/lib/katabatic/projects/demo/logs/child-7.log"),
-        "{body}"
-    );
-    assert!(
-        body.contains("/var/lib/katabatic/projects/demo/logs/pass-1.log"),
+        body.contains("<span class=\"missing\">missing</span>"),
         "{body}"
     );
 }
@@ -2257,13 +2257,13 @@ fn everything_a_drill_in_takes_from_the_events_is_escaped() {
     let lines = concat!(
         r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","slot":"<s>","child":1,"kind":"<k>"}"#,
         "\n",
-        r#"{"schema":1,"at":"<e>","event":"child-ended","project":"demo","child":1,"issue":"<i>","outcome":"<o>","note":"<n>","why":"<w>","prUrl":"<p>","childLog":"<c>","passLogs":["<l>"]}"#,
+        r#"{"schema":1,"at":"<e>","event":"child-ended","project":"demo","child":1,"issue":"<i>","outcome":"<o>","note":"<n>","why":"<w>","prUrl":"<pr>","childLog":"<c>","passLogs":["<l>"]}"#,
         "\n",
     );
     let response = drill_in_page(lines, "/child/demo/1/2026-01-02T03:00:00Z");
     let body = body_of(&response);
     for raw in [
-        "<s>", "<k>", "<e>", "<i>", "<o>", "<n>", "<w>", "<p>", "<c>", "<l>",
+        "<s>", "<k>", "<e>", "<i>", "<o>", "<n>", "<w>", "<pr>", "<c>", "<l>",
     ] {
         assert!(!body.contains(raw), "{raw}: {body}");
     }
@@ -2275,7 +2275,7 @@ fn everything_a_drill_in_takes_from_the_events_is_escaped() {
         "&lt;o&gt;",
         "&lt;n&gt;",
         "&lt;w&gt;",
-        "&lt;p&gt;",
+        "&lt;pr&gt;",
     ] {
         assert!(body.contains(escaped), "{escaped}: {body}");
     }
@@ -2317,8 +2317,8 @@ fn a_running_child_has_no_outcome_yet_and_shows_its_pass_log() {
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let body = body_of(&response);
     assert!(body.contains("still running"), "{body}");
-    assert!(body.contains("/logs/child-3.log"), "{body}");
-    assert!(body.contains("/logs/pass-1.log"), "{body}");
+    assert!(body.contains(">Child log</a>"), "{body}");
+    assert!(body.contains(">Pass log 1</a>"), "{body}");
 }
 
 #[test]
@@ -2332,11 +2332,11 @@ fn a_drill_in_stops_where_the_same_child_id_starts_again() {
         "\n",
     );
     let old = drill_in_page(lines, "/child/demo/0/2026-01-02T03:00:00Z");
-    assert!(body_of(&old).contains("/logs/old-pass.log"), "{old}");
-    assert!(!body_of(&old).contains("/logs/new.log"), "{old}");
+    assert!(body_of(&old).contains(">Pass log 1</a>"), "{old}");
     let new = drill_in_page(lines, "/child/demo/0/2026-01-02T04:00:00Z");
     assert!(body_of(&new).contains("still running"), "{new}");
-    assert!(!body_of(&new).contains("/logs/old"), "{new}");
+    assert!(body_of(&new).contains(">Child log</a>"), "{new}");
+    assert!(!body_of(&new).contains("Pass log 1"), "{new}");
 }
 
 #[test]
@@ -2769,14 +2769,14 @@ fn a_named_path_is_served_by_its_encoded_form() {
     assert_eq!(body_of(&response), "odd name\n", "{response}");
     let page = dashboard.get("/child/demo/1/2026-01-02T03:00:00Z");
     assert!(
-        body_of(&page).contains(&format!("<a href=\"{encoded}\">")),
+        body_of(&page).contains(&format!("<pre data-log=\"{encoded}\">")),
         "{page}"
     );
 }
 
 /// The drill-in page of Child 1, whose events at `at` name an absent Child log and an absent
-/// Pass log. `status` is the status file's text, or none for no file.
-fn absent_logs_page(at: &str, status: Option<&str>) -> String {
+/// Pass log, with the tab `tab` open. `status` is the status file's text, or none for no file.
+fn absent_logs_page(at: &str, status: Option<&str>, tab: usize) -> String {
     let root = scratch("absent-logs");
     fs::create_dir_all(root.join("events")).unwrap();
     let lines = format!(
@@ -2789,7 +2789,7 @@ fn absent_logs_page(at: &str, status: Option<&str>) -> String {
         fs::write(root.join("status.json"), status).unwrap();
     }
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(&format!("/child/demo/1/{at}"));
+    let response = dashboard.get(&format!("/child/demo/1/{at}?tab={tab}"));
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
 }
@@ -2801,9 +2801,9 @@ fn status_with_removal(removal: &str) -> String {
 #[test]
 fn an_absent_child_log_is_pruned_when_removal_is_enabled_and_the_event_is_old() {
     let at = "2000-01-01T00:00:00Z";
-    let body = absent_logs_page(at, Some(&status_with_removal(r#"{"days":1}"#)));
+    let body = absent_logs_page(at, Some(&status_with_removal(r#"{"days":1}"#)), 0);
     assert!(
-        body.contains("/gone/child.log <span class=\"pruned\">pruned</span>"),
+        body.contains("<p><span class=\"pruned\">pruned</span></p>"),
         "{body}"
     );
     assert!(!body.contains("href=\"/log/gone/child.log\""), "{body}");
@@ -2811,9 +2811,13 @@ fn an_absent_child_log_is_pruned_when_removal_is_enabled_and_the_event_is_old() 
 
 #[test]
 fn an_absent_log_is_missing_when_removal_is_disabled() {
-    let body = absent_logs_page("2000-01-01T00:00:00Z", Some(&status_with_removal("null")));
+    let body = absent_logs_page(
+        "2000-01-01T00:00:00Z",
+        Some(&status_with_removal("null")),
+        0,
+    );
     assert!(
-        body.contains("/gone/child.log <span class=\"missing\">missing</span>"),
+        body.contains("<p><span class=\"missing\">missing</span></p>"),
         "{body}"
     );
     assert!(!body.contains("pruned"), "{body}");
@@ -2825,9 +2829,10 @@ fn an_absent_log_is_missing_when_the_event_is_not_old_enough() {
     let body = absent_logs_page(
         "2999-01-01T00:00:00Z",
         Some(&status_with_removal(r#"{"days":1}"#)),
+        0,
     );
     assert!(
-        body.contains("/gone/child.log <span class=\"missing\">missing</span>"),
+        body.contains("<p><span class=\"missing\">missing</span></p>"),
         "{body}"
     );
     assert!(!body.contains("pruned"), "{body}");
@@ -2838,9 +2843,10 @@ fn an_absent_pass_log_is_missing_even_when_removal_is_enabled_and_the_event_is_o
     let body = absent_logs_page(
         "2000-01-01T00:00:00Z",
         Some(&status_with_removal(r#"{"days":1}"#)),
+        1,
     );
     assert!(
-        body.contains("/gone/pass.log <span class=\"missing\">missing</span>"),
+        body.contains("<p><span class=\"missing\">missing</span></p>"),
         "{body}"
     );
     assert!(!body.contains("href=\"/log/gone/pass.log\""), "{body}");
@@ -2848,9 +2854,9 @@ fn an_absent_pass_log_is_missing_even_when_removal_is_enabled_and_the_event_is_o
 
 #[test]
 fn an_absent_log_is_missing_when_there_is_no_status_file() {
-    let body = absent_logs_page("2000-01-01T00:00:00Z", None);
+    let body = absent_logs_page("2000-01-01T00:00:00Z", None, 0);
     assert!(
-        body.contains("/gone/child.log <span class=\"missing\">missing</span>"),
+        body.contains("<p><span class=\"missing\">missing</span></p>"),
         "{body}"
     );
     assert!(!body.contains("pruned"), "{body}");
@@ -2891,14 +2897,14 @@ fn an_absent_log_is_pruned_only_once_the_event_is_older_than_the_removal_days() 
         .unwrap()
         .as_secs();
     let status = status_with_removal(r#"{"days":1}"#);
-    let just_inside = absent_logs_page(&rfc3339_utc(now - 86_400 + 120), Some(&status));
+    let just_inside = absent_logs_page(&rfc3339_utc(now - 86_400 + 120), Some(&status), 0);
     assert!(
-        just_inside.contains("/gone/child.log <span class=\"missing\">missing</span>"),
+        just_inside.contains("<p><span class=\"missing\">missing</span></p>"),
         "{just_inside}"
     );
-    let just_outside = absent_logs_page(&rfc3339_utc(now - 86_400 - 120), Some(&status));
+    let just_outside = absent_logs_page(&rfc3339_utc(now - 86_400 - 120), Some(&status), 0);
     assert!(
-        just_outside.contains("/gone/child.log <span class=\"pruned\">pruned</span>"),
+        just_outside.contains("<p><span class=\"pruned\">pruned</span></p>"),
         "{just_outside}"
     );
 }
@@ -2923,7 +2929,7 @@ fn an_asked_to_stop_event_of_a_restarted_id_keeps_the_log_missing_and_the_child_
     let response = dashboard.get("/child/demo/1/2000-01-01T00:00:00Z");
     let body = body_of(&response);
     assert!(
-        body.contains("/gone/child.log <span class=\"missing\">missing</span>"),
+        body.contains("<p><span class=\"missing\">missing</span></p>"),
         "{body}"
     );
     assert!(
@@ -6927,4 +6933,55 @@ fn the_header_switch_shows_an_icon_not_words_and_one_per_setting() {
     assert_ne!(icons[0], icons[1]);
     assert_ne!(icons[1], icons[2]);
     assert_ne!(icons[0], icons[2]);
+}
+
+/// A drill-in page for Child 1 whose Child log and two Pass logs exist, with `query` appended.
+fn drill_in_with_logs(query: &str) -> String {
+    let root = scratch("drill-in-tabs");
+    let dir = root.join("projects/demo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(root.join("events")).unwrap();
+    let logs = ["child.log", "pass-1.log", "pass-2.log"].map(|name| {
+        let path = dir.join(name);
+        fs::write(&path, format!("text of {name}\n")).unwrap();
+        path
+    });
+    let lines = format!(
+        "{}\n{}\n{}\n",
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":1,"childLog":logs[0]}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:00:05Z","event":"box-started","project":"demo","child":1,"passLog":logs[1]}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:00:09Z","event":"box-started","project":"demo","child":1,"passLog":logs[2]}),
+    );
+    fs::write(root.join("events/2026-01-02.jsonl"), lines).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/child/demo/1/2026-01-02T03:00:00Z{query}"));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_of(&response).to_string()
+}
+
+#[test]
+fn a_drill_ins_logs_are_tabs_with_the_child_log_first_and_tab_selects_one() {
+    let body = drill_in_with_logs("?tz=60");
+    let tabs = [
+        "<a href=\"/child/demo/1/2026-01-02T03:00:00Z?tz=60&amp;tab=0\" aria-current=\"page\">Child log</a>",
+        "<a href=\"/child/demo/1/2026-01-02T03:00:00Z?tz=60&amp;tab=1\">Pass log 1</a>",
+        "<a href=\"/child/demo/1/2026-01-02T03:00:00Z?tz=60&amp;tab=2\">Pass log 2</a>",
+    ];
+    let mut from = 0;
+    for tab in tabs {
+        let at = body[from..]
+            .find(tab)
+            .unwrap_or_else(|| panic!("{tab}: {body}"));
+        from += at + tab.len();
+    }
+    assert!(body.contains("text of child.log"), "{body}");
+    assert!(!body.contains("text of pass-"), "{body}");
+    let body = drill_in_with_logs("?tab=2&tz=60");
+    assert!(body.contains("text of pass-2.log"), "{body}");
+    assert!(!body.contains("text of child.log"), "{body}");
+    assert!(
+        body.contains("<a href=\"/child/demo/1/2026-01-02T03:00:00Z?tz=60&amp;tab=2\" aria-current=\"page\">Pass log 2</a>"),
+        "{body}"
+    );
+    assert!(!body.contains("class=\"close\""), "{body}");
 }
