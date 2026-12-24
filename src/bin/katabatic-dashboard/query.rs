@@ -121,16 +121,18 @@ pub enum Look {
     CatppuccinFrappe,
     CatppuccinMacchiato,
     CatppuccinMocha,
+    Gruvbox,
 }
 
 impl Look {
     /// Every look, in the order a menu lists them.
-    pub const ALL: [Look; 5] = [
+    pub const ALL: [Look; 6] = [
         Look::Ledger,
         Look::Solarized,
         Look::CatppuccinFrappe,
         Look::CatppuccinMacchiato,
         Look::CatppuccinMocha,
+        Look::Gruvbox,
     ];
 
     pub fn from_query(query: &Query) -> Self {
@@ -139,6 +141,7 @@ impl Look {
             Some("catppuccin-frappe") => Look::CatppuccinFrappe,
             Some("catppuccin-macchiato") => Look::CatppuccinMacchiato,
             Some("catppuccin-mocha") => Look::CatppuccinMocha,
+            Some("gruvbox") => Look::Gruvbox,
             _ => Look::Ledger,
         }
     }
@@ -151,6 +154,7 @@ impl Look {
             Look::CatppuccinFrappe => Some("catppuccin-frappe"),
             Look::CatppuccinMacchiato => Some("catppuccin-macchiato"),
             Look::CatppuccinMocha => Some("catppuccin-mocha"),
+            Look::Gruvbox => Some("gruvbox"),
         }
     }
 
@@ -162,6 +166,7 @@ impl Look {
             Look::CatppuccinFrappe => "Catppuccin Frappé",
             Look::CatppuccinMacchiato => "Catppuccin Macchiato",
             Look::CatppuccinMocha => "Catppuccin Mocha",
+            Look::Gruvbox => "Gruvbox",
         }
     }
 }

@@ -3179,6 +3179,7 @@ fn look_solarized_in_the_query_is_written_onto_the_page() {
             "/?look=catppuccin-mocha&theme=dark",
             "<html data-theme=\"dark\" data-look=\"catppuccin-mocha\">",
         ),
+        ("/?look=gruvbox", "<html data-look=\"gruvbox\">"),
         (
             "/?look=solarized&theme=light",
             "<html data-theme=\"light\" data-look=\"solarized\">",
@@ -3269,6 +3270,7 @@ fn the_look_menu_lists_every_look_and_marks_the_current_one() {
         ("/?look=catppuccin-frappe", "Catppuccin Frappé"),
         ("/?look=catppuccin-macchiato", "Catppuccin Macchiato"),
         ("/?look=catppuccin-mocha", "Catppuccin Mocha"),
+        ("/?look=gruvbox", "Gruvbox"),
     ] {
         let page = ledger_page_at(target);
         let entries = look_menu(&page);
@@ -3280,7 +3282,8 @@ fn the_look_menu_lists_every_look_and_marks_the_current_one() {
                 "Solarized",
                 "Catppuccin Frappé",
                 "Catppuccin Macchiato",
-                "Catppuccin Mocha"
+                "Catppuccin Mocha",
+                "Gruvbox"
             ],
             "{target}: {page}"
         );
@@ -3304,7 +3307,8 @@ fn the_look_menu_links_keep_the_pages_other_parameters() {
             "/?theme=dark&amp;tz=60&amp;look=solarized",
             "/?theme=dark&amp;tz=60&amp;look=catppuccin-frappe",
             "/?theme=dark&amp;tz=60&amp;look=catppuccin-macchiato",
-            "/?theme=dark&amp;tz=60&amp;look=catppuccin-mocha"
+            "/?theme=dark&amp;tz=60&amp;look=catppuccin-mocha",
+            "/?theme=dark&amp;tz=60&amp;look=gruvbox"
         ],
         "{page}"
     );
@@ -3317,7 +3321,8 @@ fn the_look_menu_links_keep_the_pages_other_parameters() {
             "/?theme=dark&amp;tz=60&amp;look=solarized",
             "/?theme=dark&amp;tz=60&amp;look=catppuccin-frappe",
             "/?theme=dark&amp;tz=60&amp;look=catppuccin-macchiato",
-            "/?theme=dark&amp;tz=60&amp;look=catppuccin-mocha"
+            "/?theme=dark&amp;tz=60&amp;look=catppuccin-mocha",
+            "/?theme=dark&amp;tz=60&amp;look=gruvbox"
         ],
         "{page}"
     );
@@ -5739,6 +5744,7 @@ fn a_projects_palette_position_is_the_same_under_every_look() {
         "catppuccin-frappe",
         "catppuccin-macchiato",
         "catppuccin-mocha",
+        "gruvbox",
     ] {
         let page = page_for(&file, &format!("/?look={look}"));
         for label in ["Projects", "Slots"] {
