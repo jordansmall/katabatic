@@ -4471,6 +4471,45 @@ fn bars_are_labelled_at_the_tz_offset_over_the_same_utc_half_hours() {
     }
 }
 
+/// The clock times in the Last 24 hours axis, in order.
+fn axis_labels(page: &str) -> Vec<String> {
+    let section = section_html(page, "Last 24 hours");
+    let axis = section
+        .split("</ol>")
+        .nth(1)
+        .expect("no axis after the bars");
+    axis.split("<span>")
+        .skip(1)
+        .map(|label| label.split("</span>").next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_axis_reads_the_window_start_and_every_six_hours_after_it_ending_in_now() {
+    let root = scratch("usage-axis");
+    write_events(&root, &[]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for tz in [None, Some(60), Some(-90), Some(345)] {
+        let path = tz.map_or("/".to_string(), |tz| format!("/?tz={tz}"));
+        let before = current_half_hour();
+        let response = dashboard.get(&path);
+        let labels = axis_labels(body_of(&response));
+        // A request landing across a half-hour boundary may have seen either window.
+        let expected = |now: i64| {
+            let start = now - 47 * HALF_HOUR;
+            let at = |hours: i64| {
+                let range = half_hour_range_at(start + hours * 3_600, tz);
+                range[..5].to_string()
+            };
+            vec![at(0), at(6), at(12), at(18), "now".to_string()]
+        };
+        assert!(
+            labels == expected(before) || labels == expected(current_half_hour()),
+            "{path}: {labels:?}"
+        );
+    }
+}
+
 /// The text inside the first `<section aria-label="Open Child">`, if the page has one.
 fn open_child_section(page: &str) -> Option<&str> {
     let start = page.find("<section aria-label=\"Open Child\">")?;

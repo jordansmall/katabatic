@@ -164,7 +164,20 @@ pub fn render(usage: &Usage, offset: Option<Offset>) -> String {
         .iter()
         .map(|bucket| bar(usage, bucket, offset))
         .collect();
-    format!("<section aria-label=\"Last 24 hours\"><p>{summary}</p>\n<ol>\n{bars}</ol></section>")
+    format!(
+        "<section aria-label=\"Last 24 hours\"><p>{summary}</p>\n<ol>\n{bars}</ol>\n<div>{}</div></section>",
+        axis(usage.buckets[0].start, offset)
+    )
+}
+
+/// Labels under the bars: the window's start, every six hours after it, then `now`.
+fn axis(start: i64, offset: Option<Offset>) -> String {
+    let times = [0, 6, 12, 18].map(|hours| clock(start + hours * 3_600, offset));
+    let labels: String = times
+        .iter()
+        .map(|time| format!("<span>{time}</span>"))
+        .collect();
+    format!("{labels}<span>now</span>")
 }
 
 fn bar(usage: &Usage, bucket: &Bucket, offset: Option<Offset>) -> String {
