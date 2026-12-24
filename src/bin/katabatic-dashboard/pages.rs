@@ -355,6 +355,63 @@ macro_rules! gruvbox_dark {
     };
 }
 
+// Tokyo Night's official palettes; Day is the light variant of all three. Violet takes purple
+// and pink magenta2, as magenta is a lavender too close to purple; Moon's purple is itself a pink,
+// so there pink takes purple and violet magenta.
+// Hairline, dash and soft take fg_gutter, terminal_black and bg_highlight; Day's hairline is its
+// border and its dash fg_gutter, as its terminal_black is darker still. None is --bg or --faint.
+macro_rules! tokyo_night_day {
+    () => {
+        "\
+  --bg: #d0d5e3; --surface: #e1e2e7; --text: #3760bf; --muted: #6172b0; --hairline: #b4b5b9;
+  --faint: #848cb5; --dash: #a8aecb; --soft: #c4c8da;
+  --warning: #8c6c3e; --failure: #f52a65; --success: #587539;
+  --project-0: #2e7de9; --project-1: #587539; --project-2: #d20065; --project-3: #8c6c3e;
+  --project-4: #7847bd; --project-5: #007197; --project-6: #b15c00; --project-7: #f52a65;
+  --shadow: #3760bf1a;
+"
+    };
+}
+
+macro_rules! tokyo_night_night {
+    () => {
+        "\
+  --bg: #16161e; --surface: #1a1b26; --text: #c0caf5; --muted: #a9b1d6; --hairline: #3b4261;
+  --faint: #565f89; --dash: #414868; --soft: #292e42;
+  --warning: #e0af68; --failure: #f7768e; --success: #9ece6a;
+  --project-0: #7aa2f7; --project-1: #9ece6a; --project-2: #ff007c; --project-3: #e0af68;
+  --project-4: #9d7cd8; --project-5: #7dcfff; --project-6: #ff9e64; --project-7: #f7768e;
+  --shadow: #00000066;
+"
+    };
+}
+
+macro_rules! tokyo_night_storm {
+    () => {
+        "\
+  --bg: #1f2335; --surface: #24283b; --text: #c0caf5; --muted: #a9b1d6; --hairline: #3b4261;
+  --faint: #565f89; --dash: #414868; --soft: #292e42;
+  --warning: #e0af68; --failure: #f7768e; --success: #9ece6a;
+  --project-0: #7aa2f7; --project-1: #9ece6a; --project-2: #ff007c; --project-3: #e0af68;
+  --project-4: #9d7cd8; --project-5: #7dcfff; --project-6: #ff9e64; --project-7: #f7768e;
+  --shadow: #00000066;
+"
+    };
+}
+
+macro_rules! tokyo_night_moon {
+    () => {
+        "\
+  --bg: #1e2030; --surface: #222436; --text: #c8d3f5; --muted: #828bb8; --hairline: #3b4261;
+  --faint: #636da6; --dash: #444a73; --soft: #2f334d;
+  --warning: #ffc777; --failure: #ff757f; --success: #c3e88d;
+  --project-0: #82aaff; --project-1: #c3e88d; --project-2: #fca7ea; --project-3: #ffc777;
+  --project-4: #c099ff; --project-5: #86e1fc; --project-6: #ff966c; --project-7: #ff757f;
+  --shadow: #00000066;
+"
+    };
+}
+
 /// A look's three rules: a light base, dark under the system setting unless light is pinned,
 /// and dark when pinned. Order against the neutral rules does not matter: wherever the light
 /// base only ties a neutral dark rule, the look's own dark rule also matches and outranks both.
@@ -402,6 +459,9 @@ const STYLE: &str = concat!(
     look_rules!("catppuccin-macchiato", catppuccin_latte!(), catppuccin_macchiato!()),
     look_rules!("catppuccin-mocha", catppuccin_latte!(), catppuccin_mocha!()),
     look_rules!("gruvbox", gruvbox_light!(), gruvbox_dark!()),
+    look_rules!("tokyo-night", tokyo_night_day!(), tokyo_night_night!()),
+    look_rules!("tokyo-night-storm", tokyo_night_day!(), tokyo_night_storm!()),
+    look_rules!("tokyo-night-moon", tokyo_night_day!(), tokyo_night_moon!()),
     "\
 [data-colour=\"0\"] { --project: var(--project-0); }
 [data-colour=\"1\"] { --project: var(--project-1); }
@@ -931,6 +991,10 @@ mod tests {
             ("catppuccin mocha", catppuccin_mocha!()),
             ("gruvbox light", gruvbox_light!()),
             ("gruvbox dark", gruvbox_dark!()),
+            ("tokyo night day", tokyo_night_day!()),
+            ("tokyo night night", tokyo_night_night!()),
+            ("tokyo night storm", tokyo_night_storm!()),
+            ("tokyo night moon", tokyo_night_moon!()),
         ];
         for (name, values) in variants {
             for token in TOKENS {
@@ -946,6 +1010,33 @@ mod tests {
                 let selector = format!(":root[data-look=\"{value}\"]");
                 assert!(STYLE.contains(&selector), "no rules for {value}");
             }
+        }
+    }
+
+    #[test]
+    fn each_look_pairs_its_own_light_and_dark_flavours() {
+        // Each flavour's official base, written apart from the macros so a swapped pairing fails.
+        let looks = [
+            ("catppuccin-frappe", "#eff1f5", "#303446"),
+            ("catppuccin-macchiato", "#eff1f5", "#24273a"),
+            ("catppuccin-mocha", "#eff1f5", "#1e1e2e"),
+            ("gruvbox", "#fbf1c7", "#3c3836"),
+            ("tokyo-night", "#e1e2e7", "#1a1b26"),
+            ("tokyo-night-storm", "#e1e2e7", "#24283b"),
+            ("tokyo-night-moon", "#e1e2e7", "#222436"),
+        ];
+        let rule = |selector: String| {
+            let rest = STYLE.split(&format!("{selector} {{")).nth(1).unwrap();
+            rest.split('}').next().unwrap().to_string()
+        };
+        for (look, light, dark) in looks {
+            let root = format!(":root[data-look=\"{look}\"]");
+            let surface = |hex: &str| format!("--surface: {hex};");
+            assert!(rule(root.clone()).contains(&surface(light)), "{look} light");
+            let system = rule(format!("{root}:not([data-theme=\"light\"])"));
+            assert!(system.contains(&surface(dark)), "{look} system dark");
+            let pinned = rule(format!("{root}[data-theme=\"dark\"]"));
+            assert!(pinned.contains(&surface(dark)), "{look} pinned dark");
         }
     }
 
@@ -975,6 +1066,15 @@ mod tests {
         let gruvbox_dark = [
             "#83a598", "#b8bb26", "#d3869b", "#fabd2f", "#b16286", "#8ec07c", "#fe8019", "#fb4934",
         ];
+        let tokyo_day = [
+            "#2e7de9", "#587539", "#d20065", "#8c6c3e", "#7847bd", "#007197", "#b15c00", "#f52a65",
+        ];
+        let tokyo_night = [
+            "#7aa2f7", "#9ece6a", "#ff007c", "#e0af68", "#9d7cd8", "#7dcfff", "#ff9e64", "#f7768e",
+        ];
+        let tokyo_moon = [
+            "#82aaff", "#c3e88d", "#fca7ea", "#ffc777", "#c099ff", "#86e1fc", "#ff966c", "#ff757f",
+        ];
         let palette_of = |values: &str| {
             (0..8)
                 .map(|n| {
@@ -995,9 +1095,14 @@ mod tests {
         assert_eq!(palette_of(catppuccin_mocha!()), mocha);
         assert_eq!(palette_of(gruvbox_light!()), gruvbox_light);
         assert_eq!(palette_of(gruvbox_dark!()), gruvbox_dark);
+        assert_eq!(palette_of(tokyo_night_day!()), tokyo_day);
+        for values in [tokyo_night_night!(), tokyo_night_storm!()] {
+            assert_eq!(palette_of(values), tokyo_night);
+        }
+        assert_eq!(palette_of(tokyo_night_moon!()), tokyo_moon);
         assert_eq!(
             STYLE.matches("--project-0:").count(),
-            18,
+            27,
             "a palette outside the looks"
         );
     }

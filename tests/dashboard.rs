@@ -3164,7 +3164,7 @@ fn other_pages_ignore_the_theme() {
 }
 
 #[test]
-fn look_solarized_in_the_query_is_written_onto_the_page() {
+fn the_look_in_the_query_is_written_onto_the_page() {
     for (target, html) in [
         ("/?look=solarized", "<html data-look=\"solarized\">"),
         (
@@ -3180,6 +3180,15 @@ fn look_solarized_in_the_query_is_written_onto_the_page() {
             "<html data-theme=\"dark\" data-look=\"catppuccin-mocha\">",
         ),
         ("/?look=gruvbox", "<html data-look=\"gruvbox\">"),
+        ("/?look=tokyo-night", "<html data-look=\"tokyo-night\">"),
+        (
+            "/?look=tokyo-night-storm",
+            "<html data-look=\"tokyo-night-storm\">",
+        ),
+        (
+            "/?look=tokyo-night-moon&theme=dark",
+            "<html data-theme=\"dark\" data-look=\"tokyo-night-moon\">",
+        ),
         (
             "/?look=solarized&theme=light",
             "<html data-theme=\"light\" data-look=\"solarized\">",
@@ -3271,6 +3280,9 @@ fn the_look_menu_lists_every_look_and_marks_the_current_one() {
         ("/?look=catppuccin-macchiato", "Catppuccin Macchiato"),
         ("/?look=catppuccin-mocha", "Catppuccin Mocha"),
         ("/?look=gruvbox", "Gruvbox"),
+        ("/?look=tokyo-night", "Tokyo Night"),
+        ("/?look=tokyo-night-storm", "Tokyo Night Storm"),
+        ("/?look=tokyo-night-moon", "Tokyo Night Moon"),
     ] {
         let page = ledger_page_at(target);
         let entries = look_menu(&page);
@@ -3283,7 +3295,10 @@ fn the_look_menu_lists_every_look_and_marks_the_current_one() {
                 "Catppuccin Frappé",
                 "Catppuccin Macchiato",
                 "Catppuccin Mocha",
-                "Gruvbox"
+                "Gruvbox",
+                "Tokyo Night",
+                "Tokyo Night Storm",
+                "Tokyo Night Moon"
             ],
             "{target}: {page}"
         );
@@ -3308,7 +3323,10 @@ fn the_look_menu_links_keep_the_pages_other_parameters() {
             "/?theme=dark&amp;tz=60&amp;look=catppuccin-frappe",
             "/?theme=dark&amp;tz=60&amp;look=catppuccin-macchiato",
             "/?theme=dark&amp;tz=60&amp;look=catppuccin-mocha",
-            "/?theme=dark&amp;tz=60&amp;look=gruvbox"
+            "/?theme=dark&amp;tz=60&amp;look=gruvbox",
+            "/?theme=dark&amp;tz=60&amp;look=tokyo-night",
+            "/?theme=dark&amp;tz=60&amp;look=tokyo-night-storm",
+            "/?theme=dark&amp;tz=60&amp;look=tokyo-night-moon"
         ],
         "{page}"
     );
@@ -3322,7 +3340,10 @@ fn the_look_menu_links_keep_the_pages_other_parameters() {
             "/?theme=dark&amp;tz=60&amp;look=catppuccin-frappe",
             "/?theme=dark&amp;tz=60&amp;look=catppuccin-macchiato",
             "/?theme=dark&amp;tz=60&amp;look=catppuccin-mocha",
-            "/?theme=dark&amp;tz=60&amp;look=gruvbox"
+            "/?theme=dark&amp;tz=60&amp;look=gruvbox",
+            "/?theme=dark&amp;tz=60&amp;look=tokyo-night",
+            "/?theme=dark&amp;tz=60&amp;look=tokyo-night-storm",
+            "/?theme=dark&amp;tz=60&amp;look=tokyo-night-moon"
         ],
         "{page}"
     );
@@ -3336,6 +3357,24 @@ fn the_look_menu_summary_names_the_current_look() {
         (
             "/?look=catppuccin-frappe",
             "<summary>Look: Catppuccin Frappé</summary>",
+        ),
+        (
+            "/?look=catppuccin-macchiato",
+            "<summary>Look: Catppuccin Macchiato</summary>",
+        ),
+        (
+            "/?look=catppuccin-mocha",
+            "<summary>Look: Catppuccin Mocha</summary>",
+        ),
+        ("/?look=gruvbox", "<summary>Look: Gruvbox</summary>"),
+        ("/?look=tokyo-night", "<summary>Look: Tokyo Night</summary>"),
+        (
+            "/?look=tokyo-night-storm",
+            "<summary>Look: Tokyo Night Storm</summary>",
+        ),
+        (
+            "/?look=tokyo-night-moon",
+            "<summary>Look: Tokyo Night Moon</summary>",
         ),
     ] {
         let page = ledger_page_at(target);
@@ -5745,6 +5784,9 @@ fn a_projects_palette_position_is_the_same_under_every_look() {
         "catppuccin-macchiato",
         "catppuccin-mocha",
         "gruvbox",
+        "tokyo-night",
+        "tokyo-night-storm",
+        "tokyo-night-moon",
     ] {
         let page = page_for(&file, &format!("/?look={look}"));
         for label in ["Projects", "Slots"] {

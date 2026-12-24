@@ -122,17 +122,23 @@ pub enum Look {
     CatppuccinMacchiato,
     CatppuccinMocha,
     Gruvbox,
+    TokyoNight,
+    TokyoNightStorm,
+    TokyoNightMoon,
 }
 
 impl Look {
     /// Every look, in the order a menu lists them.
-    pub const ALL: [Look; 6] = [
+    pub const ALL: [Look; 9] = [
         Look::Ledger,
         Look::Solarized,
         Look::CatppuccinFrappe,
         Look::CatppuccinMacchiato,
         Look::CatppuccinMocha,
         Look::Gruvbox,
+        Look::TokyoNight,
+        Look::TokyoNightStorm,
+        Look::TokyoNightMoon,
     ];
 
     pub fn from_query(query: &Query) -> Self {
@@ -142,6 +148,9 @@ impl Look {
             Some("catppuccin-macchiato") => Look::CatppuccinMacchiato,
             Some("catppuccin-mocha") => Look::CatppuccinMocha,
             Some("gruvbox") => Look::Gruvbox,
+            Some("tokyo-night") => Look::TokyoNight,
+            Some("tokyo-night-storm") => Look::TokyoNightStorm,
+            Some("tokyo-night-moon") => Look::TokyoNightMoon,
             _ => Look::Ledger,
         }
     }
@@ -155,6 +164,9 @@ impl Look {
             Look::CatppuccinMacchiato => Some("catppuccin-macchiato"),
             Look::CatppuccinMocha => Some("catppuccin-mocha"),
             Look::Gruvbox => Some("gruvbox"),
+            Look::TokyoNight => Some("tokyo-night"),
+            Look::TokyoNightStorm => Some("tokyo-night-storm"),
+            Look::TokyoNightMoon => Some("tokyo-night-moon"),
         }
     }
 
@@ -167,6 +179,9 @@ impl Look {
             Look::CatppuccinMacchiato => "Catppuccin Macchiato",
             Look::CatppuccinMocha => "Catppuccin Mocha",
             Look::Gruvbox => "Gruvbox",
+            Look::TokyoNight => "Tokyo Night",
+            Look::TokyoNightStorm => "Tokyo Night Storm",
+            Look::TokyoNightMoon => "Tokyo Night Moon",
         }
     }
 }
