@@ -2,7 +2,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::events;
 use crate::logs;
@@ -154,8 +154,12 @@ fn card(
     // A start in the future (a clock set back) is as recent as one can be.
     let since = started.map_or_else(String::new, |started| {
         let age = now.duration_since(started).unwrap_or(Duration::ZERO);
+        let instant = started.duration_since(UNIX_EPOCH).map_or_else(
+            |_| String::new(),
+            |epoch| format!(" data-since=\"{}\"", epoch.as_secs()),
+        );
         format!(
-            " <span class=\"since\">{}</span>",
+            " <span class=\"since\"{instant}>{}</span>",
             compact_duration(age.as_secs())
         )
     });

@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::parse_rfc3339;
 
@@ -72,7 +72,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                 LEDGER_SCRIPT,
                 &format!(
                     "<div>\n{}{switch}</div>\n",
-                    age_paragraph(&age_line(&status, now))
+                    age_paragraph(&age_line(&status, now), status_epoch(&status))
                 ),
                 &format!(
                     "{}\n{history}",
@@ -143,6 +143,12 @@ fn shown(reading: Reading) -> Result<Box<Status>, String> {
         ),
         Reading::Decoded(status) => return Ok(status),
     })
+}
+
+/// Whole epoch seconds of the instant `status.at` names, when it parses and is not before the epoch.
+fn status_epoch(status: &Status) -> Option<u64> {
+    let written = parse_rfc3339(status.at.as_deref()?)?;
+    Some(written.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
 fn age_line(status: &Status, now: SystemTime) -> String {
@@ -369,8 +375,9 @@ fn page(title: &str, body: &str) -> String {
 }
 
 /// `age` is already escaped text.
-fn age_paragraph(age: &str) -> String {
-    format!("<p aria-label=\"Status age\">{age}</p>\n")
+fn age_paragraph(age: &str, written: Option<u64>) -> String {
+    let written = written.map_or_else(String::new, |secs| format!(" data-ago=\"{secs}\""));
+    format!("<p aria-label=\"Status age\"{written}>{age}</p>\n")
 }
 
 /// The header's note that clock times are UTC; absent when the query carries a usable `tz`.
