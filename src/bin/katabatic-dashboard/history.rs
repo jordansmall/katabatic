@@ -144,7 +144,12 @@ fn row(
         (None, None) => String::new(),
     };
     let label = format!("{project}{work}");
-    let label = match ledger::open_href(child, query) {
+    let href = if is_open {
+        Some(ledger::close_href(query))
+    } else {
+        ledger::open_href(child, query)
+    };
+    let label = match href {
         Some(href) => format!("<a href=\"{href}\">{label}</a>"),
         None => label,
     };

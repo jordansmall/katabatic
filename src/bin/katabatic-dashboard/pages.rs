@@ -324,6 +324,7 @@ th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text
 th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 0.08em;
   text-transform: uppercase; }
 pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
+section[aria-label=\"Open Child\"] .close { float: right; }
 section[aria-label=\"Open Child\"] pre { max-height: 70vh; overflow-y: auto; }
 section[aria-label=\"Running\"] section[aria-label=\"Open Child\"] { margin: 0; padding: 0 1rem 0.75rem; }
 section[aria-label=\"Running\"] > ul { flex-direction: column; gap: 0.6rem; }

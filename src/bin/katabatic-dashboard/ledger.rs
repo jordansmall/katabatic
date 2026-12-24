@@ -179,10 +179,14 @@ fn card(
         let removal_days = status.katabatic.removal_days();
         open_logs(open, query, removal_days)
     });
+    let card_link = match open {
+        Some(_) => Some(close_href(query)),
+        None => matched.and_then(|child| open_href(child, query)),
+    };
     format!(
         "<li data-colour=\"{}\">{}{logs}</li>\n",
         palette_slot(project),
-        linked(inner, matched, query)
+        link_to(inner, card_link)
     )
 }
 
@@ -327,7 +331,11 @@ fn slot_item(
 
 /// `text` as a link that opens `matched`, when `open_href` can name it.
 fn linked(text: String, matched: Option<&events::Child>, query: &Query) -> String {
-    match matched.and_then(|child| open_href(child, query)) {
+    link_to(text, matched.and_then(|child| open_href(child, query)))
+}
+
+fn link_to(text: String, href: Option<String>) -> String {
+    match href {
         Some(href) => format!("<a href=\"{href}\">{text}</a>"),
         None => text,
     }
@@ -340,6 +348,13 @@ pub(crate) fn open_href(child: &events::Child, query: &Query) -> Option<String> 
     let key = events::child_key(&child.project, &child.child, child.started.as_deref()?)?;
     let href = format!("/{}", query.without("tab").with("open", Some(&key)));
     Some(escape(&href))
+}
+
+/// The escaped link back to the page with no Child open: `open` and `tab` dropped, everything
+/// else kept.
+pub(crate) fn close_href(query: &Query) -> String {
+    let href = format!("/{}", query.without("tab").with("open", None));
+    escape(&href)
 }
 
 /// The work in `slot` as text, `sep` between issue and kind. A Child with no issue has not
@@ -468,6 +483,7 @@ pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Opti
         },
     };
     format!(
-        "<section aria-label=\"Open Child\">\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n"
+        "<section aria-label=\"Open Child\">\n<a href=\"{close}\" class=\"close\">Close</a>\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{body}</section>\n",
+        close = close_href(query)
     )
 }

@@ -4490,6 +4490,7 @@ fn an_open_key_opens_the_child_with_a_tab_for_its_child_log_then_each_pass_log()
     assert_eq!(
         hrefs,
         [
+            "/".to_string(),
             format!("/?open=demo/1/{at}&amp;tab=0"),
             format!("/?open=demo/1/{at}&amp;tab=1"),
             format!("/?open=demo/1/{at}&amp;tab=2"),
@@ -5151,4 +5152,58 @@ fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
         history.contains("<span class=\"missing\">missing</span>"),
         "{history}"
     );
+}
+
+#[test]
+fn the_open_running_card_links_to_close_while_its_slot_pill_still_opens() {
+    let at = rfc3339_ago(600);
+    let (document, events) = one_busy_demo_child(&at);
+    let page = page_with_events(
+        &document,
+        &events,
+        &format!("/?theme=dark&tab=1&open=demo/1/{at}"),
+    );
+    let card = running_with_nested(&page)
+        .split("<li data-colour")
+        .nth(1)
+        .unwrap();
+    assert!(card.contains("><a href=\"/?theme=dark\">"), "{card}");
+    assert_eq!(
+        hrefs(&page, "Slots"),
+        [format!("/?theme=dark&amp;open=demo/1/{at}")],
+        "{page}"
+    );
+}
+
+#[test]
+fn the_open_history_row_links_to_close_and_other_rows_to_their_own_open() {
+    let (at, events) = two_finished_children();
+    let page = page_with_events(
+        &idle_document(),
+        &events,
+        &format!("/?theme=dark&tab=0&open=demo/2/{at}"),
+    );
+    let history = history_with_nested(&page);
+    let row = |issue: &str| {
+        let label = history.find(&format!("demo #{issue}</a>")).unwrap();
+        let start = history[..label].rfind("<a href=\"").unwrap() + "<a href=\"".len();
+        history[start..label].split('"').next().unwrap()
+    };
+    assert_eq!(row("8"), "/?theme=dark", "{history}");
+    assert_eq!(
+        row("7"),
+        "/?theme=dark&amp;open=demo/1/2026-01-02T03:00:00Z",
+        "{history}"
+    );
+}
+
+#[test]
+fn the_open_child_section_has_a_close_link_before_its_logs_that_goes_to_the_bare_page() {
+    let (at, events) = two_finished_children();
+    let page = page_with_events(&idle_document(), &events, &format!("/?open=demo/2/{at}"));
+    let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
+    let close = section
+        .find("<a href=\"/\" class=\"close\">Close</a>")
+        .unwrap_or_else(|| panic!("{section}"));
+    assert!(close < section.find("<ul aria-label=\"Logs\">").unwrap());
 }
