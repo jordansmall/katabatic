@@ -78,6 +78,11 @@
       "new": "127.0.0.1:8098"
     },
     {
+      "setting": "dashboard.look",
+      "old": null,
+      "new": "ledger"
+    },
+    {
       "setting": "eventsRemoval.days",
       "old": null,
       "new": 120

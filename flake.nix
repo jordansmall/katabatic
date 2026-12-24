@@ -27,6 +27,8 @@
           ./Cargo.toml
           ./Cargo.lock
           ./src
+          # The Dashboard's tests read it with `include_str!`.
+          ./nix/configuration/looks.json
         ];
       };
 

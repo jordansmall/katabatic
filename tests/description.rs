@@ -983,5 +983,18 @@ fn a_dashboard_look_the_description_names_is_handed_out_as_written() {
 
 #[test]
 fn a_description_without_a_dashboard_look_hands_out_none() {
-    assert_eq!(description::read(&fixture()).unwrap().dashboard_look, None);
+    let build = unique_dir("no-dashboard-look");
+    let path = build.join("description.json");
+    fs::write(
+        &path,
+        fixture_with(|d| {
+            d["host"]["dashboard"]
+                .as_object_mut()
+                .unwrap()
+                .remove("look");
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(description::read(&path).unwrap().dashboard_look, None);
 }

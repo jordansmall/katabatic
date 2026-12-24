@@ -29,7 +29,8 @@
       "turnBound": 123
     },
     "dashboard": {
-      "listenAddress": "127.0.0.1:8098"
+      "listenAddress": "127.0.0.1:8098",
+      "look": "ledger"
     },
     "eventsRemoval": {
       "days": 121,
