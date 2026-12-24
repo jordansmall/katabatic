@@ -491,3 +491,34 @@ pub(crate) fn open_logs(found: &events::Child, query: &Query, removal_days: Opti
         close = close_href(query)
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::palette_slot;
+
+    /// Pinned: the position is the colour a Project has had, so changing it recolours everyone.
+    /// The names together cover every slot, so a changed modulus or palette size shows up here.
+    #[test]
+    fn palette_positions_are_pinned_to_the_name() {
+        let pinned = [
+            ("demo", 6),
+            ("alpha", 3),
+            ("other", 5),
+            ("katabatic", 5),
+            ("beta", 7),
+            ("gamma", 2),
+            ("delta", 1),
+            ("app", 4),
+            ("api-gateway", 0),
+        ];
+        for (name, slot) in pinned {
+            assert_eq!(palette_slot(name), slot, "{name}");
+        }
+        for slot in 0..8 {
+            assert!(
+                pinned.iter().any(|&(_, s)| s == slot),
+                "slot {slot} unpinned"
+            );
+        }
+    }
+}
