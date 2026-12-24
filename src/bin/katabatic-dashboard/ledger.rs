@@ -172,11 +172,15 @@ fn card(
         .map_or_else(String::new, |lines| {
             format!("\n<pre class=\"peek\">{}</pre>", escape(&lines))
         });
+    let chip = matched
+        .and_then(|matched| matched.phase.as_deref())
+        .map_or_else(String::new, |phase| {
+            format!(" <span class=\"chip\">{}</span>", escape(phase))
+        });
     let inner = format!(
-        "<span class=\"run-line\"><i class=\"dot\"></i><b>{}</b> <span class=\"issue\">{issue}</span>{kind} \
-         <span class=\"chip\">{}</span>{waiting}{since}</span>{peek}",
+        "<span class=\"run-line\"><i class=\"dot\"></i><b>{}</b> <span class=\"issue\">{issue}</span>{kind}\
+         {chip}{waiting}{since}</span>{peek}",
         escape(project),
-        escape(&slot.state),
     );
     // The tabs are links, so the logs sit after the card's own link rather than inside it.
     let logs = open.map_or_else(String::new, |open| {
