@@ -576,8 +576,9 @@ fn raw_row(line: &str, why: &str) -> String {
     )
 }
 
-/// The fields that get a column of their own.
-const COLUMNS: [&str; 5] = ["at", "event", "project", "slot", "child"];
+/// The fields the row shows as they are written; the kind and the Child are read into the
+/// sentence, so the disclosure lists them.
+const COLUMNS: [&str; 3] = ["at", "project", "slot"];
 
 /// Every `child-started` as `(project, child id, at, childLog)`, in the order written.
 type Starts = Vec<(String, String, String, Option<String>)>;
@@ -658,6 +659,281 @@ pub(crate) fn is_plain(segment: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-._~:".contains(&byte))
 }
 
+/// One event as a sentence of HTML. A kind this Dashboard does not know, as from a newer
+/// Katabatic, reads as its name, in an element of its own, and then its `why` when it has one;
+/// an event with no kind reads as `(no kind)`.
+fn sentence(fields: &Fields, child_href: Option<&str>) -> String {
+    let kind = text(fields, "event").unwrap_or_default();
+    known_sentence(kind, fields, child_href).unwrap_or_else(|| {
+        let (child, issue) = naming(fields, child_href);
+        let about = match (child, issue) {
+            (Some(child), Some(issue)) => format!(" for {child} ({issue})"),
+            (Some(name), None) | (None, Some(name)) => format!(" for {name}"),
+            (None, None) => String::new(),
+        };
+        let why = fields
+            .get("why")
+            .filter(|why| !why.is_null())
+            .map(|why| format!(": {}", escape(&plain(why))));
+        format!(
+            "<span>{}</span>{about}{}",
+            escape(if kind.is_empty() { "(no kind)" } else { kind }),
+            why.unwrap_or_default()
+        )
+    })
+}
+
+/// An event's value for `key` as escaped text, or `None` when it has none.
+fn field(fields: &Fields, key: &str) -> Option<String> {
+    fields
+        .get(key)
+        .filter(|value| !value.is_null())
+        .map(|value| escape(&plain(value)))
+}
+
+/// How a sentence names the event's Child, linked to `child_href` when given, and its issue as
+/// `#N`; each is `None` when the event has none.
+fn naming(fields: &Fields, child_href: Option<&str>) -> (Option<String>, Option<String>) {
+    let child = field(fields, "child").map(|number| match child_href {
+        Some(href) => format!("Child <a href=\"{}\">{number}</a>", escape(href)),
+        None => format!("Child {number}"),
+    });
+    (
+        child,
+        field(fields, "issue").map(|issue| format!("#{issue}")),
+    )
+}
+
+/// One event as a sentence of HTML, for the kinds this Dashboard knows; `None` for any other.
+/// `child_href` is where the Child's number links to, or `None` to leave it as text.
+///
+/// The Project and Slot are not repeated here: the row already has a column for each.
+fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Option<String> {
+    // Every value that reaches a sentence goes through this, so a sentence is never unescaped.
+    let field = |key: &str| field(fields, key);
+    let (child, issue) = naming(fields, child_href);
+    let child = child.unwrap_or_else(|| "A Child".to_string());
+    let child_of_issue = match &issue {
+        Some(issue) => format!("{child} ({issue})"),
+        None => child.clone(),
+    };
+    let issue = issue.unwrap_or_else(|| "an issue".to_string());
+    let or_unknown = |key: &str| field(key).unwrap_or_else(|| "unknown".to_string());
+    // Not `field`: a pull request is linked only when it is a web URL, and `pull_request_link`
+    // escapes it either way.
+    let pull_request = |label: &str, joiner: &str| {
+        fields
+            .get("prUrl")
+            .filter(|url| !url.is_null())
+            .map(|url| format!("{joiner}{label}{}", pull_request_link(&plain(url))))
+            .unwrap_or_default()
+    };
+    let after = |key: &str, joiner: &str| {
+        field(key)
+            .map(|value| format!("{joiner}{value}"))
+            .unwrap_or_default()
+    };
+    let items = |key: &str, separator: &str, one: &dyn Fn(&Value) -> String| -> String {
+        let listed: Vec<String> = fields
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(one)
+            .collect();
+        if listed.is_empty() {
+            "none".to_string()
+        } else {
+            listed.join(separator)
+        }
+    };
+    let member = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .filter(|value| !value.is_null())
+            .map(|value| escape(&plain(value)))
+            .unwrap_or_default()
+    };
+    let cause = |cause: &str, detail: String| {
+        let cause = escape(cause);
+        if detail.is_empty() {
+            cause
+        } else {
+            format!("{cause}: {detail}")
+        }
+    };
+    Some(match kind {
+        "child-started" => {
+            let kind = field("kind").map(|kind| format!("{kind} "));
+            format!("{child} started as a {}Child", kind.unwrap_or_default())
+        }
+        "leftover-child-gone" => {
+            format!("{child_of_issue} from an earlier Katabatic had already gone")
+        }
+        "leftover-child-asked-to-stop" => {
+            format!("{child_of_issue} from an earlier Katabatic was asked to stop")
+        }
+        "leftover-child-ended" => format!("{child_of_issue} from an earlier Katabatic ended"),
+        "child-not-started" => format!(
+            "{child} not started: {}{}",
+            or_unknown("why"),
+            after("error", " · ")
+        ),
+        "child-claimed" => format!("{child} claimed {issue}"),
+        "box-started" => match field("phase") {
+            Some(phase) => format!("{child_of_issue} started a {phase} Box"),
+            None => format!("{child_of_issue} started a Box"),
+        },
+        "waiting-out-a-limit" => format!(
+            "{child_of_issue} is waiting out a limit{}",
+            after("reset", ", reset ")
+        ),
+        "waiting-out-a-limit-ended" => format!("{child_of_issue} stopped waiting out a limit"),
+        "recover-outcome" => format!("A recover Child settled {issue}: {}", or_unknown("outcome")),
+        "child-ended" => {
+            let ended = field("outcome")
+                .or_else(|| field("reason"))
+                .or_else(|| field("exit"))
+                .unwrap_or_else(|| "unknown".to_string());
+            let code = fields
+                .get("code")
+                .and_then(Value::as_i64)
+                .filter(|code| *code != 0)
+                .map(|code| format!(" (exit {code})"));
+            format!(
+                "{child_of_issue} ended: {ended}{}{}{}{}{}",
+                code.unwrap_or_default(),
+                after("recover", " · "),
+                after("note", " · "),
+                after("why", " · "),
+                pull_request("pull request ", " · ")
+            )
+        }
+        "report-line-undecodable" => {
+            format!("{child} wrote a report line that could not be decoded")
+        }
+        "turn-expired" => format!("{child}'s turn expired"),
+        "held" => {
+            let detail = match text(fields, "cause") {
+                Some("credentials") => format!(
+                    "needs {}",
+                    items("need", " or ", &|alternative| {
+                        let names: Vec<String> = alternative
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|name| escape(&plain(name)))
+                            .collect();
+                        names.join(" + ")
+                    })
+                ),
+                Some("foreign-claim") => items("issues", ", ", &|claimed| {
+                    format!(
+                        "#{} ({})",
+                        member(claimed, "issue"),
+                        member(claimed, "kind")
+                    )
+                }),
+                Some("runtime") => field("reason").unwrap_or_default(),
+                _ => String::new(),
+            };
+            let name = text(fields, "cause").unwrap_or("unknown cause");
+            format!("Project Held: {}", cause(name, detail))
+        }
+        "hold-ended" => {
+            let detail = match text(fields, "cause") {
+                Some("foreign-claim") => items("issues", ", ", &|claimed| {
+                    format!("#{}", member(claimed, "issue"))
+                }),
+                Some("runtime") => field("reason").unwrap_or_default(),
+                _ => String::new(),
+            };
+            let name = text(fields, "cause").unwrap_or("unknown cause");
+            format!("Project hold ended: {}", cause(name, detail))
+        }
+        "box-built" => format!("Box build {}", or_unknown("result")),
+        "foreign-claims-changed" => format!(
+            "Foreign claims changed: {}",
+            items("issues", ", ", &|claimed| format!(
+                "#{}",
+                member(claimed, "issue")
+            ))
+        ),
+        "external-blockers-changed" => format!(
+            "External blockers changed: {}",
+            items("issues", ", ", &|blocked| format!(
+                "#{} waits on {}",
+                member(blocked, "issue"),
+                member(blocked, "blocker")
+            ))
+        ),
+        "pool-resized" => format!(
+            "Pool resized from {} to {}",
+            or_unknown("from"),
+            or_unknown("to")
+        ),
+        "model-account-limited" => format!(
+            "Model account {} limited",
+            field("account").unwrap_or_else(|| "(host)".to_string())
+        ),
+        "model-account-released" => format!(
+            "Model account {} released",
+            field("account").unwrap_or_else(|| "(host)".to_string())
+        ),
+        "project-asleep" => "Project outside its Awake window, so it starts nothing".to_string(),
+        "project-awake" => "Project inside its Awake window again".to_string(),
+        "backing-off" => "Project started Backing off".to_string(),
+        "backing-off-ended" => "Project stopped Backing off".to_string(),
+        "demand-changed" => format!(
+            "Demand changed: work {}, research {}, recover {}",
+            or_unknown("work"),
+            or_unknown("research"),
+            or_unknown("recover")
+        ),
+        "probe-failed" => format!(
+            "Asking for Demand failed: {}{}",
+            or_unknown("cause"),
+            after("message", " · ")
+        ),
+        "probe-rate-limited" => format!(
+            "Asking for Demand was rate limited{}",
+            after("reset", ", reset ")
+        ),
+        "probe-recovered" => "Asking for Demand worked again".to_string(),
+        "sweep-failed" => "Late-merge sweep failed".to_string(),
+        "sweep-recovered" => "Late-merge sweep recovered".to_string(),
+        "late-merge-recorded" => format!("Late merge recorded for {issue}"),
+        "pr-merged" => {
+            let pull_request = pull_request("", " · ");
+            if fields.contains_key("child") {
+                format!("{child}'s pull request for {issue} merged{pull_request}")
+            } else {
+                format!("Pull request for {issue} merged late{pull_request}")
+            }
+        }
+        "stopping" => "Katabatic is stopping".to_string(),
+        "began-waiting-to-replace-itself" => format!(
+            "Katabatic began waiting to be replaced by build {}",
+            or_unknown("applied")
+        ),
+        "replacement-cancelled" => {
+            format!("Replacement by build {} cancelled", or_unknown("applied"))
+        }
+        "replacement-failed" => format!(
+            "Replacement by build {} failed: {}",
+            or_unknown("applied"),
+            or_unknown("why")
+        ),
+        "replaced" => format!(
+            "Replaced build {} with {}; {} Children handed over",
+            or_unknown("old"),
+            or_unknown("new"),
+            or_unknown("children")
+        ),
+        _ => return None,
+    })
+}
+
 fn event_row(fields: &Fields, starts: &Starts, offset: Option<Offset>) -> String {
     let cell = |key: &str| escape(&fields.get(key).map(plain).unwrap_or_default());
     let time = match text(fields, "at") {
@@ -686,14 +962,14 @@ fn event_row(fields: &Fields, starts: &Starts, offset: Option<Offset>) -> String
         Some(_) => format!("<span>Slot {}</span>", cell("slot")),
         None => "<span></span>".into(),
     };
-    let child = match (fields.get("child"), child_href(starts, fields)) {
-        (Some(_), Some(href)) => format!(
-            "<span>Child <a href=\"{}\">{}</a></span>",
-            escape(&href),
-            cell("child")
-        ),
-        (Some(_), None) => format!("<span>Child {}</span>", cell("child")),
-        (None, _) => "<span></span>".into(),
+    let sentence = sentence(fields, child_href(starts, fields).as_deref());
+    let tone = if text(fields, "event") == Some("child-ended") {
+        let word = |key: &str| fields.get(key).map(plain);
+        let (outcome, recover, reason) = (word("outcome"), word("recover"), word("reason"));
+        let tone = history::tone_of(outcome.as_deref(), recover.as_deref(), reason.as_deref());
+        format!(" data-tone=\"{}\"", tone.name())
+    } else {
+        String::new()
     };
     let details: Vec<String> = fields
         .iter()
@@ -709,9 +985,8 @@ fn event_row(fields: &Fields, starts: &Starts, offset: Option<Offset>) -> String
         )
     };
     format!(
-        "<li class=\"event\"{colour}><div>{time} {project} <span>{}</span> {slot} {child}</div>\
-         {disclosure}</li>\n",
-        cell("event")
+        "<li class=\"event\"{colour}><div>{time} {project} <span data-sentence{tone}>{sentence}</span> {slot}</div>\
+         {disclosure}</li>\n"
     )
 }
 
@@ -946,6 +1221,184 @@ fn unix_seconds(at: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fields(json: &str) -> Fields {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn every_kind_the_program_writes_has_a_sentence() {
+        for kind in katabatic::events::KINDS {
+            let event = fields(&format!(r#"{{"event":"{kind}"}}"#));
+            assert!(
+                known_sentence(kind, &event, None).is_some(),
+                "{kind} has no sentence"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_kind_reads_as_its_name_and_why() {
+        let event = fields(r#"{"event":"newer-thing","why":"it did a <b>thing</b>"}"#);
+        assert_eq!(
+            sentence(&event, None),
+            "<span>newer-thing</span>: it did a &lt;b&gt;thing&lt;/b&gt;"
+        );
+        let bare = fields(r#"{"event":"newer-thing"}"#);
+        assert_eq!(sentence(&bare, None), "<span>newer-thing</span>");
+    }
+
+    #[test]
+    fn an_event_with_no_kind_reads_as_no_kind() {
+        for event in [
+            r#"{"child":7,"why":"w"}"#,
+            r#"{"event":3,"child":7,"why":"w"}"#,
+            r#"{"event":"","child":7,"why":"w"}"#,
+        ] {
+            assert_eq!(
+                sentence(&fields(event), None),
+                "<span>(no kind)</span> for Child 7: w",
+                "{event}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_kind_names_its_child_and_issue() {
+        let event = fields(r#"{"event":"newer-thing","child":7,"issue":212,"why":"w"}"#);
+        assert_eq!(
+            sentence(&event, Some("/child/p/7/t")),
+            "<span>newer-thing</span> for Child <a href=\"/child/p/7/t\">7</a> (#212): w"
+        );
+        assert_eq!(
+            sentence(&event, None),
+            "<span>newer-thing</span> for Child 7 (#212): w"
+        );
+        let child = fields(r#"{"event":"newer-thing","child":7}"#);
+        assert_eq!(
+            sentence(&child, Some("/c")),
+            "<span>newer-thing</span> for Child <a href=\"/c\">7</a>"
+        );
+        let issue = fields(r#"{"event":"newer-thing","issue":212,"why":"w"}"#);
+        assert_eq!(
+            sentence(&issue, None),
+            "<span>newer-thing</span> for #212: w"
+        );
+    }
+
+    #[test]
+    fn values_in_sentences_are_escaped() {
+        let hostile = "<i>\"&'";
+        let strings = [
+            "child", "issue", "slot", "kind", "why", "error", "phase", "reset", "outcome",
+            "reason", "exit", "recover", "note", "cause", "result", "account", "message",
+            "applied", "old", "new", "from", "to", "work", "research", "children",
+        ];
+        for kind in katabatic::events::KINDS
+            .iter()
+            .copied()
+            .chain(["a-kind-from-later"])
+        {
+            let mut event = serde_json::Map::new();
+            for key in strings {
+                event.insert(key.into(), hostile.into());
+            }
+            event.insert("event".into(), kind.into());
+            event.insert("prUrl".into(), hostile.into());
+            event.insert("need".into(), serde_json::json!([[hostile]]));
+            event.insert(
+                "issues".into(),
+                serde_json::json!([{"issue": hostile, "kind": hostile, "blocker": hostile}]),
+            );
+            for cause in ["credentials", "foreign-claim", "runtime", "box", "later"] {
+                event.insert("cause".into(), cause.into());
+                let shown = sentence(&event, Some("/child/<i>"));
+                assert!(!shown.contains("<i>"), "{kind} ({cause}): {shown}");
+                let unlinked = shown.replace("href=\"/child/&lt;i&gt;\"", "");
+                assert!(!unlinked.contains('"'), "{kind} ({cause}): {shown}");
+            }
+        }
+        let ended = fields(
+            r#"{"event":"child-ended","child":1,"issue":"<i>","outcome":"<o>","note":"<n>"}"#,
+        );
+        assert_eq!(
+            sentence(&ended, Some("/child/a\"b")),
+            "Child <a href=\"/child/a&quot;b\">1</a> (#&lt;i&gt;) ended: &lt;o&gt; · &lt;n&gt;"
+        );
+    }
+
+    #[test]
+    fn a_sentence_names_the_child_by_number_and_the_issue() {
+        let event = |kind: &str| {
+            fields(&format!(
+                r#"{{"event":"{kind}","child":4,"issue":"212","slot":2,"kind":"work","outcome":"complete","exit":"exited"}}"#
+            ))
+        };
+        for kind in [
+            "child-started",
+            "leftover-child-gone",
+            "leftover-child-asked-to-stop",
+            "leftover-child-ended",
+            "child-not-started",
+            "child-claimed",
+            "box-started",
+            "waiting-out-a-limit",
+            "waiting-out-a-limit-ended",
+            "child-ended",
+            "report-line-undecodable",
+            "turn-expired",
+            "pr-merged",
+        ] {
+            assert!(
+                sentence(&event(kind), None).contains("Child 4"),
+                "{kind} does not name its Child"
+            );
+            assert!(
+                sentence(&event(kind), Some("/child/x"))
+                    .contains("Child <a href=\"/child/x\">4</a>"),
+                "{kind} does not link its Child"
+            );
+        }
+        for kind in [
+            "leftover-child-gone",
+            "leftover-child-asked-to-stop",
+            "leftover-child-ended",
+            "child-claimed",
+            "box-started",
+            "waiting-out-a-limit",
+            "waiting-out-a-limit-ended",
+            "recover-outcome",
+            "child-ended",
+            "late-merge-recorded",
+            "pr-merged",
+        ] {
+            assert!(
+                sentence(&event(kind), None).contains("#212"),
+                "{kind} does not name its issue"
+            );
+        }
+        assert_eq!(
+            sentence(&event("child-ended"), None),
+            "Child 4 (#212) ended: complete"
+        );
+        assert_eq!(
+            sentence(&event("child-started"), None),
+            "Child 4 started as a work Child"
+        );
+    }
+
+    #[test]
+    fn an_ended_child_reads_its_outcome_then_what_went_wrong() {
+        let ended = fields(
+            r#"{"event":"child-ended","child":4,"issue":"212","exit":"exited","code":2,"recover":"released","note":"budget","why":"no pull request"}"#,
+        );
+        assert_eq!(
+            sentence(&ended, None),
+            "Child 4 (#212) ended: exited (exit 2) · released · budget · no pull request"
+        );
+        let clean = fields(r#"{"event":"child-ended","child":4,"exit":"exited","code":0}"#);
+        assert_eq!(sentence(&clean, None), "Child 4 ended: exited");
+    }
 
     fn state_root_with(label: &str, days: &[(&str, &[&str])]) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(

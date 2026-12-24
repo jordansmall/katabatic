@@ -376,12 +376,18 @@ impl<'a> Filter<'a> {
 /// Success is a completed Child or a landed recovery. The reasons the program gives when it
 /// found nothing to run are neutral; anything else, including no word at all, is a failure.
 pub(crate) fn tone(child: &events::Child) -> Tone {
-    if child.outcome.as_deref() == Some("complete") || child.recover.as_deref() == Some("landed") {
-        Tone::Success
-    } else if matches!(
+    tone_of(
+        child.outcome.as_deref(),
+        child.recover.as_deref(),
         child.reason.as_deref(),
-        Some("nothing-to-do" | "none-dispatchable")
-    ) {
+    )
+}
+
+/// The same rule over the three words of one `child-ended`, for a row that is not a whole Child.
+pub(crate) fn tone_of(outcome: Option<&str>, recover: Option<&str>, reason: Option<&str>) -> Tone {
+    if outcome == Some("complete") || recover == Some("landed") {
+        Tone::Success
+    } else if matches!(reason, Some("nothing-to-do" | "none-dispatchable")) {
         Tone::Neutral
     } else {
         Tone::Failure

@@ -769,9 +769,15 @@ section[aria-label=\"Events\"] > ul { display: block; }
 section[aria-label=\"Events\"] > ul > li { border-bottom: 1px solid var(--hairline);
   color: var(--text); }
 section[aria-label=\"Events\"] li > div { display: grid; align-items: center; column-gap: 0.75rem;
-  grid-template-columns: 3.4rem 8.5rem 1fr 4.5rem 6rem; padding: 0.5rem 0; }
+  grid-template-columns: 3.4rem 8.5rem 1fr 4.5rem; padding: 0.5rem 0; }
 section[aria-label=\"Events\"] li > div > * { min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
+section[aria-label=\"Events\"] li > div > span[data-sentence] { margin: 0; font-size: inherit;
+  white-space: normal; overflow-wrap: anywhere; }
+section[aria-label=\"Events\"] li > div > span[data-sentence][data-tone=\"success\"] {
+  color: var(--success); }
+section[aria-label=\"Events\"] li > div > span[data-sentence][data-tone=\"neutral\"] {
+  color: var(--muted); }
 section[aria-label=\"Events\"] li > div > span[data-project] { color: var(--project); }
 section[aria-label=\"Events\"] time { color: var(--faint); font-variant-numeric: tabular-nums; }
 section[aria-label=\"Events\"] details { padding: 0 0 0.5rem 4.15rem; color: var(--muted);
