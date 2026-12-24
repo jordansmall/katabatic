@@ -5679,3 +5679,27 @@ fn the_settle_colours_come_after_the_row_tones_so_they_win_the_tie() {
     assert!(tone < warning);
     at("[data-outcome][data-settle=\"success\"] { color: var(--success); }");
 }
+
+#[test]
+fn a_projects_palette_position_is_the_same_under_every_look() {
+    let mut document = status_document(
+        2,
+        &[("busy", Some("demo"), Some(1)), ("idle", None, None)],
+        serde_json::json!([{"child": 1, "project": "demo", "slot": 0, "kind": "work"}]),
+        serde_json::json!([]),
+    );
+    document["projects"] = ["demo", "other", "extra", "more", "again", "tenth"]
+        .iter()
+        .map(|n| serde_json::json!({"name": n}))
+        .collect();
+    let file = scratch("looks").join("status.json");
+    fs::write(&file, serde_json::to_string(&document).unwrap()).unwrap();
+
+    let neutral = page_for(&file, "/");
+    let solarized = page_for(&file, "/?look=solarized");
+    for label in ["Projects", "Slots"] {
+        let colours = colours_of(&neutral, label);
+        assert!(colours.iter().any(Option::is_some), "{label}: {neutral}");
+        assert_eq!(colours_of(&solarized, label), colours, "{label}");
+    }
+}

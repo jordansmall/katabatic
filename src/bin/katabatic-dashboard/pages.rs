@@ -212,44 +212,106 @@ pub fn method_not_allowed() -> Response {
     )
 }
 
-/// The dark values, written once for both the media query and the pin.
-macro_rules! dark_tokens {
+/// Writes a value block once, so a variant shares it between its media query and its pin.
+/// The Project colours repeat in each variant so that a look's block is complete on its own.
+macro_rules! ledger_light {
     () => {
         "\
-    --bg: #14181d; --surface: #1c2229; --text: #e4e8ee; --muted: #8b96a5; --hairline: #2d3641;
-    --faint: #5f6a79; --dash: #38424e; --soft: #232a32;
-    --warning: #e0a050; --failure: #ef7b6c; --success: #5fc08a;
-    --shadow: #00000066;
-"
-    };
-}
-
-/// Every colour is a custom property, so dark differs from light only in these values.
-/// A pin on `<html>` outranks the system setting, so the media query yields to a light pin.
-const STYLE: &str = concat!(
-    "\
-:root {
-  color-scheme: light dark;
   --bg: #f6f7f9; --surface: #ffffff; --text: #1d232b; --muted: #6b7684; --hairline: #dde1e7;
   --faint: #98a1ad; --dash: #c9ced6; --soft: #eef0f3;
   --warning: #a8620a; --failure: #c0392b; --success: #2a7d4f;
   --project-0: #60a5fa; --project-1: #34d399; --project-2: #f472b6; --project-3: #fbbf24;
   --project-4: #a78bfa; --project-5: #22d3ee; --project-6: #fb923c; --project-7: #f87171;
   --shadow: #0000000f;
+"
+    };
 }
+
+macro_rules! ledger_dark {
+    () => {
+        "\
+  --bg: #14181d; --surface: #1c2229; --text: #e4e8ee; --muted: #8b96a5; --hairline: #2d3641;
+  --faint: #5f6a79; --dash: #38424e; --soft: #232a32;
+  --warning: #e0a050; --failure: #ef7b6c; --success: #5fc08a;
+  --project-0: #60a5fa; --project-1: #34d399; --project-2: #f472b6; --project-3: #fbbf24;
+  --project-4: #a78bfa; --project-5: #22d3ee; --project-6: #fb923c; --project-7: #f87171;
+  --shadow: #00000066;
+"
+    };
+}
+
+// Solarized's official palette. No official tone sits at the hairline, dash and soft steps,
+// so those mix their neighbours: hairline and soft must differ from --bg, which pills and
+// stripes sit on, and dash from --faint, the text of an idle Slot inside its dashed border.
+macro_rules! solarized_light {
+    () => {
+        "\
+  --bg: #eee8d5; --surface: #fdf6e3; --text: #586e75; --muted: #657b83; --hairline: #d3d3c5;
+  --faint: #93a1a1; --dash: #b3bab3; --soft: #e0ddcd;
+  --warning: #b58900; --failure: #dc322f; --success: #859900;
+  --project-0: #268bd2; --project-1: #859900; --project-2: #d33682; --project-3: #b58900;
+  --project-4: #6c71c4; --project-5: #2aa198; --project-6: #cb4b16; --project-7: #dc322f;
+  --shadow: #0736421a;
+"
+    };
+}
+
+macro_rules! solarized_dark {
+    () => {
+        "\
+  --bg: #002b36; --surface: #073642; --text: #93a1a1; --muted: #839496; --hairline: #274c56;
+  --faint: #586e75; --dash: #3f5d65; --soft: #17414c;
+  --warning: #b58900; --failure: #dc322f; --success: #859900;
+  --project-0: #268bd2; --project-1: #859900; --project-2: #d33682; --project-3: #b58900;
+  --project-4: #6c71c4; --project-5: #2aa198; --project-6: #cb4b16; --project-7: #dc322f;
+  --shadow: #00000066;
+"
+    };
+}
+
+/// A look's three rules: a light base, dark under the system setting unless light is pinned,
+/// and dark when pinned. Order against the neutral rules does not matter: wherever the light
+/// base only ties a neutral dark rule, the look's own dark rule also matches and outranks both.
+macro_rules! look_rules {
+    ($look:literal, $light:expr, $dark:expr) => {
+        concat!(
+            ":root[data-look=\"",
+            $look,
+            "\"] {\n",
+            $light,
+            "}\n@media (prefers-color-scheme: dark) {\n  :root[data-look=\"",
+            $look,
+            "\"]:not([data-theme=\"light\"]) {\n",
+            $dark,
+            "  }\n}\n:root[data-look=\"",
+            $look,
+            "\"][data-theme=\"dark\"] {\n",
+            $dark,
+            "}\n"
+        )
+    };
+}
+
+/// Every colour is a custom property, so a look and a variant differ only in these values.
+/// A pin on `<html>` outranks the system setting, so the media query yields to a light pin.
+const STYLE: &str = concat!(
+    ":root {\n  color-scheme: light dark;\n",
+    ledger_light!(),
+    "}
 :root[data-theme=\"light\"] { color-scheme: light; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme=\"light\"]) {
 ",
-    dark_tokens!(),
+    ledger_dark!(),
     "  }
 }
 :root[data-theme=\"dark\"] {
   color-scheme: dark;
 ",
-    dark_tokens!(),
+    ledger_dark!(),
     "}
 ",
+    look_rules!("solarized", solarized_light!(), solarized_dark!()),
     "\
 [data-colour=\"0\"] { --project: var(--project-0); }
 [data-colour=\"1\"] { --project: var(--project-1); }
@@ -743,16 +805,81 @@ mod tests {
         assert!(!STYLE.contains("\n[data-bar]"), "global bar rule is dead");
     }
 
+    const TOKENS: [&str; 20] = [
+        "--bg:",
+        "--surface:",
+        "--text:",
+        "--muted:",
+        "--hairline:",
+        "--faint:",
+        "--dash:",
+        "--soft:",
+        "--warning:",
+        "--failure:",
+        "--success:",
+        "--project-0:",
+        "--project-1:",
+        "--project-2:",
+        "--project-3:",
+        "--project-4:",
+        "--project-5:",
+        "--project-6:",
+        "--project-7:",
+        "--shadow:",
+    ];
+
     #[test]
-    fn one_pastel_palette_serves_both_themes() {
-        let palette = [
+    fn every_look_defines_every_colour_in_both_variants() {
+        let variants = [
+            ("ledger light", ledger_light!()),
+            ("ledger dark", ledger_dark!()),
+            ("solarized light", solarized_light!()),
+            ("solarized dark", solarized_dark!()),
+        ];
+        for (name, values) in variants {
+            for token in TOKENS {
+                assert_eq!(values.matches(token).count(), 1, "{name} lacks {token}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_look_in_the_menu_has_its_own_rules() {
+        for look in Look::ALL {
+            if let Some(value) = look.value() {
+                let selector = format!(":root[data-look=\"{value}\"]");
+                assert!(STYLE.contains(&selector), "no rules for {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_look_has_one_palette_in_hue_order_for_both_variants() {
+        let pastel = [
             "#60a5fa", "#34d399", "#f472b6", "#fbbf24", "#a78bfa", "#22d3ee", "#fb923c", "#f87171",
         ];
-        for (n, hex) in palette.iter().enumerate() {
-            let declaration = format!("--project-{n}: {hex};");
-            assert!(STYLE.contains(&declaration), "{declaration}");
+        let solarized = [
+            "#268bd2", "#859900", "#d33682", "#b58900", "#6c71c4", "#2aa198", "#cb4b16", "#dc322f",
+        ];
+        let palette_of = |values: &str| {
+            (0..8)
+                .map(|n| {
+                    let rest = values.split(&format!("--project-{n}: ")).nth(1).unwrap();
+                    rest.split(';').next().unwrap().to_string()
+                })
+                .collect::<Vec<_>>()
+        };
+        for values in [ledger_light!(), ledger_dark!()] {
+            assert_eq!(palette_of(values), pastel);
         }
-        assert_eq!(STYLE.matches("--project-0:").count(), 1, "second palette");
+        for values in [solarized_light!(), solarized_dark!()] {
+            assert_eq!(palette_of(values), solarized);
+        }
+        assert_eq!(
+            STYLE.matches("--project-0:").count(),
+            6,
+            "a palette outside the looks"
+        );
     }
 
     #[test]
