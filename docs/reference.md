@@ -1698,6 +1698,7 @@ katabatic.lib.mkConfiguration {
 | `child.leftoverCheckInterval` | How often Katabatic checks whether a leftover Child (one a dead Katabatic left running past the abort wait) is gone, in seconds. A positive integer, default 5. |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
 | `dashboard.listenAddress` | The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`; a host name, or an address with no port, is refused naming the option. Default `127.0.0.1:8098` (loopback). A non-loopback address serves every Project's logs to anyone who can reach it, unauthenticated. The Dashboard of a build listens on its own build's value (see The Dashboard). |
+| `dashboard.look` | The look the Dashboard opens every page in when the query names none: one of `ledger` (the Ledger's own neutral look), `solarized`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `gruvbox`, `tokyo-night`, `tokyo-night-storm`, `tokyo-night-moon`, `dracula`, `nord` or `nord-snow-storm`. Any other value is refused naming the option. Default `ledger`. The Dashboard of a build opens in its own build's value (see The Dashboard). |
 | `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs, or the absolute location of a `bwrap` on the host as a string. Default: Katabatic's nixpkgs `bubblewrap`. |
 | `runtimes.bwrap.helperPrograms` | The packages whose main programs a launcher's `bwrap` runs by bare name, in search-path order; an entry may instead be the absolute location of a program on the host as a string, reached by its last component. Default, in order: `pasta` (from `passt`) and `sh` (from `dash`). A declared list replaces the default, in the order written. |
 | `runtimes.podman.program` | The package whose main program is the `podman` every launcher on the `podman` Runtime runs, or the absolute location of a `podman` on the host as a string. Default: Katabatic's nixpkgs `podman`. |
@@ -2115,6 +2116,7 @@ the rest of its arguments.
 | ------------------------------------ | ---------------------------------------------- |
 | `host.pool.size`                     | the `pool.size` option                         |
 | `host.dashboard.listenAddress`       | the `dashboard.listenAddress` option           |
+| `host.dashboard.look`                | the `dashboard.look` option                    |
 | `host.runtime`                       | the host's `runtime` option                    |
 | `host.probe.*`                       | the `probe` options, in whole seconds          |
 | `host.backingOff.*`                  | the `backingOff` options: `threshold` is a count, `firstWait` and `ceiling` are whole seconds |
@@ -3227,8 +3229,12 @@ happened after a crash.
 
 - A build's `bin/katabatic-dashboard` passes that build's description as
   `--description`. With it, the listen address is the description's
-  `dashboard.listenAddress` unless `--listen` is given; a description that
-  cannot be read exits 1 with `katabatic-dashboard: <reason>`.
+  `dashboard.listenAddress` unless `--listen` is given, and the default look
+  is its `dashboard.look`; a description that cannot be read exits 1 with
+  `katabatic-dashboard: <reason>`, and one naming a look the Dashboard does
+  not know exits 1 with `katabatic-dashboard: dashboard.look is not a look:
+  <value>`. Both are read once at start, so they follow an Apply: the new
+  build's Dashboard reads its own description.
 - Without `--description` it watches nothing and `--listen` defaults to
   `127.0.0.1:8098` (spindrift's own Dashboard uses 8099, so the two can run
   side by side). A malformed address exits 1, naming
@@ -3332,12 +3338,15 @@ happened after a crash.
   half-filled circle for Auto, a sun for Light and a moon for Dark. Its
   accessible name and tooltip name the current setting and the next, such as
   `Theme: Auto. Switch to Light`. The colours come from a look,
-  chosen by `look` in the query: none gives the Ledger's own neutral greys,
-  and `look=solarized`, `look=catppuccin-frappe`, `look=catppuccin-macchiato`,
+  chosen by `look` in the query: none gives the default look (the
+  description's `dashboard.look`; without `--description`, the Ledger's own
+  neutral greys), `look=ledger` gives the Ledger's own, and `look=solarized`,
+  `look=catppuccin-frappe`, `look=catppuccin-macchiato`,
   `look=catppuccin-mocha`, `look=gruvbox`, `look=tokyo-night`,
   `look=tokyo-night-storm`, `look=tokyo-night-moon`, `look=dracula`,
   `look=nord` and `look=nord-snow-storm` give the look of that name; any other
-  value is ignored, as if absent. The theme still picks Light or Dark within
+  value is ignored, as if absent. A one-sided default look behaves as any
+  one-sided look. The theme still picks Light or Dark within
   the look: the three Catppuccin looks take Latte for Light and Frappé,
   Macchiato or Mocha for Dark, Gruvbox takes Gruvbox Light and Gruvbox Dark,
   both at medium contrast, the three Tokyo Night looks take Day for Light and
@@ -3352,7 +3361,9 @@ happened after a crash.
   Catppuccin Frappé, Catppuccin Macchiato, Catppuccin Mocha, Gruvbox, Tokyo
   Night, Tokyo Night Storm, Tokyo Night Moon, Dracula, Nord, then Nord Snow
   Storm) and marks the current one; each entry is a plain link that keeps the
-  page's other query parameters, and the switch's links keep `look`. Every
+  page's other query parameters. The default look's entry links without
+  `look`; every other entry carries its own `look` value, the Ledger's too
+  when it is not the default. The switch's links keep `look`. Every
   page carries this header and reads `look`, `theme` and `tz` as the Ledger
   does: `/projects`, `/events`, a Child's drill-in and the `404` and `405`
   pages show the nav, the status file's age (when it can be shown), the Look
