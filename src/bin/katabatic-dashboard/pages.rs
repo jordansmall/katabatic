@@ -8,7 +8,7 @@ use crate::history;
 use crate::http::Response;
 use crate::ledger;
 use crate::logs;
-use crate::query::{Look, Offset, Query, Theme};
+use crate::query::{Look, Offset, Query, Side, Theme};
 use crate::status::{self, Project, Reading, Status};
 use crate::usage;
 
@@ -59,7 +59,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
     let switch = format!(
         "{}{}{}",
         look_menu(query, look),
-        theme_switch(query, theme),
+        theme_control(query, theme, look),
         utc_note(offset)
     );
     let now = SystemTime::now();
@@ -412,6 +412,23 @@ macro_rules! tokyo_night_moon {
     };
 }
 
+// Nord's official palette, which has no light theme. Its one purple is a mauve that reads pink,
+// so Project 2 takes it, and Project 4's violet borrows Frost's deepest blue. Polar Night's four
+// shades cover bg, surface, hairline and dash, so soft shares hairline's, which keeps empty hours
+// visible on the surface; faint is Nord's documented brightened comment shade.
+macro_rules! nord {
+    () => {
+        "\
+  --bg: #2e3440; --surface: #3b4252; --text: #eceff4; --muted: #d8dee9; --hairline: #434c5e;
+  --faint: #616e88; --dash: #4c566a; --soft: #434c5e;
+  --warning: #ebcb8b; --failure: #bf616a; --success: #a3be8c;
+  --project-0: #81a1c1; --project-1: #a3be8c; --project-2: #b48ead; --project-3: #ebcb8b;
+  --project-4: #5e81ac; --project-5: #88c0d0; --project-6: #d08770; --project-7: #bf616a;
+  --shadow: #00000066;
+"
+    };
+}
+
 /// A look's three rules: a light base, dark under the system setting unless light is pinned,
 /// and dark when pinned. Order against the neutral rules does not matter: wherever the light
 /// base only ties a neutral dark rule, the look's own dark rule also matches and outranks both.
@@ -430,6 +447,22 @@ macro_rules! look_rules {
             $look,
             "\"][data-theme=\"dark\"] {\n",
             $dark,
+            "}\n"
+        )
+    };
+}
+
+/// A look with one side only: a single rule that pins its own `color-scheme`, as the neutral
+/// pins do not reach it. It follows them in STYLE, so at equal specificity it wins by order.
+macro_rules! one_sided_look {
+    ($look:literal, $scheme:literal, $values:expr) => {
+        concat!(
+            ":root[data-look=\"",
+            $look,
+            "\"] {\n  color-scheme: ",
+            $scheme,
+            ";\n",
+            $values,
             "}\n"
         )
     };
@@ -462,6 +495,7 @@ const STYLE: &str = concat!(
     look_rules!("tokyo-night", tokyo_night_day!(), tokyo_night_night!()),
     look_rules!("tokyo-night-storm", tokyo_night_day!(), tokyo_night_storm!()),
     look_rules!("tokyo-night-moon", tokyo_night_day!(), tokyo_night_moon!()),
+    one_sided_look!("nord", "dark", nord!()),
     "\
 [data-colour=\"0\"] { --project: var(--project-0); }
 [data-colour=\"1\"] { --project: var(--project-1); }
@@ -670,6 +704,15 @@ fn look_menu(query: &Query, current: Look) -> String {
     )
 }
 
+/// The Theme switch, or for a look with one side only a note saying so: its page ignores the
+/// pin, but links keep `theme` so a look with both sides restores it.
+fn theme_control(query: &Query, theme: Theme, look: Look) -> String {
+    match look.one_side() {
+        Some(side) => format!("<p aria-label=\"Theme\">{}</p>\n", side.note()),
+        None => theme_switch(query, theme),
+    }
+}
+
 /// A plain link to the next theme step.
 fn theme_switch(query: &Query, theme: Theme) -> String {
     let href = format!("/{}", query.with("theme", theme.next().value()));
@@ -691,10 +734,13 @@ fn layout(
     under_nav: &str,
     body: &str,
 ) -> String {
-    let (html_attr, scheme) = match theme {
-        Theme::Auto => ("", "light dark"),
-        Theme::Light => (" data-theme=\"light\"", "light"),
-        Theme::Dark => (" data-theme=\"dark\"", "dark"),
+    // A one-sided look writes no pin: there is nothing to choose between.
+    let (html_attr, scheme) = match (look.one_side(), theme) {
+        (Some(Side::Light), _) => ("", "light"),
+        (Some(Side::Dark), _) => ("", "dark"),
+        (None, Theme::Auto) => ("", "light dark"),
+        (None, Theme::Light) => (" data-theme=\"light\"", "light"),
+        (None, Theme::Dark) => (" data-theme=\"dark\"", "dark"),
     };
     let look_attr = look
         .value()
@@ -995,6 +1041,7 @@ mod tests {
             ("tokyo night night", tokyo_night_night!()),
             ("tokyo night storm", tokyo_night_storm!()),
             ("tokyo night moon", tokyo_night_moon!()),
+            ("nord", nord!()),
         ];
         for (name, values) in variants {
             for token in TOKENS {
@@ -1041,6 +1088,27 @@ mod tests {
     }
 
     #[test]
+    fn a_one_sided_look_has_one_rule_holding_its_side_and_scheme() {
+        // Written apart from the macro so a swapped side fails.
+        let looks = [("nord", "dark", "#3b4252")];
+        for (look, scheme, surface) in looks {
+            let selector = format!(":root[data-look=\"{look}\"] {{");
+            assert_eq!(STYLE.matches(&selector).count(), 1, "{look}");
+            let rest = STYLE.split(&selector).nth(1).unwrap();
+            let rule = rest.split('}').next().unwrap();
+            assert!(rule.contains(&format!("color-scheme: {scheme};")), "{look}");
+            assert!(rule.contains(&format!("--surface: {surface};")), "{look}");
+            let neutral = STYLE.find(":root[data-theme=\"dark\"] {").unwrap();
+            assert!(
+                STYLE.find(&selector).unwrap() > neutral,
+                "{look} source order"
+            );
+            assert!(!STYLE.contains(&format!(":root[data-look=\"{look}\"]:not(")));
+            assert!(!STYLE.contains(&format!(":root[data-look=\"{look}\"][data-theme")));
+        }
+    }
+
+    #[test]
     fn each_look_has_one_palette_in_hue_order_for_both_variants() {
         let pastel = [
             "#60a5fa", "#34d399", "#f472b6", "#fbbf24", "#a78bfa", "#22d3ee", "#fb923c", "#f87171",
@@ -1075,6 +1143,9 @@ mod tests {
         let tokyo_moon = [
             "#82aaff", "#c3e88d", "#fca7ea", "#ffc777", "#c099ff", "#86e1fc", "#ff966c", "#ff757f",
         ];
+        let nord = [
+            "#81a1c1", "#a3be8c", "#b48ead", "#ebcb8b", "#5e81ac", "#88c0d0", "#d08770", "#bf616a",
+        ];
         let palette_of = |values: &str| {
             (0..8)
                 .map(|n| {
@@ -1100,9 +1171,10 @@ mod tests {
             assert_eq!(palette_of(values), tokyo_night);
         }
         assert_eq!(palette_of(tokyo_night_moon!()), tokyo_moon);
+        assert_eq!(palette_of(nord!()), nord);
         assert_eq!(
             STYLE.matches("--project-0:").count(),
-            27,
+            28,
             "a palette outside the looks"
         );
     }
