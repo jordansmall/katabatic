@@ -3239,16 +3239,7 @@ happened after a crash.
   its state, the first that holds of
   `disabled`, `asleep`, `Held`, `Backing off`, `probe failing` (its latest
   probe failed), `running N`, `has Demand` (a count above zero) and `idle`.
-  Then comes Running: a card for every Child holding a Slot, one an earlier
-  Katabatic left behind included, oldest start first. It names the Project,
-  issue and kind (`claiming` and the kind before it has an issue), the Slot's
-  state, `waiting out a limit, resets HH:MM` (without the time when none was
-  reported), and how long ago the Child
-  started, from its `child-started` event (else the status file's
-  `started`). Under that is a faded peek at the last three lines of its Child
-  log, read from at most the last 4 KiB of the file and escaped; a Child with
-  no Child log yet, or one that cannot be read or is blank, has none. When no
-  Slot is busy it says `Nothing is running.`
+  The query parameter
   `open=<project>/<child>/<started at>`, the drill-in's key and compared the
   same way, as received, opens that Child in place: one tab for its Child log,
   then one for each Pass log its events name, in order. `tab=<n>` selects a
@@ -3259,7 +3250,7 @@ happened after a crash.
   on disk shows `pruned` or `missing` as the drill-in works it out, one that
   cannot be read shows `unreadable`, and a Child with no Child log shows
   `none`. A key that names no Child opens nothing. Each busy Slot's card in
-  the strip, and its Running card, links to `open` for its Child,
+  the strip, and the whole of its Running card, links to `open` for its Child,
   keeping the page's other query parameters but `tab`; a Slot whose Child has
   no `child-started`, or whose key holds a character outside `A-Za-z0-9-._~:`,
   is not linked.
@@ -3274,7 +3265,20 @@ happened after a crash.
   line reads `no data` and is left out of the summary, which gives the
   busiest half hour and the mean busy Slots, to one decimal. Hovering a bar
   shows its time range and its average, and each Project's. Each Project
-  keeps one of eight colours, chosen from its name alone. The page follows
+  keeps one of eight colours, chosen from its name alone.
+  Under that comes Running: a card for every Child holding a Slot, one an
+  earlier Katabatic left behind included, oldest start first, and the whole
+  card is its link. Its line names the Project by its coloured dot, the
+  issue and kind (`claiming` and the kind before it has an issue), the Slot's
+  state, `waiting out a limit, resets HH:MM` (without the time when none
+  was reported), and how long the Child has run, from its `child-started` event
+  (else the status file's `started`), right-aligned in a compact form: `45s`,
+  `20m`, `1h 52m`. Seconds also show under ten minutes (`5m 30s`), and days
+  take over from hours past 48 (`2d 2h`). Under that line is a faded peek at
+  the last three lines of its Child log, indented to the Project's name, read
+  from at most the last 4 KiB of the file and escaped; a Child with no Child
+  log yet, or one that cannot be read or is blank, has none. When no Slot is
+  busy it says `Nothing is running.` The page follows
   the system's light or dark setting unless the query says `theme=light` or
   `theme=dark`, which pins that theme; any other value, or none, follows the
   system. The header's switch cycles Auto, Light, Dark as plain links that
