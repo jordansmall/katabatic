@@ -3376,7 +3376,11 @@ fn every_other_page_carries_the_ledgers_header() {
             "{path}: {page}"
         );
         assert_eq!(look_menu(page).len(), 12, "{path}: {page}");
-        assert_eq!(theme_switch(page).1, "Theme: Auto", "{path}: {page}");
+        assert_eq!(
+            theme_switch(page).1,
+            "Theme: Auto. Switch to Light",
+            "{path}: {page}"
+        );
         assert!(
             visible_text(page).contains("Times are in UTC."),
             "{path}: {page}"
@@ -3425,7 +3429,11 @@ fn other_pages_ignore_unknown_and_malformed_settings() {
         for (path, response) in other_pages_with(query) {
             let page = body_of(&response);
             assert!(page.contains("<html>"), "{path}{query}: {page}");
-            assert_eq!(theme_switch(page).1, "Theme: Auto", "{path}{query}");
+            assert_eq!(
+                theme_switch(page).1,
+                "Theme: Auto. Switch to Light",
+                "{path}{query}"
+            );
             assert!(
                 visible_text(page).contains("Times are in UTC."),
                 "{path}{query}: {page}"
@@ -3488,17 +3496,33 @@ fn other_pages_omit_the_age_when_the_status_file_cannot_be_shown() {
     }
 }
 
-/// The `(href, text)` of the link inside the header's `Theme` element, the href as written in the HTML.
+/// The `(href, accessible name)` of the link inside the header's `Theme` element, the href as written in the HTML.
 fn theme_switch(page: &str) -> (String, String) {
+    let (href, name, _) = theme_switch_parts(page);
+    (href, name)
+}
+
+/// The `(href, accessible name, icon markup)` of the link inside the header's `Theme` element.
+fn theme_switch_parts(page: &str) -> (String, String, String) {
     let open = "<p aria-label=\"Theme\">";
     let start = page
         .find(open)
         .unwrap_or_else(|| panic!("no Theme switch in {page}"))
         + open.len();
     let element = &page[start..start + page[start..].find("</p>").unwrap()];
-    let href = element.split_once("href=\"").unwrap().1;
-    let href = href.split_once('"').unwrap().0.to_string();
-    (href, visible_text(element))
+    let attribute = |name: &str| {
+        let value = element
+            .split_once(&format!(" {name}=\""))
+            .unwrap_or_else(|| panic!("no {name} on the Theme link: {element}"))
+            .1;
+        value.split_once('"').unwrap().0.to_string()
+    };
+    let icon = element
+        .find("<svg")
+        .unwrap_or_else(|| panic!("no icon in the Theme link: {element}"));
+    let icon = &element[icon..];
+    let icon = &icon[..icon.find("</svg>").unwrap() + "</svg>".len()];
+    (attribute("href"), attribute("aria-label"), icon.to_string())
 }
 
 /// The `(href, text, current)` of each entry in the header's Look menu, in order.
@@ -3660,7 +3684,7 @@ fn the_theme_switch_keeps_the_look() {
         theme_switch(&page),
         (
             "/?look=solarized&amp;theme=light".to_string(),
-            "Theme: Auto".to_string()
+            "Theme: Auto. Switch to Light".to_string()
         ),
         "{page}"
     );
@@ -3714,7 +3738,10 @@ fn the_header_switch_names_auto_and_links_to_light() {
     let page = ledger_page_at("/");
     assert_eq!(
         theme_switch(&page),
-        ("/?theme=light".to_string(), "Theme: Auto".to_string()),
+        (
+            "/?theme=light".to_string(),
+            "Theme: Auto. Switch to Light".to_string()
+        ),
         "{page}"
     );
 }
@@ -3724,7 +3751,10 @@ fn the_header_switch_names_light_and_links_to_dark() {
     let page = ledger_page_at("/?theme=light");
     assert_eq!(
         theme_switch(&page),
-        ("/?theme=dark".to_string(), "Theme: Light".to_string()),
+        (
+            "/?theme=dark".to_string(),
+            "Theme: Light. Switch to Dark".to_string()
+        ),
         "{page}"
     );
 }
@@ -3734,7 +3764,7 @@ fn the_header_switch_names_dark_and_links_to_the_plain_page() {
     let page = ledger_page_at("/?theme=dark");
     assert_eq!(
         theme_switch(&page),
-        ("/".to_string(), "Theme: Dark".to_string()),
+        ("/".to_string(), "Theme: Dark. Switch to Auto".to_string()),
         "{page}"
     );
 }
@@ -3772,7 +3802,10 @@ fn the_explanation_page_has_the_switch() {
     let page = body_of(&response);
     assert_eq!(
         theme_switch(page),
-        ("/?theme=dark".to_string(), "Theme: Light".to_string()),
+        (
+            "/?theme=dark".to_string(),
+            "Theme: Light. Switch to Dark".to_string()
+        ),
         "{page}"
     );
     assert!(
@@ -6524,4 +6557,27 @@ fn a_projects_palette_position_is_the_same_under_every_look() {
             assert_eq!(colours_of(&page, label), colours, "{look} {label}");
         }
     }
+}
+
+#[test]
+fn the_header_switch_shows_an_icon_not_words_and_one_per_setting() {
+    let icons: Vec<String> = ["/", "/?theme=light", "/?theme=dark"]
+        .into_iter()
+        .map(|target| {
+            let page = ledger_page_at(target);
+            let (_, name, icon) = theme_switch_parts(&page);
+            assert!(
+                theme_element(&page).contains(&format!(" title=\"{name}\"")),
+                "{target}: {page}"
+            );
+            assert!(!visible_text(&page).contains("Theme: "), "{target}: {page}");
+            assert!(icon.contains("aria-hidden=\"true\""), "{target}: {icon}");
+            assert!(icon.contains("stroke=\"currentColor\""), "{target}: {icon}");
+            assert!(!icon.contains("<title"), "{target}: {icon}");
+            icon
+        })
+        .collect();
+    assert_ne!(icons[0], icons[1]);
+    assert_ne!(icons[1], icons[2]);
+    assert_ne!(icons[0], icons[2]);
 }

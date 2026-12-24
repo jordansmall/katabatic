@@ -123,7 +123,7 @@ impl Theme {
         }
     }
 
-    /// The label the header switch shows for this setting.
+    /// The setting's word in the header switch's accessible name and tooltip.
     pub fn name(self) -> &'static str {
         match self {
             Theme::Auto => "Auto",
