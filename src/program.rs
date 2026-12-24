@@ -516,7 +516,7 @@ pub fn run(
                 has_pull_requests: p.has_pull_requests,
                 weight: usize::try_from(p.weight).unwrap_or(usize::MAX),
                 cap: p.cap.map(|cap| usize::try_from(cap).unwrap_or(usize::MAX)),
-                idle_ceiling: None,
+                idle_ceiling: p.probe_idle_ceiling,
                 model_acct: p.model_acct.clone(),
                 awake_window: p.awake_window.clone(),
             })
