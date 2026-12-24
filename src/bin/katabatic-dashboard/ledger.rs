@@ -252,14 +252,14 @@ fn live_child<'a>(status: &'a Status, slot: &Slot) -> Option<&'a Child> {
 }
 
 #[derive(Clone, Copy)]
-enum Tone {
+pub(crate) enum Tone {
     Warning,
     Failure,
     Muted,
 }
 
 impl Tone {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Tone::Warning => "warning",
             Tone::Failure => "failure",
@@ -280,7 +280,7 @@ fn project_line(project: &Project) -> String {
 }
 
 /// The first condition that holds names the Project's state.
-fn state_word(project: &Project) -> (String, Tone) {
+pub(crate) fn state_word(project: &Project) -> (String, Tone) {
     let has_demand = project
         .demand
         .values()
