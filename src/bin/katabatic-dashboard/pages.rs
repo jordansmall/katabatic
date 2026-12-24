@@ -58,15 +58,12 @@ fn root(state_root: &Path, query: &Query) -> Response {
     let switch = format!("{}{}", theme_switch(query, theme), utc_note(offset));
     let now = SystemTime::now();
     let filter = history::Filter::from_query(query);
-    let history = history::render(
-        &events::history(state_root, |c| filter.keeps(c)),
-        &filter,
-        query,
-        now,
-        offset,
-    );
+    let history_data = events::history(state_root, |c| filter.keeps(c));
+    let history =
+        |removal_days| history::render(&history_data, &filter, query, now, offset, removal_days);
     let html = match shown(status::read(state_root)) {
         Ok(status) => {
+            let history = history(status.katabatic.removal_days());
             let children = events::children(state_root);
             layout(
                 "Katabatic",
@@ -90,17 +87,21 @@ fn root(state_root: &Path, query: &Query) -> Response {
                 ),
             )
         }
-        Err(explanation) => layout(
-            "Katabatic",
-            theme,
-            "ledger",
-            LEDGER_SCRIPT,
-            &switch,
-            &format!(
-                "{explanation}{}\n{history}",
-                usage_section(state_root, None, offset)
-            ),
-        ),
+        Err(explanation) => {
+            // Without the status file pruned cannot be told from missing, so absent logs read as missing.
+            let history = history(None);
+            layout(
+                "Katabatic",
+                theme,
+                "ledger",
+                LEDGER_SCRIPT,
+                &switch,
+                &format!(
+                    "{explanation}{}\n{history}",
+                    usage_section(state_root, None, offset)
+                ),
+            )
+        }
     };
     Response::html(200, html)
 }
@@ -302,12 +303,14 @@ section[aria-label=\"Last 24 hours\"] li:hover span { display: block; }
 span[data-colour] { display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem;
   border-radius: 50%; background: var(--project); }
 span[data-tone] { margin-left: 0.5rem; font-size: 0.875rem; }
-section[aria-label=\"History\"] a[aria-current] { font-weight: 600; text-decoration: underline; }
+section[aria-label=\"History\"] > p a[aria-current] { font-weight: 600; text-decoration: underline; }
 section[aria-label=\"History\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
   font-size: 0.875rem; font-weight: 400; }
-section[aria-label=\"History\"] ul { display: block; }
-section[aria-label=\"History\"] li { position: relative; padding: 0.5rem 0 0.625rem;
+section[aria-label=\"History\"] > ul { display: block; }
+section[aria-label=\"History\"] > ul > li { position: relative; padding: 0.5rem 0 0.625rem;
   border-bottom: 1px solid var(--hairline); color: var(--text); }
+section[aria-label=\"History\"] > ul > li.open { padding: 0.5rem 0.75rem 0.75rem; background: var(--surface);
+  box-shadow: 0 0 0 1px var(--hairline); }
 section[aria-label=\"History\"] time { margin-right: 0.5rem; color: var(--muted);
   font-variant-numeric: tabular-nums; }
 section[aria-label=\"History\"] [data-outcome] { margin: 0 0.5rem; font-size: 0.875rem; }

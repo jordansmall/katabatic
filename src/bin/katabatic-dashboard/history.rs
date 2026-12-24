@@ -40,6 +40,7 @@ pub fn render(
     query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
+    removal_days: Option<u64>,
 ) -> String {
     let today = day_number(now, offset);
     let longest = history.children.iter().filter_map(duration).max();
@@ -58,7 +59,12 @@ pub fn render(
         });
     }
     let mut current: Option<Option<u64>> = None;
-    for child in &history.children {
+    // Only the first match opens: a Child recorded twice would otherwise open two logs.
+    let open_at = history
+        .children
+        .iter()
+        .position(|child| ledger::is_open(child, query));
+    for (index, child) in history.children.iter().enumerate() {
         let at = child.ended_at.as_deref();
         let day = at
             .and_then(parse_rfc3339)
@@ -73,7 +79,14 @@ pub fn render(
             ));
             current = Some(day);
         }
-        body.push_str(&row(child, longest, offset, query));
+        body.push_str(&row(
+            child,
+            Some(index) == open_at,
+            longest,
+            offset,
+            query,
+            removal_days,
+        ));
     }
     if current.is_some() {
         body.push_str("</ul>\n");
@@ -116,9 +129,11 @@ fn filters(history: &events::History, filter: &Filter, query: &Query) -> String 
 
 fn row(
     child: &events::Child,
+    is_open: bool,
     longest: Option<u64>,
     offset: Option<Offset>,
     query: &Query,
+    removal_days: Option<u64>,
 ) -> String {
     let project = escape(&child.project);
     let slot = ledger::palette_slot(&child.project);
@@ -136,9 +151,18 @@ fn row(
     let pull_request = child.pr_url.as_deref().map_or_else(String::new, |url| {
         format!(" {}", events::pull_request_link(url))
     });
+    // The logs sit inside the row's `<li>` so the open marking wraps both.
+    let (open, logs) = if is_open {
+        (
+            " class=\"open\"",
+            format!("\n{}", ledger::open_logs(child, query, removal_days)),
+        )
+    } else {
+        ("", String::new())
+    };
     format!(
-        "<li data-tone=\"{}\" data-colour=\"{slot}\">{} <span data-colour=\"{slot}\"></span> {label} \
-         <span data-outcome>{}</span> {}{pull_request}</li>\n",
+        "<li{open} data-tone=\"{}\" data-colour=\"{slot}\">{} <span data-colour=\"{slot}\"></span> {label} \
+         <span data-outcome>{}</span> {}{pull_request}{logs}</li>\n",
         tone(child).name(),
         time(child, offset),
         escape(outcome_text(child)),
@@ -317,7 +341,14 @@ mod tests {
     }
 
     fn show(history: &events::History, now: SystemTime, offset: Option<Offset>) -> String {
-        render(history, &Filter::default(), &Query::parse(""), now, offset)
+        render(
+            history,
+            &Filter::default(),
+            &Query::parse(""),
+            now,
+            offset,
+            None,
+        )
     }
 
     fn ended(at: &str) -> events::Child {
