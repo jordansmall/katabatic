@@ -18,9 +18,20 @@ pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) ->
         "/" => root(state_root, &Query::parse(query)),
         "/projects" => Response::html(
             200,
-            page("Projects", &from_status(state_root, render_projects)),
+            page(
+                "Projects",
+                Some(NavEntry::Projects),
+                &from_status(state_root, render_projects),
+            ),
         ),
-        "/events" => Response::html(200, page("Events", &events::render(state_root))),
+        "/events" => Response::html(
+            200,
+            page(
+                "Events",
+                Some(NavEntry::Events),
+                &events::render(state_root),
+            ),
+        ),
         _ => child_page(state_root, path)
             .or_else(|| logs::serve(state_root, path, range))
             .unwrap_or_else(|| {
@@ -28,6 +39,7 @@ pub fn route(state_root: &Path, path: &str, query: &str, range: Option<&str>) ->
                     404,
                     page(
                         "Not found",
+                        None,
                         &format!("<p>No such page: {}</p>", escape(path)),
                     ),
                 )
@@ -43,7 +55,7 @@ fn child_page(state_root: &Path, path: &str) -> Option<Response> {
         return None;
     }
     let body = events::render_child(state_root, project, child, started)?;
-    Some(Response::html(200, page("Child", &body)))
+    Some(Response::html(200, page("Child", None, &body)))
 }
 
 /// Re-fetches the Ledger every few seconds and swaps the result in; the file says what it keeps.
@@ -73,8 +85,8 @@ fn root(state_root: &Path, query: &Query) -> Response {
             let children = events::children(state_root);
             layout(
                 "Katabatic",
-                theme,
-                look,
+                query,
+                Some(NavEntry::Ledger),
                 "ledger",
                 LEDGER_SCRIPT,
                 &format!(
@@ -99,8 +111,8 @@ fn root(state_root: &Path, query: &Query) -> Response {
             let history = history(None);
             layout(
                 "Katabatic",
-                theme,
-                look,
+                query,
+                Some(NavEntry::Ledger),
                 "ledger",
                 LEDGER_SCRIPT,
                 &switch,
@@ -208,7 +220,11 @@ pub(crate) fn compact_duration(seconds: u64) -> String {
 pub fn method_not_allowed() -> Response {
     Response::html(
         405,
-        page("Method not allowed", "<p>This view only answers GET.</p>"),
+        page(
+            "Method not allowed",
+            None,
+            "<p>This view only answers GET.</p>",
+        ),
     )
 }
 
@@ -569,6 +585,7 @@ header { display: flex; justify-content: space-between; align-items: baseline;
   margin-bottom: 3rem; color: var(--muted); font-size: 0.875rem; }
 header nav a { margin-right: 1.25rem; text-decoration: none; }
 header nav a:first-child { color: var(--text); font-weight: 600; }
+header nav a[aria-current] { color: var(--text); text-decoration: underline; text-underline-offset: 0.25em; }
 header p { margin: 0; }
 header > div { display: flex; gap: 1.25rem; align-items: baseline; }
 header > :not(nav) a { padding: 0 0.6rem; border: 1px solid var(--hairline);
@@ -717,8 +734,41 @@ section[aria-label=\"Running\"] pre.peek { max-height: 4.5em; margin: 0;
 "
 );
 
-fn page(title: &str, body: &str) -> String {
-    layout(title, Theme::Auto, Look::Ledger, "", "", "", body)
+/// Only `/` parses its query so far; the others lay out as if none was sent.
+fn page(title: &str, current: Option<NavEntry>, body: &str) -> String {
+    layout(title, &Query::parse(""), current, "", "", "", body)
+}
+
+/// The pages the header's nav links to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavEntry {
+    Ledger,
+    Projects,
+    Events,
+}
+
+/// The header's nav; its links carry only the settings, never another page's own parameters.
+fn nav(query: &Query, current: Option<NavEntry>) -> String {
+    let settings = query.only(&["look", "theme", "tz"]);
+    let links: Vec<String> = [
+        (NavEntry::Ledger, "/", "Katabatic"),
+        (NavEntry::Projects, "/projects", "Projects"),
+        (NavEntry::Events, "/events", "Events"),
+    ]
+    .iter()
+    .map(|&(entry, path, label)| {
+        let mark = if current == Some(entry) {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        format!(
+            "<a href=\"{}\"{mark}>{label}</a>",
+            escape(&format!("{path}{settings}"))
+        )
+    })
+    .collect();
+    format!("<nav>{}</nav>", links.join(" "))
 }
 
 /// `age` is already escaped text.
@@ -782,13 +832,15 @@ fn theme_switch(query: &Query, theme: Theme) -> String {
 /// `script` is inline JavaScript for the head, or empty for a page that has none.
 fn layout(
     title: &str,
-    theme: Theme,
-    look: Look,
+    query: &Query,
+    current: Option<NavEntry>,
     data_page: &str,
     script: &str,
     under_nav: &str,
     body: &str,
 ) -> String {
+    let (theme, look) = (Theme::from_query(query), Look::from_query(query));
+    let nav = nav(query, current);
     // A one-sided look writes no pin: there is nothing to choose between.
     let (html_attr, scheme) = match (look.one_side(), theme) {
         (Some(Side::Light), _) => ("", "light"),
@@ -814,8 +866,7 @@ fn layout(
         "<!doctype html>\n<html{html_attr}{look_attr}><head><meta charset=\"utf-8\">\n\
          <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>{title}</title>\n\
          {script}<style>\n{STYLE}</style></head>\n\
-         <body{body_attr}>\n<header>\n<nav><a href=\"/\">Katabatic</a> <a href=\"/projects\">Projects</a> \
-         <a href=\"/events\">Events</a></nav>\n{under_nav}</header>\n{body}\n</body></html>\n"
+         <body{body_attr}>\n<header>\n{nav}\n{under_nav}</header>\n{body}\n</body></html>\n"
     )
 }
 
