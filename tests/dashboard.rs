@@ -2206,6 +2206,82 @@ fn a_childs_drill_in_shows_its_outcome_issue_pull_request_and_logs() {
 }
 
 #[test]
+fn a_childs_drill_in_reads_like_an_open_ledger_card() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:04:05Z","event":"child-started","project":"demo","slot":1,"child":7,"kind":"work"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T03:04:11Z","event":"child-ended","project":"demo","slot":1,"child":7,"issue":"152","outcome":"complete","note":"budget-exhausted","why":"pull request opened"}"#,
+        "\n",
+    );
+    let response = drill_in_page(lines, "/child/demo/7/2026-01-02T03:04:05Z?tz=60");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let body = body_of(&response);
+    for fact in [
+        "<dt>Project</dt><dd><span data-colour=\"",
+        "</span>demo</dd>",
+        "<dt>Kind</dt><dd>work</dd>",
+        "<dt>Issue</dt><dd>152</dd>",
+        "<dt>Slot</dt><dd>1</dd>",
+        "<dt>Outcome</dt><dd data-outcome data-tone=\"success\">complete</dd>",
+        "<dt>Note</dt><dd>budget-exhausted</dd>",
+        "<dt>Why</dt><dd>pull request opened</dd>",
+        "<dt>Started</dt><dd><time datetime=\"2026-01-02T03:04:05Z\">2026-01-02 04:04</time></dd>",
+        "<dt>Ended</dt><dd><time datetime=\"2026-01-02T03:04:11Z\">2026-01-02 04:04</time></dd>",
+        "<dt>Duration</dt><dd>6s</dd>",
+    ] {
+        assert!(body.contains(fact), "{fact}: {body}");
+    }
+    assert!(!body.contains("2026-01-02T04:04"), "{body}");
+}
+
+#[test]
+fn a_running_childs_drill_in_says_so_and_shows_how_long_it_has_run() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:04:05Z","event":"child-started","project":"demo","slot":1,"child":3,"kind":"work"}"#,
+        "\n",
+    );
+    let response = drill_in_page(lines, "/child/demo/3/2026-01-02T03:04:05Z?tz=-90");
+    let body = body_of(&response);
+    for fact in [
+        "<dt>Outcome</dt><dd data-outcome>none yet: this Child is still running</dd>",
+        "<dt>Started</dt><dd><time datetime=\"2026-01-02T03:04:05Z\">2026-01-02 01:34</time></dd>",
+        "<dt>Ended</dt><dd>unknown</dd>",
+        "<dt>Duration</dt><dd>still running, <span class=\"since\" data-since=\"1767323045\">",
+    ] {
+        assert!(body.contains(fact), "{fact}: {body}");
+    }
+}
+
+#[test]
+fn everything_a_drill_in_takes_from_the_events_is_escaped() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","slot":"<s>","child":1,"kind":"<k>"}"#,
+        "\n",
+        r#"{"schema":1,"at":"<e>","event":"child-ended","project":"demo","child":1,"issue":"<i>","outcome":"<o>","note":"<n>","why":"<w>","prUrl":"<p>","childLog":"<c>","passLogs":["<l>"]}"#,
+        "\n",
+    );
+    let response = drill_in_page(lines, "/child/demo/1/2026-01-02T03:00:00Z");
+    let body = body_of(&response);
+    for raw in [
+        "<s>", "<k>", "<e>", "<i>", "<o>", "<n>", "<w>", "<p>", "<c>", "<l>",
+    ] {
+        assert!(!body.contains(raw), "{raw}: {body}");
+    }
+    for escaped in [
+        "&lt;s&gt;",
+        "&lt;k&gt;",
+        "&lt;e&gt;",
+        "&lt;i&gt;",
+        "&lt;o&gt;",
+        "&lt;n&gt;",
+        "&lt;w&gt;",
+        "&lt;p&gt;",
+    ] {
+        assert!(body.contains(escaped), "{escaped}: {body}");
+    }
+}
+
+#[test]
 fn an_unknown_child_key_is_not_found() {
     for path in [
         "/child/demo/7/2026-01-02T03:04:06Z",
