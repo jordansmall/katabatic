@@ -1972,7 +1972,7 @@ fn a_project_with_recover_research_and_work_demand_starts_recover_then_research_
 }
 
 #[test]
-fn while_a_recover_child_runs_no_second_recover_child_starts_whatever_recover_remains() {
+fn while_a_recover_child_runs_the_work_children_start_before_a_second_recover_child() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
 
     let first = core.handle(reading_of(
@@ -1986,11 +1986,14 @@ fn while_a_recover_child_runs_no_second_recover_child_starts_whatever_recover_re
     ));
     let actions = claiming_each(&mut core, first, secs(2));
 
-    assert_eq!(kinds(&actions), vec![Kind::Recover, Kind::Work, Kind::Work]);
+    assert_eq!(
+        kinds(&actions),
+        vec![Kind::Recover, Kind::Work, Kind::Work, Kind::Recover]
+    );
 }
 
 #[test]
-fn when_the_recover_child_exits_and_recover_demand_remains_the_next_start_is_recover() {
+fn a_second_recover_child_starts_with_the_work_child_so_the_exit_of_the_first_starts_nothing() {
     let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     let first = core.handle(reading_of(
         "alpha",
@@ -2009,7 +2012,11 @@ fn when_the_recover_child_exits_and_recover_demand_remains_the_next_start_is_rec
         at: secs(10),
     });
 
-    assert_eq!(kinds(&after), vec![Kind::Recover]);
+    assert_eq!(
+        kinds(&actions),
+        vec![Kind::Recover, Kind::Work, Kind::Recover]
+    );
+    assert_eq!(kinds(&after), vec![]);
 }
 
 #[test]
@@ -2088,6 +2095,38 @@ fn when_the_research_child_exits_and_research_demand_remains_the_next_start_is_r
     });
 
     assert_eq!(kinds(&after), vec![Kind::Research]);
+}
+
+#[test]
+fn a_project_with_only_recover_demand_runs_three_recover_children_once_each_has_claimed() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 3,
+            research: 0,
+            work: 0,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+    let later = core.handle(reading_of(
+        "alpha",
+        secs(61),
+        Demand {
+            recover: 3,
+            research: 0,
+            work: 0,
+        },
+    ));
+
+    assert_eq!(
+        kinds(&actions),
+        vec![Kind::Recover, Kind::Recover, Kind::Recover]
+    );
+    assert_eq!(kinds(&later), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 3);
 }
 
 #[test]

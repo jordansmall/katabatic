@@ -2133,9 +2133,10 @@ impl Core {
         }
     }
 
-    /// Recover first; then research while none runs for the Project, so a long
-    /// work queue never starves it; then work; then research again while its
-    /// Demand remains. `None` when no kind has Demand left.
+    /// Recover while none runs for the Project; then research while none runs,
+    /// so a long work queue never starves either; then work; then research
+    /// again and recover again while their Demand remains. `None` when no
+    /// kind has Demand left.
     /// A Trial Child never recovers: it is there to show whether new work succeeds.
     /// A Project whose Code Forge has no pull requests never recovers: the
     /// operator relabels its Stranded claims.
@@ -2154,12 +2155,11 @@ impl Core {
             .projects
             .get(project)
             .is_some_and(|state| state.has_pull_requests);
-        if recover
+        let may_recover = recover
             && has_pull_requests
             && !spent(Kind::Recover)
-            && !running(Kind::Recover)
-            && self.remaining(project, Kind::Recover) > 0
-        {
+            && self.remaining(project, Kind::Recover) > 0;
+        if may_recover && !running(Kind::Recover) {
             Some(Kind::Recover)
         } else if !spent(Kind::Research)
             && !running(Kind::Research)
@@ -2170,6 +2170,8 @@ impl Core {
             Some(Kind::Work)
         } else if !spent(Kind::Research) && self.remaining(project, Kind::Research) > 0 {
             Some(Kind::Research)
+        } else if may_recover {
+            Some(Kind::Recover)
         } else {
             None
         }
