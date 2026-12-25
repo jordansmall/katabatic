@@ -373,12 +373,15 @@ fn is_inherited_pipe(fd: RawFd) -> bool {
 /// is not an inherited pipe, is another Child's, or cannot be made close-on-exec): that Child
 /// would run on unsupervised and uncounted. Its record keeps the crossing, so the next start
 /// without a Handoff finds it as a leftover.
-pub fn take_crossed(state_root: &Path) -> io::Result<Vec<(Record, child::Released)>> {
+///
+/// The `bool` is whether the record had no identity and was given one here: that Child has no
+/// `children_v1` row yet.
+pub fn take_crossed(state_root: &Path) -> io::Result<Vec<(Record, child::Released, bool)>> {
     let Some(token) = own_token() else {
         return Ok(Vec::new());
     };
     let pid = std::process::id();
-    let mut taken: Vec<(Record, child::Released)> = Vec::new();
+    let mut taken: Vec<(Record, child::Released, bool)> = Vec::new();
     for (_, mut record) in read_all(state_root) {
         // Taking it out of the in-memory record loses nothing: a record that fails below is never
         // written back.
@@ -386,7 +389,11 @@ pub fn take_crossed(state_root: &Path) -> io::Result<Vec<(Record, child::Release
             continue;
         };
         let fd = crossing.pipe_fd;
-        if !is_inherited_pipe(fd) || taken.iter().any(|(_, r)| r.report_pipe.as_raw_fd() == fd) {
+        if !is_inherited_pipe(fd)
+            || taken
+                .iter()
+                .any(|(_, r, _)| r.report_pipe.as_raw_fd() == fd)
+        {
             return Err(io::Error::other(format!(
                 "Child {} crossed with descriptor {fd}, which is no pipe of ours",
                 record.id
@@ -401,7 +408,7 @@ pub fn take_crossed(state_root: &Path) -> io::Result<Vec<(Record, child::Release
                 record.id
             )));
         }
-        record.mint_missing_identity();
+        let minted = record.mint_missing_identity();
         let released = record.released(*crossing, pipe);
         if let Err(e) = write(state_root, &record) {
             eprintln!(
@@ -409,9 +416,9 @@ pub fn take_crossed(state_root: &Path) -> io::Result<Vec<(Record, child::Release
                 record.id
             );
         }
-        taken.push((record, released));
+        taken.push((record, released, minted));
     }
-    taken.sort_by_key(|(record, _)| record.id);
+    taken.sort_by_key(|(record, _, _)| record.id);
     Ok(taken)
 }
 

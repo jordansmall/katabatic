@@ -436,7 +436,7 @@ pub struct Handoff {
     pub old: PathBuf,
     /// The Children the old program left running, already taken up from their records: `main`
     /// does that before anything that can fail, so none is left holding a pipe nobody reads.
-    pub children: Vec<(child_record::Record, child::Released)>,
+    pub children: Vec<(child_record::Record, child::Released, bool)>,
 }
 
 /// Runs the program on `description` until it is asked to stop and its Children have ended. A
@@ -1591,10 +1591,10 @@ impl Edge {
     /// finds it as a leftover and asks it to abort.
     fn take_up_crossed(
         &mut self,
-        crossed: Vec<(child_record::Record, child::Released)>,
+        crossed: Vec<(child_record::Record, child::Released, bool)>,
     ) -> io::Result<Vec<Handed>> {
         let mut handed = Vec::new();
-        for (record, released) in crossed {
+        for (record, released, minted) in crossed {
             let kind = kind_from_name(&record.kind);
             let claim = released.claim.as_ref().map(|c| c.at);
             let issue = released.claim.as_ref().map(|c| c.issue.clone());
@@ -1612,6 +1612,24 @@ impl Edge {
                         format!("cannot supervise the handed Child {} again: {e}", record.id),
                     )
                 })?;
+            if minted && let Some(child_id) = record.child_id.clone() {
+                self.emit(&events::Event::ChildAdopted {
+                    project: record.project.clone(),
+                    slot: record.slot,
+                    child: record.id,
+                    child_id,
+                    kind: record.kind.clone(),
+                    child_log: record.log.to_string_lossy().into_owned(),
+                    pin: record.pin.clone(),
+                    spindrift_version: record.spindrift_version.clone(),
+                    configuration_revision: record.configuration_revision.clone(),
+                    model_account: record.model_acct.clone(),
+                    issue: record.issue.clone(),
+                    started_at: events::rfc3339(
+                        UNIX_EPOCH + Duration::from_secs(record.started_at),
+                    ),
+                });
+            }
             let child = ChildId(record.id);
             handed.push(Handed {
                 child,

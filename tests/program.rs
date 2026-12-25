@@ -5949,9 +5949,15 @@ fn a_child_handed_across_a_replacement_keeps_its_child_id_in_its_record_and_on_i
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0]["child_id"], before, "{records:?}");
 
+    let id = before.as_str().unwrap();
+    assert_eq!(run.child_column(id, "CAST(adopted AS TEXT)").unwrap(), "0");
+    assert!(run.events_named("child-adopted").is_empty());
+
     fs::write(run.root.join("release"), "").unwrap();
     let ended = &run.wait_for_event("child-ended")[0];
     assert_eq!(ended["childId"], before, "{ended:?}");
+    assert_eq!(run.child_column(id, "state").unwrap(), "ended");
+    assert_eq!(run.child_column(id, "CAST(adopted AS TEXT)").unwrap(), "0");
     drop(run);
     remove_build(&next);
 }
@@ -6012,6 +6018,81 @@ fn a_child_handed_across_from_a_record_with_no_identity_gets_one_written_back() 
     fs::write(run.root.join("release"), "").unwrap();
     let ended = &run.wait_for_event("child-ended")[0];
     assert_eq!(ended["childId"], minted, "{ended:?}");
+    drop(run);
+    remove_build(&next);
+}
+
+#[test]
+fn a_child_handed_across_from_a_record_with_no_identity_gets_an_adopted_row_from_its_record() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    // Artificial: the first build gives its Child an identity, so its `child-started` row stays
+    // `running` under that id. A real old build writes `child-started` with no `childId` and makes
+    // no row; only the adopted row under the minted id is the subject here.
+    let run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("replace-child-no-id-row");
+    run.wait_for_event("child-claimed");
+    let started = run.events_named("child-started")[0].clone();
+    let next = Build::default().lay_down("replace-child-no-id-row-next");
+    strip_child_ids_on_handoff(&next);
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    let records: Vec<Value> = fs::read_dir(run.state_root.join("children"))
+        .unwrap()
+        .map(|entry| serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap())
+        .collect();
+    let record = &records[0];
+    let minted = record["child_id"].as_str().expect("a written identity");
+    let adopted = run.wait_for_event("child-adopted");
+    assert_eq!(adopted.len(), 1, "{adopted:?}");
+    assert_eq!(adopted[0]["childId"], minted, "{adopted:?}");
+
+    let column = |name: &str| run.child_column(minted, name);
+    let started_at = katabatic::events::rfc3339(
+        std::time::UNIX_EPOCH + Duration::from_secs(record["started_at"].as_u64().unwrap()),
+    )
+    .unwrap();
+    assert_eq!(column("CAST(adopted AS TEXT)").unwrap(), "1");
+    assert_eq!(column("state").unwrap(), "running");
+    assert_eq!(column("project").unwrap(), started["project"]);
+    assert_eq!(column("kind").unwrap(), started["kind"]);
+    assert_eq!(
+        column("CAST(slot AS TEXT)").unwrap(),
+        started["slot"].to_string()
+    );
+    assert_eq!(column("pin").unwrap(), started["pin"]);
+    assert_eq!(
+        column("spindrift_version").unwrap(),
+        started["spindriftVersion"]
+    );
+    assert_eq!(
+        column("configuration_revision").as_deref(),
+        started["configurationRevision"].as_str()
+    );
+    assert_eq!(
+        column("model_account").as_deref(),
+        started["modelAccount"].as_str()
+    );
+    assert_eq!(column("child_log").unwrap(), started["childLog"]);
+    assert_eq!(column("started_at").unwrap(), started_at);
+    assert_eq!(column("issue").as_deref(), record["issue"].as_str());
+
+    fs::write(run.root.join("release"), "").unwrap();
+    run.wait_for_event("child-ended");
+    assert_eq!(column("state").unwrap(), "ended");
+    assert_eq!(column("ended_by").unwrap(), "katabatic");
+    assert_eq!(column("CAST(adopted AS TEXT)").unwrap(), "1");
     drop(run);
     remove_build(&next);
 }
