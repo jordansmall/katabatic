@@ -2505,6 +2505,8 @@ fn the_status_file_shows_the_external_blockers_as_they_stand_and_the_count_held_
         });
         assert_eq!(status["schema"], 1, "{status}");
     }
+    // Events are written off the edge thread, so the last one can trail its status.
+    run.wait_for_event_where("external-blockers-changed", |e| e["issues"] == json!([]));
     // The on-route count alone moved the status, not the event.
     assert_eq!(run.events_named("external-blockers-changed").len(), 3);
 }
@@ -2538,9 +2540,8 @@ fn an_external_blocker_names_the_configured_project_that_owns_it_when_one_does()
             .iter()
             .any(|p| p["name"] == "demo" && p["externalBlockers"] == expected)
     });
-    let events = run.events_named("external-blockers-changed");
-    let demo: Vec<&serde_json::Value> = events.iter().filter(|e| e["project"] == "demo").collect();
-    assert_eq!(demo.len(), 1, "{events:?}");
+    let demo = run.wait_for_event_where("external-blockers-changed", |e| e["project"] == "demo");
+    assert_eq!(demo.len(), 1, "{demo:?}");
     assert_eq!(demo[0]["issues"], expected, "{status}");
 }
 
@@ -8534,6 +8535,8 @@ fn a_child_that_exits_box_absent_is_followed_by_a_build_and_then_a_new_child_sta
         .unwrap();
     assert!(first_child < rebuild && rebuild < second_child, "{log:?}");
 
+    // The launcher's log line can come before the second start's event is written.
+    run.wait_for_event_where("child-started", |e| e["child"] == 1);
     let names: Vec<String> = run
         .events()
         .iter()
