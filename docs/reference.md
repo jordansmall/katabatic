@@ -3460,7 +3460,7 @@ happened after a crash.
   on disk shows `pruned` or `missing` as the drill-in works it out, one that
   cannot be read shows `unreadable`, and a Child with no Child log shows
   `none`. A key that names no Child shown in Running or History (one filtered
-  out of History, or beyond its 200) opens nothing. A Pass log whose shown
+  out of History, or past the page shown) opens nothing. A Pass log whose shown
   lines include a JSON object reads as rows by default, each whole line on
   its own; a line that is not a JSON object is shown as written. Assistant
   text is a speech row; a `tool_use` is `→ <name>  <first of the input's
@@ -3582,9 +3582,9 @@ happened after a crash.
   in its History row, where an absent log reads `missing` (`pruned` needs
   the status file's log removal days).
   History, below them, lists the Children that have finished, read from the
-  Events database (`children_v1`): newest end first, at most 200, grouped under Today, Yesterday
-  and then the weekday with day and month. Each row gives the end time
-  (the start on hover), the Project, the issue and kind (`no claim` and the
+  Events database (`children_v1`): newest end first, a page of 100 by
+  default (paged as below), grouped under Today, Yesterday and then the
+  weekday with day and month. Each row gives the end time (the start on hover), the Project, the issue and kind (`no claim` and the
   kind when it has no issue), the outcome as the event gives it (its `reason`
   when it has no `outcome`), and the duration (`5s`, `23m`, `1h 52m`: seconds
   drop once minutes show) beside a bar against the longest shown. The outcome
@@ -3605,20 +3605,35 @@ happened after a crash.
   `project=<name>` keeps one Project's Children,
   the name compared as received (an empty one is ignored), and `failed=1`
   (exactly `1`) keeps the red ones; together they keep the Children matching
-  both, and the 200 cap counts only the Children kept. On History's heading
+  both, and the page counts only the Children kept. On History's heading
   line, with the link to `/events`, are the filter links `All`, one per
   Project with a finished Child in the Events (a name with a character
   outside `A-Za-z0-9-._~:` gets none), and `failures only`, which drops
   `failed` when it is on. Each keeps the page's
-  other query parameters, and the active ones are marked. A filter matching
+  other query parameters but `before`, so a changed filter starts from the
+  newest Child, and the active ones are marked. A filter matching
   nothing says `No finished Child matches.` Each row links to `open` for its
   Child (the issue and kind cell, stretched over the row), keeping the page's
   other query parameters but `tab`, so a finished Child opens in place with
   its tabs as a running one does, its row marked open; a Child
   whose `child-started` carries no `childId`, or whose identity is not plain,
-  is not linked. An
-  Events database that is missing, cannot be opened or read, or lacks its
-  views is explained in place of the rows, and the status file's parts still
+  is not linked. A row link keeps `before`.
+  History shows 100 Children by default; `size=<n>` asks for more, held to
+  1,000, and a `size` that is malformed, zero or absent means 100. When older
+  Children follow the page, an `Older` link below the rows goes to
+  `before=<id>`, the identity of the last Child shown, keeping every other
+  query parameter; the last page has none. A page starts at the Children after
+  that one in History's own order (newest end first, ties by identity),
+  leftover-closed Children included, and is read by that key: a page costs the
+  same at any depth, and does not shift as new Children arrive. A `before`
+  that is not a canonical lower-case UUIDv7, or names no Child History would
+  list (an event, a running Child, a Child it does not list), is ignored and
+  the first page is shown. A known `before` with nothing older shows
+  `No older Child.` and a `Newest` link to the first page. The same `size` and
+  `before` rules hold on `/events`, where `before` is an event's `id` in
+  `events_v1`. An Events database that is missing, cannot be opened or read,
+  or lacks its views is explained in place of the rows, and the status file's
+  parts still
   show; Running (after its cards) and Last 24 hours explain it the same way,
   each in its own place. The Projects page reads only the status file.
   While the page is visible, a small inline script fetches it again every
@@ -3655,8 +3670,9 @@ happened after a crash.
   of the Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
   History filters, and the theme switch and Look menu on `/`) with a plain click
   updates the address in place and refreshes by the same per-part swap,
-  except that the open log is not kept. A drill-in carries the same
-  script: it refreshes its own path and query, with `tz` set as above,
+  except that the open log is not kept. The `Older` link is left alone: it is
+  an ordinary page load, and the five-second refresh keeps its `before`. A
+  drill-in carries the same script: it refreshes its own path and query, with `tz` set as above,
   rewrites a running Child's elapsed time and follows the open log; its tab
   links are ordinary page loads. `/projects` and `/events` carry the same
   script: it refreshes the page's own path and query, with `tz` set as above,
@@ -3686,8 +3702,8 @@ happened after a crash.
   is absent, cannot be read or has another marker, the page says so in place of
   the cards, as the Ledger does. It reads only the status file, so it shows
   the same cards whatever state the Events database is in. `/events` shows the recent history as a feed,
-  newest first, at most 200 rows, from `events_v1` in the Events database. With
-  the database missing, unopenable or without the `_v1` views, or a query on it
+  newest first, 100 rows by default (paged as below), from `events_v1` in the
+  Events database. With the database missing, unopenable or without the `_v1` views, or a query on it
   failing, the page says so in place of the feed. Rows sit under day headings
   (Today, Yesterday, then the weekday with day and month) by their `at` at the
   `tz` offset, or UTC days without it. Each row shows its clock time, with the
@@ -3714,14 +3730,27 @@ happened after a crash.
   as received, routine or not. The filters combine, and an empty or unknown
   value is ignored: a Project neither the status file nor any event names, or a
   kind no event has. Under `project=` or `kind=` a raw row has no Project or
-  kind to match and is not shown. The 200 rows are counted after filtering:
-  older rows are read until 200 are kept or the rows run out. A `Filter events`
-  line above the feed links All and each Project (read from the status file and
+  kind to match and is not shown. The rows of a page are counted after
+  filtering: older rows are read until the page is full or the rows run out.
+  A Project or kind is checked against the whole table, not only the rows read,
+  so one only older rows hold still filters. `size=<n>` asks for more rows,
+  held to 1,000; a malformed, zero or absent `size` means 100. The feed pages
+  in write order: when older rows follow, an `Older` link below it goes to
+  `before=<id>`, the `id` of the last row shown, keeping every other query
+  parameter, and the next page holds the rows with a lesser `id`, newest first,
+  read by that key so a page costs the same at any depth and does not shift as
+  events arrive. The last page has no link. A `before` that is not a canonical
+  lower-case UUIDv7 or names no event is ignored and the first page is shown.
+  A known `before` with nothing older shows `No older events.` and a `Newest`
+  link to the first page.
+  The link sits inside the part the refresh swaps, so a refresh keeps the page.
+  A `Filter events` line above the feed links All and each Project (read from the status file and
   the events; a name that is not plain gets no link), the current kind with a
   link to clear it, and show routine or hide routine. Each row's kind, in its
   disclosure, links to its own `kind=` filter. Every link keeps the page's other
-  parameters (`look`, `theme`, `tz` and the other filters) and works without the
-  script. When nothing matches, the page says `No events match.` with a link
+  parameters (`look`, `theme`, `tz`, `size` and the other filters) and works
+  without the script; a filter link drops `before`, so it starts from the
+  newest row. When nothing matches, the page says `No events match.` with a link
   that clears the filters, keeping `look`, `theme` and `tz`.
 - It reads only the status file, the Events database and the
   log files they name, afresh on every request. It opens the database
