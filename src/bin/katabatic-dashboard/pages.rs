@@ -5,7 +5,7 @@ use katabatic::events::parse_rfc3339;
 
 use crate::events;
 use crate::history;
-use crate::http::Response;
+use crate::http::{Actions, Response};
 use crate::ledger;
 use crate::logs;
 use crate::query::{self, Look, Offset, Query, Side, Theme};
@@ -22,10 +22,11 @@ pub fn route(
     query: &str,
     range: Option<&str>,
     readable: bool,
+    actions: &Actions,
 ) -> Response {
     let query = Query::parse(query).with_default_look(default_look);
     match path {
-        "/" => root(state_root, &query),
+        "/" => root(state_root, &query, actions),
         "/projects" => {
             let offset = Offset::from_query(&query);
             let now = SystemTime::now();
@@ -144,7 +145,7 @@ const LEDGER_SCRIPT: &str = include_str!("ledger.js");
 /// The Ledger, with the status file's age in the header, then History; when the status file
 /// cannot be shown, why in place of the Headline, Slots, Projects and Running, with Last 24 hours
 /// and History still following.
-fn root(state_root: &Path, query: &Query) -> Response {
+fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
     let offset = Offset::from_query(query);
     let now = SystemTime::now();
     let filter = history::Filter::from_query(query);
@@ -166,6 +167,15 @@ fn root(state_root: &Path, query: &Query) -> Response {
         Ok(data) => history::render(data, &filter, query, now, offset, removal_days, projects),
         Err(explanation) => history::unavailable(explanation),
     };
+    // Read per render, so the buttons follow Katabatic starting and stopping.
+    let abort = actions.token.as_deref().map(|token| ledger::Abort {
+        token,
+        unavailable: match katabatic::lock::holder(state_root) {
+            Ok(Some(_)) => None,
+            Ok(None) => Some("Katabatic is not running".to_string()),
+            Err(e) => Some(format!("cannot tell whether Katabatic is running: {e}")),
+        },
+    });
     let html = match shown(status::read(state_root)) {
         Ok(status) => {
             let history = history(status.katabatic.removal_days(), &status.projects);
@@ -185,6 +195,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                         offset,
                         &usage_section(model.as_ref(), Some(status.pool.size), offset),
                         model.as_ref(),
+                        abort.as_ref(),
                     )
                 ),
             )
@@ -916,6 +927,11 @@ section[aria-label=\"Running\"] em { color: var(--muted); font-style: normal; }
 section[aria-label=\"Running\"] .chip { padding: 0 0.55rem; border: 1px solid var(--hairline);
   border-radius: 999px; color: var(--muted); font-size: 0.75rem; }
 section[aria-label=\"Running\"] .note { color: var(--warning); font-size: 0.78rem; }
+section[aria-label=\"Running\"] .abort { padding: 0 1rem 0.75rem 2.1rem; color: var(--muted);
+  font-size: 0.8125rem; }
+section[aria-label=\"Running\"] .abort summary { cursor: pointer; }
+section[aria-label=\"Running\"] .abort p { margin: 0.4rem 0; }
+section[aria-label=\"Running\"] .abort button { color: var(--failure); }
 section[aria-label=\"Running\"] .since { margin-left: auto; color: var(--muted);
   font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 /* 2.1rem indents the peek to the Project name: card padding, dot and flex gap.

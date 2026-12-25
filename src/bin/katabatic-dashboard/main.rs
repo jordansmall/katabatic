@@ -131,16 +131,14 @@ fn main() -> ExitCode {
         },
     };
     let bound = listener.local_addr().unwrap();
-    let actions = http::Actions {
-        enabled: description
-            .as_ref()
-            .is_some_and(|description| description.dashboard_actions_enable),
-    };
+    let actions_enabled = description
+        .as_ref()
+        .is_some_and(|description| description.dashboard_actions_enable);
     let behind_proxy = description
         .as_ref()
         .is_some_and(|description| description.dashboard_actions_behind_authenticating_proxy);
     // Checked on the bound address, which an inherited listener may make differ from the request.
-    if actions.enabled && !bound.ip().is_loopback() && !behind_proxy {
+    if actions_enabled && !bound.ip().is_loopback() && !behind_proxy {
         eprintln!(
             "katabatic-dashboard: dashboard.actions.enable is on at {bound}, which is not a \
              loopback address, and dashboard.actions.behindAuthenticatingProxy is false: that \
@@ -153,6 +151,17 @@ fn main() -> ExitCode {
     if !bound.ip().is_loopback() {
         eprintln!("katabatic-dashboard: serving every Project's logs unauthenticated on {bound}");
     }
+    let actions = if actions_enabled {
+        match http::Actions::on() {
+            Ok(actions) => actions,
+            Err(error) => {
+                eprintln!("katabatic-dashboard: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        http::Actions::off()
+    };
     // `println!` would panic on a closed stdout; serving does not need anyone to read this.
     let mut stdout = std::io::stdout();
     let _ = writeln!(stdout, "katabatic-dashboard: serving {bound}").and_then(|()| stdout.flush());
