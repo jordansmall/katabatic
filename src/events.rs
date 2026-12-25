@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::events_database;
-use crate::identity;
+use crate::identity::Generator;
 use crate::removal::{self, Removal};
 
 /// The Events file's own format marker, carried on every line.
@@ -570,6 +570,7 @@ pub struct Writer<W: Write> {
     /// Opened by the first write that can, so a database that cannot be opened costs the run
     /// nothing but its rows. One connection per process: SQLite's locks are the process's own.
     database: Option<rusqlite::Connection>,
+    identities: Generator,
     out: W,
     /// The file for the date last written, kept open across lines.
     current: Option<(String, File)>,
@@ -586,6 +587,7 @@ impl<W: Write> Writer<W> {
             events_dir: state_root.join("events"),
             database_path: state_root.join("katabatic.db"),
             database: None,
+            identities: Generator::new(),
             out,
             current: None,
             removal: None,
@@ -603,12 +605,27 @@ impl<W: Write> Writer<W> {
     /// Writes `event` as of `at` under a new identity: the line goes to the database, then to the
     /// file named for `at`'s UTC date, then to the sink; the file and the sink are flushed.
     pub fn write(&mut self, at: SystemTime, event: &Event) -> Result<(), WriteError> {
-        let id = identity::v7(at).map_err(WriteError::Unwritable)?;
-        self.write_as(&id, at, event)
+        // Opened before the identity is made so the seed is in place for the first one; a failure
+        // is carried to the line's write, so each line costs one attempt to open.
+        let opened = self.database().map(|_| ());
+        let id = self.identities.next(at).map_err(WriteError::Unwritable)?;
+        self.write_opened(opened, &id, at, event)
     }
 
     /// Writes `event` under the given identity, so a repeat of the same event is the same event.
     pub fn write_as(&mut self, id: &str, at: SystemTime, event: &Event) -> Result<(), WriteError> {
+        let opened = self.database().map(|_| ());
+        self.write_opened(opened, id, at, event)
+    }
+
+    /// The body of a write, given the outcome of opening the database for this line.
+    fn write_opened(
+        &mut self,
+        opened: rusqlite::Result<()>,
+        id: &str,
+        at: SystemTime,
+        event: &Event,
+    ) -> Result<(), WriteError> {
         let (Some(stamp), Some(date)) = (rfc3339(at), date(at)) else {
             return Err(WriteError::Unwritable(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -626,7 +643,9 @@ impl<W: Write> Writer<W> {
 
         // The database comes before stdout, so a line seen there is already recorded. A target
         // that cannot be written still leaves the line on the others.
-        let database = self.database_line(id, &line[..line.len() - 1]).err();
+        let database = opened
+            .and_then(|()| self.database_line(id, &line[..line.len() - 1]))
+            .err();
         let file = self.file_line(at, date, &line).err();
         let stdout = self
             .out
@@ -644,15 +663,24 @@ impl<W: Write> Writer<W> {
     }
 
     fn database_line(&mut self, id: &str, line: &[u8]) -> rusqlite::Result<()> {
-        let db = match &self.database {
-            Some(db) => db,
-            None => self
-                .database
-                .insert(events_database::open(&self.database_path)?),
-        };
+        let db = self.database()?;
         let line = std::str::from_utf8(line)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
         events_database::insert(db, id, line)
+    }
+
+    /// The connection, opened if need be. Opening is the one moment the database is read: the
+    /// identities are seeded from its greatest, so their order holds across a Handoff's `exec`.
+    /// A seed that cannot be read leaves the clock alone to order them.
+    fn database(&mut self) -> rusqlite::Result<&rusqlite::Connection> {
+        if self.database.is_none() {
+            let db = events_database::open(&self.database_path)?;
+            if let Ok(Some(greatest)) = events_database::greatest_id(&db) {
+                self.identities.seed(&greatest);
+            }
+            self.database = Some(db);
+        }
+        Ok(self.database.as_ref().expect("opened above"))
     }
 
     fn file_line(&mut self, at: SystemTime, date: String, line: &[u8]) -> io::Result<()> {

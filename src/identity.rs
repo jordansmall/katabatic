@@ -4,23 +4,6 @@ use std::fmt::Write as _;
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Returns a UUIDv7 for `at` in canonical lower-case text, with random bits from the OS; errs
-/// when `at` is outside the 48-bit millisecond range or the OS has no randomness.
-pub fn v7(at: SystemTime) -> io::Result<String> {
-    let millis = at
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|since| since.as_millis())
-        .filter(|millis| *millis < 1 << 48)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "time outside UUIDv7 range"))?;
-    let mut bytes = [0u8; 16];
-    bytes[..6].copy_from_slice(&(millis as u64).to_be_bytes()[2..]);
-    fill_random(&mut bytes[6..])?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x70;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Ok(format_canonical(&bytes))
-}
-
 /// Issues UUIDv7 identities that strictly increase within this generator.
 ///
 /// The 12-bit counter in `rand_a` (RFC 9562 §6.2 method 1) orders identities within one
@@ -164,37 +147,13 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn is_canonical_lowercase_v7_with_rfc_variant() {
-        let id = v7(UNIX_EPOCH + Duration::from_millis(1_700_000_000_123)).unwrap();
-        assert_eq!(id.len(), 36);
-        for (i, c) in id.chars().enumerate() {
-            match i {
-                8 | 13 | 18 | 23 => assert_eq!(c, '-', "{id}"),
-                _ => assert!(
-                    c.is_ascii_digit() || ('a'..='f').contains(&c),
-                    "not lower-case hex at {i}: {id}"
-                ),
-            }
-        }
-        assert_eq!(id.as_bytes()[14], b'7', "{id}");
-        assert!(
-            matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
-            "{id}"
-        );
-    }
-
-    #[test]
     fn leading_48_bits_are_unix_milliseconds() {
         let ms: u64 = 1_700_000_000_123;
-        let id = v7(UNIX_EPOCH + Duration::from_millis(ms)).unwrap();
+        let id = Generator::new()
+            .next(UNIX_EPOCH + Duration::from_millis(ms))
+            .unwrap();
         let hex: String = id.chars().filter(|c| *c != '-').take(12).collect();
         assert_eq!(u64::from_str_radix(&hex, 16).unwrap(), ms);
-    }
-
-    #[test]
-    fn same_time_gives_different_ids() {
-        let at = UNIX_EPOCH + Duration::from_millis(1_700_000_000_123);
-        assert_ne!(v7(at).unwrap(), v7(at).unwrap());
     }
 
     fn assert_v7_text(id: &str) {
@@ -310,7 +269,9 @@ mod tests {
 
     #[test]
     fn rejects_time_before_unix_epoch() {
-        let err = v7(UNIX_EPOCH - Duration::from_secs(1)).unwrap_err();
+        let err = Generator::new()
+            .next(UNIX_EPOCH - Duration::from_secs(1))
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }
