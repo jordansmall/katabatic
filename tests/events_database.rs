@@ -1882,3 +1882,62 @@ fn a_childs_row_still_names_its_logs_after_log_removal_has_deleted_them() {
         format!("[\"{pass_log}\"]")
     );
 }
+
+#[test]
+fn an_older_database_gains_the_indexes_the_read_model_walks() {
+    let root = scratch("migrate-indexes");
+    {
+        let old = Connection::open(root.join("katabatic.db")).unwrap();
+        old.execute_batch(
+            "CREATE TABLE events (
+                id TEXT NOT NULL PRIMARY KEY,
+                at TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                project TEXT,
+                slot INTEGER,
+                child_id TEXT,
+                child INTEGER,
+                event TEXT NOT NULL
+            );
+            PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer.write_as("e1", at(), &child_gone()).unwrap();
+    drop(writer);
+
+    let db = read_only(&root);
+    let mut named = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    named.sort();
+    assert_eq!(
+        named,
+        [
+            "children_ended",
+            "children_leftover",
+            "children_project_number",
+            "children_state_project",
+            "events_at",
+            "events_child_id"
+        ]
+    );
+    // Partial: it holds only the rows a leftover event closed, whatever the history's length.
+    let leftover: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'children_leftover'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        leftover.ends_with("WHERE ended_by = 'leftover'"),
+        "{leftover}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

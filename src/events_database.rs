@@ -65,6 +65,18 @@ const MIGRATIONS: &[&str] = &[
         adopted INTEGER NOT NULL DEFAULT 0,
         ended_by TEXT
     )",
+    // Internal, like the layout: the read model's per-request work follows these, not the length
+    // of the history. `children_ended` is in History's order, so it is read newest first and
+    // stopped early.
+    "CREATE INDEX events_child_id ON events (child_id);
+     CREATE INDEX children_ended ON children (state, ended_at DESC, id);
+     CREATE INDEX children_project_number ON children (project, number);
+     CREATE INDEX children_state_project ON children (state, project);
+     -- Only the rows a leftover event closed: a few, however many Children there are, so a reader
+     -- can walk them all, or look one Project and number up among them, without the rest.
+     CREATE INDEX children_leftover ON children (project, number) WHERE ended_by = 'leftover';
+     -- The earliest event is a seek, and the prune's `at < ?` a range.
+     CREATE INDEX events_at ON events (at);",
 ];
 
 /// The `user_version` a fully migrated database has.
