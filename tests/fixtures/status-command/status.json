@@ -164,6 +164,7 @@
             "slot": 2
           }
         ],
+        "pause": null,
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": false,
         "probeIntervalSeconds": 8,
@@ -235,6 +236,7 @@
         },
         "name": "locked",
         "olderBuildChildren": [],
+        "pause": null,
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": true,
         "probeIntervalSeconds": 60,
@@ -264,6 +266,14 @@
         "lastSweep": null,
         "name": "limited",
         "olderBuildChildren": [],
+        "pause": {
+          "ends": "2026-01-02T05:00:00Z",
+          "made": "2026-01-02T03:00:00Z",
+          "origin": {
+            "user": "alice",
+            "via": "cli"
+          }
+        },
         "pin": "0123456789abcdef0123456789abcdef01234567",
         "probeFailed": false,
         "probeIntervalSeconds": 30,
@@ -289,6 +299,7 @@
         "lastSweep": null,
         "name": "quiet",
         "olderBuildChildren": [],
+        "pause": null,
         "pin": null,
         "probeFailed": false,
         "probeIntervalSeconds": null,

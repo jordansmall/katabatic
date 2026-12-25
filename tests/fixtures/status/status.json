@@ -125,6 +125,7 @@
         "failures": 3,
         "nextTrial": "2026-01-02T03:04:35Z"
       },
+      "pause": null,
       "running": 3,
       "olderBuildChildren": [
         {
@@ -220,6 +221,7 @@
         ]
       },
       "backingOff": null,
+      "pause": null,
       "running": 0,
       "olderBuildChildren": [],
       "demand": {
@@ -265,6 +267,14 @@
       "sweepFailing": false,
       "lastSweep": null,
       "backingOff": null,
+      "pause": {
+        "made": "2026-01-02T03:00:00Z",
+        "origin": {
+          "via": "cli",
+          "user": "alice"
+        },
+        "ends": "2026-01-02T05:00:00Z"
+      },
       "running": 0,
       "olderBuildChildren": [],
       "demand": {},
@@ -287,6 +297,7 @@
       "sweepFailing": false,
       "lastSweep": null,
       "backingOff": null,
+      "pause": null,
       "running": 0,
       "olderBuildChildren": [],
       "demand": {},
