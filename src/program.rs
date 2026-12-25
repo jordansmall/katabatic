@@ -127,10 +127,9 @@ impl EventWriter {
         let thread = thread::Builder::new()
             .name("events".into())
             .spawn(move || {
-                // Whether the last write to the Events database, to the Events file, and to
-                // stdout failed: a target that keeps failing is reported once, not once per
-                // event or retry.
-                let mut unwritable = (false, false, false);
+                // Whether the last write to the Events database and to stdout failed: a target
+                // that keeps failing is reported once, not once per event or retry.
+                let mut unwritable = (false, false);
                 loop {
                     let request = if writer.queued() == 0 {
                         queue
@@ -205,29 +204,24 @@ impl Drop for EventWriter {
     }
 }
 
-/// Writes `event` as of `at`. A failure is reported and the program goes on: the Events file is
+/// Writes `event` as of `at`. A failure is reported and the program goes on: the Events are
 /// a record of what happened, not a condition of it.
 fn write_reporting(
     writer: &mut Writer<io::Stdout>,
-    unwritable: &mut (bool, bool, bool),
+    unwritable: &mut (bool, bool),
     at: SystemTime,
     event: &events::Event,
 ) {
-    let (database, file, stdout) = match writer.write(at, event) {
-        Ok(()) => (None, None, None),
+    let (database, stdout) = match writer.write(at, event) {
+        Ok(()) => (None, None),
         Err(events::WriteError::Unwritable(e)) => {
             eprintln!("katabatic: cannot make an event line: {e}");
             return;
         }
-        Err(events::WriteError::Output {
-            database,
-            file,
-            stdout,
-        }) => (database, file, stdout),
+        Err(events::WriteError::Output { database, stdout }) => (database, stdout),
     };
     report_failure(&mut unwritable.0, database, "the Events database");
-    report_failure(&mut unwritable.1, file, "the Events file");
-    report_failure(&mut unwritable.2, stdout, "to stdout");
+    report_failure(&mut unwritable.1, stdout, "to stdout");
 }
 
 /// Names a failure to write `target` unless the last attempt failed too. `None` is a success,
@@ -250,7 +244,7 @@ struct Edge {
     builds: HashMap<String, Build>,
     /// The Configuration's revision; absent for a dirty build.
     revision: Option<String>,
-    /// Every event goes through it, to the Events database, the Events file and stdout.
+    /// Every event goes through it, to the Events database and stdout.
     writer: EventWriter,
     /// Mints each Child's identity before it is spawned, apart from the Events database.
     child_ids: identity::Generator,
@@ -2827,7 +2821,7 @@ impl Edge {
     }
 
     /// Replaces the status file if what it shows has changed; a failure is reported and the
-    /// program goes on, as for the Events file.
+    /// program goes on, as for the Events.
     fn write_status(&mut self, core: &Core) {
         self.refresh_next_trial_stamps(core);
         let status = self.status(core);
@@ -3164,7 +3158,7 @@ fn hold_event(record: &Record) -> Option<events::Event> {
     })
 }
 
-/// A path as the Events file names it: absolute, so it still leads somewhere from any directory.
+/// A path as the Events name it: absolute, so it still leads somewhere from any directory.
 fn absolute_text(path: &Path) -> String {
     std::path::absolute(path)
         .unwrap_or_else(|_| path.to_path_buf())

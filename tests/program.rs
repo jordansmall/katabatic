@@ -136,7 +136,7 @@ impl Run {
         self.wait_for_event_where(name, |e| e["cause"] != "box")
     }
 
-    /// Polls the Events files until an event called `name` is there, for a bounded time, and
+    /// Polls the Events database until an event called `name` is there, for a bounded time, and
     /// returns every event of that name.
     fn wait_for_event(&self, name: &str) -> Vec<Value> {
         self.wait_for_event_where(name, |_| true)
@@ -3411,8 +3411,73 @@ fn two_children_with_the_same_number_from_runs_before_and_after_a_restart_have_d
     }
 }
 
+/// `date -u +%F`: the UTC date a file in `events/` would have been named for today.
+fn utc_date_today() -> String {
+    let out = Command::new("date").args(["-u", "+%F"]).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
 #[test]
-fn a_stdout_that_cannot_be_written_is_named_once_and_the_events_file_is_still_written() {
+fn a_run_makes_no_events_directory() {
+    let mut run = Build {
+        work_demand: 1,
+        ..Build::default()
+    }
+    .start("no-events-dir");
+
+    run.wait_for_event("child-started");
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+
+    assert!(!run.state_root.join("events").exists());
+}
+
+#[test]
+fn an_existing_events_directory_and_its_files_are_left_unchanged() {
+    let state_root = scratch_dir("events-dir-kept").join("state");
+    let events = state_root.join("events");
+    fs::create_dir_all(&events).unwrap();
+    let files = [
+        events.join("2026-01-01.jsonl"),
+        events.join(format!("{}.jsonl", utc_date_today())),
+    ];
+    for file in &files {
+        fs::write(file, "{\"v\":1,\"event\":\"old\"}\n").unwrap();
+    }
+    let snapshot = |files: &[PathBuf]| -> Vec<_> {
+        files
+            .iter()
+            .map(|f| {
+                (
+                    fs::read_to_string(f).unwrap(),
+                    fs::metadata(f).unwrap().modified().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let before = snapshot(&files);
+    let mut run = Build {
+        work_demand: 1,
+        state_root: Some(state_root),
+        ..Build::default()
+    }
+    .start("events-dir-kept");
+
+    run.wait_for_event("child-started");
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+
+    let mut names: Vec<_> = fs::read_dir(&events)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    names.sort();
+    assert_eq!(names, files);
+    assert_eq!(snapshot(&files), before);
+}
+
+#[test]
+fn a_stdout_that_cannot_be_written_is_named_once_and_the_events_database_is_still_written() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let again = r#"{"v":1,"event":"box","issue":"1","phase":"fix","pass_log":"pass-2.log"}"#;
     let run = Build {
@@ -3433,7 +3498,6 @@ fn a_stdout_that_cannot_be_written_is_named_once_and_the_events_file_is_still_wr
         .collect();
     assert_eq!(lines.len(), 1, "{stderr:?}");
     assert!(lines[0].contains("stdout"), "{stderr:?}");
-    assert!(!lines[0].contains("Events file"), "{stderr:?}");
 }
 
 #[test]
@@ -4669,7 +4733,7 @@ fn a_second_run_on_the_same_state_root_calls_the_hold_not_katabatics_and_gives_t
     first.signal_program("TERM");
     first.wait_for_exit(Duration::from_secs(10));
 
-    // The second run shares the state root, so the first run's Events file is read too.
+    // The second run shares the state root, so the first run's events are read too.
     let second = build(Some(first.root.join("state"))).start("history-second");
     let held = second.wait_for_event_where("held", |e| e["history"] == "not-katabatic");
     assert_eq!(held[0]["cause"], "foreign-claim", "{held:?}");

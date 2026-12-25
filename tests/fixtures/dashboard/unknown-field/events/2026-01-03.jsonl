@@ -1,3 +1,0 @@
-{"schema":1,"at":"2026-01-03T01:00:00Z","event":"child-started","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","kind":"work","futureEventField":"ignored-by-nobody","childLog":"/var/lib/katabatic/projects/demo/logs/child-7.log"}
-{"schema":1,"at":"2026-01-03T01:00:01Z","event":"sleeping-on-it","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","depth":{"layers":3},"note":"a <b>future</b> event"}
-{"schema":1,"at":"2026-01-03T01:00:02Z","event":"child-ended","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","outcome":"complete","futureEventField":["a","b"]}
