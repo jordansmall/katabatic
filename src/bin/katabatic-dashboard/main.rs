@@ -131,6 +131,25 @@ fn main() -> ExitCode {
         },
     };
     let bound = listener.local_addr().unwrap();
+    let actions = http::Actions {
+        enabled: description
+            .as_ref()
+            .is_some_and(|description| description.dashboard_actions_enable),
+    };
+    let behind_proxy = description
+        .as_ref()
+        .is_some_and(|description| description.dashboard_actions_behind_authenticating_proxy);
+    // Checked on the bound address, which an inherited listener may make differ from the request.
+    if actions.enabled && !bound.ip().is_loopback() && !behind_proxy {
+        eprintln!(
+            "katabatic-dashboard: dashboard.actions.enable is on at {bound}, which is not a \
+             loopback address, and dashboard.actions.behindAuthenticatingProxy is false: that \
+             would offer unauthenticated write access to anyone who can reach the address; \
+             set dashboard.actions.behindAuthenticatingProxy only if an authenticating proxy \
+             fronts the Dashboard"
+        );
+        return ExitCode::from(1);
+    }
     if !bound.ip().is_loopback() {
         eprintln!("katabatic-dashboard: serving every Project's logs unauthenticated on {bound}");
     }
@@ -149,6 +168,6 @@ fn main() -> ExitCode {
             &listener,
         );
     }
-    http::serve(listener, state_root.into(), default_look);
+    http::serve(listener, state_root.into(), default_look, actions);
     ExitCode::SUCCESS
 }
