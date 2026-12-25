@@ -974,6 +974,15 @@ any, holds the starting turn.
   free, or a reset (below), returns the interval to the base. An empty reading
   after a slowed one times the next probe one ceiling on, as any empty reading
   times one interval on.
+- A slowed Project does not wait out its ceiling once a Slot frees. After each
+  attempt to fill the Pool, if a Slot is free (the Pool is not full, no Child
+  is in its starting turn, the core is not stopping) and no Project may start a
+  Child, each enabled, awake Project whose latest reading was slowed and that
+  has no probe in flight is probed at once: a `Probe`, no `SetTimer`. Its
+  reading times the next probe as above: one base interval on if the Pool is
+  not full, one ceiling on if it has filled again. The slowed mark is cleared
+  by any reading that is not itself slowed (an empty one too), a failed probe
+  and a reset. A Project not slowed is not probed early.
 - A Child of the Project exiting, other than a found-nothing exit (next
   bullet), returns its interval to the base, and so does a Child being started
   for it, unless the Project's probe is failing (see A failing probe). A
