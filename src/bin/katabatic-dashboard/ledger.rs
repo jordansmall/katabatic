@@ -31,6 +31,7 @@ pub fn render(
     abort: Option<&Abort>,
 ) -> String {
     let (by_slot, unavailable) = children_by_slot(status, model);
+    let asked = asked_abort(query, model, offset);
     format!(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul style=\"--slot-width: {}ch\">\n{}</ul></section>\n\
@@ -50,10 +51,20 @@ pub fn render(
             .map(|project| format!("<li>{}</li>\n", project_line(project, query)))
             .collect::<String>(),
         usage,
-        running(status, &by_slot, unavailable, query, now, offset, abort)
+        running(
+            status,
+            &by_slot,
+            unavailable,
+            query,
+            now,
+            offset,
+            abort,
+            asked.as_ref()
+        )
     )
 }
 
+#[expect(clippy::too_many_arguments)]
 fn running(
     status: &Status,
     by_slot: &[(u64, events::Child)],
@@ -62,6 +73,7 @@ fn running(
     now: SystemTime,
     offset: Option<Offset>,
     abort: Option<&Abort>,
+    asked: Option<&AbortAsked>,
 ) -> String {
     let mut busy: Vec<(&Slot, Option<SystemTime>, Option<&events::Child>)> = status
         .pool
@@ -77,13 +89,19 @@ fn running(
     busy.sort_by_key(|(_, started, _)| (started.is_none(), *started));
     let cards: String = busy
         .iter()
-        .map(|(slot, _, matched)| card(status, slot, *matched, query, now, offset, abort))
+        .map(|(slot, _, matched)| card(status, slot, *matched, query, now, offset, abort, asked))
         .collect();
+    // The Child usually ended, which is why the Request was refused: the answer is still owed.
+    let unplaced = asked
+        .filter(|asked| !busy.iter().any(|(_, _, matched)| is_asked(asked, *matched)))
+        .map_or("", |asked| asked.line.as_str());
     if cards.is_empty() {
-        return "<section aria-label=\"Running\"><p>Nothing is running.</p></section>".into();
+        return format!(
+            "<section aria-label=\"Running\">{unplaced}<p>Nothing is running.</p></section>"
+        );
     }
     let explanation = unavailable.unwrap_or_default();
-    format!("<section aria-label=\"Running\"><ul>\n{cards}</ul>{explanation}</section>")
+    format!("<section aria-label=\"Running\">{unplaced}<ul>\n{cards}</ul>{explanation}</section>")
 }
 
 /// The read model's Child of each busy Slot, by Slot: for a live status Child, the running row
@@ -153,6 +171,59 @@ fn started(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> Opt
         .and_then(parse_rfc3339)
 }
 
+/// The Child an abort Request asked about, and the line saying what Katabatic has answered.
+struct AbortAsked<'a> {
+    child: &'a str,
+    line: String,
+}
+
+fn is_asked(asked: &AbortAsked, matched: Option<&events::Child>) -> bool {
+    matched.and_then(|child| child.id.as_deref()) == Some(asked.child)
+}
+
+/// The state of the abort Request the query names, read from the Events database like any event:
+/// waiting until an event names its id, then accepted or refused. Shown whether or not actions
+/// are on, as it only reads. With no read model there is nothing to read, and the page already
+/// says so. An answer naming another kind or Child shows nothing: the id is only a query value,
+/// so any Request's can be named.
+fn asked_abort<'a>(
+    query: &Query<'a>,
+    model: Result<&ReadModel, &Unavailable>,
+    offset: Option<Offset>,
+) -> Option<AbortAsked<'a>> {
+    let (request, child) = query.asked_abort()?;
+    let words = match model.ok()?.request_answer(request).ok()? {
+        None => "Abort asked: waiting for Katabatic".to_string(),
+        Some((at, line)) => {
+            let fields: events::Fields = serde_json::from_str(&line).unwrap_or_default();
+            let text = |name| fields.get(name).and_then(|value| value.as_str());
+            // A refusal of an unreadable Request names neither, so only a named mismatch hides it.
+            if text("kind").is_some_and(|kind| kind != "abort")
+                || text("target").is_some_and(|target| target != child)
+            {
+                return None;
+            }
+            if fields.get("event").and_then(|kind| kind.as_str()) == Some("request-accepted") {
+                // Only the exact `…Z` form parses, so its HH:MM sits at a fixed place.
+                let time = if parse_rfc3339(&at).is_some() {
+                    local(&at, offset)[11..16].to_string()
+                } else {
+                    at
+                };
+                format!("Aborting since {time}")
+            } else {
+                let reason = fields.get("reason").and_then(|reason| reason.as_str());
+                format!("Abort refused: {}", events::refusal_in_words(reason))
+            }
+        }
+    };
+    Some(AbortAsked {
+        child,
+        line: format!("<p class=\"note\">{}</p>\n", escape(&words)),
+    })
+}
+
+#[expect(clippy::too_many_arguments)]
 fn card(
     status: &Status,
     slot: &Slot,
@@ -161,6 +232,7 @@ fn card(
     now: SystemTime,
     offset: Option<Offset>,
     abort: Option<&Abort>,
+    asked: Option<&AbortAsked>,
 ) -> String {
     let started = started(status, slot, matched);
     let project = slot.project.as_deref().unwrap_or("");
@@ -238,8 +310,11 @@ fn card(
     let abort = abort
         .zip(matched.and_then(|child| child.id.as_deref()))
         .map_or_else(String::new, |(abort, id)| abort_form(abort, id));
+    let asked = asked
+        .filter(|asked| is_asked(asked, matched))
+        .map_or("", |asked| asked.line.as_str());
     format!(
-        "<li data-colour=\"{}\">{card}{abort}{logs}</li>\n",
+        "<li data-colour=\"{}\">{card}{asked}{abort}{logs}</li>\n",
         palette_slot(project)
     )
 }

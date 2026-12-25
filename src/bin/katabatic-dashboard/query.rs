@@ -141,6 +141,14 @@ impl<'a> Query<'a> {
     pub fn before(&self) -> Option<&'a str> {
         self.get("before").filter(|id| is_identity(id))
     }
+
+    /// The Request and the Child it asked to abort, as the Dashboard's redirect after an abort
+    /// names them; none unless both have the shape of an identity.
+    pub fn asked_abort(&self) -> Option<(&'a str, &'a str)> {
+        let request = self.get("request").filter(|id| is_identity(id))?;
+        let child = self.get("abort").filter(|id| is_identity(id))?;
+        Some((request, child))
+    }
 }
 
 /// How many rows a list page shows when the query does not say.

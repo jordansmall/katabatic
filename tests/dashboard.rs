@@ -10874,3 +10874,127 @@ fn an_abort_post_with_a_foreign_origin_is_refused_even_with_a_same_host_referer(
     assert!(response.starts_with("HTTP/1.1 403"), "{response}");
     nothing_requested(&root);
 }
+
+/// The Running section of the Ledger at `/?request=<id>&abort=<Child 7>`, with `events` seeded
+/// after the Child's start.
+fn running_after_an_abort_was_asked(label: &str, events: &[(&str, Event)]) -> String {
+    let root = scratch(label);
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    seed_events(&root, events);
+    let response = dashboard.get(&format!(
+        "/?request={ASKED_REQUEST}&abort={}",
+        child_id_of(7)
+    ));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    section_html(body_of(&response), "Running").to_string()
+}
+
+const ASKED_REQUEST: &str = "01945f2c-0000-7000-8000-0000000000aa";
+
+#[test]
+fn a_running_card_shows_an_abort_request_with_no_answer_as_waiting() {
+    let running = running_after_an_abort_was_asked("abort-state-waiting", &[]);
+    assert!(
+        running.contains("Abort asked: waiting for Katabatic"),
+        "{running}"
+    );
+}
+
+#[test]
+fn a_running_card_shows_an_accepted_abort_request_as_aborting_since_its_time() {
+    let accepted = Event::RequestAccepted {
+        request: ASKED_REQUEST.into(),
+        kind: katabatic::requests::Kind::Abort,
+        target: child_id_of(7),
+        origin: katabatic::requests::Origin::Dashboard,
+    };
+    let running = running_after_an_abort_was_asked(
+        "abort-state-accepted",
+        &[("2026-01-02T03:06:07Z", accepted)],
+    );
+    assert!(running.contains("Aborting since 03:06"), "{running}");
+    assert!(!running.contains("waiting for Katabatic"), "{running}");
+}
+
+fn refused_abort(reason: katabatic::requests::Refusal) -> Event {
+    Event::RequestRefused {
+        request: ASKED_REQUEST.into(),
+        kind: Some(katabatic::requests::Kind::Abort),
+        target: Some(child_id_of(7)),
+        origin: Some(katabatic::requests::Origin::Dashboard),
+        reason,
+    }
+}
+
+#[test]
+fn a_running_card_shows_a_refused_abort_request_with_the_reason_in_words() {
+    let running = running_after_an_abort_was_asked(
+        "abort-state-refused",
+        &[(
+            "2026-01-02T03:06:07Z",
+            refused_abort(katabatic::requests::Refusal::Stale),
+        )],
+    );
+    assert!(
+        running.contains("Abort refused: Request is too old"),
+        "{running}"
+    );
+    assert!(!running.contains("waiting for Katabatic"), "{running}");
+}
+
+#[test]
+fn an_answer_to_a_request_that_is_not_an_abort_of_that_child_shows_nothing_on_its_card() {
+    let check_now = Event::RequestAccepted {
+        request: ASKED_REQUEST.into(),
+        kind: katabatic::requests::Kind::CheckNow,
+        target: "demo".into(),
+        origin: katabatic::requests::Origin::Dashboard,
+    };
+    let other_child = Event::RequestAccepted {
+        request: ASKED_REQUEST.into(),
+        kind: katabatic::requests::Kind::Abort,
+        target: child_id_of(8),
+        origin: katabatic::requests::Origin::Dashboard,
+    };
+    for (label, event) in [("check-now", check_now), ("other-child", other_child)] {
+        let running = running_after_an_abort_was_asked(
+            &format!("abort-state-mismatch-{label}"),
+            &[("2026-01-02T03:06:07Z", event)],
+        );
+        assert!(!running.contains("Aborting since"), "{label}: {running}");
+        assert!(!running.contains("Abort asked"), "{label}: {running}");
+        assert!(!running.contains("Abort refused"), "{label}: {running}");
+    }
+}
+
+#[test]
+fn an_answer_for_a_child_with_no_running_card_tops_the_running_section() {
+    let root = scratch("abort-state-no-card");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    seed_events(
+        &root,
+        &[(
+            "2026-01-02T03:06:07Z",
+            Event::RequestRefused {
+                request: ASKED_REQUEST.into(),
+                kind: Some(katabatic::requests::Kind::Abort),
+                target: Some(child_id_of(8)),
+                origin: Some(katabatic::requests::Origin::Dashboard),
+                reason: katabatic::requests::Refusal::NoSuchChild,
+            },
+        )],
+    );
+    let response = dashboard.get(&format!(
+        "/?request={ASKED_REQUEST}&abort={}",
+        child_id_of(8)
+    ));
+    let running = section_html(body_of(&response), "Running");
+    assert!(
+        running.starts_with("<p class=\"note\">Abort refused: no running Child</p>"),
+        "{running}"
+    );
+    let card = running.split("<li").nth(1).unwrap();
+    assert!(!card.contains("Abort refused"), "{card}");
+}
