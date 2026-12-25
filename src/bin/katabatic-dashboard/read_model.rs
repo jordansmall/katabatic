@@ -16,7 +16,9 @@ pub(crate) enum Unavailable {
     Missing,
     /// There is a file that could not be opened.
     Unopenable(String),
-    /// Opened, but without the published `_v1` views, as before Katabatic first migrated it.
+    /// Opened, but a read failed.
+    Unreadable(String),
+    /// Opened, but without the published `_v1` views: not set up yet, or from a build without them.
     NoViews,
 }
 
@@ -32,8 +34,12 @@ impl Unavailable {
                 "<p>The Events database cannot be opened: {}</p>",
                 escape(why)
             ),
+            Self::Unreadable(why) => format!(
+                "<p>The Events database cannot be read: {}</p>",
+                escape(why)
+            ),
             Self::NoViews => {
-                "<p>The Events database has no published views yet; Katabatic has not set it up.</p>"
+                "<p>The Events database lacks the <code>events_v1</code> and <code>children_v1</code> views this Dashboard reads.</p>"
                     .into()
             }
         }
@@ -107,7 +113,7 @@ fn percent_encode(text: &str) -> String {
 impl ReadModel {
     /// The Child whose identity is `id`; none when `id` names no row, or a row that never started.
     pub(crate) fn child(&self, id: &str) -> Result<Option<Child>, Unavailable> {
-        let unreadable = |e: rusqlite::Error| Unavailable::Unopenable(e.to_string());
+        let unreadable = |e: rusqlite::Error| Unavailable::Unreadable(e.to_string());
         let row = self
             .db
             .query_row(

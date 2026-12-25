@@ -520,6 +520,21 @@ fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// The names of files that differ between two `tree` snapshots, in either direction.
+fn touched(
+    before: &std::collections::BTreeMap<String, Vec<u8>>,
+    after: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Vec<String> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|name| before.get(*name) != after.get(*name))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 #[test]
 fn serving_writes_nothing_under_the_state_root() {
     let root = scratch("readonly");
@@ -535,6 +550,7 @@ fn serving_writes_nothing_under_the_state_root() {
     let before = tree(&root);
     assert!(before.contains_key("status.json"));
     assert!(before.contains_key("events/2026-01-02.jsonl"));
+    assert!(before.contains_key("katabatic.db"));
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let ledger = dashboard.get("/");
     assert!(
@@ -8886,4 +8902,113 @@ fn an_unknown_default_look_in_the_description_is_refused_naming_the_setting() {
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("dashboard.look"), "{stderr}");
     assert!(stderr.contains("sepia"), "{stderr}");
+}
+
+/// The drill-in a Dashboard serves over a State root `prepare` has set up, with the State root
+/// left as it was found.
+fn drill_in_over(label: &str, prepare: impl FnOnce(&Path)) -> String {
+    let root = scratch(label);
+    prepare(&root);
+    let before = tree(&root);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/child/{}", child_id_of(7)));
+    assert_eq!(tree(&root), before, "serving wrote under the State root");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let body = body_of(&response).to_string();
+    assert!(body.contains("<nav"), "the page does not answer: {body}");
+    body
+}
+
+#[test]
+fn a_drill_in_with_no_events_database_says_so() {
+    let body = drill_in_over("no-database", |_| {});
+    assert!(body.contains("No Events database"), "{body}");
+}
+
+#[test]
+fn a_drill_in_over_a_database_that_cannot_be_opened_says_why() {
+    let body = drill_in_over("unopenable", |root| {
+        fs::write(
+            root.join("katabatic.db"),
+            "this is not a database".repeat(100),
+        )
+        .unwrap();
+    });
+    assert!(
+        body.contains("The Events database cannot be opened: "),
+        "{body}"
+    );
+    assert!(body.contains("not a database"), "{body}");
+}
+
+#[test]
+fn a_drill_in_over_a_database_that_fails_a_read_says_it_cannot_be_read() {
+    let body = drill_in_over("unreadable", |root| {
+        let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+        db.execute_batch(
+            "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v1 AS SELECT 1 AS x;",
+        )
+        .unwrap();
+    });
+    assert!(
+        body.contains("The Events database cannot be read: "),
+        "{body}"
+    );
+    assert!(!body.contains("cannot be opened"), "{body}");
+}
+
+#[test]
+fn a_drill_in_over_a_database_without_its_views_names_them() {
+    let body = drill_in_over("no-views", |root| {
+        let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+        db.execute_batch("CREATE TABLE unrelated (x)").unwrap();
+    });
+    assert!(
+        body.contains("lacks the <code>events_v1</code> and <code>children_v1</code> views"),
+        "{body}"
+    );
+}
+
+#[test]
+fn serving_beside_a_live_writer_reads_its_wal_and_writes_nothing() {
+    let root = scratch("live-writer");
+    let mut writer = Writer::new(&root, Vec::new()).unwrap();
+    let at = parse_rfc3339("2026-01-02T03:00:00Z").unwrap();
+    writer
+        .write(at, &child_started("demo", 1, 7, "work"))
+        .unwrap();
+    let before = tree(&root);
+    assert!(
+        !before["katabatic.db-wal"].is_empty() && before.contains_key("katabatic.db-shm"),
+        "the rows are not in a live WAL: {:?}",
+        before.keys().collect::<Vec<_>>()
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = dashboard.get(&format!("/child/{}", child_id_of(7)));
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("demo"), "the WAL row is not read: {page}");
+    assert_eq!(touched(&before, &tree(&root)), Vec::<String>::new());
+    drop(writer);
+}
+
+#[test]
+fn serving_a_wal_without_its_shm_creates_no_shm() {
+    let live = scratch("crashed-writer");
+    let mut writer = Writer::new(&live, Vec::new()).unwrap();
+    let at = parse_rfc3339("2026-01-02T03:00:00Z").unwrap();
+    writer
+        .write(at, &child_started("demo", 1, 7, "work"))
+        .unwrap();
+    let root = scratch("crashed-copy");
+    for name in ["katabatic.db", "katabatic.db-wal"] {
+        fs::copy(live.join(name), root.join(name)).unwrap();
+    }
+    drop(writer);
+    let before = tree(&root);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for path in ["/", &format!("/child/{}", child_id_of(7))] {
+        let page = dashboard.get(path);
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    }
+    assert_eq!(touched(&before, &tree(&root)), Vec::<String>::new());
 }
