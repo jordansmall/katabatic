@@ -1019,7 +1019,8 @@ any, holds the starting turn.
 ### A check now
 
 A Request of kind `check-now` asks for a Project's probe at once (see The
-check-now command). The core answers it with `request-accepted` or
+check-now command). A Request refused as `stale` never reaches the core (see
+Requests). The core answers it with `request-accepted` or
 `request-refused`, by the first of these that holds:
 
 - A Project the build does not declare is refused as `no-such-project`, a
@@ -1754,7 +1755,7 @@ katabatic.lib.mkConfiguration {
 | `timeZone`               | The one time zone, as an IANA name such as `Europe/London`, in which every Awake window is read. Optional, default `null`, and shaped like an IANA name: letters, digits, `_`, `+` and `-`, with components separated by `/`, so a path such as `../x` fails naming `timeZone`. Required once `awakeWindow` is declared on the host or on an enabled Project; the name is not checked against the time zone database when the Configuration is evaluated, but the build puts the zone's TZif file from nixpkgs' `tzdata` in its description (`host.timeZoneFile`), so a name tzdata has no file for builds and is refused at the program's start and by `katabatic check` (see Running a build). |
 | `appliedBuild.checkInterval` | The interval at which the running Katabatic checks the Applied-build link (see The Applied build), in seconds. A positive integer, default 2. |
 | `appliedBuild.applyWait` | How long Apply waits for the running Katabatic to become the new build, in seconds. A positive integer, default 300 (5 minutes). |
-| `requests.maxAge`        | The staleness bound on a Request: how long the command waits for the answering event, in seconds. A positive integer, default 30. |
+| `requests.maxAge`        | The staleness bound on a Request: how long the command waits for the answering event, and how long after it was made Katabatic will still take it up, in seconds. A positive integer, default 30. |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
 | `child.leftoverCheckInterval` | How often Katabatic checks whether a leftover Child (one a dead Katabatic left running past the abort wait) is gone, in seconds. A positive integer, default 5. |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
@@ -2426,7 +2427,7 @@ program skips a leading `--description <path>` before these three forms.
 | `sweep-recovered` | `project` | a sweep succeeded after a failure |
 | `late-merge-recorded` | `project`, `issue` | a sweep reported a late merge of `issue`; one for each issue, every time a sweep reports them, on a success or a failure |
 | `request-accepted` | `request`, `kind` (`check-now`), `target`, `origin` (`{"via": "cli", "user": <the Unix user>}`) | a Request was taken up and its probe is, or is now, under way (see A check now); `request` is the Request's id, not the line's `id`, and `target` is the Project's name |
-| `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `rate-limited`) | a Request was turned away; the other fields are as for `request-accepted`. The reasons are a closed list that later tickets extend |
+| `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `rate-limited`, `stale`, `unreadable`) | a Request was turned away; the other fields are as for `request-accepted`, except that for `unreadable` the file could not be read as a Request, so `request` is the file's name without `.json` and there is no `kind`, `target` or `origin` (see Requests). The reasons are a closed list that later tickets extend |
 | `stopping` | none | the first request to stop |
 | `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
 | `replacement-cancelled` | `running`, `applied` | after `began-waiting-to-replace-itself`, the replacement is off: the link names the running build again, and Children start again; or a stop request came, and `stopping` follows. `applied` is the build the program had been waiting for |
@@ -3302,7 +3303,8 @@ Request (see Requests, next), waits for the answer, and writes nothing else.
 - On `request-refused` it prints `katabatic: refused: <reason in words>` on
   stderr and exits 1. The reasons are those of A check now: there is no
   Project of that name, it is disabled, it is outside its Awake window, or its
-  probe is rate limited.
+  probe is rate limited, it was made too long ago to be taken up, or it could
+  not be read.
 - With no answer within the bound it prints `katabatic: no answer from
   Katabatic within <n> seconds` on stderr and exits 1. The Request may still be
   taken up later: the bound is the command's wait, not the Request's life.
@@ -3322,11 +3324,25 @@ is `check-now`.
   none of it. The directory is created on first need.
 - Katabatic takes Requests up on the link watcher's tick, every
   `appliedBuild.checkInterval` (see The Applied build), so a Request waits up
-  to that long. It removes each file as it reads it, in name order, and answers
-  each with one event, `request-accepted` or `request-refused`. A file that
-  cannot be read as a Request is removed and answered by nothing.
-- Requests are not taken up once a stop or a replacement has begun: the files
-  are left for the incoming build, or for the next start, whenever that is.
+  to that long. It reads the files in name order, removing each as it reads it,
+  and answers each with one event, `request-accepted` or `request-refused`; the
+  refusals of unreadable files come first.
+- A Request made longer ago than `requests.maxAge` when it is taken up is
+  refused as `stale` and never reaches the scheduling rule, so nothing is
+  probed for it. One made at a time still to come is not stale. The bound is
+  the one the running build declares.
+- A file that cannot be read as a Request, because it is not one or its
+  `schema` is a number this build does not know, is removed and refused as
+  `unreadable`. The event's `request` is the file's name without `.json`, the
+  id its writer made, and it has no `kind`, `target` or `origin`. The other
+  files are taken up as usual.
+- Requests are not taken up once a stop has begun, or once the running build
+  has begun waiting to replace itself (`began-waiting-to-replace-itself`): the
+  files are left for the incoming build, or for the next start, whenever that
+  is. The incoming build takes up every Request waiting when it runs, under the
+  same bound, so a Request made during an Apply is answered once, by the
+  incoming build, and one that waited longer than `requests.maxAge` is refused
+  as `stale`.
 - A directory that cannot be read is reported once on stderr and tried again
   at the next tick.
 
