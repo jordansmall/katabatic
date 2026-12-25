@@ -3581,18 +3581,20 @@ happened after a crash.
   cannot read in its own place, as below), and a finished Child still opens
   in its History row, where an absent log reads `missing` (`pruned` needs
   the status file's log removal days).
-  History, below them, lists the Children that have finished, read from the
-  Events database (`children_v1`): newest end first, a page of 100 by
-  default (paged as below), grouped under Today, Yesterday and then the
-  weekday with day and month. Each row gives the end time (the start on hover), the Project, the issue and kind (`no claim` and the
-  kind when it has no issue), the outcome as the event gives it (its `reason`
-  when it has no `outcome`), and the duration (`5s`, `23m`, `1h 52m`: seconds
-  drop once minutes show) beside a bar against the longest shown. The outcome
-  is green for `complete` or a recover that `landed`, muted for
-  `nothing-to-do`, `nothing-claimed` or `none-dispatchable`, and red
-  otherwise; an older row with code 0, no issue and `reason` `failed` reads as
-  `nothing-claimed`. A pull request shows as a `PR` link only when its URL is
-  http or https, else as nothing.
+  History, below them, lists the Children that have finished, read from
+  the Events database (`children_v1`): latest start first, a page of 100
+  by default (paged as below), grouped by the day each Child started, under
+  Today, Yesterday and then the weekday with day and month. Each row gives
+  the end time (with its day and month when the Child ended on a different
+  day than it started, or its start is unknown; the start time on hover), the
+  Project, the issue and kind (`no claim` and the kind when it has no issue),
+  the outcome as the event gives it (its `reason` when it has no `outcome`),
+  and the duration (`5s`, `23m`, `1h 52m`: seconds drop once minutes show)
+  beside a bar against the longest shown. The outcome is green for `complete`
+  or a recover that `landed`, muted for `nothing-to-do`, `nothing-claimed`
+  or `none-dispatchable`, and red otherwise; an older row with code 0, no
+  issue and `reason` `failed` reads as `nothing-claimed`. A pull request
+  shows as a `PR` link only when its URL is http or https, else as nothing.
   On a row with a `PR` link whose outcome is `complete`, the settle reason
   reads `merged` (green), `auto-merge queued` for `auto-merge-enqueued`
   (amber), and `left open` (amber) for `manual`, `merge-guard-hit`,
@@ -3623,8 +3625,10 @@ happened after a crash.
   Children follow the page, an `Older` link below the rows goes to
   `before=<id>`, the identity of the last Child shown, keeping every other
   query parameter; the last page has none. A page starts at the Children after
-  that one in History's own order (newest end first, ties by identity),
-  leftover-closed Children included, and is read by that key: a page costs the
+  that one in History's own order (latest start first: identities are
+  UUIDv7, so the greater identity started later), meaning the rows with a
+  lesser identity, leftover-closed Children included, and is read by that
+  key: a page costs the
   same at any depth, and does not shift as new Children arrive. A `before`
   that is not a canonical lower-case UUIDv7, or names no Child History would
   list (an event, a running Child, a Child it does not list), is ignored and
@@ -3666,15 +3670,15 @@ happened after a crash.
   tab is hidden, and the log's text is shown uninterpreted. A readable view
   is followed the same way with readable ranges and its new rows appended;
   the five-second refresh keeps the grown log rather than the server's
-  tail. Following any
-  of the Ledger's own links to `/` (the nav's Ledger link, `open`, `tab`, the
-  History filters, and the theme switch and Look menu on `/`) with a plain click
-  updates the address in place and refreshes by the same per-part swap,
-  except that the open log is not kept. The `Older` link is left alone: it is
-  an ordinary page load, and the five-second refresh keeps its `before`. A
-  drill-in carries the same script: it refreshes its own path and query, with `tz` set as above,
-  rewrites a running Child's elapsed time and follows the open log; its tab
-  links are ordinary page loads. `/projects` and `/events` carry the same
+  tail. Following any of the Ledger's own links to `/` (the nav's Ledger link,
+  `open`, `tab`, the History filters, and the theme switch and Look menu on
+  `/`) with a plain click updates the address in place and refreshes by the
+  same per-part swap, except that the open log is not kept. The `Older` link
+  is left alone: it is an ordinary page load, and the five-second refresh
+  keeps its `before`. A drill-in carries the same script: it refreshes its
+  own path and query, with `tz` set as above, rewrites a running Child's
+  elapsed time and follows the open log; its tab links are ordinary page
+  loads. `/projects` and `/events` carry the same
   script: it refreshes the page's own path and query, with `tz` set as above,
   every five seconds while the tab is visible and once on load, and swaps in
   only the status age, each Project card and the Events feed with its day
