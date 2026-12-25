@@ -3041,6 +3041,107 @@ fn the_childs_record_holds_the_child_id_its_events_carry() {
 }
 
 #[test]
+fn a_database_that_cannot_be_written_never_stops_a_child_starting_with_its_identity() {
+    let state_root = scratch_dir("database-unwritable-start").join("state");
+    // A directory where the database should be: every open fails at once.
+    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(state_root),
+        ..Build::default()
+    }
+    .start("database-unwritable-start");
+
+    run.wait_for_within("the Child to start", Duration::from_secs(5), |log| {
+        log.iter().any(|l| l.starts_with("start dispatch"))
+    });
+    let started = run.wait_for_event("child-started");
+    let id = started[0]["childId"].as_str().expect("an identity");
+    assert_eq!((id.len(), id.as_bytes()[14]), (36, b'7'), "{id}");
+    let stderr = run.stderr();
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|l| l.contains("cannot write the Events database"))
+            .count(),
+        1,
+        "{stderr:?}"
+    );
+}
+
+#[test]
+fn two_children_with_the_same_number_from_runs_before_and_after_a_restart_have_different_identities()
+ {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let build = |state_root: Option<PathBuf>| Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
+        state_root,
+        ..Build::default()
+    };
+    let mut first = build(None).start("same-number-before");
+    first.wait_for_event("child-ended");
+    first.program.kill().unwrap();
+    first.program.wait().unwrap();
+
+    let second = build(Some(first.state_root.clone())).start("same-number-after");
+    // Numbers restart with each program run, so the second run's first Child is a 0 again. Both
+    // runs share the state root's events, so two `child-ended` with child 0 is one from each run.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while second
+        .events_named("child-ended")
+        .iter()
+        .filter(|e| e["child"] == 0)
+        .count()
+        < 2
+    {
+        assert!(Instant::now() < deadline, "{:?}", second.event_lines());
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let events = second.events();
+    let zeros: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["event"] == "child-started" && e["child"] == 0)
+        .collect();
+    assert_eq!(zeros.len(), 2, "{zeros:?}");
+    let ids: Vec<&str> = zeros
+        .iter()
+        .map(|e| e["childId"].as_str().unwrap())
+        .collect();
+    assert_ne!(ids[0], ids[1], "{zeros:?}");
+    for id in &ids {
+        assert_eq!((id.len(), id.as_bytes()[14]), (36, b'7'), "{id}");
+    }
+
+    for id in ids {
+        let mut from_file: Vec<&str> = events
+            .iter()
+            .filter(|e| e["childId"] == id)
+            .map(|e| e["id"].as_str().unwrap())
+            .collect();
+        from_file.sort();
+        assert!(from_file.len() >= 3, "{id}: {from_file:?}");
+        let mut from_view: Vec<String> = second
+            .events_of_child_id(id)
+            .into_iter()
+            .map(|(event, number)| {
+                assert_eq!(number, 0, "{id}");
+                serde_json::from_str::<Value>(&event).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        from_view.sort();
+        assert_eq!(from_view, from_file, "{id}");
+    }
+}
+
+#[test]
 fn a_stdout_that_cannot_be_written_is_named_once_and_the_events_file_is_still_written() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let again = r#"{"v":1,"event":"box","issue":"1","phase":"fix","pass_log":"pass-2.log"}"#;
