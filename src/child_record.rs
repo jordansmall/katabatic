@@ -6,7 +6,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -136,13 +136,16 @@ pub fn path(state_root: &Path, record: &Record) -> PathBuf {
 /// Replace the Child's record. It is written beside the target and renamed into place, so a
 /// reader sees the old record or the new one, never a part.
 pub fn write(state_root: &Path, record: &Record) -> io::Result<()> {
+    fs::create_dir_all(directory(state_root))?;
+    write_to(&path(state_root, record), record)
+}
+
+fn write_to(target: &Path, record: &Record) -> io::Result<()> {
     let mut text = serde_json::to_string_pretty(record).map_err(io::Error::other)?;
     text.push('\n');
-    fs::create_dir_all(directory(state_root))?;
-    let target = path(state_root, record);
     let temporary = target.with_extension("json.tmp");
     fs::write(&temporary, text)
-        .and_then(|()| fs::rename(&temporary, &target))
+        .and_then(|()| fs::rename(&temporary, target))
         .inspect_err(|_| {
             let _ = fs::remove_file(&temporary);
         })
@@ -217,6 +220,27 @@ pub fn signal_if_alive(record: &Record, signal: libc::c_int) -> bool {
 }
 
 impl Record {
+    /// Gives a record an earlier build wrote without an identity one, minted for the time the
+    /// Child started so it sorts with the Children of that time. Returns whether an identity was
+    /// minted. Without OS randomness the Child is still taken up, just without an identity.
+    fn mint_missing_identity(&mut self) -> bool {
+        if self.child_id.is_some() {
+            return false;
+        }
+        match crate::identity::Generator::new()
+            .next(UNIX_EPOCH + Duration::from_secs(self.started_at))
+        {
+            Ok(id) => {
+                self.child_id = Some(id);
+                true
+            }
+            Err(e) => {
+                eprintln!("katabatic: cannot give Child {} an identity: {e}", self.id);
+                false
+            }
+        }
+    }
+
     /// Whether the launcher this record names is still running.
     pub fn is_alive(&self) -> bool {
         alive_as(self.launcher_pid, self.launcher_token)
@@ -377,6 +401,7 @@ pub fn take_crossed(state_root: &Path) -> io::Result<Vec<(Record, child::Release
                 record.id
             )));
         }
+        record.mint_missing_identity();
         let released = record.released(*crossing, pipe);
         if let Err(e) = write(state_root, &record) {
             eprintln!(
@@ -461,6 +486,19 @@ pub fn settle_leftovers(
 ) -> Vec<(PathBuf, Record)> {
     let mut records = read_all(state_root);
     records.sort_by_key(|(_, r)| r.id);
+    for (file, record) in &mut records {
+        // Written back to the file it was read from, whatever that is named. A gone launcher's
+        // record is removed below, so it keeps the identity in memory only, for its events.
+        if record.mint_missing_identity()
+            && record.is_alive()
+            && let Err(e) = write_to(file, record)
+        {
+            eprintln!(
+                "katabatic: cannot write the identity of Child {} into its record: {e}",
+                record.id
+            );
+        }
+    }
     let mut waiting = Vec::new();
     for (file, record) in records {
         if !record.is_alive() {

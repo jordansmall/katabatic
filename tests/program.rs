@@ -2133,6 +2133,41 @@ fn the_build_of_a_leftover_child_stays_rooted_until_the_leftover_is_gone() {
 }
 
 #[test]
+fn a_leftover_with_no_identity_gets_one_written_back_and_its_events_carry_it() {
+    let (first, child) = leave_a_child_behind("left-no-id", Signals::Ignored, 1);
+    let children = first.state_root.join("children");
+    let files: Vec<PathBuf> = fs::read_dir(&children)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let mut record: Value = serde_json::from_slice(&fs::read(&files[0]).unwrap()).unwrap();
+    assert!(record.as_object_mut().unwrap().remove("child_id").is_some());
+    fs::write(&files[0], serde_json::to_vec(&record).unwrap()).unwrap();
+
+    let second = Build {
+        pool: 1,
+        work_demand: 3,
+        abort_wait: 1,
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("left-no-id-restart");
+    let asked = second.wait_for_event("leftover-child-asked-to-stop")[0].clone();
+    let minted = asked["childId"].as_str().expect("an identity on the event");
+    assert_eq!(&minted[14..15], "7", "{minted}");
+
+    let kept: Value = serde_json::from_slice(&fs::read(&files[0]).unwrap()).unwrap();
+    assert_eq!(kept["child_id"], minted, "{kept}");
+    assert_eq!(
+        unsafe { libc::kill(child.parse().unwrap(), libc::SIGKILL) },
+        0
+    );
+    let ended = &second.wait_for_event("leftover-child-ended")[0];
+    assert_eq!(ended["childId"], minted, "{ended:?}");
+}
+
+#[test]
 fn a_child_that_outlasts_the_abort_wait_takes_one_of_two_slots() {
     let (first, child) = leave_a_child_behind("left-one-of-two", Signals::Ignored, 1);
     let mut second = Build {
@@ -5710,6 +5745,66 @@ fn a_child_handed_across_a_replacement_keeps_its_child_id_in_its_record_and_on_i
     fs::write(run.root.join("release"), "").unwrap();
     let ended = &run.wait_for_event("child-ended")[0];
     assert_eq!(ended["childId"], before, "{ended:?}");
+    drop(run);
+    remove_build(&next);
+}
+
+/// Makes `build`'s `bin/katabatic` drop the `child_id` of every Child record just before the
+/// program takes the Children up across a Handoff, as if an earlier build had written them.
+fn strip_child_ids_on_handoff(build: &Path) {
+    let tool = |name: &str| {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file())
+            .unwrap()
+    };
+    let wrapper = build.join("bin").join("katabatic");
+    let script = fs::read_to_string(&wrapper).unwrap();
+    // The program runs the wrapper with an empty environment, so the tools are named by path.
+    // Arguments: run --state-root <root> --handoff <fd> <old>.
+    let strip = format!(
+        "case \"$4\" in --handoff) for f in \"$3\"/children/*.json; do '{sed}' '/\"child_id\"/d' \"$f\" > \"$f.tmp\" && '{mv}' \"$f.tmp\" \"$f\"; done;; esac\n",
+        sed = tool("sed").display(),
+        mv = tool("mv").display()
+    );
+    let script = script.replacen('\n', &format!("\n{strip}"), 1);
+    fs::write(&wrapper, script).unwrap();
+}
+
+#[test]
+fn a_child_handed_across_from_a_record_with_no_identity_gets_one_written_back() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("replace-child-no-id");
+    run.wait_for_event("child-claimed");
+    let next = Build::default().lay_down("replace-child-no-id-next");
+    strip_child_ids_on_handoff(&next);
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    let records: Vec<Value> = fs::read_dir(run.state_root.join("children"))
+        .unwrap()
+        .map(|entry| serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap())
+        .collect();
+    assert_eq!(records.len(), 1, "{records:?}");
+    let minted = records[0]["child_id"].as_str().expect("a written identity");
+    assert_eq!(minted.len(), 36, "{minted}");
+    assert_eq!(&minted[14..15], "7", "{minted}");
+
+    fs::write(run.root.join("release"), "").unwrap();
+    let ended = &run.wait_for_event("child-ended")[0];
+    assert_eq!(ended["childId"], minted, "{ended:?}");
     drop(run);
     remove_build(&next);
 }
