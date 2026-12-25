@@ -207,14 +207,14 @@ one).
 **Events database**:
 The one SQLite database on the host, `katabatic.db` at the State root, in
 which Katabatic records every event it writes. Readers use its `events_v1` and
-`children_v1` views only; the tables beneath are internal. The Events files are
-still written beside it until they are retired.
+`children_v1` views only; the tables beneath are internal. The old Events files
+are retired: Katabatic neither writes, reads nor removes them.
 _Avoid_: event log, history database.
 
 **Published surface**:
 Data Katabatic writes for readers outside its own process and promises to
-keep readable: its status file, its Events file, the `events_v1` and `children_v1`
-views of its Events database, and the machine-readable forms of its status,
+keep readable: its status file, its Events database (the `events_v1` and `children_v1`
+views), and the machine-readable forms of its status,
 comparison and disk commands. Each carries its own schema integer or, for a
 view, its version in its name, and is pinned by a fixture Katabatic's own writer
 produces.

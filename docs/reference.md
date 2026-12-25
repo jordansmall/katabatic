@@ -412,7 +412,7 @@ the module sends into the core's `Swept` (a success) or `SweepFailed` event; a `
 is a failed sweep at once, and `Sweep::AlreadyRunning` asks nothing more. The
 program does not exit while a sweep it started still runs (at most the sweep time
 limit), so the launcher is never left behind. It writes the sweep events and the
-status's `lastSweep` from each result (see the Events file and The status
+status's `lastSweep` from each result (see the Events database and The status
 file). A failed sweep's cause is not reported.
 
 ## A Child
@@ -771,11 +771,9 @@ dev shells set. The Runtime check test likewise decodes
 `cargo build --examples && cargo test --test launch` (or `--test demand`).
 
 Each Published surface has a directory of committed fixtures under
-`tests/fixtures/`; `tests/fixtures/events/` holds the Events file of one
-UTC day, `2026-01-02.jsonl`, with one line of every shape,
-`tests/fixtures/events-database/` holds `events_v1.txt` and `children_v1.txt`,
-text dumps of what the Events database's `events_v1` and `children_v1` views
-return for that same history, and
+`tests/fixtures/`; `tests/fixtures/events-database/` holds `events_v1.txt` and
+`children_v1.txt`, text dumps of what the Events database's `events_v1` and
+`children_v1` views return for a history with one event of every shape, and
 `tests/fixtures/status/` holds the status file, `status.json`, produced the
 same way; `tests/fixtures/status-command/` holds the `status.json` that
 `katabatic status --json` prints, produced by the real writer and the real
@@ -1704,8 +1702,8 @@ katabatic.lib.mkConfiguration {
 | `runtimeCheck.timeLimit` | The time limit on a Runtime check, in seconds. A positive integer, default 120 (2 minutes). |
 | `logRemoval.enable`      | Whether Katabatic removes old logs from its Projects' state directories (see [Removing old files](#removing-old-files)). A bool, default `false`. |
 | `logRemoval.days`        | How old a log must be before it is removed, in days. A positive integer, default 60. |
-| `eventsRemoval.enable`   | Whether Katabatic removes old Events files and old events from the Events database (`events_v1`; the Children in `children_v1` they described stay). A bool, default `false`. |
-| `eventsRemoval.days`     | How old an Events file or an event must be before it is removed, in days. A positive integer, default 120. |
+| `eventsRemoval.enable`   | Whether Katabatic removes old events from the Events database (`events_v1`; the Children in `children_v1` they described stay). A bool, default `false`. |
+| `eventsRemoval.days`     | How old an event must be before it is removed, in days. A positive integer, default 120. |
 | `childrenRemoval.enable` | Whether Katabatic removes Children that ended long ago from the Events database (`children_v1`; their events stay until `eventsRemoval` removes them, and their log files until `logRemoval` does). A bool, default `false`. |
 | `childrenRemoval.days`   | How long ago a Child must have ended before it is removed, in days. A positive integer, default 120. |
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
@@ -2292,16 +2290,12 @@ program skips a leading `--description <path>` before these three forms.
   abort wait.
 - Each event it gives the core carries the time since the program started. It
   fires the timers the core sets.
-- Each core record and edge report is an event: one line in the Events file,
-  `<state root>/events/<YYYY-MM-DD>.jsonl`, a row in the Events database (see
-  [The Events database](#the-events-database)), and the same line on stdout.
-- The file is named for the UTC date of the event's `at`. A new date starts a
-  new file, old files are kept unless `eventsRemoval` is enabled (see
-  [Removing old files](#removing-old-files)), and the `events` directory is
-  created at the first write. Each line is recorded in the database, then
-  written to the file, then to stdout, by a thread of its own that writes in
-  the order the events happened: a database that is locked or slow delays the
-  lines, never what the program does. A database that cannot be written holds
+- Each core record and edge report is an event: a row in the Events database
+  (see [The Events database](#the-events-database)) and one line on stdout.
+  Katabatic no longer writes, reads or removes `<state root>/events/`. Each
+  line is recorded in the database, then written to stdout, by a thread of its
+  own that writes in the order the events happened: a database that is locked
+  or slow delays the lines, never what the program does. A database that cannot be written holds
   its events in a queue (see [The Events database](#the-events-database)),
   which the program tries once more before it replaces itself or stops. The
   state root is made absolute when the program starts, so the location does not
@@ -2314,18 +2308,16 @@ program skips a leading `--description <path>` before these three forms.
   <reason>`, exit code 1, and nothing taken or written. The host's
   `awakeWindow` and each Project's reach the core as given.
 - A failed write is reported on stderr as `katabatic: cannot write the Events
-  database: ...`, `katabatic: cannot write the Events file: ...` or
-  `katabatic: cannot write to stdout: ...`, once until that target next takes
-  a line (for the database, until a write next succeeds, a retry of the queue
-  counting as one), and the program goes on. A line the file took only part of
-  is cut back off it, so the file holds only whole lines.
+  database: ...` or `katabatic: cannot write to stdout: ...`, once until that
+  target next takes a line (for the database, until a write next succeeds, a
+  retry of the queue counting as one), and the program goes on.
 - A line is one JSON object, with keys in this order: `schema`, `id`, `at`,
   `event`, then the event's fields. `id` is the event's identity: a UUIDv7 in
   canonical lower-case text, unique per event. Identities increase in write
   order, so sorting by `id` is write order; it does not depend on the clock.
   Across a Handoff it holds only if the new program can open the Events
   database, which its identities carry on from; if it can't, they come from
-  the clock alone. `schema` is the Events file's
+  the clock alone. `schema` is the event's
   own plain integer marker, currently `1` (not spindrift's `series`). It is
   bumped only when an event or field is renamed or removed, changes type or
   changes meaning, never for an addition. `at` is the time in UTC as RFC 3339
@@ -2487,13 +2479,19 @@ program skips a leading `--description <path>` before these three forms.
 
 #### The Events database
 
-Every event is also recorded in `<state root>/katabatic.db`, one SQLite
+Every event is recorded in `<state root>/katabatic.db`, one SQLite
 database per host, beside the status file and the lock. It is opened by the
 first write that can open it, in WAL mode so a reader never blocks the writer,
 with a busy timeout of 5 seconds and incremental auto-vacuum. Its descriptors
-are close-on-exec, so none survives a Handoff. The Events files are still
-written until they are retired.
+are close-on-exec, so none survives a Handoff.
 
+- The Events files, `<state root>/events/<YYYY-MM-DD>.jsonl`, are retired.
+  Katabatic no longer writes, reads or removes them; old ones are left where
+  they are, neither imported nor removed, and `katabatic disk` keeps measuring
+  them. Each is JSON lines, one event per line, so `jq -c . <state
+  root>/events/*.jsonl` reads them. A build earlier than this one, started
+  again by Apply, records events as files and not in the database, which
+  leaves a gap in it.
 - The published surface is the two views `events_v1` and `children_v1`, and a
   reader uses nothing else. The columns of `events_v1` are:
 
@@ -2563,8 +2561,8 @@ written until they are retired.
   whole queue is written in order, in one transaction, on each event; it is
   emptied only when that commits. While the database can be written, an event
   is recorded before stdout shows it. While it cannot, because it is locked
-  past the busy timeout, read-only, full, corrupt or cannot be opened, stdout
-  and the Events file still get each event as it happens and so run ahead of
+  past the busy timeout, read-only, full, corrupt or cannot be opened,
+  stdout still gets each event as it happens and so runs ahead of
   the database, and the queue keeps the events. Scheduling and Children go on.
   A corrupt database is reported like any failed write and never replaced.
 - A queue that is not empty is tried again every second with no new event, and
@@ -2580,12 +2578,12 @@ written until they are retired.
 - Before it replaces itself in a Handoff, the program tries the queue once
   more. Events still queued are lost, since the queue is not carried across,
   and stderr says `katabatic: N events not yet in the Events database, lost
-  to the Handoff`. The Events files still hold them.
+  to the Handoff`.
 - A database whose `PRAGMA user_version` is newer than this build, as after a
   rollback, is refused: `database is newer than this build (user_version N,
   this build M)`. It is checked, read-only, before anything else is done to
   the file, and neither the file nor its WAL is ever written. Events go to
-  stdout, the Events file and the queue only, and the failure is reported as
+  stdout and the queue only, and the failure is reported as
   above.
 - To read it by hand: `sqlite3 -readonly <state root>/katabatic.db 'SELECT at,
   kind, project FROM events_v1 ORDER BY id DESC LIMIT 20'`, or `'SELECT
@@ -2601,8 +2599,9 @@ written until they are retired.
 
 The removals are off by default and set once for the host (`logRemoval`,
 `eventsRemoval` and `childrenRemoval`, each with `enable` and `days`).
-`src/removal.rs` does the work on files and takes the time from its caller; the
-Events database is pruned by the Writer in `src/events.rs`.
+`src/removal.rs` does the work on log files and takes the time from its caller;
+the Events database is pruned by the Writer in `src/events.rs`. Events files
+are never removed.
 
 - Log removal looks only in `<state root>/projects/<name>` of each Project in
   the description, enabled or not. It removes regular files named
@@ -2612,8 +2611,6 @@ Events database is pruned by the Writer in `src/events.rs`.
   `logRemoval.days` old, and never the Child log of a Child that has a record
   under `<state root>/children/`. While any record there cannot be read, no log
   is removed.
-- Events removal removes `<state root>/events/<YYYY-MM-DD>.jsonl` files more
-  than `eventsRemoval.days` old.
 - Events database removal deletes, from `events_v1`, the events whose `at` is
   more than `eventsRemoval.days` old (with `eventsRemoval` enabled), and, from
   `children_v1`, the Children that ended more than `childrenRemoval.days` ago
@@ -2624,8 +2621,7 @@ Events database is pruned by the Writer in `src/events.rs`.
 - Database removal runs when a UTC day turns over: when the first event
   recorded on a later UTC day than the database's latest is written. The
   latest day is read from the database when it is opened, so a restart or
-  Handoff on the same day removes nothing, and nothing depends on the Events
-  files. It deletes in batches of short transactions, so a long backlog never
+  Handoff on the same day removes nothing. It deletes in batches of short transactions, so a long backlog never
   holds the write lock for long. After any deletion it runs an incremental
   vacuum and a checkpoint, so the file shrinks while Katabatic runs. A failure
   is reported on stderr as `katabatic: cannot remove old history: <error>`.
@@ -2635,10 +2631,13 @@ Events database is pruned by the Writer in `src/events.rs`.
 - Nothing else is touched: not the state directory stamp, a Pass log, a Local
   trace, an outbox bundle, the records database or any other spindrift file, a
   `projects/` directory that matches no Project, or a Runtime's image store.
-- The Events file Writer runs the removal, as of that event's time, when an
-  event starts that UTC day's file, including the first event after a restart
-  or Handoff on a new day. Reopening a day's existing file, and later writes
-  that day, remove nothing. It runs even if the file cannot be made.
+- The Writer runs log removal, as of that event's time, when an event is
+  written on a later UTC date than the latest it knows: the database's latest,
+  read when it is opened and moved by each line recorded, or none when the
+  database is empty or cannot be opened, in which case the first event runs it.
+  It runs at most once per date per process, whether or not the database took
+  the line. A restart or Handoff on the same day, and a step back in date,
+  remove nothing.
 - A file that cannot be removed is reported on stderr as `katabatic: cannot
   remove <path>: <error>`, and the removal goes on.
 
@@ -2646,7 +2645,7 @@ Events database is pruned by the Writer in `src/events.rs`.
 
 `<state root>/status.json` is one JSON document of the program as it is now.
 Its location is fixed and part of the Published surface; the state root is
-made absolute when the program starts, as for the Events file.
+made absolute when the program starts, as for the Events database.
 
 - It is replaced whole: written as `status.json.tmp` beside it, then renamed
   into place, so a reader never sees a partial document. It is written before
@@ -2659,7 +2658,7 @@ made absolute when the program starts, as for the Events file.
   file's own plain integer marker, currently `1`; bumped only when a field is
   renamed or removed, changes type or changes meaning, never for an addition),
   `at` (RFC 3339 UTC to the second), `katabatic`, `pool`, `children`,
-  `leftovers`, `projects`. Field names are camelCase. Unlike the Events file, an absent
+  `leftovers`, `projects`. Field names are camelCase. Unlike an event, an absent
   value is `null`, except a Slot's `project` and `child`, which are omitted
   for an idle Slot. A reader ignores fields it does not know.
 - It shows the inputs the scheduling rules read, never an explanation of a
@@ -3072,7 +3071,7 @@ collected after Apply has moved the link off it.
 `<state root>/katabatic.lock` makes one Katabatic own a State root.
 
 - Katabatic takes it at start, creating the State root if it is not there and
-  before it writes the Events file, the status file or anything else, and
+  before it writes the Events database, the status file or anything else, and
   holds it for the life of the program. It is a POSIX record lock (`fcntl`
   `F_SETLK`, a write lock on the whole file). The operating system drops it
   when the process dies, so a crash leaves no stale lock.
@@ -3249,8 +3248,8 @@ Projects, so it comes first, as with `check`.
   `<dir>/katabatic.db`, together with the write-ahead log and the other files
   SQLite keeps beside it (`-wal`, `-shm`, `-journal`); the old Events files in
   `<dir>/events` together (everything under it counts, whatever its name), so
-  an operator can see they can be reclaimed once Katabatic no longer writes
-  them; and the leftovers: each directory under `<dir>/projects` that matches
+  an operator can see they can be reclaimed, since Katabatic no longer writes,
+  reads or removes them; and the leftovers: each directory under `<dir>/projects` that matches
   no Project of the description. The Events database is not measured when
   there is none, nor the Events files when there is no `<dir>/events`.
 - Sizes are apparent bytes (file lengths, not blocks), summed over regular
@@ -3830,13 +3829,12 @@ happened after a crash.
   Child log is `missing`. A Pass log absent is always `missing`: Katabatic
   never removes Pass logs. `pruned` says only that removal could have taken
   the log by its age: one deleted by hand once that old, before removal next
-  runs at the start of a UTC day's Events file, or one removal never looks at
+  runs at the first event of a UTC day, or one removal never looks at
   (a Project no longer in the description), is shown `pruned` as well.
 - It reads the files by their Published surfaces and ignores a field it does
-  not know. A status file or an Events line whose `schema` is not the marker
+  not know. A status file or an event whose `schema` is not the marker
   it was built for (`1`), or that does not parse, is shown as written with
-  why, not interpreted, and so is an Events file or `events/` directory that
-  cannot be read. With no status file, the pages say Katabatic may not
+  why, not interpreted, and so is an Events database that cannot be read. With no status file, the pages say Katabatic may not
   have run yet.
 - There is no authentication and no per-Project visibility: anyone who can
   reach the address sees every Project.

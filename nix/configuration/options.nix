@@ -267,9 +267,7 @@ in
     logRemoval =
       removal 60 "Child logs and the kept output of failed probes, sweeps and Box builds"
         "Age is judged from the file's modification time.";
-    eventsRemoval =
-      removal 120 "Events files and the events in the Events database"
-        "Age is judged from a file's modification time and from an event's time.";
+    eventsRemoval = removal 120 "events in the Events database" "Age is judged from an event's time.";
     childrenRemoval =
       removal 120 "ended Children in the Events database"
         "Age is judged from the time the Child ended; a running Child, or one that never started, is never removed.";

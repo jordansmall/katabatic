@@ -261,7 +261,7 @@ pub(crate) fn outcome_text(child: &events::Child) -> &str {
 
 /// The end time, with the start time in its title. The end carries its day and month when it is
 /// not on the day the row is filed under (the start's, by the clock at the offset), which is
-/// every end when the start is missing or not a timestamp. Both are echoed from the Events file,
+/// every end when the start is missing or not a timestamp. Both are echoed from the Events database,
 /// so a value that is not a timestamp is escaped rather than trusted.
 fn time(child: &events::Child, offset: Option<Offset>) -> String {
     let ended_at = child.ended_at.as_deref();
