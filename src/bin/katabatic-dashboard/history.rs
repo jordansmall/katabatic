@@ -1,4 +1,5 @@
-//! The Ledger's History: the Children that have finished, newest first, under day headings.
+//! The Ledger's History: the Children that have finished, latest started first, under the day
+//! each started.
 
 use std::time::SystemTime;
 
@@ -70,7 +71,8 @@ pub fn render(
         .iter()
         .position(|child| ledger::is_open(child, query));
     for (index, child) in history.children.iter().enumerate() {
-        let at = child.ended_at.as_deref();
+        // Rows are in start order, so the start day keeps each day's rows contiguous.
+        let at = child.started.as_deref();
         let day = at
             .and_then(parse_rfc3339)
             .map(|time| day_number(time, offset));
@@ -257,31 +259,22 @@ pub(crate) fn outcome_text(child: &events::Child) -> &str {
         .unwrap_or("none recorded")
 }
 
-/// The end time, with the start in its title; the title carries the date when the Child began
-/// on an earlier day than it ended, by the clock at the offset. Both are echoed from the Events
-/// file, so a value that is not a timestamp is escaped rather than trusted.
+/// The end time, with the start time in its title. The end carries its day and month when it is
+/// not on the day the row is filed under (the start's, by the clock at the offset), which is
+/// every end when the start is missing or not a timestamp. Both are echoed from the Events file,
+/// so a value that is not a timestamp is escaped rather than trusted.
 fn time(child: &events::Child, offset: Option<Offset>) -> String {
     let ended_at = child.ended_at.as_deref();
+    let start = child
+        .started
+        .as_deref()
+        .filter(|s| parse_rfc3339(s).is_some());
     let title = child
         .started
         .as_deref()
         .map_or_else(String::new, |started| {
-            let shown = if parse_rfc3339(started).is_some() {
-                let started = local(started, offset);
-                let same_day = ended_at.is_some_and(|at| {
-                    parse_rfc3339(at).is_some() && local(at, offset)[..10] == started[..10]
-                });
-                if same_day {
-                    started[11..16].to_string()
-                } else {
-                    let month = started[5..7].parse::<usize>().unwrap_or(1);
-                    format!(
-                        "{} {} {}",
-                        started[8..10].trim_start_matches('0'),
-                        &MONTHS[month.saturating_sub(1) % 12][..3],
-                        &started[11..16]
-                    )
-                }
+            let shown = if start.is_some() {
+                local(started, offset)[11..16].to_string()
             } else {
                 escape(started)
             };
@@ -289,10 +282,20 @@ fn time(child: &events::Child, offset: Option<Offset>) -> String {
         });
     match ended_at {
         Some(at) if parse_rfc3339(at).is_some() => {
-            format!(
-                "<time datetime=\"{at}\"{title}>{}</time>",
-                &local(at, offset)[11..16]
-            )
+            let ended = local(at, offset);
+            let same_day = start.is_some_and(|started| local(started, offset)[..10] == ended[..10]);
+            let shown = if same_day {
+                ended[11..16].to_string()
+            } else {
+                let month = ended[5..7].parse::<usize>().unwrap_or(1);
+                format!(
+                    "{} {} {}",
+                    ended[8..10].trim_start_matches('0'),
+                    &MONTHS[month.saturating_sub(1) % 12][..3],
+                    &ended[11..16]
+                )
+            };
+            format!("<time datetime=\"{at}\"{title}>{shown}</time>")
         }
         Some(at) => format!("<time{title}>{}</time>", escape(at)),
         None => format!("<time{title}>unknown</time>"),
@@ -463,9 +466,9 @@ mod tests {
     fn rows_sit_under_utc_day_headings_relative_to_now() {
         let page = show(
             &history(vec![
-                ended("2026-12-23T00:00:00Z"),
-                ended("2026-12-22T23:59:59Z"),
-                ended("2026-12-21T09:30:00Z"),
+                run("2026-12-23T00:00:00Z", "2026-12-23T00:00:00Z"),
+                run("2026-12-22T23:59:59Z", "2026-12-22T23:59:59Z"),
+                run("2026-12-21T09:30:00Z", "2026-12-21T09:30:00Z"),
             ]),
             at("2026-12-23T00:00:30Z"),
             None,
@@ -482,7 +485,7 @@ mod tests {
     fn a_row_near_midnight_moves_between_today_and_yesterday_with_the_offset() {
         let headings = |offset| {
             let page = show(
-                &history(vec![ended("2026-12-22T23:45:00Z")]),
+                &history(vec![run("2026-12-22T23:45:00Z", "2026-12-22T23:45:00Z")]),
                 at("2026-12-23T00:30:00Z"),
                 offset,
             );
@@ -528,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn the_start_names_its_date_only_when_it_is_on_an_earlier_day_than_the_end() {
+    fn the_end_names_its_date_only_when_it_is_on_a_later_day_than_the_start() {
         let page = |started, ended_at| {
             show(
                 &history(vec![run(started, ended_at)]),
@@ -538,11 +541,15 @@ mod tests {
         };
         assert!(
             page("2026-12-21T23:50:00Z", "2026-12-22T00:10:00Z")
-                .contains("title=\"started 21 Dec 23:50\"")
+                .contains("title=\"started 23:50\">22 Dec 00:10</time>")
         );
         assert!(
             page("2026-12-22T00:05:00Z", "2026-12-22T00:10:00Z")
-                .contains("title=\"started 00:05\"")
+                .contains("title=\"started 00:05\">00:10</time>")
+        );
+        assert!(
+            page("not a time", "2026-12-22T00:10:00Z")
+                .contains("title=\"started not a time\">22 Dec 00:10</time>")
         );
     }
 
@@ -555,7 +562,7 @@ mod tests {
                 offset,
             )
         };
-        assert!(page(None).contains("title=\"started 22 Dec 23:30\">00:10</time>"));
+        assert!(page(None).contains("title=\"started 23:30\">23 Dec 00:10</time>"));
         assert!(page(Some(Offset::minutes(60))).contains("title=\"started 00:30\">01:10</time>"));
         assert!(page(Some(Offset::minutes(-90))).contains("title=\"started 22:00\">22:40</time>"));
     }
