@@ -369,7 +369,7 @@ impl Edge {
                 result: RuntimeCheckResult::Passed,
                 at: self.now,
             }),
-            Action::WriteEvent(_) | Action::Sweep { .. } => {}
+            Action::WriteEvent(_) | Action::Sweep { .. } | Action::AbortChild { .. } => {}
         }
     }
 

@@ -429,6 +429,9 @@ pub enum Event {
     /// `RequestRefused` record.
     Request {
         request: Request,
+        /// The running Child the program holds under an abort Request's target; `None` for any
+        /// other kind, or when it holds no Child by that identity.
+        child: Option<ChildId>,
         at: Duration,
     },
 }
@@ -548,6 +551,11 @@ pub enum Record {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     WriteEvent(Record),
+    /// Asks the Child to abort as a whole-host stop would: the program sends whichever of the two
+    /// stop signals it has not yet sent.
+    AbortChild {
+        child: ChildId,
+    },
     StartChild {
         child: ChildId,
         project: String,
@@ -2027,7 +2035,7 @@ impl Core {
                 Vec::new()
             }
             Event::ResumeStarting { at } => self.resume(at),
-            Event::Request { request, at } => self.take_up(request, at),
+            Event::Request { request, child, at } => self.take_up(request, child, at),
             Event::HoldEnded { project, cause, at } => {
                 let Some(causes) = self.holds.get_mut(&project) else {
                     return Vec::new();
@@ -2284,9 +2292,27 @@ impl Core {
         }
     }
 
-    /// Answers a Request at take-up. A check for work now is accepted whether its probe is
-    /// already running or starts now, since either way the reading that follows answers it.
-    fn take_up(&mut self, request: Request, at: Duration) -> Vec<Action> {
+    /// Answers a Request at take-up. A check-now is accepted whether its probe is already running
+    /// or starts now, since either way the reading that follows is the answer to it. An abort is
+    /// accepted only for a `child` still running here, and refused as no such Child otherwise.
+    fn take_up(&mut self, request: Request, child: Option<ChildId>, at: Duration) -> Vec<Action> {
+        if request.kind == RequestKind::Abort {
+            let running = child.filter(|id| {
+                self.children
+                    .iter()
+                    .any(|c| c.id == *id && c.ended_at.is_none())
+            });
+            return match running {
+                Some(child) => vec![
+                    Action::WriteEvent(Record::RequestAccepted { request }),
+                    Action::AbortChild { child },
+                ],
+                None => vec![Action::WriteEvent(Record::RequestRefused {
+                    request,
+                    reason: Refusal::NoSuchChild,
+                })],
+            };
+        }
         let base = self.base_interval;
         let Some(state) = self.projects.get_mut(&request.target) else {
             let reason = if self.box_order.contains(&request.target) {

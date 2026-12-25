@@ -1503,7 +1503,11 @@ impl Edge {
                 continue;
             }
             let at = self.origin.elapsed();
-            let actions = core.handle(Event::Request { request, at });
+            let actions = core.handle(Event::Request {
+                request,
+                child: None,
+                at,
+            });
             self.carry_out(actions);
         }
     }
@@ -2412,6 +2416,7 @@ impl Edge {
                 Action::Sweep { project } => self.sweep(&project),
                 Action::CheckRuntime { project } => self.check_runtime(&project),
                 Action::SetTimer { timer, at } => self.set_timer(timer, at),
+                Action::AbortChild { .. } => {}
             }
         }
     }
