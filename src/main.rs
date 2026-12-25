@@ -762,6 +762,7 @@ fn refusal_in_words(project: &str, reason: requests::Refusal) -> String {
         requests::Refusal::RateLimited => format!("{project}'s probe is rate limited"),
         requests::Refusal::Stale => format!("the request for {project} was too old"),
         requests::Refusal::Unreadable => format!("the request for {project} could not be read"),
+        requests::Refusal::NotBackingOff => format!("{project} is not Backing off"),
     }
 }
 
