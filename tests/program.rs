@@ -9866,3 +9866,92 @@ fn the_events_database_is_not_open_in_the_program_that_replaces_katabatic() {
     drop(run);
     remove_build(&next);
 }
+
+fn a_check_now_request(id: &str, made: SystemTime) -> katabatic::requests::Request {
+    katabatic::requests::Request {
+        id: id.to_string(),
+        kind: katabatic::requests::Kind::CheckNow,
+        target: "demo".to_string(),
+        made,
+        origin: katabatic::requests::Origin::Cli {
+            user: "operator".to_string(),
+        },
+    }
+}
+
+#[test]
+fn a_request_older_than_the_max_age_is_refused_as_stale_and_nothing_is_probed() {
+    let run = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("request-stale");
+    run.wait_for_status("demo's probe interval grown to 4 seconds", |s| {
+        s["projects"][0]["probeIntervalSeconds"]
+            .as_u64()
+            .is_some_and(|seconds| seconds >= 4)
+    });
+    run.wait_for_status("demo's probe interval grown to 8 seconds", |s| {
+        s["projects"][0]["probeIntervalSeconds"]
+            .as_u64()
+            .is_some_and(|seconds| seconds >= 8)
+    });
+    let probes = count(&run.log(), "start demand");
+
+    // The fixture's maxAge is 30 seconds.
+    let made = SystemTime::now() - Duration::from_secs(60);
+    katabatic::requests::write(&run.state_root, &a_check_now_request("stale-1", made)).unwrap();
+
+    let refused = run.wait_for_stdout_event_where("request-refused", |e| e["request"] == "stale-1");
+    assert_eq!(refused[0]["reason"], "stale", "{refused:?}");
+    assert_eq!(refused[0]["kind"], "check-now", "{refused:?}");
+    assert_eq!(refused[0]["target"], "demo", "{refused:?}");
+    assert!(
+        run.stdout_events()
+            .iter()
+            .all(|e| e["event"] != "request-accepted"),
+        "a stale Request was accepted"
+    );
+    assert!(
+        katabatic::requests::path(&run.state_root)
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none(),
+        "the Request file was left"
+    );
+    // Were it accepted, a probe would follow at once, well before the interval of 8 seconds.
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(count(&run.log(), "start demand"), probes);
+}
+
+#[test]
+fn a_request_file_that_is_not_a_request_or_has_an_unknown_schema_is_refused_as_unreadable_and_scheduling_carries_on()
+ {
+    let run = Build::default().start("request-unreadable");
+    let directory = katabatic::requests::path(&run.state_root);
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("garbage-1.json"), "not a request").unwrap();
+    fs::write(
+        directory.join("future-1.json"),
+        r#"{"schema":2,"id":"future-1","kind":"check-now","target":"demo","made":"2026-01-01T00:00:00Z","origin":{"via":"cli","user":"operator"}}"#,
+    )
+    .unwrap();
+
+    for stem in ["garbage-1", "future-1"] {
+        let refused = run.wait_for_stdout_event_where("request-refused", |e| e["request"] == stem);
+        assert_eq!(refused[0]["reason"], "unreadable", "{refused:?}");
+        assert!(refused[0].get("target").is_none(), "{refused:?}");
+    }
+    assert!(
+        directory.read_dir().unwrap().next().is_none(),
+        "an unreadable file was left"
+    );
+
+    katabatic::requests::write(
+        &run.state_root,
+        &a_check_now_request("fresh-1", SystemTime::now()),
+    )
+    .unwrap();
+    run.wait_for_stdout_event_where("request-accepted", |e| e["request"] == "fresh-1");
+}
