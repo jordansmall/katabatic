@@ -3680,56 +3680,54 @@ happened after a crash.
   when more than a day away, with the full time on hover. When the status file
   is absent, cannot be read or has another marker, the page says so in place of
   the cards, as the Ledger does. `/events` shows the recent history as a feed,
-  newest first, at most 200 lines, from `<state root>/events/YYYY-MM-DD.jsonl`.
-  Rows sit under day headings (Today, Yesterday, then the weekday with day and
-  month) by their `at` at the `tz` offset, or UTC days without it. Each row
-  shows its clock time, with the full `at` on hover, the Project's dot and name
-  in its colour (`host` for an event without a Project), one sentence for the
-  event, such as `Child 4 (#212) ended: complete`, and its Slot. The sentence
-  names the Child by its number, linked as below, and the issue as `#N` when
-  the event has one. An event of a kind this Dashboard does not know, as from a
-  newer Katabatic, reads as its kind, then `for` its Child (linked as below) and
-  issue when it has them, then its `why` when it has one, such as
-  `sleeping-on-it for Child 7 (#212): why`; an event with no kind reads as
-  `(no kind)`. A `child-ended` sentence takes History's tone (success, neutral
-  or failure, by History's rule). The pull request of a `child-ended` or
-  `pr-merged` sentence is a link only for an `http` or `https` URL, and plain
-  text otherwise. Every field the event carries except `schema`, `at`,
-  `project` and `slot`, including its `event` and `child`, is listed, escaped,
-  in a disclosure on the row. A line that is not JSON, carries another marker
-  or is not valid UTF-8, and a day file that cannot be read, is shown raw with
-  why beside the dated events of its file (under the file's UTC day when it has
-  none); an Events directory that cannot be listed is shown raw with why before
-  every heading. Routine events are hidden unless the query has `routine=1`
-  (only exactly `1` turns it on): a `box-built` whose result is `passed`, and
-  `demand-changed`, `box-started` and `child-claimed`. A `box-built` that failed
-  or timed out is never routine, nor is a raw row. `project=<name>` keeps only
-  the events of that Project, and `kind=<event name>` keeps only the events
-  whose `event` is that name, compared as received, routine or not. The
-  filters combine, and an empty or unknown value is ignored: a Project neither
-  the status file nor any event names, or a kind no event has. Under `project=`
-  or `kind=` a raw line has no Project or kind to match and is not shown, but a
-  file that cannot be read or listed still is. The 200 lines are counted after
-  filtering: older day files are read until 200 rows are kept or the files run
-  out. A `Filter events` line above the feed links All and each Project (read
-  from the status file and the events; a name that is not plain gets no link),
-  the current kind with a link to clear it, and show routine or hide routine.
-  Each row's kind, in its disclosure, links to its own `kind=` filter. Every
-  link keeps the page's other parameters (`look`, `theme`, `tz` and the other
-  filters) and works without the script. When nothing matches, the page says
-  `No events match.` with a link that clears the filters, keeping `look`, `theme`
-  and `tz`.
+  newest first, at most 200 rows, from `events_v1` in the Events database. With
+  the database missing, unopenable or without the `_v1` views, or a query on it
+  failing, the page says so in place of the feed. Rows sit under day headings
+  (Today, Yesterday, then the weekday with day and month) by their `at` at the
+  `tz` offset, or UTC days without it. Each row shows its clock time, with the
+  full `at` on hover, the Project's dot and name in its colour (`host` for an
+  event without a Project), one sentence for the event, such as `Child 4 (#212)
+  ended: complete`, and its Slot. The sentence names the Child by its number,
+  linked as below, and the issue as `#N` when the event has one. An event of a
+  kind this Dashboard does not know, as from a newer Katabatic, reads as its
+  kind, then `for` its Child (linked as below) and issue when it has them, then
+  its `why` when it has one, such as `sleeping-on-it for Child 7 (#212): why`;
+  an event with no kind reads as `(no kind)`. A `child-ended` sentence takes
+  History's tone (success, neutral or failure, by History's rule). The pull
+  request of a `child-ended` or `pr-merged` sentence is a link only for an
+  `http` or `https` URL, and plain text otherwise. Every field the event carries
+  except `schema`, `at`, `project` and `slot`, including its `event` and
+  `child`, is listed, escaped, in a disclosure on the row. A row whose `event`
+  is not JSON or carries another marker is shown raw with why beside the dated
+  events of its UTC day, the day its `at` begins with. Routine events are hidden
+  unless the query has `routine=1` (only exactly `1` turns it on): a `box-built`
+  whose result is `passed`, and `demand-changed`, `box-started` and
+  `child-claimed`. A `box-built` that failed or timed out is never routine, nor
+  is a raw row. `project=<name>` keeps only the events of that Project, and
+  `kind=<event name>` keeps only the events whose `event` is that name, compared
+  as received, routine or not. The filters combine, and an empty or unknown
+  value is ignored: a Project neither the status file nor any event names, or a
+  kind no event has. Under `project=` or `kind=` a raw row has no Project or
+  kind to match and is not shown. The 200 rows are counted after filtering:
+  older rows are read until 200 are kept or the rows run out. A `Filter events`
+  line above the feed links All and each Project (read from the status file and
+  the events; a name that is not plain gets no link), the current kind with a
+  link to clear it, and show routine or hide routine. Each row's kind, in its
+  disclosure, links to its own `kind=` filter. Every link keeps the page's other
+  parameters (`look`, `theme`, `tz` and the other filters) and works without the
+  script. When nothing matches, the page says `No events match.` with a link
+  that clears the filters, keeping `look`, `theme` and `tz`.
 - It reads only the status file, the Events files, the Events database and the
   log files they name, afresh on every request. It opens the database
   `katabatic.db` read-only: `immutable` when it has no `-wal` file, and
-  otherwise with a read-only `-shm`, which reads a live writer's committed
-  rows without touching its files. Opening it creates and changes no file; a
-  `-wal` with no `-shm` beside it (left by a crash) counts as unopenable. It
-  reads only `events_v1` and `children_v1`: a
-  Child's drill-in and a live Child's identity on the Ledger come from it,
-  while History and the Ledger's other sections still come from the Events
-  files. It holds no state and writes nothing, never starts, stops or
-  schedules anything, never calls the stats passthrough, and shows no cost.
+  otherwise with a read-only `-shm`, which reads a live writer's committed rows
+  without touching its files. Opening it creates and changes no file; a `-wal`
+  with no `-shm` beside it (left by a crash) counts as unopenable. It reads only
+  `events_v1` and `children_v1`: a Child's drill-in, the `/events` feed and a
+  live Child's identity on the Ledger come from it, while History and the
+  Ledger's other sections still come from the Events files. It holds no state
+  and writes nothing, never starts, stops or schedules anything, never calls the
+  stats passthrough, and shows no cost.
 - On `/events`, the Child of an event that belongs to a Child links to that
   Child's drill-in, `/child/<childId>`, from the `childId` the event itself
   carries. An event without a plain `childId` has its Child as plain text, and
