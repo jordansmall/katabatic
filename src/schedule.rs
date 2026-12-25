@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::awake::{self, Zone};
 use crate::description::Span;
-use crate::requests::{Refusal, Request};
+use crate::requests::{Kind as RequestKind, Refusal, Request};
 
 pub struct ProjectConfig {
     pub name: String,
@@ -532,6 +532,12 @@ pub enum Record {
     /// The Request was taken up. For a check for work now, the Project's probe answers it.
     RequestAccepted {
         request: Request,
+    },
+    /// A try-again Request ended the Project's Backing-off wait now; the Trial Child still
+    /// waits for a Slot, the starting turn and the Cap like any other Child.
+    TrialBroughtForward {
+        project: String,
+        request: String,
     },
     RequestRefused {
         request: Request,
@@ -2021,7 +2027,7 @@ impl Core {
                 Vec::new()
             }
             Event::ResumeStarting { at } => self.resume(at),
-            Event::Request { request, .. } => self.take_up(request),
+            Event::Request { request, at } => self.take_up(request, at),
             Event::HoldEnded { project, cause, at } => {
                 let Some(causes) = self.holds.get_mut(&project) else {
                     return Vec::new();
@@ -2278,9 +2284,9 @@ impl Core {
         }
     }
 
-    /// Answers a Request at take-up: accepted whether its probe is already running or starts now,
-    /// since either way the reading that follows is the answer to it.
-    fn take_up(&mut self, request: Request) -> Vec<Action> {
+    /// Answers a Request at take-up. A check for work now is accepted whether its probe is
+    /// already running or starts now, since either way the reading that follows answers it.
+    fn take_up(&mut self, request: Request, at: Duration) -> Vec<Action> {
         let base = self.base_interval;
         let Some(state) = self.projects.get_mut(&request.target) else {
             let reason = if self.box_order.contains(&request.target) {
@@ -2293,8 +2299,11 @@ impl Core {
                 reason,
             })];
         };
+        let try_again = request.kind == RequestKind::TryAgain;
         let reason = if state.asleep {
             Some(Refusal::Asleep)
+        } else if try_again {
+            (!self.backing_off.contains_key(&request.target)).then_some(Refusal::NotBackingOff)
         } else if state.rate_limited {
             Some(Refusal::RateLimited)
         } else {
@@ -2306,6 +2315,9 @@ impl Core {
                 reason,
             })];
         }
+        if try_again {
+            return self.bring_trial_forward(request, at);
+        }
         // A failing Project's interval is the failure back-off's; only a reading that works ends it.
         if !state.failing {
             state.interval = base;
@@ -2316,6 +2328,30 @@ impl Core {
         });
         let mut actions = vec![Action::WriteEvent(Record::RequestAccepted { request })];
         actions.extend(probe);
+        actions
+    }
+
+    /// Ends the Backing-off wait now. Backing off, the wait's length and the retry gap are
+    /// untouched, and the start gate still holds the Trial for a Slot, the Cap or a hold. A wait
+    /// already ended or a Trial running gets an acceptance only.
+    fn bring_trial_forward(&mut self, request: Request, at: Duration) -> Vec<Action> {
+        let project = request.target.clone();
+        let mut actions = vec![Action::WriteEvent(Record::RequestAccepted {
+            request: request.clone(),
+        })];
+        let Some(back_off) = self
+            .backing_off
+            .get_mut(&project)
+            .filter(|b| b.trial.is_none() && b.due > at)
+        else {
+            return actions;
+        };
+        back_off.due = at;
+        actions.push(Action::WriteEvent(Record::TrialBroughtForward {
+            project,
+            request: request.id,
+        }));
+        actions.extend(self.fill_all(at));
         actions
     }
 

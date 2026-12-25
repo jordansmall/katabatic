@@ -11670,27 +11670,32 @@ fn a_disabled_project_with_a_running_child_still_shows_its_runtime_hold_and_when
     assert_eq!(status.last_runtime_check, Some(secs(901)));
 }
 
-fn check_now(target: &str, at: Duration) -> Event {
-    Event::Request {
-        request: Request {
-            id: "request-1".to_string(),
-            kind: requests::Kind::CheckNow,
-            target: target.to_string(),
-            made: std::time::UNIX_EPOCH,
-            origin: Origin::Cli {
-                user: "operator".to_string(),
-            },
+fn request_made(kind: requests::Kind, target: &str) -> Request {
+    Request {
+        id: "request-1".to_string(),
+        kind,
+        target: target.to_string(),
+        made: std::time::UNIX_EPOCH,
+        origin: Origin::Cli {
+            user: "operator".to_string(),
         },
+    }
+}
+
+fn request(kind: requests::Kind, target: &str, at: Duration) -> Event {
+    Event::Request {
+        request: request_made(kind, target),
         at,
     }
 }
 
+fn check_now(target: &str, at: Duration) -> Event {
+    request(requests::Kind::CheckNow, target, at)
+}
+
 fn accepted(target: &str) -> Action {
     Action::WriteEvent(Record::RequestAccepted {
-        request: match check_now(target, Duration::ZERO) {
-            Event::Request { request, .. } => request,
-            _ => unreachable!(),
-        },
+        request: request_made(requests::Kind::CheckNow, target),
     })
 }
 
@@ -11886,4 +11891,220 @@ fn a_check_for_work_now_for_a_backing_off_project_is_accepted_and_probes() {
     assert!(actions.contains(&Action::Probe {
         project: "alpha".to_string()
     }));
+}
+
+fn try_again(target: &str, at: Duration) -> Event {
+    request(requests::Kind::TryAgain, target, at)
+}
+
+fn try_again_request() -> Request {
+    request_made(requests::Kind::TryAgain, "alpha")
+}
+
+#[test]
+fn trying_again_for_a_backing_off_project_starts_its_trial_child_at_once() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+
+    let actions = core.handle(try_again("alpha", secs(100)));
+
+    assert_eq!(starts(&actions).len(), 1);
+    assert!(
+        actions.contains(&Action::WriteEvent(Record::RequestAccepted {
+            request: try_again_request()
+        }))
+    );
+    assert!(
+        actions.contains(&Action::WriteEvent(Record::TrialBroughtForward {
+            project: "alpha".to_string(),
+            request: "request-1".to_string(),
+        }))
+    );
+    assert_eq!(core.status("alpha").unwrap().next_trial, None);
+}
+
+#[test]
+fn trying_again_with_the_pool_full_starts_the_trial_when_a_slot_frees_before_the_wait_ends() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    let beta = started(&core.handle(reading_of("beta", secs(31), work_demand(1))))[0];
+
+    let actions = core.handle(try_again("alpha", secs(100)));
+
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::WriteEvent(Record::TrialBroughtForward { .. })))
+            .count(),
+        1
+    );
+    let freed = ends(&mut core, beta, Ending::Complete, secs(150));
+    assert_eq!(starts(&freed), vec![("alpha".to_string(), 0)]);
+    assert!(core.status("alpha").unwrap().backing_off);
+}
+
+#[test]
+fn trying_again_after_the_wait_has_ended_writes_no_trial_brought_forward() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    let beta = started(&core.handle(reading_of("beta", secs(31), work_demand(1))))[0];
+    assert_eq!(started(&core.handle(trial_fired(secs(330)))), vec![]);
+
+    let actions = core.handle(try_again("alpha", secs(400)));
+
+    assert_eq!(
+        actions,
+        vec![Action::WriteEvent(Record::RequestAccepted {
+            request: try_again_request()
+        })]
+    );
+    let freed = ends(&mut core, beta, Ending::Complete, secs(450));
+    assert_eq!(starts(&freed), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn trying_again_at_the_very_moment_the_wait_ends_writes_no_trial_brought_forward() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    assert_eq!(core.status("alpha").unwrap().next_trial, Some(secs(330)));
+
+    let actions = core.handle(try_again("alpha", secs(330)));
+
+    assert_eq!(
+        actions,
+        vec![Action::WriteEvent(Record::RequestAccepted {
+            request: try_again_request()
+        })]
+    );
+}
+
+#[test]
+fn trying_again_inside_the_retry_gap_starts_the_trial_when_the_retry_timer_fires() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let mut next = started(&core.handle(reading_of("alpha", secs(1), work_demand(10))))[0];
+    for at in [10, 20] {
+        next = started(&ends(&mut core, next, Ending::Failed, secs(at)))[0];
+    }
+    core.handle(Event::ChildEnding {
+        child: next,
+        ending: Ending::Failed,
+        at: secs(30),
+    });
+    core.handle(Event::ChildEnded {
+        child: next,
+        at: secs(30),
+    });
+    assert!(core.status("alpha").unwrap().backing_off);
+
+    let actions = core.handle(try_again("alpha", secs(40)));
+
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::WriteEvent(Record::TrialBroughtForward { .. })))
+            .count(),
+        1
+    );
+    let gap_over = core.handle(Event::TimerFired {
+        timer: Timer::Retry("alpha".into()),
+        at: secs(90),
+    });
+    assert_eq!(starts(&gap_over), vec![("alpha".to_string(), 0)]);
+}
+#[test]
+fn a_failing_trial_brought_forward_doubles_the_wait_and_the_project_stays_backing_off() {
+    let cfg = Config {
+        backing_off_ceiling: secs(3600),
+        ..config(3, vec![project("alpha")])
+    };
+    let (mut core, _) = core_at(cfg, secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    let trial = started(&core.handle(try_again("alpha", secs(100))))[0];
+
+    let failed = ends(&mut core, trial, Ending::Failed, secs(150));
+
+    assert_eq!(
+        trial_timers(&failed),
+        vec![("alpha".to_string(), secs(750))]
+    );
+    assert_eq!(started(&failed), vec![]);
+    assert!(
+        !failed
+            .iter()
+            .any(|a| matches!(a, Action::WriteEvent(Record::BackingOffEnded { .. })))
+    );
+    let status = core.status("alpha").unwrap();
+    assert!(status.backing_off);
+    assert_eq!(status.next_trial, Some(secs(750)));
+}
+
+#[test]
+fn trying_again_for_a_project_that_is_not_backing_off_is_refused() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+
+    let actions = core.handle(try_again("alpha", secs(5)));
+
+    assert_eq!(actions.len(), 1);
+    assert!(matches!(
+        &actions[0],
+        Action::WriteEvent(Record::RequestRefused {
+            reason: Refusal::NotBackingOff,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn trying_again_for_a_project_the_build_does_not_declare_or_a_disabled_one_is_refused() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), disabled("beta")]), secs(0));
+
+    for (target, reason) in [
+        ("nowhere", Refusal::NoSuchProject),
+        ("beta", Refusal::Disabled),
+    ] {
+        let actions = core.handle(try_again(target, secs(5)));
+        assert_eq!(actions.len(), 1);
+        assert!(matches!(
+            &actions[0],
+            Action::WriteEvent(Record::RequestRefused { reason: got, .. }) if *got == reason
+        ));
+    }
+}
+
+#[test]
+fn trying_again_for_an_asleep_project_is_refused_even_while_backing_off() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    core.handle(fired(window("alpha"), hours(7)));
+    assert!(core.status("alpha").unwrap().asleep);
+
+    let actions = core.handle(try_again("alpha", hours(8)));
+
+    assert_eq!(actions.len(), 1);
+    assert!(matches!(
+        &actions[0],
+        Action::WriteEvent(Record::RequestRefused {
+            reason: Refusal::Asleep,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn trying_again_while_a_trial_runs_is_accepted_and_starts_nothing() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    core.handle(trial_fired(secs(330)));
+
+    let actions = core.handle(try_again("alpha", secs(340)));
+
+    assert_eq!(
+        actions,
+        vec![Action::WriteEvent(Record::RequestAccepted {
+            request: try_again_request()
+        })]
+    );
 }
