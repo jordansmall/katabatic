@@ -114,7 +114,16 @@ fn percent_encode(text: &str) -> String {
 /// How many Children History shows. Distinct from the Events page's `LIMIT`, which counts lines.
 const HISTORY_LIMIT: usize = 200;
 
-/// Every Child that started, as `reconciled`, with what `children_v1` alone cannot say:
+/// The first `leftover-child-gone` or `leftover-child-ended` of the Child `c`, if any.
+const GONE_AT: &str = "(SELECT min(e.at) FROM events_v1 e WHERE e.child_id = c.id
+                         AND e.kind IN ('leftover-child-gone', 'leftover-child-ended'))";
+
+/// Whether the Child `c` was asked to stop by a leftover event.
+const ASKED: &str = "EXISTS (SELECT 1 FROM events_v1 e WHERE e.child_id = c.id
+                              AND e.kind = 'leftover-child-asked-to-stop')";
+
+/// Every column `child_of` reads, in its order, of a Child `c` of `children_v1` as `reconciled`,
+/// with what `children_v1` alone cannot say:
 ///
 /// - The writer closes a row on any leftover event, an ask to stop included; but the Child may
 ///   still be running after that ask, so only `leftover-child-gone` and `leftover-child-ended`
@@ -122,48 +131,44 @@ const HISTORY_LIMIT: usize = 200;
 ///   removed apart from the row, so with no leftover event left the row stands.
 /// - `settle_reason` is the `settleReason` of the newest `child-ended`; no column holds it.
 ///
-/// A query appends its own `SELECT ... FROM reconciled`. `leftover` and `settled` each read the
-/// events once, so a bulk read does not search them per row.
-const RECONCILED: &str = "
-    WITH leftover AS (
-        SELECT child_id,
-               min(CASE WHEN kind IN ('leftover-child-gone', 'leftover-child-ended')
-                        THEN at END) AS gone_at,
-               coalesce(max(kind = 'leftover-child-asked-to-stop'), 0) AS asked
-        FROM events_v1 WHERE kind LIKE 'leftover-%' GROUP BY child_id
-    ), settled AS (
-        SELECT child_id, max(at) AS latest,
-               json_extract(event, '$.settleReason') AS settle_reason
-        FROM events_v1 WHERE kind = 'child-ended' GROUP BY child_id
-    ), reconciled AS (
-        SELECT c.id, c.number, c.project, c.kind, c.slot, c.started_at, c.outcome, c.reason,
-               c.note, c.why, c.recover, c.pr_url, c.child_log, c.pass_logs, c.pr_merged_at,
-               CASE WHEN c.ended_by = 'leftover' AND l.gone_at IS NULL AND l.asked
-                    THEN 'running' ELSE c.state END AS state,
-               CASE WHEN coalesce(c.ended_by, '') <> 'leftover' THEN c.ended_at
-                    ELSE coalesce(l.gone_at, CASE WHEN l.asked THEN NULL ELSE c.ended_at END)
-               END AS ended_at,
-               -- The record can be written before `child-claimed` is, or without it ever being.
-               CASE WHEN c.ended_by = 'leftover' AND l.gone_at IS NOT NULL AND c.issue IS NULL
-                    THEN (SELECT CAST(json_extract(e.event, '$.issue') AS TEXT) FROM events_v1 e
-                          WHERE e.child_id = c.id
-                            AND e.kind IN ('leftover-child-gone', 'leftover-child-ended')
-                            AND json_extract(e.event, '$.issue') IS NOT NULL
-                          ORDER BY e.at LIMIT 1)
-                    ELSE c.issue END AS issue,
-               s.settle_reason
-        FROM children_v1 c
-             LEFT JOIN leftover l ON l.child_id = c.id
-             LEFT JOIN settled s ON s.child_id = c.id
-        WHERE c.started_at IS NOT NULL AND c.state <> 'not-started'
-    )";
+/// Each of these is read per row by `events_child_id`, and only for a row that needs it, so the
+/// work follows the rows a query returns and not the events there are.
+fn reconciled_columns() -> String {
+    format!(
+        "c.id, c.number, c.project, c.kind, c.slot,
+         CASE WHEN c.ended_by = 'leftover' AND {GONE_AT} IS NULL AND {ASKED}
+              THEN 'running' ELSE c.state END,
+         c.started_at,
+         CASE WHEN coalesce(c.ended_by, '') <> 'leftover' THEN c.ended_at
+              ELSE coalesce({GONE_AT}, CASE WHEN {ASKED} THEN NULL ELSE c.ended_at END)
+         END,
+         c.outcome, c.reason, c.note, c.why, c.recover,
+         -- The record can be written before `child-claimed` is, or without it ever being.
+         CASE WHEN c.ended_by = 'leftover' AND c.issue IS NULL AND {GONE_AT} IS NOT NULL
+              THEN (SELECT CAST(json_extract(e.event, '$.issue') AS TEXT) FROM events_v1 e
+                    WHERE e.child_id = c.id
+                      AND e.kind IN ('leftover-child-gone', 'leftover-child-ended')
+                      AND json_extract(e.event, '$.issue') IS NOT NULL
+                    ORDER BY e.at LIMIT 1)
+              ELSE c.issue END,
+         c.pr_url, c.child_log, c.pass_logs, c.pr_merged_at,
+         (SELECT json_extract(e.event, '$.settleReason') FROM events_v1 e
+          WHERE e.child_id = c.id AND e.kind = 'child-ended' ORDER BY e.at DESC LIMIT 1)"
+    )
+}
 
-/// The columns of `reconciled` that `child_of` reads, in its order.
-const COLUMNS: &str = "id, number, project, kind, slot, state, started_at, ended_at, outcome,
-                       reason, note, why, recover, issue, pr_url, child_log, pass_logs,
-                       pr_merged_at, settle_reason";
+/// What makes a Child `c` an ended one for History, as `reconciled_columns` reads it: it started,
+/// it ended at some time, it has a number and a Project, and a leftover ask to stop alone has not
+/// closed it.
+fn ended_child() -> String {
+    format!(
+        "c.state = 'ended' AND c.started_at IS NOT NULL AND c.ended_at IS NOT NULL
+         AND c.number IS NOT NULL AND c.project IS NOT NULL
+         AND (coalesce(c.ended_by, '') <> 'leftover' OR {GONE_AT} IS NOT NULL OR NOT {ASKED})"
+    )
+}
 
-/// A `reconciled` row, in the order of `COLUMNS`, as a Child.
+/// A row of `reconciled_columns` as a Child.
 fn child_of(row: &rusqlite::Row) -> rusqlite::Result<Child> {
     let text = |column: usize| row.get::<_, Option<String>>(column);
     let pass_logs: Vec<String> = text(16)?
@@ -204,6 +209,70 @@ fn child_of(row: &rusqlite::Row) -> rusqlite::Result<Child> {
     })
 }
 
+fn child_sql() -> String {
+    let columns = reconciled_columns();
+    format!(
+        "SELECT {columns} FROM children_v1 c
+         WHERE c.id = ?1 AND c.started_at IS NOT NULL AND c.state <> 'not-started'
+           AND c.number IS NOT NULL AND c.project IS NOT NULL"
+    )
+}
+
+/// The ended Children no leftover event closed, newest ended first, ties by identity: the writer
+/// files UTC RFC 3339 times, which sort as text. Their end is the row's own `ended_at`, so
+/// `children_ended` is in this order, no sort is needed and a reader that stops early reads no
+/// further.
+fn history_sql() -> String {
+    let (columns, ended) = (reconciled_columns(), ended_child());
+    format!(
+        "SELECT {columns} FROM children_v1 c
+         WHERE {ended} AND coalesce(c.ended_by, '') <> 'leftover'
+         ORDER BY c.ended_at DESC, c.id ASC"
+    )
+}
+
+/// The ended Children a leftover event closed, in the order of `history_sql` by their reconciled
+/// end, which can come well after the row's `ended_at` (a first ask to stop closes the row).
+/// Read whole, by `children_leftover`, as there are few (`state || ''` keeps the planner off
+/// `children_ended`, whose rows are every ended Child); `history` merges the two.
+fn history_leftovers_sql() -> String {
+    let (columns, end) = (reconciled_columns(), reconciled_end());
+    format!(
+        "SELECT {columns} FROM children_v1 c
+         WHERE c.ended_by = 'leftover' AND c.state || '' = 'ended'
+           AND c.started_at IS NOT NULL AND c.ended_at IS NOT NULL
+           AND c.number IS NOT NULL AND c.project IS NOT NULL
+           AND ({GONE_AT} IS NOT NULL OR NOT {ASKED})
+         ORDER BY {end} DESC, c.id ASC"
+    )
+}
+
+/// Whether `a` comes before `b` in History: ended later, or at the same time with the lesser id.
+/// Both rows have an `ended_at` (both queries require it), so `None` never sorts a row away.
+fn precedes(a: &Child, b: &Child) -> bool {
+    (&b.ended_at, &a.id) < (&a.ended_at, &b.id)
+}
+
+/// The Project of every ended Child, found by stepping from one Project to the next in
+/// `children_project_number`, not by reading every Child.
+fn projects_sql() -> String {
+    let ended = ended_child();
+    format!(
+        "WITH RECURSIVE p(project) AS (
+             SELECT (SELECT c.project FROM children_v1 c
+                     WHERE c.project IS NOT NULL AND {ended} ORDER BY c.project LIMIT 1)
+             UNION ALL
+             SELECT (SELECT c.project FROM children_v1 c
+                     WHERE c.project > p.project AND {ended} ORDER BY c.project LIMIT 1)
+             FROM p WHERE p.project IS NOT NULL
+         )
+         SELECT project FROM p WHERE project IS NOT NULL"
+    )
+}
+
+const CHILD_LOG_SQL: &str = "SELECT max(at) FROM events_v1
+                             WHERE child_id = ?1 AND json_extract(event, '$.childLog') = ?2";
+
 fn unreadable(error: rusqlite::Error) -> Unavailable {
     Unavailable::Unreadable(error.to_string())
 }
@@ -230,10 +299,9 @@ impl ReadModel {
 
     /// The Child whose identity is `id`; none when `id` names no row, or a row that never started.
     pub(crate) fn child(&self, id: &str) -> Result<Option<Child>, Unavailable> {
-        let sql = format!("{RECONCILED} SELECT {COLUMNS} FROM reconciled WHERE id = ?1");
         let child = self
             .db
-            .query_row(&sql, [id], child_of)
+            .query_row(&child_sql(), [id], child_of)
             .optional()
             .map_err(unreadable)?;
         let Some(mut child) = child else {
@@ -249,12 +317,7 @@ impl ReadModel {
         let named = match (&child.id, &child.child_log) {
             (Some(id), Some(log)) => self
                 .db
-                .query_row(
-                    "SELECT max(at) FROM events_v1
-                     WHERE child_id = ?1 AND json_extract(event, '$.childLog') = ?2",
-                    [id, log],
-                    |row| row.get(0),
-                )
+                .query_row(CHILD_LOG_SQL, [id, log], |row| row.get(0))
                 .map_err(unreadable)?,
             _ => None,
         };
@@ -266,8 +329,7 @@ impl ReadModel {
     /// The Children that have ended and `keep` keeps, newest ended first, at most
     /// `HISTORY_LIMIT`; and the Projects of every ended Child, sorted, before `keep` narrowed
     /// them. Children that ended at the same moment keep start order (the identity is a UUIDv7,
-    /// so it sorts by start), and one whose `ended_at` is not a timestamp comes after every one
-    /// that is, so it cannot split a day's group.
+    /// so it sorts by start).
     ///
     /// `keep` runs here rather than in the query because the failed tone is a rule of the page,
     /// and the limit counts the Children kept. Rows are read only as far as that takes. Only the
@@ -277,19 +339,40 @@ impl ReadModel {
         keep: impl Fn(&Child) -> bool,
         open: Option<&str>,
     ) -> Result<History, Unavailable> {
-        let sql = format!(
-            "{RECONCILED} SELECT {COLUMNS} FROM reconciled
-             WHERE state = 'ended' AND ended_at IS NOT NULL
-             ORDER BY CASE WHEN strftime('%s', ended_at) IS NOT NULL THEN ended_at END DESC,
-                      id ASC"
-        );
-        let mut statement = self.db.prepare(&sql).map_err(unreadable)?;
+        let mut leftovers = {
+            let mut statement = self
+                .db
+                .prepare(&history_leftovers_sql())
+                .map_err(unreadable)?;
+            statement
+                .query_map([], child_of)
+                .map_err(unreadable)?
+                .collect::<Result<std::collections::VecDeque<_>, _>>()
+                .map_err(unreadable)?
+        };
+        let mut statement = self.db.prepare(&history_sql()).map_err(unreadable)?;
         let mut rows = statement.query([]).map_err(unreadable)?;
+        let mut ahead = None;
         let mut children = Vec::new();
-        while children.len() < HISTORY_LIMIT
-            && let Some(row) = rows.next().map_err(unreadable)?
-        {
-            let mut child = child_of(row).map_err(unreadable)?;
+        while children.len() < HISTORY_LIMIT {
+            if ahead.is_none() {
+                ahead = match rows.next().map_err(unreadable)? {
+                    Some(row) => Some(child_of(row).map_err(unreadable)?),
+                    None => None,
+                };
+            }
+            let from_leftovers = match (&ahead, leftovers.front()) {
+                (None, None) => break,
+                (Some(_), None) => false,
+                (None, Some(_)) => true,
+                (Some(plain), Some(left)) => precedes(left, plain),
+            };
+            let picked = if from_leftovers {
+                leftovers.pop_front()
+            } else {
+                ahead.take()
+            };
+            let Some(mut child) = picked else { break };
             if !keep(&child) {
                 continue;
             }
@@ -300,18 +383,16 @@ impl ReadModel {
             };
             children.push(child);
         }
-        let sql = format!(
-            "{RECONCILED} SELECT DISTINCT project FROM reconciled
-             WHERE state = 'ended' AND ended_at IS NOT NULL ORDER BY project"
-        );
-        let mut statement = self.db.prepare(&sql).map_err(unreadable)?;
+        let mut statement = self.db.prepare(&projects_sql()).map_err(unreadable)?;
         let projects = statement
-            .query_map([], |row| row.get::<_, Option<String>>(0))
+            .query_map([], |row| row.get::<_, String>(0))
             .map_err(unreadable)?
-            .map(|project| project.map(Option::unwrap_or_default))
-            .collect::<Result<_, _>>()
+            .collect::<Result<std::collections::BTreeSet<String>, _>>()
             .map_err(unreadable)?;
-        Ok(History { children, projects })
+        Ok(History {
+            children,
+            projects: projects.into_iter().collect(),
+        })
     }
 
     /// The identity of the running Child of `project` that is `number`, in `slot`: the newest
@@ -382,6 +463,64 @@ mod tests {
         )
     }
 
+    /// The plan lines of `sql`, run with `parameters` bound.
+    fn plan(model: &ReadModel, sql: &str, parameters: usize) -> Vec<String> {
+        let mut statement = model
+            .db
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let bound = vec![String::new(); parameters];
+        statement
+            .query_map(rusqlite::params_from_iter(bound), |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_request_reads_by_index_whatever_the_length_of_the_history() {
+        let model = model_of("plan", &[]);
+        for (sql, parameters) in [
+            (child_sql(), 1),
+            (history_sql(), 0),
+            (history_leftovers_sql(), 0),
+            (projects_sql(), 0),
+            (CHILD_LOG_SQL.to_string(), 2),
+        ] {
+            let lines = plan(&model, &sql, parameters);
+            // The one scan is the walk of the few rows a leftover event closed, by
+            // `children_leftover`; `p` is the Projects query's own stepping.
+            for line in &lines {
+                let scan = line.starts_with("SCAN ")
+                    && !(sql == history_leftovers_sql() && line.contains("children_leftover"))
+                    && !line.starts_with("SCAN p")
+                    && !line.starts_with("SCAN CONSTANT ROW");
+                assert!(
+                    !scan && !line.starts_with("MATERIALIZE"),
+                    "{line}\n{lines:#?}"
+                );
+            }
+        }
+        // The rows come off `children_ended` already in order, to be read only as far as the page
+        // needs; a sort beneath a subquery is of one Child's events.
+        let history = plan(&model, &history_sql(), 0);
+        let rows = history
+            .iter()
+            .take_while(|line| !line.starts_with("CORRELATED"));
+        let rows: Vec<_> = rows.collect();
+        assert_eq!(rows.len(), 1, "{history:#?}");
+        assert!(rows[0].contains("children_ended"), "{history:#?}");
+        // The leftover rows are read by their own index and sorted, however the end reconciles.
+        let leftovers = plan(&model, &history_leftovers_sql(), 0);
+        assert!(leftovers[0].contains("children_leftover"), "{leftovers:#?}");
+        assert!(
+            leftovers
+                .iter()
+                .all(|line| !line.contains("children_ended")),
+            "{leftovers:#?}"
+        );
+    }
+
     fn ids(history: &History) -> Vec<&str> {
         history
             .children
@@ -410,6 +549,45 @@ mod tests {
     }
 
     #[test]
+    fn history_orders_a_leftover_child_by_its_reconciled_end() {
+        let model = model_of(
+            "order-leftover",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                started("2026-06-01T10:00:01Z", "b", 1),
+                leftover(
+                    "2026-06-01T11:00:00Z",
+                    "leftover-child-asked-to-stop",
+                    "a",
+                    1,
+                ),
+                ended("2026-06-01T11:30:00Z", "b", 1, ""),
+                leftover("2026-06-01T12:00:00Z", "leftover-child-gone", "a", 1),
+            ],
+        );
+        let history = model.history(|_| true, None).ok().unwrap();
+        assert_eq!(ids(&history), ["id-a-1", "id-b-1"]);
+    }
+
+    #[test]
+    fn history_skips_an_ended_child_with_no_number_or_no_project() {
+        let model = model_of(
+            "skip-unnamed",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                ended("2026-06-01T10:01:00Z", "a", 1, ""),
+                r#"{"at":"2026-06-01T10:02:00Z","event":"child-started","project":"a","childId":"no-number","kind":"work"}"#.to_string(),
+                r#"{"at":"2026-06-01T10:03:00Z","event":"child-ended","project":"a","childId":"no-number","outcome":"complete"}"#.to_string(),
+                r#"{"at":"2026-06-01T10:04:00Z","event":"child-started","child":2,"childId":"no-project","kind":"work"}"#.to_string(),
+                r#"{"at":"2026-06-01T10:05:00Z","event":"child-ended","child":2,"childId":"no-project","outcome":"complete"}"#.to_string(),
+            ],
+        );
+        let history = model.history(|_| true, None).ok().unwrap();
+        assert_eq!(ids(&history), ["id-a-1"]);
+        assert_eq!(history.projects, ["a"]);
+    }
+
+    #[test]
     fn history_keeps_to_what_is_kept_and_caps_the_kept() {
         let mut lines = Vec::new();
         for n in 0..=HISTORY_LIMIT as u64 {
@@ -428,23 +606,6 @@ mod tests {
             .unwrap();
         assert_eq!(odd.children.len(), 100);
         assert_eq!(history.projects, odd.projects);
-    }
-
-    #[test]
-    fn history_puts_an_ended_at_that_is_not_a_timestamp_after_every_one_that_is() {
-        let model = model_of(
-            "unparseable",
-            &[
-                started("2026-06-01T10:00:00Z", "a", 1),
-                ended("2026-06-01T10:01:00Z", "a", 1, ""),
-                started("2026-06-01T10:02:00Z", "b", 1),
-                ended("yesterday-ish", "b", 1, ""),
-                started("2026-06-01T10:04:00Z", "c", 1),
-                ended("2026-06-01T10:05:00Z", "c", 1, ""),
-            ],
-        );
-        let history = model.history(|_| true, None).ok().unwrap();
-        assert_eq!(ids(&history), ["id-c-1", "id-a-1", "id-b-1"]);
     }
 
     #[test]
