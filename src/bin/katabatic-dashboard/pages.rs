@@ -74,7 +74,11 @@ pub fn route(
             )
         }
         _ => child_page(state_root, &query, path)
-            .or_else(|| logs::serve(state_root, path, range, readable))
+            .or_else(|| {
+                logs::serve(state_root, path, range, readable)
+                    .ok()
+                    .flatten()
+            })
             .unwrap_or_else(|| {
                 Response::html(
                     404,

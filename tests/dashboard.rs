@@ -2945,8 +2945,8 @@ fn a_pull_request_that_is_not_http_is_not_a_link() {
     );
 }
 
-/// A State root whose events name a Child log and a Pass log that exist, next to a file they do
-/// not name. Returns the root and the three paths.
+/// A State root whose database names a Child log and a Pass log that exist, next to a file it
+/// does not name, with the Events files removed. Returns the root and the three paths.
 fn root_with_logs() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let root = scratch("logs");
     let dir = root.join("projects/demo");
@@ -2977,11 +2977,13 @@ fn root_with_logs() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
             ),
         ],
     );
+    // The database alone names the logs: a Dashboard that read an Events file would find none.
+    fs::remove_dir_all(root.join("events")).unwrap();
     (root, child_log, pass_log, secret)
 }
 
 #[test]
-fn a_child_log_an_event_names_is_served_as_plain_text() {
+fn a_child_log_the_database_names_is_served_as_plain_text() {
     let (root, child_log, _, _) = root_with_logs();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(&format!("/log{}", child_log.display()));
@@ -3430,7 +3432,7 @@ fn a_head_request_with_a_range_answers_the_headers_without_the_body() {
 }
 
 #[test]
-fn a_pass_log_an_event_names_is_served() {
+fn a_pass_log_the_database_names_is_served() {
     let (root, _, pass_log, _) = root_with_logs();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(&format!("/log{}", pass_log.display()));
@@ -3439,7 +3441,7 @@ fn a_pass_log_an_event_names_is_served() {
 }
 
 #[test]
-fn a_file_no_event_names_is_refused() {
+fn a_file_the_database_does_not_name_is_refused() {
     let (root, child_log, _, secret) = root_with_logs();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(&format!("/log{}", secret.display()));
@@ -3450,6 +3452,104 @@ fn a_file_no_event_names_is_refused() {
         let response = dashboard.get(prefix);
         assert!(response.starts_with("HTTP/1.1 404"), "{prefix}: {response}");
     }
+}
+
+#[test]
+fn a_malformed_event_row_does_not_stop_the_named_logs_being_served() {
+    let (root, child_log, _, _) = root_with_logs();
+    let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+    db.execute(
+        "INSERT INTO events (id, at, kind, event) \
+         VALUES ('broken', '2026-01-02T04:00:00Z', 'x', 'not json')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/log{}", child_log.display()));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(body_of(&response), "child log text\n");
+}
+
+/// A State root whose database names a Box build's output and a sweep's kept output, with the
+/// Events files removed. Returns the root and the two files.
+fn root_with_event_outputs() -> (PathBuf, PathBuf, PathBuf) {
+    let root = scratch("logs-outputs");
+    let (build, sweep) = (root.join("build-output.log"), root.join("sweep-output.log"));
+    fs::write(&build, "build output\n").unwrap();
+    fs::write(&sweep, "sweep output\n").unwrap();
+    seed_events(
+        &root,
+        &[
+            (
+                "2026-01-02T03:00:00Z",
+                Event::BoxBuilt {
+                    project: "demo".into(),
+                    result: "failed".into(),
+                    output: build.to_str().unwrap().into(),
+                    seconds: 3,
+                },
+            ),
+            (
+                "2026-01-02T03:01:00Z",
+                Event::SweepFailed {
+                    project: "demo".into(),
+                    output: Some(sweep.to_str().unwrap().into()),
+                },
+            ),
+        ],
+    );
+    fs::remove_dir_all(root.join("events")).unwrap();
+    (root, build, sweep)
+}
+
+#[test]
+fn an_event_output_the_database_names_is_served_with_byte_ranges() {
+    let (root, build, sweep) = root_with_event_outputs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for (file, text) in [(&build, "build output\n"), (&sweep, "sweep output\n")] {
+        let response = dashboard.get(&format!("/log{}", file.display()));
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert_eq!(body_of(&response), text);
+        let response = dashboard.request(&format!(
+            "GET /log{} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=-7\r\nConnection: close\r\n\r\n",
+            file.display()
+        ));
+        assert!(response.starts_with("HTTP/1.1 206"), "{response}");
+        assert_eq!(body_of(&response), &text[text.len() - 7..]);
+    }
+}
+
+#[test]
+fn a_named_log_that_log_removal_deleted_is_pruned_with_only_the_database() {
+    let root = scratch("pruned-by-database");
+    let log = root.join("katabatic-child-1-0.log");
+    fs::write(&log, "child log text\n").unwrap();
+    seed_events(
+        &root,
+        &[(
+            "2000-01-01T00:00:00Z",
+            child_started_with_log("demo", 1, log.to_str().unwrap()),
+        )],
+    );
+    fs::remove_dir_all(root.join("events")).unwrap();
+    fs::remove_file(&log).unwrap();
+    fs::write(
+        root.join("status.json"),
+        status_with_removal(r#"{"days":1}"#),
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = dashboard.get(&format!("/child/{}?tab=0", child_id_of(1)));
+    let body = body_of(&page);
+    assert!(
+        body.contains("<p><span class=\"pruned\">pruned</span></p>"),
+        "{body}"
+    );
+    let href = format!("/log{}", log.display());
+    assert!(!body.contains(&format!("href=\"{href}\"")), "{body}");
+    let response = dashboard.get(&href);
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
 }
 
 #[test]
