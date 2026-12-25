@@ -162,6 +162,18 @@ pub struct Project {
     /// `None` when the Project has no Cap or is disabled.
     #[serde(default)]
     pub cap: Option<u64>,
+    /// `None` when the Project is disabled, so no Tracker is known.
+    #[serde(default)]
+    pub tracker: Option<Tracker>,
+}
+
+/// Where a Project's issues live; `scope` is as the Tracker names it (`owner/repo` on GitHub).
+#[derive(Deserialize)]
+pub struct Tracker {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub scope: String,
 }
 
 #[derive(Deserialize)]
@@ -247,5 +259,22 @@ mod tests {
         assert_eq!((both.weight, both.cap), (Some(2), Some(3)));
         let neither: Project = serde_json::from_str(r#"{"name":"a"}"#).unwrap();
         assert_eq!((neither.weight, neither.cap), (None, None));
+    }
+
+    #[test]
+    fn a_projects_tracker_decodes_and_defaults_to_absent() {
+        let github: Project = serde_json::from_str(
+            r#"{"name":"a","tracker":{"name":"github","scope":"owner/repo"}}"#,
+        )
+        .unwrap();
+        let tracker = github.tracker.unwrap();
+        assert_eq!(
+            (tracker.name.as_str(), tracker.scope.as_str()),
+            ("github", "owner/repo")
+        );
+        let disabled: Project = serde_json::from_str(r#"{"name":"a","tracker":null}"#).unwrap();
+        assert!(disabled.tracker.is_none());
+        let missing: Project = serde_json::from_str(r#"{"name":"a"}"#).unwrap();
+        assert!(missing.tracker.is_none());
     }
 }

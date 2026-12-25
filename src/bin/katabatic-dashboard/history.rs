@@ -9,6 +9,7 @@ use crate::events;
 use crate::ledger;
 use crate::pages::escape;
 use crate::query::{Offset, Query, local};
+use crate::status::{Project, Tracker};
 
 pub(crate) const DAY: u64 = 86_400;
 pub(crate) const WEEKDAYS: [&str; 7] = [
@@ -47,6 +48,7 @@ pub fn render(
     now: SystemTime,
     offset: Option<Offset>,
     removal_days: Option<u64>,
+    projects: &[Project],
 ) -> String {
     let today = day_number(now, offset);
     let longest = history.children.iter().filter_map(duration).max();
@@ -93,6 +95,7 @@ pub fn render(
             offset,
             query,
             removal_days,
+            ledger::tracker_of(projects, &child.project),
         ));
     }
     if current.is_some() {
@@ -147,26 +150,46 @@ fn row(
     offset: Option<Offset>,
     query: &Query,
     removal_days: Option<u64>,
+    tracker: Option<&Tracker>,
 ) -> String {
     let project = escape(&child.project);
     let slot = ledger::palette_slot(&child.project);
-    let issue = child
-        .issue
-        .as_deref()
-        .map_or_else(|| "no claim".into(), |issue| format!("#{}", escape(issue)));
-    let work = match child.kind.as_deref() {
-        Some(kind) => format!("{issue} {}", escape(kind)),
-        None => issue,
-    };
     let href = if is_open {
         Some(ledger::close_href(query))
     } else {
         ledger::open_href(child, query)
     };
-    // The anchor's `::after` is stretched over the row, so the PR link cannot nest inside it.
-    let work = match href {
-        Some(href) => format!("<a data-open href=\"{href}\">{work}</a>"),
-        None => format!("<span>{work}</span>"),
+    let issue_href = child
+        .issue
+        .as_deref()
+        .and_then(|issue| ledger::issue_href(tracker, issue));
+    let issue = child.issue.as_deref().map_or_else(
+        || "no claim".into(),
+        |issue| ledger::issue_html(tracker, issue),
+    );
+    let kind = child.kind.as_deref().map(escape);
+    // The anchor's `::after` is stretched over the row, so the PR link cannot nest inside it,
+    // nor can the issue link: that one sits beside the anchor, which then holds only the kind.
+    let work = match (href, issue_href) {
+        (Some(href), Some(_)) => format!(
+            "<span data-work>{issue} <a data-open href=\"{href}\" aria-label=\"{}\">{}</a></span>",
+            if is_open {
+                "Close Child log"
+            } else {
+                "Open Child log"
+            },
+            kind.unwrap_or_default()
+        ),
+        (href, _) => {
+            let work = match kind {
+                Some(kind) => format!("{issue} {kind}"),
+                None => issue,
+            };
+            match href {
+                Some(href) => format!("<a data-open href=\"{href}\">{work}</a>"),
+                None => format!("<span>{work}</span>"),
+            }
+        }
     };
     let web_pr = child
         .pr_url
@@ -440,6 +463,7 @@ mod tests {
             now,
             offset,
             None,
+            &[],
         )
     }
 
@@ -647,6 +671,43 @@ mod tests {
         ] {
             assert!(page.contains(part), "{part} missing from {page}");
         }
+    }
+
+    #[test]
+    fn a_github_issue_links_beside_the_open_link_and_another_trackers_does_not() {
+        let child = || events::Child {
+            id: Some("01945f2c-0000-7000-8000-0000000000c1".into()),
+            issue: Some("12".into()),
+            kind: Some("work".into()),
+            ..run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z")
+        };
+        let projects = |tracker: &str| -> Vec<Project> {
+            vec![
+                serde_json::from_str(&format!(r#"{{"name":"alpha","tracker":{tracker}}}"#))
+                    .unwrap(),
+            ]
+        };
+        let page = |projects: &[Project]| {
+            render(
+                &history(vec![child()]),
+                &Filter::default(),
+                &Query::parse(""),
+                at("2026-12-23T12:00:00Z"),
+                None,
+                None,
+                projects,
+            )
+        };
+        let github = page(&projects(r#"{"name":"github","scope":"owner/repo"}"#));
+        assert!(
+            github.contains(
+                "<span data-work><a href=\"https://github.com/owner/repo/issues/12\" rel=\"noreferrer\">#12</a> <a data-open href=\"/?open=01945f2c-0000-7000-8000-0000000000c1\" aria-label=\"Open Child log\">work</a></span>"
+            ),
+            "{github}"
+        );
+        let gitlab = page(&projects(r#"{"name":"gitlab","scope":"owner/repo"}"#));
+        assert!(gitlab.contains(">#12 work</a>"), "{gitlab}");
+        assert!(!gitlab.contains("/issues/"), "{gitlab}");
     }
 
     #[test]

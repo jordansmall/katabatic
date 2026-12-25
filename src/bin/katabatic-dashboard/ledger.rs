@@ -10,7 +10,7 @@ use crate::pages::{compact_duration, escape};
 use crate::query::{Offset, Query, local};
 use crate::read_model::{ReadModel, Unavailable};
 use crate::readable;
-use crate::status::{Child, Project, Slot, Status};
+use crate::status::{Child, Project, Slot, Status, Tracker};
 use katabatic::events::parse_rfc3339;
 
 /// `usage` is the already rendered Last 24 hours section.
@@ -155,9 +155,11 @@ fn card(
 ) -> String {
     let project = slot.project.as_deref().unwrap_or("");
     let (issue, kind) = held(status, slot);
+    let tracker = tracker_of(&status.projects, project);
+    let linked_issue = issue.is_some_and(|issue| issue_href(tracker, issue).is_some());
     let issue = issue.map_or_else(
         || "claiming".to_string(),
-        |issue| format!("#{}", escape(issue)),
+        |issue| issue_html(tracker, issue),
     );
     let kind = kind.map_or_else(String::new, |kind| format!(" <em>{}</em>", escape(kind)));
     let waiting = live_child(status, slot)
@@ -208,10 +210,22 @@ fn card(
         Some(_) => Some(close_href(query)),
         None => matched.and_then(|child| open_href(child, query)),
     };
+    let card = match card_link {
+        // An anchor cannot nest in the card's own link, so that link is stretched over the card
+        // from beside the line, leaving the issue link above it.
+        Some(href) if linked_issue => format!(
+            "<div class=\"card\">{inner}<a class=\"card-open\" href=\"{href}\" aria-label=\"{}\"></a></div>",
+            if open.is_some() {
+                "Close Child log"
+            } else {
+                "Open Child log"
+            }
+        ),
+        href => link_to(inner, href),
+    };
     format!(
-        "<li data-colour=\"{}\">{}{logs}</li>\n",
-        palette_slot(project),
-        link_to(inner, card_link)
+        "<li data-colour=\"{}\">{card}{logs}</li>\n",
+        palette_slot(project)
     )
 }
 
@@ -370,6 +384,43 @@ fn linked(text: String, matched: Option<&events::Child>, query: &Query) -> Strin
 fn link_to(text: String, href: Option<String>) -> String {
     match href {
         Some(href) => format!("<a href=\"{href}\">{text}</a>"),
+        None => text,
+    }
+}
+
+/// The Tracker of the Project named `project`, when the status file gives it one.
+pub(crate) fn tracker_of<'a>(projects: &'a [Project], project: &str) -> Option<&'a Tracker> {
+    projects
+        .iter()
+        .find(|candidate| candidate.name == project)?
+        .tracker
+        .as_ref()
+}
+
+/// The escaped page of `issue` on its Tracker, for the Trackers that have one to link to. Both
+/// the scope and the issue come from files Katabatic does not control, so the link is built
+/// only from a plain `owner/repo` and digits.
+pub(crate) fn issue_href(tracker: Option<&Tracker>, issue: &str) -> Option<String> {
+    let tracker = tracker.filter(|tracker| tracker.name == "github")?;
+    let (owner, repo) = tracker.scope.split_once('/')?;
+    let plain = |segment: &str| events::is_plain(segment) && !matches!(segment, "." | "..");
+    if !plain(owner)
+        || !plain(repo)
+        || issue.is_empty()
+        || !issue.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(escape(&format!(
+        "https://github.com/{owner}/{repo}/issues/{issue}"
+    )))
+}
+
+/// `issue` as `#number`, linked to its page when `issue_href` names one.
+pub(crate) fn issue_html(tracker: Option<&Tracker>, issue: &str) -> String {
+    let text = format!("#{}", escape(issue));
+    match issue_href(tracker, issue) {
+        Some(href) => format!("<a href=\"{href}\" rel=\"noreferrer\">{text}</a>"),
         None => text,
     }
 }
@@ -594,7 +645,60 @@ pub(crate) fn open_logs(
 
 #[cfg(test)]
 mod tests {
-    use super::palette_slot;
+    use super::{Tracker, escape, issue_html, palette_slot};
+
+    fn tracker(name: &str, scope: &str) -> Tracker {
+        Tracker {
+            name: name.into(),
+            scope: scope.into(),
+        }
+    }
+
+    #[test]
+    fn a_github_issue_links_to_its_page() {
+        assert_eq!(
+            issue_html(Some(&tracker("github", "owner/repo")), "42"),
+            "<a href=\"https://github.com/owner/repo/issues/42\" rel=\"noreferrer\">#42</a>"
+        );
+    }
+
+    #[test]
+    fn any_other_or_unknown_tracker_leaves_the_number_plain() {
+        for name in ["jira", "gitlab", "GitHub", ""] {
+            assert_eq!(issue_html(Some(&tracker(name, "owner/repo")), "42"), "#42");
+        }
+        assert_eq!(issue_html(None, "42"), "#42");
+    }
+
+    #[test]
+    fn an_unsafe_scope_or_issue_leaves_the_number_plain_and_escaped() {
+        for scope in [
+            "",
+            "owner",
+            "owner/",
+            "/repo",
+            "owner/repo/extra",
+            "../repo",
+            "owner/..",
+            "own er/repo",
+            "owner/re\"po",
+            "owner/repo?x=1",
+            "own<er>/repo",
+        ] {
+            assert_eq!(
+                issue_html(Some(&tracker("github", scope)), "42"),
+                "#42",
+                "{scope}"
+            );
+        }
+        let github = tracker("github", "owner/repo");
+        for issue in ["", "4x", "-1", "4 2", "../42", "<b>"] {
+            let html = issue_html(Some(&github), issue);
+            assert_eq!(html, format!("#{}", escape(issue)), "{issue}");
+            assert!(!html.contains("<a "), "{issue}");
+        }
+        assert_eq!(issue_html(Some(&github), "<b>"), "#&lt;b&gt;");
+    }
 
     /// Pinned: the position is the colour a Project has had, so changing it recolours everyone.
     /// The names together cover every slot, so a changed modulus or palette size shows up here.
