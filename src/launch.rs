@@ -305,7 +305,7 @@ fn start_with(
         BTreeMap::new()
     };
     let env = launcher_env(host, project, &run, credentials, path_tail)?;
-    let (state_dir, directory) = ensure_state_dir(host, &project.name)?;
+    let (state_dir, directory) = ensure_state_dir(&host.state_root, &project.name)?;
     let _ = reports.send(Report::StateDirectory {
         project: project.name.clone(),
         directory,
@@ -721,8 +721,8 @@ pub fn state_dir(host: &Host, name: &str) -> PathBuf {
 /// already exists is left alone, stamp or not: an unstamped existing directory
 /// is how lost history stays distinguishable from a fresh start. Returns the
 /// directory and what was found or done.
-fn ensure_state_dir(host: &Host, name: &str) -> io::Result<(PathBuf, StateDirectory)> {
-    let dir = state_dir(host, name);
+pub fn ensure_state_dir(state_root: &Path, name: &str) -> io::Result<(PathBuf, StateDirectory)> {
+    let dir = state_root.join("projects").join(name);
     fs::create_dir_all(dir.parent().expect("a state directory has a parent"))?;
     let found = match fs::create_dir(&dir) {
         Ok(()) => {
