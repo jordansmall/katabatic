@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::mpsc::Sender;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::launch::{self, Host, Project, Report, Run};
 use crate::schedule::StateDirectory;
@@ -23,6 +23,8 @@ pub struct BoxBuilt {
     pub project: String,
     pub output: PathBuf,
     pub result: Outcome,
+    /// How long the build ran.
+    pub elapsed: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +52,7 @@ pub fn build(
     reports: Sender<BoxBuilt>,
     directories: Sender<(String, StateDirectory)>,
 ) -> io::Result<()> {
+    let began = Instant::now();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -85,7 +88,7 @@ pub fn build(
                 let _ = directories.send((project, directory));
                 continue;
             }
-            if let Some(built) = built_for(report, &path) {
+            if let Some(built) = built_for(report, &path, began.elapsed()) {
                 let _ = reports.send(built);
                 return;
             }
@@ -95,7 +98,7 @@ pub fn build(
 }
 
 /// `None` for a report that is not the build's answer.
-fn built_for(report: Report, path: &Path) -> Option<BoxBuilt> {
+fn built_for(report: Report, path: &Path, elapsed: Duration) -> Option<BoxBuilt> {
     let (project, result) = match report {
         Report::Exited {
             project,
@@ -125,5 +128,6 @@ fn built_for(report: Report, path: &Path) -> Option<BoxBuilt> {
         project,
         output: path.to_path_buf(),
         result,
+        elapsed,
     })
 }

@@ -357,6 +357,7 @@ impl Edge {
                 project,
                 result: BoxResult::Passed,
                 output: String::new(),
+                seconds: 0,
                 at: self.now,
             }),
             Action::SetTimer { timer, at } => {

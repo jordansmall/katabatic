@@ -318,6 +318,7 @@ pub enum Event {
         /// `passed`, `failed` or `timed-out`.
         result: String,
         output: String,
+        seconds: u64,
     },
     ForeignClaimsChanged {
         project: String,
