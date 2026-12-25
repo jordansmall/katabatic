@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::identity;
 use crate::removal::{self, Removal};
 
 /// The Events file's own format marker, carried on every line.
@@ -541,6 +542,7 @@ pub struct BlockedIssue {
 #[derive(Serialize)]
 struct Line<'a> {
     schema: u64,
+    id: &'a str,
     at: String,
     #[serde(flatten)]
     event: &'a Event,
@@ -588,9 +590,15 @@ impl<W: Write> Writer<W> {
         self
     }
 
-    /// Writes `event` as of `at`: the line goes to the file named for `at`'s UTC date first, then
-    /// to the sink; both are flushed.
+    /// Writes `event` as of `at` under a new identity: the line goes to the file named for `at`'s
+    /// UTC date first, then to the sink; both are flushed.
     pub fn write(&mut self, at: SystemTime, event: &Event) -> Result<(), WriteError> {
+        let id = identity::v7(at).map_err(WriteError::Unwritable)?;
+        self.write_as(&id, at, event)
+    }
+
+    /// Writes `event` under the given identity, so a repeat of the same event is the same event.
+    pub fn write_as(&mut self, id: &str, at: SystemTime, event: &Event) -> Result<(), WriteError> {
         let (Some(stamp), Some(date)) = (rfc3339(at), date(at)) else {
             return Err(WriteError::Unwritable(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -599,6 +607,7 @@ impl<W: Write> Writer<W> {
         };
         let mut line = serde_json::to_vec(&Line {
             schema: SCHEMA,
+            id,
             at: stamp,
             event,
         })
