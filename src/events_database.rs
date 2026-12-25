@@ -181,7 +181,8 @@ pub fn insert(tx: &Transaction, id: &str, line: &str) -> rusqlite::Result<()> {
 }
 
 /// Applies one event to its Child's row, creating the row if this is the first event seen of it.
-/// An event with no `childId` (an older line) touches no row.
+/// An event with no `childId` (an older line) touches no row; `recover-outcome`, which never has
+/// one, is the exception.
 fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Result<()> {
     let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
     let number = |key: &str| {
@@ -190,6 +191,18 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
             .and_then(serde_json::Value::as_u64)
             .and_then(|n| i64::try_from(n).ok())
     };
+    if text("event") == Some("recover-outcome") {
+        // Names no Child; it follows the recover Child's own `child-ended`, so the latest
+        // ended row for that issue is that Child.
+        tx.execute(
+            "UPDATE children SET recover = ?1
+             WHERE id = (SELECT id FROM children
+                         WHERE project = ?2 AND issue = ?3 AND state = 'ended'
+                         ORDER BY ended_at DESC, id DESC LIMIT 1)",
+            params![text("outcome"), text("project"), text("issue")],
+        )?;
+        return Ok(());
+    }
     let Some(child_id) = text("childId") else {
         return Ok(());
     };
@@ -248,6 +261,7 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                          ?13, ?14, ?15, ?16, ?17, ?18)
                  ON CONFLICT(id) DO UPDATE SET
                     state = 'ended', ended_at = excluded.ended_at, ended_by = excluded.ended_by,
+                    not_started_why = NULL, not_started_error = NULL,
                     issue = COALESCE(excluded.issue, issue),
                     exit = excluded.exit, code = excluded.code, signal = excluded.signal,
                     reason = excluded.reason, time_limit_seconds = excluded.time_limit_seconds,
@@ -276,6 +290,60 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                     text("recover"),
                     text("prUrl"),
                     text("childLog"),
+                ],
+            )?;
+        }
+        Some("child-not-started") => {
+            tx.execute(
+                "INSERT INTO children (id, number, project, kind, slot, state, not_started_why,
+                                       not_started_error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'not-started', ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                    number = excluded.number, project = excluded.project,
+                    kind = excluded.kind, slot = excluded.slot, state = 'not-started',
+                    not_started_why = excluded.not_started_why,
+                    not_started_error = excluded.not_started_error",
+                params![
+                    child_id,
+                    number("child"),
+                    text("project"),
+                    text("kind"),
+                    number("slot"),
+                    text("why"),
+                    text("error"),
+                ],
+            )?;
+        }
+        Some("box-started") => {
+            // The ended event repeats every pass log, so only this event appends them.
+            tx.execute(
+                "INSERT INTO children (id, number, project, slot, state, issue, pass_logs)
+                 VALUES (?1, ?2, ?3, ?4, 'running', ?5,
+                         CASE WHEN ?6 IS NULL THEN '[]' ELSE json_array(?6) END)
+                 ON CONFLICT(id) DO UPDATE SET
+                    pass_logs = CASE WHEN ?6 IS NULL THEN pass_logs
+                                     ELSE json_insert(pass_logs, '$[#]', ?6) END",
+                params![
+                    child_id,
+                    number("child"),
+                    text("project"),
+                    number("slot"),
+                    text("issue"),
+                    text("passLog"),
+                ],
+            )?;
+        }
+        Some("waiting-out-a-limit") => {
+            tx.execute(
+                "INSERT INTO children (id, number, project, slot, state, issue, limit_waits)
+                 VALUES (?1, ?2, ?3, ?4, 'running', ?5, 1)
+                 ON CONFLICT(id) DO UPDATE SET limit_waits = limit_waits + 1",
+                params![
+                    child_id,
+                    number("child"),
+                    text("project"),
+                    number("slot"),
+                    text("issue"),
                 ],
             )?;
         }

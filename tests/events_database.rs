@@ -520,3 +520,298 @@ fn an_ended_child_with_no_start_is_a_row_from_the_ended_fields_alone() {
     assert_eq!(text("exit").as_deref(), Some("exited"));
     let _ = fs::remove_dir_all(&root);
 }
+
+fn not_started(why: &str, error: Option<&str>) -> Event {
+    Event::ChildNotStarted {
+        project: "alpha".into(),
+        slot: 2,
+        child: 8,
+        child_id: Some("child-n".into()),
+        kind: "work".into(),
+        why: why.into(),
+        error: error.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_child_that_never_started_is_a_not_started_row_with_why_and_error() {
+    let root = scratch("child-not-started");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as(
+            "e1",
+            at(),
+            &not_started("launch-failed", Some("no such file")),
+        )
+        .unwrap();
+
+    let text = |column| child::<Option<String>>(&root, "child-n", column);
+    assert_eq!(text("state").as_deref(), Some("not-started"));
+    assert_eq!(child::<i64>(&root, "child-n", "number"), 8);
+    assert_eq!(child::<i64>(&root, "child-n", "slot"), 2);
+    assert_eq!(text("project").as_deref(), Some("alpha"));
+    assert_eq!(text("kind").as_deref(), Some("work"));
+    assert_eq!(text("not_started_why").as_deref(), Some("launch-failed"));
+    assert_eq!(text("not_started_error").as_deref(), Some("no such file"));
+    assert_eq!(text("started_at"), None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_child_that_ends_after_not_starting_keeps_no_not_started_why_or_error() {
+    let root = scratch("child-not-started-then-ended");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as(
+            "e1",
+            at(),
+            &not_started("launch-failed", Some("no such file")),
+        )
+        .unwrap();
+    writer
+        .write_as("e2", after(1), &ended(Some("child-n")))
+        .unwrap();
+
+    let text = |column| child::<Option<String>>(&root, "child-n", column);
+    assert_eq!(text("state").as_deref(), Some("ended"));
+    assert_eq!(text("not_started_why"), None);
+    assert_eq!(text("not_started_error"), None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_held_child_has_no_not_started_error() {
+    let root = scratch("child-held");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &not_started("held", None))
+        .unwrap();
+
+    let text = |column| child::<Option<String>>(&root, "child-n", column);
+    assert_eq!(text("state").as_deref(), Some("not-started"));
+    assert_eq!(text("not_started_why").as_deref(), Some("held"));
+    assert_eq!(text("not_started_error"), None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn box_started(pass_log: Option<&str>) -> Event {
+    Event::BoxStarted {
+        project: "alpha".into(),
+        slot: 2,
+        child: 7,
+        child_id: Some("child-a".into()),
+        issue: "#12".into(),
+        phase: None,
+        pass_log: pass_log.map(str::to_owned),
+    }
+}
+
+#[test]
+fn pass_logs_lists_each_box_started_pass_log_in_order() {
+    let root = scratch("pass-logs");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e2", after(1), &box_started(Some("/log/7.1")))
+        .unwrap();
+    writer.write_as("e3", after(2), &box_started(None)).unwrap();
+    writer
+        .write_as("e4", after(3), &box_started(Some("/log/7.2")))
+        .unwrap();
+    writer
+        .write_as("e5", after(4), &box_started(Some("/log/7.3")))
+        .unwrap();
+
+    let logs: String = child(&root, "child-a", "pass_logs");
+    let logs: Vec<String> = serde_json::from_str(&logs).unwrap();
+    assert_eq!(logs, ["/log/7.1", "/log/7.2", "/log/7.3"]);
+    assert_eq!(child::<String>(&root, "child-a", "state"), "running");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_box_started_with_no_prior_row_creates_a_running_one() {
+    let root = scratch("box-started-alone");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &box_started(Some("/log/7.1")))
+        .unwrap();
+
+    assert_eq!(child::<String>(&root, "child-a", "state"), "running");
+    assert_eq!(
+        child::<String>(&root, "child-a", "pass_logs"),
+        r#"["/log/7.1"]"#
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn waiting(ended: bool) -> Event {
+    if ended {
+        Event::WaitingOutALimitEnded {
+            project: "alpha".into(),
+            slot: 2,
+            child: 7,
+            child_id: Some("child-a".into()),
+            issue: "#12".into(),
+            reset: Some("5pm".into()),
+        }
+    } else {
+        Event::WaitingOutALimit {
+            project: "alpha".into(),
+            slot: 2,
+            child: 7,
+            child_id: Some("child-a".into()),
+            issue: "#12".into(),
+            reset: Some("5pm".into()),
+        }
+    }
+}
+
+#[test]
+fn limit_waits_counts_each_wait_begun() {
+    let root = scratch("limit-waits");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer.write_as("e2", after(1), &waiting(false)).unwrap();
+    writer.write_as("e3", after(2), &waiting(true)).unwrap();
+    assert_eq!(child::<i64>(&root, "child-a", "limit_waits"), 1);
+    writer.write_as("e4", after(3), &waiting(false)).unwrap();
+
+    assert_eq!(child::<i64>(&root, "child-a", "limit_waits"), 2);
+    assert_eq!(child::<String>(&root, "child-a", "state"), "running");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_wait_with_no_prior_row_creates_a_running_row_with_one_wait() {
+    let root = scratch("limit-wait-alone");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer.write_as("e1", at(), &waiting(false)).unwrap();
+    writer.write_as("e2", after(1), &waiting(true)).unwrap();
+
+    assert_eq!(child::<String>(&root, "child-a", "state"), "running");
+    assert_eq!(child::<i64>(&root, "child-a", "limit_waits"), 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn recover_child_ended(child_id: &str, recover: Option<&str>) -> Event {
+    let Event::ChildEnded {
+        project,
+        slot,
+        issue,
+        exit,
+        child_log,
+        ..
+    } = ended(Some(child_id))
+    else {
+        unreachable!()
+    };
+    Event::ChildEnded {
+        project,
+        slot,
+        child: 9,
+        child_id: Some(child_id.into()),
+        issue,
+        exit,
+        code: Some(0),
+        signal: None,
+        reason: None,
+        time_limit_seconds: None,
+        outcome: None,
+        recover: recover.map(str::to_owned),
+        note: None,
+        why: None,
+        settle_reason: None,
+        pr_url: None,
+        child_log,
+        pass_logs: vec![],
+        stopped_on_request: false,
+    }
+}
+
+#[test]
+fn a_recover_outcome_is_recorded_on_the_recover_child_that_just_ended() {
+    let root = scratch("recover-outcome");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    // An earlier recover of the same issue, already settled.
+    writer
+        .write_as(
+            "e1",
+            at(),
+            &recover_child_ended("child-old", Some("parked")),
+        )
+        .unwrap();
+    writer
+        .write_as("e2", after(10), &started(Some("child-r")))
+        .unwrap();
+    writer
+        .write_as("e3", after(20), &recover_child_ended("child-r", None))
+        .unwrap();
+    assert_eq!(child::<Option<String>>(&root, "child-r", "recover"), None);
+    writer
+        .write_as(
+            "e4",
+            after(20),
+            &Event::RecoverOutcome {
+                project: "alpha".into(),
+                issue: "#12".into(),
+                outcome: "landed".into(),
+            },
+        )
+        .unwrap();
+
+    assert_eq!(
+        child::<Option<String>>(&root, "child-r", "recover").as_deref(),
+        Some("landed")
+    );
+    assert_eq!(
+        child::<Option<String>>(&root, "child-old", "recover").as_deref(),
+        Some("parked")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn whole_row(root: &Path, id: &str) -> Vec<rusqlite::types::Value> {
+    let connection = read_only(root);
+    let mut statement = connection
+        .prepare("SELECT * FROM children_v1 WHERE id = ?1")
+        .unwrap();
+    let columns = statement.column_count();
+    statement
+        .query_row([id], |r| {
+            (0..columns).map(|i| r.get(i)).collect::<Result<_, _>>()
+        })
+        .unwrap()
+}
+
+#[test]
+fn replaying_a_childs_events_under_the_same_ids_leaves_its_row_unchanged() {
+    let root = scratch("replay");
+    let play = |writer: &mut Writer<Stdout>| {
+        writer
+            .write_as("e1", at(), &started(Some("child-a")))
+            .unwrap();
+        writer
+            .write_as("e2", after(1), &box_started(Some("/log/7.1")))
+            .unwrap();
+        writer.write_as("e3", after(2), &waiting(false)).unwrap();
+        writer.write_as("e4", after(3), &waiting(true)).unwrap();
+        writer
+            .write_as("e5", after(90), &ended(Some("child-a")))
+            .unwrap();
+    };
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    play(&mut writer);
+    let before = whole_row(&root, "child-a");
+
+    play(&mut writer);
+    assert_eq!(whole_row(&root, "child-a"), before);
+    drop(writer);
+    play(&mut Writer::new(&root, Stdout::default()).unwrap());
+    assert_eq!(whole_row(&root, "child-a"), before);
+    let _ = fs::remove_dir_all(&root);
+}
