@@ -8,8 +8,9 @@
   home-manager,
 }:
 let
-  homeFor =
-    extra:
+  # The operator's pkgs is a parameter so a check can substitute its own.
+  homeWith =
+    pkgs: extra:
     home-manager.lib.homeManagerConfiguration {
       inherit pkgs;
       modules = [
@@ -25,6 +26,7 @@ let
         extra
       ];
     };
+  homeFor = homeWith pkgs;
 
   # A macOS configuration. Its plist cannot be built on a Linux runner, so the
   # checks read attributes and the plist derivations' text, and run the agent's
@@ -610,6 +612,29 @@ in
       ''}
       ${lib.optionalString (!lib.any (lib.hasInfix "/Library/LaunchAgents") scripts) ''
         echo "FAIL no-launch-daemon: the agent is not installed under Library/LaunchAgents"; status=1
+      ''}
+      [ "$status" -eq 0 ] || exit 1
+      touch $out
+    '';
+
+  # sqlite3 is for querying the Events database, and comes from Katabatic's
+  # nixpkgs, not the operator's: a user pkgs with its own sqlite must not win.
+  home-manager-installs-sqlite =
+    let
+      inherit (pkgs) lib;
+      pinned = nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.sqlite;
+      usersOwn = pkgs.hello;
+      userPkgs = pkgs.extend (_: _: { sqlite = usersOwn; });
+      packages = (homeWith userPkgs { }).config.home.packages;
+      has = p: lib.any (q: q.outPath == p.outPath) packages;
+    in
+    pkgs.runCommand "home-manager-installs-sqlite" { } ''
+      status=0
+      ${lib.optionalString (!has pinned) ''
+        echo "FAIL installs-sqlite: home.packages lacks sqlite from Katabatic's nixpkgs"; status=1
+      ''}
+      ${lib.optionalString (has usersOwn) ''
+        echo "FAIL installs-sqlite: home.packages took sqlite from the operator's pkgs"; status=1
       ''}
       [ "$status" -eq 0 ] || exit 1
       touch $out

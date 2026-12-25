@@ -3699,8 +3699,9 @@ On Linux, enabled, it sets up the systemd user unit `katabatic.service`,
 The module names no Katabatic package and no build of the Configuration
 flake, so switching the home-manager configuration never Applies anything (on
 macOS a switch can still restart Katabatic, as described below). The
-program comes only from the Applied build, and the module puts no program on
-the search path. The operator Applies a build with
+program comes only from the Applied build, and the module puts no Katabatic
+program on the search path; it installs `sqlite3` from Katabatic's own
+nixpkgs, to query the Events database. The operator Applies a build with
 `<build>/bin/katabatic apply <build> --state-root <state root>` and asks for
 status with
 `<state root>/applied/bin/katabatic status --state-root <state root>`; the

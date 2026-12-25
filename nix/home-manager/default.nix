@@ -3,6 +3,7 @@
 # module names no Katabatic package and no build of a Configuration flake:
 # switching home-manager never Applies anything.
 # The Dashboard, if asked for, is a second service of its own through the same link.
+{ nixpkgs }:
 {
   config,
   lib,
@@ -11,6 +12,8 @@
 }:
 let
   cfg = config.services.katabatic;
+  # Katabatic's own nixpkgs, not the operator's `pkgs`.
+  pinned = nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system};
 
   # systemd expands `%` specifiers even inside double quotes, and in Condition values.
   escapeSpecifiers = lib.replaceStrings [ "%" ] [ "%%" ];
@@ -31,7 +34,8 @@ in
         absolute path without `"`, `\`, `$` or a line break, which systemd
         would read in `ExecStart`; the rule applies on macOS too.
 
-        The module puts no program on the search path. Apply a build with
+        The module puts no Katabatic program on the search path. Apply a
+        build with
         `<build>/bin/katabatic apply <build> --state-root <state root>`, and
         ask for status with
         `<state root>/applied/bin/katabatic status --state-root <state root>`.
@@ -47,6 +51,9 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # So an operator can query the Events database in the State root.
+    home.packages = [ pinned.sqlite ];
+
     assertions = [
       {
         assertion = lib.hasPrefix "/" cfg.stateRoot;
