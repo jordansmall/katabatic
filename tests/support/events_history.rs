@@ -1,5 +1,5 @@
 //! The one of-every-shape Events history, written through the real writer. Shared by
-//! `surfaces.rs`, which pins the committed fixture to it, and the dashboard tests, which seed
+//! `surfaces.rs`, which pins the committed database fixtures to it, and the dashboard tests, which seed
 //! their ordinary history with it.
 // Each test crate that pulls this in uses only part of it.
 #![allow(dead_code)]
@@ -57,8 +57,8 @@ pub fn blocked_sample() -> Vec<BlockedIssue> {
     ]
 }
 
-/// Write one of every event shape under `root/events`, a second apart from
-/// 2026-01-02T03:04:05Z.
+/// Drive the real writer through one of every event shape into the Events database under
+/// `root`, a second apart from 2026-01-02T03:04:05Z.
 pub fn write_fixture_history(root: &Path) {
     let mut writer = Writer::new(root, Vec::new()).unwrap();
     let project = "demo";

@@ -112,24 +112,6 @@ fn check(surface: &str, produced: &Path) -> Result<(), String> {
     }
 }
 
-/// Drive the real writer through one of every event shape into a scratch state root and return
-/// the root's `events` directory.
-fn produce_events() -> PathBuf {
-    let root = scratch("events");
-    events_history::write_fixture_history(&root);
-    root.join("events")
-}
-
-#[test]
-fn the_events_file_matches_its_fixture() {
-    let produced = produce_events();
-    let result = check("events", &produced);
-    let _ = fs::remove_dir_all(produced.parent().unwrap());
-    if let Err(message) = result {
-        panic!("{message}");
-    }
-}
-
 /// What a published view returns for the fixture history, as text: a header of column names, then
 /// one ` | ` separated line per row, `NULL` for null, ordered by `order_by`. `events_v1` is
 /// ordered by `at` (the history puts each event a second after the last), never by `id`, which is
@@ -203,21 +185,29 @@ fn the_events_database_views_match_their_fixtures() {
     }
 }
 
+/// A scratch directory holding the committed `status` fixture, for tests of [`check`] itself.
+fn produced_status_fixture() -> PathBuf {
+    let produced = scratch("fixture-copy");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/status/status.json");
+    fs::copy(fixture, produced.join("status.json")).unwrap();
+    produced
+}
+
 #[test]
 fn a_changed_writer_output_fails_and_prints_the_replacement() {
-    let produced = produce_events();
-    let file = produced.join("2026-01-02.jsonl");
+    let produced = produced_status_fixture();
+    let file = produced.join("status.json");
     let changed = fs::read_to_string(&file)
         .unwrap()
-        .replace("\"event\":\"stopping\"", "\"event\":\"stopped\"");
+        .replace("\"schema\": 1", "\"schema\": 2");
     fs::write(&file, &changed).unwrap();
 
-    let message = check("events", &produced).unwrap_err();
-    let _ = fs::remove_dir_all(produced.parent().unwrap());
+    let message = check("status", &produced).unwrap_err();
+    let _ = fs::remove_dir_all(&produced);
 
     assert!(
         message.starts_with(
-            "tests/fixtures/events/2026-01-02.jsonl is out of step with its writer.\n\
+            "tests/fixtures/status/status.json is out of step with its writer.\n\
              Replace it with the following:\n"
         ),
         "{message}"
@@ -227,15 +217,15 @@ fn a_changed_writer_output_fails_and_prints_the_replacement() {
 
 #[test]
 fn a_file_the_writer_adds_fails_and_prints_its_contents() {
-    let produced = produce_events();
-    fs::write(produced.join("2026-01-03.jsonl"), "new\n").unwrap();
+    let produced = produced_status_fixture();
+    fs::write(produced.join("extra.json"), "new\n").unwrap();
 
-    let message = check("events", &produced).unwrap_err();
-    let _ = fs::remove_dir_all(produced.parent().unwrap());
+    let message = check("status", &produced).unwrap_err();
+    let _ = fs::remove_dir_all(&produced);
 
     assert_eq!(
         message,
-        "tests/fixtures/events/2026-01-03.jsonl is out of step with its writer.\n\
+        "tests/fixtures/status/extra.json is out of step with its writer.\n\
          Replace it with the following:\nnew\n"
     );
 }
@@ -244,11 +234,11 @@ fn a_file_the_writer_adds_fails_and_prints_its_contents() {
 fn a_fixture_the_writer_no_longer_produces_fails_and_says_to_delete_it() {
     let produced = scratch("empty");
 
-    let message = check("events", &produced).unwrap_err();
+    let message = check("status", &produced).unwrap_err();
     let _ = fs::remove_dir_all(&produced);
 
     assert!(
-        message.contains("tests/fixtures/events/2026-01-02.jsonl"),
+        message.contains("tests/fixtures/status/status.json"),
         "{message}"
     );
     assert!(message.ends_with("Delete it."), "{message}");
@@ -258,7 +248,7 @@ fn a_fixture_the_writer_no_longer_produces_fails_and_says_to_delete_it() {
 fn the_crate_version_is_masked_before_comparing() {
     let produced = scratch("version");
     fs::write(
-        produced.join("2026-01-02.jsonl"),
+        produced.join("status.json"),
         format!(
             "{{\"v\":\"{0}\",\"path\":\"/pkg-{0}/bin\",\"newer\":\"1{0}\"}}\n",
             env!("CARGO_PKG_VERSION")
@@ -266,7 +256,7 @@ fn the_crate_version_is_masked_before_comparing() {
     )
     .unwrap();
 
-    let message = check("events", &produced).unwrap_err();
+    let message = check("status", &produced).unwrap_err();
     let _ = fs::remove_dir_all(&produced);
 
     assert!(
