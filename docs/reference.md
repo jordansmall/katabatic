@@ -772,7 +772,9 @@ dev shells set. The Runtime check test likewise decodes
 
 Each Published surface has a directory of committed fixtures under
 `tests/fixtures/`; `tests/fixtures/events/` holds the Events file of one
-UTC day, `2026-01-02.jsonl`, with one line of every shape, and
+UTC day, `2026-01-02.jsonl`, with one line of every shape,
+`tests/fixtures/events-database/` holds `events_v1.txt`, a text dump of what
+the Events database's `events_v1` view returns for that same history, and
 `tests/fixtures/status/` holds the status file, `status.json`, produced the
 same way; `tests/fixtures/status-command/` holds the `status.json` that
 `katabatic status --json` prints, produced by the real writer and the real
@@ -787,9 +789,9 @@ writes. A test in `tests/surfaces.rs` drives the
 real writer into a scratch directory and compares every file with the fixture
 directory, both ways. A difference fails the test and prints the file to
 replace the fixture with, or says to delete a fixture the writer no longer
-produces. Katabatic's own version is masked as
-`VERSION` before comparing. A later surface adds a fixture directory and one
-such test.
+produces. Katabatic's own version is masked as `VERSION` and each event's
+`id` as `ID` before comparing. A later surface adds a fixture directory and
+one such test.
 
 ## The scheduling core
 
@@ -2286,11 +2288,13 @@ program skips a leading `--description <path>` before these three forms.
 - Each event it gives the core carries the time since the program started. It
   fires the timers the core sets.
 - Each core record and edge report is an event: one line in the Events file,
-  `<state root>/events/<YYYY-MM-DD>.jsonl`, and the same line on stdout.
+  `<state root>/events/<YYYY-MM-DD>.jsonl`, a row in the Events database (see
+  [The Events database](#the-events-database)), and the same line on stdout.
 - The file is named for the UTC date of the event's `at`. A new date starts a
   new file, old files are kept unless `eventsRemoval` is enabled (see
   [Removing old files](#removing-old-files)), and the `events` directory is
-  created at the first write. Each line is written to the file, then to stdout. The state
+  created at the first write. Each line is recorded in the database, then
+  written to the file, then to stdout. The state
   root is made absolute when the program starts, so the location does not
   depend on the working directory. A state root that cannot be made absolute
   stops the program with a `katabatic: ...` line and exit code 1.
@@ -2301,16 +2305,18 @@ program skips a leading `--description <path>` before these three forms.
   <reason>`, exit code 1, and nothing taken or written. The host's
   `awakeWindow` and each Project's reach the core as given.
 - A failed write is reported on stderr as `katabatic: cannot write the Events
-  file: ...` or `katabatic: cannot write to stdout: ...`, once until that
-  target next takes a line, and the program goes on. A line the file took only
-  part of is cut back off it, so the file holds only whole lines.
+  database: ...`, `katabatic: cannot write the Events file: ...` or
+  `katabatic: cannot write to stdout: ...`, once until that target next takes
+  a line, and the program goes on. A line the file took only part of is cut
+  back off it, so the file holds only whole lines.
 - A line is one JSON object, with keys in this order: `schema`, `id`, `at`,
   `event`, then the event's fields. `id` is the event's identity: a UUIDv7 in
-  canonical lower-case text, unique per event. `schema` is the Events file's own plain integer
-  marker, currently `1` (not spindrift's `series`). It is bumped only when an
-  event or field is renamed or removed, changes type or changes meaning, never
-  for an addition. `at` is the time in UTC as RFC 3339 to the second, such as
-  `2026-01-02T03:04:05Z`. `event` is the name below. Field names are camelCase.
+  canonical lower-case text, unique per event. `schema` is the Events file's
+  own plain integer marker, currently `1` (not spindrift's `series`). It is
+  bumped only when an event or field is renamed or removed, changes type or
+  changes meaning, never for an addition. `at` is the time in UTC as RFC 3339
+  to the second, such as `2026-01-02T03:04:05Z`. `event` is the name below.
+  Field names are camelCase.
 - An optional field that is absent is omitted, never `null`. A reader ignores
   fields it does not know and events it does not know.
 - Every event about a Project, Slot or Child carries `project`; those about a
@@ -2454,6 +2460,43 @@ program skips a leading `--description <path>` before these three forms.
   Holds the Project. The recover count goes to the core with the others.
 - A probe that yields no reading is asked again after one probe base interval,
   with no backoff. This stands in for the core's retry until #90.
+
+#### The Events database
+
+Every event is also recorded in `<state root>/katabatic.db`, one SQLite
+database per host, beside the status file and the lock. It is opened by the
+first write that can open it, in WAL mode so a reader never blocks the writer,
+with a busy timeout of 5 seconds and incremental auto-vacuum. Its descriptors
+are close-on-exec, so none survives a Handoff. The Events files are still
+written until they are retired.
+
+- The published surface is the view `events_v1`, and a reader uses nothing
+  else. Its columns are:
+
+  | Column | Meaning |
+  | ------ | ------- |
+  | `id` | the event's identity, a UUIDv7 in canonical lower-case text |
+  | `at` | the event's time, the same UTC RFC 3339 text as the event's `at` |
+  | `kind` | the event's name, its `event` |
+  | `project`, `slot`, `child` | as in the event, null when the event has none |
+  | `child_id` | null until Children have identities |
+  | `event` | the JSON object, exactly as printed on stdout |
+
+- The tables beneath the view are internal and may change between versions.
+  So is `PRAGMA user_version`, the mark Katabatic uses to bring an older
+  database up to date at open, in one transaction that also redefines
+  `events_v1`, so the view keeps its columns and meanings.
+- An event whose `id` is already present is not inserted again.
+- The database is written before stdout, so an event seen on stdout is
+  already recorded. A failed write is reported on stderr as `katabatic: cannot
+  write the Events database: ...`, once until a write next succeeds; the
+  program goes on and the Events files are still written meanwhile.
+- To read it by hand: `sqlite3 -readonly <state root>/katabatic.db 'SELECT at,
+  kind, project FROM events_v1 ORDER BY at DESC LIMIT 20'`.
+- `tests/fixtures/events-database/events_v1.txt` is a text dump of what
+  `events_v1` returns after the fixture history is written, produced by the
+  real writer with each `id` shown as `ID`; the surfaces test reads only the
+  view.
 
 #### Removing old files
 
