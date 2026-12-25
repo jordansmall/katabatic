@@ -130,6 +130,68 @@ fn the_events_file_matches_its_fixture() {
     }
 }
 
+/// What `events_v1` returns for the fixture history, as text: a header of column names, then one
+/// ` | ` separated line per row, `NULL` for null. Ordered by `at` (the history puts each event a
+/// second after the last), never by `id`, which is random. The `id` column is shown as `ID` once
+/// it is checked to be a 36-character text; the `event` column passes through [`mask`].
+fn dump_events_v1(root: &Path) -> String {
+    use rusqlite::types::ValueRef;
+    use rusqlite::{Connection, OpenFlags};
+
+    let db = Connection::open_with_flags(
+        root.join("katabatic.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    let mut statement = db
+        .prepare("SELECT * FROM events_v1 ORDER BY at, event")
+        .unwrap();
+    let names: Vec<String> = statement
+        .column_names()
+        .map(|name| name.to_string())
+        .collect();
+    let mut dump = format!("{}\n", names.join(" | "));
+    let mut rows = statement.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        let cells: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(column, name)| match row.get_ref(column).unwrap() {
+                ValueRef::Null => "NULL".to_string(),
+                ValueRef::Integer(n) => n.to_string(),
+                ValueRef::Text(text) => {
+                    let text = std::str::from_utf8(text).unwrap();
+                    if name == "id" {
+                        assert_eq!(text.len(), 36, "{text}");
+                        "ID".to_string()
+                    } else {
+                        mask(text)
+                    }
+                }
+                other => panic!("unexpected {other:?} in {name}"),
+            })
+            .collect();
+        dump.push_str(&cells.join(" | "));
+        dump.push('\n');
+    }
+    dump
+}
+
+#[test]
+fn the_events_database_view_matches_its_fixture() {
+    let root = scratch("events-database");
+    events_history::write_fixture_history(&root);
+    let produced = scratch("events-database-dump");
+    fs::write(produced.join("events_v1.txt"), dump_events_v1(&root)).unwrap();
+
+    let result = check("events-database", &produced);
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&produced);
+    if let Err(message) = result {
+        panic!("{message}");
+    }
+}
+
 #[test]
 fn a_changed_writer_output_fails_and_prints_the_replacement() {
     let produced = produce_events();
