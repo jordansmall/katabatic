@@ -105,6 +105,8 @@ fn kind_name(record: &Record) -> &'static str {
         Record::ModelAccountReleased { .. } => "ModelAccountReleased",
         Record::ProjectAsleep { .. } => "ProjectAsleep",
         Record::ProjectAwake { .. } => "ProjectAwake",
+        Record::RequestAccepted { .. } => "RequestAccepted",
+        Record::RequestRefused { .. } => "RequestRefused",
     }
 }
 
@@ -164,6 +166,7 @@ impl Driver {
                         at,
                         seen: at,
                         reset: None,
+                        rate_limited: false,
                     })
                 } else {
                     self.core.handle(Event::Reading {
@@ -643,6 +646,7 @@ impl Edge {
             at,
             seen: at,
             reset,
+            rate_limited: reset.is_some(),
         });
     }
 

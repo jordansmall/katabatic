@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::awake::{self, Zone};
 use crate::description::Span;
+use crate::requests::{Refusal, Request};
 
 pub struct ProjectConfig {
     pub name: String,
@@ -303,6 +304,9 @@ pub enum Event {
         /// When the Issue Tracker said its rate limit resets, on the same clock as `at`; `None`
         /// for a plain failure or a refusal that carried no time.
         reset: Option<Duration>,
+        /// The Issue Tracker refused the probe for its rate limit, whether or not it said when the
+        /// limit resets.
+        rate_limited: bool,
     },
     ChildStarted {
         child: ChildId,
@@ -421,6 +425,12 @@ pub enum Event {
     ResumeStarting {
         at: Duration,
     },
+    /// A Request, taken up by the program. The core answers it with a `RequestAccepted` or
+    /// `RequestRefused` record.
+    Request {
+        request: Request,
+        at: Duration,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -519,6 +529,14 @@ pub enum Record {
     ProjectAwake {
         project: String,
     },
+    /// The Request was taken up. For a check for work now, the Project's probe answers it.
+    RequestAccepted {
+        request: Request,
+    },
+    RequestRefused {
+        request: Request,
+        reason: Refusal,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -572,6 +590,8 @@ struct ProjectState {
     /// The latest reading was a failed probe. Only a successful reading ends it,
     /// and until then a Child's exit leaves `interval` alone.
     failing: bool,
+    /// `failing`, and the Issue Tracker refused the latest probe for its rate limit.
+    rate_limited: bool,
     /// `None` means the host's ceiling applies; an own value is taken only when
     /// longer.
     idle_ceiling: Option<Duration>,
@@ -1448,6 +1468,7 @@ impl Core {
                 let ceiling = state.ceiling(self.idle_ceiling, self.base_interval);
                 if state.failing {
                     state.failing = false;
+                    state.rate_limited = false;
                     state.interval = self.base_interval;
                     state.growing = false;
                 }
@@ -1573,6 +1594,7 @@ impl Core {
                 at,
                 seen,
                 reset,
+                rate_limited,
             } => {
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
@@ -1590,6 +1612,7 @@ impl Core {
                 }
                 .max(self.base_interval);
                 state.failing = true;
+                state.rate_limited = rate_limited;
                 state.growing = false;
                 // A Child started on an older reading could miss a Foreign claim
                 // that a working probe would have shown.
@@ -1992,6 +2015,7 @@ impl Core {
                 Vec::new()
             }
             Event::ResumeStarting { at } => self.resume(at),
+            Event::Request { request, .. } => self.take_up(request),
             Event::HoldEnded { project, cause, at } => {
                 let Some(causes) = self.holds.get_mut(&project) else {
                     return Vec::new();
@@ -2231,6 +2255,47 @@ impl Core {
         } else {
             None
         }
+    }
+
+    /// Answers a Request at take-up: accepted whether its probe is already running or starts now,
+    /// since either way the reading that follows is the answer to it.
+    fn take_up(&mut self, request: Request) -> Vec<Action> {
+        let base = self.base_interval;
+        let Some(state) = self.projects.get_mut(&request.target) else {
+            let reason = if self.box_order.contains(&request.target) {
+                Refusal::Disabled
+            } else {
+                Refusal::NoSuchProject
+            };
+            return vec![Action::WriteEvent(Record::RequestRefused {
+                request,
+                reason,
+            })];
+        };
+        let reason = if state.asleep {
+            Some(Refusal::Asleep)
+        } else if state.rate_limited {
+            Some(Refusal::RateLimited)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return vec![Action::WriteEvent(Record::RequestRefused {
+                request,
+                reason,
+            })];
+        }
+        // A failing Project's interval is the failure back-off's; only a reading that works ends it.
+        if !state.failing {
+            state.interval = base;
+            state.growing = false;
+        }
+        let probe = state.next_probe.take().map(|_| Action::Probe {
+            project: request.target.clone(),
+        });
+        let mut actions = vec![Action::WriteEvent(Record::RequestAccepted { request })];
+        actions.extend(probe);
+        actions
     }
 
     /// Not a success, so it leaves a failing Project's interval alone.

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use katabatic::awake::Zone;
 use katabatic::description::{Span, TimeOfDay};
+use katabatic::requests::{self, Origin, Refusal, Request};
 use katabatic::schedule::{
     Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
     ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, MODEL_ACCOUNT_CAUSE, Matched,
@@ -4446,7 +4447,13 @@ fn a_childs_exit_leaves_another_projects_probe_interval_unchanged() {
 }
 
 fn failed_probe(project: &str, at: Duration) -> Event {
-    refused_probe(project, at, None)
+    Event::ProbeFailed {
+        project: project.to_string(),
+        at,
+        seen: at,
+        reset: None,
+        rate_limited: false,
+    }
 }
 
 fn refused_probe(project: &str, at: Duration, reset: Option<Duration>) -> Event {
@@ -4455,9 +4462,9 @@ fn refused_probe(project: &str, at: Duration, reset: Option<Duration>) -> Event 
         at,
         seen: at,
         reset,
+        rate_limited: true,
     }
 }
-
 #[test]
 fn a_refused_probe_with_a_reset_time_puts_the_next_probe_at_that_time() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
@@ -11415,4 +11422,222 @@ fn a_disabled_project_with_a_running_child_still_shows_its_runtime_hold_and_when
     assert_eq!(status.running, 1);
     assert_eq!(status.runtime_hold.as_deref(), Some("no docker"));
     assert_eq!(status.last_runtime_check, Some(secs(901)));
+}
+
+fn check_now(target: &str, at: Duration) -> Event {
+    Event::Request {
+        request: Request {
+            id: "request-1".to_string(),
+            kind: requests::Kind::CheckNow,
+            target: target.to_string(),
+            made: std::time::UNIX_EPOCH,
+            origin: Origin::Cli {
+                user: "operator".to_string(),
+            },
+        },
+        at,
+    }
+}
+
+fn accepted(target: &str) -> Action {
+    Action::WriteEvent(Record::RequestAccepted {
+        request: match check_now(target, Duration::ZERO) {
+            Event::Request { request, .. } => request,
+            _ => unreachable!(),
+        },
+    })
+}
+
+#[test]
+fn a_check_for_work_now_probes_an_idle_project_at_once_and_resets_its_interval() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+    core.handle(reading("alpha", secs(61), 0));
+    core.handle(reading("alpha", secs(181), 0));
+    assert_eq!(
+        core.status("alpha").unwrap().probe_interval,
+        Some(secs(240))
+    );
+
+    let actions = core.handle(check_now("alpha", secs(200)));
+
+    assert!(actions.contains(&accepted("alpha")));
+    assert!(actions.contains(&Action::Probe {
+        project: "alpha".to_string()
+    }));
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.probe_interval, Some(secs(60)));
+    assert_eq!(status.next_probe, None);
+    core.handle(reading("alpha", secs(201), 0));
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.probe_interval, Some(secs(60)));
+    assert_eq!(status.next_probe, Some(secs(261)));
+}
+
+#[test]
+fn a_check_for_work_now_during_a_running_probe_starts_no_second_probe_and_its_reading_answers() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+    core.handle(reading("alpha", secs(61), 0));
+    core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(181),
+    });
+    assert_eq!(core.status("alpha").unwrap().next_probe, None);
+
+    let actions = core.handle(check_now("alpha", secs(182)));
+
+    assert_eq!(actions, vec![accepted("alpha")]);
+    assert_eq!(core.status("alpha").unwrap().next_probe, None);
+    let actions = core.handle(reading("alpha", secs(183), 1));
+    assert_eq!(started(&actions).len(), 1);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.probe_interval, Some(secs(60)));
+    assert_eq!(status.next_probe, Some(secs(243)));
+}
+
+#[test]
+fn a_check_for_work_now_finding_demand_into_a_full_pool_starts_no_child() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    core.handle(reading("alpha", secs(1), 1));
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+    core.handle(reading("beta", secs(2), 0));
+
+    let actions = core.handle(check_now("beta", secs(3)));
+    assert_eq!(starts(&actions), vec![]);
+    let actions = core.handle(reading("beta", secs(4), 2));
+
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(core.status("beta").unwrap().running, 0);
+}
+
+#[test]
+fn a_check_for_work_now_finding_demand_for_a_project_at_its_cap_starts_no_child() {
+    let capped = ProjectConfig {
+        cap: Some(1),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(4, vec![capped]), secs(0));
+    core.handle(reading("alpha", secs(1), 1));
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+
+    let actions = core.handle(check_now("alpha", secs(3)));
+    assert!(actions.contains(&Action::Probe {
+        project: "alpha".to_string()
+    }));
+    let actions = core.handle(reading("alpha", secs(4), 2));
+
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+}
+
+fn refused(target: &str, reason: Refusal) -> Action {
+    Action::WriteEvent(Record::RequestRefused {
+        request: match check_now(target, Duration::ZERO) {
+            Event::Request { request, .. } => request,
+            _ => unreachable!(),
+        },
+        reason,
+    })
+}
+
+#[test]
+fn a_check_for_work_now_for_a_project_the_build_does_not_declare_is_refused() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(check_now("nowhere", secs(5)));
+
+    assert_eq!(actions, vec![refused("nowhere", Refusal::NoSuchProject)]);
+}
+
+#[test]
+fn a_check_for_work_now_for_a_disabled_project_is_refused() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), disabled("beta")]), secs(0));
+
+    let actions = core.handle(check_now("beta", secs(5)));
+
+    assert_eq!(actions, vec![refused("beta", Refusal::Disabled)]);
+}
+
+#[test]
+fn a_check_for_work_now_for_an_asleep_project_is_refused_and_probes_nothing() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+    core.handle(fired(window("alpha"), hours(7)));
+    assert!(core.status("alpha").unwrap().asleep);
+    let due = core.status("alpha").unwrap().next_probe;
+
+    let actions = core.handle(check_now("alpha", hours(8)));
+
+    assert_eq!(actions, vec![refused("alpha", Refusal::Asleep)]);
+    assert_eq!(core.status("alpha").unwrap().next_probe, due);
+}
+
+#[test]
+fn a_check_for_work_now_for_a_project_whose_probes_are_refused_for_the_rate_limit_is_refused() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    // The refusal names no reset time, so only the flag tells it from a plain failure.
+    core.handle(refused_probe("alpha", secs(1), None));
+    let due = core.status("alpha").unwrap().next_probe;
+
+    let actions = core.handle(check_now("alpha", secs(5)));
+
+    assert_eq!(actions, vec![refused("alpha", Refusal::RateLimited)]);
+    assert_eq!(core.status("alpha").unwrap().next_probe, due);
+}
+
+#[test]
+fn a_check_for_work_now_after_a_plain_failure_or_a_reading_that_followed_a_refusal_is_accepted() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(refused_probe("alpha", secs(1), None));
+    core.handle(failed_probe("alpha", secs(62)));
+
+    let actions = core.handle(check_now("alpha", secs(70)));
+    assert_eq!(actions[0], accepted("alpha"));
+    assert!(actions.contains(&Action::Probe {
+        project: "alpha".to_string()
+    }));
+
+    core.handle(refused_probe("alpha", secs(80), None));
+    core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(1000),
+    });
+    core.handle(reading("alpha", secs(1001), 0));
+    let actions = core.handle(check_now("alpha", secs(1002)));
+    assert_eq!(actions[0], accepted("alpha"));
+}
+
+#[test]
+fn a_check_for_work_now_for_a_project_held_for_another_cause_is_accepted_and_probes() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+    core.handle(held("alpha", "credentials", secs(2)));
+    assert!(!core.status("alpha").unwrap().held.is_empty());
+
+    let actions = core.handle(check_now("alpha", secs(5)));
+
+    assert_eq!(
+        actions,
+        vec![
+            accepted("alpha"),
+            Action::Probe {
+                project: "alpha".to_string()
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_check_for_work_now_for_a_backing_off_project_is_accepted_and_probes() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    assert!(core.status("alpha").unwrap().backing_off);
+
+    let actions = core.handle(check_now("alpha", secs(40)));
+
+    assert_eq!(actions[0], accepted("alpha"));
+    assert!(actions.contains(&Action::Probe {
+        project: "alpha".to_string()
+    }));
 }
