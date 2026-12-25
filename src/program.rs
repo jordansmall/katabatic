@@ -2429,6 +2429,8 @@ impl Edge {
                         live.stop.abort();
                     }
                 }
+                // The edge does not read or write pause files yet.
+                Action::PauseExpired { .. } => {}
             }
         }
     }

@@ -12209,6 +12209,27 @@ fn a_paused_project_starts_no_child_from_a_reading_with_demand() {
 }
 
 #[test]
+fn a_paused_project_starts_no_research_or_recover_child_until_it_resumes() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+
+    let actions = core.handle(reading_of(
+        "alpha",
+        secs(2),
+        Demand {
+            recover: 1,
+            research: 1,
+            work: 0,
+        },
+    ));
+
+    assert_eq!(kinds(&actions), vec![]);
+    let resumed = core.handle(resumed("alpha", secs(10)));
+    let started = claiming_each(&mut core, resumed, secs(11));
+    assert_eq!(kinds(&started), vec![Kind::Recover, Kind::Research]);
+}
+
+#[test]
 fn a_paused_project_is_not_probed_when_its_probe_timer_fires() {
     let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
     core.handle(reading("alpha", secs(1), 0));
@@ -12376,4 +12397,177 @@ fn a_project_resumed_while_asleep_is_probed_when_it_wakes_not_at_the_resume() {
     let actions = core.handle(resumed("alpha", hours(8)));
 
     assert_eq!(probes(&actions), Vec::<String>::new());
+}
+
+#[test]
+fn a_paused_project_waking_is_swept_but_not_probed_until_it_resumes() {
+    let (mut core, _) = core_drawing(daytime_host(2, vec![project("alpha")]), secs(0), Fixed(0));
+    core.handle(paused("alpha", hours(20), secs(1)));
+
+    let woke = core.handle(fired(window("alpha"), hours(9)));
+
+    assert!(!core.status("alpha").unwrap().asleep);
+    assert_eq!(probes(&woke), Vec::<String>::new());
+    assert_eq!(sweeps(&woke), 1);
+    assert_eq!(probes(&core.handle(resumed("alpha", hours(10)))), ["alpha"]);
+}
+
+fn pause_end(project: &str) -> Timer {
+    Timer::PauseEnd(project.to_string())
+}
+
+fn pause_expired(project: &str) -> Action {
+    Action::PauseExpired {
+        project: project.to_string(),
+    }
+}
+
+#[test]
+fn a_pause_end_timer_only_tells_the_edge_and_the_project_stays_paused_until_resumed() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+    core.handle(reading_of("alpha", secs(2), work_demand(1)));
+
+    let actions = core.handle(fired(pause_end("alpha"), secs(1000)));
+
+    assert_eq!(actions, vec![pause_expired("alpha")]);
+    assert_eq!(
+        core.handle(check_now("alpha", secs(1001))),
+        vec![refused("alpha", Refusal::Paused)]
+    );
+    let lifted = core.handle(resumed("alpha", secs(1002)));
+    assert_eq!(probes(&lifted), ["alpha"]);
+    assert_eq!(starts(&lifted), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_pause_ending_by_its_timer_lets_the_project_start_and_probe_again() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let set = core.handle(paused("alpha", secs(1000), secs(1)));
+    assert!(set.contains(&Action::SetTimer {
+        timer: pause_end("alpha"),
+        at: secs(1000)
+    }));
+    core.handle(reading_of("alpha", secs(2), work_demand(1)));
+
+    let actions = core.handle(fired(pause_end("alpha"), secs(1000)));
+    let actions = [actions, core.handle(resumed("alpha", secs(1000)))].concat();
+
+    assert!(actions.contains(&pause_expired("alpha")));
+    assert_eq!(probes(&actions), ["alpha"]);
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_backing_off_state_kept_through_a_pause_carries_on_when_the_pause_ends() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    core.handle(paused("alpha", secs(5000), secs(40)));
+    assert_eq!(starts(&core.handle(trial_fired(secs(400)))), vec![]);
+
+    let early = core.handle(fired(pause_end("alpha"), secs(4000)));
+    core.handle(fired(pause_end("alpha"), secs(5000)));
+    let actions = core.handle(resumed("alpha", secs(5000)));
+
+    assert_eq!(early, vec![]);
+    assert!(core.status("alpha").unwrap().backing_off);
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_pause_end_timer_after_a_resume_does_nothing() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+    core.handle(resumed("alpha", secs(10)));
+
+    assert_eq!(core.handle(fired(pause_end("alpha"), secs(1000))), vec![]);
+}
+
+#[test]
+fn a_replaced_later_end_moves_the_timer() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+    let replaced = core.handle(paused("alpha", secs(3000), secs(2)));
+    core.handle(reading_of("alpha", secs(3), work_demand(1)));
+
+    assert!(replaced.contains(&Action::SetTimer {
+        timer: pause_end("alpha"),
+        at: secs(3000)
+    }));
+    assert_eq!(core.handle(fired(pause_end("alpha"), secs(1000))), vec![]);
+    let actions = core.handle(fired(pause_end("alpha"), secs(3000)));
+    assert!(actions.contains(&pause_expired("alpha")));
+    let actions = core.handle(resumed("alpha", secs(3000)));
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_replaced_earlier_end_moves_the_timer() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(paused("alpha", secs(3000), secs(1)));
+    let replaced = core.handle(paused("alpha", secs(1000), secs(2)));
+    core.handle(reading_of("alpha", secs(3), work_demand(1)));
+
+    assert!(replaced.contains(&Action::SetTimer {
+        timer: pause_end("alpha"),
+        at: secs(1000)
+    }));
+    let actions = core.handle(fired(pause_end("alpha"), secs(1000)));
+    assert!(actions.contains(&pause_expired("alpha")));
+    let lifted = core.handle(resumed("alpha", secs(1000)));
+    assert_eq!(starts(&lifted), vec![("alpha".to_string(), 0)]);
+    assert_eq!(core.handle(fired(pause_end("alpha"), secs(3000))), vec![]);
+}
+
+#[test]
+fn an_earlier_end_already_past_ends_the_pause_at_once() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(paused("alpha", secs(3000), secs(1)));
+    core.handle(reading_of("alpha", secs(3), work_demand(1)));
+
+    let actions = core.handle(paused("alpha", secs(50), secs(100)));
+    let lifted = core.handle(resumed("alpha", secs(100)));
+
+    assert!(actions.contains(&pause_expired("alpha")));
+    assert_eq!(probes(&lifted), ["alpha"]);
+    assert_eq!(starts(&lifted), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_project_paused_at_the_start_has_its_pause_end_timer_set() {
+    let pauses = BTreeMap::from([("alpha".to_string(), secs(1000))]);
+    let (mut core, first) = Core::new_paused(
+        config(3, vec![project("alpha")]),
+        secs(0),
+        Box::new(Fixed(0)),
+        Vec::new(),
+        &pauses,
+    );
+    let first = passing_builds(&mut core, first, secs(0));
+    let timer = Action::SetTimer {
+        timer: pause_end("alpha"),
+        at: secs(1000),
+    };
+
+    assert!(first.contains(&timer));
+    let actions = core.handle(fired(pause_end("alpha"), secs(1000)));
+    let lifted = core.handle(resumed("alpha", secs(1000)));
+    assert!(actions.contains(&pause_expired("alpha")));
+    assert_eq!(probes(&lifted), ["alpha"]);
+}
+
+#[test]
+fn a_project_paused_at_the_start_with_an_end_already_past_is_not_held_back() {
+    let pauses = BTreeMap::from([("alpha".to_string(), secs(5))]);
+    let (mut core, first) = Core::new_paused(
+        config(3, vec![project("alpha")]),
+        secs(10),
+        Box::new(Fixed(0)),
+        Vec::new(),
+        &pauses,
+    );
+    let first = passing_builds(&mut core, first, secs(10));
+
+    assert_eq!(probes(&first), ["alpha"]);
+    assert!(first.contains(&pause_expired("alpha")));
 }

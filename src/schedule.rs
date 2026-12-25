@@ -220,6 +220,8 @@ pub enum Timer {
     RuntimeCheck(String),
     /// The Project's awake state may have changed.
     Window(String),
+    /// The Project's pause may have reached its end.
+    PauseEnd(String),
 }
 
 /// A Child waiting out a limit of its Model account. `reset` is the time it reported, for
@@ -590,6 +592,13 @@ pub enum Action {
     SetTimer {
         timer: Timer,
         at: Duration,
+    },
+    /// The Project's pause reached its end by its timer. The core keeps the Project Paused until
+    /// the edge removes the pause file and answers with `Event::Resumed`: the file may have been
+    /// replaced by a later end the core has not been told of yet. The edge writes the
+    /// `pause-expired` event.
+    PauseExpired {
+        project: String,
     },
 }
 
@@ -1094,7 +1103,18 @@ impl Core {
             }
             // Readings taken before this enabling are stale.
             let asleep = !self.awake_at(&p.awake_window, at);
+            // A pause already over is the edge's to remove; it is told so, and the Project
+            // starts as if it had never been paused.
             let paused_until = pauses.get(&p.name).copied();
+            let paused_until = match paused_until {
+                Some(ends) if ends <= at => {
+                    actions.push(Action::PauseExpired {
+                        project: p.name.clone(),
+                    });
+                    None
+                }
+                other => other,
+            };
             let mut state = ProjectState {
                 has_pull_requests: p.has_pull_requests,
                 scope: p.scope.clone(),
@@ -1120,6 +1140,12 @@ impl Core {
                     &p.name,
                     at,
                 ));
+            }
+            if let Some(ends) = paused_until {
+                actions.push(Action::SetTimer {
+                    timer: Timer::PauseEnd(p.name.clone()),
+                    at: ends,
+                });
             }
             let sweep_due = due_after(&mut *self.source, at, self.sweep_interval);
             state.next_sweep = Some(sweep_due);
@@ -2082,11 +2108,30 @@ impl Core {
             }
             Event::ResumeStarting { at } => self.resume(at),
             Event::Request { request, child, at } => self.take_up(request, child, at),
-            Event::Paused { project, ends, .. } => {
-                if let Some(state) = self.projects.get_mut(&project) {
-                    state.paused_until = Some(ends);
+            Event::Paused { project, ends, at } => {
+                let Some(state) = self.projects.get_mut(&project) else {
+                    return Vec::new();
+                };
+                state.paused_until = Some(ends);
+                // An end already reached needs no timer.
+                if ends <= at {
+                    return self.expire_pause(&project);
                 }
-                Vec::new()
+                vec![Action::SetTimer {
+                    timer: Timer::PauseEnd(project),
+                    at: ends,
+                }]
+            }
+            Event::TimerFired {
+                timer: Timer::PauseEnd(project),
+                at,
+            } => {
+                // The core cannot cancel a timer it set, so one from a replaced end or a
+                // resumed pause still fires.
+                if !self.pause_ended(&project, at) {
+                    return Vec::new();
+                }
+                self.expire_pause(&project)
             }
             Event::Resumed { project, at } => self.lift_pause(&project, at),
             Event::HoldEnded { project, cause, at } => {
@@ -2773,6 +2818,20 @@ impl Core {
         }
         actions.extend(self.fill_all(at));
         actions
+    }
+
+    /// Tells the edge a pause reached its end. The Project stays Paused until `Event::Resumed`.
+    fn expire_pause(&mut self, project: &str) -> Vec<Action> {
+        vec![Action::PauseExpired {
+            project: project.to_string(),
+        }]
+    }
+
+    /// Whether the Project is Paused and its end has been reached at `at`.
+    fn pause_ended(&self, project: &str, at: Duration) -> bool {
+        self.projects
+            .get(project)
+            .is_some_and(|state| state.paused_until.is_some_and(|ends| at >= ends))
     }
 
     fn is_paused(&self, project: &str) -> bool {
