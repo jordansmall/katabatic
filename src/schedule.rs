@@ -569,6 +569,8 @@ struct ProjectState {
     /// The last reading was empty and nothing has reset `interval` since, so the
     /// next empty reading doubles it.
     growing: bool,
+    /// The latest reading showed Demand while the Pool was full, so `interval` is the ceiling.
+    slowed: bool,
     /// The latest reading was a failed probe. Only a successful reading ends it,
     /// and until then a Child's exit leaves `interval` alone.
     failing: bool,
@@ -607,6 +609,7 @@ impl ProjectState {
     fn reset_interval(&mut self, base: Duration, soon: Duration) -> Option<Duration> {
         self.interval = base;
         self.growing = false;
+        self.slowed = false;
         match self.next_probe {
             Some(due) if soon < due => {
                 self.next_probe = Some(soon);
@@ -1456,8 +1459,10 @@ impl Core {
                         state.interval = state.interval.saturating_mul(2).min(ceiling);
                     }
                     state.growing = true;
+                    state.slowed = false;
                 } else {
                     state.interval = if slowed { ceiling } else { self.base_interval };
+                    state.slowed = slowed;
                     state.growing = false;
                 }
                 let next = due_after(&mut *self.source, at, state.interval);
@@ -1591,6 +1596,7 @@ impl Core {
                 .max(self.base_interval);
                 state.failing = true;
                 state.growing = false;
+                state.slowed = false;
                 // A Child started on an older reading could miss a Foreign claim
                 // that a working probe would have shown.
                 state.recover = 0;
@@ -2135,13 +2141,28 @@ impl Core {
     /// the fewest running Children per Weight, then the oldest last start.
     fn fill_all(&mut self, at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
+        let mut unfillable = false;
         // A lowered Pool can hold Children in Slots past its new size, so
         // count them all rather than only looking for a free Slot below it.
         while !self.stopping && self.starting.is_none() && !self.pool_full() {
             let Some((project, kind)) = self.next_start(at) else {
+                unfillable = true;
                 break;
             };
             actions.extend(self.start_child(&project, kind, at));
+        }
+        // Set only when not stopping, no Child is in its starting turn and a Slot is
+        // free, yet no Project may start a Child: probe the slowed ones now, not at
+        // their ceiling. No timer; the reading it returns times the next probe.
+        if unfillable {
+            for (name, state) in self.projects.iter_mut() {
+                if state.slowed && !state.asleep && state.next_probe.is_some() {
+                    state.next_probe = None;
+                    actions.push(Action::Probe {
+                        project: name.clone(),
+                    });
+                }
+            }
         }
         actions
     }
