@@ -49,18 +49,42 @@ fn files(dir: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Compare every file of `produced` with `tests/fixtures/<surface>/`, both ways. Katabatic's own
-/// version is masked as `VERSION` in what was produced, because every release bumps it. Only a
-/// whole JSON string value is masked, so a longer version or a path containing it is left alone.
+/// What is random or release-specific in produced text, replaced by a fixed placeholder so it can
+/// be compared with a committed fixture: Katabatic's own version (every release bumps it) as
+/// `VERSION`, and each event's `"id"` (a fresh UUIDv7 per line) as `ID`. Only a whole JSON string
+/// value is masked, so a longer version or a path containing it is left alone.
+fn mask(text: &str) -> String {
+    const KEY: &str = "\"id\":\"";
+    const UUID_LEN: usize = 36;
+    let quoted_version = format!("\"{}\"", env!("CARGO_PKG_VERSION"));
+    let mut masked = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(KEY) {
+        let value = at + KEY.len();
+        masked.push_str(&rest[..value]);
+        rest = &rest[value..];
+        // Only a whole 36-character string value is an event id.
+        if rest.len() > UUID_LEN
+            && rest.as_bytes()[UUID_LEN] == b'"'
+            && rest.is_char_boundary(UUID_LEN)
+        {
+            masked.push_str("ID");
+            rest = &rest[UUID_LEN..];
+        }
+    }
+    masked.push_str(rest);
+    masked.replace(&quoted_version, "\"VERSION\"")
+}
+
+/// Compare every file of `produced` with `tests/fixtures/<surface>/`, both ways, after [`mask`].
 fn check(surface: &str, produced: &Path) -> Result<(), String> {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(surface);
     let committed = files(&fixtures);
-    let quoted_version = format!("\"{}\"", env!("CARGO_PKG_VERSION"));
     let produced: BTreeMap<String, String> = files(produced)
         .into_iter()
-        .map(|(name, text)| (name, text.replace(&quoted_version, "\"VERSION\"")))
+        .map(|(name, text)| (name, mask(&text)))
         .collect();
 
     let mut problems = Vec::new();
@@ -125,7 +149,7 @@ fn a_changed_writer_output_fails_and_prints_the_replacement() {
         ),
         "{message}"
     );
-    assert!(message.ends_with(&changed), "{message}");
+    assert!(message.ends_with(&mask(&changed)), "{message}");
 }
 
 #[test]

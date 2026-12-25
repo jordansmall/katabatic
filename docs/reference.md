@@ -2304,8 +2304,9 @@ program skips a leading `--description <path>` before these three forms.
   file: ...` or `katabatic: cannot write to stdout: ...`, once until that
   target next takes a line, and the program goes on. A line the file took only
   part of is cut back off it, so the file holds only whole lines.
-- A line is one JSON object, with keys in this order: `schema`, `at`, `event`,
-  then the event's fields. `schema` is the Events file's own plain integer
+- A line is one JSON object, with keys in this order: `schema`, `id`, `at`,
+  `event`, then the event's fields. `id` is the event's identity: a UUIDv7 in
+  canonical lower-case text, unique per event. `schema` is the Events file's own plain integer
   marker, currently `1` (not spindrift's `series`). It is bumped only when an
   event or field is renamed or removed, changes type or changes meaning, never
   for an addition. `at` is the time in UTC as RFC 3339 to the second, such as
