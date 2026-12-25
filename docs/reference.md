@@ -963,7 +963,17 @@ any, holds the starting turn.
   interval; a shorter own value never shrinks the host's. The program passes
   `None` for every Project for now.
 - A reading with Demand times the next probe one base interval on and returns
-  the interval to the base.
+  the interval to the base, unless it is slowed (next bullet).
+- A reading with Demand that arrives while the Pool is full, counting each
+  Child from its start to its exit as Starting Children does, is slowed: it
+  sets the interval to the ceiling and times the next probe one ceiling on,
+  since no reading could start a Child then. A Project that is Held or Backing
+  off when the reading arrives is not slowed. A slowed reading's Demand is
+  still what a freed Slot is filled from, and a Foreign claim it finds still
+  Holds the Project at once. The next reading with Demand while a Slot is
+  free, or a reset (below), returns the interval to the base. An empty reading
+  after a slowed one times the next probe one ceiling on, as any empty reading
+  times one interval on.
 - A Child of the Project exiting, other than a found-nothing exit (next
   bullet), returns its interval to the base, and so does a Child being started
   for it, unless the Project's probe is failing (see A failing probe). A
@@ -986,8 +996,9 @@ any, holds the starting turn.
   configuration. A Child or reading in another Project resets nothing, so a
   closed blocker is noticed by the waiting Project's own next probe.
 - The status's `probe_interval` is the interval in force: the gap the latest
-  reading timed, or the base since a reset. A probe already set may stay due on
-  an older, shorter gap. It is `None` for a disabled Project.
+  reading timed (the ceiling after a slowed reading), or the base since a
+  reset. A probe already set may stay due on an older, shorter gap. It is
+  `None` for a disabled Project.
 - While a probe is in flight the status shows no next probe, and a timer firing
   then does nothing.
 - A probe timer firing before the Project's next probe is due (one an older
@@ -2713,8 +2724,9 @@ made absolute when the program starts, as for the Events database.
   `probe-recovered`. A rate-limit refusal or a credentials Hold neither sets
   nor clears it.
 - `probeIntervalSeconds` is the probe interval in force, in whole seconds: the
-  gap the latest probe reading timed, or the base interval since a reset. It
-  is `null` while the Project is disabled. A probe already set may still fall
+  gap the latest probe reading timed (the idle ceiling after a reading slowed
+  for a full Pool, see Probing), or the base interval since a reset. It is
+  `null` while the Project is disabled. A probe already set may still fall
   due on an older, shorter gap, or at a rate-limit reset past it.
 - `sweepFailing` is true from a failed late-merge sweep (a non-zero exit, a time out,
   missing credentials, or a launcher that would not start) until the next sweep
