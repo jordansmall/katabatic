@@ -11685,12 +11685,22 @@ fn request_made(kind: requests::Kind, target: &str) -> Request {
 fn request(kind: requests::Kind, target: &str, at: Duration) -> Event {
     Event::Request {
         request: request_made(kind, target),
+        child: None,
         at,
     }
 }
 
 fn check_now(target: &str, at: Duration) -> Event {
     request(requests::Kind::CheckNow, target, at)
+}
+
+/// An abort Request for the Child the program holds under `target`, if it holds one.
+fn abort(target: &str, child: Option<ChildId>, at: Duration) -> Event {
+    Event::Request {
+        request: request_made(requests::Kind::Abort, target),
+        child,
+        at,
+    }
 }
 
 fn accepted(target: &str) -> Action {
@@ -12107,4 +12117,68 @@ fn trying_again_while_a_trial_runs_is_accepted_and_starts_nothing() {
             request: try_again_request()
         })]
     );
+}
+
+#[test]
+fn an_abort_for_a_running_child_asks_that_child_and_no_other_to_abort() {
+    let (mut core, _) = core_at(config(4, vec![project("alpha"), project("beta")]), secs(0));
+    let alpha = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    core.handle(Event::ChildClaimed {
+        issue: "1".into(),
+        child: alpha,
+        at: secs(2),
+    });
+    let ba = core.handle(reading("beta", secs(2), 1));
+    let beta = started(&ba)[0];
+    assert_ne!(alpha, beta);
+
+    let actions = core.handle(abort("child-alpha", Some(alpha), secs(3)));
+
+    let Event::Request { request, .. } = abort("child-alpha", Some(alpha), secs(3)) else {
+        unreachable!()
+    };
+    assert_eq!(
+        actions,
+        vec![
+            Action::WriteEvent(Record::RequestAccepted { request }),
+            Action::AbortChild { child: alpha },
+        ]
+    );
+}
+
+fn abort_refused(target: &str) -> Action {
+    let Event::Request { request, .. } = abort(target, None, Duration::ZERO) else {
+        unreachable!()
+    };
+    Action::WriteEvent(Record::RequestRefused {
+        request,
+        reason: Refusal::NoSuchChild,
+    })
+}
+
+#[test]
+fn an_abort_for_an_ended_child_or_one_the_program_does_not_hold_is_refused() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    ends(&mut core, child, Ending::Complete, secs(2));
+
+    let ended = core.handle(abort("child-alpha", Some(child), secs(3)));
+    let unheld = core.handle(abort("child-alpha", None, secs(4)));
+
+    assert_eq!(ended, vec![abort_refused("child-alpha")]);
+    assert_eq!(unheld, vec![abort_refused("child-alpha")]);
+}
+
+#[test]
+fn an_aborted_childs_end_is_excused_and_leaves_its_projects_failure_count_alone() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+    let accepted = core.handle(abort("child-alpha", Some(child), secs(2)));
+    assert!(accepted.contains(&Action::AbortChild { child }));
+
+    ends(&mut core, child, Ending::Excused, secs(3));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.failures, 0);
+    assert!(!status.backing_off);
 }

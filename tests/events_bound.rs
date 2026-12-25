@@ -184,6 +184,7 @@ impl Driver {
                 }
             }
             Action::Sweep { project } => self.core.handle(Event::Swept { project, at }),
+            Action::AbortChild { .. } => Vec::new(),
             Action::CheckRuntime { project } => self.core.handle(Event::RuntimeChecked {
                 project,
                 result: RuntimeCheckResult::Passed,
@@ -521,7 +522,7 @@ impl Edge {
                         self.holder = None;
                     }
                 }
-                Action::WriteEvent(_) | Action::Sweep { .. } => {}
+                Action::WriteEvent(_) | Action::Sweep { .. } | Action::AbortChild { .. } => {}
                 Action::CheckRuntime { project } => {
                     let passed = self.core.handle(Event::RuntimeChecked {
                         project,
