@@ -9058,6 +9058,16 @@ fn a_settled_record_with_reason_merged_writes_one_pr_merged_event() {
 }
 
 #[test]
+fn a_pr_merged_event_carries_the_identity_of_its_child() {
+    let run = run_settled_with("pr-merged-identity", r#","reason":"merged""#);
+
+    let merged = &run.events_named("pr-merged")[0];
+    let started = &run.events_named("child-started")[0];
+    assert!(started["childId"].is_string(), "{started:?}");
+    assert_eq!(merged["childId"], started["childId"], "{merged:?}");
+}
+
+#[test]
 fn a_settled_record_with_another_reason_or_none_writes_no_pr_merged_event() {
     for (name, extra) in [
         ("pr-merged-manual", r#","reason":"manual""#),
