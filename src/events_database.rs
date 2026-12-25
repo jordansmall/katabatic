@@ -6,7 +6,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 
 /// The database's file name in the State root. SQLite keeps `-wal`, `-shm` and `-journal` files
 /// beside it under this name.
@@ -89,6 +91,21 @@ const VIEWS: &str = "
 
 /// Opens (creating if need be) the database at `path` and brings it up to date.
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
+    // Read-only and before any pragma: closing the last read-write connection checkpoints a
+    // leftover WAL into the file, and a newer build's file is not ours to touch.
+    if path.exists() {
+        let peek = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        peek.busy_timeout(BUSY_TIMEOUT)?;
+        let found = user_version(&peek)?;
+        if found > VERSION {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISMATCH),
+                Some(format!(
+                    "database is newer than this build (user_version {found}, this build {VERSION})"
+                )),
+            ));
+        }
+    }
     let mut db = Connection::open(path)?;
     db.busy_timeout(BUSY_TIMEOUT)?;
     // Auto-vacuum only takes hold on a file with no tables yet, and entering WAL writes the

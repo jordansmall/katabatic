@@ -1265,3 +1265,85 @@ fn a_leftover_event_for_a_child_with_no_row_creates_none() {
     assert_eq!(rows, 0);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_database_newer_than_this_build_is_refused_and_never_written_into() {
+    let root = scratch("newer");
+    let path = root.join("katabatic.db");
+    {
+        let newer = Connection::open(&path).unwrap();
+        newer
+            .execute_batch(
+                "CREATE TABLE events (id TEXT PRIMARY KEY, event TEXT NOT NULL);
+                 INSERT INTO events VALUES ('future', 'from a later build');
+                 PRAGMA user_version = 9999;",
+            )
+            .unwrap();
+    }
+    let before = fs::read(&path).unwrap();
+    let out = Stdout::default();
+    let mut writer = Writer::new(&root, out.clone()).unwrap();
+
+    let error = writer.write_as("a", at(), &Event::Stopping).unwrap_err();
+    drop(writer);
+
+    let katabatic::events::WriteError::Output {
+        database: Some(database),
+        ..
+    } = error
+    else {
+        panic!("expected a database error, got {error:?}");
+    };
+    assert!(database.to_string().contains("newer"), "{database}");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!root.join("katabatic.db-wal").exists());
+    assert!(!root.join("katabatic.db-shm").exists());
+    assert_eq!(out.lines().len(), 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_newer_database_whose_version_is_only_in_a_leftover_wal_is_left_untouched() {
+    let source = scratch("newer-wal-source");
+    let root = scratch("newer-wal");
+    let path = root.join("katabatic.db");
+    let wal = root.join("katabatic.db-wal");
+    {
+        let newer = Connection::open(source.join("katabatic.db")).unwrap();
+        newer
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE events (id TEXT PRIMARY KEY, event TEXT NOT NULL);
+                 INSERT INTO events VALUES ('future', 'from a later build');
+                 PRAGMA user_version = 9999;",
+            )
+            .unwrap();
+        // Copied while the writer is still open, as if it was killed: the frames are committed
+        // but never checkpointed.
+        fs::copy(source.join("katabatic.db"), &path).unwrap();
+        fs::copy(source.join("katabatic.db-wal"), &wal).unwrap();
+    }
+    let main_before = fs::read(&path).unwrap();
+    let wal_before = fs::read(&wal).unwrap();
+    assert!(!wal_before.is_empty());
+    let out = Stdout::default();
+    let mut writer = Writer::new(&root, out.clone()).unwrap();
+
+    let error = writer.write_as("a", at(), &Event::Stopping).unwrap_err();
+    drop(writer);
+
+    let katabatic::events::WriteError::Output {
+        database: Some(database),
+        ..
+    } = error
+    else {
+        panic!("expected a database error, got {error:?}");
+    };
+    assert!(database.to_string().contains("newer"), "{database}");
+    assert_eq!(fs::read(&path).unwrap(), main_before);
+    assert_eq!(fs::read(&wal).unwrap(), wal_before);
+    assert_eq!(out.lines().len(), 1);
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&source);
+}
