@@ -868,6 +868,9 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
             let kind = field("kind").map(|kind| format!("{kind} "));
             format!("{child} started as a {}Child", kind.unwrap_or_default())
         }
+        "child-adopted" => {
+            format!("{child_of_issue} was taken up across the upgrade and given an identity")
+        }
         "leftover-child-gone" => {
             format!("{child_of_issue} from an earlier Katabatic had already gone")
         }
@@ -1542,6 +1545,7 @@ mod tests {
         };
         for kind in [
             "child-started",
+            "child-adopted",
             "leftover-child-gone",
             "leftover-child-asked-to-stop",
             "leftover-child-ended",
@@ -1566,6 +1570,7 @@ mod tests {
             );
         }
         for kind in [
+            "child-adopted",
             "leftover-child-gone",
             "leftover-child-asked-to-stop",
             "leftover-child-ended",
@@ -1710,6 +1715,28 @@ mod tests {
         assert_eq!(children[0].kind.as_deref(), Some("recover"));
         assert_eq!(children[0].recover.as_deref(), Some("true"));
         assert_eq!(children[0].reason.as_deref(), Some("out of budget"));
+    }
+
+    #[test]
+    fn an_adopted_child_stays_the_child_its_start_named() {
+        let root = state_root_with(
+            "adopted",
+            &[(
+                "2026-06-01",
+                &[
+                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","slot":"s1","child":1,"kind":"work","childLog":"/l/a1"}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:05:00Z","event":"child-adopted","project":"a","child":1,"childLog":"/l/a1","startedAt":"2026-06-01T10:00:00Z"}"#,
+                    r#"{"schema":1,"at":"2026-06-01T10:08:00Z","event":"child-ended","project":"a","child":1,"outcome":"complete"}"#,
+                ],
+            )],
+        );
+        let children = children(&root);
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].started.as_deref(), Some("2026-06-01T10:00:00Z"));
+        assert_eq!(children[0].child_log.as_deref(), Some("/l/a1"));
+        assert!(children[0].ended);
     }
 
     #[test]
