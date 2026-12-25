@@ -1019,15 +1019,18 @@ impl Edge {
             box_build::Outcome::TimedOut { .. } => (BoxResult::TimedOut, "timed-out"),
         };
         let output = absolute_text(&built.output);
+        let seconds = built.elapsed.as_secs();
         self.emit(&events::Event::BoxBuilt {
             project: built.project.clone(),
             result: name.into(),
             output: output.clone(),
+            seconds,
         });
         Event::BoxBuilt {
             project: built.project,
             result,
             output,
+            seconds,
             at,
         }
     }
@@ -1038,11 +1041,13 @@ impl Edge {
             project: project.clone(),
             result: "failed".into(),
             output: String::new(),
+            seconds: 0,
         });
         Event::BoxBuilt {
             project,
             result: BoxResult::Failed,
             output: String::new(),
+            seconds: 0,
             at,
         }
     }

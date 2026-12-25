@@ -403,6 +403,8 @@ pub enum Event {
         project: String,
         result: BoxResult,
         output: String,
+        /// Whole seconds the build ran, for the `box-built` event.
+        seconds: u64,
         at: Duration,
     },
     /// From then the core starts no Child; the current starting turn still ends as usual. When
@@ -1878,6 +1880,7 @@ impl Core {
                 project,
                 result,
                 output,
+                seconds: _,
                 at,
             } => {
                 if !self.box_building.remove(&project) {

@@ -7678,6 +7678,8 @@ fn a_fresh_project_is_held_for_its_box_and_its_first_child_starts_after_the_buil
     );
     let built = run.events_named("box-built");
     assert_eq!(built[0]["result"], "passed", "{built:?}");
+    // Stand-in builds finish near 0s, so only the field's presence and type are stable.
+    assert!(built[0]["seconds"].is_u64(), "{built:?}");
     let ended = run.events_named("hold-ended");
     assert_eq!(ended[0]["output"], built[0]["output"], "{ended:?}");
 

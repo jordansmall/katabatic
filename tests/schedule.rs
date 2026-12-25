@@ -7021,6 +7021,7 @@ fn box_built(project: &str, result: BoxResult, at: Duration) -> Event {
         project: project.to_string(),
         result,
         output: format!("{project}-build.log"),
+        seconds: 0,
         at,
     }
 }

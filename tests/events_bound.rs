@@ -188,6 +188,7 @@ impl Driver {
                 project,
                 result: BoxResult::Passed,
                 output: String::new(),
+                seconds: 0,
                 at,
             }),
             Action::StartChild { child, project, .. } => {
@@ -543,6 +544,7 @@ impl Edge {
                 project,
                 result: BoxResult::Passed,
                 output: String::new(),
+                seconds: 0,
                 at: self.now,
             });
             self.take_in(released);
