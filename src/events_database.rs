@@ -162,6 +162,55 @@ pub fn greatest_id(db: &Connection) -> rusqlite::Result<Option<String>> {
     .optional()
 }
 
+/// The UTC date (`YYYY-MM-DD`) of the event with the greatest identity, `None` while there is none.
+/// The Writer reads it once, at open, so a restart on the same day is not taken for a new day.
+pub fn latest_date(db: &Connection) -> rusqlite::Result<Option<String>> {
+    let Some(id) = greatest_id(db)? else {
+        return Ok(None);
+    };
+    let at: Option<String> = db
+        .query_row("SELECT at FROM events WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(at.and_then(|at| at.get(..10).map(str::to_owned)))
+}
+
+/// Rows to delete in one transaction.
+const BATCH: i64 = 1000;
+
+/// What `prune` removes: each cutoff is an RFC 3339 UTC time as `events::rfc3339` writes it, and
+/// `None` leaves that kind alone.
+#[derive(Default)]
+pub struct Cutoffs<'a> {
+    /// Events whose `at` is before this are deleted.
+    pub events_before: Option<&'a str>,
+}
+
+/// Deletes what `cutoffs` name, returning the number of events deleted.
+///
+/// Each batch is its own transaction, so a long backlog never holds the write lock for long: a
+/// reader's checkpoint and the Writer's next event wait on one batch, not on the whole prune.
+pub fn prune(db: &mut Connection, cutoffs: &Cutoffs) -> rusqlite::Result<usize> {
+    let mut deleted = 0;
+    if let Some(before) = cutoffs.events_before {
+        loop {
+            let tx = db.transaction()?;
+            let batch = tx.execute(
+                "DELETE FROM events WHERE rowid IN
+                   (SELECT rowid FROM events WHERE at < ?1 LIMIT ?2)",
+                params![before, BATCH],
+            )?;
+            tx.commit()?;
+            deleted += batch;
+            if batch < BATCH as usize {
+                break;
+            }
+        }
+    }
+    Ok(deleted)
+}
+
 /// Records `line`, an event line without its newline, under `id`, and brings the `children` table
 /// up to date with it. An `id` already present is left as it is and changes nothing else: the
 /// `limit_waits + 1` and the `pass_logs` append are not idempotent.

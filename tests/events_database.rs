@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use katabatic::events::{Event, Writer};
+use katabatic::removal::Removal;
 use rusqlite::{Connection, OpenFlags};
 
 #[derive(Clone, Default)]
@@ -1462,4 +1463,90 @@ fn a_write_the_database_refuses_while_locked_is_kept_and_lands_once_it_is_free()
     let ids: Vec<String> = rows(&root).into_iter().map(|row| row.0).collect();
     assert_eq!(ids, ["e1", "e2", "e3"]);
     let _ = fs::remove_dir_all(&root);
+}
+
+const DAY: u64 = 86_400;
+
+fn pruning(root: &Path, events: Option<Duration>) -> Writer<Stdout> {
+    Writer::new(root, Stdout::default())
+        .unwrap()
+        .removing(Removal {
+            events,
+            logs: None,
+            children: None,
+            projects: vec![],
+        })
+}
+
+fn ids(root: &Path) -> Vec<String> {
+    rows(root).into_iter().map(|row| row.0).collect()
+}
+
+#[test]
+fn a_new_utc_day_removes_events_older_than_the_removal_age() {
+    let root = scratch("prune-turnover");
+    let mut writer = pruning(&root, Some(Duration::from_secs(30 * DAY)));
+    let today = after(200 * DAY);
+    writer
+        .write_as("young", today - Duration::from_secs(DAY), &child_gone())
+        .unwrap();
+    // An earlier day than the latest, so only the turnover below removes it.
+    writer
+        .write_as("old", today - Duration::from_secs(100 * DAY), &child_gone())
+        .unwrap();
+    writer.write_as("new", today, &child_gone()).unwrap();
+    assert_eq!(ids(&root), ["new", "young"]);
+}
+
+#[test]
+fn an_event_on_the_same_utc_day_as_the_latest_removes_nothing() {
+    let root = scratch("prune-same-day");
+    let mut writer = pruning(&root, Some(Duration::from_secs(30 * DAY)));
+    let today = after(200 * DAY);
+    writer.write_as("young", today, &child_gone()).unwrap();
+    writer
+        .write_as("old", today - Duration::from_secs(100 * DAY), &child_gone())
+        .unwrap();
+    writer
+        .write_as("again", today + Duration::from_secs(60), &child_gone())
+        .unwrap();
+    assert_eq!(ids(&root), ["again", "old", "young"]);
+}
+
+#[test]
+fn a_writer_restarted_on_the_latest_events_day_removes_nothing_but_one_restarted_later_does() {
+    let root = scratch("prune-restart");
+    let age = Some(Duration::from_secs(30 * DAY));
+    let today = after(200 * DAY);
+    // No removal here, so the old event is still there for the restarts to keep or remove.
+    let mut first = Writer::new(&root, Stdout::default()).unwrap();
+    first
+        .write(today - Duration::from_secs(100 * DAY), &child_gone())
+        .unwrap();
+    first.write(today, &child_gone()).unwrap();
+    pruning(&root, age)
+        .write(today + Duration::from_secs(60), &child_gone())
+        .unwrap();
+    assert_eq!(ids(&root).len(), 3);
+    pruning(&root, age)
+        .write(today + Duration::from_secs(DAY), &child_gone())
+        .unwrap();
+    let at: Vec<String> = rows(&root).into_iter().map(|row| row.1).collect();
+    assert_eq!(at.len(), 3);
+    assert!(at.iter().all(|at| at.as_str() >= "2026-07"), "{at:?}");
+}
+
+#[test]
+fn without_an_events_removal_age_no_event_is_removed() {
+    let root = scratch("prune-off");
+    let mut writer = pruning(&root, None);
+    let today = after(200 * DAY);
+    writer
+        .write_as("old", today - Duration::from_secs(100 * DAY), &child_gone())
+        .unwrap();
+    writer.write_as("young", today, &child_gone()).unwrap();
+    writer
+        .write_as("new", today + Duration::from_secs(DAY), &child_gone())
+        .unwrap();
+    assert_eq!(ids(&root), ["new", "old", "young"]);
 }

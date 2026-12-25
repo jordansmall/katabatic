@@ -79,7 +79,8 @@ pub struct HostSettings {
     /// Files older than this are removed from the Child logs, the kept output of failed probes,
     /// sweeps and Box builds; `None` removes nothing.
     pub log_removal_age: Option<Duration>,
-    /// Files older than this are removed from the Events files; `None` removes nothing.
+    /// Files older than this are removed from the Events files, and events older than this from
+    /// the Events database; `None` removes nothing.
     pub events_removal_age: Option<Duration>,
     /// Children that ended longer ago than this are removed from the Events database; `None`
     /// removes nothing.
