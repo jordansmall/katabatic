@@ -8,47 +8,44 @@ commit-level record, see [`CHANGELOG.md`](CHANGELOG.md).
 A bullet tagged **⚠ Breaking** is a change that may need something changed on
 your end, depending on how you use Katabatic. It won't affect everyone.
 
-## 0.3.0 — 2026-12-24
+## 0.3.0 — 2026-12-25
 
-A live web Dashboard, Awake windows, shared usage limits, Weight and Cap, and
-more Runtimes.
+A live web Dashboard, history in a database, Awake windows, shared usage
+limits, Weight and Cap, and more Runtimes.
 
-**⚠ Breaking changes** this release: the Events files are retired.
+**⚠ Breaking changes** this release: event history moves from the daily
+Events files into a SQLite database.
 
-- **⚠ Breaking: the Events files are retired; events live in the Events
-  database.** Katabatic no longer writes, reads or removes
-  `<state root>/events/`. Every event is recorded in `<state root>/katabatic.db`
-  instead, where its `events_v1` and `children_v1` views are the history to
-  read (`sqlite3 -readonly <state root>/katabatic.db 'SELECT at, kind, project
-  FROM events_v1 ORDER BY id DESC LIMIT 20'`); what Katabatic prints on stdout
-  is unchanged. Old Events files are left where they are, neither imported nor
-  removed, and `katabatic disk` still measures them: delete them when you no
-  longer want them. They are JSON lines, one event per line, so
-  `jq -c . <state root>/events/*.jsonl` reads them. `eventsRemoval` now
-  removes old events from the database only, never files. Rolling back through
-  Apply to an earlier build records events as files again, which leaves a gap
-  in the database for that time.
+- **⚠ Breaking: history moves from the Events files into a database.**
+  Katabatic no longer writes the daily files under `<state root>/events/`.
+  Every event now goes into `<state root>/katabatic.db`, read through two
+  views: `events_v1`, one row per event, and `children_v1`, one row per Child
+  with how it ran and ended. Point scripts that read the files at those views
+  instead, for example with `sqlite3 -readonly`, which the Home Manager module
+  now installs. Old files are left where they are, neither imported nor
+  removed, and `katabatic disk` keeps counting them until you delete them (its
+  `--json` form is now schema 2). Going back to an earlier build writes files
+  again and leaves a gap in the database.
 - **A live, read-only Dashboard.** `katabatic-dashboard` is its own program
   (and, with the Home Manager module, its own service). Its front page, the
   Ledger, shows which Slots are busy, a card per running Child with a peek at
   its log, Slot use over the last 24 hours, and a history of finished
-  Children you can filter by Project or to failures only. While the tab is
-  visible it refreshes every five seconds and shows times in your browser's
-  time zone. It listens on `127.0.0.1:8098` by default
-  (`dashboard.listenAddress`); a non-loopback address serves every Project's
-  logs to anyone who can reach it, with no login. When you Apply a new build,
-  the Dashboard switches to it on its own.
+  Children you can filter by Project or to failures only, and page back
+  through. While the tab is visible it refreshes every five seconds and shows
+  times in your browser's time zone. It listens on `127.0.0.1:8098` by
+  default (`dashboard.listenAddress`); a non-loopback address serves every
+  Project's logs to anyone who can reach it, with no login. When you Apply a
+  new build, the Dashboard switches to it on its own.
 - **Open any Child where it sits.** Click a running or finished Child to see
   its Child log and each Pass log as tabs, followed live as they grow. A Pass
   log reads as tidy rows (what the agent said, which tools it ran) with a
   switch back to the raw text, and a finished Child shows whether its pull
   request merged, was left open or merged later. The Projects page has a card
   per Project with its Holds spelled out, `/events` is a filterable feed of
-  one sentence per event, and the header offers a dozen colour looks
-  (Solarized, Catppuccin, Gruvbox, Tokyo Night, Dracula, Nord and more), with
-  the default set by `dashboard.look`. Events gain `pr-merged`, and
-  a Child that exits cleanly without claiming anything now ends as
-  `nothing-claimed` instead of `failed`.
+  one sentence per event, and the header offers a dozen colour looks, with the
+  default set by `dashboard.look`. Events gain `pr-merged`, a Child that exits
+  cleanly without claiming anything now ends as `nothing-claimed` instead of
+  `failed`, and a routine Box rebuild that passes no longer writes an event.
 - **Pause on a schedule or a usage limit.** Set `awakeWindow` (spans of the
   week) and `timeZone` for the host, and optionally narrow it per Project.
   Outside its window a Project is asleep: nothing is started, probed, swept or
@@ -65,25 +62,24 @@ more Runtimes.
   Tracker and scope count each other's claims, so neither is Held for issues
   the other picked up, and a Project whose Code Forge has no pull requests
   never gets a recover Child.
-- **podman, docker and rancher, and programs from the host.** Each Runtime's
-  program and helper programs can be set under `runtimes.<name>`, and any of
-  them can be an absolute path to a program already on the host instead of a
-  package. `rancher` has no default, so point it at the `nerdctl` matching
-  your Rancher Desktop install. Before building a Project's Box, Katabatic now
-  runs spindrift's Runtime check and Holds the Project if the host can't run
-  it.
+- **More Runtimes, and a check before building.** The podman, docker and
+  rancher programs and their helpers can be set under `runtimes.<name>`, and
+  any of them can be an absolute path to a program already on the host
+  instead of a package. `rancher` has no default, so point it at the
+  `nerdctl` matching your Rancher Desktop install. Before building a
+  Project's Box, Katabatic now runs spindrift's Runtime check and Holds the
+  Project if the host can't run it.
 - **Look before you Apply, and keep the State root tidy.**
   `katabatic compare [<old-build>] <new-build>` lists what a build changes for
   the host and each Project without touching anything. `katabatic disk`
-  shows how much space each Project, the Events files and any leftovers take,
-  and `katabatic stats <project>` prints spindrift's stats for one Project.
-  Old logs and Events files can now be removed automatically with
-  `logRemoval` and `eventsRemoval` (both off by default).
-- **Easier to set up and run.** `nix flake init -t github:jordansmall/katabatic`
-  gives you a starter Configuration flake. If you don't use Home Manager, the
-  flake now exports a plain systemd user unit and a launchd agent. The Home
-  Manager module also sets up a launchd agent on macOS, though no Project can
-  be built on Darwin yet, and the build now tells you why.
+  shows how much space each Project, the database and any leftovers take, and
+  `katabatic stats <project>` prints spindrift's stats for one Project. Old
+  logs, events and finished Children can be removed automatically with
+  `logRemoval`, `eventsRemoval` and `childrenRemoval` (all off by default).
+  The starter template (`nix flake init -t github:jordansmall/katabatic`)
+  and plain systemd and launchd units help you get going without Home
+  Manager, and the module sets up a launchd agent on macOS, though no Project
+  can be built on Darwin yet.
 
 ## 0.2.0 — 2026-12-22
 
