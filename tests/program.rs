@@ -10597,3 +10597,53 @@ fn a_disabled_projects_pause_is_kept_for_when_it_is_enabled_again() {
         Some(ends)
     );
 }
+
+fn pause_of(status: &Value, project: &str) -> Value {
+    status["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == project)
+        .unwrap()["pause"]
+        .clone()
+}
+
+#[test]
+fn the_status_file_shows_a_projects_pause_while_it_lasts() {
+    let run = Build::default().start("pause-in-status");
+    run.wait_for_event("demand-changed");
+
+    let ends = pause_for(&run.state_root, "demo", Duration::from_secs(3600));
+    let status = run.wait_for_status("a pause", |s| !pause_of(s, "demo").is_null());
+    let pause = pause_of(&status, "demo");
+    assert_eq!(pause["ends"], katabatic::events::rfc3339(ends).unwrap());
+    assert_eq!(pause["origin"]["user"], "tester", "{pause:?}");
+    assert!(pause["made"].is_string(), "{pause:?}");
+
+    let output = pause_command(&run.state_root, "resume", &["demo"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    run.wait_for_status("no pause", |s| pause_of(s, "demo").is_null());
+}
+
+#[test]
+fn a_pause_this_build_could_not_fully_read_shows_only_its_end_in_the_status_file() {
+    let state_root = scratch_dir("pause-partial-status").join("state");
+    let ends = katabatic::events::rfc3339(SystemTime::now() + Duration::from_secs(3600)).unwrap();
+    write_pause_text(
+        &state_root,
+        "demo",
+        &format!(r#"{{"schema":99,"until":"someday","ends":"{ends}"}}"#),
+    );
+
+    let run = Build {
+        state_root: Some(state_root),
+        ..Build::default()
+    }
+    .start("pause-partial-status");
+
+    let status = run.wait_for_status("a pause", |s| !pause_of(s, "demo").is_null());
+    assert_eq!(
+        pause_of(&status, "demo"),
+        serde_json::json!({ "ends": ends })
+    );
+}

@@ -3010,6 +3010,18 @@ impl Edge {
                                     .map(|(_, stamp)| stamp.clone()),
                             })
                         }),
+                        pause: self.pauses.get(name).map(|found| match found {
+                            pauses::Found::Known(pause) => status::PauseStatus {
+                                made: rfc3339(pause.made),
+                                origin: Some(pause.origin.clone()),
+                                ends: rfc3339(pause.ends).unwrap_or_default(),
+                            },
+                            pauses::Found::Partial { ends } => status::PauseStatus {
+                                made: None,
+                                origin: None,
+                                ends: rfc3339(*ends).unwrap_or_default(),
+                            },
+                        }),
                         running: running as u64,
                         older_build_children: self.older_build_children(name, &applied_build),
                         demand: self.demand_readings(name),

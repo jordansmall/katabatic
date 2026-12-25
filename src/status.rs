@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::description::{Span, TimeOfDay, Weekday};
 use crate::events::{BlockedIssue, HeldCause, rfc3339};
+use crate::requests::Origin;
 
 pub const SCHEMA: u64 = 1;
 
@@ -179,6 +180,18 @@ pub struct BackingOffStatus {
     pub next_trial: Option<String>,
 }
 
+/// A Project's pause, as its pause file names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PauseStatus {
+    /// Absent, with `origin`, for a pause file this build could not fully read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    pub ends: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectStatus {
@@ -207,6 +220,8 @@ pub struct ProjectStatus {
     pub last_sweep: Option<LastSweep>,
     /// `None` unless the Project is Backing off.
     pub backing_off: Option<BackingOffStatus>,
+    /// `None` unless the Project is Paused.
+    pub pause: Option<PauseStatus>,
     pub running: u64,
     /// Running Children of this Project, live or leftover, whose record names a build other than
     /// the Applied build. Empty once Apply has fully taken effect for the Project.

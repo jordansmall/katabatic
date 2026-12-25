@@ -214,6 +214,24 @@ fn slot_row(slot: &Value, children: &[Value], leftovers: &[Value]) -> String {
     row
 }
 
+/// A pause, from the shape `status::PauseStatus` serializes to. `made` and `origin` are absent
+/// for a pause file the program could not fully read.
+fn paused(pause: &Value) -> String {
+    let mut shown = format!("until {}", text(pause, "ends").unwrap_or("?"));
+    if let Some(made) = text(pause, "made") {
+        shown.push_str(&format!(", made {made}"));
+    }
+    if let Some(origin) = pause.get("origin").filter(|o| o.is_object()) {
+        if let Some(user) = text(origin, "user") {
+            shown.push_str(&format!(" by {user}"));
+        }
+        if let Some(via) = text(origin, "via") {
+            shown.push_str(&format!(" via {via}"));
+        }
+    }
+    shown
+}
+
 fn project_rows(project: &Value) -> Vec<String> {
     let mut row = format!("  {}", text(project, "name").unwrap_or("?"));
     match project.get("enabled").and_then(Value::as_bool) {
@@ -249,6 +267,9 @@ fn project_rows(project: &Value) -> Vec<String> {
     }
     for entry in list(project, "held") {
         rows.push(format!("    Held: {}", held(entry)));
+    }
+    if let Some(pause) = project.get("pause").filter(|p| p.is_object()) {
+        rows.push(format!("    Paused: {}", paused(pause)));
     }
     for entry in list(project, "olderBuildChildren") {
         let child = number(entry, "child").map_or("?".to_string(), |c| c.to_string());

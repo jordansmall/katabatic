@@ -80,6 +80,7 @@ Projects
     Held: credentials, need ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN; /etc/katabatic/locked.env: absent
   limited  enabled  0 running
     Held: model-account
+    Paused: until 2026-01-02T05:00:00Z, made 2026-01-02T03:00:00Z by alice via cli
   quiet  disabled  0 running
 ";
     assert_eq!(text, expected);
@@ -213,4 +214,21 @@ fn a_waiting_childs_reset_holding_a_newline_stays_on_its_own_row_with_the_newlin
     let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
     let row = r"  Slot 1  busy  demo  Child 8 (work, issue 42, waiting out a limit, resets soon\nProjects)";
     assert!(text.lines().any(|l| l == row), "{text}");
+}
+
+#[test]
+fn a_pause_this_build_could_not_fully_read_shows_only_its_end() {
+    let mut document = fixture();
+    document["projects"] = json!([{
+        "name": "half",
+        "enabled": true,
+        "running": 0,
+        "pause": {"ends": "2026-01-02T05:00:00Z"},
+    }]);
+    let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
+    assert!(
+        text.lines()
+            .any(|l| l == "    Paused: until 2026-01-02T05:00:00Z"),
+        "{text}"
+    );
 }

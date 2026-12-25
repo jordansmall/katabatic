@@ -10,10 +10,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::description::{Span, TimeOfDay, Weekday};
 use katabatic::events::{CredentialFile, HeldCause};
+use katabatic::requests::Origin;
 use katabatic::status::{
     self, Applied, AwakeSpan, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
-    LeftoverState, LeftoverStatus, LogRemoval, OlderBuildChild, Pool, ProjectStatus, Replacement,
-    Slot, SlotState, StartingTurn, Status, TrackerStatus, WaitingStatus,
+    LeftoverState, LeftoverStatus, LogRemoval, OlderBuildChild, PauseStatus, Pool, ProjectStatus,
+    Replacement, Slot, SlotState, StartingTurn, Status, TrackerStatus, WaitingStatus,
 };
 use katabatic::status_command;
 
@@ -395,6 +396,7 @@ fn sample_status() -> Status {
                     failures: 3,
                     next_trial: some("2026-01-02T03:04:35Z"),
                 }),
+                pause: None,
                 running: 3,
                 older_build_children: vec![OlderBuildChild {
                     child: 3,
@@ -449,6 +451,7 @@ fn sample_status() -> Status {
                     skipped_logs: vec![s("open /state/logs/run-123.log: permission denied")],
                 }),
                 backing_off: None,
+                pause: None,
                 running: 0,
                 older_build_children: Vec::new(),
                 demand: BTreeMap::from([
@@ -475,6 +478,11 @@ fn sample_status() -> Status {
                 sweep_failing: false,
                 last_sweep: None,
                 backing_off: None,
+                pause: Some(PauseStatus {
+                    made: some("2026-01-02T03:00:00Z"),
+                    origin: Some(Origin::Cli { user: s("alice") }),
+                    ends: s("2026-01-02T05:00:00Z"),
+                }),
                 running: 0,
                 older_build_children: Vec::new(),
                 demand: BTreeMap::new(),
@@ -497,6 +505,7 @@ fn sample_status() -> Status {
                 sweep_failing: false,
                 last_sweep: None,
                 backing_off: None,
+                pause: None,
                 running: 0,
                 older_build_children: Vec::new(),
                 demand: BTreeMap::new(),
