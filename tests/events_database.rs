@@ -1409,6 +1409,14 @@ fn flush_writes_the_queue_with_no_new_event_and_then_has_nothing_to_do() {
     let _ = fs::remove_dir_all(&root);
 }
 
+fn events_lost(root: &Path) -> Vec<serde_json::Value> {
+    rows(root)
+        .into_iter()
+        .filter(|row| row.2 == "events-lost")
+        .map(|row| serde_json::from_str::<serde_json::Value>(&row.7).unwrap())
+        .collect()
+}
+
 #[test]
 fn a_queue_past_its_limit_drops_the_oldest_and_records_the_drop() {
     let root = scratch("queue-limit");
@@ -1420,10 +1428,94 @@ fn a_queue_past_its_limit_drops_the_oldest_and_records_the_drop() {
             .unwrap_err();
     }
     assert_eq!(writer.queued(), 10_000);
-    assert_eq!(
-        writer.lost(),
-        Some((5, "2026-01-02T03:04:05Z", "2026-01-02T03:04:09Z"))
-    );
+
+    heal_database(&root);
+    writer.flush().unwrap();
+    let kept: Vec<String> = rows(&root)
+        .into_iter()
+        .filter(|row| row.2 != "events-lost")
+        .map(|row| row.0)
+        .collect();
+    // `rows` is ordered by id as text.
+    let mut newest: Vec<String> = (5..10_005).map(|i| format!("e{i}")).collect();
+    newest.sort();
+    assert_eq!(kept, newest);
+    let lost = events_lost(&root);
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0]["count"], 5);
+    assert_eq!(lost[0]["from"], "2026-01-02T03:04:05Z");
+    assert_eq!(lost[0]["to"], "2026-01-02T03:04:09Z");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_first_write_after_a_drop_records_one_events_lost_with_the_span_dropped() {
+    let root = scratch("events-lost");
+    break_database(&root);
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    for i in 0..10_005 {
+        writer
+            .write_as(&format!("e{i}"), after(i), &Event::Stopping)
+            .unwrap_err();
+    }
+    heal_database(&root);
+    writer
+        .write_as("e10005", after(10_005), &Event::Stopping)
+        .unwrap();
+
+    let all = rows(&root);
+    let ids: Vec<&str> = all
+        .iter()
+        .filter(|row| row.2 != "events-lost")
+        .map(|row| row.0.as_str())
+        .collect();
+    // The write that heals the database still finds the queue full and drops e5 as well.
+    assert_eq!(ids.len(), 10_000);
+    assert!(!ids.contains(&"e5"));
+    assert!(ids.contains(&"e6") && ids.contains(&"e10005"));
+    let lost = events_lost(&root);
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0]["count"], 6);
+    assert_eq!(lost[0]["from"], "2026-01-02T03:04:05Z");
+    assert_eq!(lost[0]["to"], "2026-01-02T03:04:10Z");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_queue_that_dropped_nothing_records_no_events_lost() {
+    let root = scratch("no-events-lost");
+    break_database(&root);
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    for i in 0..3 {
+        writer
+            .write_as(&format!("e{i}"), after(i), &Event::Stopping)
+            .unwrap_err();
+    }
+    heal_database(&root);
+    writer.write_as("e3", after(3), &Event::Stopping).unwrap();
+
+    assert_eq!(rows(&root).len(), 4);
+    assert!(events_lost(&root).is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_flush_with_no_new_event_records_the_events_lost() {
+    let root = scratch("events-lost-flush");
+    break_database(&root);
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    for i in 0..10_005 {
+        writer
+            .write_as(&format!("e{i}"), after(i), &Event::Stopping)
+            .unwrap_err();
+    }
+    heal_database(&root);
+    writer.flush().unwrap();
+
+    let lost = events_lost(&root);
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0]["count"], 5);
+    assert_eq!(writer.queued(), 0);
     let _ = fs::remove_dir_all(&root);
 }
 
