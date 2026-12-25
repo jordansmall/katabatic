@@ -7732,18 +7732,14 @@ fn a_child_that_exits_box_absent_is_followed_by_a_build_and_then_a_new_child_sta
         .map(|e| e["event"].as_str().unwrap().to_string())
         .collect();
     let ended_at = names.iter().position(|n| n == "child-ended").unwrap();
+    // The rebuild passes after a pass, so it is routine and writes no `box-built`.
     assert_eq!(
-        names[ended_at..(ended_at + 5).min(names.len())],
-        [
-            "child-ended",
-            "held",
-            "box-built",
-            "hold-ended",
-            "child-started"
-        ],
+        names[ended_at..(ended_at + 4).min(names.len())],
+        ["child-ended", "held", "hold-ended", "child-started"],
         "{:?}",
         run.event_lines()
     );
+    assert_eq!(names.iter().filter(|n| *n == "box-built").count(), 1);
     let ended = run.events_named("child-ended");
     assert_eq!(ended[0]["reason"], "box-absent", "{ended:?}");
 
@@ -7786,6 +7782,31 @@ fn a_failed_box_build_leaves_the_project_held_with_no_child_until_a_later_build_
     run.release();
     run.signal_program("TERM");
     run.wait_for_exit(Duration::from_secs(10));
+}
+
+#[test]
+fn a_routine_rebuild_that_passes_writes_no_box_built_but_keeps_its_log() {
+    let mut run = Build {
+        pool: 1,
+        host_check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("box-routine");
+
+    run.wait_for("a routine rebuild", |log| count(log, "start build") >= 3);
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+
+    let built = run.events_named("box-built");
+    assert_eq!(built.len(), 1, "{:?}", run.event_lines());
+    assert_eq!(built[0]["result"], "passed", "{built:?}");
+    assert_eq!(run.stdout().matches("\"event\":\"box-built\"").count(), 1);
+    let logs: Vec<String> = fs::read_dir(run.state_root.join("projects").join("demo"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("katabatic-box-build-"))
+        .collect();
+    assert!(logs.len() >= 3, "{logs:?}");
 }
 
 #[test]

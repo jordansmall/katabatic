@@ -95,6 +95,7 @@ fn kind_name(record: &Record) -> &'static str {
         Record::BackingOff { .. } => "BackingOff",
         Record::BackingOffEnded { .. } => "BackingOffEnded",
         Record::ForeignClaimEnded { .. } => "ForeignClaimEnded",
+        Record::BoxBuilt { .. } => "BoxBuilt",
         Record::BoxHeld { .. } => "BoxHeld",
         Record::BoxHoldEnded { .. } => "BoxHoldEnded",
         Record::RuntimeHeld { .. } => "RuntimeHeld",

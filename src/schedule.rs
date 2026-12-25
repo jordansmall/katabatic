@@ -462,6 +462,15 @@ pub enum Record {
     BackingOffEnded {
         project: String,
     },
+    /// A Box build with something to say: the Project's first since it started or was enabled,
+    /// one that failed or timed out, or the first pass after a failure. `output` is its output
+    /// file.
+    BoxBuilt {
+        project: String,
+        result: BoxResult,
+        output: String,
+        seconds: u64,
+    },
     /// The Project is Held for its Box.
     BoxHeld {
         project: String,
@@ -1166,6 +1175,79 @@ impl Core {
                 timer: Timer::RuntimeCheck(name.clone()),
                 at: (*due).max(at),
             });
+        }
+        actions.extend(self.start_due_builds(at));
+        actions.extend(self.fill_all(at));
+        actions
+    }
+
+    /// Whether a Box build is news: a failure or timeout always, a pass only as the first since
+    /// the Project was enabled or since a failure. A build asked before a disable is no first.
+    fn box_build_is_news(&self, project: &str, result: BoxResult) -> bool {
+        result != BoxResult::Passed
+            || (!self.box_stale.contains(project)
+                && self
+                    .last_box_build
+                    .get(project)
+                    .is_none_or(|last| last.result != BoxResult::Passed))
+    }
+
+    /// What the core does when a Box build ends. It writes no `box-built` record; the caller
+    /// puts that first.
+    fn box_build_ended(
+        &mut self,
+        project: String,
+        result: BoxResult,
+        output: String,
+        at: Duration,
+    ) -> Vec<Action> {
+        if !self.box_building.remove(&project) {
+            return Vec::new();
+        }
+        // A build asked before a disable changes no Hold, but frees its place.
+        if self.box_stale.remove(&project) {
+            return self.start_due_builds(at);
+        }
+        self.box_absent.remove(&project);
+        self.last_box_build.insert(
+            project.clone(),
+            BoxBuild {
+                at,
+                result,
+                output: output.clone(),
+            },
+        );
+        let due = if result == BoxResult::Passed {
+            self.box_wait.remove(&project);
+            at.saturating_add(self.check_interval)
+        } else {
+            // The ceiling bounds the wait but never shortens it below a check interval.
+            let wait = self
+                .box_wait
+                .get(&project)
+                .map_or(self.check_interval, |last| {
+                    last.saturating_mul(2)
+                        .min(self.backing_off_ceiling)
+                        .max(self.check_interval)
+                });
+            self.box_wait.insert(project.clone(), wait);
+            due_after(&mut *self.source, at, wait)
+        };
+        self.box_due.insert(project.clone(), due);
+        let mut actions = vec![Action::SetTimer {
+            timer: Timer::BoxBuild(project.clone()),
+            at: due,
+        }];
+        if result != BoxResult::Passed {
+            // A rebuild of a ready Box was no Hold until it failed.
+            if self.box_held.insert(project.clone()) {
+                actions.push(Action::WriteEvent(Record::BoxHeld { project }));
+            }
+            actions.extend(self.start_due_builds(at));
+            return actions;
+        }
+        if self.box_held.remove(&project) {
+            actions.push(Action::WriteEvent(Record::BoxHoldEnded { project, output }));
         }
         actions.extend(self.start_due_builds(at));
         actions.extend(self.fill_all(at));
@@ -1880,59 +1962,24 @@ impl Core {
                 project,
                 result,
                 output,
-                seconds: _,
+                seconds,
                 at,
             } => {
-                if !self.box_building.remove(&project) {
-                    return Vec::new();
+                // Judged before the build is stored as the last one, and kept apart from the
+                // Hold records so the line still comes first on every path out.
+                let recorded = self.box_build_is_news(&project, result);
+                let mut actions = self.box_build_ended(project.clone(), result, output.clone(), at);
+                if recorded {
+                    actions.insert(
+                        0,
+                        Action::WriteEvent(Record::BoxBuilt {
+                            project,
+                            result,
+                            output,
+                            seconds,
+                        }),
+                    );
                 }
-                // A build asked before a disable changes no Hold, but frees its place.
-                if self.box_stale.remove(&project) {
-                    return self.start_due_builds(at);
-                }
-                self.box_absent.remove(&project);
-                self.last_box_build.insert(
-                    project.clone(),
-                    BoxBuild {
-                        at,
-                        result,
-                        output: output.clone(),
-                    },
-                );
-                let due = if result == BoxResult::Passed {
-                    self.box_wait.remove(&project);
-                    at.saturating_add(self.check_interval)
-                } else {
-                    // The ceiling bounds the wait but never shortens it below a check interval.
-                    let wait = self
-                        .box_wait
-                        .get(&project)
-                        .map_or(self.check_interval, |last| {
-                            last.saturating_mul(2)
-                                .min(self.backing_off_ceiling)
-                                .max(self.check_interval)
-                        });
-                    self.box_wait.insert(project.clone(), wait);
-                    due_after(&mut *self.source, at, wait)
-                };
-                self.box_due.insert(project.clone(), due);
-                let mut actions = vec![Action::SetTimer {
-                    timer: Timer::BoxBuild(project.clone()),
-                    at: due,
-                }];
-                if result != BoxResult::Passed {
-                    // A rebuild of a ready Box was no Hold until it failed.
-                    if self.box_held.insert(project.clone()) {
-                        actions.push(Action::WriteEvent(Record::BoxHeld { project }));
-                    }
-                    actions.extend(self.start_due_builds(at));
-                    return actions;
-                }
-                if self.box_held.remove(&project) {
-                    actions.push(Action::WriteEvent(Record::BoxHoldEnded { project, output }));
-                }
-                actions.extend(self.start_due_builds(at));
-                actions.extend(self.fill_all(at));
                 actions
             }
             Event::StopStarting { .. } => {

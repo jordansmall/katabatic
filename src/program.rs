@@ -971,8 +971,8 @@ impl Edge {
                 }
                 vec![Event::SweepFailed { project, at }]
             }
-            Input::BoxBuilt(built) => vec![self.box_built(built, at)],
-            Input::BoxBuildNotStarted(project) => vec![self.box_build_not_started(project, at)],
+            Input::BoxBuilt(built) => vec![Self::box_built(built, at)],
+            Input::BoxBuildNotStarted(project) => vec![Self::box_build_not_started(project, at)],
             Input::RuntimeChecked(checked) => vec![Self::runtime_checked(checked, at)],
             Input::RuntimeCheckNotStarted(project) => {
                 vec![Self::runtime_check_not_started(project, at)]
@@ -1011,38 +1011,25 @@ impl Edge {
         }
     }
 
-    /// Prints the `box-built` line for a build that ended and returns what the core is told.
-    fn box_built(&mut self, built: BoxBuilt, at: Duration) -> Event {
-        let (result, name) = match built.result {
-            box_build::Outcome::Passed => (BoxResult::Passed, "passed"),
-            box_build::Outcome::Failed { .. } => (BoxResult::Failed, "failed"),
-            box_build::Outcome::TimedOut { .. } => (BoxResult::TimedOut, "timed-out"),
+    /// What the core is told of a build that ended. The core decides whether it earns a
+    /// `box-built` line and writes it; the build's log is already written either way.
+    fn box_built(built: BoxBuilt, at: Duration) -> Event {
+        let result = match built.result {
+            box_build::Outcome::Passed => BoxResult::Passed,
+            box_build::Outcome::Failed { .. } => BoxResult::Failed,
+            box_build::Outcome::TimedOut { .. } => BoxResult::TimedOut,
         };
-        let output = absolute_text(&built.output);
-        let seconds = built.elapsed.as_secs();
-        self.emit(&events::Event::BoxBuilt {
-            project: built.project.clone(),
-            result: name.into(),
-            output: output.clone(),
-            seconds,
-        });
         Event::BoxBuilt {
             project: built.project,
             result,
-            output,
-            seconds,
+            output: absolute_text(&built.output),
+            seconds: built.elapsed.as_secs(),
             at,
         }
     }
 
     /// A build that never started counts as failed, with no output file.
-    fn box_build_not_started(&mut self, project: String, at: Duration) -> Event {
-        self.emit(&events::Event::BoxBuilt {
-            project: project.clone(),
-            result: "failed".into(),
-            output: String::new(),
-            seconds: 0,
-        });
+    fn box_build_not_started(project: String, at: Duration) -> Event {
         Event::BoxBuilt {
             project,
             result: BoxResult::Failed,
@@ -1652,10 +1639,10 @@ impl Edge {
             Input::StartFailed(child) => self.forget(child),
             // The core is told so the status file shows the build's end; it asks for no build now.
             Input::BoxBuilt(built) => {
-                told.push(self.box_built(built, at));
+                told.push(Self::box_built(built, at));
             }
             Input::BoxBuildNotStarted(project) => {
-                told.push(self.box_build_not_started(project, at));
+                told.push(Self::box_build_not_started(project, at));
             }
             Input::RuntimeChecked(checked) => {
                 told.push(Self::runtime_checked(checked, at));
@@ -2748,6 +2735,7 @@ impl Edge {
             Record::ForeignClaimHeld { .. }
             | Record::ForeignClaimsChanged { .. }
             | Record::ForeignClaimEnded { .. }
+            | Record::BoxBuilt { .. }
             | Record::BoxHeld { .. }
             | Record::BoxHoldEnded { .. }
             | Record::RuntimeHeld { .. }
@@ -2945,6 +2933,22 @@ fn hold_event(record: &Record) -> Option<events::Event> {
             cause: events::HoldEndedCause::ForeignClaim {
                 issues: claimed_issues(claims),
             },
+        },
+        Record::BoxBuilt {
+            project,
+            result,
+            output,
+            seconds,
+        } => events::Event::BoxBuilt {
+            project: project.clone(),
+            result: match result {
+                BoxResult::Passed => "passed",
+                BoxResult::Failed => "failed",
+                BoxResult::TimedOut => "timed-out",
+            }
+            .into(),
+            output: output.clone(),
+            seconds: *seconds,
         },
         Record::BoxHeld { project } => events::Event::Held {
             project: project.clone(),
