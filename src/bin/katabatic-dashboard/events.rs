@@ -217,8 +217,8 @@ fn pass_logs(event: &Fields) -> Vec<&str> {
 /// What the events of one Child say about it.
 #[derive(Default)]
 pub(crate) struct Child {
-    /// The identity the Events database keys it by. The Ledger's Child takes it from the
-    /// `childId` of the Events files' lines; only the drill-in's Child comes from the read model.
+    /// The identity the Events database keys it by. The Ledger's live Children take it from the
+    /// `childId` of the Events files' lines; History's and the drill-in's come from the read model.
     pub(crate) id: Option<String>,
     pub(crate) project: String,
     pub(crate) child: String,
@@ -241,7 +241,7 @@ pub(crate) struct Child {
     pub(crate) settle_reason: Option<String>,
     pub(crate) issue: Option<String>,
     pub(crate) pr_url: Option<String>,
-    /// A late `pr-merged` for its Project and issue came after it ended. Only `history` sets it.
+    /// A late `pr-merged` for its Project and issue came after it ended. Only the read model sets it.
     pub(crate) merged_later: bool,
     pub(crate) child_log: Option<String>,
     /// The `at` of the newest event of this Child that names the Child log.
@@ -362,80 +362,13 @@ fn children_of(events: Vec<Fields>) -> Vec<Child> {
     all
 }
 
-/// How many Children History shows. Distinct from `LIMIT`, which counts Events lines.
-const HISTORY_LIMIT: usize = 200;
-
-/// The Children that have ended, newest ended first, and the Events paths that could not be
-/// read, which may have held more. Children that ended at the same moment keep start order,
-/// oldest start first. One whose `ended_at` is not a timestamp (a hand-edited file) comes
-/// after every one that is, so it cannot split a day's group.
+/// The Children that have ended, newest first, with the Projects of every ended Child; the read
+/// model builds it.
 pub struct History {
     pub children: Vec<Child>,
-    /// The Projects of every ended Child, sorted, before `keep` narrowed them: the choices a
+    /// The Projects of every ended Child, sorted, before the filter narrowed them: the choices a
     /// filter offers must not shrink to the one chosen.
     pub projects: Vec<String>,
-    pub unreadable: Vec<String>,
-}
-
-/// Marks `merged_later` on the Child each late `pr-merged` in `merges` belongs to. Such an event
-/// names no Child, so it goes to the latest Child of its Project and issue that ended at or
-/// before it. Timestamps have whole-second resolution, so a merge in the second its Child ended
-/// still counts. A Child whose time is not a timestamp cannot be placed before anything.
-fn mark_merged_later(children: &mut [Child], merges: &[Fields]) {
-    for event in merges {
-        let (Some(project), Some(issue), Some(merged_at)) = (
-            text(event, "project"),
-            event.get("issue").map(plain),
-            text(event, "at").and_then(parse_rfc3339),
-        ) else {
-            continue;
-        };
-        if event.get("late").and_then(Value::as_bool) != Some(true) {
-            continue;
-        }
-        let target = children
-            .iter_mut()
-            .filter(|child| child.project == project && child.issue.as_deref() == Some(&issue))
-            .filter_map(|child| {
-                let ended = child.ended_at.as_deref().and_then(parse_rfc3339)?;
-                (child.ended && ended <= merged_at).then_some((ended, child))
-            })
-            .max_by_key(|(ended, _)| *ended);
-        if let Some((_, child)) = target {
-            child.merged_later = true;
-        }
-    }
-}
-
-pub fn history(state_root: &Path, keep: impl Fn(&Child) -> bool) -> History {
-    let (events, unreadable) = read_events(state_root);
-    let (merges, events): (Vec<Fields>, Vec<Fields>) = events
-        .into_iter()
-        .partition(|event| text(event, "event") == Some("pr-merged"));
-    let mut all = children_of(events);
-    mark_merged_later(&mut all, &merges);
-    let ended: Vec<Child> = all
-        .into_iter()
-        .filter(|child| child.ended && child.ended_at.is_some())
-        .collect();
-    let projects: BTreeSet<&str> = ended.iter().map(|child| child.project.as_str()).collect();
-    let projects = projects.into_iter().map(str::to_owned).collect();
-    let mut children: Vec<Child> = ended.into_iter().filter(|child| keep(child)).collect();
-    // Timestamps are UTC RFC 3339, so text order is time order. The sort is stable, so ties
-    // keep start order.
-    fn ordered(child: &Child) -> Option<&str> {
-        child
-            .ended_at
-            .as_deref()
-            .filter(|at| parse_rfc3339(at).is_some())
-    }
-    children.sort_by(|a, b| ordered(b).cmp(&ordered(a)));
-    children.truncate(HISTORY_LIMIT);
-    History {
-        children,
-        projects,
-        unreadable,
-    }
 }
 
 /// A pull request URL, linked only when it is http or https: the value comes from an Events
@@ -1730,44 +1663,6 @@ mod tests {
     }
 
     #[test]
-    fn history_is_the_ended_children_newest_ended_first() {
-        let root = state_root_with(
-            "history-order",
-            &[
-                (
-                    "2026-06-01",
-                    &[
-                        r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1,"childLog":"/l/a1"}"#,
-                        r#"{"schema":1,"at":"2026-06-01T10:00:01Z","event":"child-started","project":"b","child":1}"#,
-                        r#"{"schema":1,"at":"2026-06-01T10:00:02Z","event":"child-not-started","project":"b","child":2}"#,
-                        r#"{"schema":1,"at":"2026-06-01T10:00:03Z","event":"child-started","project":"c","child":1}"#,
-                        r#"{"schema":1,"at":"2026-06-01T10:05:00Z","event":"child-ended","project":"b","child":1,"outcome":"merged"}"#,
-                    ],
-                ),
-                (
-                    "2026-06-02",
-                    &[
-                        r#"{"schema":1,"at":"2026-06-02T09:00:00Z","event":"leftover-child-gone","project":"a","child":1,"childLog":"/l/a1"}"#,
-                    ],
-                ),
-            ],
-        );
-        let history = history(&root, |_| true);
-        let _ = fs::remove_dir_all(&root);
-
-        let seen: Vec<_> = history
-            .children
-            .iter()
-            .map(|c| (c.project.as_str(), c.ended_at.as_deref().unwrap()))
-            .collect();
-        assert_eq!(
-            seen,
-            [("a", "2026-06-02T09:00:00Z"), ("b", "2026-06-01T10:05:00Z")]
-        );
-        assert!(history.unreadable.is_empty());
-    }
-
-    #[test]
     fn a_pull_request_is_a_link_only_for_http_and_https() {
         assert_eq!(
             pull_request_link("https://example/pr/1?a=1&b=2"),
@@ -1781,205 +1676,12 @@ mod tests {
     }
 
     #[test]
-    fn history_reads_the_settle_reason_off_child_ended() {
-        let root = state_root_with(
-            "history-settle-reason",
-            &[(
-                "2026-06-01",
-                &[
-                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:05:00Z","event":"child-ended","project":"a","child":1,"outcome":"settled","settleReason":"ci red"}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:06:00Z","event":"child-started","project":"a","child":2}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:07:00Z","event":"child-ended","project":"a","child":2,"outcome":"merged"}"#,
-                ],
-            )],
-        );
-        let history = history(&root, |_| true);
-        let _ = fs::remove_dir_all(&root);
-
-        let reasons: Vec<_> = history
-            .children
-            .iter()
-            .map(|c| (c.child.as_str(), c.settle_reason.as_deref()))
-            .collect();
-        assert_eq!(reasons, vec![("2", None), ("1", Some("ci red"))]);
-    }
-
-    /// Each Child in `history` as a sorted `(project, child, merged_later)`.
-    fn merged_later_of(label: &str, lines: &[&str]) -> Vec<(String, String, bool)> {
-        let root = state_root_with(label, &[("2026-06-01", lines)]);
-        let history = history(&root, |_| true);
-        let _ = fs::remove_dir_all(&root);
-        let mut seen: Vec<_> = history
-            .children
-            .iter()
-            .map(|c| (c.project.clone(), c.child.clone(), c.merged_later))
-            .collect();
-        seen.sort();
-        seen
-    }
-
-    #[test]
-    fn a_late_merge_marks_the_child_that_worked_the_issue() {
-        let seen = merged_later_of(
-            "late-merge",
-            &[
-                r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
-                r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-ended","project":"a","child":1,"issue":5,"outcome":"settled"}"#,
-                r#"{"schema":1,"at":"2026-06-01T11:00:00Z","event":"pr-merged","project":"a","issue":"5","late":true}"#,
-            ],
-        );
-        assert_eq!(seen, vec![("a".into(), "1".into(), true)]);
-    }
-
-    #[test]
-    fn a_late_merge_in_the_second_its_child_ended_still_marks_it() {
-        let seen = merged_later_of(
-            "late-merge-same-second",
-            &[
-                r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
-                r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-ended","project":"a","child":1,"issue":5,"outcome":"settled"}"#,
-                r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"pr-merged","project":"a","issue":"5","late":true}"#,
-            ],
-        );
-        assert_eq!(seen, vec![("a".into(), "1".into(), true)]);
-    }
-
-    #[test]
-    fn a_merge_of_another_issue_or_project_or_a_non_late_one_marks_nothing() {
-        let seen = merged_later_of(
-            "late-merge-others",
-            &[
-                r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
-                r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-ended","project":"a","child":1,"issue":5,"outcome":"settled"}"#,
-                r#"{"schema":1,"at":"2026-06-01T11:00:00Z","event":"pr-merged","project":"a","issue":"6","late":true}"#,
-                r#"{"schema":1,"at":"2026-06-01T11:00:01Z","event":"pr-merged","project":"b","issue":"5","late":true}"#,
-                r#"{"schema":1,"at":"2026-06-01T11:00:02Z","event":"pr-merged","project":"a","issue":"5","late":false}"#,
-            ],
-        );
-        assert_eq!(seen, vec![("a".into(), "1".into(), false)]);
-    }
-
-    #[test]
-    fn a_late_merge_marks_only_the_latest_child_that_ended_before_it() {
-        let seen = merged_later_of(
-            "late-merge-twice",
-            &[
-                r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
-                r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-ended","project":"a","child":1,"issue":5,"outcome":"settled"}"#,
-                r#"{"schema":1,"at":"2026-06-01T10:02:00Z","event":"child-started","project":"a","child":2}"#,
-                r#"{"schema":1,"at":"2026-06-01T10:03:00Z","event":"child-ended","project":"a","child":2,"issue":5,"outcome":"settled"}"#,
-                r#"{"schema":1,"at":"2026-06-01T10:04:00Z","event":"child-started","project":"a","child":3}"#,
-                r#"{"schema":1,"at":"2026-06-01T11:00:00Z","event":"pr-merged","project":"a","issue":"5","late":true}"#,
-                r#"{"schema":1,"at":"2026-06-01T12:00:00Z","event":"child-ended","project":"a","child":3,"issue":5,"outcome":"settled"}"#,
-            ],
-        );
-        assert_eq!(
-            seen,
-            vec![
-                ("a".into(), "1".into(), false),
-                ("a".into(), "2".into(), true),
-                ("a".into(), "3".into(), false),
-            ]
-        );
-    }
-
-    #[test]
-    fn history_keeps_only_the_newest_two_hundred() {
-        let lines: Vec<String> = (0..=HISTORY_LIMIT)
-            .flat_map(|n| {
-                let minute = format!("2026-06-01T10:{:02}:{:02}Z", n / 60, n % 60);
-                [
-                    format!(
-                        r#"{{"schema":1,"at":"{minute}","event":"child-started","project":"a","child":{n}}}"#
-                    ),
-                    format!(
-                        r#"{{"schema":1,"at":"{minute}","event":"child-ended","project":"a","child":{n}}}"#
-                    ),
-                ]
-            })
-            .collect();
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let root = state_root_with("history-cap", &[("2026-06-01", &refs)]);
-        let history = history(&root, |_| true);
-        let _ = fs::remove_dir_all(&root);
-
-        assert_eq!(history.children.len(), HISTORY_LIMIT);
-        assert_eq!(history.children[0].child, HISTORY_LIMIT.to_string());
-        assert_eq!(history.children[HISTORY_LIMIT - 1].child, "1");
-    }
-
-    #[test]
-    fn history_puts_an_ended_at_that_is_not_a_timestamp_after_every_one_that_is() {
-        let root = state_root_with(
-            "history-unparseable",
-            &[(
-                "2026-06-01",
-                &[
-                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-ended","project":"a","child":1}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:02:00Z","event":"child-started","project":"b","child":1}"#,
-                    r#"{"schema":1,"at":"2026-07-01 10:03","event":"child-ended","project":"b","child":1}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:04:00Z","event":"child-started","project":"c","child":1}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:05:00Z","event":"child-ended","project":"c","child":1}"#,
-                ],
-            )],
-        );
-        let history = history(&root, |_| true);
-        let _ = fs::remove_dir_all(&root);
-
-        let projects: Vec<_> = history
-            .children
-            .iter()
-            .map(|c| c.project.as_str())
-            .collect();
-        assert_eq!(projects, ["c", "a", "b"]);
-    }
-
-    #[test]
     fn an_unreadable_path_is_noted_once() {
         let mut unreadable = Vec::new();
         note_unreadable(&mut unreadable, "/state/events".into());
         note_unreadable(&mut unreadable, "/state/events".into());
         note_unreadable(&mut unreadable, "/state/events/x.jsonl".into());
         assert_eq!(unreadable, ["/state/events", "/state/events/x.jsonl"]);
-    }
-
-    #[test]
-    fn history_names_the_files_and_directory_it_could_not_read() {
-        let root = state_root_with(
-            "history-unreadable",
-            &[(
-                "2026-06-01",
-                &[
-                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-ended","project":"a","child":1}"#,
-                ],
-            )],
-        );
-        let unreadable_day = root.join("events").join("2026-06-02.jsonl");
-        fs::create_dir(&unreadable_day).unwrap();
-        let day = history(&root, |_| true);
-
-        let not_a_directory = state_root_with("history-not-a-dir", &[]);
-        fs::remove_dir(not_a_directory.join("events")).unwrap();
-        fs::write(not_a_directory.join("events"), "").unwrap();
-        let dir = history(&not_a_directory, |_| true);
-
-        let missing = state_root_with("history-missing", &[]);
-        fs::remove_dir(missing.join("events")).unwrap();
-        let nothing = history(&missing, |_| true);
-        for path in [&root, &not_a_directory, &missing] {
-            let _ = fs::remove_dir_all(path);
-        }
-
-        assert_eq!(day.children.len(), 1);
-        assert_eq!(day.unreadable, [unreadable_day.display().to_string()]);
-        assert_eq!(
-            dir.unreadable,
-            [not_a_directory.join("events").display().to_string()]
-        );
-        assert!(nothing.unreadable.is_empty());
     }
 
     #[test]

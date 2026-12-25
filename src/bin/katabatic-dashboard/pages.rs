@@ -147,14 +147,23 @@ fn root(state_root: &Path, query: &Query) -> Response {
     let offset = Offset::from_query(query);
     let now = SystemTime::now();
     let filter = history::Filter::from_query(query);
-    let history_data = events::history(state_root, |c| filter.keeps(c));
-    let history =
-        |removal_days| history::render(&history_data, &filter, query, now, offset, removal_days);
+    let model = read_model::open(state_root);
+    let history_data = model
+        .as_ref()
+        .map_err(|unavailable| unavailable.explanation())
+        .and_then(|model| {
+            model
+                .history(|c| filter.keeps(c), query.get("open"))
+                .map_err(|unavailable| unavailable.explanation())
+        });
+    let history = |removal_days| match &history_data {
+        Ok(data) => history::render(data, &filter, query, now, offset, removal_days),
+        Err(explanation) => history::unavailable(explanation),
+    };
     let html = match shown(status::read(state_root)) {
         Ok(status) => {
             let history = history(status.katabatic.removal_days());
             let children = events::children(state_root);
-            let model = read_model::open(state_root);
             layout(
                 "Katabatic",
                 query,

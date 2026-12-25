@@ -5538,18 +5538,37 @@ fn box_started_in(project: &str, child: u64, phase: Option<&str>) -> Event {
     event
 }
 
-/// The page at `path` for a status document served beside hand-written Events-file `events`,
-/// for the few tests whose lines the writer cannot make; the writer's own Events files are
-/// seeded with `seeded_status_page`.
+/// The page at `path` for a status document served beside hand-written event `lines`, for the
+/// few tests whose lines the writer cannot make (a `child-started` with no `kind`): they are
+/// recorded in the Events database as the writer would have.
 fn hand_written_events_page(
     document: &serde_json::Value,
     events: &[serde_json::Value],
     path: &str,
 ) -> String {
-    hand_written_events_page_over(document, &[], events, path)
+    let root = scratch("ledger-events");
+    fs::write(root.join("status.json"), document.to_string()).unwrap();
+    insert_events(&root, events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(path);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_of(&response).to_string()
 }
 
-/// `hand_written_events_page` over a database the writer made from `seeded`, whose Events files
+/// Records hand-written event lines in `root`'s Events database, each as the writer's `insert`
+/// files it, in the order given.
+fn insert_events(root: &Path, events: &[serde_json::Value]) {
+    let mut db =
+        katabatic::events_database::open(&root.join(katabatic::events_database::FILE_NAME))
+            .unwrap();
+    let tx = db.transaction().unwrap();
+    for (n, event) in events.iter().enumerate() {
+        katabatic::events_database::insert(&tx, &format!("{n:08}"), &event.to_string()).unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+/// A page over a database the writer made from `seeded`, whose Events files
 /// the hand-written `events` then replace: for a card, the database names the running row.
 fn hand_written_events_page_over(
     document: &serde_json::Value,
@@ -6295,7 +6314,7 @@ fn the_history_leaves_out_children_that_never_started_and_ends_leftovers() {
                 project: "alpha".into(),
                 slot: 1,
                 child: 1,
-                child_id: None,
+                child_id: Some(child_id_of(1)),
                 child_log: "/logs/alpha-1.log".into(),
                 issue: Some("5".into()),
             },
@@ -6405,28 +6424,58 @@ fn the_history_links_an_http_pull_request_and_not_a_javascript_one() {
     assert!(!history.contains("javascript"), "{history}");
 }
 
-#[test]
-fn an_unreadable_events_file_is_named_in_the_history_and_the_other_days_render() {
-    let root = root_with_events(&[
-        history_started(ago(20), "demo", 1, "work"),
-        history_ended(ago(10), "demo", 1, 7, "complete"),
-    ]);
-    // A directory cannot be read as a file, whoever runs the test.
-    fs::create_dir(root.join("events").join("2020-01-01.jsonl")).unwrap();
-    let page = root_page_of_root(&root);
-    let text = section_text(&page, "History");
-    assert!(text.contains("Could not read"), "{text}");
-    assert!(text.contains("2020-01-01.jsonl"), "{text}");
-    assert_eq!(pill_texts(&page, "History").len(), 1, "{text}");
+/// The `/` page of a Dashboard over a State root whose status file decodes and whose Events
+/// database `prepare` sets up (or leaves out).
+fn root_page_over_database(label: &str, prepare: impl FnOnce(&Path)) -> String {
+    let root = scratch(label);
+    fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/status/status.json"
+        ),
+        root.join("status.json"),
+    )
+    .unwrap();
+    prepare(&root);
+    root_page_of_root(&root)
+}
+
+/// What a History that explains in place shows: the explanation, no rows, and the status file's
+/// sections still rendered.
+fn assert_history_explains(page: &str, explanation: &str) {
+    let text = section_text(page, "History");
+    assert!(text.contains(explanation), "{text}");
+    assert!(pill_texts(page, "History").is_empty(), "{page}");
+    assert!(!text.contains("No Child has finished yet."), "{text}");
+    assert!(has_section(page, "Headline"), "{page}");
+    assert!(has_section(page, "Projects"), "{page}");
 }
 
 #[test]
-fn an_events_directory_that_cannot_be_listed_is_named_in_the_history() {
-    let root = scratch("history-unlistable");
-    // A file cannot be listed as a directory, whoever runs the test.
-    fs::write(root.join("events"), "").unwrap();
-    let text = section_text(&root_page_of_root(&root), "History");
-    assert!(text.contains("Could not read"), "{text}");
+fn the_history_with_no_events_database_says_so_and_the_rest_of_the_ledger_stands() {
+    let page = root_page_over_database("history-no-database", |_| {});
+    assert_history_explains(&page, "No Events database");
+}
+
+#[test]
+fn the_history_over_a_database_that_cannot_be_opened_says_why() {
+    let page = root_page_over_database("history-unopenable", |root| {
+        fs::write(
+            root.join("katabatic.db"),
+            "this is not a database".repeat(100),
+        )
+        .unwrap();
+    });
+    assert_history_explains(&page, "The Events database cannot be opened: ");
+}
+
+#[test]
+fn the_history_over_a_database_without_its_views_names_them() {
+    let page = root_page_over_database("history-no-views", |root| {
+        let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+        db.execute_batch("CREATE TABLE unrelated (x)").unwrap();
+    });
+    assert_history_explains(&page, "lacks the events_v1 and children_v1 views");
 }
 
 #[test]
@@ -7786,9 +7835,10 @@ fn a_finished_childs_absent_logs_show_pruned_or_missing_as_for_a_running_one() {
 #[test]
 fn a_history_row_whose_child_id_is_not_plain_has_no_link() {
     let (started_at, started) = history_started(ago(300), "alpha", 1, "work");
+    let (ended_at, ended) = history_ended(ago(100), "alpha", 1, 11, "complete");
     let root = root_with_events(&[
         (started_at, with_child_id(started, "not plain")),
-        history_ended(ago(100), "alpha", 1, 11, "complete"),
+        (ended_at, with_child_id(ended, "not plain")),
     ]);
     let page = root_page_of_root(&root);
     let links = hrefs(&page, "History");
@@ -7929,9 +7979,9 @@ fn two_finished_children() -> Vec<serde_json::Value> {
     let at = "2026-01-02T03:00:00Z";
     let events = vec![
         started(at, 1),
-        serde_json::json!({"schema":1,"at":"2026-01-02T03:05:00Z","event":"child-ended","project":"demo","child":1,"childId":child_id_of(1),"issue":7,"outcome":"complete","childLog":"/logs/demo-1.log","passLogs":[]}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:05:00Z","event":"child-ended","project":"demo","child":1,"childId":child_id_of(1),"issue":"7","outcome":"complete","childLog":"/logs/demo-1.log","passLogs":[]}),
         started("2026-01-02T03:10:00Z", 2),
-        serde_json::json!({"schema":1,"at":"2026-01-02T03:15:00Z","event":"child-ended","project":"demo","child":2,"childId":child_id_of(2),"issue":8,"outcome":"complete","childLog":"/logs/demo-2.log","passLogs":[]}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:15:00Z","event":"child-ended","project":"demo","child":2,"childId":child_id_of(2),"issue":"8","outcome":"complete","childLog":"/logs/demo-2.log","passLogs":[]}),
     ];
     events
 }
@@ -7992,7 +8042,7 @@ fn history_with_nested(page: &str) -> &str {
     }
 }
 
-// Events files (removed with them): child-started lines with no kind, which the writer cannot make.
+// Hand-written lines: child-started with no kind, which the writer cannot make.
 #[test]
 fn opening_a_finished_child_puts_its_logs_in_history_after_its_row_and_before_the_next() {
     let events = two_finished_children();
@@ -8034,7 +8084,7 @@ fn a_finished_child_recorded_twice_opens_only_its_first_history_row() {
     );
 }
 
-// Events files (removed with them): child-started lines with no kind, which the writer cannot make.
+// Hand-written lines: child-started with no kind, which the writer cannot make.
 #[test]
 fn only_the_open_history_row_is_marked_open() {
     let events = two_finished_children();
@@ -8052,15 +8102,13 @@ fn only_the_open_history_row_is_marked_open() {
     assert!(!page.contains("class=\"open\""), "{page}");
 }
 
-// Events files (removed with them): child-started lines with no kind, which the writer cannot make.
+// Hand-written lines: child-started with no kind, which the writer cannot make.
 #[test]
 fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
     let events = two_finished_children();
     let root = scratch("open-unreadable-status");
     fs::create_dir(root.join("status.json")).unwrap();
-    fs::create_dir_all(root.join("events")).unwrap();
-    let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
-    fs::write(root.join("events/2026-01-02.jsonl"), lines).unwrap();
+    insert_events(&root, &events);
     let page = root_page_of_root_at(&root, "/?open=01945f2c-0000-7000-8000-000000000002");
     let history = history_with_nested(&page);
     // The explanation renders above History, not inside it.
@@ -8107,7 +8155,7 @@ fn the_open_running_card_links_to_close_while_its_slot_pill_still_opens() {
     );
 }
 
-// Events files (removed with them): child-started lines with no kind, which the writer cannot make.
+// Hand-written lines: child-started with no kind, which the writer cannot make.
 #[test]
 fn the_open_history_row_links_to_close_and_other_rows_to_their_own_open() {
     let events = two_finished_children();
@@ -9573,4 +9621,17 @@ fn a_running_card_opens_the_running_child_not_an_ended_one_of_its_number() {
     let running = section_html(&opened, "Running");
     assert!(running.contains("from the running child"), "{running}");
     assert!(!running.contains("from the ended child"), "{running}");
+}
+
+#[test]
+fn the_history_reads_no_events_file() {
+    let root = root_with_events(&[
+        history_started(ago(20), "demo", 1, "work"),
+        history_ended(ago(10), "demo", 1, 7, "complete"),
+    ]);
+    fs::remove_dir_all(root.join("events")).unwrap();
+    let page = root_page_of_root(&root);
+    let rows = pill_texts(&page, "History");
+    assert_eq!(rows.len(), 1, "{page}");
+    assert!(rows[0].contains("demo #7 work"), "{rows:?}");
 }
