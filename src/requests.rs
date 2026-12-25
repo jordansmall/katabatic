@@ -60,6 +60,8 @@ pub enum Origin {
     /// The command, run by this Unix user. `user` is whatever the writer put in the file, unverified:
     /// anyone who can write `requests/` can name any user, so it is not authenticated.
     Cli { user: String },
+    /// The Dashboard. It names no user: the Dashboard has no sign-in, so there is none to record.
+    Dashboard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +138,22 @@ pub fn from_cli(
         target: target.to_string(),
         made: now,
         origin: Origin::Cli { user },
+    })
+}
+
+/// A Request made from the Dashboard, as of `now`.
+pub fn from_dashboard(
+    generator: &mut Generator,
+    now: SystemTime,
+    kind: Kind,
+    target: &str,
+) -> io::Result<Request> {
+    Ok(Request {
+        id: generator.next(now)?,
+        kind,
+        target: target.to_string(),
+        made: now,
+        origin: Origin::Dashboard,
     })
 }
 
@@ -370,6 +388,22 @@ mod tests {
         assert_eq!(first.target, "alpha");
         let (_, user) = current_account().unwrap();
         assert_eq!(first.origin, Origin::Cli { user });
+    }
+
+    #[test]
+    fn a_dashboard_request_has_no_user_and_survives_a_round_trip() {
+        let root = scratch("dashboard-round-trip");
+        let now = parse_rfc3339("2026-12-25T10:00:00Z").unwrap();
+        let request = from_dashboard(&mut Generator::new(), now, Kind::TryAgain, "alpha").unwrap();
+        let file = write(&root, &request).unwrap();
+
+        assert!(
+            fs::read_to_string(file)
+                .unwrap()
+                .contains(r#""via": "dashboard""#)
+        );
+        assert_eq!(request.origin, Origin::Dashboard);
+        assert_eq!(take_up(&root).unwrap().requests, vec![request]);
     }
 
     #[test]

@@ -667,6 +667,7 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
                     format!(", made by {user} at the command line")
                 }
                 (Some("cli"), _) => ", made by the command line".to_string(),
+                (Some("dashboard"), _) => ", made on the Dashboard".to_string(),
                 (Some(via), _) if !via.is_empty() => format!(", made by {via}"),
                 _ => ", made by an unknown origin".to_string(),
             };
@@ -1217,6 +1218,17 @@ mod tests {
         assert_eq!(
             sentence(&unreadable, None),
             "Request r1 refused: Request file could not be read"
+        );
+    }
+
+    #[test]
+    fn a_request_made_from_the_dashboard_says_so() {
+        let accepted = fields(
+            r#"{"event":"request-accepted","request":"r1","kind":"check-now","target":"demo","origin":{"via":"dashboard"}}"#,
+        );
+        assert_eq!(
+            sentence(&accepted, None),
+            "Request to check demo now accepted, made on the Dashboard"
         );
     }
 
