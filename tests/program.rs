@@ -73,19 +73,22 @@ impl Run {
         fs::read_to_string(self.root.join("stderr")).unwrap_or_default()
     }
 
-    /// Every line of every Events file under the state root, oldest file first.
+    /// Every `event` line in the Events database, in write order (`id` is a UUIDv7). Empty while
+    /// the database or its schema does not exist yet.
     fn event_lines(&self) -> Vec<String> {
-        let mut files: Vec<PathBuf> = fs::read_dir(self.state_root.join("events"))
-            .map(|entries| entries.map(|e| e.unwrap().path()).collect())
-            .unwrap_or_default();
-        files.sort();
-        files
-            .iter()
-            .flat_map(|file| {
-                let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{file:?}: {e}"));
-                text.lines().map(String::from).collect::<Vec<_>>()
-            })
-            .collect()
+        let Ok(db) = rusqlite::Connection::open_with_flags(
+            self.state_root.join("katabatic.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) else {
+            return Vec::new();
+        };
+        let Ok(mut statement) = db.prepare("SELECT event FROM events_v1 ORDER BY id") else {
+            return Vec::new();
+        };
+        let Ok(rows) = statement.query_map([], |row| row.get(0)) else {
+            return Vec::new();
+        };
+        rows.collect::<rusqlite::Result<_>>().unwrap_or_default()
     }
 
     /// The `event` column of `events_v1`, read as a reader would: read-only, the view alone. The
@@ -106,7 +109,7 @@ impl Run {
         rows.collect()
     }
 
-    /// The Events files' lines, parsed.
+    /// The Events database's `event` lines, parsed.
     fn events(&self) -> Vec<Value> {
         self.event_lines()
             .iter()
@@ -142,13 +145,43 @@ impl Run {
     /// Like `wait_for_event`, but only events `wanted` accepts count: a state root a second run
     /// shares still holds the first run's events.
     fn wait_for_event_where(&self, name: &str, wanted: impl Fn(&Value) -> bool) -> Vec<Value> {
+        self.poll_for_event(name, wanted, || self.events_named(name))
+    }
+
+    /// The events on stdout, parsed. The Writer sends every event there whether or not the
+    /// database took it, so this is the reader for runs whose database is made to fail. A line
+    /// still being written is skipped.
+    fn stdout_events(&self) -> Vec<Value> {
+        self.stdout()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    }
+
+    /// [`Self::wait_for_event_where`] reading stdout, for a run whose database cannot be written.
+    /// Stdout is written before the Writer's failure is reported on stderr, so a test that
+    /// reads stderr next waits for it.
+    fn wait_for_stdout_event_where(
+        &self,
+        name: &str,
+        wanted: impl Fn(&Value) -> bool,
+    ) -> Vec<Value> {
+        self.poll_for_event(name, wanted, || {
+            let mut events = self.stdout_events();
+            events.retain(|e| e["event"] == name);
+            events
+        })
+    }
+
+    fn poll_for_event(
+        &self,
+        name: &str,
+        wanted: impl Fn(&Value) -> bool,
+        read: impl Fn() -> Vec<Value>,
+    ) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let found: Vec<Value> = self
-                .events_named(name)
-                .into_iter()
-                .filter(|e| wanted(e))
-                .collect();
+            let found: Vec<Value> = read().into_iter().filter(|e| wanted(e)).collect();
             if !found.is_empty() {
                 return found;
             }
@@ -157,6 +190,21 @@ impl Run {
                 "gave up waiting for the {name:?} event: {:?}",
                 self.event_lines()
             );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Polls stderr until it names a failed write of the Events database `at_least` times.
+    fn wait_for_database_reports(&self, at_least: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self
+            .stderr()
+            .lines()
+            .filter(|l| l.contains("cannot write the Events database"))
+            .count()
+            < at_least
+        {
+            assert!(Instant::now() < deadline, "{:?}", self.stderr());
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -272,7 +320,7 @@ impl Run {
         }
     }
 
-    /// Asserts `secret` is in neither output stream nor any byte of the Events files.
+    /// Asserts `secret` is in neither output stream nor any event in the Events database.
     fn assert_no_secret(&self, secret: &str) {
         let filed = self.event_lines().join("\n");
         assert!(!filed.contains(secret), "{filed:?}");
@@ -3130,9 +3178,10 @@ fn a_database_that_cannot_be_written_never_stops_a_child_starting_with_its_ident
     run.wait_for_within("the Child to start", Duration::from_secs(5), |log| {
         log.iter().any(|l| l.starts_with("start dispatch"))
     });
-    let started = run.wait_for_event("child-started");
+    let started = run.wait_for_stdout_event_where("child-started", |_| true);
     let id = started[0]["childId"].as_str().expect("an identity");
     assert_eq!((id.len(), id.as_bytes()[14]), (36, b'7'), "{id}");
+    run.wait_for_database_reports(1);
     let stderr = run.stderr();
     assert_eq!(
         stderr
@@ -3159,14 +3208,12 @@ fn while_the_database_cannot_be_written_children_start_on_time_and_stdout_carrie
     run.wait_for_within("the Child to start", Duration::from_secs(5), |log| {
         log.iter().any(|l| l.starts_with("start dispatch"))
     });
-    run.wait_for_event("child-started");
+    run.wait_for_stdout_event_where("child-started", |_| true);
 
-    let mut on_stdout: Vec<String> = run.stdout().lines().map(String::from).collect();
-    let mut in_files = run.event_lines();
-    on_stdout.sort();
-    in_files.sort();
+    // Every event is on stdout, a line each, though the database took none.
+    let on_stdout: Vec<String> = run.stdout().lines().map(String::from).collect();
     assert!(on_stdout.iter().any(|l| l.contains("child-started")));
-    assert_eq!(on_stdout, in_files);
+    assert_eq!(run.stdout_events().len(), on_stdout.len(), "{on_stdout:?}");
 }
 
 #[test]
@@ -3184,7 +3231,7 @@ fn a_quiet_writer_with_a_queue_catches_up_on_its_timer_without_a_new_event() {
     run.wait_for_within("the Child to start", Duration::from_secs(5), |log| {
         log.iter().any(|l| l.starts_with("start dispatch"))
     });
-    run.wait_for_event("child-started");
+    run.wait_for_stdout_event_where("child-started", |_| true);
     // Nothing more is written once the Child is up and quiet; what is on stdout now is all
     // the database will ever be owed.
     thread::sleep(Duration::from_millis(500));
@@ -3239,7 +3286,8 @@ fn retries_on_the_timer_add_no_report_to_a_run_of_failed_writes_and_a_failure_af
         }
     };
 
-    run.wait_for_event_where("box-started", |e| e["phase"] == "initial");
+    run.wait_for_stdout_event_where("box-started", |e| e["phase"] == "initial");
+    run.wait_for_database_reports(1);
     // Several retries fail while the writer is quiet, and say nothing.
     thread::sleep(Duration::from_millis(2_500));
     assert_eq!(database_lines(&run), 1, "{:?}", run.stderr());
@@ -3253,7 +3301,7 @@ fn retries_on_the_timer_add_no_report_to_a_run_of_failed_writes_and_a_failure_af
     let blocker = rusqlite::Connection::open(state_root.join("katabatic.db")).unwrap();
     blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
     fs::write(run.root.join("locked"), "").unwrap();
-    run.wait_for_event_where("box-started", |e| e["phase"] == "fix");
+    run.wait_for_stdout_event_where("box-started", |e| e["phase"] == "fix");
     let deadline = Instant::now() + Duration::from_secs(10);
     while database_lines(&run) < 2 {
         assert!(Instant::now() < deadline, "{:?}", run.stderr());
@@ -3423,8 +3471,9 @@ fn an_events_database_that_cannot_be_written_is_named_once_until_a_write_succeed
             .count()
     };
 
-    // The Events file is written after the database, so both failures are behind this event.
-    run.wait_for_event_where("box-started", |e| e["issue"] == "1" && e["phase"] == "fix");
+    // Stdout is written before the failure is reported, so the report is waited for.
+    run.wait_for_stdout_event_where("box-started", |e| e["issue"] == "1" && e["phase"] == "fix");
+    run.wait_for_database_reports(1);
     assert_eq!(database_lines(&run), 1, "{:?}", run.stderr());
 
     fs::remove_dir(state_root.join("katabatic.db")).unwrap();
@@ -3446,7 +3495,7 @@ fn an_events_database_that_cannot_be_written_is_named_once_until_a_write_succeed
     let blocker = rusqlite::Connection::open(state_root.join("katabatic.db")).unwrap();
     blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
     fs::write(run.root.join("locked"), "").unwrap();
-    run.wait_for_event_where("box-started", |e| e["issue"] == "2" && e["phase"] == "fix");
+    run.wait_for_stdout_event_where("box-started", |e| e["issue"] == "2" && e["phase"] == "fix");
     // The report follows the event's own file line, so it may not be on stderr yet.
     let deadline = Instant::now() + Duration::from_secs(10);
     while database_lines(&run) < 2 {
@@ -6999,10 +7048,10 @@ fn a_handoff_that_cannot_write_its_queue_reports_the_count_lost_and_does_not_car
         ..Build::default()
     }
     .start("handoff-loses-queue");
-    run.wait_for_event("child-started");
+    run.wait_for_stdout_event_where("child-started", |_| true);
     let next = Build::default().lay_down("handoff-loses-queue-next");
     apply(&run.state_root, &next);
-    run.wait_for_event("replaced");
+    run.wait_for_stdout_event_where("replaced", |_| true);
 
     let stderr = run.stderr();
     let lost: usize = stderr
