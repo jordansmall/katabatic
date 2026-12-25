@@ -395,6 +395,23 @@ fn naming(fields: &Fields, child_href: Option<&str>) -> (Option<String>, Option<
     )
 }
 
+/// A Request's refusal `reason` in words; an unknown reason stands as it is.
+pub(crate) fn refusal_in_words(reason: Option<&str>) -> String {
+    match reason {
+        Some("no-such-project") => "no such Project".to_string(),
+        Some("disabled") => "Project is disabled".to_string(),
+        Some("asleep") => "Project is outside its Awake window".to_string(),
+        Some("paused") => "Project is Paused".to_string(),
+        Some("rate-limited") => "Project is rate limited".to_string(),
+        Some("stale") => "Request is too old".to_string(),
+        Some("unreadable") => "Request file could not be read".to_string(),
+        Some("not-backing-off") => "Project is not Backing off".to_string(),
+        Some("no-such-child") => "no running Child".to_string(),
+        Some(other) => other.to_string(),
+        None => "unknown".to_string(),
+    }
+}
+
 /// One event as a sentence of HTML, for the kinds this Dashboard knows; `None` for any other.
 /// `child_href` is where the Child's number links to, or `None` to leave it as text.
 ///
@@ -674,19 +691,7 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
             if kind == "request-accepted" {
                 format!("{request} accepted{by_whom}")
             } else {
-                let why = match field("reason").as_deref() {
-                    Some("no-such-project") => "no such Project".to_string(),
-                    Some("disabled") => "Project is disabled".to_string(),
-                    Some("asleep") => "Project is outside its Awake window".to_string(),
-                    Some("paused") => "Project is Paused".to_string(),
-                    Some("rate-limited") => "Project is rate limited".to_string(),
-                    Some("stale") => "Request is too old".to_string(),
-                    Some("unreadable") => "Request file could not be read".to_string(),
-                    Some("not-backing-off") => "Project is not Backing off".to_string(),
-                    Some("no-such-child") => "no running Child".to_string(),
-                    Some(other) => other.to_string(),
-                    None => "unknown".to_string(),
-                };
+                let why = refusal_in_words(field("reason").as_deref());
                 format!("{request} refused{by_whom}: {why}")
             }
         }

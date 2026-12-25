@@ -388,6 +388,21 @@ impl ReadModel {
         Ok(recent)
     }
 
+    /// The first event answering the Request `id`, `request-accepted` or `request-refused`, as its
+    /// time and its line; none until Katabatic writes one.
+    pub(crate) fn request_answer(&self, id: &str) -> Result<Option<(String, String)>, Unavailable> {
+        self.db
+            .query_row(
+                "SELECT at, event FROM events_v1
+                 WHERE kind IN ('request-accepted', 'request-refused')
+                   AND json_extract(event, '$.request') = ?1 ORDER BY id LIMIT 1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(unreadable)
+    }
+
     /// Whether an event row has the identity `id`.
     pub(crate) fn has_event(&self, id: &str) -> Result<bool, Unavailable> {
         self.any_event("SELECT 1 FROM events_v1 WHERE id = ?1", id)
