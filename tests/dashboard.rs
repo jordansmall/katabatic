@@ -54,28 +54,18 @@ fn child_started_event(project: &str, slot: u32, child: u64, kind: &str) -> Even
     }
 }
 
+/// `event`, a `child-started`, naming `child_log` as its Child log.
+fn with_child_log(mut event: Event, child_log: &str) -> Event {
+    let Event::ChildStarted { child_log: log, .. } = &mut event else {
+        unreachable!("not a ChildStarted event")
+    };
+    *log = child_log.into();
+    event
+}
+
 /// A `child-started` event for `child_log`, as slot 1's `work` Child.
 fn child_started_with_log(project: &str, child: u64, child_log: &str) -> Event {
-    let Event::ChildStarted {
-        slot,
-        kind,
-        pin,
-        spindrift_version,
-        ..
-    } = child_started_event(project, 1, child, "work")
-    else {
-        unreachable!()
-    };
-    Event::ChildStarted {
-        project: project.into(),
-        slot,
-        child,
-        kind,
-        child_log: child_log.into(),
-        pin,
-        spindrift_version,
-        configuration_revision: None,
-    }
+    with_child_log(child_started_event(project, 1, child, "work"), child_log)
 }
 
 /// A `child-ended` event of slot 1 that exited cleanly; `issue`, `note`, `why` and `pr_url` are
@@ -5095,6 +5085,40 @@ fn a_waiting_childs_unparseable_reset_is_shown_as_reported_and_escaped() {
     assert!(!page.contains("<b>soon"), "{page}");
 }
 
+/// The page at `path` for a status document served beside `events`, seeded through the writer.
+fn seeded_status_page(
+    document: &serde_json::Value,
+    events: &[(&str, Event)],
+    path: &str,
+) -> String {
+    let root = scratch("ledger-events");
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(document).unwrap(),
+    )
+    .unwrap();
+    seed_events(&root, events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(path);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_of(&response).to_string()
+}
+
+/// Like `seeded_status_page`, for the root page.
+fn seeded_root_page(document: &serde_json::Value, events: &[(&str, Event)]) -> String {
+    seeded_status_page(document, events, "/")
+}
+
+/// A `box-started` event of slot 1 for issue 9, in `phase` when there is one.
+fn box_started_in(project: &str, child: u64, phase: Option<&str>) -> Event {
+    let mut event = box_started_event(project, child, &format!("/logs/{project}-{child}-pass.log"));
+    let Event::BoxStarted { phase: slot, .. } = &mut event else {
+        unreachable!("not a BoxStarted event")
+    };
+    *slot = phase.map(Into::into);
+    event
+}
+
 /// A `child-started` event as the writer makes it.
 fn child_started(at: &str, project: &str, child: u64, slot: u64) -> serde_json::Value {
     serde_json::json!({
@@ -5145,12 +5169,18 @@ fn running_is_ordered_by_start_oldest_first() {
         ]),
         serde_json::json!([]),
     );
-    let page = root_page_with_events(
+    let page = seeded_root_page(
         &document,
         &[
-            child_started(&rfc3339_ago(3_600), "demo", 2, 1),
-            child_started(&rfc3339_ago(7_200), "demo", 3, 2),
-            child_started(&rfc3339_ago(600), "demo", 1, 0),
+            (
+                &rfc3339_ago(3_600),
+                child_started_event("demo", 1, 2, "work"),
+            ),
+            (
+                &rfc3339_ago(7_200),
+                child_started_event("demo", 2, 3, "work"),
+            ),
+            (&rfc3339_ago(600), child_started_event("demo", 0, 1, "work")),
         ],
     );
     let issues: Vec<_> = pill_texts(&page, "Running")
@@ -5174,12 +5204,18 @@ fn a_card_says_how_long_ago_its_child_started() {
         ]),
         serde_json::json!([]),
     );
-    let page = root_page_with_events(
+    let page = seeded_root_page(
         &document,
         &[
-            child_started(&rfc3339_ago(2 * 3_600 + 60), "demo", 1, 0),
+            (
+                &rfc3339_ago(2 * 3_600 + 60),
+                child_started_event("demo", 0, 1, "work"),
+            ),
             // A start in the future (a clock set back) is as recent as one can be.
-            child_started(&rfc3339_ago(-3_600), "demo", 2, 1),
+            (
+                &rfc3339_ago(-3_600),
+                child_started_event("demo", 1, 2, "work"),
+            ),
         ],
     );
     assert_eq!(
@@ -5229,11 +5265,17 @@ fn a_leftover_is_matched_to_its_events_child_by_project_and_id_not_by_slot() {
         ]),
     );
     // The dead Katabatic ran id 3 on Slot 5; the live one reused id 3 on Slot 1.
-    let page = root_page_with_events(
+    let page = seeded_root_page(
         &document,
         &[
-            child_started(&rfc3339_ago(5 * 3_600), "demo", 3, 5),
-            child_started(&rfc3339_ago(3_600), "demo", 3, 1),
+            (
+                &rfc3339_ago(5 * 3_600),
+                child_started_event("demo", 5, 3, "work"),
+            ),
+            (
+                &rfc3339_ago(3_600),
+                child_started_event("demo", 1, 3, "work"),
+            ),
         ],
     );
     assert_eq!(
@@ -5242,20 +5284,8 @@ fn a_leftover_is_matched_to_its_events_child_by_project_and_id_not_by_slot() {
     );
 }
 
-/// A `box-started` event as the writer makes it, carrying `phase` when there is one.
-fn box_started(at: &str, project: &str, child: u64, phase: Option<&str>) -> serde_json::Value {
-    let mut event = serde_json::json!({
-        "schema": 1, "at": at, "event": "box-started", "project": project,
-        "child": child, "passLog": format!("/logs/{project}-{child}-pass.log"),
-    });
-    if let Some(phase) = phase {
-        event["phase"] = phase.into();
-    }
-    event
-}
-
 /// The Running section's HTML for one busy Child whose Events are `events`.
-fn running_card_with_events(events: &[serde_json::Value]) -> String {
+fn running_card_with_events(events: &[(&str, Event)]) -> String {
     let document = status_document(
         1,
         &[("busy", Some("demo"), Some(1))],
@@ -5264,15 +5294,18 @@ fn running_card_with_events(events: &[serde_json::Value]) -> String {
         ]),
         serde_json::json!([]),
     );
-    let page = root_page_with_events(&document, events);
+    let page = seeded_root_page(&document, events);
     section_html(&page, "Running").to_string()
 }
 
 #[test]
 fn a_running_card_chip_shows_the_phase_of_its_latest_box_started() {
     let card = running_card_with_events(&[
-        child_started(&rfc3339_ago(600), "demo", 1, 0),
-        box_started(&rfc3339_ago(500), "demo", 1, Some("initial")),
+        (&rfc3339_ago(600), child_started_event("demo", 0, 1, "work")),
+        (
+            &rfc3339_ago(500),
+            box_started_in("demo", 1, Some("initial")),
+        ),
     ]);
     assert!(
         card.contains("<span class=\"chip\">initial</span>"),
@@ -5284,9 +5317,15 @@ fn a_running_card_chip_shows_the_phase_of_its_latest_box_started() {
 #[test]
 fn a_running_card_chip_follows_a_later_box_started() {
     let card = running_card_with_events(&[
-        child_started(&rfc3339_ago(600), "demo", 1, 0),
-        box_started(&rfc3339_ago(500), "demo", 1, Some("initial")),
-        box_started(&rfc3339_ago(400), "demo", 1, Some("conflict-resolve")),
+        (&rfc3339_ago(600), child_started_event("demo", 0, 1, "work")),
+        (
+            &rfc3339_ago(500),
+            box_started_in("demo", 1, Some("initial")),
+        ),
+        (
+            &rfc3339_ago(400),
+            box_started_in("demo", 1, Some("conflict-resolve")),
+        ),
     ]);
     assert!(
         card.contains("<span class=\"chip\">conflict-resolve</span>"),
@@ -5297,7 +5336,8 @@ fn a_running_card_chip_follows_a_later_box_started() {
 
 #[test]
 fn a_running_card_with_no_box_started_has_no_chip() {
-    let card = running_card_with_events(&[child_started(&rfc3339_ago(600), "demo", 1, 0)]);
+    let card =
+        running_card_with_events(&[(&rfc3339_ago(600), child_started_event("demo", 0, 1, "work"))]);
     assert!(!card.contains("chip"), "{card}");
     assert!(
         card.contains("<em>work</em> <span class=\"since\""),
@@ -5308,9 +5348,12 @@ fn a_running_card_with_no_box_started_has_no_chip() {
 #[test]
 fn a_running_card_with_a_newest_box_started_lacking_a_phase_has_no_chip() {
     let card = running_card_with_events(&[
-        child_started(&rfc3339_ago(600), "demo", 1, 0),
-        box_started(&rfc3339_ago(500), "demo", 1, Some("initial")),
-        box_started(&rfc3339_ago(400), "demo", 1, None),
+        (&rfc3339_ago(600), child_started_event("demo", 0, 1, "work")),
+        (
+            &rfc3339_ago(500),
+            box_started_in("demo", 1, Some("initial")),
+        ),
+        (&rfc3339_ago(400), box_started_in("demo", 1, None)),
     ]);
     assert!(!card.contains("chip"), "{card}");
 }
@@ -5318,8 +5361,11 @@ fn a_running_card_with_a_newest_box_started_lacking_a_phase_has_no_chip() {
 #[test]
 fn a_running_card_chip_escapes_the_phase() {
     let card = running_card_with_events(&[
-        child_started(&rfc3339_ago(600), "demo", 1, 0),
-        box_started(&rfc3339_ago(500), "demo", 1, Some("<b>x</b>")),
+        (&rfc3339_ago(600), child_started_event("demo", 0, 1, "work")),
+        (
+            &rfc3339_ago(500),
+            box_started_in("demo", 1, Some("<b>x</b>")),
+        ),
     ]);
     assert!(
         card.contains("<span class=\"chip\">&lt;b&gt;x&lt;/b&gt;</span>"),
@@ -5338,11 +5384,14 @@ fn a_leftover_card_chip_shows_the_phase_of_its_matched_events_child() {
             {"child": 3, "project": "demo", "slot": 0, "issue": "17", "state": "asked-to-stop"},
         ]),
     );
-    let page = root_page_with_events(
+    let page = seeded_root_page(
         &document,
         &[
-            child_started(&rfc3339_ago(600), "demo", 3, 5),
-            box_started(&rfc3339_ago(500), "demo", 3, Some("recover")),
+            (&rfc3339_ago(600), child_started_event("demo", 5, 3, "work")),
+            (
+                &rfc3339_ago(500),
+                box_started_in("demo", 3, Some("recover")),
+            ),
         ],
     );
     let card = section_html(&page, "Running");
@@ -5362,9 +5411,15 @@ fn page_with_child_log_at(path: &Path) -> String {
         ]),
         serde_json::json!([]),
     );
-    let mut started = child_started(&rfc3339_ago(600), "demo", 1, 0);
-    started["childLog"] = path.to_str().unwrap().into();
-    root_page_with_events(&document, &[started])
+    let at = rfc3339_ago(600);
+    let started = (
+        at.as_str(),
+        with_child_log(
+            child_started_event("demo", 0, 1, "work"),
+            path.to_str().unwrap(),
+        ),
+    );
+    seeded_root_page(&document, &[started])
 }
 
 /// The page for one busy Child whose Child log holds `log` (nothing written when it is `None`).
@@ -5414,8 +5469,11 @@ fn a_running_card_carries_the_epoch_second_it_started() {
         ]),
         serde_json::json!([]),
     );
-    let started = child_started("2026-01-02T03:04:05Z", "demo", 1, 0);
-    let page = root_page_with_events(&document, &[started]);
+    let started = (
+        "2026-01-02T03:04:05Z",
+        child_started_event("demo", 0, 1, "work"),
+    );
+    let page = seeded_root_page(&document, &[started]);
     assert!(
         section_html(&page, "Running").contains("<span class=\"since\" data-since=\"1767323045\">"),
         "{page}"
@@ -5470,6 +5528,7 @@ fn a_peek_is_dropped_when_the_last_four_kib_hold_no_line_break() {
     assert_eq!(running, "demo #10 work 10m");
 }
 
+// Events files (removed with them): a child-started with no childLog, which the writer cannot make.
 #[test]
 fn a_child_with_no_child_log_has_no_peek() {
     let document = status_document(
@@ -5522,9 +5581,15 @@ fn a_leftover_card_peeks_at_its_events_childs_log() {
     );
     let path = scratch("peek").join("child.log");
     fs::write(&path, b"one\ntwo\n").unwrap();
-    let mut started = child_started(&rfc3339_ago(600), "demo", 3, 5);
-    started["childLog"] = path.to_str().unwrap().into();
-    let page = root_page_with_events(&document, &[started]);
+    let at = rfc3339_ago(600);
+    let started = (
+        at.as_str(),
+        with_child_log(
+            child_started_event("demo", 5, 3, "work"),
+            path.to_str().unwrap(),
+        ),
+    );
+    let page = seeded_root_page(&document, &[started]);
     assert_eq!(section_text(&page, "Running"), "demo #17 10m one two");
 }
 
@@ -5569,6 +5634,41 @@ fn child_ended_line(at: u64, project: &str, child: u32, issue: u32, outcome: &st
     )
 }
 
+/// A State root whose Events files the writer fills with `events`, each as of its Unix time.
+fn root_with_events(events: &[(u64, Event)]) -> PathBuf {
+    let root = scratch("history");
+    let mut writer = Writer::new(&root, Vec::new()).unwrap();
+    for (at, event) in events {
+        writer
+            .write(UNIX_EPOCH + Duration::from_secs(*at), event)
+            .unwrap();
+    }
+    root
+}
+
+fn history_started(at: u64, project: &str, child: u32, kind: &str) -> (u64, Event) {
+    let started = child_started_event(project, 1, u64::from(child), kind);
+    (
+        at,
+        with_child_log(started, &format!("/logs/{project}-{child}.log")),
+    )
+}
+
+fn history_ended(at: u64, project: &str, child: u32, issue: u32, outcome: &str) -> (u64, Event) {
+    let mut event = child_ended_event(
+        project,
+        u64::from(child),
+        &format!("/logs/{project}-{child}.log"),
+        Some(outcome),
+        &[],
+    );
+    let Event::ChildEnded { issue: slot, .. } = &mut event else {
+        unreachable!("not a ChildEnded event")
+    };
+    *slot = Some(issue.to_string());
+    (at, event)
+}
+
 /// The `/` page of the Dashboard serving `root`.
 fn root_page_of_root(root: &PathBuf) -> String {
     root_page_of_root_at(root, "/")
@@ -5584,11 +5684,11 @@ fn root_page_of_root_at(root: &PathBuf, path: &str) -> String {
 
 #[test]
 fn the_history_lists_children_by_when_they_ended_newest_first() {
-    let root = root_with_event_lines(&[
-        child_started_line(ago(600), "alpha", 1, "work"),
-        child_started_line(ago(300), "beta", 2, "work"),
-        child_ended_line(ago(200), "beta", 2, 22, "complete"),
-        child_ended_line(ago(100), "alpha", 1, 11, "complete"),
+    let root = root_with_events(&[
+        history_started(ago(600), "alpha", 1, "work"),
+        history_started(ago(300), "beta", 2, "work"),
+        history_ended(ago(200), "beta", 2, 22, "complete"),
+        history_ended(ago(100), "alpha", 1, 11, "complete"),
     ]);
     let page = root_page_of_root(&root);
     let rows = pill_texts(&page, "History");
@@ -5602,8 +5702,8 @@ fn the_history_shows_at_most_the_200_newest_children() {
     let mut lines = Vec::new();
     for child in 0..201u32 {
         let back = 10_000 - u64::from(child) * 10;
-        lines.push(child_started_line(ago(back + 5), "demo", child, "work"));
-        lines.push(child_ended_line(
+        lines.push(history_started(ago(back + 5), "demo", child, "work"));
+        lines.push(history_ended(
             ago(back),
             "demo",
             child,
@@ -5611,7 +5711,7 @@ fn the_history_shows_at_most_the_200_newest_children() {
             "complete",
         ));
     }
-    let page = root_page_of_root(&root_with_event_lines(&lines));
+    let page = root_page_of_root(&root_with_events(&lines));
     let rows = pill_texts(&page, "History");
     assert_eq!(rows.len(), 200, "{}", rows.len());
     assert!(rows[0].contains("#1200 work"), "{}", rows[0]);
@@ -5621,11 +5721,11 @@ fn the_history_shows_at_most_the_200_newest_children() {
 
 #[test]
 fn the_history_filters_to_the_project_in_the_query() {
-    let root = root_with_event_lines(&[
-        child_started_line(ago(600), "alpha", 1, "work"),
-        child_started_line(ago(300), "beta", 2, "work"),
-        child_ended_line(ago(200), "beta", 2, 22, "complete"),
-        child_ended_line(ago(100), "alpha", 1, 11, "complete"),
+    let root = root_with_events(&[
+        history_started(ago(600), "alpha", 1, "work"),
+        history_started(ago(300), "beta", 2, "work"),
+        history_ended(ago(200), "beta", 2, 22, "complete"),
+        history_ended(ago(100), "alpha", 1, 11, "complete"),
     ]);
     let page = root_page_of_root_at(&root, "/?project=beta");
     let rows = pill_texts(&page, "History");
@@ -5635,16 +5735,19 @@ fn the_history_filters_to_the_project_in_the_query() {
 
 #[test]
 fn the_history_with_failed_1_shows_only_failures() {
-    let neutral = format!(
-        r#"{{"schema":1,"at":"{}","event":"child-ended","project":"alpha","child":3,"issue":33,"reason":"nothing-to-do","childLog":"/logs/alpha-3.log","passLogs":[]}}"#,
-        rfc3339_utc(ago(100))
-    );
-    let root = root_with_event_lines(&[
-        child_started_line(ago(900), "alpha", 1, "work"),
-        child_started_line(ago(800), "alpha", 2, "work"),
-        child_started_line(ago(700), "alpha", 3, "work"),
-        child_ended_line(ago(300), "alpha", 1, 11, "complete"),
-        child_ended_line(ago(200), "alpha", 2, 22, "failed"),
+    let mut neutral = child_ended_event("alpha", 3, "/logs/alpha-3.log", None, &[]);
+    let Event::ChildEnded { issue, reason, .. } = &mut neutral else {
+        unreachable!("not a ChildEnded event")
+    };
+    *issue = Some("33".into());
+    *reason = Some("nothing-to-do".into());
+    let neutral = (ago(100), neutral);
+    let root = root_with_events(&[
+        history_started(ago(900), "alpha", 1, "work"),
+        history_started(ago(800), "alpha", 2, "work"),
+        history_started(ago(700), "alpha", 3, "work"),
+        history_ended(ago(300), "alpha", 1, 11, "complete"),
+        history_ended(ago(200), "alpha", 2, 22, "failed"),
         neutral,
     ]);
     let page = root_page_of_root_at(&root, "/?failed=1");
@@ -5662,8 +5765,8 @@ fn the_history_filters_by_project_and_failure_together_before_capping_at_200() {
     // 201 failures of alpha, under three newer rows that each miss one of the filters.
     for child in 0..201u32 {
         let back = 10_000 - u64::from(child) * 10;
-        lines.push(child_started_line(ago(back + 5), "alpha", child, "work"));
-        lines.push(child_ended_line(
+        lines.push(history_started(ago(back + 5), "alpha", child, "work"));
+        lines.push(history_ended(
             ago(back),
             "alpha",
             child,
@@ -5676,10 +5779,10 @@ fn the_history_filters_by_project_and_failure_together_before_capping_at_200() {
         (501, "beta", "failed"),
         (502, "beta", "complete"),
     ] {
-        lines.push(child_started_line(ago(60), project, child, "work"));
-        lines.push(child_ended_line(ago(50), project, child, 2000, outcome));
+        lines.push(history_started(ago(60), project, child, "work"));
+        lines.push(history_ended(ago(50), project, child, 2000, outcome));
     }
-    let root = root_with_event_lines(&lines);
+    let root = root_with_events(&lines);
 
     let page = root_page_of_root_at(&root, "/?project=alpha&failed=1");
     let rows = pill_texts(&page, "History");
@@ -5695,11 +5798,11 @@ fn the_history_filters_by_project_and_failure_together_before_capping_at_200() {
 
 /// A History of one finished Child in each of `alpha` and `beta`; alpha's failed.
 fn two_project_history() -> PathBuf {
-    root_with_event_lines(&[
-        child_started_line(ago(600), "alpha", 1, "work"),
-        child_started_line(ago(300), "beta", 2, "work"),
-        child_ended_line(ago(200), "beta", 2, 22, "complete"),
-        child_ended_line(ago(100), "alpha", 1, 11, "failed"),
+    root_with_events(&[
+        history_started(ago(600), "alpha", 1, "work"),
+        history_started(ago(300), "beta", 2, "work"),
+        history_ended(ago(200), "beta", 2, 22, "complete"),
+        history_ended(ago(100), "alpha", 1, 11, "failed"),
     ])
 }
 
@@ -5780,11 +5883,11 @@ fn the_active_failures_link_drops_failed_and_all_projects_drops_project() {
 
 #[test]
 fn the_project_links_stay_when_one_is_chosen_and_a_non_plain_name_has_none() {
-    let root = root_with_event_lines(&[
-        child_started_line(ago(600), "alpha", 1, "work"),
-        child_started_line(ago(300), "a b", 2, "work"),
-        child_ended_line(ago(200), "a b", 2, 22, "complete"),
-        child_ended_line(ago(100), "alpha", 1, 11, "complete"),
+    let root = root_with_events(&[
+        history_started(ago(600), "alpha", 1, "work"),
+        history_started(ago(300), "a b", 2, "work"),
+        history_ended(ago(200), "a b", 2, 22, "complete"),
+        history_ended(ago(100), "alpha", 1, 11, "complete"),
     ]);
     let page = root_page_of_root_at(&root, "/?project=alpha");
     let links = hrefs(&page, "History");
@@ -5809,17 +5912,19 @@ fn a_filter_that_matches_nothing_says_so_and_keeps_the_links() {
 
 #[test]
 fn the_history_leaves_out_children_that_never_started_and_ends_leftovers() {
-    let at = |back: u64| rfc3339_utc(ago(back));
-    let root = root_with_event_lines(&[
-        child_started_line(ago(900), "alpha", 1, "work"),
-        format!(
-            r#"{{"schema":1,"at":"{}","event":"leftover-child-gone","project":"alpha","child":1,"issue":5,"childLog":"/logs/alpha-1.log"}}"#,
-            at(300)
+    let root = root_with_events(&[
+        history_started(ago(900), "alpha", 1, "work"),
+        (
+            ago(300),
+            Event::LeftoverChildGone {
+                project: "alpha".into(),
+                slot: 1,
+                child: 1,
+                child_log: "/logs/alpha-1.log".into(),
+                issue: Some("5".into()),
+            },
         ),
-        format!(
-            r#"{{"schema":1,"at":"{}","event":"child-not-started","project":"beta","child":9,"issue":6}}"#,
-            at(200)
-        ),
+        (ago(200), child_not_started_event("beta", 9)),
     ]);
     let page = root_page_of_root(&root);
     let rows = pill_texts(&page, "History");
@@ -5832,11 +5937,11 @@ fn the_history_leaves_out_children_that_never_started_and_ends_leftovers() {
 fn the_history_groups_rows_under_today_and_yesterday() {
     let day = seconds_now() / 86_400;
     let today_noon = day * 86_400 + 43_200;
-    let root = root_with_event_lines(&[
-        child_started_line(today_noon - 60, "alpha", 1, "work"),
-        child_ended_line(today_noon, "alpha", 1, 11, "complete"),
-        child_started_line(today_noon - 86_400 - 60, "beta", 2, "work"),
-        child_ended_line(today_noon - 86_400, "beta", 2, 22, "complete"),
+    let root = root_with_events(&[
+        history_started(today_noon - 60, "alpha", 1, "work"),
+        history_ended(today_noon, "alpha", 1, 11, "complete"),
+        history_started(today_noon - 86_400 - 60, "beta", 2, "work"),
+        history_ended(today_noon - 86_400, "beta", 2, 22, "complete"),
     ]);
     let text = section_text(&root_page_of_root(&root), "History");
     let position = |needle: &str| {
@@ -5858,9 +5963,9 @@ fn the_history_groups_rows_under_today_and_yesterday() {
 fn the_history_dates_and_times_are_at_the_requested_offset() {
     // Far from today, so the heading is a weekday whatever the server's clock says.
     let epoch_of_2020_01_15 = 1_579_046_400;
-    let root = root_with_event_lines(&[
-        child_started_line(epoch_of_2020_01_15 + 23 * 3600 + 1200, "alpha", 1, "work"),
-        child_ended_line(
+    let root = root_with_events(&[
+        history_started(epoch_of_2020_01_15 + 23 * 3600 + 1200, "alpha", 1, "work"),
+        history_ended(
             epoch_of_2020_01_15 + 23 * 3600 + 1800,
             "alpha",
             1,
@@ -5895,14 +6000,22 @@ fn the_history_dates_and_times_are_at_the_requested_offset() {
 #[test]
 fn the_history_links_an_http_pull_request_and_not_a_javascript_one() {
     let ended = |child: u32, url: &str| {
-        format!(
-            r#"{{"schema":1,"at":"{}","event":"child-ended","project":"demo","child":{child},"outcome":"complete","prUrl":"{url}"}}"#,
-            rfc3339_utc(ago(10))
-        )
+        let mut event = child_ended_event(
+            "demo",
+            u64::from(child),
+            &format!("/logs/demo-{child}.log"),
+            Some("complete"),
+            &[],
+        );
+        let Event::ChildEnded { pr_url, .. } = &mut event else {
+            unreachable!("not a ChildEnded event")
+        };
+        *pr_url = Some(url.into());
+        (ago(10), event)
     };
-    let root = root_with_event_lines(&[
-        child_started_line(ago(20), "demo", 1, "work"),
-        child_started_line(ago(20), "demo", 2, "work"),
+    let root = root_with_events(&[
+        history_started(ago(20), "demo", 1, "work"),
+        history_started(ago(20), "demo", 2, "work"),
         ended(1, "https://example.test/pull/1"),
         ended(2, "javascript:alert(1)"),
     ]);
@@ -5918,9 +6031,9 @@ fn the_history_links_an_http_pull_request_and_not_a_javascript_one() {
 
 #[test]
 fn an_unreadable_events_file_is_named_in_the_history_and_the_other_days_render() {
-    let root = root_with_event_lines(&[
-        child_started_line(ago(20), "demo", 1, "work"),
-        child_ended_line(ago(10), "demo", 1, 7, "complete"),
+    let root = root_with_events(&[
+        history_started(ago(20), "demo", 1, "work"),
+        history_ended(ago(10), "demo", 1, 7, "complete"),
     ]);
     // A directory cannot be read as a file, whoever runs the test.
     fs::create_dir(root.join("events").join("2020-01-01.jsonl")).unwrap();
@@ -5947,9 +6060,9 @@ fn the_history_still_shows_when_the_status_file_cannot_be_shown() {
         "/tests/fixtures/dashboard/unknown-marker/status.json"
     );
     for state in ["absent", "unreadable", "raw"] {
-        let root = root_with_event_lines(&[
-            child_started_line(ago(20), "demo", 1, "work"),
-            child_ended_line(ago(10), "demo", 1, 7, "complete"),
+        let root = root_with_events(&[
+            history_started(ago(20), "demo", 1, "work"),
+            history_ended(ago(10), "demo", 1, 7, "complete"),
         ]);
         match state {
             "unreadable" => fs::create_dir(root.join("status.json")).unwrap(),
@@ -5966,9 +6079,9 @@ fn the_history_still_shows_when_the_status_file_cannot_be_shown() {
 
 #[test]
 fn the_history_follows_the_ledger_when_the_status_file_decodes() {
-    let root = root_with_event_lines(&[
-        child_started_line(ago(20), "demo", 1, "work"),
-        child_ended_line(ago(10), "demo", 1, 7, "complete"),
+    let root = root_with_events(&[
+        history_started(ago(20), "demo", 1, "work"),
+        history_ended(ago(10), "demo", 1, 7, "complete"),
     ]);
     fs::copy(
         concat!(
@@ -5990,9 +6103,9 @@ fn the_history_follows_the_ledger_when_the_status_file_decodes() {
 
 #[test]
 fn the_history_escapes_what_the_events_say() {
-    let root = root_with_event_lines(&[
-        child_started_line(ago(20), "<script>p</script>", 1, "<i>k</i>"),
-        child_ended_line(ago(10), "<script>p</script>", 1, 7, "<b>done</b>"),
+    let root = root_with_events(&[
+        history_started(ago(20), "<script>p</script>", 1, "<i>k</i>"),
+        history_ended(ago(10), "<script>p</script>", 1, 7, "<b>done</b>"),
     ]);
     let page = root_page_of_root(&root);
     let history = section_html(&page, "History");
@@ -6033,9 +6146,9 @@ fn half_hour_range_at(start: i64, tz: Option<i64>) -> String {
     format!("{}–{}{suffix}", clock(start), clock(start + HALF_HOUR))
 }
 
-/// The Last 24 hours page for events given as `(unix seconds, event, project, child)`,
-/// beside a status file with a Pool of `pool` Slots.
-fn usage_page(events: &[(i64, &str, &str, u64)], pool: u64) -> String {
+/// The Last 24 hours page for `events` (see `write_events`), served beside a status file whose Pool
+/// has `pool` Slots.
+fn usage_page(events: &[(i64, Event)], pool: u64) -> String {
     let root = scratch("usage");
     write_events(&root, events);
     let document = status_document(
@@ -6052,22 +6165,27 @@ fn usage_page(events: &[(i64, &str, &str, u64)], pool: u64) -> String {
     root_page_in(&root)
 }
 
-/// Writes events given as `(unix seconds, event, project, child)` into day files under `root`.
-fn write_events(root: &std::path::Path, events: &[(i64, &str, &str, u64)]) {
-    fs::create_dir_all(root.join("events")).unwrap();
-    let mut sorted = events.to_vec();
-    sorted.sort_by_key(|event| event.0);
-    let mut days: std::collections::BTreeMap<String, String> = Default::default();
-    for (at, event, project, child) in sorted {
-        let at = rfc3339_utc(u64::try_from(at).unwrap());
-        let line =
-            serde_json::json!({"schema":1,"at":at,"event":event,"project":project,"child":child});
-        let day = days.entry(at[..10].to_string()).or_default();
-        day.push_str(&format!("{line}\n"));
+/// Writes `events`, each as of its Unix time, in time order through the writer under `root`.
+fn write_events(root: &std::path::Path, events: &[(i64, Event)]) {
+    let mut sorted: Vec<_> = events.iter().collect();
+    sorted.sort_by_key(|(at, _)| *at);
+    let mut writer = Writer::new(root, Vec::new()).unwrap();
+    for (at, event) in sorted {
+        let at = UNIX_EPOCH + Duration::from_secs(u64::try_from(*at).unwrap());
+        writer.write(at, event).unwrap();
     }
-    for (day, lines) in days {
-        fs::write(root.join(format!("events/{day}.jsonl")), lines).unwrap();
-    }
+}
+
+fn usage_started(at: i64, project: &str, child: u64) -> (i64, Event) {
+    (at, child_started_event(project, 1, child, "work"))
+}
+
+fn usage_ended(at: i64, project: &str, child: u64) -> (i64, Event) {
+    let log = format!("/var/lib/katabatic/projects/{project}/logs/child-{child}.log");
+    (
+        at,
+        child_ended_event(project, child, &log, Some("complete"), &[]),
+    )
 }
 
 /// The `<li>` of the bar for the half hour starting at `start`.
@@ -6110,8 +6228,8 @@ fn a_finished_child_fills_each_whole_past_half_hour_it_ran_through() {
     let current = current_half_hour();
     let page = usage_page(
         &[
-            (current - 4 * HALF_HOUR, "child-started", "demo", 1),
-            (current - 2 * HALF_HOUR - 900, "child-ended", "demo", 1),
+            usage_started(current - 4 * HALF_HOUR, "demo", 1),
+            usage_ended(current - 2 * HALF_HOUR - 900, "demo", 1),
         ],
         2,
     );
@@ -6139,8 +6257,8 @@ fn usage_still_renders_when_the_status_file_cannot_be_shown() {
     write_events(
         &root,
         &[
-            (start, "child-started", "demo", 1),
-            (start + 900, "child-ended", "demo", 1),
+            usage_started(start, "demo", 1),
+            usage_ended(start + 900, "demo", 1),
         ],
     );
     let page = root_page_in(&root);
@@ -6163,7 +6281,7 @@ fn usage_still_renders_when_the_status_file_cannot_be_shown() {
 #[test]
 fn a_running_child_counts_up_to_the_request() {
     let current = current_half_hour();
-    let page = usage_page(&[(current - 3 * HALF_HOUR, "child-started", "demo", 1)], 2);
+    let page = usage_page(&[usage_started(current - 3 * HALF_HOUR, "demo", 1)], 2);
     for back in [3, 2, 1] {
         let start = current - back * HALF_HOUR;
         assert_eq!(
@@ -6179,10 +6297,10 @@ fn two_projects_sharing_a_half_hour_each_get_their_own_value() {
     let start = current - 3 * HALF_HOUR;
     let page = usage_page(
         &[
-            (start, "child-started", "alpha", 1),
-            (start + HALF_HOUR, "child-ended", "alpha", 1),
-            (start, "child-started", "beta", 1),
-            (start + 900, "child-ended", "beta", 1),
+            usage_started(start, "alpha", 1),
+            usage_ended(start + HALF_HOUR, "alpha", 1),
+            usage_started(start, "beta", 1),
+            usage_ended(start + 900, "beta", 1),
         ],
         4,
     );
@@ -6202,10 +6320,10 @@ fn bars_are_measured_against_the_pool_in_each_projects_colour() {
     write_events(
         &root,
         &[
-            (start, "child-started", "alpha", 1),
-            (start + HALF_HOUR, "child-ended", "alpha", 1),
-            (start, "child-started", "beta", 1),
-            (start + 900, "child-ended", "beta", 1),
+            usage_started(start, "alpha", 1),
+            usage_ended(start + HALF_HOUR, "alpha", 1),
+            usage_started(start, "beta", 1),
+            usage_ended(start + 900, "beta", 1),
         ],
     );
     let mut document = status_document(
@@ -6240,8 +6358,8 @@ fn half_hours_before_the_oldest_event_have_no_data_and_stay_out_of_the_mean() {
     let start = current - 30 * HALF_HOUR;
     let page = usage_page(
         &[
-            (start, "child-started", "demo", 1),
-            (start + 10 * HALF_HOUR, "child-ended", "demo", 1),
+            usage_started(start, "demo", 1),
+            usage_ended(start + 10 * HALF_HOUR, "demo", 1),
         ],
         2,
     );
@@ -6275,8 +6393,8 @@ fn only_half_hours_before_the_oldest_event_are_marked_for_hatching() {
     let start = current - 6 * HALF_HOUR;
     let page = usage_page(
         &[
-            (start, "child-started", "demo", 1),
-            (start + HALF_HOUR, "child-ended", "demo", 1),
+            usage_started(start, "demo", 1),
+            usage_ended(start + HALF_HOUR, "demo", 1),
         ],
         2,
     );
@@ -6295,14 +6413,14 @@ fn the_summary_names_the_busiest_half_hour_and_the_mean_to_one_decimal() {
     let busiest = current - 20 * HALF_HOUR;
     let page = usage_page(
         &[
-            (current - 50 * HALF_HOUR, "child-started", "alpha", 9),
-            (current - 50 * HALF_HOUR + 60, "child-ended", "alpha", 9),
-            (current - 40 * HALF_HOUR, "child-started", "alpha", 1),
-            (current - 10 * HALF_HOUR, "child-ended", "alpha", 1),
-            (busiest, "child-started", "alpha", 2),
-            (busiest + 1_200, "child-ended", "alpha", 2),
-            (busiest, "child-started", "beta", 1),
-            (busiest + HALF_HOUR, "child-ended", "beta", 1),
+            usage_started(current - 50 * HALF_HOUR, "alpha", 9),
+            usage_ended(current - 50 * HALF_HOUR + 60, "alpha", 9),
+            usage_started(current - 40 * HALF_HOUR, "alpha", 1),
+            usage_ended(current - 10 * HALF_HOUR, "alpha", 1),
+            usage_started(busiest, "alpha", 2),
+            usage_ended(busiest + 1_200, "alpha", 2),
+            usage_started(busiest, "beta", 1),
+            usage_ended(busiest + HALF_HOUR, "beta", 1),
         ],
         4,
     );
@@ -6333,8 +6451,8 @@ fn project_names_in_the_last_24_hours_are_escaped() {
     let start = current_half_hour() - 2 * HALF_HOUR;
     let page = usage_page(
         &[
-            (start, "child-started", "<b>odd&", 1),
-            (start + HALF_HOUR, "child-ended", "<b>odd&", 1),
+            usage_started(start, "<b>odd&", 1),
+            usage_ended(start + HALF_HOUR, "<b>odd&", 1),
         ],
         2,
     );
@@ -6376,8 +6494,8 @@ fn bars_are_labelled_at_the_tz_offset_over_the_same_utc_half_hours() {
     write_events(
         &root,
         &[
-            (start, "child-started", "alpha", 1),
-            (start + HALF_HOUR, "child-ended", "alpha", 1),
+            usage_started(start, "alpha", 1),
+            usage_ended(start + HALF_HOUR, "alpha", 1),
         ],
     );
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
@@ -6413,7 +6531,6 @@ fn axis_labels(page: &str) -> Vec<String> {
 #[test]
 fn the_axis_reads_the_window_start_and_every_six_hours_after_it_ending_in_now() {
     let root = scratch("usage-axis");
-    write_events(&root, &[]);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     for tz in [None, Some(60), Some(-90), Some(345)] {
         let path = tz.map_or("/".to_string(), |tz| format!("/?tz={tz}"));
