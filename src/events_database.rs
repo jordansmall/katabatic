@@ -181,8 +181,8 @@ pub fn insert(tx: &Transaction, id: &str, line: &str) -> rusqlite::Result<()> {
 }
 
 /// Applies one event to its Child's row, creating the row if this is the first event seen of it.
-/// An event with no `childId` (an older line) touches no row; `recover-outcome`, which never has
-/// one, is the exception.
+/// An event with no `childId` (an older line) touches no row; `recover-outcome` and a late
+/// `pr-merged`, which never have one, are the exceptions.
 fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Result<()> {
     let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
     let number = |key: &str| {
@@ -204,6 +204,18 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
         return Ok(());
     }
     let Some(child_id) = text("childId") else {
+        if text("event") == Some("pr-merged")
+            && value.get("late").and_then(serde_json::Value::as_bool) == Some(true)
+        {
+            // A late one names no Child. A `childId` is a UUIDv7, so `id` is start order.
+            tx.execute(
+                "UPDATE children SET pr_merged_at = COALESCE(pr_merged_at, ?3)
+                 WHERE id = (SELECT id FROM children
+                             WHERE project = ?1 AND issue = ?2 AND pr_url IS NOT NULL
+                             ORDER BY id DESC LIMIT 1)",
+                params![text("project"), text("issue"), text("at")],
+            )?;
+        }
         return Ok(());
     };
     match text("event") {
@@ -344,6 +356,26 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                     text("project"),
                     number("slot"),
                     text("issue"),
+                ],
+            )?;
+        }
+        Some("pr-merged") => {
+            // A row made here is `running` with no `kind` or `started_at`: that holds only because
+            // a named `pr-merged` is emitted while its Child is live (`Program::pr_merged`).
+            tx.execute(
+                "INSERT INTO children (id, number, project, slot, state, issue, pr_url,
+                                       pr_merged_at)
+                 VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                    pr_merged_at = COALESCE(pr_merged_at, excluded.pr_merged_at)",
+                params![
+                    child_id,
+                    number("child"),
+                    text("project"),
+                    number("slot"),
+                    text("issue"),
+                    text("prUrl"),
+                    text("at"),
                 ],
             )?;
         }

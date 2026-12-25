@@ -815,3 +815,240 @@ fn replaying_a_childs_events_under_the_same_ids_leaves_its_row_unchanged() {
     assert_eq!(whole_row(&root, "child-a"), before);
     let _ = fs::remove_dir_all(&root);
 }
+
+fn pr_merged(child_id: Option<&str>, project: &str, issue: &str) -> Event {
+    let named = child_id.is_some();
+    Event::PrMerged {
+        project: project.into(),
+        slot: named.then_some(2),
+        child: named.then_some(7),
+        child_id: child_id.map(str::to_owned),
+        issue: issue.into(),
+        pr_url: named.then(|| "https://example.test/pr/1".into()),
+        late: !named,
+    }
+}
+
+#[test]
+fn a_pr_merged_that_names_a_child_is_recorded_on_its_row() {
+    let root = scratch("pr-merged-named");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e2", after(5), &ended(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e3", after(9), &pr_merged(Some("child-a"), "alpha", "#12"))
+        .unwrap();
+
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "pr_merged_at").as_deref(),
+        Some("2026-01-02T03:04:14Z")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_pr_merged_with_no_prior_row_is_kept_when_the_child_ends() {
+    let root = scratch("pr-merged-no-prior-row");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", after(3), &pr_merged(Some("child-a"), "alpha", "#12"))
+        .unwrap();
+    writer
+        .write_as("e2", after(9), &ended(Some("child-a")))
+        .unwrap();
+
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "pr_merged_at").as_deref(),
+        Some("2026-01-02T03:04:08Z")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A Child of `project` that ended on `issue`, with or without a PR.
+fn ended_on(project: &str, child_id: &str, pr_url: Option<&str>) -> Event {
+    let Event::ChildEnded {
+        slot,
+        child,
+        exit,
+        child_log,
+        ..
+    } = ended(Some(child_id))
+    else {
+        unreachable!()
+    };
+    Event::ChildEnded {
+        project: project.into(),
+        slot,
+        child,
+        child_id: Some(child_id.into()),
+        issue: Some("#12".into()),
+        exit,
+        code: None,
+        signal: None,
+        reason: None,
+        time_limit_seconds: None,
+        outcome: None,
+        recover: None,
+        note: None,
+        why: None,
+        settle_reason: None,
+        pr_url: pr_url.map(str::to_owned),
+        child_log,
+        pass_logs: Vec::new(),
+        stopped_on_request: false,
+    }
+}
+
+#[test]
+fn a_late_pr_merged_is_recorded_on_the_projects_latest_row_for_the_issue_with_a_pr() {
+    let root = scratch("pr-merged-late");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    let rows = [
+        ("1-old", "alpha", Some("https://example.test/pr/1")),
+        (
+            "2-latest-with-pr",
+            "alpha",
+            Some("https://example.test/pr/2"),
+        ),
+        ("3-no-pr", "alpha", None),
+        ("4-other-project", "beta", Some("https://example.test/pr/3")),
+    ];
+    for (i, (id, project, pr_url)) in rows.into_iter().enumerate() {
+        let i = i as u64 * 10;
+        let mut start = started(Some(id));
+        if let Event::ChildStarted { project: p, .. } = &mut start {
+            *p = project.into();
+        }
+        writer.write_as(&format!("s{i}"), after(i), &start).unwrap();
+        writer
+            .write_as(
+                &format!("e{i}"),
+                after(i + 1),
+                &ended_on(project, id, pr_url),
+            )
+            .unwrap();
+    }
+    writer
+        .write_as("late", after(100), &pr_merged(None, "alpha", "#12"))
+        .unwrap();
+
+    let merged = |id| child::<Option<String>>(&root, id, "pr_merged_at");
+    assert_eq!(
+        merged("2-latest-with-pr").as_deref(),
+        Some("2026-01-02T03:05:45Z")
+    );
+    assert_eq!(merged("1-old"), None);
+    assert_eq!(merged("3-no-pr"), None);
+    assert_eq!(merged("4-other-project"), None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_later_pr_merged_does_not_move_when_the_row_first_learned_its_pr_merged() {
+    let root = scratch("pr-merged-twice");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e2", after(5), &ended(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e3", after(9), &pr_merged(Some("child-a"), "alpha", "#12"))
+        .unwrap();
+    writer
+        .write_as("e4", after(30), &pr_merged(None, "alpha", "#12"))
+        .unwrap();
+    writer
+        .write_as("e5", after(40), &pr_merged(Some("child-a"), "alpha", "#12"))
+        .unwrap();
+
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "pr_merged_at").as_deref(),
+        Some("2026-01-02T03:04:14Z")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_pr_merged_that_is_not_late_and_names_no_child_touches_no_row() {
+    let root = scratch("pr-merged-older-line");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e2", after(5), &ended(Some("child-a")))
+        .unwrap();
+    let mut older = pr_merged(None, "alpha", "#12");
+    if let Event::PrMerged { late, .. } = &mut older {
+        *late = false;
+    }
+    writer.write_as("e3", after(9), &older).unwrap();
+
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "pr_merged_at"),
+        None
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn replaying_every_kind_of_child_event_under_the_same_ids_leaves_the_rows_unchanged() {
+    let root = scratch("replay-every-kind");
+    let play = |writer: &mut Writer<Stdout>| {
+        let events = [
+            (
+                "e1",
+                0,
+                Event::ChildClaimed {
+                    project: "alpha".into(),
+                    slot: 2,
+                    child: 7,
+                    child_id: Some("child-a".into()),
+                    issue: "#12".into(),
+                    record_id: Some("rec-1".into()),
+                },
+            ),
+            ("e2", 1, started(Some("child-a"))),
+            ("e3", 2, not_started("held", Some("boom"))),
+            ("e4", 90, ended(Some("child-a"))),
+            (
+                "e5",
+                91,
+                Event::RecoverOutcome {
+                    project: "alpha".into(),
+                    issue: "#12".into(),
+                    outcome: "landed".into(),
+                },
+            ),
+            // No row yet for this Child, so the event inserts one.
+            ("e6", 92, pr_merged(Some("child-p"), "alpha", "#99")),
+            ("e7", 93, pr_merged(None, "alpha", "#12")),
+        ];
+        for (id, seconds, event) in &events {
+            writer.write_as(id, after(*seconds), event).unwrap();
+        }
+    };
+    let rows = |root: &Path| ["child-a", "child-n", "child-p"].map(|id| whole_row(root, id));
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    play(&mut writer);
+    let before = rows(&root);
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "recover").as_deref(),
+        Some("landed")
+    );
+    assert!(child::<Option<String>>(&root, "child-a", "pr_merged_at").is_some());
+    assert!(child::<Option<String>>(&root, "child-p", "pr_merged_at").is_some());
+
+    play(&mut writer);
+    assert_eq!(rows(&root), before);
+    drop(writer);
+    play(&mut Writer::new(&root, Stdout::default()).unwrap());
+    assert_eq!(rows(&root), before);
+    let _ = fs::remove_dir_all(&root);
+}
