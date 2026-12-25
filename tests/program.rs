@@ -1458,6 +1458,32 @@ fn an_idle_projects_probe_interval_in_the_status_grows_from_the_base() {
 }
 
 #[test]
+fn a_projects_probe_interval_in_the_status_slows_to_the_ceiling_while_the_pool_is_full_and_returns_to_the_base_once_it_frees()
+ {
+    let mut run = Build {
+        // Two Children fill the Pool of 2. The ceiling is far past the test, so no probe
+        // is due while the interval is slowed.
+        work_demand: 2,
+        host_idle_ceiling: Some(47),
+        ..Build::default()
+    }
+    .start("full-pool-interval");
+
+    run.wait_for("two Children", |log| count(log, "start dispatch") >= 2);
+    // The probe after the Pool filled reads Demand, so it is timed one ceiling on.
+    let slowed = run.wait_for_status("demo's probe interval at the ceiling", |s| {
+        s["projects"][0]["probeIntervalSeconds"] == 47
+    });
+    assert_eq!(slowed["projects"][0]["name"], "demo", "{slowed}");
+
+    run.release();
+    let freed = run.wait_for_status("demo's probe interval back at the base", |s| {
+        s["projects"][0]["probeIntervalSeconds"] == 1
+    });
+    assert_eq!(freed["projects"][0]["name"], "demo", "{freed}");
+}
+
+#[test]
 fn an_idle_projects_probe_interval_grows_past_the_hosts_ceiling_up_to_its_own_and_no_further() {
     let mut run = Build {
         host_idle_ceiling: Some(2),
