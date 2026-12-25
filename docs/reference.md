@@ -3480,17 +3480,19 @@ happened after a crash.
   keeping the page's other query parameters but `tab`. A live Child's identity
   is found in `children_v1`, as the newest running row of the card's Project,
   number and Slot, since the status file carries none; a leftover's is found
-  in the Events files. A live Child with no running row (the database
-  unavailable, or behind the Events files) takes its card's phase, log peek
-  and start from the latest not-ended `child-started` of its Project,
-  number and Slot, but has no link; with the database unavailable, Running
-  says why after its cards. A Slot with no identity, or whose identity holds a
+  there too, as the newest running row of its Project and number that no live
+  Child holds. A Child with no running row (the database unavailable, or
+  behind the status file) has no phase, log peek or link, and a live one
+  takes its start from the status file's `started`; with the database missing, unopenable or
+  without its views, Running says why after its cards. A Slot with no
+  identity, or whose identity holds a
   character outside `A-Za-z0-9-._~:`, is not linked. A Slot's card always
   links to `open`; the open Running card's link, and the open History row's,
   go to `/` without `open` and `tab` (other parameters kept), so opening it
   again closes it, and the open logs also carry a `Close` link to the same
   place.
-  Below that, Last 24 hours shows 48 half-hour bars: the 47 most recent whole
+  Below that, Last 24 hours, worked out from `children_v1` and `events_v1`,
+  shows 48 half-hour bars: the 47 most recent whole
   UTC half hours and the current one, measured over the time so far. Each
   bar is stacked by Project in its colour, softened toward the card, on a
   faint track, so an idle half hour shows as an empty bar. A Project's value
@@ -3499,7 +3501,7 @@ happened after a crash.
   to the request while it is still running. Heights are against the Pool
   size, or against the busiest half hour when the status file cannot be
   shown or that half hour is busier than the Pool. A half hour ending before
-  the oldest Events line reads `no data`, is hatched, and is left out of the
+  the oldest event in the Events database reads `no data`, is hatched, and is left out of the
   summary. The summary sits right-aligned on the section's label line, muted
   and in normal case: `busiest half hour 21:30–22:00, 3.1 · average 0.5
   Slots`, the busiest half hour's range, then its total and the mean busy
@@ -3512,7 +3514,7 @@ happened after a crash.
   card is its link. Its line names the Project by its coloured dot, the
   issue and kind (`claiming` and the kind before it has an issue), the phase
   of the current Pass (that of the Child's newest `box-started`, no chip while
-  its Events name no Box), `waiting out a limit, resets HH:MM` (without the time when none
+  its events name no Box), `waiting out a limit, resets HH:MM` (without the time when none
   was reported), and how long the Child has run, from its `child-started` event
   (else the status file's `started`), right-aligned in a compact form: `45s`,
   `20m`, `1h 52m`. Seconds also show under ten minutes (`5m 30s`), and days
@@ -3575,11 +3577,12 @@ happened after a crash.
   move, and with `tz` a range drops its ` UTC` suffix. Unknown or malformed
   query parameters are ignored on every page. When the status file cannot be
   shown, its explanation replaces the headline, Slots, Projects and Running;
-  Last 24 hours and History still show, and a finished Child still opens
+  Last 24 hours and History still show (each explains an Events database it
+  cannot read in its own place, as below), and a finished Child still opens
   in its History row, where an absent log reads `missing` (`pruned` needs
   the status file's log removal days).
   History, below them, lists the Children that have finished, read from the
-  Events files: newest end first, at most 200, grouped under Today, Yesterday
+  Events database (`children_v1`): newest end first, at most 200, grouped under Today, Yesterday
   and then the weekday with day and month. Each row gives the end time
   (the start on hover), the Project, the issue and kind (`no claim` and the
   kind when it has no issue), the outcome as the event gives it (its `reason`
@@ -3614,8 +3617,10 @@ happened after a crash.
   its tabs as a running one does, its row marked open; a Child
   whose `child-started` carries no `childId`, or whose identity is not plain,
   is not linked. An
-  Events file or the `events/` directory that
-  cannot be read is named above the rows.
+  Events database that is missing, cannot be opened or read, or lacks its
+  views is explained in place of the rows, and the status file's parts still
+  show; Running (after its cards) and Last 24 hours explain it the same way,
+  each in its own place. The Projects page reads only the status file.
   While the page is visible, a small inline script fetches it again every
   five seconds, and once on load and each time the tab becomes visible again,
   and swaps the result in; it does nothing while the tab is hidden. Each
@@ -3679,7 +3684,8 @@ happened after a crash.
   claim was stamped show as a clock time at the `tz` offset, naming the day
   when more than a day away, with the full time on hover. When the status file
   is absent, cannot be read or has another marker, the page says so in place of
-  the cards, as the Ledger does. `/events` shows the recent history as a feed,
+  the cards, as the Ledger does. It reads only the status file, so it shows
+  the same cards whatever state the Events database is in. `/events` shows the recent history as a feed,
   newest first, at most 200 rows, from `events_v1` in the Events database. With
   the database missing, unopenable or without the `_v1` views, or a query on it
   failing, the page says so in place of the feed. Rows sit under day headings
@@ -3717,15 +3723,14 @@ happened after a crash.
   parameters (`look`, `theme`, `tz` and the other filters) and works without the
   script. When nothing matches, the page says `No events match.` with a link
   that clears the filters, keeping `look`, `theme` and `tz`.
-- It reads only the status file, the Events files, the Events database and the
+- It reads only the status file, the Events database and the
   log files they name, afresh on every request. It opens the database
   `katabatic.db` read-only: `immutable` when it has no `-wal` file, and
   otherwise with a read-only `-shm`, which reads a live writer's committed rows
   without touching its files. Opening it creates and changes no file; a `-wal`
   with no `-shm` beside it (left by a crash) counts as unopenable. It reads only
-  `events_v1` and `children_v1`: a Child's drill-in, the `/events` feed and a
-  live Child's identity on the Ledger come from it, while History and the
-  Ledger's other sections still come from the Events files. It holds no state
+  `events_v1` and `children_v1`: a Child's drill-in, the `/events` feed and the
+  Ledger's History, Running and Last 24 hours come from it. It holds no state
   and writes nothing, never starts, stops or schedules anything, never calls the
   stats passthrough, and shows no cost.
 - On `/events`, the Child of an event that belongs to a Child links to that
