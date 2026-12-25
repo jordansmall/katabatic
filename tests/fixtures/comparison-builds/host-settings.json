@@ -46,6 +46,9 @@
       "enable": false
     },
     "nixProgram": "/nix/store/00000000000000000000000000000000-katabatic-program-nix/bin/nix",
+    "pause": {
+      "longest": 86400
+    },
     "pool": {
       "size": 2
     },

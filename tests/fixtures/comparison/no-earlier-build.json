@@ -133,6 +133,11 @@
       "new": "/nix/store/00000000000000000000000000000000-katabatic-program-nix/bin/nix"
     },
     {
+      "setting": "pause.longest",
+      "old": null,
+      "new": 86400
+    },
+    {
       "setting": "pool.size",
       "old": null,
       "new": 3

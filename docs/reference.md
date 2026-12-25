@@ -1801,6 +1801,7 @@ katabatic.lib.mkConfiguration {
 | `appliedBuild.checkInterval` | The interval at which the running Katabatic checks the Applied-build link (see The Applied build), in seconds. A positive integer, default 2. |
 | `appliedBuild.applyWait` | How long Apply waits for the running Katabatic to become the new build, in seconds. A positive integer, default 300 (5 minutes). |
 | `requests.maxAge`        | The staleness bound on a Request: how long the command waits for the answering event, and how long after it was made Katabatic will still take it up, in seconds. A positive integer, default 30. |
+| `pause.longest`          | The longest a Project may be paused for, in seconds. A positive integer, default 86400 (24 hours). |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
 | `child.leftoverCheckInterval` | How often Katabatic checks whether a leftover Child (one a dead Katabatic left running past the abort wait) is gone, in seconds. A positive integer, default 5. |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
@@ -1818,7 +1819,7 @@ katabatic.lib.mkConfiguration {
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
 `logRemoval`, `eventsRemoval`, `childrenRemoval`, `checkInterval`,
-`appliedBuild`, `requests`, `child`, `runtimes.bwrap`, `runtimes.podman`,
+`appliedBuild`, `requests`, `pause`, `child`, `runtimes.bwrap`, `runtimes.podman`,
 `runtimes.docker`, `runtimes.rancher`, `nixProgram`, `timeZone` and
 `extraVars` options are host-wide: they are set
 once at the top level, and a Project entry has no such option, except that it
@@ -2241,6 +2242,7 @@ the rest of its arguments.
 | `host.appliedBuild.checkInterval`    | the `appliedBuild.checkInterval` option, in whole seconds |
 | `host.appliedBuild.applyWait`        | the `appliedBuild.applyWait` option, in whole seconds |
 | `host.requests.maxAge`               | the `requests.maxAge` option, in whole seconds |
+| `host.pause.longest`                 | the `pause.longest` option, in whole seconds |
 | `host.child.*`                       | the `child` options, in whole seconds |
 | `host.gitConfig`                     | the store path of the git configuration the result's `gitconfig` links to |
 | `host.nixProgram`                    | the `nixProgram` option's entry, in a directory that holds `nix` only |

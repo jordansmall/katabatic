@@ -128,6 +128,7 @@ let
         appliedBuild.checkInterval = 3;
         appliedBuild.applyWait = 305;
         requests.maxAge = 31;
+        pause.longest = 86401;
         logRemoval = {
           enable = true;
           days = 7;
@@ -1943,6 +1944,7 @@ let
         "appliedBuild.checkInterval"
         "appliedBuild.applyWait"
         "requests.maxAge"
+        "pause.longest"
         "logRemoval.days"
         "eventsRemoval.days"
         "childrenRemoval.days"
@@ -3311,6 +3313,7 @@ in
           checkInterval: 300,
           appliedBuild: {checkInterval: 2, applyWait: 300},
           requests: {maxAge: 30},
+          pause: {longest: 86400},
           logRemoval: {enable: false, days: 60},
           eventsRemoval: {enable: false, days: 120},
           childrenRemoval: {enable: false, days: 120},
@@ -3480,6 +3483,7 @@ in
           checkInterval: 450,
           appliedBuild: {checkInterval: 2, applyWait: 300},
           requests: {maxAge: 30},
+          pause: {longest: 86400},
           logRemoval: {enable: false, days: 60},
           eventsRemoval: {enable: false, days: 120},
           childrenRemoval: {enable: false, days: 120},
