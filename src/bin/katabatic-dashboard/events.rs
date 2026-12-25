@@ -1,11 +1,10 @@
-//! The Dashboard's own reading of Events: the feed from the database's `events_v1` view, the
-//! other pages from the Events files. It names only the fields it shows and ignores the rest,
-//! so a writer that adds a field or an event kind does not break it.
+//! The Dashboard's own reading of Events, from the database's `events_v1` and `children_v1`
+//! views. It names only the fields it shows and ignores the rest, so a writer that adds a field
+//! or an event kind does not break it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::parse_rfc3339;
@@ -19,22 +18,6 @@ use crate::read_model::ReadModel;
 
 /// How many of the most recent rows the page shows.
 const LIMIT: usize = 200;
-
-/// `YYYY-MM-DD.jsonl`; anything else in the directory is not an Events file.
-fn is_day_file(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
-    let Some(day) = name.strip_suffix(".jsonl") else {
-        return false;
-    };
-    day.len() == 10
-        && day.bytes().enumerate().all(|(at, byte)| match at {
-            4 | 7 => byte == b'-',
-            _ => byte.is_ascii_digit(),
-        })
-}
 
 /// One feed row: the stored `line`, filed under its UTC `day`.
 pub(crate) struct Entry {
@@ -134,91 +117,14 @@ fn is_routine(fields: &Fields) -> bool {
 /// One interpreted event: an object that carries the marker this Dashboard was built for.
 pub type Fields = serde_json::Map<String, Value>;
 
-/// Every interpreted event, in the order written (files by name, lines as appended). It is not
-/// capped, so an old Child is still found. Lines that are not interpreted are skipped.
-pub fn interpreted(state_root: &Path) -> Vec<Fields> {
-    read_events(state_root).0
-}
-
-/// A path is named once however many of its reads failed.
-fn note_unreadable(unreadable: &mut Vec<String>, path: String) {
-    if !unreadable.contains(&path) {
-        unreadable.push(path);
-    }
-}
-
-/// `interpreted`, plus every path that could not be read, so a reader that must not pass over
-/// an absence in silence can name it. A missing `events/` is not one: nothing was written yet.
-fn read_events(state_root: &Path) -> (Vec<Fields>, Vec<String>) {
-    let dir = state_root.join("events");
-    let mut events = Vec::new();
-    let mut unreadable = Vec::new();
-    let listing = match fs::read_dir(&dir) {
-        Ok(listing) => listing,
-        Err(error) => {
-            if error.kind() != ErrorKind::NotFound {
-                note_unreadable(&mut unreadable, dir.display().to_string());
-            }
-            return (events, unreadable);
-        }
-    };
-    let mut files = Vec::new();
-    for entry in listing {
-        match entry {
-            Ok(entry) if is_day_file(&entry.path()) => files.push(entry.path()),
-            Ok(_) => {}
-            Err(_) => note_unreadable(&mut unreadable, dir.display().to_string()),
-        }
-    }
-    files.sort();
-    for path in files {
-        let Ok(bytes) = fs::read(&path) else {
-            unreadable.push(path.display().to_string());
-            continue;
-        };
-        for line in bytes.split(|&byte| byte == b'\n') {
-            if let Some(fields) = std::str::from_utf8(line).ok().and_then(interpret) {
-                events.push(fields);
-            }
-        }
-    }
-    (events, unreadable)
-}
-
-fn interpret(line: &str) -> Option<Fields> {
-    match serde_json::from_str::<Value>(line) {
-        Ok(Value::Object(fields))
-            if fields.get("schema").and_then(Value::as_u64) == Some(SCHEMA) =>
-        {
-            Some(fields)
-        }
-        _ => None,
-    }
-}
-
 fn text<'a>(fields: &'a Fields, key: &str) -> Option<&'a str> {
     fields.get(key).and_then(Value::as_str)
 }
 
-/// The Pass log paths one event names: `passLog` on a started box, `passLogs` on an ended Child.
-fn pass_logs(event: &Fields) -> Vec<&str> {
-    let mut paths: Vec<&str> = text(event, "passLog").into_iter().collect();
-    paths.extend(
-        event
-            .get("passLogs")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str),
-    );
-    paths
-}
-
-/// What the events of one Child say about it.
+/// A Child as the read model reads it from the Events database.
 #[derive(Default)]
 pub(crate) struct Child {
-    /// The identity the Events database keys it by. The Ledger's, History's and the drill-in's
-    /// Children come from the read model; Last 24 hours' from the `childId` of Events files' lines.
+    /// The identity the Events database keys it by.
     pub(crate) id: Option<String>,
     pub(crate) project: String,
     pub(crate) child: String,
@@ -250,113 +156,6 @@ pub(crate) struct Child {
     /// The `phase` of its newest `box-started`; none when that event carried none. The read model
     /// sets it for a Running card only.
     pub(crate) phase: Option<String>,
-}
-
-/// Every Child, in the order its `child-started` was written, from one reading of the Events.
-/// Child ids restart on a fresh run, so a Child's own events end where the same id starts
-/// again. The next Katabatic run writes the `leftover-child-gone` / `leftover-child-ended` of a
-/// Child it finds left behind, and its `leftover-child-asked-to-stop` of one it asks to stop,
-/// possibly after that run started the same id itself, so those are applied to every Child of
-/// that id, and kept only when their `childLog` is that Child's.
-fn children_of(events: Vec<Fields>) -> Vec<Child> {
-    let mut all: Vec<Child> = Vec::new();
-    // Indexes into `all` per (project, child id); the last is the one still receiving events.
-    let mut by_key: HashMap<(String, String), Vec<usize>> = HashMap::new();
-    for event in events {
-        let (Some(project), Some(id)) = (text(&event, "project"), event.get("child").map(plain))
-        else {
-            continue;
-        };
-        let key = (project.to_string(), id);
-        let kind = text(&event, "event").unwrap_or("");
-        let at = text(&event, "at").map(str::to_string);
-        if matches!(
-            kind,
-            "leftover-child-asked-to-stop" | "leftover-child-gone" | "leftover-child-ended"
-        ) {
-            for &index in by_key.get(&key).into_iter().flatten() {
-                let child = &mut all[index];
-                if child.child_log.is_none()
-                    || text(&event, "childLog") != child.child_log.as_deref()
-                {
-                    continue;
-                }
-                // The Child may still be running after an ask to stop, so that only freshens
-                // the log's time.
-                if kind != "leftover-child-asked-to-stop" {
-                    child.ended = true;
-                    if child.ended_at.is_none() {
-                        child.ended_at = at.clone();
-                    }
-                    if child.issue.is_none() {
-                        child.issue = event.get("issue").map(plain);
-                    }
-                }
-                child.child_log_at = at.clone();
-            }
-            continue;
-        }
-        if kind == "child-started" {
-            by_key.entry(key.clone()).or_default().push(all.len());
-            all.push(Child {
-                id: text(&event, "childId").map(str::to_string),
-                project: key.0.clone(),
-                child: key.1.clone(),
-                started: at.clone(),
-                slot: event.get("slot").map(plain),
-                kind: event.get("kind").map(plain),
-                ..Child::default()
-            });
-        }
-        let Some(&index) = by_key.get(&key).and_then(|indexes| indexes.last()) else {
-            continue;
-        };
-        let child = &mut all[index];
-        if matches!(kind, "child-claimed" | "child-ended")
-            && let Some(issue) = event.get("issue")
-        {
-            child.issue = Some(plain(issue));
-        }
-        if kind == "child-ended" {
-            child.ended = true;
-            if child.ended_at.is_none() {
-                child.ended_at = at.clone();
-            }
-            child.outcome = event.get("outcome").map(plain);
-            child.recover = event.get("recover").map(plain);
-            child.reason = event.get("reason").map(plain);
-            // Rows written before `nothing-claimed` existed called this ending `failed`.
-            if child.reason.as_deref() == Some("failed")
-                && child.issue.is_none()
-                && event
-                    .get("code")
-                    .is_some_and(|code| code.as_u64() == Some(0))
-            {
-                child.reason = Some("nothing-claimed".into());
-            }
-            child.note = event.get("note").map(plain);
-            child.why = event.get("why").map(plain);
-            child.settle_reason = event.get("settleReason").map(plain);
-            child.pr_url = text(&event, "prUrl").map(str::to_string);
-        }
-        if matches!(kind, "child-started" | "child-ended") && child.child_log.is_none() {
-            child.child_log = text(&event, "childLog").map(str::to_string);
-        }
-        if child.child_log.is_some() && text(&event, "childLog") == child.child_log.as_deref() {
-            child.child_log_at = at;
-        }
-        if kind == "box-started" {
-            child.phase = text(&event, "phase").map(str::to_string);
-        }
-        if matches!(kind, "box-started" | "child-ended") {
-            for path in pass_logs(&event) {
-                if !child.pass_logs.iter().any(|known| known == path) {
-                    child.pass_logs.push(path.to_string());
-                }
-            }
-        }
-    }
-    all
 }
 
 /// The Children that have ended, newest first, with the Projects of every ended Child; the read
@@ -1111,35 +910,6 @@ pub fn render(
     out
 }
 
-/// What the Ledger's Usage is worked out from, in one reading of the Events.
-pub struct Spans {
-    /// Each Child's Project, start and end in Unix seconds; the end is `None` while it runs.
-    pub children: Vec<(String, i64, Option<i64>)>,
-    /// The earliest `at` on disk.
-    pub oldest: Option<i64>,
-}
-
-pub fn spans(state_root: &Path) -> Spans {
-    let events = interpreted(state_root);
-    let oldest = events
-        .iter()
-        .filter_map(|event| text(event, "at").and_then(unix_seconds))
-        .min();
-    let children = children_of(events)
-        .into_iter()
-        .filter_map(|child| {
-            let start = child.started.as_deref().and_then(unix_seconds)?;
-            let end = if child.ended {
-                Some(child.ended_at.as_deref().and_then(unix_seconds)?)
-            } else {
-                None
-            };
-            Some((child.project, start, end))
-        })
-        .collect();
-    Spans { children, oldest }
-}
-
 /// Whether `at`, in the writer's `YYYY-MM-DDTHH:MM:SSZ` form, is more than `days` days before
 /// now. A time that does not parse, or lies in the future, is not old.
 fn older_than(at: &str, days: u64) -> bool {
@@ -1153,7 +923,7 @@ fn older_than(at: &str, days: u64) -> bool {
     age > i128::from(days) * 86_400
 }
 
-fn unix_seconds(at: &str) -> Option<i64> {
+pub(crate) fn unix_seconds(at: &str) -> Option<i64> {
     let bytes = at.as_bytes();
     let shape = b"dddd-dd-ddTdd:dd:ddZ";
     if bytes.len() != shape.len()
@@ -1191,6 +961,7 @@ fn unix_seconds(at: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn fields(json: &str) -> Fields {
         serde_json::from_str(json).unwrap()
@@ -1372,10 +1143,6 @@ mod tests {
         assert_eq!(sentence(&clean, None), "Child 4 ended: exited");
     }
 
-    fn children(state_root: &Path) -> Vec<Child> {
-        children_of(interpreted(state_root))
-    }
-
     fn state_root_with(label: &str, days: &[(&str, &[&str])]) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
             "katabatic-dashboard-events-{label}-{}",
@@ -1419,154 +1186,6 @@ mod tests {
         drop(db);
         let model = crate::read_model::open(root).unwrap_or_else(|_| panic!("no read model"));
         render(&model, now, offset, query, status_projects)
-    }
-
-    #[test]
-    fn children_reads_every_child_of_every_project_from_one_pass() {
-        let root = state_root_with(
-            "children",
-            &[
-                (
-                    "2026-06-01",
-                    &[
-                        r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","slot":"s1","child":1,"childLog":"/l/a1"}"#,
-                        r#"{"schema":1,"at":"2026-06-01T10:00:01Z","event":"child-claimed","project":"a","child":1,"issue":5}"#,
-                        r#"{"schema":1,"at":"2026-06-01T10:00:02Z","event":"box-started","project":"a","child":1,"passLog":"/p/a1"}"#,
-                        r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-started","project":"b","slot":"s2","child":1,"childLog":"/l/b1"}"#,
-                        r#"{"schema":1,"at":"2026-06-01T10:02:00Z","event":"child-not-started","project":"a","child":2}"#,
-                        r#"{"schema":1,"at":"2026-06-01T10:03:00Z","event":"child-ended","project":"b","child":1,"outcome":"merged","note":"ok","prUrl":"https://example/pr/1","passLogs":["/p/b1"]}"#,
-                    ],
-                ),
-                (
-                    "2026-06-02",
-                    &[
-                        r#"{"schema":1,"at":"2026-06-02T09:00:00Z","event":"child-started","project":"a","slot":"s3","child":1,"childLog":"/l/a1-again"}"#,
-                        r#"{"schema":1,"at":"2026-06-02T09:00:01Z","event":"leftover-child-ended","project":"a","child":1,"childLog":"/l/a1","issue":9}"#,
-                        r#"{"schema":1,"at":"2026-06-02T09:00:02Z","event":"leftover-child-asked-to-stop","project":"a","child":1,"childLog":"/l/a1-again"}"#,
-                    ],
-                ),
-            ],
-        );
-        let children = children(&root);
-        let _ = fs::remove_dir_all(&root);
-
-        let seen: Vec<_> = children
-            .iter()
-            .map(|c| (c.project.as_str(), c.child.as_str(), c.started.as_deref()))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("a", "1", Some("2026-06-01T10:00:00Z")),
-                ("b", "1", Some("2026-06-01T10:01:00Z")),
-                ("a", "1", Some("2026-06-02T09:00:00Z")),
-            ]
-        );
-
-        let first = &children[0];
-        assert_eq!(first.slot.as_deref(), Some("s1"));
-        assert!(first.ended);
-        assert_eq!(first.ended_at.as_deref(), Some("2026-06-02T09:00:01Z"));
-        assert_eq!(first.outcome, None);
-        assert_eq!(first.issue.as_deref(), Some("5"));
-        assert_eq!(first.child_log.as_deref(), Some("/l/a1"));
-        assert_eq!(first.child_log_at.as_deref(), Some("2026-06-02T09:00:01Z"));
-        assert_eq!(first.pass_logs, ["/p/a1"]);
-
-        let second = &children[1];
-        assert_eq!(second.slot.as_deref(), Some("s2"));
-        assert!(second.ended);
-        assert_eq!(second.ended_at.as_deref(), Some("2026-06-01T10:03:00Z"));
-        assert_eq!(second.outcome.as_deref(), Some("merged"));
-        assert_eq!(second.pr_url.as_deref(), Some("https://example/pr/1"));
-        assert_eq!(second.note.as_deref(), Some("ok"));
-        assert_eq!(second.child_log_at.as_deref(), Some("2026-06-01T10:01:00Z"));
-        assert_eq!(second.pass_logs, ["/p/b1"]);
-
-        let third = &children[2];
-        assert_eq!(third.slot.as_deref(), Some("s3"));
-        assert!(!third.ended);
-        assert_eq!(third.ended_at, None);
-        assert_eq!(third.issue, None);
-        assert_eq!(third.child_log.as_deref(), Some("/l/a1-again"));
-        assert_eq!(third.child_log_at.as_deref(), Some("2026-06-02T09:00:02Z"));
-        assert!(third.pass_logs.is_empty());
-    }
-
-    #[test]
-    fn a_child_keeps_its_kind_recover_and_reason() {
-        let root = state_root_with(
-            "kind",
-            &[(
-                "2026-06-01",
-                &[
-                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","slot":"s1","child":1,"kind":"recover"}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:03:00Z","event":"child-ended","project":"a","child":1,"outcome":"failed","recover":true,"reason":"out of budget"}"#,
-                ],
-            )],
-        );
-        let children = children(&root);
-        let _ = fs::remove_dir_all(&root);
-
-        assert_eq!(children[0].kind.as_deref(), Some("recover"));
-        assert_eq!(children[0].recover.as_deref(), Some("true"));
-        assert_eq!(children[0].reason.as_deref(), Some("out of budget"));
-    }
-
-    #[test]
-    fn an_adopted_child_stays_the_child_its_start_named() {
-        let root = state_root_with(
-            "adopted",
-            &[(
-                "2026-06-01",
-                &[
-                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","slot":"s1","child":1,"kind":"work","childLog":"/l/a1"}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:05:00Z","event":"child-adopted","project":"a","child":1,"childLog":"/l/a1","startedAt":"2026-06-01T10:00:00Z"}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:08:00Z","event":"child-ended","project":"a","child":1,"outcome":"complete"}"#,
-                ],
-            )],
-        );
-        let children = children(&root);
-        let _ = fs::remove_dir_all(&root);
-
-        assert_eq!(children.len(), 1);
-        assert_eq!(children[0].started.as_deref(), Some("2026-06-01T10:00:00Z"));
-        assert_eq!(children[0].child_log.as_deref(), Some("/l/a1"));
-        assert!(children[0].ended);
-    }
-
-    #[test]
-    fn an_old_clean_exit_with_no_issue_reads_as_nothing_claimed() {
-        let root = state_root_with(
-            "legacy-nothing-claimed",
-            &[(
-                "2026-06-01",
-                &[
-                    r#"{"schema":1,"at":"2026-06-01T10:00:00Z","event":"child-started","project":"a","child":1}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:01:00Z","event":"child-ended","project":"a","child":1,"code":0,"reason":"failed"}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:02:00Z","event":"child-started","project":"a","child":2}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:03:00Z","event":"child-ended","project":"a","child":2,"issue":5,"code":0,"reason":"failed"}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:04:00Z","event":"child-started","project":"a","child":3}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:04:30Z","event":"child-claimed","project":"a","child":3,"issue":6}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:05:00Z","event":"child-ended","project":"a","child":3,"code":0,"reason":"failed"}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:06:00Z","event":"child-started","project":"a","child":4}"#,
-                    r#"{"schema":1,"at":"2026-06-01T10:07:00Z","event":"child-ended","project":"a","child":4,"code":1,"reason":"failed"}"#,
-                ],
-            )],
-        );
-        let children = children(&root);
-        let _ = fs::remove_dir_all(&root);
-
-        let reasons: Vec<_> = children.iter().map(|c| c.reason.as_deref()).collect();
-        assert_eq!(
-            reasons,
-            vec![
-                Some("nothing-claimed"),
-                Some("failed"),
-                Some("failed"),
-                Some("failed")
-            ]
-        );
     }
 
     #[test]
@@ -1674,15 +1293,6 @@ mod tests {
             pull_request_link("javascript:alert(1)<"),
             "javascript:alert(1)&lt;"
         );
-    }
-
-    #[test]
-    fn an_unreadable_path_is_noted_once() {
-        let mut unreadable = Vec::new();
-        note_unreadable(&mut unreadable, "/state/events".into());
-        note_unreadable(&mut unreadable, "/state/events".into());
-        note_unreadable(&mut unreadable, "/state/events/x.jsonl".into());
-        assert_eq!(unreadable, ["/state/events", "/state/events/x.jsonl"]);
     }
 
     #[test]

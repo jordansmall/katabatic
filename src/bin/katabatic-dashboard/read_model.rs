@@ -3,12 +3,13 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
 
-use katabatic::events::parse_rfc3339;
+use katabatic::events::{parse_rfc3339, rfc3339};
 use katabatic::events_database::FILE_NAME;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::events::{Child, Filter, History, Recent};
+use crate::events::{Child, Filter, History, Recent, unix_seconds};
 use crate::pages::escape;
 
 /// Why there is no read model to show.
@@ -45,6 +46,14 @@ impl Unavailable {
             }
         }
     }
+}
+
+/// What the Ledger's Usage is worked out from.
+pub(crate) struct Spans {
+    /// Each Child's Project, start and end in Unix seconds; the end is `None` while it runs.
+    pub(crate) children: Vec<(String, i64, Option<i64>)>,
+    /// The earliest `at` of any event.
+    pub(crate) oldest: Option<i64>,
 }
 
 pub(crate) struct ReadModel {
@@ -122,6 +131,23 @@ const GONE_AT: &str = "(SELECT min(e.at) FROM events_v1 e WHERE e.child_id = c.i
 const ASKED: &str = "EXISTS (SELECT 1 FROM events_v1 e WHERE e.child_id = c.id
                               AND e.kind = 'leftover-child-asked-to-stop')";
 
+/// The state of a Child `c`, reconciled as `reconciled_columns` says.
+fn reconciled_state() -> String {
+    format!(
+        "CASE WHEN c.ended_by = 'leftover' AND {GONE_AT} IS NULL AND {ASKED}
+              THEN 'running' ELSE c.state END"
+    )
+}
+
+/// The end of a Child `c`, reconciled as `reconciled_columns` says.
+fn reconciled_end() -> String {
+    format!(
+        "CASE WHEN coalesce(c.ended_by, '') <> 'leftover' THEN c.ended_at
+              ELSE coalesce({GONE_AT}, CASE WHEN {ASKED} THEN NULL ELSE c.ended_at END)
+         END"
+    )
+}
+
 /// Every column `child_of` reads, in its order, of a Child `c` of `children_v1` as `reconciled`,
 /// with what `children_v1` alone cannot say:
 ///
@@ -134,14 +160,9 @@ const ASKED: &str = "EXISTS (SELECT 1 FROM events_v1 e WHERE e.child_id = c.id
 /// Each of these is read per row by `events_child_id`, and only for a row that needs it, so the
 /// work follows the rows a query returns and not the events there are.
 fn reconciled_columns() -> String {
+    let (state, ended_at) = (reconciled_state(), reconciled_end());
     format!(
-        "c.id, c.number, c.project, c.kind, c.slot,
-         CASE WHEN c.ended_by = 'leftover' AND {GONE_AT} IS NULL AND {ASKED}
-              THEN 'running' ELSE c.state END,
-         c.started_at,
-         CASE WHEN coalesce(c.ended_by, '') <> 'leftover' THEN c.ended_at
-              ELSE coalesce({GONE_AT}, CASE WHEN {ASKED} THEN NULL ELSE c.ended_at END)
-         END,
+        "c.id, c.number, c.project, c.kind, c.slot, {state}, c.started_at, {ended_at},
          c.outcome, c.reason, c.note, c.why, c.recover,
          -- The record can be written before `child-claimed` is, or without it ever being.
          CASE WHEN c.ended_by = 'leftover' AND c.issue IS NULL AND {GONE_AT} IS NOT NULL
@@ -285,8 +306,9 @@ fn running_sql() -> String {
 ///
 /// The running rows are found by state and Project, whose rows are the few running ones, with
 /// the number tested after (`+ 0` keeps the planner off `children_project_number`, whose rows
-/// are every run's Child of that number). A closed one has no index but that, and is read per
-/// row of it: cheap columns first, the events only for a row `ended_by` leaves.
+/// are every run's Child of that number). A closed one is found among the rows a leftover event
+/// closed, by `children_leftover`, and read per row of it: cheap columns first, the events only
+/// for a row `ended_by` leaves.
 fn leftovers_sql() -> String {
     let columns = reconciled_columns();
     format!(
@@ -300,6 +322,32 @@ fn leftovers_sql() -> String {
          ) ORDER BY 1 DESC"
     )
 }
+
+/// The Project, start, reconciled state and reconciled end of each Child that can touch the
+/// window that begins at `?1`: one that reads as running, or one that reads as ended at or after
+/// `?1`. Three ways to those, none of them a walk of every Child:
+///
+/// - the running rows, by `children_state_project`;
+/// - the rows whose own `ended_at` is in the window, by `children_ended`;
+/// - the rows a leftover event closed before the window, by `children_leftover`: the Child may
+///   still read as running (only asked to stop), or its `leftover-child-gone` may fall in the
+///   window though the row was closed earlier.
+fn spans_sql() -> String {
+    let (state, ended_at) = (reconciled_state(), reconciled_end());
+    let select = format!(
+        "SELECT c.project, c.started_at, {state}, {ended_at} FROM children_v1 c
+         WHERE c.started_at IS NOT NULL AND c.project IS NOT NULL AND"
+    );
+    format!(
+        "{select} c.state = 'running'
+         UNION ALL
+         {select} c.state = 'ended' AND c.ended_at >= ?1
+         UNION ALL
+         {select} c.ended_by = 'leftover' AND c.ended_at < ?1"
+    )
+}
+
+const OLDEST_SQL: &str = "SELECT min(at) FROM events_v1";
 
 /// The `phase` of a Child's newest `box-started`, if it carried one.
 const PHASE_SQL: &str = "SELECT json_extract(event, '$.phase') FROM events_v1
@@ -479,6 +527,49 @@ impl ReadModel {
         Ok(None)
     }
 
+    /// The Children Usage counts over the 24 hours that begin at `window_start` (Unix seconds),
+    /// and the earliest event time. A Child whose times are not timestamps cannot be placed, so
+    /// it is left out. Only Children that can touch the window are read.
+    pub(crate) fn spans(&self, window_start: i64) -> Result<Spans, Unavailable> {
+        let from =
+            rfc3339(UNIX_EPOCH + Duration::from_secs(u64::try_from(window_start).unwrap_or(0)))
+                .unwrap_or_default();
+        let mut statement = self.db.prepare(&spans_sql()).map_err(unreadable)?;
+        let rows = statement
+            .query_map([from], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(unreadable)?;
+        let mut children = Vec::new();
+        for row in rows {
+            let (project, started, state, ended_at) = row.map_err(unreadable)?;
+            let Some(start) = started.as_deref().and_then(unix_seconds) else {
+                continue;
+            };
+            let end = if state == "running" {
+                None
+            } else {
+                match ended_at.as_deref().and_then(unix_seconds) {
+                    Some(end) if end > window_start => Some(end),
+                    _ => continue,
+                }
+            };
+            children.push((project, start, end));
+        }
+        let oldest = self
+            .db
+            .query_row(OLDEST_SQL, [], |row| row.get::<_, Option<String>>(0))
+            .map_err(unreadable)?
+            .as_deref()
+            .and_then(unix_seconds);
+        Ok(Spans { children, oldest })
+    }
+
     /// `child` with what only a Running card shows: its phase, and the time of its Child log.
     fn for_card(&self, mut child: Child) -> Result<Child, Unavailable> {
         child.child_log_at = self.child_log_at(&child)?;
@@ -636,6 +727,119 @@ mod tests {
                 .iter()
                 .all(|line| !line.contains("children_ended")),
             "{leftovers:#?}"
+        );
+    }
+    #[test]
+    fn usage_and_the_leftover_lookup_read_by_index_too() {
+        let model = model_of("plan-usage", &[]);
+        let lines = plan(&model, &spans_sql(), 1);
+        for index in [
+            "children_state_project",
+            "children_ended",
+            "children_leftover",
+        ] {
+            assert!(
+                lines.iter().any(|line| line.contains(index)),
+                "{index}\n{lines:#?}"
+            );
+        }
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.starts_with("SCAN ") || line.contains("children_leftover")),
+            "{lines:#?}"
+        );
+        let oldest = plan(&model, OLDEST_SQL, 0);
+        assert!(
+            oldest.iter().any(|line| line.contains("events_at")),
+            "{oldest:#?}"
+        );
+        let lookup = plan(&model, &leftovers_sql(), 2);
+        assert!(
+            lookup.iter().any(|line| line.contains("children_leftover")),
+            "{lookup:#?}"
+        );
+    }
+
+    fn unix(at: &str) -> i64 {
+        crate::events::unix_seconds(at).unwrap()
+    }
+
+    #[test]
+    fn spans_are_the_running_children_and_those_that_ended_in_the_window() {
+        let model = model_of(
+            "spans",
+            &[
+                started("2026-06-01T09:00:00Z", "old", 1),
+                ended("2026-06-01T09:30:00Z", "old", 1, ""),
+                started("2026-06-01T09:00:00Z", "through", 1),
+                ended("2026-06-02T10:30:00Z", "through", 1, ""),
+                started("2026-06-02T10:00:00Z", "in", 1),
+                ended("2026-06-02T10:20:00Z", "in", 1, ""),
+                started("2026-06-01T08:00:00Z", "running", 1),
+            ],
+        );
+        let spans = model.spans(unix("2026-06-02T10:00:00Z")).ok().unwrap();
+        let mut children = spans.children;
+        children.sort();
+        let span =
+            |project: &str, from, to: Option<&str>| (project.to_string(), unix(from), to.map(unix));
+        assert_eq!(
+            children,
+            [
+                span("in", "2026-06-02T10:00:00Z", Some("2026-06-02T10:20:00Z")),
+                span("running", "2026-06-01T08:00:00Z", None),
+                span(
+                    "through",
+                    "2026-06-01T09:00:00Z",
+                    Some("2026-06-02T10:30:00Z")
+                ),
+            ]
+        );
+        assert_eq!(spans.oldest, Some(unix("2026-06-01T08:00:00Z")));
+    }
+
+    #[test]
+    fn spans_reconcile_what_a_leftover_event_closed() {
+        let ask = "leftover-child-asked-to-stop";
+        let model = model_of(
+            "spans-leftover",
+            &[
+                started("2026-06-01T08:00:00Z", "asked", 1),
+                started("2026-06-01T08:00:00Z", "later", 1),
+                started("2026-06-01T08:00:00Z", "earlier", 1),
+                started("2026-06-02T09:00:00Z", "fresh", 1),
+                leftover("2026-06-01T09:00:00Z", ask, "asked", 1),
+                leftover("2026-06-01T09:00:00Z", ask, "later", 1),
+                leftover("2026-06-02T10:30:00Z", "leftover-child-gone", "later", 1),
+                leftover("2026-06-01T09:00:00Z", ask, "earlier", 1),
+                leftover("2026-06-01T09:30:00Z", "leftover-child-ended", "earlier", 1),
+                leftover("2026-06-02T10:30:00Z", "leftover-child-gone", "fresh", 1),
+            ],
+        );
+        let mut children = model
+            .spans(unix("2026-06-02T10:00:00Z"))
+            .ok()
+            .unwrap()
+            .children;
+        children.sort();
+        let span =
+            |project: &str, from, to: Option<&str>| (project.to_string(), unix(from), to.map(unix));
+        assert_eq!(
+            children,
+            [
+                span("asked", "2026-06-01T08:00:00Z", None),
+                span(
+                    "fresh",
+                    "2026-06-02T09:00:00Z",
+                    Some("2026-06-02T10:30:00Z")
+                ),
+                span(
+                    "later",
+                    "2026-06-01T08:00:00Z",
+                    Some("2026-06-02T10:30:00Z")
+                ),
+            ]
         );
     }
 
