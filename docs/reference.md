@@ -2297,9 +2297,10 @@ program skips a leading `--description <path>` before these three forms.
   created at the first write. Each line is recorded in the database, then
   written to the file, then to stdout, by a thread of its own that writes in
   the order the events happened: a database that is locked or slow delays the
-  lines, never what the program does, and the program writes what is queued
-  before it replaces itself or stops. The state
-  root is made absolute when the program starts, so the location does not
+  lines, never what the program does. A database that cannot be written holds
+  its events in a queue (see [The Events database](#the-events-database)),
+  which the program tries once more before it replaces itself or stops. The
+  state root is made absolute when the program starts, so the location does not
   depend on the working directory. A state root that cannot be made absolute
   stops the program with a `katabatic: ...` line and exit code 1.
 - Before the lock, it reads the TZif file the description names as
@@ -2311,8 +2312,9 @@ program skips a leading `--description <path>` before these three forms.
 - A failed write is reported on stderr as `katabatic: cannot write the Events
   database: ...`, `katabatic: cannot write the Events file: ...` or
   `katabatic: cannot write to stdout: ...`, once until that target next takes
-  a line, and the program goes on. A line the file took only part of is cut
-  back off it, so the file holds only whole lines.
+  a line (for the database, until a write next succeeds, a retry of the queue
+  counting as one), and the program goes on. A line the file took only part of
+  is cut back off it, so the file holds only whole lines.
 - A line is one JSON object, with keys in this order: `schema`, `id`, `at`,
   `event`, then the event's fields. `id` is the event's identity: a UUIDv7 in
   canonical lower-case text, unique per event. Identities increase in write
@@ -2547,10 +2549,31 @@ written until they are retired.
   database up to date at open, in one transaction that also redefines
   `events_v1` and `children_v1`, so each view keeps its columns and meanings.
 - An event whose `id` is already present is not inserted again.
-- The database is written before stdout, so an event seen on stdout is
-  already recorded. A failed write is reported on stderr as `katabatic: cannot
-  write the Events database: ...`, once until a write next succeeds; the
-  program goes on and the Events files are still written meanwhile.
+- Each event, with its Child row update, joins a queue in memory, and the
+  whole queue is written in order, in one transaction, on each event; it is
+  emptied only when that commits. While the database can be written, an event
+  is recorded before stdout shows it. While it cannot, because it is locked
+  past the busy timeout, read-only, full, corrupt or cannot be opened, stdout
+  and the Events file still get each event as it happens and so run ahead of
+  the database, and the queue keeps the events. Scheduling and Children go on.
+  A corrupt database is reported like any failed write and never replaced.
+- A queue that is not empty is tried again every second with no new event, and
+  once more when the program shuts down its writer. Writing an entry already
+  recorded changes nothing, so a retry never duplicates history. The queue has
+  no bound yet.
+- A failed write, from an event or a retry, is reported on stderr as
+  `katabatic: cannot write the Events database: <error>`, once per run of
+  failures: again only after a write succeeds and a later one fails.
+- Before it replaces itself in a Handoff, the program tries the queue once
+  more. Events still queued are lost, since the queue is not carried across,
+  and stderr says `katabatic: N events not yet in the Events database, lost
+  to the Handoff`. The Events files still hold them.
+- A database whose `PRAGMA user_version` is newer than this build, as after a
+  rollback, is refused: `database is newer than this build (user_version N,
+  this build M)`. It is checked, read-only, before anything else is done to
+  the file, and neither the file nor its WAL is ever written. Events go to
+  stdout, the Events file and the queue only, and the failure is reported as
+  above.
 - To read it by hand: `sqlite3 -readonly <state root>/katabatic.db 'SELECT at,
   kind, project FROM events_v1 ORDER BY id DESC LIMIT 20'`, or `'SELECT
   number, state, seconds, outcome FROM children_v1 ORDER BY id DESC LIMIT
