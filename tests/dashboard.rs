@@ -2246,22 +2246,47 @@ fn a_disabled_projects_card_has_no_facts_but_keeps_its_links() {
     );
 }
 
-/// A State root with `files` as its Events files, served; returns the `/events` page.
-fn events_page_for(files: &[(String, String)]) -> String {
-    let bytes: Vec<_> = files
-        .iter()
-        .map(|(name, text)| (name.clone(), text.clone().into_bytes()))
-        .collect();
-    events_page_for_bytes(&bytes)
+/// Records each non-blank line of `files`, Events-file name and text, through the database's own
+/// `insert` on the writer's own `open`, in file-name order and then line order, so a later line is
+/// a newer row. These are lines the typed `Writer` cannot build (unknown fields and kinds, another
+/// schema marker, a time that is no time), but they still go through the database's own insert. A
+/// line with no text `at` panics: the database refuses it, and it is not defaulted.
+fn seed_event_lines(root: &Path, files: &[(String, String)]) {
+    let mut database =
+        katabatic::events_database::open(&root.join(katabatic::events_database::FILE_NAME))
+            .unwrap();
+    let mut files: Vec<_> = files.iter().collect();
+    files.sort_by_key(|(name, _)| name.as_str());
+    let tx = database.transaction().unwrap();
+    let mut id = 0;
+    for (_, text) in files {
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            id += 1;
+            katabatic::events_database::insert(&tx, &format!("{id:08}"), line).unwrap();
+        }
+    }
+    tx.commit().unwrap();
 }
 
-/// Like `events_page_for`, for files whose bytes need not be valid UTF-8.
-fn events_page_for_bytes(files: &[(String, Vec<u8>)]) -> String {
+/// Inserts one row whose `event` is `text`, standing in for a corrupted `event`, which the writer
+/// never stores.
+fn seed_torn_row(root: &Path, id: &str, at: &str, text: &str) {
+    let database =
+        katabatic::events_database::open(&root.join(katabatic::events_database::FILE_NAME))
+            .unwrap();
+    database
+        .execute(
+            "INSERT INTO events (id, at, kind, event) VALUES (?1, ?2, '', ?3)",
+            rusqlite::params![id, at, text],
+        )
+        .unwrap();
+}
+
+/// A State root whose Events database holds `files`' lines (see `seed_event_lines`), served;
+/// returns the `/events` page.
+fn events_page_for(files: &[(String, String)]) -> String {
     let root = scratch("events");
-    fs::create_dir_all(root.join("events")).unwrap();
-    for (name, bytes) in files {
-        fs::write(root.join("events").join(name), bytes).unwrap();
-    }
+    seed_event_lines(&root, files);
     events_page_of(&root)
 }
 
@@ -2294,16 +2319,12 @@ fn event_lines_of(dir: &str) -> Vec<(String, String)> {
     files
 }
 
-// Events files (removed with them): committed fixture lines, not writer output.
 #[test]
 fn every_committed_events_fixture_renders_a_row_per_line() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/events");
     let files = event_lines_of(dir);
     let root = scratch("events-fixtures");
-    fs::create_dir_all(root.join("events")).unwrap();
-    for (name, text) in &files {
-        fs::write(root.join("events").join(name), text).unwrap();
-    }
+    seed_event_lines(&root, &files);
     // The fixtures hold routine events, which the feed hides unless asked.
     let page = events_page_at(&root, "/events?routine=1");
     let lines: Vec<serde_json::Value> = files
@@ -2322,7 +2343,6 @@ fn event_line(at: &str, event: &str) -> String {
     format!("{{\"schema\":1,\"at\":\"{at}\",\"event\":\"{event}\"}}\n")
 }
 
-// Events files (removed with them): its kinds are made-up names the writer has no event for.
 #[test]
 fn events_are_newest_first_across_day_files_and_only_the_latest_are_shown() {
     const LIMIT: usize = 200;
@@ -2366,7 +2386,6 @@ fn fixture_events(name: &str) -> Vec<(String, String)> {
     ))
 }
 
-// Events files (removed with them): unknown fields and kinds.
 #[test]
 fn events_with_unknown_fields_and_kinds_render_normally() {
     let files = fixture_events("unknown-field");
@@ -2379,7 +2398,6 @@ fn events_with_unknown_fields_and_kinds_render_normally() {
     assert!(!page.contains(NOT_BUILT_FOR), "{page}");
 }
 
-// Events files (removed with them): unknown fields and kinds.
 #[test]
 fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
     let page = events_page_for(&fixture_events("unknown-field"));
@@ -2416,7 +2434,7 @@ fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
     assert!(first.contains("kind: work"), "{first}");
 }
 
-// Events files (removed with them): config-reloaded is not a kind the writer writes.
+// config-reloaded is not a kind the writer writes.
 #[test]
 fn an_event_shows_its_project_by_name_in_its_colour_and_a_hostless_one_says_host() {
     let page = events_page_for(&[(
@@ -2463,7 +2481,6 @@ fn day_headings_shift_with_tz_and_are_utc_days_without_it() {
     assert!(east.contains("title=\"2026-01-02T23:30:00Z\""), "{east}");
 }
 
-// Events files (removed with them): unparseable and missing times.
 #[test]
 fn an_event_row_shows_the_clock_time_with_the_full_at_on_hover() {
     let page = events_page_for(&[(
@@ -2472,8 +2489,6 @@ fn an_event_row_shows_the_clock_time_with_the_full_at_on_hover() {
             r#"{"schema":1,"at":"2026-01-03T13:45:09Z","event":"one"}"#,
             "\n",
             r#"{"schema":1,"at":"yesterday <b>","event":"two"}"#,
-            "\n",
-            r#"{"schema":1,"event":"three"}"#,
             "\n",
         )
         .into(),
@@ -2489,10 +2504,34 @@ fn an_event_row_shows_the_clock_time_with_the_full_at_on_hover() {
         section.contains("<time title=\"yesterday &lt;b&gt;\">yesterday &lt;b&gt;</time>"),
         "{section}"
     );
-    assert!(section.contains("<time>unknown</time>"), "{section}");
 }
 
-// Events files (removed with them): unknown fields.
+#[test]
+fn an_event_whose_at_is_not_a_time_gets_its_own_unknown_day_heading() {
+    let page = events_page_for(&[(
+        "2026-01-03.jsonl".into(),
+        concat!(
+            r#"{"schema":1,"at":"2026-01-03T13:45:09Z","event":"one"}"#,
+            "\n",
+            r#"{"schema":1,"at":"yesterday <b>","event":"two"}"#,
+            "\n",
+        )
+        .into(),
+    )]);
+    let section = section_html(&page, "Events");
+    assert_eq!(section.matches("<h3>").count(), 2, "{section}");
+    let (unknown, dated) = section.split_once("<h3>Saturday 3 January</h3>").unwrap();
+    assert!(unknown.contains("<h3>Unknown day</h3>"), "{section}");
+    assert!(
+        unknown.contains(">two<") && !unknown.contains(">one<"),
+        "{section}"
+    );
+    assert!(
+        dated.contains(">one<") && !dated.contains(">two<"),
+        "{section}"
+    );
+}
+
 #[test]
 fn every_other_field_sits_in_the_rows_disclosure_escaped_keys_too() {
     let page = events_page_for(&[(
@@ -2526,7 +2565,6 @@ fn every_other_field_sits_in_the_rows_disclosure_escaped_keys_too() {
     );
 }
 
-// Events files (removed with them): another schema marker.
 #[test]
 fn events_with_another_marker_are_shown_raw_and_not_interpreted() {
     let files = fixture_events("unknown-marker");
@@ -2542,12 +2580,17 @@ fn events_with_another_marker_are_shown_raw_and_not_interpreted() {
     assert!(!page.contains(">child-started<"), "{page}");
 }
 
-// Events files (removed with them): a torn line.
 #[test]
 fn a_torn_last_line_is_shown_raw_while_the_others_render() {
+    let root = scratch("torn-row");
     let whole = event_line("2026-01-02T00:00:00Z", "stopping");
+    seed_event_lines(
+        &root,
+        &[("2026-01-02.jsonl".into(), format!("{whole}{whole}"))],
+    );
     let torn = "{\"schema\":1,\"at\":\"2026-01-02T00:00:01Z\",\"event\":\"chi";
-    let page = events_page_for(&[("2026-01-02.jsonl".into(), format!("{whole}{whole}{torn}"))]);
+    seed_torn_row(&root, "00000003", "2026-01-02T00:00:01Z", torn);
+    let page = events_page_of(&root);
     assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
     assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
     assert!(page.contains("not valid JSON"), "{page}");
@@ -2561,87 +2604,96 @@ fn a_torn_last_line_is_shown_raw_while_the_others_render() {
     );
 }
 
-// Events files (removed with them): a torn line.
+// Events files (removed with them): a torn line, a line torn inside a multibyte character, a day
+// file that cannot be read, blank lines and files that are not a day.
 #[test]
-fn a_last_line_torn_inside_a_multibyte_character_is_shown_raw_while_the_others_render() {
-    let whole = event_line("2026-01-02T00:00:00Z", "stopping");
-    let mut bytes = format!("{whole}{whole}").into_bytes();
-    bytes.extend_from_slice(b"{\"schema\":1,\"note\":\"caf\xC3");
-    let page = events_page_for_bytes(&[("2026-01-02.jsonl".into(), bytes)]);
-    assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
-    assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
-    assert!(page.contains("not valid UTF-8"), "{page}");
-    assert!(page.contains("&quot;note&quot;:&quot;caf"), "{page}");
-    assert!(
-        page.contains(&format!("<h3>Friday 2 January</h3>\n<ul>\n{RAW_ROW}")),
-        "{page}"
+fn broken_and_stray_events_files_beside_the_database_are_not_read() {
+    let root = scratch("stray-events-files");
+    seed_events(
+        &root,
+        &[
+            ("2026-01-02T00:00:00Z", Event::Stopping),
+            ("2026-01-02T00:00:01Z", Event::Stopping),
+        ],
     );
-}
-
-#[test]
-fn a_day_file_that_cannot_be_read_is_named_in_a_raw_row_and_the_other_days_render() {
-    let root = scratch("unreadable-day");
     let events = root.join("events");
+    let torn = "{\"schema\":1,\"at\":\"2026-01-02T00:00:02Z\",\"event\":\"chi";
+    let mut day = fs::read(events.join("2026-01-02.jsonl")).unwrap();
+    day.extend_from_slice(format!("\n\n{torn}").as_bytes());
+    fs::write(events.join("2026-01-02.jsonl"), day).unwrap();
+    fs::write(
+        events.join("2026-01-05.jsonl"),
+        b"{\"schema\":1,\"note\":\"caf\xC3",
+    )
+    .unwrap();
     // A directory cannot be read as a file, whoever runs the test.
     fs::create_dir_all(events.join("2026-01-04.jsonl")).unwrap();
-    seed_events(&root, &[("2026-01-03T00:00:00Z", Event::Stopping)]);
+    for name in ["notes.jsonl", "2026-01-03.jsonl.tmp"] {
+        fs::write(
+            events.join(name),
+            event_line("2026-01-09T00:00:00Z", "stray"),
+        )
+        .unwrap();
+    }
     let page = events_page_of(&root);
-    assert_eq!(page.matches(EVENT_ROW).count(), 1, "{page}");
-    assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
-    assert!(page.contains("could not be read"), "{page}");
-    assert!(page.contains("2026-01-04.jsonl"), "{page}");
-    let at = |needle: &str| {
-        page.find(needle)
-            .unwrap_or_else(|| panic!("{needle}: {page}"))
-    };
-    assert!(at("<h3>Sunday 4 January</h3>") < at(RAW_ROW), "{page}");
-    assert!(at(RAW_ROW) < at("<h3>Saturday 3 January</h3>"), "{page}");
+    assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
+    assert_eq!(page.matches(RAW_ROW).count(), 0, "{page}");
+    assert_eq!(page.matches("<h3>").count(), 1, "{page}");
+    for artifact in [
+        "not valid JSON",
+        "not valid UTF-8",
+        "could not be read",
+        "2026-01-04.jsonl",
+        "stray",
+        "&quot;chi",
+    ] {
+        assert!(!page.contains(artifact), "{artifact}: {page}");
+    }
 }
 
+// Events files (removed with them): an events directory that cannot be listed.
 #[test]
-fn an_events_directory_that_cannot_be_listed_is_named_not_taken_for_no_events() {
+fn an_events_directory_that_cannot_be_listed_beside_the_database_is_not_named() {
     let root = scratch("unlistable-events");
+    seed_events(&root, &[("2026-01-03T00:00:00Z", Event::Stopping)]);
+    fs::remove_dir_all(root.join("events")).unwrap();
     // A file cannot be listed as a directory, whoever runs the test.
     fs::write(root.join("events"), "").unwrap();
     let page = events_page_of(&root);
-    assert!(!page.contains("No events yet"), "{page}");
-    assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
-    assert!(page.contains("could not be listed"), "{page}");
-    assert!(!page.contains("<h3>"), "{page}");
-}
-
-// Events files (removed with them): blank lines and non-day files.
-#[test]
-fn blank_lines_and_files_that_are_not_a_day_are_not_events() {
-    let whole = event_line("2026-01-02T00:00:00Z", "stopping");
-    let page = events_page_for(&[
-        ("2026-01-02.jsonl".into(), format!("{whole}\n\n")),
-        (
-            "notes.jsonl".into(),
-            event_line("2026-01-09T00:00:00Z", "stray"),
-        ),
-        (
-            "2026-01-03.jsonl.tmp".into(),
-            event_line("2026-01-09T00:00:00Z", "stray"),
-        ),
-    ]);
     assert_eq!(page.matches(EVENT_ROW).count(), 1, "{page}");
     assert_eq!(page.matches(RAW_ROW).count(), 0, "{page}");
-    assert!(!page.contains("stray"), "{page}");
+    assert!(!page.contains("could not be listed"), "{page}");
 }
 
 #[test]
-fn no_events_directory_or_no_event_files_is_said_so_with_a_200() {
-    let root = scratch("no-events");
+fn an_empty_events_database_says_no_events_yet_with_a_200() {
+    let root = scratch("empty-events-database");
+    seed_event_lines(&root, &[]);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get("/events");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.contains("No events yet"), "{response}");
     assert!(!response.contains("<table>"), "{response}");
-    assert!(events_page_for(&[]).contains("No events yet"));
 }
 
-// Events files (removed with them): unknown fields and a non-time.
+#[test]
+fn the_events_page_reads_the_database_not_the_events_files() {
+    let root = scratch("events-from-database");
+    seed_events(
+        &root,
+        &[
+            ("2026-01-02T03:00:00Z", Event::Stopping),
+            ("2026-01-03T04:00:00Z", Event::Stopping),
+        ],
+    );
+    fs::remove_dir_all(root.join("events")).unwrap();
+    let page = events_page_at(&root, "/events");
+    assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
+    assert!(page.contains("Katabatic is stopping"), "{page}");
+    assert!(page.contains("<h3>Saturday 3 January</h3>"), "{page}");
+    assert!(page.contains("<h3>Friday 2 January</h3>"), "{page}");
+}
+
 #[test]
 fn event_fields_are_escaped() {
     let line = "{\"schema\":1,\"at\":\"<i>t</i>\",\"event\":\"<script>x</script>\",\
@@ -2653,11 +2705,11 @@ fn event_fields_are_escaped() {
     }
 }
 
-/// The page at `path` of a Dashboard serving a State root whose only Events file is `lines`.
+/// The page at `path` of a Dashboard serving a State root whose Events database holds `lines`
+/// (see `seed_event_lines`) as one day's.
 fn drill_in_page(lines: &str, path: &str) -> String {
     let root = scratch("drill-in");
-    fs::create_dir_all(root.join("events")).unwrap();
-    fs::write(root.join("events/2026-01-02.jsonl"), lines).unwrap();
+    seed_event_lines(&root, &[("2026-01-02.jsonl".into(), lines.into())]);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     dashboard.get(path)
 }
@@ -4112,7 +4164,7 @@ fn a_leftover_row_links_to_the_identity_it_names() {
     );
 }
 
-// Events files (removed with them): a leftover-child-gone with no child log.
+// A leftover-child-gone with no child log.
 #[test]
 fn a_leftover_row_without_a_child_log_is_not_linked() {
     let lines = concat!(
@@ -8819,7 +8871,11 @@ fn feed_page(projects: &[&str], started_in: &[&str], path: &str) -> String {
             )
         })
         .collect();
-    seed_events(&root, &events);
+    if events.is_empty() {
+        seed_event_lines(&root, &[]);
+    } else {
+        seed_events(&root, &events);
+    }
     events_page_at(&root, path)
 }
 
@@ -9161,19 +9217,58 @@ fn an_unknown_default_look_in_the_description_is_refused_naming_the_setting() {
     assert!(stderr.contains("sepia"), "{stderr}");
 }
 
-/// The drill-in a Dashboard serves over a State root `prepare` has set up, with the State root
-/// left as it was found.
-fn drill_in_over(label: &str, prepare: impl FnOnce(&Path)) -> String {
+/// The page at `path` a Dashboard serves over a State root `prepare` has set up, with the State
+/// root left as it was found.
+fn page_over(label: &str, path: &str, prepare: impl FnOnce(&Path)) -> String {
     let root = scratch(label);
     prepare(&root);
     let before = tree(&root);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(&format!("/child/{}", child_id_of(7)));
+    let response = dashboard.get(path);
     assert_eq!(tree(&root), before, "serving wrote under the State root");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let body = body_of(&response).to_string();
     assert!(body.contains("<nav"), "the page does not answer: {body}");
     body
+}
+
+/// The drill-in of Child 7 over a State root `prepare` has set up.
+fn drill_in_over(label: &str, prepare: impl FnOnce(&Path)) -> String {
+    page_over(label, &format!("/child/{}", child_id_of(7)), prepare)
+}
+
+#[test]
+fn the_events_page_with_no_events_database_says_so() {
+    let body = page_over("events-no-database", "/events", |_| {});
+    assert!(body.contains("No Events database"), "{body}");
+}
+
+#[test]
+fn the_events_page_over_a_database_without_its_views_names_them() {
+    let body = page_over("events-no-views", "/events", |root| {
+        let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+        db.execute_batch("CREATE TABLE unrelated (x)").unwrap();
+    });
+    assert!(
+        body.contains("lacks the <code>events_v1</code> and <code>children_v1</code> views"),
+        "{body}"
+    );
+}
+
+#[test]
+fn the_events_page_over_a_database_that_fails_a_read_says_it_cannot_be_read() {
+    let body = page_over("events-unreadable", "/events", |root| {
+        let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+        db.execute_batch(
+            "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v1 AS SELECT 1 AS x;",
+        )
+        .unwrap();
+    });
+    assert!(
+        body.contains("The Events database cannot be read: "),
+        "{body}"
+    );
+    assert!(!body.contains("cannot be opened"), "{body}");
 }
 
 #[test]

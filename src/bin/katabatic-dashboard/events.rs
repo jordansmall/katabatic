@@ -1,5 +1,6 @@
-//! The Dashboard's own reading of the Events files. It names only the fields it shows and
-//! ignores the rest, so a writer that adds a field or an event kind does not break it.
+//! The Dashboard's own reading of Events: the feed from the database's `events_v1` view, the
+//! other pages from the Events files. It names only the fields it shows and ignores the rest,
+//! so a writer that adds a field or an event kind does not break it.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -14,8 +15,9 @@ use crate::history::{self, day_number, heading};
 use crate::ledger::{self, palette_slot};
 use crate::pages::{compact_duration, escape};
 use crate::query::{Offset, Query, local};
+use crate::read_model::ReadModel;
 
-/// How many of the most recent lines the page shows.
+/// How many of the most recent rows the page shows.
 const LIMIT: usize = 200;
 
 /// `YYYY-MM-DD.jsonl`; anything else in the directory is not an Events file.
@@ -34,21 +36,13 @@ fn is_day_file(path: &Path) -> bool {
         })
 }
 
-/// One thing to show: a line to interpret, or a row that is already known to be raw.
-enum Entry {
-    Line {
-        day: String,
-        line: String,
-    },
-    /// `day` is the UTC day of the file the row came from; none when no file was involved.
-    Raw {
-        day: Option<String>,
-        shown: String,
-        why: String,
-    },
+/// One feed row: the stored `line`, filed under its UTC `day`.
+pub(crate) struct Entry {
+    day: String,
+    line: String,
 }
 
-struct Recent {
+pub(crate) struct Recent {
     entries: Vec<Entry>,
     /// The Project of every interpreted event read, whether or not the filter keeps it.
     projects: BTreeSet<String>,
@@ -59,115 +53,41 @@ struct Recent {
     read_any: bool,
 }
 
-/// The Events lines `filter` keeps, newest first, at most `LIMIT`. Files are `<UTC day>.jsonl`,
-/// so name order is time order; a line within a file is appended after the ones before it. Also
-/// the Projects and kinds of every event read: a filter naming one that is missing from them
-/// kept nothing, so it read every file and the sets are complete.
-fn recent(state_root: &Path, filter: Filter<'_>) -> Recent {
-    let dir = state_root.join("events");
-    let mut entries = Vec::new();
-    let mut projects = BTreeSet::new();
-    let mut kinds = BTreeSet::new();
-    let mut read_any = false;
-    let unlisted = |error: std::io::Error| Entry::Raw {
-        day: None,
-        shown: dir.display().to_string(),
-        why: format!("Shown raw, not interpreted: this directory could not be listed ({error})."),
-    };
-    let listing = match fs::read_dir(&dir) {
-        Ok(listing) => listing,
-        // Katabatic has not written an event yet.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Recent {
-                entries,
-                projects,
-                kinds,
-                read_any,
-            };
-        }
-        Err(error) => {
-            return Recent {
-                entries: vec![unlisted(error)],
-                projects,
-                kinds,
-                read_any,
-            };
-        }
-    };
-    let mut files = Vec::new();
-    for entry in listing {
-        match entry {
-            Ok(entry) if is_day_file(&entry.path()) => files.push(entry.path()),
-            Ok(_) => {}
-            Err(error) => entries.push(unlisted(error)),
+impl Recent {
+    pub(crate) fn new() -> Self {
+        Recent {
+            entries: Vec::new(),
+            projects: BTreeSet::new(),
+            kinds: BTreeSet::new(),
+            read_any: false,
         }
     }
-    files.sort();
-    for path in files.iter().rev() {
-        let day = path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        // Bytes, not a string: one line torn mid-character must not hide the lines around it.
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                entries.push(Entry::Raw {
-                    day: Some(day),
-                    shown: path.display().to_string(),
-                    why: format!(
-                        "Shown raw, not interpreted: this file could not be read ({error})."
-                    ),
-                });
-                continue;
+
+    /// Takes the next older stored row, filed under its UTC `day`: it counts toward the
+    /// Projects and kinds read, and is kept if `filter` keeps it. True once the page is full.
+    pub(crate) fn take(&mut self, filter: Filter<'_>, day: String, line: String) -> bool {
+        self.read_any = true;
+        let kept = match read_line(&line) {
+            Reading::Event(fields) => {
+                if let Some(name) = fields.get("project").filter(|v| !v.is_null()) {
+                    self.projects.insert(plain(name));
+                }
+                self.kinds
+                    .extend(text(&fields, "event").map(str::to_string));
+                filter.keeps(Some(&fields))
             }
+            Reading::Raw(_) => filter.keeps(None),
         };
-        entries.extend(
-            bytes
-                .split(|&byte| byte == b'\n')
-                .rev()
-                .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-                .inspect(|_| read_any = true)
-                .filter_map(|line| match String::from_utf8(line.to_vec()) {
-                    Ok(line) => match read_line(&line) {
-                        Reading::Event(fields) => {
-                            if let Some(name) = fields.get("project").filter(|v| !v.is_null()) {
-                                projects.insert(plain(name));
-                            }
-                            kinds.extend(text(&fields, "event").map(str::to_string));
-                            filter.keeps(Some(&fields))
-                        }
-                        Reading::Raw(_) => filter.keeps(None),
-                    }
-                    .then(|| Entry::Line {
-                        day: day.clone(),
-                        line,
-                    }),
-                    Err(_) => filter.keeps(None).then(|| Entry::Raw {
-                        day: Some(day.clone()),
-                        shown: String::from_utf8_lossy(line).into_owned(),
-                        why: "Shown raw, not interpreted: it is not valid UTF-8 (a write may \
-                              have been cut short)."
-                            .into(),
-                    }),
-                }),
-        );
-        if entries.len() >= LIMIT {
-            break;
+        if kept {
+            self.entries.push(Entry { day, line });
         }
-    }
-    entries.truncate(LIMIT);
-    Recent {
-        entries,
-        projects,
-        kinds,
-        read_any,
+        self.entries.len() >= LIMIT
     }
 }
 
 /// What the query narrows the feed to. Values are compared as received.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Filter<'a> {
+pub(crate) struct Filter<'a> {
     project: Option<&'a str>,
     kind: Option<&'a str>,
     routine: bool,
@@ -184,7 +104,7 @@ impl<'a> Filter<'a> {
         }
     }
 
-    /// Whether the feed shows a row: `event` is the interpreted event, none for a line shown
+    /// Whether the feed shows a row: `event` is the interpreted event, none for a row shown
     /// raw. A raw row has no project or kind to match, so it stays only while neither is asked
     /// for, and it is never routine.
     fn keeps(&self, event: Option<&Fields>) -> bool {
@@ -214,9 +134,8 @@ fn is_routine(fields: &Fields) -> bool {
 /// One interpreted event: an object that carries the marker this Dashboard was built for.
 pub type Fields = serde_json::Map<String, Value>;
 
-/// Every interpreted event, in the order written (files by name, lines as appended). Unlike
-/// `recent` it is not capped, so an old Child is still found. Lines that are not interpreted
-/// are skipped here; the Events page is where they are shown raw.
+/// Every interpreted event, in the order written (files by name, lines as appended). It is not
+/// capped, so an old Child is still found. Lines that are not interpreted are skipped.
 pub fn interpreted(state_root: &Path) -> Vec<Fields> {
     read_events(state_root).0
 }
@@ -977,14 +896,13 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
 
 fn event_row(fields: &Fields, offset: Option<Offset>, query: &Query) -> String {
     let cell = |key: &str| escape(&fields.get(key).map(plain).unwrap_or_default());
-    let time = match text(fields, "at") {
-        Some(at) if parse_rfc3339(at).is_some() => {
-            let shown = local(at, offset)[11..16].to_string();
-            let at = escape(at);
-            format!("<time datetime=\"{at}\" title=\"{at}\">{shown}</time>")
-        }
-        Some(at) => format!("<time title=\"{0}\">{0}</time>", escape(at)),
-        None => "<time>unknown</time>".into(),
+    let at = text(fields, "at").unwrap_or_default();
+    let time = if parse_rfc3339(at).is_some() {
+        let shown = local(at, offset)[11..16].to_string();
+        let at = escape(at);
+        format!("<time datetime=\"{at}\" title=\"{at}\">{shown}</time>")
+    } else {
+        format!("<time title=\"{0}\">{0}</time>", escape(at))
     };
     let (colour, project) = match fields.get("project").filter(|v| !v.is_null()).map(plain) {
         Some(name) => {
@@ -1072,14 +990,11 @@ fn read_line(line: &str) -> Reading {
 enum Group {
     /// Nothing written yet.
     Start,
-    /// Rows with no day file to place them, before any heading.
-    Bare,
     Day(Option<u64>),
 }
 
-/// The heading, and the day it stands for, of a day file's own date; a UTC day whatever the
-/// offset, since that is what the file name says.
-fn file_day(date: &str, today: u64) -> (Option<u64>, String) {
+/// The heading, and the day it stands for, of a stored row's UTC date, whatever the offset.
+fn stored_day(date: &str, today: u64) -> (Option<u64>, String) {
     let day = parse_rfc3339(&format!("{date}T00:00:00Z")).map(|time| day_number(time, None));
     (day, heading(day, today, Some(date)))
 }
@@ -1153,14 +1068,17 @@ fn filters(filter: &Filter<'_>, query: &Query, projects: &BTreeSet<String>) -> S
 
 /// `status_projects` are the names the status file lists; the feed adds those of its rows.
 pub fn render(
-    state_root: &Path,
+    model: &ReadModel,
     now: SystemTime,
     offset: Option<Offset>,
     query: &Query,
     status_projects: &[String],
 ) -> String {
     let asked = Filter::from_query(query);
-    let mut found = recent(state_root, asked);
+    let mut found = match model.recent(asked) {
+        Ok(found) => found,
+        Err(unavailable) => return unavailable.explanation(),
+    };
     // A value no Project or event has is ignored, as if absent.
     let filter = Filter {
         project: asked.project.filter(|name| {
@@ -1170,7 +1088,10 @@ pub fn render(
         ..asked
     };
     if filter != asked {
-        found = recent(state_root, filter);
+        found = match model.recent(filter) {
+            Ok(found) => found,
+            Err(unavailable) => return unavailable.explanation(),
+        };
     }
     // A link must not carry a value that was ignored.
     let linked = match (filter.project != asked.project, filter.kind != asked.kind) {
@@ -1201,15 +1122,12 @@ pub fn render(
     let today = day_number(now, offset);
     // A row with no day of its own (raw, or an event whose `at` does not parse) takes its
     // neighbour's group, so placing it needs the rows after it: collect them all first.
-    let rows: Vec<(Option<String>, Row)> = entries
+    let rows: Vec<(String, Row)> = entries
         .into_iter()
-        .map(|entry| match entry {
-            Entry::Line { day, line } => (Some(day), line_html(&line, offset, query, today)),
-            Entry::Raw { day, shown, why } => (day, Row::Raw(raw_row(&shown, &why))),
-        })
+        .map(|Entry { day, line }| (day, line_html(&line, offset, query, today)))
         .collect();
     let mut placed: Vec<(Group, String)> = Vec::with_capacity(rows.len());
-    for (at, (file_date, row)) in rows.iter().enumerate() {
+    for (at, (stored_date, row)) in rows.iter().enumerate() {
         if let Row::Event {
             day: Some(day),
             heading,
@@ -1219,16 +1137,13 @@ pub fn render(
             placed.push((Group::Day(Some(*day)), heading.clone()));
             continue;
         }
-        let Some(date) = file_date else {
-            placed.push((Group::Bare, String::new()));
-            continue;
-        };
-        // Files come one after another, so the rows of one file are contiguous.
-        let same_file = |(other, _): &&(Option<String>, Row)| other == file_date;
+        // Rows are in write order, so a clock stepping back over UTC midnight can split one stored
+        // date into separate runs: only the run right after this row is searched.
+        let same_day = |(other, _): &&(String, Row)| other == stored_date;
         let next_dated =
             rows[at + 1..]
                 .iter()
-                .take_while(same_file)
+                .take_while(same_day)
                 .find_map(|(_, row)| match row {
                     Row::Event {
                         day: Some(day),
@@ -1238,11 +1153,11 @@ pub fn render(
                     _ => None,
                 });
         let own = match placed.last() {
-            Some(previous) if at > 0 && rows[at - 1].0 == *file_date => Some(previous.clone()),
+            Some(previous) if at > 0 && rows[at - 1].0 == *stored_date => Some(previous.clone()),
             _ => next_dated,
         };
         placed.push(own.unwrap_or_else(|| {
-            let (day, heading) = file_day(date, today);
+            let (day, heading) = stored_day(stored_date, today);
             (Group::Day(day), heading)
         }));
     }
@@ -1254,9 +1169,7 @@ pub fn render(
             if group != Group::Start {
                 out.push_str("</ul>\n");
             }
-            if wanted != Group::Bare {
-                out.push_str(&format!("<h3>{heading}</h3>\n"));
-            }
+            out.push_str(&format!("<h3>{heading}</h3>\n"));
             out.push_str("<ul>\n");
             group = wanted.clone();
         }
@@ -1543,6 +1456,37 @@ mod tests {
         root
     }
 
+    /// `render` over a database built from the day files of `root`, one row per line, each filed
+    /// under its file's day.
+    fn render_files(
+        root: &Path,
+        now: SystemTime,
+        offset: Option<Offset>,
+        query: &Query,
+        status_projects: &[String],
+    ) -> String {
+        let db = katabatic::events_database::open(&root.join("katabatic.db")).unwrap();
+        let mut files: Vec<_> = fs::read_dir(root.join("events"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        files.sort();
+        for path in files {
+            let day = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let body = fs::read_to_string(&path).unwrap();
+            for (at, line) in body.lines().enumerate() {
+                db.execute(
+                    "INSERT INTO events (id, at, kind, event) VALUES (?1, ?2, '', ?3)",
+                    (format!("{day}-{at:06}"), format!("{day}T00:00:00Z"), line),
+                )
+                .unwrap();
+            }
+        }
+        drop(db);
+        let model = crate::read_model::open(root).unwrap_or_else(|_| panic!("no read model"));
+        render(&model, now, offset, query, status_projects)
+    }
+
     #[test]
     fn children_reads_every_child_of_every_project_from_one_pass() {
         let root = state_root_with(
@@ -1714,7 +1658,7 @@ mod tests {
             ],
         );
         let now = parse_rfc3339("2026-12-23T00:00:30Z").unwrap();
-        let page = render(&root, now, None, &Query::parse(""), &[]);
+        let page = render_files(&root, now, None, &Query::parse(""), &[]);
         let _ = fs::remove_dir_all(&root);
 
         let headings: Vec<&str> = page
@@ -1740,7 +1684,7 @@ mod tests {
             )],
         );
         let now = parse_rfc3339("2026-12-24T00:00:00Z").unwrap();
-        let page = render(
+        let page = render_files(
             &root,
             now,
             Some(Offset::minutes(60)),
@@ -1777,7 +1721,7 @@ mod tests {
             )],
         );
         let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let page = render(&root, now, None, &Query::parse(""), &[]);
+        let page = render_files(&root, now, None, &Query::parse(""), &[]);
         let _ = fs::remove_dir_all(&root);
 
         assert_eq!(page.matches("<h3>").count(), 1, "{page}");
@@ -2048,7 +1992,7 @@ mod tests {
             )],
         );
         let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let page = render(&root, now, None, &Query::parse(""), &[]);
+        let page = render_files(&root, now, None, &Query::parse(""), &[]);
         let _ = fs::remove_dir_all(&root);
 
         assert!(page.contains("</span>5</span>"), "{page}");
@@ -2065,7 +2009,7 @@ mod tests {
             )],
         );
         let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let page = render(&root, now, None, &Query::parse(""), &[]);
+        let page = render_files(&root, now, None, &Query::parse(""), &[]);
         let _ = fs::remove_dir_all(&root);
 
         assert!(page.contains("host"), "{page}");
@@ -2076,7 +2020,7 @@ mod tests {
         let root = state_root_with(label, &[("2026-01-02", lines)]);
         let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
         let query = Query::parse(query);
-        let page = render(&root, now, None, &query, &[]);
+        let page = render_files(&root, now, None, &query, &[]);
         let _ = fs::remove_dir_all(&root);
         page
     }
@@ -2184,7 +2128,7 @@ mod tests {
             &[("2026-01-03", &routine), ("2026-01-02", &older)],
         );
         let now = parse_rfc3339("2026-01-03T12:00:00Z").unwrap();
-        let page = render(&root, now, None, &Query::parse(""), &[]);
+        let page = render_files(&root, now, None, &Query::parse(""), &[]);
         let _ = fs::remove_dir_all(&root);
 
         assert_eq!(shown_events(&page).len(), LIMIT, "{page}");
@@ -2262,7 +2206,7 @@ mod tests {
         );
         let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
         let quiet = ["quiet".to_string()];
-        let page = render(&root, now, None, &Query::parse("project=quiet"), &quiet);
+        let page = render_files(&root, now, None, &Query::parse("project=quiet"), &quiet);
         let _ = fs::remove_dir_all(&root);
 
         assert!(page.contains("No events match."), "{page}");
