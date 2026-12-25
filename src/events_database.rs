@@ -8,6 +8,10 @@ use std::time::Duration;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
+/// The database's file name in the State root. SQLite keeps `-wal`, `-shm` and `-journal` files
+/// beside it under this name.
+pub const FILE_NAME: &str = "katabatic.db";
+
 /// Long enough that a reader's checkpoint is not mistaken for an outage.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 

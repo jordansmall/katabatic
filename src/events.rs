@@ -584,7 +584,7 @@ impl<W: Write> Writer<W> {
         let state_root = std::path::absolute(state_root)?;
         Ok(Writer {
             events_dir: state_root.join("events"),
-            database_path: state_root.join("katabatic.db"),
+            database_path: state_root.join(crate::events_database::FILE_NAME),
             database: None,
             out,
             current: None,
