@@ -3913,6 +3913,254 @@ fn a_reading_with_demand_once_a_slot_is_free_returns_a_slowed_probe_interval_to_
     assert_eq!(status.probe_interval, Some(secs(60)));
 }
 
+/// Fills a Pool of one with a Child of `beta`, claimed, so the Pool is full.
+fn fill_the_pool_with_beta(core: &mut Core, at: Duration) {
+    let first = core.handle(reading("beta", at, 1));
+    assert_eq!(started(&claiming_each(core, first, at + secs(1))).len(), 1);
+}
+
+fn two_projects_in_a_pool_of_one() -> Config {
+    config(1, vec![project("alpha"), project("beta")])
+}
+
+#[test]
+fn readings_with_no_demand_while_the_pool_is_full_still_space_the_probes_out_gradually() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading("alpha", secs(1), 1));
+    claiming_each(&mut core, first, secs(2));
+    let mut at = secs(100);
+
+    let gaps: Vec<Duration> = (0..6)
+        .map(|_| {
+            core.handle(reading("alpha", at, 0));
+            let next = core.status("alpha").unwrap().next_probe.unwrap();
+            let gap = next - at;
+            at = next;
+            gap
+        })
+        .collect();
+
+    assert_eq!(gaps, [60, 120, 240, 480, 600, 600].map(secs).to_vec());
+}
+
+#[test]
+fn an_empty_reading_after_a_slowed_one_keeps_the_ceiling_interval() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading("alpha", secs(1), 1));
+    claiming_each(&mut core, first, secs(2));
+    core.handle(reading("alpha", secs(100), 1));
+    assert_eq!(
+        core.status("alpha").unwrap().probe_interval,
+        Some(secs(600))
+    );
+
+    core.handle(reading("alpha", secs(700), 0));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(1300)));
+    assert_eq!(status.probe_interval, Some(secs(600)));
+}
+
+#[test]
+fn a_held_project_keeps_the_base_probe_interval_while_the_pool_is_full() {
+    let (mut core, _) = core_at(two_projects_in_a_pool_of_one(), secs(0));
+    fill_the_pool_with_beta(&mut core, secs(1));
+    core.handle(held("alpha", "quota", secs(50)));
+
+    core.handle(reading("alpha", secs(100), 1));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(160)));
+    assert_eq!(status.probe_interval, Some(secs(60)));
+}
+
+#[test]
+fn a_backing_off_project_keeps_the_base_probe_interval_while_the_pool_is_full() {
+    let (mut core, _) = core_at(two_projects_in_a_pool_of_one(), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    assert!(core.status("alpha").unwrap().backing_off);
+    fill_the_pool_with_beta(&mut core, secs(40));
+
+    core.handle(reading("alpha", secs(100), 1));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(160)));
+    assert_eq!(status.probe_interval, Some(secs(60)));
+}
+
+#[test]
+fn failed_probes_while_the_pool_is_full_keep_their_own_doubling_and_a_reset_is_still_waited_for() {
+    let (mut core, _) = core_at(two_projects_in_a_pool_of_one(), secs(0));
+    fill_the_pool_with_beta(&mut core, secs(1));
+    let mut at = secs(100);
+
+    let gaps: Vec<Duration> = (0..5)
+        .map(|_| {
+            core.handle(failed_probe("alpha", at));
+            let next = core.status("alpha").unwrap().next_probe.unwrap();
+            let gap = next - at;
+            at = next;
+            gap
+        })
+        .collect();
+    assert_eq!(gaps, [60, 120, 240, 300, 300].map(secs).to_vec());
+
+    core.handle(refused_probe("alpha", at, Some(at + secs(4000))));
+    assert_eq!(
+        core.status("alpha").unwrap().next_probe,
+        Some(at + secs(4000))
+    );
+}
+
+#[test]
+fn an_asleep_project_stays_unprobed_while_the_pool_is_full() {
+    let sleeper = ProjectConfig {
+        awake_window: daily(9, 17),
+        ..project("alpha")
+    };
+    let config = Config {
+        wall_origin: hours(10),
+        ..config(1, vec![sleeper, project("beta")])
+    };
+    let (mut core, _) = core_at(config, secs(0));
+    fill_the_pool_with_beta(&mut core, secs(1));
+    core.handle(reading("alpha", secs(100), 1));
+    core.handle(fired(window("alpha"), hours(7)));
+    assert!(core.status("alpha").unwrap().asleep);
+
+    let actions = core.handle(fired(Timer::Probe("alpha".into()), hours(8)));
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn a_project_at_its_cap_with_room_in_the_pool_keeps_the_base_probe_interval() {
+    let capped = ProjectConfig {
+        cap: Some(1),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(3, vec![capped]), secs(0));
+    let first = core.handle(reading("alpha", secs(1), 3));
+    assert_eq!(started(&claiming_each(&mut core, first, secs(2))).len(), 1);
+
+    core.handle(reading("alpha", secs(100), 3));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.running, 1);
+    assert_eq!(status.next_probe, Some(secs(160)));
+    assert_eq!(status.probe_interval, Some(secs(60)));
+}
+
+#[test]
+fn a_child_starting_for_a_slowed_project_returns_its_probe_interval_to_the_base() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let first = core.handle(reading("beta", secs(1), 2));
+    let betas = started(&claiming_each(&mut core, first, secs(2)));
+    core.handle(reading("alpha", secs(100), 1));
+    let slowed = core.status("alpha").unwrap();
+    assert_eq!(slowed.next_probe, Some(secs(700)));
+    assert_eq!(slowed.probe_interval, Some(secs(600)));
+
+    let actions = core.handle(Event::ChildEnded {
+        child: betas[0],
+        at: secs(150),
+    });
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(210)));
+    assert_eq!(status.probe_interval, Some(secs(60)));
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(210),
+    }));
+}
+
+#[test]
+fn a_childs_exit_returns_its_slowed_projects_probe_interval_to_the_base() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading("alpha", secs(1), 1));
+    let child = started(&claiming_each(&mut core, first, secs(2)))[0];
+    core.handle(reading("alpha", secs(100), 1));
+    let slowed = core.status("alpha").unwrap();
+    assert_eq!(slowed.next_probe, Some(secs(700)));
+    // Held, so that the exit's own reset is the only change to the interval.
+    core.handle(held("alpha", "quota", secs(150)));
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(200),
+    });
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(status.next_probe, Some(secs(260)));
+    assert_eq!(status.probe_interval, Some(secs(60)));
+    assert!(actions.contains(&Action::SetTimer {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(260),
+    }));
+}
+
+#[test]
+fn freed_slots_go_to_slowed_projects_by_weight_from_their_latest_readings_without_a_probe() {
+    let config = config(
+        3,
+        vec![weighted("alpha", 2), weighted("gamma", 1), project("beta")],
+    );
+    let (mut core, _) = core_at(config, secs(0));
+    let first = core.handle(reading("beta", secs(1), 3));
+    let betas = started(&claiming_each(&mut core, first, secs(2)));
+    assert_eq!(betas.len(), 3);
+    core.handle(reading("alpha", secs(100), 5));
+    core.handle(reading("gamma", secs(101), 5));
+    for project in ["alpha", "gamma"] {
+        assert_eq!(
+            core.status(project).unwrap().probe_interval,
+            Some(secs(600))
+        );
+    }
+
+    let mut started_for = Vec::new();
+    for (i, beta) in betas.into_iter().enumerate() {
+        let at = 200 + 10 * i as u64;
+        let actions = core.handle(Event::ChildEnded {
+            child: beta,
+            at: secs(at),
+        });
+        let claimed = claiming_each(&mut core, actions, secs(at + 1));
+        assert!(!claimed.iter().any(|a| matches!(a, Action::Probe { .. })));
+        started_for.extend(starts(&claimed).into_iter().map(|(project, _)| project));
+    }
+
+    started_for.sort();
+    assert_eq!(started_for, ["alpha", "alpha", "gamma"]);
+}
+
+#[test]
+fn a_foreign_claim_found_while_the_pool_is_full_holds_the_project_at_once() {
+    let (mut core, _) = core_at(two_projects_in_a_pool_of_one(), secs(0));
+    fill_the_pool_with_beta(&mut core, secs(1));
+
+    let actions = core.handle(reading_with(
+        "alpha",
+        secs(100),
+        1,
+        vec![(Kind::Work, untraced(&["7"]))],
+    ));
+
+    assert_eq!(started(&actions), vec![]);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.held, vec!["foreign-claim".to_string()]);
+    assert_eq!(
+        status.foreign_claims,
+        vec![ForeignClaim {
+            issue: "7".into(),
+            kind: Kind::Work
+        }]
+    );
+}
+
 #[test]
 fn a_project_with_a_longer_idle_ceiling_of_its_own_keeps_backing_off_past_the_hosts() {
     let patient = ProjectConfig {
