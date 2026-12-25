@@ -130,11 +130,13 @@ fn the_events_file_matches_its_fixture() {
     }
 }
 
-/// What `events_v1` returns for the fixture history, as text: a header of column names, then one
-/// ` | ` separated line per row, `NULL` for null. Ordered by `at` (the history puts each event a
-/// second after the last), never by `id`, which is random. The `id` column is shown as `ID` once
-/// it is checked to be a 36-character text; the `event` column passes through [`mask`].
-fn dump_events_v1(root: &Path) -> String {
+/// What a published view returns for the fixture history, as text: a header of column names, then
+/// one ` | ` separated line per row, `NULL` for null, ordered by `order_by`. `events_v1` is
+/// ordered by `at` (the history puts each event a second after the last), never by `id`, which is
+/// random; its `id` is shown as `ID` once checked to be a 36-character text (`random_ids`).
+/// `children_v1` ids are the history's fixed `childId` literals, so they are shown as they are
+/// and give the start order. Every other text column passes through [`mask`].
+fn dump_view(root: &Path, view: &str, order_by: &str, random_ids: bool) -> String {
     use rusqlite::types::ValueRef;
     use rusqlite::{Connection, OpenFlags};
 
@@ -144,7 +146,7 @@ fn dump_events_v1(root: &Path) -> String {
     )
     .unwrap();
     let mut statement = db
-        .prepare("SELECT * FROM events_v1 ORDER BY at, event")
+        .prepare(&format!("SELECT * FROM {view} ORDER BY {order_by}"))
         .unwrap();
     let names: Vec<String> = statement
         .column_names()
@@ -161,7 +163,7 @@ fn dump_events_v1(root: &Path) -> String {
                 ValueRef::Integer(n) => n.to_string(),
                 ValueRef::Text(text) => {
                     let text = std::str::from_utf8(text).unwrap();
-                    if name == "id" {
+                    if random_ids && name == "id" {
                         assert_eq!(text.len(), 36, "{text}");
                         "ID".to_string()
                     } else {
@@ -178,11 +180,20 @@ fn dump_events_v1(root: &Path) -> String {
 }
 
 #[test]
-fn the_events_database_view_matches_its_fixture() {
+fn the_events_database_views_match_their_fixtures() {
     let root = scratch("events-database");
     events_history::write_fixture_history(&root);
     let produced = scratch("events-database-dump");
-    fs::write(produced.join("events_v1.txt"), dump_events_v1(&root)).unwrap();
+    fs::write(
+        produced.join("events_v1.txt"),
+        dump_view(&root, "events_v1", "at, event", true),
+    )
+    .unwrap();
+    fs::write(
+        produced.join("children_v1.txt"),
+        dump_view(&root, "children_v1", "id", false),
+    )
+    .unwrap();
 
     let result = check("events-database", &produced);
     let _ = fs::remove_dir_all(&root);
