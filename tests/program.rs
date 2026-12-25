@@ -10221,6 +10221,42 @@ fn a_pause_set_while_katabatic_is_not_running_is_honoured_when_it_starts() {
     run.release();
 }
 
+/// Runs `pause` or `resume` with `args` against `state_root`, as a user would.
+fn pause_command(state_root: &Path, command: &str, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .arg(command)
+        .args(args)
+        .arg("--state-root")
+        .arg(state_root)
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_pause_and_resume_commands_work_while_katabatic_is_running_and_it_notices_both() {
+    let run = Build {
+        work_demand: 1,
+        ..Build::default()
+    }
+    .start("pause-command-running");
+    run.wait_for_event("demand-changed");
+
+    let output = pause_command(&run.state_root, "pause", &["demo", "2h"]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let paused = run.wait_for_event("paused");
+    assert_eq!(paused[0]["project"], "demo", "{paused:?}");
+    assert_eq!(paused[0]["origin"]["via"], "cli", "{paused:?}");
+
+    let output = pause_command(&run.state_root, "resume", &["demo"]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let resumed = run.wait_for_event("resumed");
+    assert_eq!(resumed[0]["project"], "demo", "{resumed:?}");
+}
+
 #[test]
 fn a_pause_that_ended_while_katabatic_was_down_is_recorded_as_expired_with_its_end_when_it_starts()
 {
