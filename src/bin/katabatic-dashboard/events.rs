@@ -217,8 +217,8 @@ fn pass_logs(event: &Fields) -> Vec<&str> {
 /// What the events of one Child say about it.
 #[derive(Default)]
 pub(crate) struct Child {
-    /// The identity the Events database keys it by. The Ledger's live Children take it from the
-    /// `childId` of the Events files' lines; History's and the drill-in's come from the read model.
+    /// The identity the Events database keys it by. The Ledger's, History's and the drill-in's
+    /// Children come from the read model; Last 24 hours' from the `childId` of Events files' lines.
     pub(crate) id: Option<String>,
     pub(crate) project: String,
     pub(crate) child: String,
@@ -247,7 +247,8 @@ pub(crate) struct Child {
     /// The `at` of the newest event of this Child that names the Child log.
     pub(crate) child_log_at: Option<String>,
     pub(crate) pass_logs: Vec<String>,
-    /// The `phase` of its newest `box-started`; none when that event carried none.
+    /// The `phase` of its newest `box-started`; none when that event carried none. The read model
+    /// sets it for a Running card only.
     pub(crate) phase: Option<String>,
 }
 
@@ -257,10 +258,6 @@ pub(crate) struct Child {
 /// Child it finds left behind, and its `leftover-child-asked-to-stop` of one it asks to stop,
 /// possibly after that run started the same id itself, so those are applied to every Child of
 /// that id, and kept only when their `childLog` is that Child's.
-pub(crate) fn children(state_root: &Path) -> Vec<Child> {
-    children_of(interpreted(state_root))
-}
-
 fn children_of(events: Vec<Fields>) -> Vec<Child> {
     let mut all: Vec<Child> = Vec::new();
     // Indexes into `all` per (project, child id); the last is the one still receiving events.
@@ -1373,6 +1370,10 @@ mod tests {
         );
         let clean = fields(r#"{"event":"child-ended","child":4,"exit":"exited","code":0}"#);
         assert_eq!(sentence(&clean, None), "Child 4 ended: exited");
+    }
+
+    fn children(state_root: &Path) -> Vec<Child> {
+        children_of(interpreted(state_root))
     }
 
     fn state_root_with(label: &str, days: &[(&str, &[&str])]) -> std::path::PathBuf {

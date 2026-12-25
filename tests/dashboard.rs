@@ -5568,29 +5568,6 @@ fn insert_events(root: &Path, events: &[serde_json::Value]) {
     tx.commit().unwrap();
 }
 
-/// A page over a database the writer made from `seeded`, whose Events files
-/// the hand-written `events` then replace: for a card, the database names the running row.
-fn hand_written_events_page_over(
-    document: &serde_json::Value,
-    seeded: &[(&str, Event)],
-    events: &[serde_json::Value],
-    path: &str,
-) -> String {
-    let root = scratch("ledger-events");
-    fs::write(root.join("status.json"), document.to_string()).unwrap();
-    if !seeded.is_empty() {
-        seed_events(&root, seeded);
-        fs::remove_dir_all(root.join("events")).unwrap();
-    }
-    fs::create_dir_all(root.join("events")).unwrap();
-    let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
-    fs::write(root.join("events/2026-01-02.jsonl"), lines).unwrap();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(path);
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    body_of(&response).to_string()
-}
-
 #[test]
 fn running_is_ordered_by_start_oldest_first() {
     let document = status_document(
@@ -5948,7 +5925,7 @@ fn a_peek_is_dropped_when_the_last_four_kib_hold_no_line_break() {
     assert_eq!(running, "demo #10 work 10m");
 }
 
-// Events files (removed with them): a child-started with no childLog, which the writer cannot make.
+// A child-started with no childLog, which the writer cannot make: recorded in the database as given.
 #[test]
 fn a_child_with_no_child_log_has_no_peek() {
     let document = status_document(
@@ -5963,9 +5940,7 @@ fn a_child_with_no_child_log_has_no_peek() {
         "schema": 1, "at": rfc3339_ago(600), "event": "child-started", "project": "demo",
         "child": 1, "childId": child_id_of(1), "slot": 0,
     });
-    let at = rfc3339_ago(600);
-    let row = [(at.as_str(), child_started("demo", 0, 1, "work"))];
-    let page = hand_written_events_page_over(&document, &row, &[started], "/");
+    let page = hand_written_events_page(&document, &[started], "/");
     assert_eq!(section_text(&page, "Running"), "demo #10 work 10m");
     assert!(!page.contains("<pre"), "{page}");
 }
@@ -7592,17 +7567,15 @@ fn an_absent_log_is_missing_in_place_when_the_event_is_new_and_a_pass_log_is_nev
     );
 }
 
-// Events files (removed with them): a child-started with no childLog, which the writer cannot make.
+// A child-started with no childLog, which the writer cannot make: recorded in the database as given.
 #[test]
 fn an_open_child_with_no_child_log_shows_none_in_place() {
     let at = "2026-01-02T03:00:00Z";
     let started = serde_json::json!({
         "schema": 1, "at": at, "event": "child-started", "project": "demo", "child": 1, "childId": child_id_of(1), "slot": 0,
     });
-    let row = [(at, child_started("demo", 0, 1, "work"))];
-    let page = hand_written_events_page_over(
+    let page = hand_written_events_page(
         &busy_demo_document(),
-        &row,
         &[started],
         "/?open=01945f2c-0000-7000-8000-000000000001",
     );
@@ -9478,9 +9451,35 @@ fn running_demo_document() -> serde_json::Value {
 }
 
 #[test]
-fn a_running_card_with_no_events_database_explains_the_missing_link_and_keeps_the_events_files_facts()
+fn a_running_card_with_no_events_database_explains_the_missing_link_and_keeps_the_status_files_facts()
  {
     let root = scratch("running-no-database");
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&running_demo_document()).unwrap(),
+    )
+    .unwrap();
+    let at = rfc3339_ago(600);
+    seed_events(&root, &[(at.as_str(), child_started("demo", 0, 1, "work"))]);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(root.join(format!("katabatic.db{suffix}")));
+    }
+    let page = root_page_of_root(&root);
+    let running = section_html(&page, "Running");
+    assert!(
+        running.contains("No Events database in this State root"),
+        "{running}"
+    );
+    assert!(
+        running.contains("<b>demo</b> <span class=\"issue\">#10</span> <em>work</em>"),
+        "{running}"
+    );
+    assert!(!running.contains("<a "), "{running}");
+}
+
+#[test]
+fn the_running_cards_read_no_events_file() {
+    let root = scratch("running-no-events-files");
     fs::write(
         root.join("status.json"),
         serde_json::to_string(&running_demo_document()).unwrap(),
@@ -9499,21 +9498,18 @@ fn a_running_card_with_no_events_database_explains_the_missing_link_and_keeps_th
             (at.as_str(), box_started_in("demo", 1, Some("initial"))),
         ],
     );
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(root.join(format!("katabatic.db{suffix}")));
-    }
+    fs::remove_dir_all(root.join("events")).unwrap();
     let page = root_page_of_root(&root);
     let running = section_html(&page, "Running");
-    assert!(
-        running.contains("No Events database in this State root"),
-        "{running}"
-    );
     assert!(
         running.contains("<span class=\"chip\">initial</span>"),
         "{running}"
     );
     assert!(running.contains("one\ntwo"), "{running}");
-    assert!(!running.contains("<a "), "{running}");
+    assert!(
+        running.contains(&format!("href=\"/?open={}", child_id_of(1))),
+        "{running}"
+    );
 }
 
 /// A State root with live `demo` Child 1 in Slot 0 and an earlier Katabatic's leftover of the
@@ -9555,15 +9551,16 @@ fn live_and_leftover_of_one_number(label: &str) -> (PathBuf, String) {
 }
 
 #[test]
-fn a_leftover_does_not_take_the_live_childs_record_when_there_is_no_events_database() {
-    let (root, leftover_id) = live_and_leftover_of_one_number("leftover-no-database");
+fn with_no_events_database_a_leftover_card_links_nothing_and_does_not_take_the_live_childs_record()
+{
+    let (root, _) = live_and_leftover_of_one_number("leftover-no-database");
     for suffix in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(root.join(format!("katabatic.db{suffix}")));
     }
     let page = root_page_of_root(&root);
-    assert_eq!(
-        hrefs(&page, "Running"),
-        [format!("/?open={leftover_id}")],
+    assert_eq!(hrefs(&page, "Running"), Vec::<String>::new(), "{page}");
+    assert!(
+        section_html(&page, "Running").contains("No Events database"),
         "{page}"
     );
 }

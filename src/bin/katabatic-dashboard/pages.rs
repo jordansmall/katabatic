@@ -163,7 +163,6 @@ fn root(state_root: &Path, query: &Query) -> Response {
     let html = match shown(status::read(state_root)) {
         Ok(status) => {
             let history = history(status.katabatic.removal_days());
-            let children = events::children(state_root);
             layout(
                 "Katabatic",
                 query,
@@ -175,7 +174,6 @@ fn root(state_root: &Path, query: &Query) -> Response {
                     "{}\n{history}",
                     ledger::render(
                         &status,
-                        &children,
                         query,
                         now,
                         offset,
