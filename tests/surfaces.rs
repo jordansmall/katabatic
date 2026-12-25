@@ -393,6 +393,12 @@ fn produce_events() -> PathBuf {
             issue: s("152"),
             reset: some("2026-01-02T04:00:00Z"),
         },
+        Event::BoxBuilt {
+            project: s(project),
+            result: s("failed"),
+            output: s("/var/lib/katabatic/projects/demo/box/build-1.log"),
+            seconds: 42,
+        },
         Event::Stopping,
     ];
     // 2026-01-02T03:04:05Z, then a second per event.

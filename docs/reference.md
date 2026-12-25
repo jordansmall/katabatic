@@ -601,10 +601,12 @@ The program carries out the core's `BuildBox` actions with it. The Nix
 program's directory is that of the description's `nixProgram`, the time limit
 is `boxBuild.timeLimit`, and the core is given `boxBuild.concurrency` and the
 check interval from the description. Each build's end is fed back to the core
-as `BoxBuilt`, and the program writes one `box-built` line for it, with the
-Project, the `result` (`passed`, `failed` or `timed-out`) and the `output`
-file. A build that cannot be started is reported on stderr and counts as
-failed: it is fed back and written the same way, with an empty `output`. The
+as `BoxBuilt`. The core writes a `box-built` record only when the build is
+news (see The Box Hold), and the program writes it as one `box-built` line,
+with the Project, the `result` (`passed`, `failed` or `timed-out`), the
+`output` file and the whole `seconds` the build ran. A build that cannot be
+started is reported on stderr and counts as failed: it is fed back and
+written the same way, with an empty `output` and `seconds` 0. The
 state directory report of the launch is forwarded to the core as a probe's is,
 so a build that creates the directory tells the core it is fresh. The program
 does not leave while a build runs.
@@ -623,10 +625,10 @@ does not leave while a build runs.
   `katabatic-box-build-<nanos>-<seq>.log` in the state directory, kept on every
   result, a pass included. Old ones are removed only when `logRemoval` is
   enabled (see [Removing old files](#removing-old-files)).
-- One `BoxBuilt { project, output, result }` arrives later on the channel,
-  with `result` `Passed` (exit 0), `Failed { code, signal }` (any other end)
-  or `TimedOut { time_limit }`. At the time limit the whole process group is
-  killed. A caller treats a timed-out build as failed.
+- One `BoxBuilt { project, output, result, elapsed }` arrives later on the
+  channel, with `result` `Passed` (exit 0), `Failed { code, signal }` (any
+  other end) or `TimedOut { time_limit }`. At the time limit the whole process
+  group is killed. A caller treats a timed-out build as failed.
 
 Answers read from spindrift's code at the pinned rev `dda6afe9`, not run.
 Paths are under `cmd/launcher/`; `bwrap.go` and `generation.go` are under
@@ -835,8 +837,12 @@ any, holds the starting turn.
   Backing off; the program writes them as the `backing-off` and
   `backing-off-ended` events), `BoxHeld` and `BoxHoldEnded` (see The Box
   Hold), `RuntimeHeld` and `RuntimeHoldEnded` (see The Runtime Hold),
-  `ProjectAsleep` and `ProjectAwake` (see Asleep Projects), or one of
-  the three Foreign claim records (see Foreign claims).
+  `ProjectAsleep` and `ProjectAwake` (see Asleep Projects), `BoxBuilt` (a
+  Box build's end, only when it is news: a Project's first build since it
+  started or was enabled, any failed or timed-out build, and the first pass
+  after a failure; the program writes it as the `box-built` event, with the
+  seconds the build ran), or one of the three Foreign claim records (see
+  Foreign claims).
 - The Pool size and the turn bound (`Config.turn_bound`) are required in the
   configuration; there is no default in the core.
 
@@ -1236,8 +1242,9 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - A ready Box is built again each check interval after its last build ended,
   so an image lost from the runtime or store paths collected are noticed
   before a Child finds them missing. The Project is not Held while a routine
-  rebuild runs. One that passes changes nothing and writes no core event (the
-  program's `box-built` line is written for it as for any build); one that
+  rebuild runs. One that passes changes nothing and writes no core event, so
+  no `box-built` line and nothing on stdout; its log is still written, and
+  log removal still clears it. One that
   fails Holds the Project for its Box and writes `BoxHeld` once, and is
   retried as any failed build is.
 - A Child that ends with its Box absent (spindrift's `box-absent-exit` code,
@@ -1255,6 +1262,13 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   built afresh and writes no second `BoxHeld`. A build still running for it
   keeps its place and releases nothing: its end changes no Hold, and the
   Project is not built again until it ends.
+- The core writes a `box-built` record for a build only when it is news: the
+  Project's first build since Katabatic started or since the Project was
+  enabled, every build that failed or timed out, and the first build that
+  passes after a failure. Any other passing build, a routine rebuild among
+  them, writes none. A passing build asked before a disable is not a first
+  build. The record carries the `result`, the `output` and the `seconds` the
+  build ran.
 - The core writes one record when the Hold begins (`BoxHeld`) and one when it
   ends (`BoxHoldEnded`, carrying the passed build's `output`). The program
   writes them as the `held` and `hold-ended` lines with `cause` `box`; the
@@ -2334,7 +2348,7 @@ program skips a leading `--description <path>` before these three forms.
 | `project-asleep` | `project` | a Project left its window or the host's, or was enabled outside them, and starts nothing until `project-awake`; its running Children go on. It is not a Hold, and the status shows `asleep` |
 | `project-awake` | `project` | a Project asleep is inside its window and the host's again; its first probe is placed within one base interval and a sweep is asked for at once |
 | `hold-ended` | `project`, `cause` (`credentials`, `foreign-claim`, `box`, `runtime`), `issues`?, `output`?, `reason`? | a Hold ended; `issues` is sent for a Foreign claim only, `output` for a Box only, `reason` for a Runtime only (that of the Hold that ended) |
-| `box-built` | `project`, `result` (`passed`, `failed`, `timed-out`), `output` | a Box build ended, or could not be started (`failed`, empty `output`); internal until the Published surfaces spec |
+| `box-built` | `project`, `result` (`passed`, `failed`, `timed-out`), `output`, `seconds` (whole seconds the build ran; `0` if it could not be started) | a Box build ended, or could not be started (`failed`, empty `output`), and it is news: the Project's first since Katabatic started or the Project was enabled, any failed or timed-out one, or the first pass after a failure; a routine passing rebuild writes none; internal until the Published surfaces spec |
 | `foreign-claims-changed` | `project`, `issues` | the Foreign claims changed while the Project stays Held for them |
 | `external-blockers-changed` | `project`, `issues` | the Project's External blockers differ from the last reading's; no earlier reading counts as empty |
 | `pool-resized` | `from`, `to` | the Pool size changed |
