@@ -1,12 +1,12 @@
-//! The log files the Dashboard serves: only those an event names, at the path it gives.
+//! The log files the Dashboard serves: only those the Events database names, at the path it gives.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::events;
 use crate::http::Response;
+use crate::read_model::{self, Unavailable};
 use crate::readable;
 
 const PREFIX: &str = "/log";
@@ -66,11 +66,12 @@ fn parse_range(value: &str) -> Option<ByteRange> {
     }
 }
 
-/// The log `request` names, or `None` when it is not under `/log` or no event names it.
+/// The log `request` names: `Ok(None)` when it is not under `/log` or the database names no such
+/// log, and `Err` when there is no database to ask, so nothing is served.
 ///
 /// The request is compared as received against the encoded form of each named path. It is
-/// never decoded, joined or normalised: any such step could turn a request into a path no
-/// event named.
+/// never decoded, joined or normalised: any such step could turn a request into a path the
+/// database never named.
 ///
 /// `readable` asks for the rows of a satisfiable range instead of its bytes; it changes nothing
 /// without a range this understands, and never which log is served.
@@ -79,13 +80,20 @@ pub fn serve(
     request: &str,
     range: Option<&str>,
     readable: bool,
-) -> Option<Response> {
+) -> Result<Option<Response>, Unavailable> {
     if !request.starts_with(PREFIX) {
-        return None;
+        return Ok(None);
     }
-    let named = events::named_logs(state_root)
+    let named = read_model::open(state_root)?
+        .named_logs()?
         .into_iter()
-        .find(|named| url(named) == request)?;
+        .find(|named| url(named) == request);
+    Ok(named.and_then(|named| read(&named, range, readable)))
+}
+
+/// The named log at `named`, whole or in the range asked for; `None` when it is not a regular
+/// file that can be read.
+fn read(named: &str, range: Option<&str>, readable: bool) -> Option<Response> {
     let path = PathBuf::from(named);
     let (file, length) = open_regular(&path)?;
     let content_type = "text/plain; charset=utf-8";

@@ -229,4 +229,33 @@ impl ReadModel {
             .optional()
             .map_err(|e| Unavailable::Unreadable(e.to_string()))
     }
+
+    /// Every log path the database names: each Child's Child log and Pass logs, and the log
+    /// fields of each event (a Child log, Pass logs, or an `output` such as a Box build's).
+    /// Only text is taken; the paths are as stored, never normalised.
+    pub(crate) fn named_logs(&self) -> Result<Vec<String>, Unavailable> {
+        let unreadable = |e: rusqlite::Error| Unavailable::Unreadable(e.to_string());
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT child_log FROM children_v1 WHERE typeof(child_log) = 'text'
+                 UNION SELECT value FROM children_v1, json_each(children_v1.pass_logs)
+                       WHERE json_valid(children_v1.pass_logs) AND type = 'text'
+                 UNION SELECT json_extract(event, '$.childLog') FROM events_v1 WHERE json_valid(event)
+                 UNION SELECT json_extract(event, '$.passLog') FROM events_v1 WHERE json_valid(event)
+                 UNION SELECT json_extract(event, '$.output') FROM events_v1 WHERE json_valid(event)
+                 UNION SELECT value FROM events_v1, json_each(events_v1.event, '$.passLogs')
+                       WHERE json_valid(events_v1.event) AND type = 'text'",
+            )
+            .map_err(unreadable)?;
+        statement
+            .query_map([], |row| row.get::<_, rusqlite::types::Value>(0))
+            .map_err(unreadable)?
+            .filter_map(|value| match value {
+                Ok(rusqlite::types::Value::Text(text)) => Some(Ok(text)),
+                Ok(_) => None,
+                Err(e) => Some(Err(unreadable(e))),
+            })
+            .collect()
+    }
 }

@@ -1269,6 +1269,10 @@ pub fn render(
 }
 
 /// Every log path any event names: the only files the Dashboard serves.
+#[expect(
+    dead_code,
+    reason = "served from the read model now; removed in the next slice"
+)]
 pub fn named_logs(state_root: &Path) -> Vec<String> {
     let mut paths = Vec::new();
     for event in interpreted(state_root) {
