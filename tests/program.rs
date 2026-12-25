@@ -1458,40 +1458,83 @@ fn an_idle_projects_probe_interval_in_the_status_grows_from_the_base() {
     assert_eq!(grown["projects"][0]["name"], "demo", "{grown}");
 }
 
+/// Runs the `check-now` command against `state_root`, as a user would.
+fn check_now(state_root: &Path, project: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .args(["check-now", project, "--state-root"])
+        .arg(state_root)
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
 #[test]
-fn a_check_now_request_is_taken_up_and_the_projects_probe_runs_before_its_interval_is_out() {
+fn check_now_with_katabatic_not_running_refuses_at_once_and_leaves_no_request() {
+    let state_root = scratch_dir("check-now-not-running").join("state");
+    fs::create_dir_all(&state_root).unwrap();
+
+    let output = check_now(&state_root, "demo");
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not running"), "{stderr:?}");
+    assert!(!katabatic::requests::path(&state_root).exists());
+}
+
+#[test]
+fn check_now_for_a_disabled_project_prints_the_reason_and_exits_non_zero() {
+    let run = Build {
+        disabled: true,
+        ..Build::default()
+    }
+    .start("check-now-disabled");
+    // Nothing is started for a disabled Project, so there is no output to wait for.
+    run.wait_for_stop_handler();
+
+    let output = check_now(&run.state_root, "demo");
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("refused: demo is disabled"), "{stderr:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let refused = run.wait_for_stdout_event_where("request-refused", |_| true);
+    assert_eq!(refused[0]["reason"], "disabled", "{refused:?}");
+}
+
+#[test]
+fn check_now_makes_an_idle_project_probe_before_its_interval_is_out_and_says_it_was_accepted() {
     let mut run = Build {
         check_interval: Some(1),
         ..Build::default()
     }
     .start("request-check-now");
 
-    // The interval doubles from the base, so by 4 seconds the next probe is that far off.
+    // The command can take over a second to return, so the next probe must be due further
+    // off than that and the 3 second window together: an interval of 8 seconds. Growing to it
+    // takes most of one wait's bound, so it is waited for in two steps.
     run.wait_for_status("demo's probe interval grown to 4 seconds", |s| {
         s["projects"][0]["probeIntervalSeconds"]
             .as_u64()
             .is_some_and(|seconds| seconds >= 4)
     });
+    run.wait_for_status("demo's probe interval grown to 8 seconds", |s| {
+        s["projects"][0]["probeIntervalSeconds"]
+            .as_u64()
+            .is_some_and(|seconds| seconds >= 8)
+    });
     let probes = count(&run.log(), "start demand");
-    let request = katabatic::requests::Request {
-        id: "01945f2c-0000-7000-8000-00000000000a".into(),
-        kind: katabatic::requests::Kind::CheckNow,
-        target: "demo".into(),
-        made: SystemTime::now(),
-        origin: katabatic::requests::Origin::Cli {
-            user: "alice".into(),
-        },
-    };
-    katabatic::requests::write(&run.state_root, &request).unwrap();
 
+    let output = check_now(&run.state_root, "demo");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("Accepted: demo"), "{stdout:?}");
     run.wait_for_within(
         "a probe before the interval is out",
         Duration::from_secs(3),
         |log| count(log, "start demand") > probes,
     );
-    let accepted = run.wait_for_stdout_event_where("request-accepted", |_| true);
-    assert_eq!(accepted.len(), 1, "{accepted:?}");
-    assert_eq!(accepted[0]["request"], request.id, "{accepted:?}");
     assert!(
         katabatic::requests::path(&run.state_root)
             .read_dir()
