@@ -2325,31 +2325,36 @@ program skips a leading `--description <path>` before these three forms.
   fields it does not know and events it does not know.
 - Every event about a Project, Slot or Child carries `project`; those about a
   Slot or Child carry `slot`, and those about a Child carry `child`, its
-  number. Paths are absolute. A value from a launcher or the file system
-  (`why`, `message`, `class`, `error`) is clipped and escaped as a probe's
-  message has always been; JSON escaping keeps every event on one line. No
-  credential value is written: a Hold names variables, files and line numbers
-  only.
+  number, and `childId`, its identity. `child` is a display label that
+  starts again at 0 when Katabatic starts afresh; nothing pairs events by
+  it. `childId` is a UUIDv7 in canonical lower-case text that never repeats
+  on this host and sorts by when the Child started. A Child keeps it across
+  a Handoff, and one taken up from a record an earlier build wrote without
+  one gets one then. Paths are absolute. A value from a launcher or the
+  file system (`why`, `message`, `class`, `error`) is clipped and escaped as
+  a probe's message has always been; JSON escaping keeps every event on one
+  line. No credential value is written: a Hold names variables, files and
+  line numbers only.
 - `katabatic: ...` lines on stderr are not events.
 - Each event is written once, when it happens. The probe events write a
   change, per Project, not every probe: see the note on them below.
 
 | Event | Fields | When |
 | ----- | ------ | ---- |
-| `child-started` | `project`, `slot`, `child`, `kind` (`research`, `work`), `childLog`, `pin`, `spindriftVersion`, `configurationRevision`? | a Child is started; `childLog` is the Child log and `pin` the Pin it runs |
-| `child-not-started` | `project`, `slot`, `child`, `kind`, `why` (`held`, `launch-failed`), `error`? | a Child was not started: its Project was Held for credentials, or the launcher could not be run, when `error` is the io error |
-| `child-claimed` | `project`, `slot`, `child`, `issue`, `recordId`? | a Child claimed an issue |
-| `box-started` | `project`, `slot`, `child`, `issue`, `phase`?, `passLog`? | a Child started a Box of its claimed issue, the first one included; `passLog` is that Box's Pass log |
-| `waiting-out-a-limit` | `project`, `slot`, `child`, `issue`, `reset`? | a Child began Waiting out a limit; `reset` is what it reported as the limit's reset, written as given and unchecked, when it reported one; a wait before the Child has claimed is not reported, nor is its end |
-| `waiting-out-a-limit-ended` | `project`, `slot`, `child`, `issue`, `reset`? | a Child stopped Waiting out a limit; `reset` is the one it reported when that wait began, when it reported one; a Child handed across a replacement carries no reset, so its stopped event has none |
+| `child-started` | `project`, `slot`, `child`, `childId`?, `kind` (`research`, `work`), `childLog`, `pin`, `spindriftVersion`, `configurationRevision`? | a Child is started; `childLog` is the Child log and `pin` the Pin it runs |
+| `child-not-started` | `project`, `slot`, `child`, `childId`?, `kind`, `why` (`held`, `launch-failed`), `error`? | a Child was not started: its Project was Held for credentials, or the launcher could not be run, when `error` is the io error |
+| `child-claimed` | `project`, `slot`, `child`, `childId`?, `issue`, `recordId`? | a Child claimed an issue |
+| `box-started` | `project`, `slot`, `child`, `childId`?, `issue`, `phase`?, `passLog`? | a Child started a Box of its claimed issue, the first one included; `passLog` is that Box's Pass log |
+| `waiting-out-a-limit` | `project`, `slot`, `child`, `childId`?, `issue`, `reset`? | a Child began Waiting out a limit; `reset` is what it reported as the limit's reset, written as given and unchecked, when it reported one; a wait before the Child has claimed is not reported, nor is its end |
+| `waiting-out-a-limit-ended` | `project`, `slot`, `child`, `childId`?, `issue`, `reset`? | a Child stopped Waiting out a limit; `reset` is the one it reported when that wait began, when it reported one; a Child handed across a replacement carries no reset, so its stopped event has none |
 | `recover-outcome` | `project`, `issue`, `outcome` (`landed`, `released`, `parked`) | a recover Child settled its issue; written right after that Child's `child-ended` |
-| `child-ended` | `project`, `slot`, `child`, `issue`?, `exit` (`exited`, `timed-out`), `code`?, `signal`?, `reason`?, `timeLimitSeconds`?, `outcome`?, `recover`?, `note`?, `why`?, `settleReason`?, `prUrl`?, `childLog`, `passLogs`, `stoppedOnRequest` | a Child ended, also while the program is stopping |
-| `pr-merged` | `project`, `slot`?, `child`?, `issue`, `prUrl`?, `late` | a pull request of `issue` merged. From a Child's settled record whose reason is `merged`, written when that record arrives, before the Child's `child-ended`, with `late` false and the Child's `slot`, `child` and `prUrl`; or from a sweep's late merge, beside each `late-merge-recorded`, with `late` true and no `slot`, `child` or `prUrl` |
-| `report-line-undecodable` | `project`, `slot`, `child`, `line` | a Child's report line could not be decoded; `line` is clipped |
-| `turn-expired` | `project`, `slot`, `child` | a Child's turn bound expired |
-| `leftover-child-gone` | `project`, `slot`, `child`, `childLog`, `issue`? | at start, a Child an earlier Katabatic left a record of had already gone; its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
-| `leftover-child-asked-to-stop` | `project`, `slot`, `child`, `childLog`, `issue`? | at start, a Child an earlier Katabatic left running was asked to drain and then abort; nothing is started until it exits or the abort wait passes; one still alive then is counted as running until it is gone; `childLog` is the Child log of that Child, the same path its `child-started` named |
-| `leftover-child-ended` | `project`, `slot`, `child`, `childLog`, `issue`? | such a Child is gone: it exited during the wait, or, held as a leftover, its launcher was found gone, also while the program stops; its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
+| `child-ended` | `project`, `slot`, `child`, `childId`?, `issue`?, `exit` (`exited`, `timed-out`), `code`?, `signal`?, `reason`?, `timeLimitSeconds`?, `outcome`?, `recover`?, `note`?, `why`?, `settleReason`?, `prUrl`?, `childLog`, `passLogs`, `stoppedOnRequest` | a Child ended, also while the program is stopping |
+| `pr-merged` | `project`, `slot`?, `child`?, `childId`?, `issue`, `prUrl`?, `late` | a pull request of `issue` merged. From a Child's settled record whose reason is `merged`, written when that record arrives, before the Child's `child-ended`, with `late` false and the Child's `slot`, `child`, `childId` and `prUrl`; or from a sweep's late merge, beside each `late-merge-recorded`, with `late` true and no `slot`, `child`, `childId` or `prUrl` |
+| `report-line-undecodable` | `project`, `slot`, `child`, `childId`?, `line` | a Child's report line could not be decoded; `line` is clipped |
+| `turn-expired` | `project`, `slot`, `child`, `childId`? | a Child's turn bound expired |
+| `leftover-child-gone` | `project`, `slot`, `child`, `childId`?, `childLog`, `issue`? | at start, a Child an earlier Katabatic left a record of had already gone; its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
+| `leftover-child-asked-to-stop` | `project`, `slot`, `child`, `childId`?, `childLog`, `issue`? | at start, a Child an earlier Katabatic left running was asked to drain and then abort; nothing is started until it exits or the abort wait passes; one still alive then is counted as running until it is gone; `childLog` is the Child log of that Child, the same path its `child-started` named |
+| `leftover-child-ended` | `project`, `slot`, `child`, `childId`?, `childLog`, `issue`? | such a Child is gone: it exited during the wait, or, held as a leftover, its launcher was found gone, also while the program stops; its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
 | `held` | `project`, `cause` (`credentials`), `need`, `files` | a Project is Held for credentials |
 | `held` | `project`, `cause` (`foreign-claim`), `issues`, `history`, `stampedAt`? | a Project is Held for a Foreign claim |
 | `held` | `project`, `cause` (`box`) | a Project is Held for its Box; internal until the Published surfaces spec |
@@ -2379,7 +2384,10 @@ program skips a leading `--description <path>` before these three forms.
 | `replaced` | `old`, `new`, `children` | a program started with a Handoff: build `old` replaced itself with `new`, in the same process. `children` is how many Children the new program took up |
 
 - `?` marks an optional field. `slot` and `child` are numbers; `issue` is the
-  issue's id as text.
+  issue's id as text. A Child Katabatic starts always has a `childId`: when
+  none can be minted for it, it is not started. It is absent only on a Child
+  taken up from an earlier build's record that had no identity, when none
+  could be minted for it.
 - On `child-ended`, `issue` is present only when the Child claimed one and
   `reason` only when it exited with a code and made no claim (`nothing-to-do`,
   `nothing-claimed`, `none-dispatchable`, `box-absent`, `config-invalid`,
@@ -2483,7 +2491,7 @@ written until they are retired.
   | `at` | the event's time, the same UTC RFC 3339 text as the event's `at` |
   | `kind` | the event's name, its `event` |
   | `project`, `slot`, `child` | as in the event, null when the event has none |
-  | `child_id` | null until Children have identities |
+  | `child_id` | the event's `childId`, null when the event has none |
   | `event` | the JSON object, exactly as printed on stdout |
 
 - The tables beneath the view are internal and may change between versions.
@@ -2991,14 +2999,16 @@ of each running Child, for a later Katabatic to find.
 - It is written when the Child starts (none is written if its launcher is
   already gone) and written again at the claim, with `claimed` and `issue`
   set. A write that fails is reported on stderr and the Child goes on.
-- It holds the Child id, the Project, the kind (`recover`, `research` or
-  `work`), the Slot, the Applied build, the launcher's process id and the
-  start time the operating system reports for it, the start time (seconds
-  since the Unix epoch), whether the claim is made and the issue, the Child
-  log, the Pin, the spindrift version, the Model account it started under
-  (written as `null` for the host's; a record with no such field, written
-  before it existed, also reads as the host's) and the
-  Configuration revision (absent for a dirty tree).
+- It holds the Child id, the Child's identity (`child_id`; absent in a
+  record an earlier build wrote, and given one when the Child is taken up),
+  the Project, the kind (`recover`, `research` or `work`), the Slot, the
+  Applied build, the launcher's process id and the start time the operating
+  system reports for it, the start time (seconds since the Unix epoch),
+  whether the claim is made and the issue, the Child log, the Pin, the
+  spindrift version, the Model account it started under (written as `null`
+  for the host's; a record with no such field, written before it existed,
+  also reads as the host's) and the Configuration revision (absent for a
+  dirty tree).
 - While the Child is handed across a Handoff, the record also holds what the
   new program needs to take it up (see The Applied build): who handed it over,
   its report pipe's descriptor, the unread part of a report record, and the
