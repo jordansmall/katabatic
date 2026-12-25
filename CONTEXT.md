@@ -111,7 +111,7 @@ starting more would do harm, as with a Foreign claim or a limited Model
 account. Its running Children continue, and the hold ends by itself once the
 cause is fixed.
 Distinct from a disabled Project, which the operator declared.
-_Avoid_: paused, disabled, broken, blocked (spindrift's issue state).
+_Avoid_: disabled, broken, blocked (spindrift's issue state).
 
 **Local trace**:
 What a launcher run for a Project leaves behind for an issue it claimed,
@@ -152,8 +152,7 @@ Katabatic cannot name. It waits, starts one Trial Child, and waits longer
 if that fails too; the state ends by itself when a Child completes its
 issue. Distinct from Held, where the cause is known and checked directly
 and nothing is started at all.
-_Avoid_: paused, tripped, breaker (nothing has to be reset), Held, cooling
-off.
+_Avoid_: tripped, breaker (nothing has to be reset), Held, cooling off.
 
 **Trial Child**:
 The one Child a Project that is Backing off starts after each wait, to find
@@ -163,6 +162,15 @@ about whether new work would succeed. It is an ordinary Child in every
 other way and takes a Slot like any other.
 _Avoid_: probe (asking a Project for its Demand, which fills no Slot),
 canary, retry.
+
+**Paused**:
+The state of an enabled Project for which the operator has asked Katabatic
+to start nothing, and to stop probing it, until a time at most the declared
+longest pause away. Its running Children finish. It ends at that time or
+when the operator resumes it, and it survives restarts and Applies.
+Distinct from disabled, which is declared, and from Held, where Katabatic
+finds the cause itself.
+_Avoid_: suspended, parked, on hold (too close to Held), disabled.
 
 **Model account**:
 The named thing a Project's Children draw their model usage from, and
@@ -228,12 +236,22 @@ a file that Katabatic names and the Child's start event points at. The only
 record of a Child that failed outside its Box.
 _Avoid_: runner log, katabatic log, box log.
 
+**Request**:
+An operator's ask of a running Katabatic, made through a Katabatic command
+or the Dashboard: abort a Child, probe a Project now, or bring a Trial Child
+forward. Katabatic takes it up within the declared bound or refuses it, and
+either way writes an event naming it.
+_Avoid_: command (the verb that writes it), action (the Dashboard's word for
+its button), order, signal.
+
 **Dashboard**:
-A read-only view of Katabatic across every managed Consumer: the Slots and
-who holds each, the state of each Consumer's work, the recent history, and
-each Child's logs. It reads only Published surfaces and never starts, stops
-or schedules anything. Distinct from spindrift's Dashboard, which views one
-Daemon.
+A view of Katabatic across every managed Consumer: the Slots and who holds
+each, the state of each Consumer's work, the recent history, and each
+Child's logs. It reads only Published surfaces and, when actions are turned
+on, may make Requests and pause or resume a Project exactly as Katabatic's
+commands do. It never schedules anything itself, and it reaches Katabatic
+only through the State root. Distinct from spindrift's Dashboard, which
+views one Daemon.
 _Avoid_: monitor, console, UI, status page.
 
 **Ledger**:
