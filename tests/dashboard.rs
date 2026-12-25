@@ -6813,6 +6813,28 @@ fn the_history_groups_rows_under_today_and_yesterday() {
 }
 
 #[test]
+fn the_history_headings_follow_the_start_day_so_each_day_appears_once() {
+    let day = seconds_now() / 86_400;
+    let midnight = day * 86_400;
+    // Child 1 starts first and ends today; child 2 starts later and ends yesterday. The rows are
+    // in start order, so an end-day heading would read Yesterday, Today.
+    let root = root_with_events(&[
+        history_started(midnight - 3_600, "alpha", 1, "work"),
+        history_started(midnight - 1_800, "alpha", 2, "work"),
+        history_ended(midnight - 900, "alpha", 2, 22, "complete"),
+        history_ended(midnight + 60, "alpha", 1, 11, "complete"),
+    ]);
+    let text = section_text(&root_page_of_root(&root), "History");
+    // The server reads its own clock; if UTC midnight passed meanwhile, the days shifted.
+    if seconds_now() / 86_400 != day {
+        return;
+    }
+    assert_eq!(text.matches("Yesterday").count(), 1, "{text}");
+    assert_eq!(text.matches("Today").count(), 0, "{text}");
+    assert!(text.find("alpha #22") < text.find("alpha #11"), "{text}");
+}
+
+#[test]
 fn the_history_dates_and_times_are_at_the_requested_offset() {
     // Far from today, so the heading is a weekday whatever the server's clock says.
     let epoch_of_2020_01_15 = 1_579_046_400;
