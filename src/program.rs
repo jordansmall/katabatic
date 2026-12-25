@@ -2043,6 +2043,7 @@ impl Edge {
                     at,
                     seen,
                     reset: None,
+                    rate_limited: false,
                 }]
             }
             Reading::RateLimited { reset, output, .. } => {
@@ -2054,6 +2055,7 @@ impl Edge {
                     at,
                     seen,
                     reset: reset.and_then(|reset| on_core_clock(reset, at, SystemTime::now())),
+                    rate_limited: true,
                 }]
             }
             Reading::Counts { .. } | Reading::StateDirectory { .. } => Vec::new(),
@@ -2938,6 +2940,21 @@ impl Edge {
             Record::ProjectAwake { project } => self.emit(&events::Event::ProjectAwake {
                 project: project.clone(),
             }),
+            Record::RequestAccepted { request } => self.emit(&events::Event::RequestAccepted {
+                request: request.id.clone(),
+                kind: request.kind,
+                target: request.target.clone(),
+                origin: request.origin.clone(),
+            }),
+            Record::RequestRefused { request, reason } => {
+                self.emit(&events::Event::RequestRefused {
+                    request: request.id.clone(),
+                    kind: request.kind,
+                    target: request.target.clone(),
+                    origin: request.origin.clone(),
+                    reason: *reason,
+                });
+            }
             Record::ModelAccountReleased { acct } => {
                 self.emit(&events::Event::ModelAccountReleased { acct: acct.clone() });
             }
