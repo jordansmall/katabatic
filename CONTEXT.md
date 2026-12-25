@@ -204,11 +204,20 @@ the Configuration flake cannot name it.
 _Avoid_: data dir, home, working directory, checkout (Katabatic never runs in
 one).
 
+**Events database**:
+The one SQLite database on the host, `katabatic.db` at the State root, in
+which Katabatic records every event it writes. Readers use its `events_v1`
+view only; the tables beneath are internal. The Events files are still written
+beside it until they are retired.
+_Avoid_: event log, history database.
+
 **Published surface**:
 Data Katabatic writes for readers outside its own process and promises to
-keep readable: its status file, its Events file, and the machine-readable
-forms of its status, comparison and disk commands. Each carries its own
-schema integer and is pinned by a fixture Katabatic's own writer produces.
+keep readable: its status file, its Events file, the `events_v1` view of its
+Events database, and the machine-readable forms of its status, comparison and
+disk commands. Each carries its own schema integer or, for the view, its
+version in its name, and is pinned by a fixture Katabatic's own writer
+produces.
 Anything else Katabatic writes is internal, however readable, and what a
 Project's spindrift publishes stays spindrift's.
 _Avoid_: API, output, per-project status.
