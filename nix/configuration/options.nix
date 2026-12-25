@@ -175,11 +175,9 @@ in
     };
 
     dashboard = {
-      # The Dashboard does not read the description; this is the value its
-      # `--listen` is to be given once a service runs it. The pattern mirrors
-      # Rust's `SocketAddr` (no host names, port required, octets and port in
-      # range, a numeric IPv6 scope); bracket classes stand in for `\.` and
-      # `\]`, which Nix's regex dialect rejects.
+      # The pattern mirrors Rust's `SocketAddr` (no host names, port required,
+      # octets and port in range, a numeric IPv6 scope); bracket classes stand
+      # in for `\.` and `\]`, which Nix's regex dialect rejects.
       listenAddress = lib.mkOption {
         type =
           let
