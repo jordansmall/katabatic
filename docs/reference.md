@@ -2518,23 +2518,29 @@ written until they are retired.
   | `pr_merged_at` | when Katabatic learned its pull request merged |
   | `child_log`, `pass_logs` | `pass_logs` is a JSON array of the Pass logs, in order |
   | `limit_waits` | how many times it began Waiting out a limit |
-  | `adopted` | 0 or 1; 1 for a Child taken up across the upgrade with no identity in its record |
-  | `ended_by` | `katabatic`, or `leftover` when a later Katabatic dealt with it |
+  | `adopted` | 0 or 1; 1 for a Child taken up across the upgrade with no identity in its record, whose row is made from that record by `child-adopted` |
+  | `ended_by` | null while running. `katabatic` when its own Katabatic saw it end. `leftover` when a later Katabatic dealt with it after an unclean end; `ended_at` is then the time it was dealt with |
 
 - A Child's row is updated in the same transaction as the event that changes
   it, and an event whose `id` is already present changes no row. A started
   event, an adopted event, a not-started event and a claim write their
-  columns. A Box started adds its Pass log to `pass_logs`. Waiting out a limit counts up
-  `limit_waits`. An ended event sets `ended_by` to `katabatic`. A
+  columns. A Box started adds its Pass log to `pass_logs`. Waiting out a
+  limit counts up `limit_waits`. An ended event sets `ended_by` to
+  `katabatic`. A leftover event (`leftover-child-gone`,
+  `leftover-child-asked-to-stop` or `leftover-child-ended`) closes a row
+  still `running` as `ended`, with `ended_by` `leftover` and `ended_at` the
+  event's `at`; a row already ended keeps what it has, so the
+  `leftover-child-ended` after an asked-to-stop changes nothing. A
   `recover-outcome` sets `recover` on the latest ended row for its Project
   and issue. A `pr-merged` sets `pr_merged_at` on the named Child's row, or,
   for a late one, which names none, on the Project's latest row for the issue
   that has a `pr_url`; the first time learned is kept. An event with no
   `childId` changes no row otherwise. A Child whose first event seen is not
   its start, such as one that ended with no start recorded, still gets a row,
-  from the fields of the events seen. An adopted event writes the row of a
-  Child taken up across the upgrade with no identity, with `adopted` 1. Nothing
-  sets `ended_by` `leftover` yet.
+  from the fields of the events seen. A `child-adopted` writes the row of a
+  Child taken up across the upgrade with no identity, with `adopted` 1; its
+  later events and its end update that row like any other. A Child handed
+  across an ordinary Handoff keeps its one row, with `adopted` 0.
 
 - The tables beneath the views are internal and may change between versions.
   So is `PRAGMA user_version`, the mark Katabatic uses to bring an older
