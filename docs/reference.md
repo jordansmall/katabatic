@@ -1064,6 +1064,25 @@ holds:
   does. A failing Trial Child lengthens the next wait as usual, so asking again
   and again cannot start a stream of failing Children.
 
+### An abort
+
+A Request of kind `abort` asks that one running Child be aborted (see The abort
+command). Its `target` is the Child's identity (`child_id`), never its Slot, so
+an abort asked a moment ago cannot reach a different Child that has since taken
+the same Slot. The core answers it with `request-accepted` or `request-refused`:
+
+- A Child that has ended, never ran, or is not held by this Katabatic (such as a
+  leftover from an earlier Katabatic) is refused as `no-such-child`.
+- Otherwise it is accepted, and the program stops that Child as a stop of the
+  whole host would abort it. A Child with no earlier stop request is sent both
+  of a launcher's stop requests in order, SIGTERM then SIGINT; one already
+  draining is sent only the SIGINT.
+- What follows is the abort the program already knows: the Child reaps its
+  Boxes and spindrift returns its issue to Dispatchable, where it may be taken
+  again. The Child ends with `stopped_on_request`, is Excused, and never counts
+  towards Backing off. If it is still running after `child.abortWait`,
+  `DidNotStop` follows as for any abort; nothing is killed.
+
 ### A failing probe
 
 - A probe that got no answer (`CouldNotAsk`, but for `Held`) or was refused for
@@ -2452,8 +2471,8 @@ program skips a leading `--description <path>` before these three forms.
 | `sweep-failed` | `project`, `output`? | a sweep failed when none failed since the last success, or as the first sweep since the program started; `output` is the file that kept what it printed, omitted when nothing ran (missing credentials, or a launcher that would not start) |
 | `sweep-recovered` | `project` | a sweep succeeded after a failure |
 | `late-merge-recorded` | `project`, `issue` | a sweep reported a late merge of `issue`; one for each issue, every time a sweep reports them, on a success or a failure |
-| `request-accepted` | `request`, `kind` (`check-now`, `try-again`), `target`, `origin` (`{"via": "cli", "user": <the Unix user>}`) | a Request was taken up: for `check-now` its probe is, or is now, under way (see A check now), and for `try-again` the Trial Child may start now, or is already running (see A try again); `request` is the Request's id, not the line's `id`, and `target` is the Project's name |
-| `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `rate-limited` for `check-now` only, `not-backing-off` for `try-again` only, `stale`, `unreadable`) | a Request was turned away; the other fields are as for `request-accepted`, except that for `unreadable` the file could not be read as a Request, so `request` is the file's name without `.json` and there is no `kind`, `target` or `origin` (see Requests). The reasons are a closed list that later tickets extend |
+| `request-accepted` | `request`, `kind` (`check-now`, `try-again`, `abort`), `target`, `origin` (`{"via": "cli", "user": <the Unix user>}`) | a Request was taken up: for `check-now` its probe is, or is now, under way (see A check now), for `try-again` the Trial Child may start now, or is already running (see A try again), and for `abort` its Child is being aborted (see An abort); `request` is the Request's id, not the line's `id`, and `target` is the Project's name or, for an abort, the Child's identity |
+| `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `rate-limited` for `check-now` only, `not-backing-off` for `try-again` only, `no-such-child` for `abort` only, `stale`, `unreadable`) | a Request was turned away; the other fields are as for `request-accepted`, except that for `unreadable` the file could not be read as a Request, so `request` is the file's name without `.json` and there is no `kind`, `target` or `origin` (see Requests). The reasons are a closed list that later tickets extend |
 | `trial-brought-forward` | `project`, `request` | a `try-again` Request ended a Project's Backing-off wait early; written right after that Request's `request-accepted`, and not for a Request accepted with a Trial Child already running or the wait already ended. It tells a Trial Child started by hand from one started by the wait |
 | `stopping` | none | the first request to stop |
 | `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
@@ -3353,14 +3372,34 @@ up to `requests.maxAge`.
   Project of that name, it is disabled, it is outside its Awake window, or it
   is not Backing off.
 
+#### The abort command
+
+`katabatic abort <child> --state-root <dir>` asks the running Katabatic to
+abort one running Child. `<child>` is the Child's identity: its `child_id` in
+the Events database, also named on its `child-started` event. It makes a
+Request (see Requests, next), waits for the answer, and writes nothing else.
+
+- It refuses and waits as `check-now` does: with no Katabatic running at
+  `<dir>` it exits 1 at once and writes no Request, and it waits up to the
+  Applied build's `requests.maxAge` for the event that names its Request.
+- On `request-accepted` it prints `Accepted: Child <id> was asked to abort; its
+  issue may be taken again.` on stdout and exits 0. Accepted means the Child
+  has been asked to stop, not that it has ended.
+- On `request-refused` it prints `katabatic: refused: no running Child is
+  <id>: it has ended or never ran` on stderr and exits 1.
+- With no answer within the bound it prints `katabatic: no answer from
+  Katabatic within <n> seconds` on stderr and exits 1.
+- The Child is stopped as An abort describes, and its issue returns to
+  Dispatchable, where it may be taken again; the abort Holds nothing.
+
 #### Requests
 
-A Request is an operator's ask of the running Katabatic. The kinds so far are
-`check-now` and `try-again`.
+A Request is an operator's ask of the running Katabatic. The kinds are
+`check-now`, `try-again` and `abort`.
 
 - A Request is a small JSON file, `<state root>/requests/<id>.json`, holding
-  `schema` (currently `1`), `id`, `kind`, `target` (the Project's name), `made`
-  (RFC 3339) and `origin` (`{"via": "cli", "user": <the Unix user that ran the
+  `schema` (currently `1`), `id`, `kind`, `target` (the Project's name, or an
+  abort's Child identity), `made` (RFC 3339) and `origin` (`{"via": "cli", "user": <the Unix user that ran the
   command>}`). The `id` is a fresh identity, not any event's `id`. The format
   is internal and may change; the command is the contract.
 - The command writes it whole: to a dotted temporary name in the same
