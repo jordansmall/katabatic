@@ -381,3 +381,89 @@ fn sizes_are_printed_in_the_largest_unit_that_keeps_the_number_under_1024() {
     assert!(stdout.contains("Events files: 3.0 TiB\n"), "{stdout}");
     clean(&description, &root);
 }
+
+#[test]
+fn the_events_database_counts_its_write_ahead_log_and_the_other_files_beside_it() {
+    let description = build("database");
+    let root = scratch("database");
+    let db = root.join("katabatic.db");
+    // Held open so the -wal and -shm files stay on disk while the command measures.
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    connection
+        .pragma_update(None, "journal_mode", "WAL")
+        .unwrap();
+    connection
+        .execute_batch("CREATE TABLE t (x TEXT); INSERT INTO t VALUES ('a'), ('b'), ('c');")
+        .unwrap();
+    let wal = root.join("katabatic.db-wal");
+    assert!(fs::metadata(&wal).unwrap().len() > 0);
+
+    let output = disk(&description, &root, true);
+    assert!(output.status.success(), "{output:?}");
+
+    let expected: u64 = ["katabatic.db", "katabatic.db-wal", "katabatic.db-shm"]
+        .iter()
+        .map(|name| fs::metadata(root.join(name)).unwrap().len())
+        .sum();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["eventsDatabaseBytes"], json!(expected));
+    drop(connection);
+    clean(&description, &root);
+}
+
+#[test]
+fn a_rollback_journal_beside_the_database_is_counted_too() {
+    let description = build("sidecars");
+    let root = scratch("sidecars");
+    write(&root.join("katabatic.db"), 100);
+    write(&root.join("katabatic.db-wal"), 30);
+    write(&root.join("katabatic.db-shm"), 7);
+    write(&root.join("katabatic.db-journal"), 3);
+
+    let output = disk(&description, &root, true);
+    assert!(output.status.success(), "{output:?}");
+
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["eventsDatabaseBytes"], json!(140));
+    clean(&description, &root);
+}
+
+#[test]
+fn without_database_files_nothing_is_said_of_the_events_database() {
+    let description = build("no-database");
+    let root = scratch("no-database");
+    write(&root.join("events/2026-01-02.jsonl"), 20);
+
+    let json_output = disk(&description, &root, true);
+    let human_output = disk(&description, &root, false);
+
+    assert!(json_output.status.success(), "{json_output:?}");
+    let report: Value = serde_json::from_slice(&json_output.stdout).unwrap();
+    assert!(report.get("eventsDatabaseBytes").is_none(), "{report}");
+    let stdout = String::from_utf8(human_output.stdout).unwrap();
+    assert!(!stdout.contains("Events database"), "{stdout}");
+    clean(&description, &root);
+}
+
+#[test]
+fn the_human_form_shows_the_events_database_before_the_events_files() {
+    let description = build("human-database");
+    let root = scratch("human-database");
+    write(&root.join("katabatic.db"), 100);
+    write(&root.join("katabatic.db-wal"), 30);
+    write(&root.join("events/2026-01-02.jsonl"), 20);
+
+    let output = disk(&description, &root, false);
+    assert!(output.status.success(), "{output:?}");
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        stdout,
+        "Projects\n  \
+         demo: Katabatic 0 B, spindrift 0 B\n  \
+         off: Katabatic 0 B, spindrift 0 B\n\
+         Events database: 130 B\n\
+         Events files: 20 B\n"
+    );
+    clean(&description, &root);
+}

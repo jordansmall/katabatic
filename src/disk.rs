@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::description::Description;
+use crate::events_database;
 use crate::status_command::escape_controls;
 
 /// The machine-readable form's own format marker.
@@ -40,6 +41,8 @@ impl std::error::Error for Error {}
 struct Report {
     schema: u64,
     projects: Vec<ProjectUse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    events_database_bytes: Option<u64>,
     events_bytes: u64,
     leftovers: Vec<Leftover>,
 }
@@ -107,6 +110,7 @@ fn measure(description: &Description, state_root: &Path) -> Result<Report, Error
     Ok(Report {
         schema: SCHEMA,
         projects,
+        events_database_bytes: database_size(state_root)?,
         events_bytes: size(&state_root.join("events"))?,
         leftovers,
     })
@@ -131,6 +135,9 @@ pub fn human(description: &Description, state_root: &Path) -> Result<String, Err
             readable(p.katabatic_bytes),
             readable(p.spindrift_bytes)
         ));
+    }
+    if let Some(bytes) = report.events_database_bytes {
+        lines.push(format!("Events database: {}", readable(bytes)));
     }
     lines.push(format!("Events files: {}", readable(report.events_bytes)));
     if !report.leftovers.is_empty() {
@@ -197,6 +204,23 @@ fn entries(dir: &Path) -> Result<Vec<fs::DirEntry>, Error> {
         }
         Err(e) => Err(Error::Read(dir.to_path_buf(), e)),
     }
+}
+
+/// The Events database plus the files SQLite keeps beside it. The write-ahead log holds
+/// committed rows the main file does not yet, so it belongs in the size. `None` when none exists.
+fn database_size(state_root: &Path) -> Result<Option<u64>, Error> {
+    let mut found = false;
+    let mut total = 0;
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let path = state_root.join(format!("{}{suffix}", events_database::FILE_NAME));
+        match fs::symlink_metadata(&path) {
+            Ok(_) => found = true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(Error::Read(path, e)),
+        }
+        total += size(&path)?;
+    }
+    Ok(found.then_some(total))
 }
 
 /// The apparent bytes of the regular files at or under `path`. A symlink counts for nothing and
