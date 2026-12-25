@@ -10168,3 +10168,286 @@ fn a_request_file_that_is_not_a_request_or_has_an_unknown_schema_is_refused_as_u
     .unwrap();
     run.wait_for_stdout_event_where("request-accepted", |e| e["request"] == "fresh-1");
 }
+
+/// Writes the Project's pause, as the command will, ending `from_now` after now.
+fn pause_for(state_root: &Path, project: &str, from_now: Duration) -> SystemTime {
+    // The file holds whole seconds.
+    let ends = UNIX_EPOCH
+        + Duration::from_secs(
+            (SystemTime::now() + from_now)
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        );
+    pause_until(state_root, project, ends);
+    ends
+}
+
+fn pause_until(state_root: &Path, project: &str, ends: SystemTime) {
+    katabatic::pauses::write(
+        state_root,
+        project,
+        &katabatic::pauses::Pause {
+            made: SystemTime::now(),
+            origin: katabatic::requests::Origin::Cli {
+                user: "tester".into(),
+            },
+            ends,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_pause_set_while_katabatic_is_not_running_is_honoured_when_it_starts() {
+    let state_root = scratch_dir("pause-before-start").join("state");
+    pause_for(&state_root, "demo", Duration::from_secs(3600));
+
+    let run = Build {
+        work_demand: 4,
+        second_project: Some("other"),
+        state_root: Some(state_root),
+        ..Build::default()
+    }
+    .start("pause-before-start");
+
+    run.wait_for_stdout_event_where("child-started", |e| e["project"] == "other");
+    assert_eq!(verbs(&run.log()), ["doctor", "build"], "{:?}", run.log());
+    assert_eq!(count(&run.log(), "start demand"), 0, "{:?}", run.log());
+    assert!(
+        run.events_named("paused").is_empty(),
+        "a pause already in force is not recorded again"
+    );
+    run.release();
+}
+
+#[test]
+fn a_pause_that_ended_while_katabatic_was_down_is_recorded_as_expired_with_its_end_when_it_starts()
+{
+    let state_root = scratch_dir("pause-ended-down").join("state");
+    let ends = SystemTime::now() - Duration::from_secs(600);
+    let ends = UNIX_EPOCH + Duration::from_secs(ends.duration_since(UNIX_EPOCH).unwrap().as_secs());
+    pause_until(&state_root, "demo", ends);
+
+    let run = Build {
+        work_demand: 1,
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("pause-ended-down");
+
+    let expired = run.wait_for_event("pause-expired");
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["project"], "demo", "{expired:?}");
+    assert_eq!(
+        expired[0]["ends"],
+        katabatic::events::rfc3339(ends).unwrap(),
+        "{expired:?}"
+    );
+    assert!(!katabatic::pauses::path(&state_root, "demo").exists());
+    run.wait_for_event("child-started");
+    assert!(run.events_named("paused").is_empty());
+    run.release();
+}
+
+/// Puts `text` where the Project's pause file goes, as a build with another format would have.
+fn write_pause_text(state_root: &Path, project: &str, text: &str) {
+    let path = katabatic::pauses::path(state_root, project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+fn a_pause_file_with_an_unknown_schema_is_honoured_until_its_readable_end() {
+    let state_root = scratch_dir("pause-unknown-schema").join("state");
+    let ends = katabatic::events::rfc3339(SystemTime::now() + Duration::from_secs(3600)).unwrap();
+    write_pause_text(
+        &state_root,
+        "demo",
+        &format!(r#"{{"schema":99,"until":"someday","ends":"{ends}"}}"#),
+    );
+
+    let run = Build {
+        work_demand: 4,
+        second_project: Some("other"),
+        state_root: Some(state_root),
+        ..Build::default()
+    }
+    .start("pause-unknown-schema");
+
+    run.wait_for_stdout_event_where("child-started", |e| e["project"] == "other");
+    assert_eq!(count(&run.log(), "start demand"), 0, "{:?}", run.log());
+    run.release();
+}
+
+#[test]
+fn a_pause_file_with_an_unknown_schema_and_no_readable_end_is_ignored() {
+    let state_root = scratch_dir("pause-unreadable").join("state");
+    write_pause_text(&state_root, "demo", r#"{"schema":99,"until":"someday"}"#);
+
+    let run = Build {
+        work_demand: 1,
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("pause-unreadable");
+
+    run.wait_for_event("child-started");
+    assert!(run.events_named("paused").is_empty());
+    assert!(run.events_named("pause-expired").is_empty());
+    assert!(katabatic::pauses::path(&state_root, "demo").exists());
+    run.release();
+}
+
+#[test]
+fn pausing_a_project_with_demand_frees_its_slots_to_another_as_its_children_end_and_resuming_starts_it_again()
+ {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let held = |until: &str| {
+        json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": format!("@ROOT@/{until}"),
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })
+    };
+    let run = Build {
+        pool: 2,
+        work_demand: 6,
+        dispatch_runs: Some(json!([held("release"), held("release"), held("never")])),
+        second_project: Some("other"),
+        second_work_demand: 6,
+        // Demo fills the Pool before the other Project has any Demand.
+        second_probe_gated: true,
+        second_dispatch: Some(held("other-release")),
+        host_idle_ceiling: Some(PROBE_BASE_INTERVAL_SECS),
+        ..Build::default()
+    }
+    .start("pause-frees-slots");
+    let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(
+                Instant::now() < deadline,
+                "{what}: {:?} {:?}",
+                run.log(),
+                run.log_of("other-log")
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for("demo did not fill the Pool", &|| {
+        count(&run.log(), "start dispatch") >= 2
+    });
+
+    pause_for(&run.state_root, "demo", Duration::from_secs(3600));
+    run.wait_for_event("paused");
+    fs::write(run.root.join("other-gate"), "").unwrap();
+    wait_for("the other Project's Demand was not read", &|| {
+        count(&run.log_of("other-log"), "start demand") >= 2
+    });
+    run.release();
+    wait_for("the freed Slots did not go to the other Project", &|| {
+        count(&run.log_of("other-log"), "start dispatch") >= 2
+    });
+    assert_eq!(count(&run.log(), "start dispatch"), 2, "{:?}", run.log());
+
+    katabatic::pauses::remove(&run.state_root, "demo").unwrap();
+    run.wait_for_event("resumed");
+    fs::write(run.root.join("other-release"), "").unwrap();
+    wait_for("demo was not started again", &|| {
+        count(&run.log(), "start dispatch") >= 3
+    });
+}
+
+#[test]
+fn a_pause_reaching_its_end_while_katabatic_runs_is_removed_recorded_and_the_project_starts() {
+    let state_root = scratch_dir("pause-expires").join("state");
+    let ends = pause_for(&state_root, "demo", Duration::from_secs(2));
+
+    let run = Build {
+        work_demand: 1,
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("pause-expires");
+
+    let expired = run.wait_for_event("pause-expired");
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(
+        expired[0]["ends"],
+        katabatic::events::rfc3339(ends).unwrap(),
+        "{expired:?}"
+    );
+    assert!(!katabatic::pauses::path(&state_root, "demo").exists());
+    run.wait_for_event("child-started");
+    assert!(SystemTime::now() >= ends);
+    run.release();
+}
+
+#[test]
+fn a_pause_replaced_before_its_old_end_is_taken_up_as_a_new_pause_and_not_expired() {
+    let state_root = scratch_dir("pause-replaced-before-end").join("state");
+    let old_end = pause_for(&state_root, "demo", Duration::from_secs(5));
+
+    // The scan does not run again before the old end, so the timer finds the new file first.
+    let run = Build {
+        work_demand: 1,
+        check_interval: Some(60),
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("pause-replaced-before-end");
+    run.wait_for_event("hold-ended");
+    let later = pause_for(&state_root, "demo", Duration::from_secs(3600));
+
+    let new_end = katabatic::events::rfc3339(later).unwrap();
+    let paused = run.wait_for_event_where("paused", |e| e["ends"] == new_end);
+    assert_eq!(paused.len(), 1, "{paused:?}");
+    assert!(SystemTime::now() >= old_end);
+    assert!(run.events_named("pause-expired").is_empty());
+    assert!(run.events_named("child-started").is_empty());
+    assert!(katabatic::pauses::path(&state_root, "demo").exists());
+}
+
+#[test]
+fn a_pause_removed_before_its_end_is_recorded_as_resumed_and_the_project_starts() {
+    let state_root = scratch_dir("pause-removed-before-end").join("state");
+    pause_for(&state_root, "demo", Duration::from_secs(5));
+
+    let run = Build {
+        work_demand: 1,
+        check_interval: Some(60),
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("pause-removed-before-end");
+    run.wait_for_event("hold-ended");
+    assert!(katabatic::pauses::remove(&state_root, "demo").unwrap());
+
+    let resumed = run.wait_for_event("resumed");
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert!(run.events_named("pause-expired").is_empty());
+    run.wait_for_event("child-started");
+    run.release();
+}
+
+#[test]
+fn a_pause_made_while_katabatic_runs_is_recorded_with_who_made_it_and_a_later_end_replaces_it() {
+    let run = Build::default().start("pause-recorded");
+    run.wait_for_event("demand-changed");
+
+    pause_for(&run.state_root, "demo", Duration::from_secs(3600));
+    let first = run.wait_for_event("paused");
+    assert_eq!(first[0]["project"], "demo", "{first:?}");
+    assert_eq!(first[0]["origin"]["user"], "tester", "{first:?}");
+    assert!(first[0]["made"].is_string(), "{first:?}");
+
+    let later = pause_for(&run.state_root, "demo", Duration::from_secs(7200));
+    run.wait_for_event_where("paused", |e| {
+        e["ends"] == katabatic::events::rfc3339(later).unwrap()
+    });
+    let events = run.events_named("paused");
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(run.events_named("resumed").is_empty());
+}

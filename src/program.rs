@@ -26,6 +26,7 @@ use crate::identity;
 use crate::launch::{Host, Project};
 use crate::lock;
 use crate::old_roots;
+use crate::pauses;
 use crate::removal::Removal;
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::requests;
@@ -73,6 +74,9 @@ enum Input {
     /// watcher, takes the files up, so none is removed once it is stopping or replacing and
     /// has nobody to answer it.
     RequestsDue,
+    /// The edge removed a Project's ended pause file, so the core lifts the pause. Sent only
+    /// after the file is gone: the core keeps the Project Paused until then.
+    PauseEnded(String),
     /// A Child an earlier Katabatic left running, which was still alive after the abort wait, is
     /// gone: the id the core knows it by, and the record to remove.
     LeftoverEnded {
@@ -286,6 +290,16 @@ struct Edge {
     stopping: bool,
     /// Whether the last look at the Requests directory failed, so a lasting failure is told once.
     requests_unreadable: bool,
+    /// The core's zero on the wall clock, as time since the epoch: a pause's end is a wall-clock
+    /// time and the core counts from `origin`.
+    wall_origin: Duration,
+    /// The enabled Projects, whose state directories are looked at for a pause.
+    pausable: Vec<String>,
+    /// The pause file each Project had at the last look, so a pause is told to the core and
+    /// recorded when it appears or changes, and its going when it vanishes.
+    pauses: HashMap<String, pauses::Found>,
+    /// Projects whose ended pause file could not be removed, so the failure is told once.
+    pause_stuck: HashSet<String>,
     /// The stops `step` has heard; `stop_unheard` compares it with what the signal handler took.
     stops_heard: u64,
     /// Probes started and not yet read. Each ends within its time limit, and the program
@@ -520,6 +534,10 @@ pub fn run(
         Writer::new(&state_root, io::stdout())?.removing(Removal::of(description)),
     )?;
     let origin = Instant::now();
+    let wall_origin = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .saturating_sub(origin.elapsed());
     let (inputs, receiver) = mpsc::channel();
     // Before anything starts, so no signal finds the default disposition and kills the program.
     watch_for_stop(&inputs).expect("cannot watch for SIGTERM and SIGINT");
@@ -599,6 +617,15 @@ pub fn run(
         held: HashMap::new(),
         stopping: false,
         requests_unreadable: false,
+        wall_origin,
+        pausable: description
+            .projects
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| p.name.clone())
+            .collect(),
+        pauses: HashMap::new(),
+        pause_stuck: HashSet::new(),
         stops_heard: 0,
         probes: 0,
         sweeps_running: 0,
@@ -666,10 +693,7 @@ pub fn run(
         sweep_interval: settings.late_merge_sweep_interval,
         check_interval: settings.check_interval,
         box_builds: usize::try_from(settings.box_build_concurrency).unwrap_or(usize::MAX),
-        wall_origin: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .saturating_sub(origin.elapsed()),
+        wall_origin,
         awake_window: description.awake_window.clone(),
         time_zone: Box::new(time_zone),
         projects: description
@@ -760,7 +784,14 @@ pub fn run(
         );
     }
     handed.extend(crossed);
-    let (mut core, first) = Core::new(config, origin.elapsed(), Box::new(Drawn::new()), handed);
+    let paused = edge.read_pauses_at_start();
+    let (mut core, first) = Core::new_paused(
+        config,
+        origin.elapsed(),
+        Box::new(Drawn::new()),
+        handed,
+        &paused,
+    );
     edge.carry_out(first);
     if edge.replacing.is_some() {
         let actions = core.handle(Event::StopStarting {
@@ -1103,7 +1134,9 @@ impl Edge {
                 Vec::new()
             }
             Input::Child(message) => self.child_events(message, at),
-            Input::Stop | Input::LinkMoved { .. } | Input::RequestsDue => Vec::new(),
+            Input::Stop | Input::LinkMoved { .. } | Input::RequestsDue | Input::PauseEnded(_) => {
+                Vec::new()
+            }
             Input::LeftoverEnded {
                 child,
                 file,
@@ -1436,6 +1469,17 @@ impl Edge {
             self.link_moved(core, named, read);
         } else if matches!(input, Input::RequestsDue) {
             self.take_up_requests(core);
+            self.scan_pauses(core);
+        } else if let Input::PauseEnded(project) = input {
+            // A scan between `expire_file` and this took up a newer pause, which is not this
+            // one's to lift.
+            if !self.pauses.contains_key(&project) {
+                let actions = core.handle(Event::Resumed {
+                    project,
+                    at: self.origin.elapsed(),
+                });
+                self.carry_out(actions);
+            }
         } else if matches!(input, Input::Stop) {
             let first = !self.stopping;
             self.stop();
@@ -1459,6 +1503,134 @@ impl Edge {
         }
         self.sync_roots();
         self.write_status(core);
+    }
+
+    /// A pause's end on the core's clock.
+    fn core_time(&self, at: SystemTime) -> Duration {
+        at.duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_sub(self.wall_origin)
+    }
+
+    /// Reads every enabled Project's pause before the core exists. One already ended is removed
+    /// and recorded with its own end. One in force is handed to the core and not recorded as
+    /// `paused`: a running Katabatic recorded it when it saw it, and a restart or Handoff would
+    /// otherwise record it again. One made while Katabatic was down, or waiting to replace itself,
+    /// is never recorded as `paused`.
+    fn read_pauses_at_start(&mut self) -> BTreeMap<String, Duration> {
+        let now = SystemTime::now();
+        let mut paused = BTreeMap::new();
+        for project in self.pausable.clone() {
+            let Some(found) = pauses::read(&self.state_root, &project) else {
+                continue;
+            };
+            if found.ends() <= now {
+                self.expire_file(&project, found.ends());
+            } else {
+                paused.insert(project.clone(), self.core_time(found.ends()));
+                self.pauses.insert(project, found);
+            }
+        }
+        paused
+    }
+
+    /// Takes the pause files to the core as they appear, change and go. A file that cannot be
+    /// read is no pause. An ended one is settled here too, not left to the core's timer alone: a
+    /// build that stopped and carried on lost its timers.
+    fn scan_pauses(&mut self, core: &mut Core) {
+        if self.stopping || self.replacing.is_some() {
+            return;
+        }
+        let now = SystemTime::now();
+        for project in self.pausable.clone() {
+            let found = pauses::read(&self.state_root, &project);
+            let seen = self.pauses.get(&project).cloned();
+            let at = self.origin.elapsed();
+            let event = match (seen, found) {
+                (None, None) => {
+                    self.pause_stuck.remove(&project);
+                    continue;
+                }
+                (Some(_), None) => {
+                    self.pauses.remove(&project);
+                    self.emit(&events::Event::Resumed {
+                        project: project.clone(),
+                    });
+                    Event::Resumed { project, at }
+                }
+                (seen, Some(found)) if found.ends() <= now => {
+                    self.expire_file(&project, found.ends());
+                    if seen.is_none() {
+                        continue;
+                    }
+                    Event::Resumed { project, at }
+                }
+                (seen, Some(found)) => {
+                    if seen.as_ref() == Some(&found) {
+                        continue;
+                    }
+                    let (made, origin) = match &found {
+                        pauses::Found::Known(pause) => {
+                            (rfc3339(pause.made), Some(pause.origin.clone()))
+                        }
+                        pauses::Found::Partial { .. } => (None, None),
+                    };
+                    self.emit(&events::Event::Paused {
+                        project: project.clone(),
+                        made,
+                        origin,
+                        ends: rfc3339(found.ends()).unwrap_or_default(),
+                    });
+                    let ends = self.core_time(found.ends());
+                    self.pauses.insert(project.clone(), found);
+                    Event::Paused { project, ends, at }
+                }
+            };
+            let actions = core.handle(event);
+            self.carry_out(actions);
+        }
+    }
+
+    /// The core's timer for a pause fired, or found its end already past. The file is read again:
+    /// a pause made over the one that ended, in the meantime, is not this one's to remove.
+    fn pause_expired(&mut self, project: &str) {
+        let seen = self.pauses.get(project).map(pauses::Found::ends);
+        match pauses::read(&self.state_root, project) {
+            Some(found) if found.ends() > SystemTime::now() && Some(found.ends()) != seen => {
+                // The scan takes it up as a new pause, at once. The old entry is kept, so a resume
+                // landing first is still seen as one, and the core stays Paused meanwhile.
+                let _ = self.inputs.send(Input::RequestsDue);
+            }
+            Some(found) => {
+                self.expire_file(project, found.ends());
+                let _ = self.inputs.send(Input::PauseEnded(project.to_string()));
+            }
+            // Resumed at the last moment: the scan records that.
+            None => {
+                let _ = self.inputs.send(Input::RequestsDue);
+            }
+        }
+    }
+
+    /// Removes the ended pause file and records its expiry with its own end. Nothing is recorded
+    /// when the file was already gone.
+    fn expire_file(&mut self, project: &str, ends: SystemTime) {
+        self.pauses.remove(project);
+        match pauses::remove(&self.state_root, project) {
+            Ok(true) => {
+                self.pause_stuck.remove(project);
+                self.emit(&events::Event::PauseExpired {
+                    project: project.to_string(),
+                    ends: rfc3339(ends).unwrap_or_default(),
+                });
+            }
+            Ok(false) => {}
+            Err(e) => {
+                if self.pause_stuck.insert(project.to_string()) {
+                    eprintln!("katabatic: cannot remove the ended pause of {project}: {e}");
+                }
+            }
+        }
     }
 
     /// Passes each Request in the Requests directory to the core. Not while stopping or waiting
@@ -2429,8 +2601,7 @@ impl Edge {
                         live.stop.abort();
                     }
                 }
-                // The edge does not read or write pause files yet.
-                Action::PauseExpired { .. } => {}
+                Action::PauseExpired { project } => self.pause_expired(&project),
             }
         }
     }
