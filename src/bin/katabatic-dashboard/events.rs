@@ -14,13 +14,11 @@ use crate::history::{self, day_number, heading};
 use crate::ledger::{self, palette_slot};
 use crate::pages::{compact_duration, escape};
 use crate::query::{Offset, Query, local};
-use crate::read_model::ReadModel;
+use crate::read_model::{ReadModel, Unavailable};
 
-/// How many of the most recent rows the page shows.
-const LIMIT: usize = 200;
-
-/// One feed row: the stored `line`, filed under its UTC `day`.
+/// One feed row: the stored `line` with its `id`, filed under its UTC `day`.
 pub(crate) struct Entry {
+    id: String,
     day: String,
     line: String,
 }
@@ -34,21 +32,30 @@ pub(crate) struct Recent {
     /// A non-blank line was read, kept or not: tells a root with no events from one whose events
     /// the filter hides.
     read_any: bool,
+    /// Rows to keep before the page is full.
+    limit: usize,
 }
 
 impl Recent {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(limit: usize) -> Self {
         Recent {
             entries: Vec::new(),
             projects: BTreeSet::new(),
             kinds: BTreeSet::new(),
             read_any: false,
+            limit,
         }
     }
 
     /// Takes the next older stored row, filed under its UTC `day`: it counts toward the
     /// Projects and kinds read, and is kept if `filter` keeps it. True once the page is full.
-    pub(crate) fn take(&mut self, filter: Filter<'_>, day: String, line: String) -> bool {
+    pub(crate) fn take(
+        &mut self,
+        filter: Filter<'_>,
+        id: String,
+        day: String,
+        line: String,
+    ) -> bool {
         self.read_any = true;
         let kept = match read_line(&line) {
             Reading::Event(fields) => {
@@ -62,9 +69,9 @@ impl Recent {
             Reading::Raw(_) => filter.keeps(None),
         };
         if kept {
-            self.entries.push(Entry { day, line });
+            self.entries.push(Entry { id, day, line });
         }
-        self.entries.len() >= LIMIT
+        self.entries.len() >= self.limit
     }
 }
 
@@ -670,7 +677,10 @@ fn event_row(fields: &Fields, offset: Option<Offset>, query: &Query) -> String {
             let shown = match kind {
                 Some(kind) => format!(
                     "<a href=\"{}\">{}</a>",
-                    escape(&format!("/events{}", query.with("kind", Some(kind)))),
+                    escape(&format!(
+                        "/events{}",
+                        query.without("before").with("kind", Some(kind))
+                    )),
                     escape(kind)
                 ),
                 None => escape(&plain(value)),
@@ -759,7 +769,8 @@ fn line_html(line: &str, offset: Option<Offset>, query: &Query, today: u64) -> R
 /// clears it, and the routine toggle.
 fn filters(filter: &Filter<'_>, query: &Query, projects: &BTreeSet<String>) -> String {
     let link = |label: &str, name: &str, value: Option<&str>, active: bool| {
-        let href = format!("/events{}", query.with(name, value));
+        // A changed filter starts the feed over from its newest row.
+        let href = format!("/events{}", query.without("before").with(name, value));
         let current = if active { " aria-current=\"true\"" } else { "" };
         format!(
             "<a href=\"{}\"{current}>{}</a>",
@@ -795,6 +806,35 @@ fn filters(filter: &Filter<'_>, query: &Query, projects: &BTreeSet<String>) -> S
     )
 }
 
+/// `asked` without a Project or kind no Project or event has, which is ignored as if absent. The
+/// rows `found` are only a page of the table, so a value they lack is looked up in all of it.
+fn known_filter<'a>(
+    model: &ReadModel,
+    asked: Filter<'a>,
+    found: &Recent,
+    status_projects: &[String],
+) -> Result<Filter<'a>, Unavailable> {
+    let project = match asked.project {
+        Some(name)
+            if status_projects.iter().any(|known| known == name)
+                || found.projects.contains(name)
+                || model.has_project(name)? =>
+        {
+            Some(name)
+        }
+        _ => None,
+    };
+    let kind = match asked.kind {
+        Some(kind) if found.kinds.contains(kind) || model.has_kind(kind)? => Some(kind),
+        _ => None,
+    };
+    Ok(Filter {
+        project,
+        kind,
+        ..asked
+    })
+}
+
 /// `status_projects` are the names the status file lists; the feed adds those of its rows.
 pub fn render(
     model: &ReadModel,
@@ -804,20 +844,24 @@ pub fn render(
     status_projects: &[String],
 ) -> String {
     let asked = Filter::from_query(query);
-    let mut found = match model.recent(asked) {
+    let size = query.page_size();
+    let before = match query.before() {
+        Some(id) => match model.has_event(id) {
+            Ok(known) => known.then_some(id),
+            Err(unavailable) => return unavailable.explanation(),
+        },
+        None => None,
+    };
+    let mut found = match model.recent(asked, before, size) {
         Ok(found) => found,
         Err(unavailable) => return unavailable.explanation(),
     };
-    // A value no Project or event has is ignored, as if absent.
-    let filter = Filter {
-        project: asked.project.filter(|name| {
-            status_projects.iter().any(|known| known == name) || found.projects.contains(*name)
-        }),
-        kind: asked.kind.filter(|kind| found.kinds.contains(*kind)),
-        ..asked
+    let filter = match known_filter(model, asked, &found, status_projects) {
+        Ok(filter) => filter,
+        Err(unavailable) => return unavailable.explanation(),
     };
     if filter != asked {
-        found = match model.recent(filter) {
+        found = match model.recent(filter, before, size) {
             Ok(found) => found,
             Err(unavailable) => return unavailable.explanation(),
         };
@@ -831,13 +875,28 @@ pub fn render(
     };
     let query = linked.as_ref().unwrap_or(query);
     let Recent {
-        entries,
+        mut entries,
         projects: seen,
         read_any,
         ..
     } = found;
+    // `recent` reads one row past the page: its presence is what makes an Older link.
+    let has_older = entries.len() > size;
+    entries.truncate(size);
+    let older = entries
+        .last()
+        .filter(|_| has_older)
+        .map(|entry| entry.id.clone());
     let projects: BTreeSet<String> = status_projects.iter().cloned().chain(seen).collect();
     if entries.is_empty() {
+        if before.is_some() {
+            let newest = format!("/events{}", query.with("before", None));
+            return format!(
+                "{}<p>No older events. <a href=\"{}\">Newest</a></p>",
+                filters(&filter, query, &projects),
+                escape(&newest)
+            );
+        }
         if !read_any && filter.project.is_none() && filter.kind.is_none() {
             return "<p>No events yet in this State root.</p>".into();
         }
@@ -853,7 +912,7 @@ pub fn render(
     // neighbour's group, so placing it needs the rows after it: collect them all first.
     let rows: Vec<(String, Row)> = entries
         .into_iter()
-        .map(|Entry { day, line }| (day, line_html(&line, offset, query, today)))
+        .map(|Entry { day, line, .. }| (day, line_html(&line, offset, query, today)))
         .collect();
     let mut placed: Vec<(Group, String)> = Vec::with_capacity(rows.len());
     for (at, (stored_date, row)) in rows.iter().enumerate() {
@@ -906,7 +965,15 @@ pub fn render(
             Row::Event { html, .. } | Row::Raw(html) => html,
         });
     }
-    out.push_str("</ul>\n</section>");
+    out.push_str("</ul>\n");
+    // Inside the section the refresh script swaps, so the link follows the rows it was made for.
+    if let Some(id) = older {
+        out.push_str(&format!(
+            "<p><a href=\"/events{}\">Older</a></p>\n",
+            escape(&query.with("before", Some(&id)))
+        ));
+    }
+    out.push_str("</section>");
     out
 }
 
@@ -961,6 +1028,7 @@ pub(crate) fn unix_seconds(at: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::PAGE_SIZE;
     use std::path::Path;
 
     fn fields(json: &str) -> Fields {
@@ -1424,13 +1492,13 @@ mod tests {
 
     #[test]
     fn the_cap_counts_only_the_rows_the_filter_kept() {
-        let routine: Vec<String> = (0..LIMIT + 50)
+        let routine: Vec<String> = (0..PAGE_SIZE + 50)
             .map(|_| {
                 r#"{"schema":1,"at":"2026-01-03T10:00:00Z","event":"box-started"}"#.to_string()
             })
             .collect();
         let routine: Vec<&str> = routine.iter().map(String::as_str).collect();
-        let older: Vec<String> = (0..LIMIT + 50)
+        let older: Vec<String> = (0..PAGE_SIZE + 50)
             .map(|n| {
                 format!(r#"{{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a","project":"p","child":{n}}}"#)
             })
@@ -1444,9 +1512,12 @@ mod tests {
         let page = render_files(&root, now, None, &Query::parse(""), &[]);
         let _ = fs::remove_dir_all(&root);
 
-        assert_eq!(shown_events(&page).len(), LIMIT, "{page}");
+        assert_eq!(shown_events(&page).len(), PAGE_SIZE, "{page}");
         assert!(shown_events(&page).iter().all(|event| event == "a"));
-        assert!(page.contains("Child 249"), "the newest kept row leads");
+        assert!(
+            page.contains(&format!("Child {}", PAGE_SIZE + 49)),
+            "the newest kept row leads"
+        );
     }
 
     #[test]

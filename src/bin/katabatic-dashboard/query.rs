@@ -120,6 +120,42 @@ impl<'a> Query<'a> {
     pub fn get(&self, name: &str) -> Option<&'a str> {
         self.values(name).next()
     }
+
+    /// How many rows a list page shows: the `size` asked, held to `MAX_PAGE_SIZE`; a malformed,
+    /// zero or absent one is `PAGE_SIZE`.
+    pub fn page_size(&self) -> usize {
+        match self.get("size") {
+            Some(size) if !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()) => {
+                // Digits that overflow are still a number above the cap.
+                match size.parse::<usize>().unwrap_or(usize::MAX) {
+                    0 => PAGE_SIZE,
+                    asked => asked.min(MAX_PAGE_SIZE),
+                }
+            }
+            _ => PAGE_SIZE,
+        }
+    }
+
+    /// The `before` cursor if it has the shape of an identity, an event's or a Child's (a canonical
+    /// lower-case UUIDv7). That a row of that name exists is for the read model to say.
+    pub fn before(&self) -> Option<&'a str> {
+        self.get("before").filter(|id| is_identity(id))
+    }
+}
+
+/// How many rows a list page shows when the query does not say.
+pub const PAGE_SIZE: usize = 100;
+/// The most rows a list page shows, whatever the query asks.
+pub const MAX_PAGE_SIZE: usize = 1000;
+
+fn is_identity(id: &str) -> bool {
+    let shape = b"hhhhhhhh-hhhh-7hhh-Hhhh-hhhhhhhhhhhh";
+    id.len() == shape.len()
+        && id.bytes().zip(shape).all(|(byte, want)| match want {
+            b'h' => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+            b'H' => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+            _ => byte == *want,
+        })
 }
 
 /// A colour scheme pinned in the query; anything but exactly `light` or `dark` follows the system.

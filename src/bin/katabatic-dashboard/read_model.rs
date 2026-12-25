@@ -120,7 +120,7 @@ fn percent_encode(text: &str) -> String {
     out
 }
 
-/// How many Children History shows. Distinct from the Events page's `LIMIT`, which counts lines.
+/// How many Children History shows. Distinct from the Events page's size, which counts lines.
 const HISTORY_LIMIT: usize = 200;
 
 /// The first `leftover-child-gone` or `leftover-child-ended` of the Child `c`, if any.
@@ -362,23 +362,62 @@ fn unreadable(error: rusqlite::Error) -> Unavailable {
 }
 
 impl ReadModel {
-    /// The feed `filter` keeps, newest first, read lazily so the scan stops once the page is full.
-    pub(crate) fn recent(&self, filter: Filter<'_>) -> Result<Recent, Unavailable> {
+    /// The feed `filter` keeps from the rows older than `before` (all of them, for none), newest
+    /// first, read lazily so the scan stops once `size` rows and one more are kept: the extra row
+    /// says an older page exists.
+    pub(crate) fn recent(
+        &self,
+        filter: Filter<'_>,
+        before: Option<&str>,
+        size: usize,
+    ) -> Result<Recent, Unavailable> {
         let unreadable = |e: rusqlite::Error| Unavailable::Unreadable(e.to_string());
+        // A separate statement, not `?1 IS NULL OR id < ?1`: that form does not seek the key.
         let mut statement = self
             .db
-            .prepare("SELECT substr(at, 1, 10), event FROM events_v1 ORDER BY id DESC")
+            .prepare(if before.is_some() {
+                "SELECT id, substr(at, 1, 10), event FROM events_v1
+                 WHERE id < ?1 ORDER BY id DESC"
+            } else {
+                "SELECT id, substr(at, 1, 10), event FROM events_v1 ORDER BY id DESC"
+            })
             .map_err(unreadable)?;
-        let mut rows = statement.query([]).map_err(unreadable)?;
-        let mut recent = Recent::new();
+        let mut rows = statement
+            .query(rusqlite::params_from_iter(before))
+            .map_err(unreadable)?;
+        let mut recent = Recent::new(size + 1);
         while let Some(row) = rows.next().map_err(unreadable)? {
-            let day = row.get(0).map_err(unreadable)?;
-            let line = row.get(1).map_err(unreadable)?;
-            if recent.take(filter, day, line) {
+            let id = row.get(0).map_err(unreadable)?;
+            let day = row.get(1).map_err(unreadable)?;
+            let line = row.get(2).map_err(unreadable)?;
+            if recent.take(filter, id, day, line) {
                 break;
             }
         }
         Ok(recent)
+    }
+
+    /// Whether an event row has the identity `id`.
+    pub(crate) fn has_event(&self, id: &str) -> Result<bool, Unavailable> {
+        self.any_event("SELECT 1 FROM events_v1 WHERE id = ?1", id)
+    }
+
+    /// Whether any event row names the Project `name`: the whole table, not just a page of it.
+    pub(crate) fn has_project(&self, name: &str) -> Result<bool, Unavailable> {
+        self.any_event("SELECT 1 FROM events_v1 WHERE project = ?1 LIMIT 1", name)
+    }
+
+    /// Whether any event row has the kind `kind`: the whole table, not just a page of it.
+    pub(crate) fn has_kind(&self, kind: &str) -> Result<bool, Unavailable> {
+        self.any_event("SELECT 1 FROM events_v1 WHERE kind = ?1 LIMIT 1", kind)
+    }
+
+    fn any_event(&self, sql: &str, value: &str) -> Result<bool, Unavailable> {
+        self.db
+            .query_row(sql, [value], |_| Ok(()))
+            .optional()
+            .map(|row| row.is_some())
+            .map_err(unreadable)
     }
 
     /// The Child whose identity is `id`; none when `id` names no row, or a row that never started.
