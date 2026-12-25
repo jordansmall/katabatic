@@ -2393,12 +2393,13 @@ program skips a leading `--description <path>` before these three forms.
 | `replacement-cancelled` | `running`, `applied` | after `began-waiting-to-replace-itself`, the replacement is off: the link names the running build again, and Children start again; or a stop request came, and `stopping` follows. `applied` is the build the program had been waiting for |
 | `replacement-failed` | `running`, `applied`, `why` | the program of the build the link names could not be started: the program carries on as itself and Children start again. Written once; it tries again only when the link next moves, never on an interval. `why` is the error |
 | `replaced` | `old`, `new`, `children` | a program started with a Handoff: build `old` replaced itself with `new`, in the same process. `children` is how many Children the new program took up |
+| `events-lost` | `count`, `from`, `to` | the first successful database write after the queue dropped its oldest entries during an outage; `count` is how many events were dropped, `from` and `to` the `at` of the first and last of them, so the history lacks exactly that span |
 
-- `?` marks an optional field. `slot` and `child` are numbers; `issue` is the
-  issue's id as text. A Child Katabatic starts always has a `childId`: when
-  none can be minted for it, it is not started. It is absent only on a Child
-  taken up from an earlier build's record that had no identity, when none
-  could be minted for it.
+- `?` marks an optional field. `slot`, `child`, `children` and `count` are
+  numbers; `issue` is the issue's id as text. A Child Katabatic starts always
+  has a `childId`: when none can be minted for it, it is not started. It is
+  absent only on a Child taken up from an earlier build's record that had no
+  identity, when none could be minted for it.
 - On `child-ended`, `issue` is present only when the Child claimed one and
   `reason` only when it exited with a code and made no claim (`nothing-to-do`,
   `nothing-claimed`, `none-dispatchable`, `box-absent`, `config-invalid`,

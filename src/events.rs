@@ -148,6 +148,7 @@ pub const KINDS: &[&str] = &[
     "replacement-cancelled",
     "replacement-failed",
     "replaced",
+    "events-lost",
 ];
 
 /// One thing the program reports. Value words (`kind`, `why`, `exit`, `reason`, `outcome`, ...)
@@ -513,6 +514,16 @@ pub enum Event {
         new: String,
         /// How many Children crossed the replacement.
         children: u64,
+    },
+    /// The database queue dropped its oldest entries during an outage, so the history lacks them;
+    /// this records the missing span.
+    EventsLost {
+        /// How many events were dropped.
+        count: u64,
+        /// RFC 3339: the `at` of the first event dropped.
+        from: String,
+        /// RFC 3339: the `at` of the last event dropped.
+        to: String,
     },
 }
 
