@@ -183,6 +183,7 @@ impl Driver {
                     })
                 }
             }
+            Action::PauseExpired { .. } => Vec::new(),
             Action::Sweep { project } => self.core.handle(Event::Swept { project, at }),
             Action::AbortChild { .. } => Vec::new(),
             Action::CheckRuntime { project } => self.core.handle(Event::RuntimeChecked {
@@ -522,7 +523,10 @@ impl Edge {
                         self.holder = None;
                     }
                 }
-                Action::WriteEvent(_) | Action::Sweep { .. } | Action::AbortChild { .. } => {}
+                Action::WriteEvent(_)
+                | Action::Sweep { .. }
+                | Action::AbortChild { .. }
+                | Action::PauseExpired { .. } => {}
                 Action::CheckRuntime { project } => {
                     let passed = self.core.handle(Event::RuntimeChecked {
                         project,
