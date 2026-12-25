@@ -270,6 +270,42 @@ fn projects_sql() -> String {
     )
 }
 
+/// Running Children of a Project and number in a Slot, newest first.
+fn running_sql() -> String {
+    let columns = reconciled_columns();
+    format!(
+        "SELECT {columns} FROM children_v1 c
+         WHERE c.project = ?1 AND c.number = ?2 AND c.slot = ?3 AND c.state = 'running'
+         ORDER BY c.id DESC"
+    )
+}
+
+/// The Children of a Project and number that read as running, newest first: a running row, or
+/// one closed only by a leftover ask to stop, which `reconciled_columns` reads as running again.
+///
+/// The running rows are found by state and Project, whose rows are the few running ones, with
+/// the number tested after (`+ 0` keeps the planner off `children_project_number`, whose rows
+/// are every run's Child of that number). A closed one has no index but that, and is read per
+/// row of it: cheap columns first, the events only for a row `ended_by` leaves.
+fn leftovers_sql() -> String {
+    let columns = reconciled_columns();
+    format!(
+        "SELECT * FROM (
+             SELECT {columns} FROM children_v1 c
+             WHERE c.state = 'running' AND c.project = ?1 AND c.number + 0 = ?2
+             UNION ALL
+             SELECT {columns} FROM children_v1 c
+             WHERE c.project = ?1 AND c.number = ?2 AND c.state = 'ended' AND c.ended_by = 'leftover'
+               AND {GONE_AT} IS NULL AND {ASKED}
+         ) ORDER BY 1 DESC"
+    )
+}
+
+/// The `phase` of a Child's newest `box-started`, if it carried one.
+const PHASE_SQL: &str = "SELECT json_extract(event, '$.phase') FROM events_v1
+                         WHERE child_id = ?1 AND kind = 'box-started'
+                         ORDER BY at DESC, id DESC LIMIT 1";
+
 const CHILD_LOG_SQL: &str = "SELECT max(at) FROM events_v1
                              WHERE child_id = ?1 AND json_extract(event, '$.childLog') = ?2";
 
@@ -395,27 +431,96 @@ impl ReadModel {
         })
     }
 
-    /// The identity of the running Child of `project` that is `number`, in `slot`: the newest
-    /// such row. The start is not matched, since the status file's can differ from the row's.
+    /// The running Child of `project` that is `number`, in `slot`: the newest such row. The start
+    /// is not matched, since the status file's can differ from the row's.
     pub(crate) fn running(
         &self,
         project: &str,
         number: u64,
         slot: u64,
-    ) -> Result<Option<String>, Unavailable> {
+    ) -> Result<Option<Child>, Unavailable> {
         let (Ok(number), Ok(slot)) = (i64::try_from(number), i64::try_from(slot)) else {
             return Ok(None);
         };
-        self.db
+        let child = self
+            .db
             .query_row(
-                "SELECT id FROM children_v1
-                 WHERE project = ?1 AND number = ?2 AND slot = ?3 AND state = 'running'
-                 ORDER BY id DESC LIMIT 1",
+                &format!("{} LIMIT 1", running_sql()),
                 rusqlite::params![project, number, slot],
-                |row| row.get(0),
+                child_of,
             )
             .optional()
-            .map_err(unreadable)
+            .map_err(unreadable)?;
+        child.map(|child| self.for_card(child)).transpose()
+    }
+
+    /// The newest Child of `project` that is `number` and reads as running but is none of `taken`
+    /// (the identities of the live ones): what a status leftover is. Not matched by Slot, which a
+    /// restart may have moved it from. Rows are read only as far as the first one not taken.
+    pub(crate) fn leftover(
+        &self,
+        project: &str,
+        number: u64,
+        taken: &[&str],
+    ) -> Result<Option<Child>, Unavailable> {
+        let Ok(number) = i64::try_from(number) else {
+            return Ok(None);
+        };
+        let mut statement = self.db.prepare(&leftovers_sql()).map_err(unreadable)?;
+        let mut rows = statement
+            .query(rusqlite::params![project, number])
+            .map_err(unreadable)?;
+        while let Some(row) = rows.next().map_err(unreadable)? {
+            let child = child_of(row).map_err(unreadable)?;
+            if !child.id.as_deref().is_some_and(|id| taken.contains(&id)) {
+                return self.for_card(child).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    /// `child` with what only a Running card shows: its phase, and the time of its Child log.
+    fn for_card(&self, mut child: Child) -> Result<Child, Unavailable> {
+        child.child_log_at = self.child_log_at(&child)?;
+        child.phase = match &child.id {
+            Some(id) => self
+                .db
+                .query_row(PHASE_SQL, [id], |row| row.get::<_, Option<String>>(0))
+                .optional()
+                .map_err(unreadable)?
+                .flatten(),
+            None => None,
+        };
+        Ok(child)
+    }
+
+    /// Every log path the database names: each Child's Child log and Pass logs, and the log
+    /// fields of each event (a Child log, Pass logs, or an `output` such as a Box build's).
+    /// Only text is taken; the paths are as stored, never normalised.
+    pub(crate) fn named_logs(&self) -> Result<Vec<String>, Unavailable> {
+        let unreadable = |e: rusqlite::Error| Unavailable::Unreadable(e.to_string());
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT child_log FROM children_v1 WHERE typeof(child_log) = 'text'
+                 UNION SELECT value FROM children_v1, json_each(children_v1.pass_logs)
+                       WHERE json_valid(children_v1.pass_logs) AND type = 'text'
+                 UNION SELECT json_extract(event, '$.childLog') FROM events_v1 WHERE json_valid(event)
+                 UNION SELECT json_extract(event, '$.passLog') FROM events_v1 WHERE json_valid(event)
+                 UNION SELECT json_extract(event, '$.output') FROM events_v1 WHERE json_valid(event)
+                 UNION SELECT value FROM events_v1, json_each(events_v1.event, '$.passLogs')
+                       WHERE json_valid(events_v1.event) AND type = 'text'",
+            )
+            .map_err(unreadable)?;
+        statement
+            .query_map([], |row| row.get::<_, rusqlite::types::Value>(0))
+            .map_err(unreadable)?
+            .filter_map(|value| match value {
+                Ok(rusqlite::types::Value::Text(text)) => Some(Ok(text)),
+                Ok(_) => None,
+                Err(e) => Some(Err(unreadable(e))),
+            })
+            .collect()
     }
 }
 
@@ -480,12 +585,25 @@ mod tests {
     #[test]
     fn a_request_reads_by_index_whatever_the_length_of_the_history() {
         let model = model_of("plan", &[]);
+        // A running row is found among the running ones, not among every run's Child of its number.
+        for sql in [running_sql(), leftovers_sql()] {
+            let lines = plan(&model, &sql, if sql == running_sql() { 3 } else { 2 });
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains("children_state_project")),
+                "{lines:#?}"
+            );
+        }
         for (sql, parameters) in [
             (child_sql(), 1),
             (history_sql(), 0),
             (history_leftovers_sql(), 0),
             (projects_sql(), 0),
             (CHILD_LOG_SQL.to_string(), 2),
+            (running_sql(), 3),
+            (leftovers_sql(), 2),
+            (PHASE_SQL.to_string(), 1),
         ] {
             let lines = plan(&model, &sql, parameters);
             // The one scan is the walk of the few rows a leftover event closed, by
@@ -702,32 +820,63 @@ mod tests {
         assert!(!asked.ended && asked.ended_at.is_none());
     }
 
-    /// Every log path the database names: each Child's Child log and Pass logs, and the log
-    /// fields of each event (a Child log, Pass logs, or an `output` such as a Box build's).
-    /// Only text is taken; the paths are as stored, never normalised.
-    pub(crate) fn named_logs(&self) -> Result<Vec<String>, Unavailable> {
-        let unreadable = |e: rusqlite::Error| Unavailable::Unreadable(e.to_string());
-        let mut statement = self
-            .db
-            .prepare(
-                "SELECT child_log FROM children_v1 WHERE typeof(child_log) = 'text'
-                 UNION SELECT value FROM children_v1, json_each(children_v1.pass_logs)
-                       WHERE json_valid(children_v1.pass_logs) AND type = 'text'
-                 UNION SELECT json_extract(event, '$.childLog') FROM events_v1 WHERE json_valid(event)
-                 UNION SELECT json_extract(event, '$.passLog') FROM events_v1 WHERE json_valid(event)
-                 UNION SELECT json_extract(event, '$.output') FROM events_v1 WHERE json_valid(event)
-                 UNION SELECT value FROM events_v1, json_each(events_v1.event, '$.passLogs')
-                       WHERE json_valid(events_v1.event) AND type = 'text'",
-            )
-            .map_err(unreadable)?;
-        statement
-            .query_map([], |row| row.get::<_, rusqlite::types::Value>(0))
-            .map_err(unreadable)?
-            .filter_map(|value| match value {
-                Ok(rusqlite::types::Value::Text(text)) => Some(Ok(text)),
-                Ok(_) => None,
-                Err(e) => Some(Err(unreadable(e))),
-            })
-            .collect()
+    fn box_started(at: &str, project: &str, n: u64, phase: &str) -> String {
+        format!(
+            r#"{{"at":"{at}","event":"box-started","project":"{project}","child":{n},"childId":"id-{project}-{n}"{phase}}}"#
+        )
+    }
+
+    #[test]
+    fn a_running_child_carries_its_newest_box_phase_and_none_when_that_carries_none() {
+        let model = model_of(
+            "phase",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                box_started("2026-06-01T10:01:00Z", "a", 1, r#","phase":"initial""#),
+                box_started("2026-06-01T10:02:00Z", "a", 1, r#","phase":"review""#),
+                started("2026-06-01T10:00:00Z", "b", 1),
+                box_started("2026-06-01T10:01:00Z", "b", 1, r#","phase":"initial""#),
+                box_started("2026-06-01T10:02:00Z", "b", 1, ""),
+                started("2026-06-01T10:00:00Z", "c", 1),
+            ],
+        );
+        let phase = |project| model.running(project, 1, 1).ok().unwrap().unwrap().phase;
+        assert_eq!(phase("a").as_deref(), Some("review"));
+        assert_eq!(phase("b"), None);
+        assert_eq!(phase("c"), None);
+        assert!(model.running("a", 1, 2).ok().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_leftover_is_the_newest_running_child_of_its_number_that_is_not_taken() {
+        let model = model_of(
+            "leftover-match",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                started("2026-06-01T10:00:00Z", "b", 1),
+                started("2026-06-01T10:00:00Z", "c", 1),
+                ended("2026-06-01T10:30:00Z", "c", 1, ""),
+                leftover(
+                    "2026-06-02T09:00:00Z",
+                    "leftover-child-asked-to-stop",
+                    "b",
+                    1,
+                ),
+                leftover("2026-06-02T09:00:00Z", "leftover-child-gone", "a", 1),
+            ],
+        );
+        let found = |project, taken: &[&str]| {
+            model
+                .leftover(project, 1, taken)
+                .ok()
+                .unwrap()
+                .map(|child| child.id.unwrap())
+        };
+        // Asked to stop reads as running; gone and ended do not.
+        assert_eq!(found("b", &[]).as_deref(), Some("id-b-1"));
+        assert_eq!(found("a", &[]), None);
+        assert_eq!(found("c", &[]), None);
+        assert_eq!(found("b", &["id-b-1"]), None);
+        assert!(!model.leftover("b", 1, &[]).ok().unwrap().unwrap().ended);
     }
 }
