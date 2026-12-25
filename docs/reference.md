@@ -1024,9 +1024,10 @@ Requests). The core answers it with `request-accepted` or
 `request-refused`, by the first of these that holds:
 
 - A Project the build does not declare is refused as `no-such-project`, a
-  disabled one as `disabled`, an asleep one as `asleep` (see Asleep Projects),
-  and one whose last probe was refused for the Issue Tracker's rate limit as
-  `rate-limited`, since a probe could only be refused again.
+  disabled one as `disabled`, a Paused one as `paused` (see Paused Projects),
+  an asleep one as `asleep` (see Asleep Projects), and one whose last probe was
+  refused for the Issue Tracker's rate limit as `rate-limited`, since a probe
+  could only be refused again.
 - Otherwise it is accepted. The Project's interval returns to the base and a
   probe starts at once, in place of the one that was due. A probe already
   running answers it: no second probe starts. The older timer still fires at
@@ -1047,9 +1048,9 @@ with `request-accepted` or `request-refused`, by the first of these that
 holds:
 
 - A Project the build does not declare is refused as `no-such-project`, a
-  disabled one as `disabled`, an asleep one as `asleep` (see Asleep Projects),
-  and one that is not Backing off as `not-backing-off`. A rate-limited probe
-  does not refuse it.
+  disabled one as `disabled`, a Paused one as `paused` (see Paused Projects),
+  an asleep one as `asleep` (see Asleep Projects), and one that is not Backing
+  off as `not-backing-off`. A rate-limited probe does not refuse it.
 - Otherwise it is accepted. The Backing-off wait ends now, and the core
   writes `trial-brought-forward` right after `request-accepted`. The Trial
   Child then starts by the ordinary rules: it takes a Slot and the starting
@@ -1617,6 +1618,64 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - The status shows `asleep` (see The status file), the human `status` adds an
   `asleep` word to the Project's row, and the Dashboard's State reads
   `enabled, asleep`. A disabled Project is never asleep.
+
+### Paused Projects
+
+- A Project is Paused while it has a pause file,
+  `<state root>/projects/<name>/pause.json`, whose end is still to come (see
+  The pause and resume commands). The core holds the end as `paused_until`, on
+  its own clock. A Paused Project is not Held and not asleep: nothing is
+  missing, the operator asked for the quiet.
+- Paused, it starts nothing of any kind (work, research, recover or Trial) and
+  is not probed. The timers for those that fire are ignored, and no probe is
+  set until the pause ends. Children already running carry on, and their exits
+  are counted as for any Child. Late-merge sweeps go on, and so do its Box
+  builds: the pause holds back Children only. Backing off is kept and carries
+  on: its failures and its wait are not changed. Other Projects are
+  unaffected.
+- A Request for a Paused Project is refused as `paused`, whatever its kind:
+  both check for work now and try again now. The refusal comes before the
+  asleep one.
+- A pause ends in one of three ways. The core sets a `Timer::PauseEnd(project)`
+  for its end; when it fires the core tells the program
+  (`Action::PauseExpired`), which removes the file, writes `pause-expired` with
+  the pause's own end and answers `Event::Resumed`. Until then the Project
+  stays Paused, so a pause made over the ending one in the meantime holds it
+  on to its new end. `katabatic resume` removes the file
+  at once, and the program, seeing it go, writes `resumed`. Pausing again
+  replaces the file, and with it the end: the program writes `paused` for the
+  new end, and the older timer, which the core cannot cancel, does nothing when
+  it fires. When a pause ends, by either way, the Project's first probe is
+  placed as after waking (see Asleep Projects), and the starts that the Demand
+  it already showed allows are acted on at once.
+- The program reads the pause files on the link watcher's tick, every
+  `appliedBuild.checkInterval`, so a pause or a resume is seen within that
+  long. It does not read them once a stop has begun or the running build has
+  begun waiting to replace itself. A pause found already ended when it is read
+  is removed and recorded as `pause-expired`.
+- A pause lasts. It is a file, so it survives a stop and a start, a Handoff to
+  a build that replaces the running one, and an Apply. At a start the program
+  reads each enabled Project's pause before the core exists and gives the core
+  those still in force. It writes no `paused` for them: a running Katabatic
+  wrote it when it first saw the pause, and a restart or a Handoff would
+  otherwise write it again. A pause made while Katabatic was down, or while it
+  was waiting to replace itself, never gets one, so a `resumed` or
+  `pause-expired` may have no `paused` before it. A pause that ended while
+  Katabatic was down is removed at the start and recorded as `pause-expired`
+  with its original end, so the end is earlier than the event's time.
+- An Apply that removes a Project from the configuration removes its pause at
+  the start of the build that takes effect, so a Project declared again later
+  does not come back Paused. A pause that cannot be removed is reported on
+  stderr, with the Project's name, and the start goes on. A disabled Project
+  keeps its pause file, which is neither read nor shown while it is disabled;
+  it applies again, if still in force, when the Project is enabled.
+- A pause file this build cannot read whole is honoured as far as it can be
+  read. One of a schema this build does not know, with an end time it can read,
+  holds the Project until that end and is then removed like any other. One
+  with no end time it can read is no pause, so an unreadable file never idles a
+  Project for good. The `paused` event and the status then carry the end only.
+- The status shows `pause` (see The status file), and the human `status` adds a
+  `Paused:` row to the Project.
 
 ### Lengthened waits
 
@@ -2474,11 +2533,11 @@ program skips a leading `--description <path>` before these three forms.
 | `sweep-recovered` | `project` | a sweep succeeded after a failure |
 | `late-merge-recorded` | `project`, `issue` | a sweep reported a late merge of `issue`; one for each issue, every time a sweep reports them, on a success or a failure |
 | `request-accepted` | `request`, `kind` (`check-now`, `try-again`, `abort`), `target`, `origin` (`{"via": "cli", "user": <the Unix user>}`) | a Request was taken up: for `check-now` its probe is, or is now, under way (see A check now), for `try-again` the Trial Child may start now, or is already running (see A try again), and for `abort` its Child is being aborted (see An abort); `request` is the Request's id, not the line's `id`, and `target` is the Project's name or, for an abort, the Child's identity |
-| `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `rate-limited` for `check-now` only, `not-backing-off` for `try-again` only, `no-such-child` for `abort` only, `stale`, `unreadable`) | a Request was turned away; the other fields are as for `request-accepted`, except that for `unreadable` the file could not be read as a Request, so `request` is the file's name without `.json` and there is no `kind`, `target` or `origin` (see Requests). The reasons are a closed list that later tickets extend |
+| `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `paused`, `rate-limited` for `check-now` only, `not-backing-off` for `try-again` only, `no-such-child` for `abort` only, `stale`, `unreadable`) | a Request was turned away; the other fields are as for `request-accepted`, except that for `unreadable` the file could not be read as a Request, so `request` is the file's name without `.json` and there is no `kind`, `target` or `origin` (see Requests). The reasons are a closed list that later tickets extend |
 | `trial-brought-forward` | `project`, `request` | a `try-again` Request ended a Project's Backing-off wait early; written right after that Request's `request-accepted`, and not for a Request accepted with a Trial Child already running or the wait already ended. It tells a Trial Child started by hand from one started by the wait |
-| `paused` | `project`, `made`? (RFC 3339), `origin`?, `ends` (RFC 3339) | Katabatic first saw the Project's pause file, or saw its end replaced (pausing again writes another with the new end); `made` and `origin` are as in the file, and absent when the file could be read only for its end |
-| `resumed` | `project` | the Project's pause file went away before its end; Katabatic only sees the file go, so the event does not say who resumed |
-| `pause-expired` | `project`, `ends` (RFC 3339) | a pause reached its end; `ends` is the pause's own end, so for a pause found already ended when Katabatic started it is earlier than the event's time |
+| `paused` | `project`, `made`? (RFC 3339), `origin`?, `ends` (RFC 3339) | a running Katabatic first saw the Project's pause file, or saw its end replaced (pausing again writes another with the new end); `made` and `origin` are as in the file, and absent when the file could be read only for its end. None is written at a start for a pause already in force (see Paused Projects) |
+| `resumed` | `project` | the Project's pause file went away before its end (see The pause and resume commands); Katabatic only sees the file go, so the event does not say who resumed |
+| `pause-expired` | `project`, `ends` (RFC 3339) | a pause reached its end and Katabatic removed its file; `ends` is the pause's own end, so for a pause found already ended when Katabatic started it is earlier than the event's time |
 | `stopping` | none | the first request to stop |
 | `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
 | `replacement-cancelled` | `running`, `applied` | after `began-waiting-to-replace-itself`, the replacement is off: the link names the running build again, and Children start again; or a stop request came, and `stopping` follows. `applied` is the build the program had been waiting for |
@@ -2769,10 +2828,10 @@ made absolute when the program starts, as for the Events database.
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`, `waiting` (`null`, or `{reset}` while the Child waits out a limit, `reset` being the time it reported, as reported and unchecked, or `null` when it reported none); sorted by `child` |
 | `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
-| `projects[]` | `name`, `enabled`, `tracker`, `asleep`, `awakeWindow`, `weight`, `cap`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
+| `projects[]` | `name`, `enabled`, `tracker`, `asleep`, `awakeWindow`, `weight`, `cap`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `pause`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
-  `enabled: false`, `tracker: null`, `asleep: false`, `awakeWindow: null`, `weight: null`, `cap: null`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `lastSweep: null`, `backingOff: null`, `running: 0`,
+  `enabled: false`, `tracker: null`, `asleep: false`, `awakeWindow: null`, `weight: null`, `cap: null`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `lastSweep: null`, `backingOff: null`, `pause: null`, `running: 0`,
   `demand: {}` and a `null` `pin` and `spindriftVersion`. A directory under
   `<state root>/projects/` that matches no Project is not listed.
 - `held` lists the Holds in the core's order, each in the shape of the `held`
@@ -2834,6 +2893,12 @@ made absolute when the program starts, as for the Events database.
   else `{failures, nextTrial}`: `failures` is the count of consecutive failed
   Children, and `nextTrial` is when the next Trial Child may start (RFC 3339
   UTC to the second), `null` while the Trial Child runs.
+- `pause` is `null` unless the Project is Paused (see Paused Projects), else
+  `{made, origin, ends}`: `made` and `ends` are RFC 3339 UTC to the second,
+  and `origin` is `{"via": "cli", "user": <the Unix user>}` as for a Request.
+  For a pause file the program could read only for its end, `made` and
+  `origin` are omitted. It is `null` for a disabled Project, whose pause is
+  not read.
 - `externalBlockers` lists the work issues the Project's latest reading holds
   on an External blocker, in the shape of the `external-blockers-changed`
   event's `issues`, `project?` rule included; `[]` before the first reading
@@ -3321,7 +3386,10 @@ it only asks who holds it.
   Project. A leftover's Slot row reads `Child 3 (leftover, issue 17, asked to
   stop)`, and each Child of an older build adds a row under its Project,
   `Older build: Child 3 in Slot 2, <build>`. A Project asleep has the word
-  `asleep` on its row beside `disabled`, `held` and the rest.
+  `asleep` on its row beside `disabled`, `held` and the rest. A Project that
+  is Paused has a `Paused:` row under it, `Paused: until <end>, made <time> by
+  <user> via cli`; `made`, `by` and `via` are left out when the status does
+  not carry them.
 - `--json` is a Published surface: one pretty-printed document,
   `{"schema": 1, "running": bool, "ageSeconds": int, "status": <document>}`.
   `schema` is this form's own integer marker, currently `1`, independent of
@@ -3382,7 +3450,7 @@ up to `requests.maxAge`.
 `katabatic abort <child> --state-root <dir>` asks the running Katabatic to
 abort one running Child. `<child>` is the Child's identity: its `child_id` in
 the Events database, also named on its `child-started` event. It makes a
-Request (see Requests, next), waits for the answer, and writes nothing else.
+Request (see Requests, below), waits for the answer, and writes nothing else.
 
 - It refuses and waits as `check-now` does: with no Katabatic running at
   `<dir>` it exits 1 at once and writes no Request, and it waits up to the
@@ -3397,10 +3465,49 @@ Request (see Requests, next), waits for the answer, and writes nothing else.
 - The Child is stopped as An abort describes, and its issue returns to
   Dispatchable, where it may be taken again; the abort Holds nothing.
 
+#### The pause and resume commands
+
+`katabatic pause <project> [<length>] --state-root <dir>` stops Katabatic
+starting anything for a Project, and probing it, until a time at most the
+longest pause away (see Paused Projects). `katabatic resume <project>
+--state-root <dir>` ends the pause at once. Neither is a Request: each writes
+or removes the Project's pause file directly, and works whether or not a
+Katabatic is running at `<dir>`. It needs only an Applied build to read the
+Projects and the longest pause from, and takes no State root lock.
+
+- `<length>` is a whole number with a unit, `s`, `m`, `h` or `d` (`90m`, `2h`,
+  `1d`), or a bare number of seconds. With none, the pause lasts the longest
+  pause, `pause.longest`, default 86400 seconds (24 hours). The end is that
+  long after the command's time, and is not moved by a restart.
+- It prints `Paused: <project> until <end>.` on stdout, the end in RFC 3339,
+  and exits 0. The pause file holds the time it was made, the end and who made
+  it (`{"via": "cli", "user": <the Unix user>}`). The format is internal and may
+  change; the command is the contract. The file is written whole and renamed
+  into place, so Katabatic sees all of a pause or none of it, and the Project's
+  state directory is made if the Project has not started yet.
+- A Project that is already Paused has its pause replaced, so pausing again is
+  how a pause is lengthened or shortened. A running Katabatic writes `paused`
+  for the new end.
+- `pause` prints `katabatic: <reason>` on stderr and exits 1, writing
+  nothing, when there is no Applied build to read, there is no Project of that
+  name, it is disabled, the length is not one of those forms or is zero, the
+  length is longer than the longest (`a pause of <n> seconds is longer than
+  the longest, <m> seconds`, and any pause already there is left as it was),
+  or the file cannot be written.
+- `resume` removes the file and prints `Resumed: <project> is no longer
+  Paused.`, and exits 0. A Project that was not Paused prints `<project> was
+  not Paused.` and exits 0 too. A running Katabatic writes `resumed` when it
+  sees the file go. `resume` prints `katabatic: <reason>` and exits 1 for no
+  Applied build, no Project of that name, a Project that is disabled, or a
+  file that cannot be removed.
+- Either command with no `<project>` or no `--state-root`, or `resume` with a
+  length, prints the usage on stderr and exits 2.
+
 #### Requests
 
 A Request is an operator's ask of the running Katabatic. The kinds are
-`check-now`, `try-again` and `abort`.
+`check-now`, `try-again` and `abort`. A pause is not one: nothing takes it up,
+and no `request-accepted` or `request-refused` answers it.
 
 - A Request is a small JSON file, `<state root>/requests/<id>.json`, holding
   `schema` (currently `1`), `id`, `kind`, `target` (the Project's name, or an
