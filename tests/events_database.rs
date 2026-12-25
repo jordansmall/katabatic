@@ -459,6 +459,86 @@ fn a_claimed_child_records_its_issue_record_and_when() {
     let _ = fs::remove_dir_all(&root);
 }
 
+fn adopted(child_id: &str) -> Event {
+    Event::ChildAdopted {
+        project: "alpha".into(),
+        slot: 2,
+        child: 7,
+        child_id: child_id.into(),
+        kind: "work".into(),
+        child_log: "/log/7".into(),
+        pin: "abc123".into(),
+        spindrift_version: "1.2.3".into(),
+        configuration_revision: Some("rev9".into()),
+        model_account: Some("work-acct".into()),
+        issue: Some("#12".into()),
+        started_at: Some("2026-01-02T03:00:00Z".into()),
+    }
+}
+
+#[test]
+fn an_adopted_child_is_a_running_adopted_row_that_its_end_closes() {
+    let root = scratch("child-adopted");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", after(60), &adopted("child-a"))
+        .unwrap();
+
+    let text = |column| child::<Option<String>>(&root, "child-a", column);
+    assert_eq!(child::<i64>(&root, "child-a", "number"), 7);
+    assert_eq!(child::<i64>(&root, "child-a", "slot"), 2);
+    assert_eq!(text("project").as_deref(), Some("alpha"));
+    assert_eq!(text("kind").as_deref(), Some("work"));
+    assert_eq!(text("pin").as_deref(), Some("abc123"));
+    assert_eq!(text("spindrift_version").as_deref(), Some("1.2.3"));
+    assert_eq!(text("configuration_revision").as_deref(), Some("rev9"));
+    assert_eq!(text("model_account").as_deref(), Some("work-acct"));
+    assert_eq!(text("child_log").as_deref(), Some("/log/7"));
+    assert_eq!(text("issue").as_deref(), Some("#12"));
+    assert_eq!(text("state").as_deref(), Some("running"));
+    assert_eq!(text("started_at").as_deref(), Some("2026-01-02T03:00:00Z"));
+    assert_eq!(child::<i64>(&root, "child-a", "adopted"), 1);
+
+    writer
+        .write_as("e2", after(300), &ended(Some("child-a")))
+        .unwrap();
+    assert_eq!(text("state").as_deref(), Some("ended"));
+    assert_eq!(text("ended_by").as_deref(), Some("katabatic"));
+    assert_eq!(child::<i64>(&root, "child-a", "adopted"), 1);
+    assert_eq!(text("pin").as_deref(), Some("abc123"));
+    assert_eq!(child::<Option<i64>>(&root, "child-a", "seconds"), Some(545));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_adopted_event_that_lacks_a_value_does_not_erase_one_an_earlier_event_filled() {
+    let root = scratch("child-adopted-keeps");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as(
+            "e1",
+            after(1),
+            &started_on(Some("child-a"), Some("work-acct")),
+        )
+        .unwrap();
+    let mut bare = adopted("child-a");
+    if let Event::ChildAdopted {
+        configuration_revision,
+        model_account,
+        ..
+    } = &mut bare
+    {
+        *configuration_revision = None;
+        *model_account = None;
+    }
+    writer.write_as("e2", after(2), &bare).unwrap();
+
+    let text = |column| child::<Option<String>>(&root, "child-a", column);
+    assert_eq!(text("configuration_revision").as_deref(), Some("rev9"));
+    assert_eq!(text("model_account").as_deref(), Some("work-acct"));
+    let _ = fs::remove_dir_all(&root);
+}
+
 fn ended(child_id: Option<&str>) -> Event {
     Event::ChildEnded {
         project: "alpha".into(),
@@ -1051,12 +1131,15 @@ fn replaying_every_kind_of_child_event_under_the_same_ids_leaves_the_rows_unchan
             // No row yet for this Child, so the event inserts one.
             ("e6", 92, pr_merged(Some("child-p"), "alpha", "#99")),
             ("e7", 93, pr_merged(None, "alpha", "#12")),
+            ("e8", 94, adopted("child-d")),
+            ("e9", 95, ended(Some("child-d"))),
         ];
         for (id, seconds, event) in &events {
             writer.write_as(id, after(*seconds), event).unwrap();
         }
     };
-    let rows = |root: &Path| ["child-a", "child-n", "child-p"].map(|id| whole_row(root, id));
+    let rows =
+        |root: &Path| ["child-a", "child-d", "child-n", "child-p"].map(|id| whole_row(root, id));
     let mut writer = Writer::new(&root, Stdout::default()).unwrap();
     play(&mut writer);
     let before = rows(&root);

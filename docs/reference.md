@@ -2346,6 +2346,7 @@ program skips a leading `--description <path>` before these three forms.
 | Event | Fields | When |
 | ----- | ------ | ---- |
 | `child-started` | `project`, `slot`, `child`, `childId`?, `kind` (`research`, `work`), `childLog`, `pin`, `spindriftVersion`, `configurationRevision`?, `modelAccount`? | a Child is started; `childLog` is the Child log and `pin` the Pin it runs; `modelAccount` is the name of its Model account, absent for the host's own |
+| `child-adopted` | `project`, `slot`, `child`, `childId`, `kind`, `childLog`, `pin`, `spindriftVersion`, `configurationRevision`?, `modelAccount`?, `issue`?, `startedAt` | a Child running across the upgrading Apply was recorded by a build that gave it no identity; the new build gives it one and takes it up; its `child-started` carried no `childId` and so made no row, so this carries what its record holds, with `startedAt` the time the Child started; a Child handed across with an identity needs no such event |
 | `child-not-started` | `project`, `slot`, `child`, `childId`?, `kind`, `why` (`held`, `launch-failed`), `error`? | a Child was not started: its Project was Held for credentials, or the launcher could not be run, when `error` is the io error |
 | `child-claimed` | `project`, `slot`, `child`, `childId`?, `issue`, `recordId`? | a Child claimed an issue |
 | `box-started` | `project`, `slot`, `child`, `childId`?, `issue`, `phase`?, `passLog`? | a Child started a Box of its claimed issue, the first one included; `passLog` is that Box's Pass log |
@@ -2522,8 +2523,8 @@ written until they are retired.
 
 - A Child's row is updated in the same transaction as the event that changes
   it, and an event whose `id` is already present changes no row. A started
-  event, a not-started event and a claim write their columns. A Box started
-  adds its Pass log to `pass_logs`. Waiting out a limit counts up
+  event, an adopted event, a not-started event and a claim write their
+  columns. A Box started adds its Pass log to `pass_logs`. Waiting out a limit counts up
   `limit_waits`. An ended event sets `ended_by` to `katabatic`. A
   `recover-outcome` sets `recover` on the latest ended row for its Project
   and issue. A `pr-merged` sets `pr_merged_at` on the named Child's row, or,
@@ -2531,8 +2532,9 @@ written until they are retired.
   that has a `pr_url`; the first time learned is kept. An event with no
   `childId` changes no row otherwise. A Child whose first event seen is not
   its start, such as one that ended with no start recorded, still gets a row,
-  from the fields of the events seen. Nothing sets `adopted` or `ended_by`
-  `leftover` yet.
+  from the fields of the events seen. An adopted event writes the row of a
+  Child taken up across the upgrade with no identity, with `adopted` 1. Nothing
+  sets `ended_by` `leftover` yet.
 
 - The tables beneath the views are internal and may change between versions.
   So is `PRAGMA user_version`, the mark Katabatic uses to bring an older

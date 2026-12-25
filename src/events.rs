@@ -110,6 +110,7 @@ fn date(time: SystemTime) -> Option<String> {
 /// Every `event` value an `Event` is written with, in the enum's order.
 pub const KINDS: &[&str] = &[
     "child-started",
+    "child-adopted",
     "leftover-child-gone",
     "leftover-child-asked-to-stop",
     "leftover-child-ended",
@@ -177,6 +178,29 @@ pub enum Event {
         /// The Child's Model account; left out for the host's own.
         #[serde(skip_serializing_if = "Option::is_none")]
         model_account: Option<String>,
+    },
+    /// A Child that crossed a Handoff from a build that gave it no identity was taken up and given
+    /// one; this carries what its record knows, so its `children_v1` row can be made.
+    ChildAdopted {
+        project: String,
+        slot: u32,
+        child: u64,
+        child_id: String,
+        /// `research`, `work` or `recover`.
+        kind: String,
+        child_log: String,
+        pin: String,
+        spindrift_version: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        configuration_revision: Option<String>,
+        /// The Child's Model account; left out for the host's own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model_account: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue: Option<String>,
+        /// When the Child started, which the line's own time is not.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        started_at: Option<String>,
     },
     /// A Child an earlier Katabatic left a record of had already gone when this one started.
     LeftoverChildGone {
