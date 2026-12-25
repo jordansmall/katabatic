@@ -35,4 +35,5 @@
 {"schema":1,"at":"2026-01-02T03:04:39Z","event":"waiting-out-a-limit","project":"demo","slot":1,"child":7,"issue":"152","reset":"2026-01-02T04:00:00Z"}
 {"schema":1,"at":"2026-01-02T03:04:40Z","event":"waiting-out-a-limit","project":"demo","slot":2,"child":9,"issue":"153"}
 {"schema":1,"at":"2026-01-02T03:04:41Z","event":"waiting-out-a-limit-ended","project":"demo","slot":1,"child":7,"issue":"152","reset":"2026-01-02T04:00:00Z"}
-{"schema":1,"at":"2026-01-02T03:04:42Z","event":"stopping"}
+{"schema":1,"at":"2026-01-02T03:04:42Z","event":"box-built","project":"demo","result":"failed","output":"/var/lib/katabatic/projects/demo/box/build-1.log","seconds":42}
+{"schema":1,"at":"2026-01-02T03:04:43Z","event":"stopping"}
