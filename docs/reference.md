@@ -1731,6 +1731,7 @@ katabatic.lib.mkConfiguration {
 | `timeZone`               | The one time zone, as an IANA name such as `Europe/London`, in which every Awake window is read. Optional, default `null`, and shaped like an IANA name: letters, digits, `_`, `+` and `-`, with components separated by `/`, so a path such as `../x` fails naming `timeZone`. Required once `awakeWindow` is declared on the host or on an enabled Project; the name is not checked against the time zone database when the Configuration is evaluated, but the build puts the zone's TZif file from nixpkgs' `tzdata` in its description (`host.timeZoneFile`), so a name tzdata has no file for builds and is refused at the program's start and by `katabatic check` (see Running a build). |
 | `appliedBuild.checkInterval` | The interval at which the running Katabatic checks the Applied-build link (see The Applied build), in seconds. A positive integer, default 2. |
 | `appliedBuild.applyWait` | How long Apply waits for the running Katabatic to become the new build, in seconds. A positive integer, default 300 (5 minutes). |
+| `requests.maxAge`        | The staleness bound on a Request: how long the command waits for the answering event, in seconds. A positive integer, default 30. |
 | `child.abortWait`        | The bound on the wait for an aborting Child, in seconds. A positive integer, default 120 (2 minutes). |
 | `child.leftoverCheckInterval` | How often Katabatic checks whether a leftover Child (one a dead Katabatic left running past the abort wait) is gone, in seconds. A positive integer, default 5. |
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
@@ -1748,7 +1749,7 @@ katabatic.lib.mkConfiguration {
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
 `logRemoval`, `eventsRemoval`, `childrenRemoval`, `checkInterval`,
-`appliedBuild`, `child`, `runtimes.bwrap`, `runtimes.podman`,
+`appliedBuild`, `requests`, `child`, `runtimes.bwrap`, `runtimes.podman`,
 `runtimes.docker`, `runtimes.rancher`, `nixProgram`, `timeZone` and
 `extraVars` options are host-wide: they are set
 once at the top level, and a Project entry has no such option, except that it
@@ -2170,6 +2171,7 @@ the rest of its arguments.
 | `host.timeZoneFile`                  | the path of the TZif file for `timeZone` in nixpkgs' `tzdata`, `<tzdata>/share/zoneinfo/<timeZone>`; absent when `timeZone` is `null`. The file is not known to exist until `tzdata` is built, so the program reports a missing or unreadable one (see Running a build) |
 | `host.appliedBuild.checkInterval`    | the `appliedBuild.checkInterval` option, in whole seconds |
 | `host.appliedBuild.applyWait`        | the `appliedBuild.applyWait` option, in whole seconds |
+| `host.requests.maxAge`               | the `requests.maxAge` option, in whole seconds |
 | `host.child.*`                       | the `child` options, in whole seconds |
 | `host.gitConfig`                     | the store path of the git configuration the result's `gitconfig` links to |
 | `host.nixProgram`                    | the `nixProgram` option's entry, in a directory that holds `nix` only |

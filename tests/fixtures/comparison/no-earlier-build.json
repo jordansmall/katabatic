@@ -158,6 +158,11 @@
       "new": {}
     },
     {
+      "setting": "requests.maxAge",
+      "old": null,
+      "new": 30
+    },
+    {
       "setting": "runtime",
       "old": null,
       "new": "bwrap"

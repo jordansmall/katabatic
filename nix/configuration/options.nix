@@ -264,6 +264,8 @@ in
     appliedBuild.checkInterval = seconds 2 "The interval at which the running Katabatic checks the Applied-build link";
     appliedBuild.applyWait = seconds 300 "How long Apply waits for the running Katabatic to become the new build";
 
+    requests.maxAge = seconds 30 "The staleness bound on a Request: how long the command waits for the answering event";
+
     logRemoval =
       removal 60 "Child logs and the kept output of failed probes, sweeps and Box builds"
         "Age is judged from the file's modification time.";
