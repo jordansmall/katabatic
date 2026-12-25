@@ -1754,6 +1754,9 @@ fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts
 #[test]
 fn a_child_that_cannot_be_launched_is_reported_and_started_once_the_launcher_is_back() {
     let mut run = Build {
+        // One slot: with two, a probe after the first Child's claim may start a second before the
+        // count below is read.
+        pool: 1,
         work_demand: 1,
         gate_first_probe: true,
         // Failed starts are retried at once and each counts, so keep the Project from backing off
@@ -5187,7 +5190,7 @@ fn apply_with_no_child_holding_the_turn_exits_zero_once_the_status_names_the_new
         json!(next_named.to_str().unwrap())
     );
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 /// The real `katabatic apply`, left running, with its lines coming through `lines` as written.
@@ -5285,7 +5288,7 @@ fn apply_while_a_child_holds_the_starting_turn_says_it_waits_for_the_turn_then_e
         "{rest:?}"
     );
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5376,7 +5379,7 @@ fn apply_with_a_bound_shorter_than_a_held_turn_exits_nonzero_and_the_replacement
         s["katabatic"]["build"] == json!(next_named.to_str().unwrap())
     });
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
@@ -5786,7 +5789,7 @@ fn the_status_file_names_the_older_build_of_a_child_that_crossed_until_it_ends()
     });
     assert_eq!(status["projects"][0]["running"], json!(1), "{status}");
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 /// The targets of the links in the State root's `roots/`, none when it is absent.
@@ -8006,7 +8009,7 @@ fn a_program_waiting_for_the_starting_turn_says_so_and_the_replaced_program_name
     assert_eq!(replaced["katabatic"]["applied"]["build"], next_named);
     assert_eq!(replaced["katabatic"]["replacement"], json!(null));
     drop(run);
-    fs::remove_dir_all(next).unwrap();
+    remove_build(&next);
 }
 
 #[test]
