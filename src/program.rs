@@ -3009,9 +3009,9 @@ impl Edge {
             Record::RequestRefused { request, reason } => {
                 self.emit(&events::Event::RequestRefused {
                     request: request.id.clone(),
-                    kind: request.kind,
-                    target: request.target.clone(),
-                    origin: request.origin.clone(),
+                    kind: Some(request.kind),
+                    target: Some(request.target.clone()),
+                    origin: Some(request.origin.clone()),
                     reason: *reason,
                 });
             }
