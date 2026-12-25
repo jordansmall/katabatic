@@ -1034,6 +1034,12 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
             or_unknown("new"),
             or_unknown("children")
         ),
+        "events-lost" => format!(
+            "{} events were lost from history between {} and {}",
+            or_unknown("count"),
+            or_unknown("from"),
+            or_unknown("to")
+        ),
         _ => return None,
     })
 }
@@ -1501,7 +1507,7 @@ mod tests {
         let strings = [
             "child", "issue", "slot", "kind", "why", "error", "phase", "reset", "outcome",
             "reason", "exit", "recover", "note", "cause", "result", "account", "message",
-            "applied", "old", "new", "from", "to", "work", "research", "children",
+            "applied", "old", "new", "from", "to", "work", "research", "children", "count",
         ];
         for kind in katabatic::events::KINDS
             .iter()

@@ -340,6 +340,11 @@ pub fn write_fixture_history(root: &Path) {
             seconds: 42,
         },
         Event::Stopping,
+        Event::EventsLost {
+            count: 12,
+            from: s("2026-01-02T02:00:00Z"),
+            to: s("2026-01-02T02:30:00Z"),
+        },
     ];
     let start = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
     for (second, event) in events.iter().enumerate() {
