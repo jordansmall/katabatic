@@ -1458,6 +1458,50 @@ fn an_idle_projects_probe_interval_in_the_status_grows_from_the_base() {
 }
 
 #[test]
+fn a_check_now_request_is_taken_up_and_the_projects_probe_runs_before_its_interval_is_out() {
+    let mut run = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("request-check-now");
+
+    // The interval doubles from the base, so by 4 seconds the next probe is that far off.
+    run.wait_for_status("demo's probe interval grown to 4 seconds", |s| {
+        s["projects"][0]["probeIntervalSeconds"]
+            .as_u64()
+            .is_some_and(|seconds| seconds >= 4)
+    });
+    let probes = count(&run.log(), "start demand");
+    let request = katabatic::requests::Request {
+        id: "01945f2c-0000-7000-8000-00000000000a".into(),
+        kind: katabatic::requests::Kind::CheckNow,
+        target: "demo".into(),
+        made: SystemTime::now(),
+        origin: katabatic::requests::Origin::Cli {
+            user: "alice".into(),
+        },
+    };
+    katabatic::requests::write(&run.state_root, &request).unwrap();
+
+    run.wait_for_within(
+        "a probe before the interval is out",
+        Duration::from_secs(3),
+        |log| count(log, "start demand") > probes,
+    );
+    let accepted = run.wait_for_stdout_event_where("request-accepted", |_| true);
+    assert_eq!(accepted.len(), 1, "{accepted:?}");
+    assert_eq!(accepted[0]["request"], request.id, "{accepted:?}");
+    assert!(
+        katabatic::requests::path(&run.state_root)
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none(),
+        "the Request file was left"
+    );
+}
+
+#[test]
 fn a_projects_probe_interval_in_the_status_slows_to_the_ceiling_while_the_pool_is_full_and_returns_to_the_base_once_it_frees()
  {
     let mut run = Build {
