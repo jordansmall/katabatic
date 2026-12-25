@@ -43,7 +43,9 @@
     in
     flake-parts.lib.mkFlake { inherit inputs; } {
       flake = {
-        homeModules.default = ./nix/home-manager;
+        homeModules.default = inputs.nixpkgs.lib.modules.importApply ./nix/home-manager {
+          inherit (inputs) nixpkgs;
+        };
 
         templates.default = {
           path = ./nix/template;
