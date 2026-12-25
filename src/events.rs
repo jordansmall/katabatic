@@ -1,5 +1,6 @@
 //! The Events file: one JSON object per line, appended to `<state root>/events/<date>.jsonl`.
 
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -626,6 +627,25 @@ pub enum WriteError {
     },
 }
 
+/// The most events the database queue holds; past it the oldest are dropped.
+const QUEUE_LIMIT: usize = 10_000;
+
+/// An event waiting for the database.
+struct Queued {
+    id: String,
+    /// The event's `at`, kept so a dropped entry can still bound the span that was lost.
+    at: String,
+    line: String,
+}
+
+/// What the queue's bound has dropped, for the `events-lost` event to report.
+struct Lost {
+    count: u64,
+    /// The `at` of the first and of the last entry dropped.
+    from: String,
+    to: String,
+}
+
 /// Records each event in the Events database, appends it to the day's file under
 /// `<state root>/events/`, and writes it to `out`.
 pub struct Writer<W: Write> {
@@ -637,8 +657,11 @@ pub struct Writer<W: Write> {
     identities: Generator,
     /// Events not yet in the database, with their identities and lines (no newline), in the
     /// order they were made. An entry leaves only when a transaction holding it commits, so a
-    /// failed write loses nothing; a repeat of one is a no-op by its identity.
-    queue: Vec<(String, String)>,
+    /// failed write loses nothing until the queue passes `QUEUE_LIMIT`, when the oldest entry
+    /// goes instead; a repeat of one is a no-op by its identity.
+    queue: VecDeque<Queued>,
+    /// Set by the first entry dropped since the queue was last written.
+    lost: Option<Lost>,
     out: W,
     /// The file for the date last written, kept open across lines.
     current: Option<(String, File)>,
@@ -659,7 +682,8 @@ impl<W: Write> Writer<W> {
             database_path: state_root.join(crate::events_database::FILE_NAME),
             database: None,
             identities: Generator::new(),
-            queue: Vec::new(),
+            queue: VecDeque::new(),
+            lost: None,
             out,
             current: None,
             removal: None,
@@ -696,6 +720,14 @@ impl<W: Write> Writer<W> {
         self.write_opened(opened, id, at, event)
     }
 
+    /// What the queue's bound has dropped since the queue was last written: how many, and the
+    /// `at` of the first and of the last.
+    pub fn lost(&self) -> Option<(u64, &str, &str)> {
+        self.lost
+            .as_ref()
+            .map(|lost| (lost.count, lost.from.as_str(), lost.to.as_str()))
+    }
+
     /// How many events wait for the database.
     pub fn queued(&self) -> usize {
         self.queue.len()
@@ -709,8 +741,8 @@ impl<W: Write> Writer<W> {
         self.database()?;
         let db = self.database.as_mut().expect("opened above");
         let tx = db.transaction()?;
-        for (id, line) in &self.queue {
-            events_database::insert(&tx, id, line)?;
+        for entry in &self.queue {
+            events_database::insert(&tx, &entry.id, &entry.line)?;
         }
         tx.commit()?;
         self.queue.clear();
@@ -734,7 +766,7 @@ impl<W: Write> Writer<W> {
         let mut line = serde_json::to_vec(&Line {
             schema: SCHEMA,
             id,
-            at: stamp,
+            at: stamp.clone(),
             event,
         })
         .map_err(|e| WriteError::Unwritable(io::Error::other(e)))?;
@@ -743,7 +775,22 @@ impl<W: Write> Writer<W> {
         // A target that cannot be written still leaves the line on the others.
         let text = std::str::from_utf8(&line[..line.len() - 1])
             .map_err(|e| WriteError::Unwritable(io::Error::other(e)))?;
-        self.queue.push((id.to_owned(), text.to_owned()));
+        if self.queue.len() >= QUEUE_LIMIT
+            && let Some(dropped) = self.queue.pop_front()
+        {
+            let lost = self.lost.get_or_insert_with(|| Lost {
+                count: 0,
+                from: dropped.at.clone(),
+                to: String::new(),
+            });
+            lost.count += 1;
+            lost.to = dropped.at;
+        }
+        self.queue.push_back(Queued {
+            id: id.to_owned(),
+            at: stamp,
+            line: text.to_owned(),
+        });
         let database = opened.and_then(|()| self.flush()).err();
         if database.is_none() {
             self.prune_on_new_day(at, &date);

@@ -2569,8 +2569,11 @@ written until they are retired.
   A corrupt database is reported like any failed write and never replaced.
 - A queue that is not empty is tried again every second with no new event, and
   once more when the program shuts down its writer. Writing an entry already
-  recorded changes nothing, so a retry never duplicates history. The queue has
-  no bound yet.
+  recorded changes nothing, so a retry never duplicates history. The queue
+  holds at most 10,000 events; past that the oldest is dropped for each new
+  one and counted, and the first successful write after a drop records an
+  `events-lost` event with `count`, `from` and `to`, the `at` of the first and
+  of the last event dropped.
 - A failed write, from an event or a retry, is reported on stderr as
   `katabatic: cannot write the Events database: <error>`, once per run of
   failures: again only after a write succeeds and a later one fails.

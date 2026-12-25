@@ -1410,6 +1410,24 @@ fn flush_writes_the_queue_with_no_new_event_and_then_has_nothing_to_do() {
 }
 
 #[test]
+fn a_queue_past_its_limit_drops_the_oldest_and_records_the_drop() {
+    let root = scratch("queue-limit");
+    break_database(&root);
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    for i in 0..10_005 {
+        writer
+            .write_as(&format!("e{i}"), after(i), &Event::Stopping)
+            .unwrap_err();
+    }
+    assert_eq!(writer.queued(), 10_000);
+    assert_eq!(
+        writer.lost(),
+        Some((5, "2026-01-02T03:04:05Z", "2026-01-02T03:04:09Z"))
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_queued_event_the_database_already_holds_changes_nothing_when_flushed() {
     let root = scratch("queued-repeat");
     break_database(&root);
