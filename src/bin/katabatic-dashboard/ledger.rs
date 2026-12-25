@@ -359,12 +359,12 @@ fn link_to(text: String, href: Option<String>) -> String {
     }
 }
 
-/// The escaped link that opens `child`, when it has a start and a plain key to name it by (see
-/// `events::child_key`). The key is raw, as `open` is compared as received. A newly opened Child
-/// starts on its Child log, so `tab` is dropped.
+/// The escaped link that opens `child`, when it has a plain identity to name it by. The id is
+/// raw, as `open` is compared as received. A newly opened Child starts on its Child log, so
+/// `tab` is dropped.
 pub(crate) fn open_href(child: &events::Child, query: &Query) -> Option<String> {
-    let key = events::child_key(&child.project, &child.child, child.started.as_deref()?)?;
-    let href = format!("/{}", query.without("tab").with("open", Some(&key)));
+    let id = child.id.as_deref().filter(|id| events::is_plain(id))?;
+    let href = format!("/{}", query.without("tab").with("open", Some(id)));
     Some(escape(&href))
 }
 
@@ -473,19 +473,11 @@ fn capitalised(sentence: &str) -> String {
     })
 }
 
-/// Whether `open` (`<project>/<child id>/<started at>`) names `child`, each segment compared as
-/// received.
+/// Whether `open` is the identity of `child`, compared as received.
 pub(crate) fn is_open(child: &events::Child, query: &Query) -> bool {
-    let Some(open) = query.get("open") else {
-        return false;
-    };
-    let mut parts = open.split('/');
-    let (Some(project), Some(id), Some(started), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    child.project == project && child.child == id && child.started.as_deref() == Some(started)
+    query
+        .get("open")
+        .is_some_and(|open| child.id.as_deref() == Some(open))
 }
 
 /// The open Child's logs: a tab for its Child log and one per Pass log, then the selected log.
