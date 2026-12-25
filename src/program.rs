@@ -240,7 +240,7 @@ struct Edge {
 struct Live {
     child: ChildId,
     /// Minted before the Child starts; a Child taken up from a Handoff keeps the one its record
-    /// holds, `None` when an older build left none.
+    /// holds, or gets one then if an older build left none. `None` only when minting failed.
     child_id: Option<String>,
     stop: Stop,
     kind: Kind,
@@ -2812,7 +2812,7 @@ fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Even
         record.project.clone(),
         record.slot,
         record.id,
-        None,
+        record.child_id.clone(),
         record.log.to_string_lossy().into_owned(),
         record.issue.clone(),
     );
