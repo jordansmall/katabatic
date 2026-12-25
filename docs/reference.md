@@ -990,8 +990,9 @@ any, holds the starting turn.
 - A reset at time `t` also pulls in a next probe due later than `t` plus one
   lengthened base interval: it is set again for `t` plus that, with a new
   `SetTimer`.
-  The older timer still fires and does nothing. A probe already due sooner, or
-  in flight, is left alone, and the next reading uses the base.
+  The older timer still fires at its old time, and starts a probe only if one
+  is due by then, as any timer does. A probe already due sooner, or in flight,
+  is left alone, and the next reading uses the base.
 - Only a Project's own events change its interval, apart from a new
   configuration. A Child or reading in another Project resets nothing, so a
   closed blocker is noticed by the waiting Project's own next probe.
@@ -1005,6 +1006,28 @@ any, holds the starting turn.
   reading set) does nothing. The edge must stamp a timer event with an `at`
   no earlier than the time the timer was set for; one stamped earlier is taken
   for an older reading's and does nothing, so no new timer is set.
+
+### A check now
+
+A Request of kind `check-now` asks for a Project's probe at once (see The
+check-now command). The core answers it with `request-accepted` or
+`request-refused`, by the first of these that holds:
+
+- A Project the build does not declare is refused as `no-such-project`, a
+  disabled one as `disabled`, an asleep one as `asleep` (see Asleep Projects),
+  and one whose last probe was refused for the Issue Tracker's rate limit as
+  `rate-limited`, since a probe could only be refused again.
+- Otherwise it is accepted. The Project's interval returns to the base and a
+  probe starts at once, in place of the one that was due. A probe already
+  running answers it: no second probe starts. The older timer still fires at
+  its old time, and starts a probe only if one is due by then, as any timer
+  does.
+- What the probe finds is scheduled by the ordinary rules: no Child starts into
+  a full Pool or past a Cap, and a slowed reading is still slowed. A Project
+  that is Held for another cause or Backing off may be checked.
+- A Project whose probes are failing, other than for the rate limit, is
+  probed at once, but its failure wait is not shortened: the interval stays
+  the failure's until a reading with counts ends it (see A failing probe).
 
 ### A failing probe
 
@@ -2393,7 +2416,7 @@ program skips a leading `--description <path>` before these three forms.
 | `sweep-failed` | `project`, `output`? | a sweep failed when none failed since the last success, or as the first sweep since the program started; `output` is the file that kept what it printed, omitted when nothing ran (missing credentials, or a launcher that would not start) |
 | `sweep-recovered` | `project` | a sweep succeeded after a failure |
 | `late-merge-recorded` | `project`, `issue` | a sweep reported a late merge of `issue`; one for each issue, every time a sweep reports them, on a success or a failure |
-| `request-accepted` | `request`, `kind` (`check-now`), `target`, `origin` (`via` `cli`, `user`) | a Request was taken up; `request` is the Request's id, not the line's `id`, and `target` is the Project's name |
+| `request-accepted` | `request`, `kind` (`check-now`), `target`, `origin` (`{"via": "cli", "user": <the Unix user>}`) | a Request was taken up and its probe is, or is now, under way (see A check now); `request` is the Request's id, not the line's `id`, and `target` is the Project's name |
 | `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `rate-limited`) | a Request was turned away; the other fields are as for `request-accepted`. The reasons are a closed list that later tickets extend |
 | `stopping` | none | the first request to stop |
 | `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
@@ -3247,6 +3270,54 @@ it only asks who holds it.
   on stderr and exit 1. An unreadable or malformed status file or a failed
   lock check also prints `katabatic: <reason>` and exits 1. Otherwise both
   exit 0, running or not.
+
+#### The check-now command
+
+`katabatic check-now <project> --state-root <dir>` asks the running Katabatic
+to look for work in the Project now, rather than at its next probe. It makes a
+Request (see Requests, next), waits for the answer, and writes nothing else.
+
+- With no Katabatic running at `<dir>`, by the test `status` uses, it exits 1
+  at once with `katabatic: Katabatic is not running with the State root
+  <dir>` and writes no Request, since nothing would take it up. A failed lock
+  check, no Applied build to read the bound from, or a Request that cannot be
+  written also prints `katabatic: <reason>` and exits 1.
+- It then waits up to the Applied build's `requests.maxAge`, asking the Events
+  database (read only, never opened for writing) for the event that names its
+  Request.
+- On `request-accepted` it prints `Accepted: <project> was asked to check for
+  work now.` on stdout and exits 0. Accepted means the probe has been asked
+  for, not that it has finished or found work.
+- On `request-refused` it prints `katabatic: refused: <reason in words>` on
+  stderr and exits 1. The reasons are those of A check now: there is no
+  Project of that name, it is disabled, it is outside its Awake window, or its
+  probe is rate limited.
+- With no answer within the bound it prints `katabatic: no answer from
+  Katabatic within <n> seconds` on stderr and exits 1. The Request may still be
+  taken up later: the bound is the command's wait, not the Request's life.
+
+#### Requests
+
+A Request is an operator's ask of the running Katabatic. The only kind so far
+is `check-now`.
+
+- A Request is a small JSON file, `<state root>/requests/<id>.json`, holding
+  `schema` (currently `1`), `id`, `kind`, `target` (the Project's name), `made`
+  (RFC 3339) and `origin` (`{"via": "cli", "user": <the Unix user that ran the
+  command>}`). The `id` is a fresh identity, not any event's `id`. The format
+  is internal and may change; the command is the contract.
+- The command writes it whole: to a dotted temporary name in the same
+  directory, then renamed into place, so Katabatic sees all of a Request or
+  none of it. The directory is created on first need.
+- Katabatic takes Requests up on the link watcher's tick, every
+  `appliedBuild.checkInterval` (see The Applied build), so a Request waits up
+  to that long. It removes each file as it reads it, in name order, and answers
+  each with one event, `request-accepted` or `request-refused`. A file that
+  cannot be read as a Request is removed and answered by nothing.
+- Requests are not taken up once a stop or a replacement has begun: the files
+  are left for the incoming build, or for the next start, whenever that is.
+- A directory that cannot be read is reported once on stderr and tried again
+  at the next tick.
 
 #### The disk command
 
