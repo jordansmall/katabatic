@@ -16,7 +16,8 @@ pub const FILE_NAME: &str = "katabatic.db";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `MIGRATIONS[n]` takes a database at `user_version` n to n + 1.
-const MIGRATIONS: &[&str] = &["CREATE TABLE events (
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE events (
         id TEXT NOT NULL PRIMARY KEY,
         at TEXT NOT NULL,
         kind TEXT NOT NULL,
@@ -25,7 +26,44 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE events (
         child_id TEXT,
         child INTEGER,
         event TEXT NOT NULL
-    )"];
+    )",
+    "CREATE TABLE children (
+        id TEXT NOT NULL PRIMARY KEY,
+        number INTEGER,
+        project TEXT,
+        kind TEXT,
+        slot INTEGER,
+        model_account TEXT,
+        pin TEXT,
+        spindrift_version TEXT,
+        configuration_revision TEXT,
+        state TEXT NOT NULL,
+        not_started_why TEXT,
+        not_started_error TEXT,
+        started_at TEXT,
+        claimed_at TEXT,
+        ended_at TEXT,
+        issue TEXT,
+        record_id TEXT,
+        exit TEXT,
+        code INTEGER,
+        signal INTEGER,
+        reason TEXT,
+        time_limit_seconds INTEGER,
+        stopped_on_request INTEGER,
+        outcome TEXT,
+        note TEXT,
+        why TEXT,
+        recover TEXT,
+        pr_url TEXT,
+        pr_merged_at TEXT,
+        child_log TEXT,
+        pass_logs TEXT NOT NULL DEFAULT '[]',
+        limit_waits INTEGER NOT NULL DEFAULT 0,
+        adopted INTEGER NOT NULL DEFAULT 0,
+        ended_by TEXT
+    )",
+];
 
 /// The `user_version` a fully migrated database has.
 const VERSION: i64 = MIGRATIONS.len() as i64;
@@ -35,6 +73,18 @@ const VIEWS: &str = "
     DROP VIEW IF EXISTS events_v1;
     CREATE VIEW events_v1 AS
         SELECT id, at, kind, project, slot, child_id, child, event FROM events;
+    DROP VIEW IF EXISTS children_v1;
+    -- `seconds` is the one derived column; it is an integer, so a reader never meets a REAL.
+    CREATE VIEW children_v1 AS
+        SELECT id, number, project, kind, slot, model_account, pin, spindrift_version,
+               configuration_revision, state, not_started_why, not_started_error,
+               started_at, claimed_at, ended_at,
+               CAST(strftime('%s', ended_at) AS INTEGER)
+                   - CAST(strftime('%s', started_at) AS INTEGER) AS seconds,
+               issue, record_id, exit, code, signal, reason, time_limit_seconds,
+               stopped_on_request, outcome, note, why, recover, pr_url, pr_merged_at,
+               child_log, pass_logs, limit_waits, adopted, ended_by
+        FROM children;
 ";
 
 /// Opens (creating if need be) the database at `path` and brings it up to date.
@@ -95,9 +145,10 @@ pub fn greatest_id(db: &Connection) -> rusqlite::Result<Option<String>> {
     .optional()
 }
 
-/// Records `line`, an event line without its newline, under `id`. An `id` already present is
-/// left as it is.
-pub fn insert(db: &Connection, id: &str, line: &str) -> rusqlite::Result<()> {
+/// Records `line`, an event line without its newline, under `id`, and brings the `children` table
+/// up to date with it. An `id` already present is left as it is and changes nothing else: the
+/// `limit_waits + 1` and the `pass_logs` append are not idempotent.
+pub fn insert(tx: &Transaction, id: &str, line: &str) -> rusqlite::Result<()> {
     let value: serde_json::Value = serde_json::from_str(line)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
     let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
@@ -107,7 +158,7 @@ pub fn insert(db: &Connection, id: &str, line: &str) -> rusqlite::Result<()> {
             .and_then(serde_json::Value::as_u64)
             .and_then(|n| i64::try_from(n).ok())
     };
-    db.execute(
+    let inserted = tx.execute(
         "INSERT INTO events (id, at, kind, project, slot, child_id, child, event)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(id) DO NOTHING",
@@ -123,5 +174,112 @@ pub fn insert(db: &Connection, id: &str, line: &str) -> rusqlite::Result<()> {
             line,
         ],
     )?;
+    if inserted == 1 {
+        update_children(tx, &value)?;
+    }
+    Ok(())
+}
+
+/// Applies one event to its Child's row, creating the row if this is the first event seen of it.
+/// An event with no `childId` (an older line) touches no row.
+fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Result<()> {
+    let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
+    let number = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| i64::try_from(n).ok())
+    };
+    let Some(child_id) = text("childId") else {
+        return Ok(());
+    };
+    match text("event") {
+        Some("child-started") => {
+            tx.execute(
+                "INSERT INTO children (id, number, project, kind, slot, pin, spindrift_version,
+                                       configuration_revision, state, started_at, child_log)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'running', ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                    number = excluded.number, project = excluded.project,
+                    kind = excluded.kind, slot = excluded.slot, pin = excluded.pin,
+                    spindrift_version = excluded.spindrift_version,
+                    configuration_revision = excluded.configuration_revision,
+                    started_at = excluded.started_at, child_log = excluded.child_log",
+                params![
+                    child_id,
+                    number("child"),
+                    text("project"),
+                    text("kind"),
+                    number("slot"),
+                    text("pin"),
+                    text("spindriftVersion"),
+                    text("configurationRevision"),
+                    text("at"),
+                    text("childLog"),
+                ],
+            )?;
+        }
+        Some("child-claimed") => {
+            tx.execute(
+                "INSERT INTO children (id, number, project, slot, state, claimed_at, issue, record_id)
+                 VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                    claimed_at = excluded.claimed_at, issue = excluded.issue,
+                    record_id = excluded.record_id",
+                params![
+                    child_id,
+                    number("child"),
+                    text("project"),
+                    number("slot"),
+                    text("at"),
+                    text("issue"),
+                    text("recordId"),
+                ],
+            )?;
+        }
+        Some("child-ended") => {
+            let signed = |key: &str| value.get(key).and_then(serde_json::Value::as_i64);
+            tx.execute(
+                "INSERT INTO children (id, number, project, slot, state, ended_at, ended_by, issue,
+                                       exit, code, signal, reason, time_limit_seconds,
+                                       stopped_on_request, outcome, note, why, recover, pr_url,
+                                       child_log)
+                 VALUES (?1, ?2, ?3, ?4, 'ended', ?5, 'katabatic', ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                         ?13, ?14, ?15, ?16, ?17, ?18)
+                 ON CONFLICT(id) DO UPDATE SET
+                    state = 'ended', ended_at = excluded.ended_at, ended_by = excluded.ended_by,
+                    issue = COALESCE(excluded.issue, issue),
+                    exit = excluded.exit, code = excluded.code, signal = excluded.signal,
+                    reason = excluded.reason, time_limit_seconds = excluded.time_limit_seconds,
+                    stopped_on_request = excluded.stopped_on_request,
+                    outcome = excluded.outcome, note = excluded.note, why = excluded.why,
+                    recover = excluded.recover, pr_url = excluded.pr_url,
+                    child_log = COALESCE(child_log, excluded.child_log)",
+                params![
+                    child_id,
+                    number("child"),
+                    text("project"),
+                    number("slot"),
+                    text("at"),
+                    text("issue"),
+                    text("exit"),
+                    signed("code"),
+                    signed("signal"),
+                    text("reason"),
+                    number("timeLimitSeconds"),
+                    value
+                        .get("stoppedOnRequest")
+                        .and_then(serde_json::Value::as_bool),
+                    text("outcome"),
+                    text("note"),
+                    text("why"),
+                    text("recover"),
+                    text("prUrl"),
+                    text("childLog"),
+                ],
+            )?;
+        }
+        _ => {}
+    }
     Ok(())
 }
