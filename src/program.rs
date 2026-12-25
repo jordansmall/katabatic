@@ -3033,6 +3033,12 @@ impl Edge {
                 target: request.target.clone(),
                 origin: request.origin.clone(),
             }),
+            Record::TrialBroughtForward { project, request } => {
+                self.emit(&events::Event::TrialBroughtForward {
+                    project: project.clone(),
+                    request: request.clone(),
+                })
+            }
             Record::RequestRefused { request, reason } => {
                 self.emit(&events::Event::RequestRefused {
                     request: request.id.clone(),

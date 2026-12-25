@@ -106,6 +106,7 @@ fn kind_name(record: &Record) -> &'static str {
         Record::ProjectAsleep { .. } => "ProjectAsleep",
         Record::ProjectAwake { .. } => "ProjectAwake",
         Record::RequestAccepted { .. } => "RequestAccepted",
+        Record::TrialBroughtForward { .. } => "TrialBroughtForward",
         Record::RequestRefused { .. } => "RequestRefused",
     }
 }
