@@ -5337,8 +5337,23 @@ fn hand_written_events_page(
     events: &[serde_json::Value],
     path: &str,
 ) -> String {
+    hand_written_events_page_over(document, &[], events, path)
+}
+
+/// `hand_written_events_page` over a database the writer made from `seeded`, whose Events files
+/// the hand-written `events` then replace: for a card, the database names the running row.
+fn hand_written_events_page_over(
+    document: &serde_json::Value,
+    seeded: &[(&str, Event)],
+    events: &[serde_json::Value],
+    path: &str,
+) -> String {
     let root = scratch("ledger-events");
     fs::write(root.join("status.json"), document.to_string()).unwrap();
+    if !seeded.is_empty() {
+        seed_events(&root, seeded);
+        fs::remove_dir_all(root.join("events")).unwrap();
+    }
     fs::create_dir_all(root.join("events")).unwrap();
     let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
     fs::write(root.join("events/2026-01-02.jsonl"), lines).unwrap();
@@ -5455,7 +5470,10 @@ fn a_leftover_is_matched_to_its_events_child_by_project_and_id_not_by_slot() {
         &document,
         &[
             (&rfc3339_ago(5 * 3_600), child_started("demo", 5, 3, "work")),
-            (&rfc3339_ago(3_600), child_started("demo", 1, 3, "work")),
+            (
+                &rfc3339_ago(3_600),
+                with_child_id(child_started("demo", 1, 3, "work"), &child_id_of(0x33)),
+            ),
         ],
     );
     assert_eq!(
@@ -5715,9 +5733,11 @@ fn a_child_with_no_child_log_has_no_peek() {
     );
     let started = serde_json::json!({
         "schema": 1, "at": rfc3339_ago(600), "event": "child-started", "project": "demo",
-        "child": 1, "slot": 0,
+        "child": 1, "childId": child_id_of(1), "slot": 0,
     });
-    let page = hand_written_events_page(&document, &[started], "/");
+    let at = rfc3339_ago(600);
+    let row = [(at.as_str(), child_started("demo", 0, 1, "work"))];
+    let page = hand_written_events_page_over(&document, &row, &[started], "/");
     assert_eq!(section_text(&page, "Running"), "demo #10 work 10m");
     assert!(!page.contains("<pre"), "{page}");
 }
@@ -7321,8 +7341,10 @@ fn an_open_child_with_no_child_log_shows_none_in_place() {
     let started = serde_json::json!({
         "schema": 1, "at": at, "event": "child-started", "project": "demo", "child": 1, "childId": child_id_of(1), "slot": 0,
     });
-    let page = hand_written_events_page(
+    let row = [(at, child_started("demo", 0, 1, "work"))];
+    let page = hand_written_events_page_over(
         &busy_demo_document(),
+        &row,
         &[started],
         "/?open=01945f2c-0000-7000-8000-000000000001",
     );
@@ -9141,4 +9163,162 @@ fn links_open_the_child_they_were_made_for_when_two_share_a_number() {
             .count();
         assert_eq!(linked, 2, "{id}: {events}");
     }
+}
+
+/// A busy `demo` Slot holding Child 1.
+fn running_demo_document() -> serde_json::Value {
+    status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([]),
+    )
+}
+
+#[test]
+fn a_running_card_with_no_events_database_explains_the_missing_link_and_keeps_the_events_files_facts()
+ {
+    let root = scratch("running-no-database");
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&running_demo_document()).unwrap(),
+    )
+    .unwrap();
+    let log = root.join("child.log");
+    fs::write(&log, "one\ntwo\n").unwrap();
+    let at = rfc3339_ago(600);
+    seed_events(
+        &root,
+        &[
+            (
+                at.as_str(),
+                with_child_log(child_started("demo", 0, 1, "work"), log.to_str().unwrap()),
+            ),
+            (at.as_str(), box_started_in("demo", 1, Some("initial"))),
+        ],
+    );
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(root.join(format!("katabatic.db{suffix}")));
+    }
+    let page = root_page_of_root(&root);
+    let running = section_html(&page, "Running");
+    assert!(
+        running.contains("No Events database in this State root"),
+        "{running}"
+    );
+    assert!(
+        running.contains("<span class=\"chip\">initial</span>"),
+        "{running}"
+    );
+    assert!(running.contains("one\ntwo"), "{running}");
+    assert!(!running.contains("<a "), "{running}");
+}
+
+/// A State root with live `demo` Child 1 in Slot 0 and an earlier Katabatic's leftover of the
+/// same number in Slot 1, each with a `child-started` line; returns the root and the leftover's
+/// identity.
+fn live_and_leftover_of_one_number(label: &str) -> (PathBuf, String) {
+    let document = status_document(
+        2,
+        &[
+            ("busy", Some("demo"), Some(1)),
+            ("busy", Some("demo"), Some(1)),
+        ],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 1, "issue": "5", "state": "asked-to-stop"},
+        ]),
+    );
+    let root = scratch(label);
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    let leftover_id = child_id_of(0x51);
+    let (old, recent) = (rfc3339_ago(5 * 3_600), rfc3339_ago(600));
+    seed_events(
+        &root,
+        &[
+            (
+                old.as_str(),
+                with_child_id(child_started("demo", 1, 1, "work"), &leftover_id),
+            ),
+            (recent.as_str(), child_started("demo", 0, 1, "work")),
+        ],
+    );
+    (root, leftover_id)
+}
+
+#[test]
+fn a_leftover_does_not_take_the_live_childs_record_when_there_is_no_events_database() {
+    let (root, leftover_id) = live_and_leftover_of_one_number("leftover-no-database");
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(root.join(format!("katabatic.db{suffix}")));
+    }
+    let page = root_page_of_root(&root);
+    assert_eq!(
+        hrefs(&page, "Running"),
+        [format!("/?open={leftover_id}")],
+        "{page}"
+    );
+}
+
+#[test]
+fn a_leftover_does_not_take_the_live_childs_record_when_the_database_has_no_running_row() {
+    let (root, leftover_id) = live_and_leftover_of_one_number("leftover-lagging-database");
+    let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+    db.execute("DELETE FROM children WHERE id = ?1", [child_id_of(1)])
+        .unwrap();
+    drop(db);
+    let page = root_page_of_root(&root);
+    assert_eq!(
+        hrefs(&page, "Running"),
+        [format!("/?open={leftover_id}")],
+        "{page}"
+    );
+    assert!(!page.contains("Events database"), "{page}");
+}
+
+#[test]
+fn a_running_card_opens_the_running_child_not_an_ended_one_of_its_number() {
+    let running_id = "01945f2c-0000-7000-8000-0000000000b1";
+    let logs = scratch("running-shared-number");
+    let (ended_log, running_log) = (logs.join("ended.log"), logs.join("running.log"));
+    fs::write(&ended_log, "from the ended child\n").unwrap();
+    fs::write(&running_log, "from the running child\n").unwrap();
+    let (ended_log, running_log) = (ended_log.to_str().unwrap(), running_log.to_str().unwrap());
+    let (first_at, ended_at, second_at) = (rfc3339_ago(900), rfc3339_ago(600), rfc3339_ago(300));
+    let events = [
+        (
+            first_at.as_str(),
+            with_child_log(child_started("demo", 0, 1, "work"), ended_log),
+        ),
+        (
+            ended_at.as_str(),
+            child_ended_event("demo", 1, ended_log, Some("complete"), &[]),
+        ),
+        (
+            second_at.as_str(),
+            with_child_id(
+                with_child_log(child_started("demo", 0, 1, "work"), running_log),
+                running_id,
+            ),
+        ),
+    ];
+    let link = format!("/?open={running_id}");
+    let page = seeded_root_page(&running_demo_document(), &events);
+    assert_eq!(
+        hrefs(&page, "Running"),
+        std::slice::from_ref(&link),
+        "{page}"
+    );
+    let opened = seeded_status_page(&running_demo_document(), &events, &link);
+    let running = section_html(&opened, "Running");
+    assert!(running.contains("from the running child"), "{running}");
+    assert!(!running.contains("from the ended child"), "{running}");
 }

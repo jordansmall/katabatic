@@ -206,4 +206,27 @@ impl ReadModel {
         .or_else(|| child.started.clone());
         Ok(Some(child))
     }
+
+    /// The identity of the running Child of `project` that is `number`, in `slot`: the newest
+    /// such row. The start is not matched, since the status file's can differ from the row's.
+    pub(crate) fn running(
+        &self,
+        project: &str,
+        number: u64,
+        slot: u64,
+    ) -> Result<Option<String>, Unavailable> {
+        let (Ok(number), Ok(slot)) = (i64::try_from(number), i64::try_from(slot)) else {
+            return Ok(None);
+        };
+        self.db
+            .query_row(
+                "SELECT id FROM children_v1
+                 WHERE project = ?1 AND number = ?2 AND slot = ?3 AND state = 'running'
+                 ORDER BY id DESC LIMIT 1",
+                rusqlite::params![project, number, slot],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| Unavailable::Unreadable(e.to_string()))
+    }
 }
