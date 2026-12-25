@@ -3856,6 +3856,64 @@ fn a_reading_with_demand_returns_the_probe_interval_to_the_base() {
 }
 
 #[test]
+fn a_reading_with_demand_while_the_pool_is_full_times_the_next_probe_one_idle_ceiling_on() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading("alpha", secs(1), 2));
+    let actions = claiming_each(&mut core, first, secs(2));
+    assert_eq!(started(&actions).len(), 2);
+
+    core.handle(reading("alpha", secs(100), 1));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(700)));
+    assert_eq!(status.probe_interval, Some(secs(600)));
+}
+
+#[test]
+fn a_project_with_a_longer_idle_ceiling_of_its_own_is_slowed_to_it_while_the_pool_is_full() {
+    let patient = ProjectConfig {
+        idle_ceiling: Some(secs(1800)),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(2, vec![patient]), secs(0));
+    let first = core.handle(reading("alpha", secs(1), 2));
+    claiming_each(&mut core, first, secs(2));
+
+    core.handle(reading("alpha", secs(100), 1));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(1900)));
+    assert_eq!(status.probe_interval, Some(secs(1800)));
+}
+
+#[test]
+fn a_reading_with_demand_once_a_slot_is_free_returns_a_slowed_probe_interval_to_the_base() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha"), project("beta")]), secs(0));
+    let first = core.handle(reading("beta", secs(1), 3));
+    let betas = started(&claiming_each(&mut core, first, secs(2)));
+    assert_eq!(betas.len(), 3);
+
+    core.handle(reading("alpha", secs(100), 1));
+    assert_eq!(
+        core.status("alpha").unwrap().probe_interval,
+        Some(secs(600))
+    );
+
+    // The first freed Slot goes to alpha's Child, the second stays free.
+    for (child, at) in betas.into_iter().zip([150, 160]) {
+        core.handle(Event::ChildEnded {
+            child,
+            at: secs(at),
+        });
+    }
+    core.handle(reading("alpha", secs(200), 1));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(260)));
+    assert_eq!(status.probe_interval, Some(secs(60)));
+}
+
+#[test]
 fn a_project_with_a_longer_idle_ceiling_of_its_own_keeps_backing_off_past_the_hosts() {
     let patient = ProjectConfig {
         idle_ceiling: Some(secs(1800)),

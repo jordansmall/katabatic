@@ -1284,6 +1284,8 @@ fn a_project_of_weight_two_gets_twice_the_starts_of_a_project_of_weight_one_as_s
         second_probe_gated: true,
         second_dispatch: Some(held("never")),
         declared: vec![("demo", "weight", json!(2)), ("other", "weight", json!(1))],
+        // The ceiling at the base keeps probes coming while the Pool is full.
+        host_idle_ceiling: Some(PROBE_BASE_INTERVAL_SECS),
         ..Build::default()
     }
     .start("weight");
@@ -2480,6 +2482,8 @@ fn an_external_blockers_changed_event_is_written_only_when_the_held_list_differs
             reading("[]"),
             reading("[]")
         ])),
+        // The ceiling at the base keeps probes coming once the Pool is full.
+        host_idle_ceiling: Some(PROBE_BASE_INTERVAL_SECS),
         ..Build::default()
     }
     .start("blockers-gated");
@@ -2541,6 +2545,8 @@ fn the_status_file_shows_the_external_blockers_as_they_stand_and_the_count_held_
         .collect();
     let run = Build {
         probe_runs: Some(json!(runs)),
+        // The ceiling at the base keeps probes coming once the Pool is full.
+        host_idle_ceiling: Some(PROBE_BASE_INTERVAL_SECS),
         ..Build::default()
     }
     .start("status-blockers");
@@ -7726,6 +7732,8 @@ fn with_a_full_pool_of_handed_children_the_new_program_starts_nothing_until_one_
     let next = Build {
         pool: 2,
         work_demand: 2,
+        // The ceiling at the base keeps the new program probing while the Pool is full.
+        host_idle_ceiling: Some(PROBE_BASE_INTERVAL_SECS),
         ..Build::default()
     }
     .lay_down("replace-full-pool-next");
