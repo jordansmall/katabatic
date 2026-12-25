@@ -248,6 +248,40 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                 ],
             )?;
         }
+        Some("child-adopted") => {
+            // The state is left alone on a conflict: an end that arrived first must stay an end, and a
+            // value this record lacks never erases one an earlier event filled.
+            tx.execute(
+                "INSERT INTO children (id, number, project, kind, slot, pin, spindrift_version,
+                                       configuration_revision, state, started_at, child_log,
+                                       model_account, issue, adopted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'running', ?9, ?10, ?11, ?12, 1)
+                 ON CONFLICT(id) DO UPDATE SET
+                    number = excluded.number, project = excluded.project,
+                    kind = excluded.kind, slot = excluded.slot, pin = excluded.pin,
+                    spindrift_version = excluded.spindrift_version,
+                    configuration_revision = COALESCE(excluded.configuration_revision,
+                                                      configuration_revision),
+                    started_at = COALESCE(excluded.started_at, started_at),
+                    child_log = COALESCE(child_log, excluded.child_log),
+                    model_account = COALESCE(excluded.model_account, model_account),
+                    issue = COALESCE(issue, excluded.issue), adopted = 1",
+                params![
+                    child_id,
+                    number("child"),
+                    text("project"),
+                    text("kind"),
+                    number("slot"),
+                    text("pin"),
+                    text("spindriftVersion"),
+                    text("configurationRevision"),
+                    text("startedAt"),
+                    text("childLog"),
+                    text("modelAccount"),
+                    text("issue"),
+                ],
+            )?;
+        }
         Some("child-claimed") => {
             tx.execute(
                 "INSERT INTO children (id, number, project, slot, state, claimed_at, issue, record_id)
