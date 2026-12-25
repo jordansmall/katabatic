@@ -3071,6 +3071,30 @@ fn a_database_that_cannot_be_written_never_stops_a_child_starting_with_its_ident
 }
 
 #[test]
+fn a_database_that_is_locked_never_delays_a_child_starting() {
+    let state_root = scratch_dir("database-locked-start").join("state");
+    fs::create_dir_all(&state_root).unwrap();
+    // Every insert would wait out the whole busy timeout, so a start that waits on one is late.
+    let blocker = rusqlite::Connection::open(state_root.join("katabatic.db")).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(state_root),
+        ..Build::default()
+    }
+    .start("database-locked-start");
+
+    run.wait_for_within("the Child to start", Duration::from_secs(3), |log| {
+        log.iter().any(|l| l.starts_with("start dispatch"))
+    });
+    blocker.execute_batch("ROLLBACK").unwrap();
+    let started = run.wait_for_event("child-started");
+    let id = started[0]["childId"].as_str().expect("an identity");
+    assert_eq!((id.len(), id.as_bytes()[14]), (36, b'7'), "{id}");
+}
+
+#[test]
 fn two_children_with_the_same_number_from_runs_before_and_after_a_restart_have_different_identities()
  {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
@@ -6670,6 +6694,53 @@ fn a_stop_request_after_a_replacement_reaches_the_child_that_crossed() {
     // The program's stop is a drain (SIGTERM only); `stoppedOnRequest` is true only once the
     // abort (SIGINT) reaches a running launcher.
     assert_eq!(ended["stoppedOnRequest"], false, "{ended:?}");
+    remove_build(&next);
+}
+
+#[test]
+fn a_stop_signal_during_the_handoffs_event_drain_is_not_lost() {
+    let state_root = scratch_dir("stop-during-handoff-drain").join("state");
+    fs::create_dir_all(&state_root).unwrap();
+    // Each queued event waits out the busy timeout, so the drain before the exec is long.
+    let blocker = rusqlite::Connection::open(state_root.join("katabatic.db")).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        signals: Some(Signals::ExitOn(1)),
+        state_root: Some(state_root),
+        ..Build::default()
+    }
+    .start("stop-during-handoff-drain");
+    run.wait_for_within("the Child to start", Duration::from_secs(10), |log| {
+        log.iter().any(|l| l.starts_with("start dispatch"))
+    });
+    let next = Build::default().lay_down("stop-during-handoff-drain-next");
+    apply(&run.state_root, &next);
+
+    // A crossing in the record is written just before the program replaces itself.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !fs::read_dir(run.state_root.join("children"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| fs::read(entry.ok()?.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .any(|record| !record["crossing"].is_null())
+    {
+        assert!(Instant::now() < deadline, "the Handoff never began");
+        thread::sleep(Duration::from_millis(20));
+    }
+    run.signal_program("TERM");
+    blocker.execute_batch("ROLLBACK").unwrap();
+
+    let status = run.wait_for_exit(Duration::from_secs(60));
+    assert!(status.success(), "{status}");
+    assert!(
+        run.events_named("replaced").is_empty(),
+        "{:?}",
+        run.events()
+    );
     remove_build(&next);
 }
 

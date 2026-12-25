@@ -100,6 +100,112 @@ impl schedule::Source for Drawn {
     }
 }
 
+/// What the writer thread is asked to do.
+enum WriteRequest {
+    Write(SystemTime, Box<events::Event>),
+    /// Answered once everything sent before it has been written.
+    Drain(Sender<()>),
+}
+
+/// The Writer on a thread of its own. SQLite waits out its busy timeout on a locked database,
+/// and a Child's start must never wait on that: the Edge only queues, and the one thread writes
+/// in order, so the database still comes before stdout for each event. Dropping it writes what
+/// is queued, then stops the thread.
+struct EventWriter {
+    requests: Option<Sender<WriteRequest>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl EventWriter {
+    fn spawn(mut writer: Writer<io::Stdout>) -> io::Result<Self> {
+        let (requests, queue) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("events".into())
+            .spawn(move || {
+                // Whether the last write to the Events database, to the Events file, and to
+                // stdout failed: a target that keeps failing is reported once, not once per
+                // event.
+                let mut unwritable = (false, false, false);
+                for request in queue {
+                    match request {
+                        WriteRequest::Write(at, event) => {
+                            write_reporting(&mut writer, &mut unwritable, at, &event);
+                        }
+                        WriteRequest::Drain(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            })?;
+        Ok(EventWriter {
+            requests: Some(requests),
+            thread: Some(thread),
+        })
+    }
+
+    fn send(&self, at: SystemTime, event: events::Event) {
+        if let Some(requests) = &self.requests {
+            // The send fails only once the events thread has panicked.
+            requests
+                .send(WriteRequest::Write(at, Box::new(event)))
+                .expect("the events thread has stopped");
+        }
+    }
+
+    /// Returns when every event sent so far has been written, or tried. Before an `exec`, which
+    /// would take the thread, and with it the queue, along.
+    fn drain(&self) {
+        let (done, wait) = mpsc::channel();
+        if let Some(requests) = &self.requests
+            && requests.send(WriteRequest::Drain(done)).is_ok()
+        {
+            let _ = wait.recv();
+        }
+    }
+}
+
+impl Drop for EventWriter {
+    fn drop(&mut self) {
+        self.requests = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Writes `event` as of `at`. A failure is reported and the program goes on: the Events file is
+/// a record of what happened, not a condition of it.
+fn write_reporting(
+    writer: &mut Writer<io::Stdout>,
+    unwritable: &mut (bool, bool, bool),
+    at: SystemTime,
+    event: &events::Event,
+) {
+    let (database, file, stdout) = match writer.write(at, event) {
+        Ok(()) => (None, None, None),
+        Err(events::WriteError::Unwritable(e)) => {
+            eprintln!("katabatic: cannot make an event line: {e}");
+            return;
+        }
+        Err(events::WriteError::Output {
+            database,
+            file,
+            stdout,
+        }) => (database, file, stdout),
+    };
+    let (was_database, was_file, was_stdout) = *unwritable;
+    *unwritable = (database.is_some(), file.is_some(), stdout.is_some());
+    if let Some(e) = database.filter(|_| !was_database) {
+        eprintln!("katabatic: cannot write the Events database: {e}");
+    }
+    if let Some(e) = file.filter(|_| !was_file) {
+        eprintln!("katabatic: cannot write the Events file: {e}");
+    }
+    if let Some(e) = stdout.filter(|_| !was_stdout) {
+        eprintln!("katabatic: cannot write to stdout: {e}");
+    }
+}
+
 struct Edge {
     host: Host,
     projects: HashMap<String, Project>,
@@ -110,10 +216,7 @@ struct Edge {
     /// The Configuration's revision; absent for a dirty build.
     revision: Option<String>,
     /// Every event goes through it, to the Events database, the Events file and stdout.
-    writer: Writer<io::Stdout>,
-    /// Whether the last write to the Events database, to the Events file, and to stdout failed:
-    /// a target that keeps failing is reported once, not once per event.
-    unwritable: (bool, bool, bool),
+    writer: EventWriter,
     /// Mints each Child's identity before it is spawned, apart from the Events database.
     child_ids: identity::Generator,
     prober: Prober,
@@ -364,7 +467,9 @@ pub fn run(
         Some(handoff) => lock::Lock::adopt(&state_root, handoff.lock)?,
         None => lock::acquire(&state_root)?,
     };
-    let writer = Writer::new(&state_root, io::stdout())?.removing(Removal::of(description));
+    let writer = EventWriter::spawn(
+        Writer::new(&state_root, io::stdout())?.removing(Removal::of(description)),
+    )?;
     let origin = Instant::now();
     let (inputs, receiver) = mpsc::channel();
     // Before anything starts, so no signal finds the default disposition and kills the program.
@@ -412,7 +517,6 @@ pub fn run(
             .collect(),
         revision: description.revision.clone(),
         writer,
-        unwritable: (false, false, false),
         child_ids: identity::Generator::new(),
         prober: Prober::new(),
         abort_wait: settings.child_abort_wait,
@@ -1559,6 +1663,10 @@ impl Edge {
             .arg("--handoff")
             .arg(lock.descriptor().to_string())
             .arg(&self.build);
+        // The exec ends the writer thread with the process: what it has not written is lost. The
+        // drain can take long, so it comes first: a stop signal arriving during it is caught by
+        // the check below.
+        self.writer.drain();
         // A signal landing after this check, before the new program installs its handler, is
         // still lost; the window is the exec itself.
         if stop_unheard(self.stops_heard) {
@@ -2679,32 +2787,9 @@ impl Edge {
         }
     }
 
-    /// Writes `event` as of now. A failure is reported and the program goes on: the Events file
-    /// is a record of what happened, not a condition of it.
+    /// Queues `event` as of now for the writer thread.
     fn emit(&mut self, event: &events::Event) {
-        let (database, file, stdout) = match self.writer.write(SystemTime::now(), event) {
-            Ok(()) => (None, None, None),
-            Err(events::WriteError::Unwritable(e)) => {
-                eprintln!("katabatic: cannot make an event line: {e}");
-                return;
-            }
-            Err(events::WriteError::Output {
-                database,
-                file,
-                stdout,
-            }) => (database, file, stdout),
-        };
-        let (was_database, was_file, was_stdout) = self.unwritable;
-        self.unwritable = (database.is_some(), file.is_some(), stdout.is_some());
-        if let Some(e) = database.filter(|_| !was_database) {
-            eprintln!("katabatic: cannot write the Events database: {e}");
-        }
-        if let Some(e) = file.filter(|_| !was_file) {
-            eprintln!("katabatic: cannot write the Events file: {e}");
-        }
-        if let Some(e) = stdout.filter(|_| !was_stdout) {
-            eprintln!("katabatic: cannot write to stdout: {e}");
-        }
+        self.writer.send(SystemTime::now(), event.clone());
     }
 
     fn write_record(&mut self, record: &Record) {
