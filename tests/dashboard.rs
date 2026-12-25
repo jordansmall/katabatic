@@ -2389,7 +2389,7 @@ fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
         .unwrap();
     let row = row.split("</li>").next().unwrap();
     assert!(
-        row.contains("Child <a href=\"/child/demo/7/2026-01-03T01:00:00Z\">7</a>"),
+        row.contains("Child <a href=\"/child/01945f2c-0000-7000-8000-000000000007\">7</a>"),
         "{row}"
     );
     assert!(row.contains("<span>Slot 1</span>"), "{row}");
@@ -2409,7 +2409,7 @@ fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
     );
     assert!(
         first.contains(
-            "Child <a href=\"/child/demo/7/2026-01-03T01:00:00Z\">7</a> started as a work Child"
+            "Child <a href=\"/child/01945f2c-0000-7000-8000-000000000007\">7</a> started as a work Child"
         ),
         "{first}"
     );
@@ -3849,7 +3849,7 @@ fn the_history_links_a_childs_row_to_its_drill_in() {
     let response = fixture_history_page("/events");
     let body = body_of(&response);
     assert!(
-        body.contains("<a href=\"/child/demo/7/2026-01-02T03:04:05Z\">7</a>"),
+        body.contains("<a href=\"/child/01945f2c-0000-7000-8000-000000000007\">7</a>"),
         "{body}"
     );
 }
@@ -3867,7 +3867,8 @@ fn a_row_of_a_child_that_never_started_is_not_linked() {
 }
 
 #[test]
-fn a_row_links_to_the_latest_start_of_its_child_id_at_or_before_it() {
+fn a_row_links_to_its_own_childs_identity_when_the_number_starts_again() {
+    let new_id = "01945f2c-0000-7000-8000-0000000000a0";
     let events = [
         (
             "2026-01-02T03:00:00Z",
@@ -3879,11 +3880,14 @@ fn a_row_links_to_the_latest_start_of_its_child_id_at_or_before_it() {
         ),
         (
             "2026-01-02T04:00:00Z",
-            child_started_with_log("demo", 0, "/logs/b.log"),
+            with_child_id(child_started_with_log("demo", 0, "/logs/b.log"), new_id),
         ),
         (
             "2026-01-02T04:01:00Z",
-            child_ended_event("demo", 0, "/logs/b.log", None, &[]),
+            with_child_id(
+                child_ended_event("demo", 0, "/logs/b.log", None, &[]),
+                new_id,
+            ),
         ),
     ];
     let body = body_of(&seeded_page(&events, "/events")).to_string();
@@ -3893,8 +3897,8 @@ fn a_row_links_to_the_latest_start_of_its_child_id_at_or_before_it() {
             .unwrap()
             .to_string()
     };
-    assert!(row("2026-01-02T03:01:00Z").contains("/child/demo/0/2026-01-02T03:00:00Z"));
-    assert!(row("2026-01-02T04:01:00Z").contains("/child/demo/0/2026-01-02T04:00:00Z"));
+    assert!(row("2026-01-02T03:01:00Z").contains(&format!("/child/{}\"", child_id_of(0))));
+    assert!(row("2026-01-02T04:01:00Z").contains(&format!("/child/{new_id}\"")));
 }
 
 #[test]
@@ -3915,7 +3919,7 @@ fn a_child_not_started_row_is_not_linked_to_an_earlier_runs_child_of_the_same_id
 }
 
 #[test]
-fn a_leftover_row_links_to_the_start_that_wrote_its_child_log() {
+fn a_leftover_row_links_to_the_identity_it_names() {
     let events = [
         (
             "2026-01-02T03:00:00Z",
@@ -3923,7 +3927,10 @@ fn a_leftover_row_links_to_the_start_that_wrote_its_child_log() {
         ),
         (
             "2026-01-02T04:00:00Z",
-            child_started_with_log("demo", 3, "/logs/b.log"),
+            with_child_id(
+                child_started_with_log("demo", 3, "/logs/b.log"),
+                "01945f2c-0000-7000-8000-0000000000a3",
+            ),
         ),
         (
             "2026-01-02T05:00:00Z",
@@ -3931,7 +3938,7 @@ fn a_leftover_row_links_to_the_start_that_wrote_its_child_log() {
                 project: "demo".into(),
                 slot: 1,
                 child: 3,
-                child_id: None,
+                child_id: Some(child_id_of(3)),
                 child_log: "/logs/a.log".into(),
                 issue: None,
             },
@@ -3942,7 +3949,10 @@ fn a_leftover_row_links_to_the_start_that_wrote_its_child_log() {
         .lines()
         .find(|line| line.contains(" from an earlier Katabatic ended"))
         .unwrap();
-    assert!(row.contains("/child/demo/3/2026-01-02T03:00:00Z"), "{row}");
+    assert!(
+        row.contains(&format!("/child/{}\"", child_id_of(3))),
+        "{row}"
+    );
 }
 
 // Events files (removed with them): a leftover-child-gone with no child log.
@@ -6026,7 +6036,10 @@ fn the_project_links_stay_when_one_is_chosen_and_a_non_plain_name_has_none() {
     let links = hrefs(&page, "History");
     assert_eq!(links.len(), 5, "{links:?}");
     assert!(links[2].ends_with("project=alpha"), "{links:?}");
-    assert!(links[4].contains("open=alpha/1/"), "{links:?}");
+    assert!(
+        links[4].contains("open=01945f2c-0000-7000-8000-000000000001"),
+        "{links:?}"
+    );
 }
 
 #[test]
@@ -6714,7 +6727,11 @@ fn an_open_key_opens_the_child_with_a_tab_for_its_child_log_then_each_pass_log()
         ),
     ];
     let document = busy_demo_document();
-    let page = seeded_status_page(&document, &events, &format!("/?open=demo/1/{at}"));
+    let page = seeded_status_page(
+        &document,
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000001",
+    );
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     let hrefs: Vec<&str> = section
         .split("<a href=\"")
@@ -6724,9 +6741,9 @@ fn an_open_key_opens_the_child_with_a_tab_for_its_child_log_then_each_pass_log()
     assert_eq!(
         hrefs,
         [
-            format!("/?open=demo/1/{at}&amp;tab=0"),
-            format!("/?open=demo/1/{at}&amp;tab=1"),
-            format!("/?open=demo/1/{at}&amp;tab=2"),
+            "/?open=01945f2c-0000-7000-8000-000000000001&amp;tab=0".to_string(),
+            "/?open=01945f2c-0000-7000-8000-000000000001&amp;tab=1".to_string(),
+            "/?open=01945f2c-0000-7000-8000-000000000001&amp;tab=2".to_string(),
             "/".to_string(),
         ]
     );
@@ -6786,7 +6803,11 @@ fn two_pass_child_page(query: &str) -> String {
         ),
     ];
     let document = busy_demo_document();
-    seeded_status_page(&document, &events, &format!("/?open=demo/1/{at}{query}"))
+    seeded_status_page(
+        &document,
+        &events,
+        &format!("/?open=01945f2c-0000-7000-8000-000000000001{query}"),
+    )
 }
 
 #[test]
@@ -6815,7 +6836,7 @@ fn open_child_with_log(log: &[u8], query: &str) -> String {
     seeded_status_page(
         &document,
         &[(at, started)],
-        &format!("/?open=demo/1/{at}{query}"),
+        &format!("/?open=01945f2c-0000-7000-8000-000000000001{query}"),
     )
 }
 
@@ -6860,7 +6881,7 @@ fn open_log_section_with(name: &str, text: &str, query_tail: &str) -> String {
     let (child_log, pass_log) = (dir.join("child.log"), dir.join("pass.log"));
     fs::write(&child_log, "child text\n").unwrap();
     fs::write(&pass_log, text).unwrap();
-    let (at, events) = ended_child_events(&child_log, &pass_log);
+    let events = ended_child_events(&child_log, &pass_log);
     let document = status_document(
         1,
         &[("idle", None, None)],
@@ -6870,7 +6891,7 @@ fn open_log_section_with(name: &str, text: &str, query_tail: &str) -> String {
     let page = seeded_status_page(
         &document,
         &events,
-        &format!("/?open=demo/1/{at}{query_tail}"),
+        &format!("/?open=01945f2c-0000-7000-8000-000000000001{query_tail}"),
     );
     open_child_section(&page)
         .unwrap_or_else(|| panic!("{page}"))
@@ -7078,14 +7099,18 @@ fn a_link_in_the_bar_names_the_other_view_and_the_choice_survives_the_other_link
     let readable = open_log_section_with("toggle-link", JSON_LOG, "&tab=1");
     let (text, href) = view_toggle(&readable).unwrap_or_else(|| panic!("{readable}"));
     assert_eq!(text, "as written", "{readable}");
-    for part in ["open=demo/1/", "tab=1", "log=raw"] {
+    for part in [
+        "open=01945f2c-0000-7000-8000-000000000001",
+        "tab=1",
+        "log=raw",
+    ] {
         assert!(href.contains(part), "{part} in {href}");
     }
 
     let raw = open_log_section_with("toggle-link-raw", JSON_LOG, "&tab=1&log=raw");
     let (text, href) = view_toggle(&raw).unwrap_or_else(|| panic!("{raw}"));
     assert_eq!(text, "readable", "{raw}");
-    for part in ["open=demo/1/", "tab=1"] {
+    for part in ["open=01945f2c-0000-7000-8000-000000000001", "tab=1"] {
         assert!(href.contains(part), "{part} in {href}");
     }
     assert!(!href.contains("log="), "{href}");
@@ -7142,7 +7167,7 @@ fn the_open_log_names_the_log_url_a_script_can_follow_by_byte_range() {
     fs::write(root.join("status.json"), document.to_string()).unwrap();
     seed_events(&root, &[(at, started)]);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let page = body_of(&dashboard.get(&format!("/?open=demo/1/{at}"))).to_string();
+    let page = body_of(&dashboard.get("/?open=01945f2c-0000-7000-8000-000000000001")).to_string();
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     let url = section
         .split("<pre data-log=\"")
@@ -7197,7 +7222,11 @@ fn a_pass_log_tab_shows_its_own_log_on_disk_escaped() {
         (at, box_started_event("demo", 1, pass_b.to_str().unwrap())),
     ];
     let document = busy_demo_document();
-    let page = seeded_status_page(&document, &events, &format!("/?open=demo/1/{at}&tab=2"));
+    let page = seeded_status_page(
+        &document,
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000001&tab=2",
+    );
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     assert_eq!(
         open_log_text(section),
@@ -7216,7 +7245,11 @@ fn an_open_log_that_is_present_but_cannot_be_read_shows_unreadable() {
         directory.to_str().unwrap(),
     );
     let document = busy_demo_document();
-    let page = seeded_status_page(&document, &[(at, started)], &format!("/?open=demo/1/{at}"));
+    let page = seeded_status_page(
+        &document,
+        &[(at, started)],
+        "/?open=01945f2c-0000-7000-8000-000000000001",
+    );
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     assert!(
         section.contains("<p><span class=\"unreadable\">unreadable</span></p>"),
@@ -7245,7 +7278,11 @@ fn open_absent_logs(at: &str, status: &mut serde_json::Value, tab: usize) -> Str
         ),
         (at, box_started_event("demo", 1, "/gone/pass.log")),
     ];
-    let page = seeded_status_page(status, &events, &format!("/?open=demo/1/{at}&tab={tab}"));
+    let page = seeded_status_page(
+        status,
+        &events,
+        &format!("/?open=01945f2c-0000-7000-8000-000000000001&tab={tab}"),
+    );
     open_child_section(&page)
         .unwrap_or_else(|| panic!("{page}"))
         .to_string()
@@ -7282,12 +7319,12 @@ fn an_absent_log_is_missing_in_place_when_the_event_is_new_and_a_pass_log_is_nev
 fn an_open_child_with_no_child_log_shows_none_in_place() {
     let at = "2026-01-02T03:00:00Z";
     let started = serde_json::json!({
-        "schema": 1, "at": at, "event": "child-started", "project": "demo", "child": 1, "slot": 0,
+        "schema": 1, "at": at, "event": "child-started", "project": "demo", "child": 1, "childId": child_id_of(1), "slot": 0,
     });
     let page = hand_written_events_page(
         &busy_demo_document(),
         &[started],
-        &format!("/?open=demo/1/{at}"),
+        "/?open=01945f2c-0000-7000-8000-000000000001",
     );
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     assert_eq!(current_tabs(section), ["Child log (none)"], "{section}");
@@ -7328,7 +7365,7 @@ fn a_busy_slot_card_and_its_running_card_link_to_open_that_child() {
     let at = rfc3339_ago(600);
     let (document, events) = one_busy_demo_child(&at);
     let page = seeded_root_page(&document, &events);
-    let link = format!("/?open=demo/1/{at}");
+    let link = "/?open=01945f2c-0000-7000-8000-000000000001".to_string();
     assert_eq!(hrefs(&page, "Slots"), std::slice::from_ref(&link), "{page}");
     assert_eq!(hrefs(&page, "Running"), [link], "{page}");
     assert_eq!(pill_texts(&page, "Slots"), ["demo #42 · work"]);
@@ -7339,8 +7376,8 @@ fn a_busy_slot_card_and_its_running_card_link_to_open_that_child() {
 fn the_links_keep_the_other_parameters_drop_tab_and_replace_open() {
     let at = rfc3339_ago(600);
     let (document, events) = one_busy_demo_child(&at);
-    let page = seeded_status_page(&document, &events, "/?theme=dark&tab=2&open=other/1/x&junk");
-    let link = format!("/?theme=dark&amp;junk&amp;open=demo/1/{at}");
+    let page = seeded_status_page(&document, &events, "/?theme=dark&tab=2&open=other&junk");
+    let link = "/?theme=dark&amp;junk&amp;open=01945f2c-0000-7000-8000-000000000001".to_string();
     assert_eq!(hrefs(&page, "Slots"), std::slice::from_ref(&link), "{page}");
     assert_eq!(hrefs(&page, "Running"), [link], "{page}");
 }
@@ -7362,7 +7399,7 @@ fn a_busy_slot_with_no_events_child_has_no_link() {
 }
 
 #[test]
-fn a_busy_slot_whose_child_key_is_not_plain_has_no_link() {
+fn a_busy_slot_whose_child_id_is_not_plain_has_no_link() {
     let at = rfc3339_ago(600);
     let document = status_document(
         1,
@@ -7372,7 +7409,13 @@ fn a_busy_slot_whose_child_key_is_not_plain_has_no_link() {
         ]),
         serde_json::json!([]),
     );
-    let page = seeded_root_page(&document, &[(&at, child_started("a&b", 0, 1, "work"))]);
+    let page = seeded_root_page(
+        &document,
+        &[(
+            &at,
+            with_child_id(child_started("a&b", 0, 1, "work"), "not plain"),
+        )],
+    );
     assert!(hrefs(&page, "Slots").is_empty(), "{page}");
     assert!(hrefs(&page, "Running").is_empty(), "{page}");
     assert_eq!(pill_texts(&page, "Slots"), ["a&b #42 · work"]);
@@ -7385,11 +7428,8 @@ fn a_history_row_links_to_open_its_child_keeping_the_other_parameters_and_droppi
         history_started(started, "alpha", 1, "work"),
         history_ended(ended, "alpha", 1, 11, "complete"),
     ]);
-    let page = root_page_of_root_at(&root, "/?theme=dark&tab=2&open=other/1/x&junk");
-    let link = format!(
-        "/?theme=dark&amp;junk&amp;open=alpha/1/{}",
-        rfc3339_utc(started)
-    );
+    let page = root_page_of_root_at(&root, "/?theme=dark&tab=2&open=other&junk");
+    let link = "/?theme=dark&amp;junk&amp;open=01945f2c-0000-7000-8000-000000000001";
     let section = section_html(&page, "History");
     let row = section.split("<li").nth(1).unwrap();
     assert!(
@@ -7399,10 +7439,7 @@ fn a_history_row_links_to_open_its_child_keeping_the_other_parameters_and_droppi
 }
 
 /// A finished Child's events at 2026-01-02 whose logs are `child_log` and `pass_log`.
-fn ended_child_events(
-    child_log: &Path,
-    pass_log: &Path,
-) -> (&'static str, Vec<(&'static str, Event)>) {
+fn ended_child_events(child_log: &Path, pass_log: &Path) -> Vec<(&'static str, Event)> {
     let at = "2026-01-02T03:00:00Z";
     let (child_log, pass_log) = (child_log.to_str().unwrap(), pass_log.to_str().unwrap());
     let mut ended = child_ended_event("demo", 1, child_log, Some("complete"), &[pass_log]);
@@ -7421,7 +7458,7 @@ fn ended_child_events(
         ),
         ("2026-01-02T03:05:00Z", ended),
     ];
-    (at, events)
+    events
 }
 
 #[test]
@@ -7430,14 +7467,18 @@ fn opening_a_finished_child_shows_its_tabs_and_the_selected_log() {
     let (child_log, pass_log) = (dir.join("child.log"), dir.join("pass.log"));
     fs::write(&child_log, "child <text>\n").unwrap();
     fs::write(&pass_log, "pass text\n").unwrap();
-    let (at, events) = ended_child_events(&child_log, &pass_log);
+    let events = ended_child_events(&child_log, &pass_log);
     let document = status_document(
         1,
         &[("idle", None, None)],
         serde_json::json!([]),
         serde_json::json!([]),
     );
-    let page = seeded_status_page(&document, &events, &format!("/?open=demo/1/{at}"));
+    let page = seeded_status_page(
+        &document,
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000001",
+    );
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     assert_eq!(current_tabs(section), ["Child log"], "{section}");
     assert!(section.contains("Pass log 1"), "{section}");
@@ -7446,7 +7487,11 @@ fn opening_a_finished_child_shows_its_tabs_and_the_selected_log() {
         Some("child &lt;text&gt;\n"),
         "{section}"
     );
-    let page = seeded_status_page(&document, &events, &format!("/?open=demo/1/{at}&tab=1"));
+    let page = seeded_status_page(
+        &document,
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000001&tab=1",
+    );
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     assert_eq!(current_tabs(section), ["Pass log 1"], "{section}");
     assert_eq!(open_log_text(section), Some("pass text\n"), "{section}");
@@ -7480,7 +7525,11 @@ fn a_finished_childs_absent_logs_show_pruned_or_missing_as_for_a_running_one() {
                 ),
             ),
         ];
-        let page = seeded_status_page(status, &events, &format!("/?open=demo/1/{at}&tab={tab}"));
+        let page = seeded_status_page(
+            status,
+            &events,
+            &format!("/?open=01945f2c-0000-7000-8000-000000000001&tab={tab}"),
+        );
         open_child_section(&page)
             .unwrap_or_else(|| panic!("{page}"))
             .to_string()
@@ -7504,10 +7553,11 @@ fn a_finished_childs_absent_logs_show_pruned_or_missing_as_for_a_running_one() {
 }
 
 #[test]
-fn a_history_row_whose_child_key_is_not_plain_has_no_link() {
+fn a_history_row_whose_child_id_is_not_plain_has_no_link() {
+    let (started_at, started) = history_started(ago(300), "alpha", 1, "work");
     let root = root_with_events(&[
-        history_started(ago(300), "my project", 1, "work"),
-        history_ended(ago(100), "my project", 1, 11, "complete"),
+        (started_at, with_child_id(started, "not plain")),
+        history_ended(ago(100), "alpha", 1, 11, "complete"),
     ]);
     let page = root_page_of_root(&root);
     let links = hrefs(&page, "History");
@@ -7548,7 +7598,11 @@ fn an_open_key_opens_a_running_child_inside_its_card_in_place_of_its_peek() {
         .into_iter()
         .map(|(at, event)| (at, with_child_log(event, log.to_str().unwrap())))
         .collect();
-    let page = seeded_status_page(&document, &events, &format!("/?open=demo/1/{at}"));
+    let page = seeded_status_page(
+        &document,
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000001",
+    );
     let running = running_with_nested(&page);
     let card = running.split("<li data-colour").nth(1).unwrap();
     let logs = card
@@ -7601,7 +7655,11 @@ fn an_unopened_running_card_keeps_its_peek_and_has_no_logs() {
 fn no_open_child_section_renders_outside_the_running_card() {
     let at = rfc3339_ago(600);
     let (document, events) = one_busy_demo_child(&at);
-    let page = seeded_status_page(&document, &events, &format!("/?open=demo/1/{at}"));
+    let page = seeded_status_page(
+        &document,
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000001",
+    );
     let running = running_with_nested(&page);
     assert_eq!(
         running
@@ -7620,7 +7678,11 @@ fn no_open_child_section_renders_outside_the_running_card() {
         serde_json::json!([]),
         serde_json::json!([]),
     );
-    let page = seeded_status_page(&idle, &events, &format!("/?open=demo/1/{at}"));
+    let page = seeded_status_page(
+        &idle,
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000001",
+    );
     assert!(
         !page.contains("<section aria-label=\"Open Child\">"),
         "{page}"
@@ -7631,21 +7693,21 @@ fn no_open_child_section_renders_outside_the_running_card() {
 /// Two finished `demo` Children, 1 (issue 7) ending before 2 (issue 8), so 2 is the first row.
 /// Their child-started lines carry no `kind`, which the writer cannot leave out, so a row reads
 /// `#8` with nothing after it.
-fn two_finished_children() -> (String, Vec<serde_json::Value>) {
-    let started = |at: &str, child: u64| serde_json::json!({"schema":1,"at":at,"event":"child-started","project":"demo","child":child,"slot":0,"childLog":format!("/logs/demo-{child}.log")});
+fn two_finished_children() -> Vec<serde_json::Value> {
+    let started = |at: &str, child: u64| serde_json::json!({"schema":1,"at":at,"event":"child-started","project":"demo","child":child,"childId":child_id_of(child),"slot":0,"childLog":format!("/logs/demo-{child}.log")});
     let at = "2026-01-02T03:00:00Z";
     let events = vec![
         started(at, 1),
-        serde_json::json!({"schema":1,"at":"2026-01-02T03:05:00Z","event":"child-ended","project":"demo","child":1,"issue":7,"outcome":"complete","childLog":"/logs/demo-1.log","passLogs":[]}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:05:00Z","event":"child-ended","project":"demo","child":1,"childId":child_id_of(1),"issue":7,"outcome":"complete","childLog":"/logs/demo-1.log","passLogs":[]}),
         started("2026-01-02T03:10:00Z", 2),
-        serde_json::json!({"schema":1,"at":"2026-01-02T03:15:00Z","event":"child-ended","project":"demo","child":2,"issue":8,"outcome":"complete","childLog":"/logs/demo-2.log","passLogs":[]}),
+        serde_json::json!({"schema":1,"at":"2026-01-02T03:15:00Z","event":"child-ended","project":"demo","child":2,"childId":child_id_of(2),"issue":8,"outcome":"complete","childLog":"/logs/demo-2.log","passLogs":[]}),
     ];
-    ("2026-01-02T03:10:00Z".to_string(), events)
+    events
 }
 
 /// A writer-built counterpart of `two_finished_children`: `work` Children, so each row also shows a
 /// kind. It differs in slot (1), Child log paths and issue type (a string, not a number).
-fn two_finished_work_children() -> (String, Vec<(&'static str, Event)>) {
+fn two_finished_work_children() -> Vec<(&'static str, Event)> {
     let ended = |child: u64, issue: &str| {
         let log = format!("/var/lib/katabatic/projects/demo/logs/child-{child}.log");
         let mut event = child_ended_event("demo", child, &log, Some("complete"), &[]);
@@ -7661,7 +7723,7 @@ fn two_finished_work_children() -> (String, Vec<(&'static str, Event)>) {
         ("2026-01-02T03:10:00Z", child_started("demo", 1, 2, "work")),
         ("2026-01-02T03:15:00Z", ended(2, "8")),
     ];
-    ("2026-01-02T03:10:00Z".to_string(), events)
+    events
 }
 
 fn idle_document() -> serde_json::Value {
@@ -7702,8 +7764,12 @@ fn history_with_nested(page: &str) -> &str {
 // Events files (removed with them): child-started lines with no kind, which the writer cannot make.
 #[test]
 fn opening_a_finished_child_puts_its_logs_in_history_after_its_row_and_before_the_next() {
-    let (at, events) = two_finished_children();
-    let page = hand_written_events_page(&idle_document(), &events, &format!("/?open=demo/2/{at}"));
+    let events = two_finished_children();
+    let page = hand_written_events_page(
+        &idle_document(),
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000002",
+    );
     let history = history_with_nested(&page);
     let logs = history
         .find("<ul aria-label=\"Logs\">")
@@ -7722,10 +7788,14 @@ fn opening_a_finished_child_puts_its_logs_in_history_after_its_row_and_before_th
 
 #[test]
 fn a_finished_child_recorded_twice_opens_only_its_first_history_row() {
-    let (at, mut events) = two_finished_work_children();
+    let mut events = two_finished_work_children();
     let (started, ended) = (events[2].clone(), events[3].clone());
     events.extend([started, ended]);
-    let page = seeded_status_page(&idle_document(), &events, &format!("/?open=demo/2/{at}"));
+    let page = seeded_status_page(
+        &idle_document(),
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000002",
+    );
     assert_eq!(
         page.matches("<ul aria-label=\"Logs\">").count(),
         1,
@@ -7736,8 +7806,12 @@ fn a_finished_child_recorded_twice_opens_only_its_first_history_row() {
 // Events files (removed with them): child-started lines with no kind, which the writer cannot make.
 #[test]
 fn only_the_open_history_row_is_marked_open() {
-    let (at, events) = two_finished_children();
-    let page = hand_written_events_page(&idle_document(), &events, &format!("/?open=demo/2/{at}"));
+    let events = two_finished_children();
+    let page = hand_written_events_page(
+        &idle_document(),
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000002",
+    );
     let history = history_with_nested(&page);
     assert_eq!(history.matches("class=\"open\"").count(), 1, "{history}");
     let marked = history.find("class=\"open\"").unwrap();
@@ -7750,13 +7824,13 @@ fn only_the_open_history_row_is_marked_open() {
 // Events files (removed with them): child-started lines with no kind, which the writer cannot make.
 #[test]
 fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
-    let (at, events) = two_finished_children();
+    let events = two_finished_children();
     let root = scratch("open-unreadable-status");
     fs::create_dir(root.join("status.json")).unwrap();
     fs::create_dir_all(root.join("events")).unwrap();
     let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
     fs::write(root.join("events/2026-01-02.jsonl"), lines).unwrap();
-    let page = root_page_of_root_at(&root, &format!("/?open=demo/2/{at}"));
+    let page = root_page_of_root_at(&root, "/?open=01945f2c-0000-7000-8000-000000000002");
     let history = history_with_nested(&page);
     // The explanation renders above History, not inside it.
     let explanation = page
@@ -7788,7 +7862,7 @@ fn the_open_running_card_links_to_close_while_its_slot_pill_still_opens() {
     let page = seeded_status_page(
         &document,
         &events,
-        &format!("/?theme=dark&tab=1&open=demo/1/{at}"),
+        "/?theme=dark&tab=1&open=01945f2c-0000-7000-8000-000000000001",
     );
     let card = running_with_nested(&page)
         .split("<li data-colour")
@@ -7797,7 +7871,7 @@ fn the_open_running_card_links_to_close_while_its_slot_pill_still_opens() {
     assert!(card.contains("><a href=\"/?theme=dark\">"), "{card}");
     assert_eq!(
         hrefs(&page, "Slots"),
-        [format!("/?theme=dark&amp;open=demo/1/{at}")],
+        ["/?theme=dark&amp;open=01945f2c-0000-7000-8000-000000000001".to_string()],
         "{page}"
     );
 }
@@ -7805,11 +7879,11 @@ fn the_open_running_card_links_to_close_while_its_slot_pill_still_opens() {
 // Events files (removed with them): child-started lines with no kind, which the writer cannot make.
 #[test]
 fn the_open_history_row_links_to_close_and_other_rows_to_their_own_open() {
-    let (at, events) = two_finished_children();
+    let events = two_finished_children();
     let page = hand_written_events_page(
         &idle_document(),
         &events,
-        &format!("/?theme=dark&tab=0&open=demo/2/{at}"),
+        "/?theme=dark&tab=0&open=01945f2c-0000-7000-8000-000000000002",
     );
     let history = history_with_nested(&page);
     let row = |issue: &str| {
@@ -7820,15 +7894,19 @@ fn the_open_history_row_links_to_close_and_other_rows_to_their_own_open() {
     assert_eq!(row("8"), "/?theme=dark", "{history}");
     assert_eq!(
         row("7"),
-        "/?theme=dark&amp;open=demo/1/2026-01-02T03:00:00Z",
+        "/?theme=dark&amp;open=01945f2c-0000-7000-8000-000000000001",
         "{history}"
     );
 }
 
 #[test]
 fn the_open_child_section_has_a_close_link_after_its_logs_that_goes_to_the_bare_page() {
-    let (at, events) = two_finished_work_children();
-    let page = seeded_status_page(&idle_document(), &events, &format!("/?open=demo/2/{at}"));
+    let events = two_finished_work_children();
+    let page = seeded_status_page(
+        &idle_document(),
+        &events,
+        "/?open=01945f2c-0000-7000-8000-000000000002",
+    );
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     let close = section
         .find("<a href=\"/\" class=\"close\">Close</a>")
@@ -8381,7 +8459,7 @@ fn a_known_kinds_row_reads_its_sentence_naming_the_child_and_the_issue() {
         project: "demo".into(),
         slot: 1,
         child: 4,
-        child_id: None,
+        child_id: Some(child_id_of(4)),
         issue: "152".into(),
         record_id: None,
     };
@@ -8400,7 +8478,7 @@ fn a_known_kinds_row_reads_its_sentence_naming_the_child_and_the_issue() {
     let row = event_row_with(&page, "claimed");
     assert!(
         row.contains(
-            "<span data-sentence>Child <a href=\"/child/demo/4/2026-01-02T03:00:00Z\">4</a> claimed #152</span>"
+            "<span data-sentence>Child <a href=\"/child/01945f2c-0000-7000-8000-000000000004\">4</a> claimed #152</span>"
         ),
         "{row}"
     );
@@ -9011,4 +9089,56 @@ fn serving_a_wal_without_its_shm_creates_no_shm() {
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     }
     assert_eq!(touched(&before, &tree(&root)), Vec::<String>::new());
+}
+
+#[test]
+fn links_open_the_child_they_were_made_for_when_two_share_a_number() {
+    let second_id = "01945f2c-0000-7000-8000-0000000000b1";
+    let first_id = child_id_of(1);
+    let (first_ended, second_ended) = (ago(400), ago(100));
+    let second = |event| with_child_id(event, second_id);
+    let (_, first_started) = history_started(ago(600), "alpha", 1, "work");
+    let (_, second_started) = history_started(ago(300), "alpha", 1, "work");
+    let (_, first_end) = history_ended(first_ended, "alpha", 1, 11, "complete");
+    let (_, second_end) = history_ended(second_ended, "alpha", 1, 22, "complete");
+    let root = root_with_events(&[
+        (ago(600), first_started),
+        (first_ended, first_end),
+        (ago(300), second(second_started)),
+        (second_ended, second(second_end)),
+    ]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = body_of(&dashboard.get("/")).to_string();
+    let links = hrefs(&page, "History");
+    for (id, issue) in [(second_id, "22"), (first_id.as_str(), "11")] {
+        let link = format!("/?open={id}");
+        assert!(links.contains(&link), "{links:?}");
+        let opened = body_of(&dashboard.get(&link)).to_string();
+        let row = section_html(&opened, "History")
+            .split("<li")
+            .find(|row| row.contains("class=\"open\""))
+            .unwrap_or_else(|| panic!("no open row: {opened}"))
+            .to_string();
+        assert!(row.contains(&format!("#{issue} work")), "{row}");
+        let drill_in = body_of(&dashboard.get(&format!("/child/{id}"))).to_string();
+        assert!(
+            drill_in.contains(&format!("<dd>{issue}</dd>")),
+            "{drill_in}"
+        );
+    }
+    let events = body_of(&dashboard.get("/events")).to_string();
+    let rows: Vec<&str> = events.split(EVENT_ROW).skip(1).collect();
+    assert_eq!(rows.len(), 4, "{events}");
+    for id in [first_id.as_str(), second_id] {
+        let linked = rows
+            .iter()
+            .filter(|row| {
+                row.split("</li>")
+                    .next()
+                    .unwrap()
+                    .contains(&format!("href=\"/child/{id}\""))
+            })
+            .count();
+        assert_eq!(linked, 2, "{id}: {events}");
+    }
 }

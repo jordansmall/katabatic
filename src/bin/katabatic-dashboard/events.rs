@@ -298,7 +298,8 @@ fn pass_logs(event: &Fields) -> Vec<&str> {
 /// What the events of one Child say about it.
 #[derive(Default)]
 pub(crate) struct Child {
-    /// The identity the Events database keys it by; only the read model sets it.
+    /// The identity the Events database keys it by. The Ledger's Child takes it from the
+    /// `childId` of the Events files' lines; only the drill-in's Child comes from the read model.
     pub(crate) id: Option<String>,
     pub(crate) project: String,
     pub(crate) child: String,
@@ -382,6 +383,7 @@ fn children_of(events: Vec<Fields>) -> Vec<Child> {
         if kind == "child-started" {
             by_key.entry(key.clone()).or_default().push(all.len());
             all.push(Child {
+                id: text(&event, "childId").map(str::to_string),
                 project: key.0.clone(),
                 child: key.1.clone(),
                 started: at.clone(),
@@ -669,75 +671,16 @@ fn raw_row(line: &str, why: &str) -> String {
 /// sentence, so the disclosure lists them.
 const COLUMNS: [&str; 3] = ["at", "project", "slot"];
 
-/// Every `child-started` as `(project, child id, at, childLog)`, in the order written.
-type Starts = Vec<(String, String, String, Option<String>)>;
-
-fn starts(state_root: &Path) -> Starts {
-    interpreted(state_root)
-        .iter()
-        .filter(|event| text(event, "event") == Some("child-started"))
-        .filter_map(|event| {
-            Some((
-                text(event, "project")?.to_string(),
-                event.get("child").map(plain)?,
-                text(event, "at")?.to_string(),
-                text(event, "childLog").map(str::to_string),
-            ))
-        })
-        .collect()
-}
-
-/// The leftover events that repeat the `childLog` their Child's `child-started` named.
-const LEFTOVER_KINDS: [&str; 3] = [
-    "leftover-child-gone",
-    "leftover-child-asked-to-stop",
-    "leftover-child-ended",
-];
-
-/// The drill-in link for the Child an event belongs to. Ids restart on a fresh run, and a
-/// Child that fails to start still uses one up, so an id alone can name a different Child:
-/// - `child-not-started` is never linked, as that Child has no start.
-/// - a leftover event, written by a later run, is linked to the start whose `childLog` it
-///   repeats, never to a start of the same id by position.
-/// - any other event is linked to its latest start at or before it.
-///
-/// `None` when no such start is known, or when a segment is not plain: the drill-in route
-/// compares its segments as received, so a segment that would need percent-encoding could
-/// not be matched.
-fn child_href(starts: &Starts, fields: &Fields) -> Option<String> {
-    let event = text(fields, "event")?;
-    let (project, child, at) = (
-        text(fields, "project")?,
-        fields.get("child").map(plain)?,
-        text(fields, "at")?,
-    );
-    let same_child =
-        |(p, c, _, _): &&(String, String, String, Option<String>)| p == project && *c == child;
-    let (_, _, started, _) = if event == "child-not-started" {
+/// The drill-in link for the Child an event is about, from the event's own `childId`.
+/// `child-not-started` is never linked, as that Child has no drill-in. `None` when the event
+/// has no plain `childId`: the drill-in route compares the id as received, so one that would
+/// need percent-encoding could not be matched.
+fn child_href(fields: &Fields) -> Option<String> {
+    if text(fields, "event")? == "child-not-started" {
         return None;
-    } else if LEFTOVER_KINDS.contains(&event) {
-        let log = text(fields, "childLog")?;
-        starts
-            .iter()
-            .filter(same_child)
-            .find(|(_, _, _, started_log)| started_log.as_deref() == Some(log))?
-    } else {
-        starts
-            .iter()
-            .filter(same_child)
-            .rfind(|(_, _, started, _)| started.as_str() <= at)?
-    };
-    child_key(project, &child, started).map(|key| format!("/child/{key}"))
-}
-
-/// `<project>/<child>/<started>`, when every segment is plain: the drill-in route and the
-/// Ledger's `open` parameter compare it as received, so a segment that would need
-/// percent-encoding could not be matched.
-pub(crate) fn child_key(project: &str, child: &str, started: &str) -> Option<String> {
-    [project, child, started]
-        .iter()
-        .all(|segment| is_plain(segment))
-        .then(|| format!("{project}/{child}/{started}"))
+    }
+    let id = text(fields, "childId").filter(|id| is_plain(id))?;
+    Some(format!("/child/{id}"))
 }
 
 /// Non-empty and made only of characters that are the same raw and percent-encoded.
@@ -1032,7 +975,7 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
     })
 }
 
-fn event_row(fields: &Fields, starts: &Starts, offset: Option<Offset>, query: &Query) -> String {
+fn event_row(fields: &Fields, offset: Option<Offset>, query: &Query) -> String {
     let cell = |key: &str| escape(&fields.get(key).map(plain).unwrap_or_default());
     let time = match text(fields, "at") {
         Some(at) if parse_rfc3339(at).is_some() => {
@@ -1060,7 +1003,7 @@ fn event_row(fields: &Fields, starts: &Starts, offset: Option<Offset>, query: &Q
         Some(_) => format!("<span>Slot {}</span>", cell("slot")),
         None => "<span></span>".into(),
     };
-    let sentence = sentence(fields, child_href(starts, fields).as_deref());
+    let sentence = sentence(fields, child_href(fields).as_deref());
     let tone = if text(fields, "event") == Some("child-ended") {
         let word = |key: &str| fields.get(key).map(plain);
         let (outcome, recover, reason) = (word("outcome"), word("recover"), word("reason"));
@@ -1151,13 +1094,7 @@ enum Row {
     Raw(String),
 }
 
-fn line_html(
-    line: &str,
-    starts: &Starts,
-    offset: Option<Offset>,
-    query: &Query,
-    today: u64,
-) -> Row {
+fn line_html(line: &str, offset: Option<Offset>, query: &Query, today: u64) -> Row {
     match read_line(line) {
         Reading::Event(fields) => {
             let at = text(&fields, "at");
@@ -1165,7 +1102,7 @@ fn line_html(
                 .and_then(parse_rfc3339)
                 .map(|time| day_number(time, offset));
             Row::Event {
-                html: event_row(&fields, starts, offset, query),
+                html: event_row(&fields, offset, query),
                 day,
                 heading: heading(day, today, at.map(|at| local(at, offset)).as_deref()),
             }
@@ -1261,16 +1198,13 @@ pub fn render(
             escape(&clear)
         );
     }
-    let starts = starts(state_root);
     let today = day_number(now, offset);
     // A row with no day of its own (raw, or an event whose `at` does not parse) takes its
     // neighbour's group, so placing it needs the rows after it: collect them all first.
     let rows: Vec<(Option<String>, Row)> = entries
         .into_iter()
         .map(|entry| match entry {
-            Entry::Line { day, line } => {
-                (Some(day), line_html(&line, &starts, offset, query, today))
-            }
+            Entry::Line { day, line } => (Some(day), line_html(&line, offset, query, today)),
             Entry::Raw { day, shown, why } => (day, Row::Raw(raw_row(&shown, &why))),
         })
         .collect();

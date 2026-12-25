@@ -603,6 +603,7 @@ mod tests {
     #[test]
     fn a_row_names_when_who_what_and_how_it_ended() {
         let child = events::Child {
+            id: Some("01945f2c-0000-7000-8000-0000000000c1".into()),
             issue: Some("12".into()),
             kind: Some("work".into()),
             outcome: Some("complete".into()),
@@ -614,7 +615,7 @@ mod tests {
         for part in [
             "<time datetime=\"2026-12-23T10:10:00Z\" title=\"started 10:00\">10:10</time>",
             &format!(
-                "<span><span data-colour=\"{slot}\"></span>alpha</span> <a data-open href=\"/?open=alpha/c1/2026-12-23T10:00:00Z\">#12 work</a>"
+                "<span><span data-colour=\"{slot}\"></span>alpha</span> <a data-open href=\"/?open=01945f2c-0000-7000-8000-0000000000c1\">#12 work</a>"
             ),
             "<span data-outcome>complete</span>",
             "<a data-pr href=\"https://example.com/pr/9\">PR</a>",
