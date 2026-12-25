@@ -2070,6 +2070,83 @@ fn a_second_request_to_stop_aborts_the_child() {
     );
 }
 
+/// Runs the `abort` command against `state_root`, as a user would.
+fn abort(state_root: &Path, child: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .args(["abort", child, "--state-root"])
+        .arg(state_root)
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// A run with a Child of `demo` and one of `other`, both holding their Slots, `demo`'s taking
+/// two stop signals to exit; returns the run and `demo`'s Child's durable id.
+fn start_two_children(label: &str) -> (Run, String) {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let run = Build {
+        pool: 2,
+        work_demand: 1,
+        signals: Some(Signals::ExitOn(2)),
+        second_project: Some("other"),
+        second_dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_SIGNALS": "@ROOT@/other-signals",
+            "STAND_IN_HANG": "1",
+        })),
+        ..Build::default()
+    }
+    .start(label);
+    let started = run.wait_for_event_where("child-started", |e| e["project"] == "demo");
+    run.wait_for_event_where("child-started", |e| e["project"] == "other");
+    let child_id = started[0]["childId"].as_str().unwrap().to_string();
+    (run, child_id)
+}
+
+#[test]
+fn abort_makes_the_named_child_stop_in_two_steps_and_says_it_was_accepted() {
+    let (run, child_id) = start_two_children("abort-command");
+
+    let output = abort(&run.state_root, &child_id);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.starts_with(&format!("Accepted: Child {child_id}")),
+        "{stdout:?}"
+    );
+    let ends = run.wait_for_event_where("child-ended", |e| e["project"] == "demo");
+    assert_eq!(ends[0]["stoppedOnRequest"], true, "{ends:?}");
+    let log = run.log();
+    // Sent back to back, so the stand-in's sigwait takes them lowest number first: the log can
+    // show that each arrived once, not their order.
+    let mut signals: Vec<&str> = log
+        .iter()
+        .filter_map(|l| l.strip_prefix("signal "))
+        .map(|l| l.split(' ').next().unwrap())
+        .collect();
+    signals.sort();
+    assert_eq!(signals, ["INT", "TERM"], "{log:?}");
+    let other = run.log_of("other-log");
+    assert!(!other.iter().any(|l| l.starts_with("signal ")), "{other:?}");
+}
+
+#[test]
+fn abort_for_a_child_that_has_ended_is_refused_and_exits_non_zero() {
+    let (run, child_id) = start_two_children("abort-ended");
+    assert_eq!(abort(&run.state_root, &child_id).status.code(), Some(0));
+    run.wait_for_event_where("child-ended", |e| e["project"] == "demo");
+
+    let output = abort(&run.state_root, &child_id);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("refused: no running Child"), "{stderr:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
 #[test]
 fn the_program_stops_waiting_for_a_child_that_does_not_stop_within_the_abort_wait() {
     let mut run = Build {

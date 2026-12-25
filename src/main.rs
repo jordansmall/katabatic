@@ -17,6 +17,7 @@ const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic status [--json] --state-root <dir>\n       \
                      katabatic check-now <project> --state-root <dir>\n       \
                      katabatic try-again <project> --state-root <dir>\n       \
+                     katabatic abort <child> --state-root <dir>\n       \
                      katabatic stats <project> --state-root <dir>\n       \
                      katabatic compare [<old-build>] <new-build> [--json]\n       \
                      katabatic apply <build> [--state-root <dir>]";
@@ -32,6 +33,7 @@ fn main() -> ExitCode {
                     || command == "status"
                     || command == "check-now"
                     || command == "try-again"
+                    || command == "abort"
                     || command == "stats"
                     || command == "compare") =>
         {
@@ -95,12 +97,27 @@ fn main() -> ExitCode {
         [command, project, root_flag, root]
             if command == "check-now" && root_flag == "--state-root" =>
         {
-            return ask(requests::Kind::CheckNow, project, Path::new(root));
+            return ask(
+                requests::Kind::CheckNow,
+                project,
+                Path::new(root),
+                |project| format!("Accepted: {project} was asked to check for work now."),
+            );
         }
         [command, project, root_flag, root]
             if command == "try-again" && root_flag == "--state-root" =>
         {
-            return ask(requests::Kind::TryAgain, project, Path::new(root));
+            return ask(
+                requests::Kind::TryAgain,
+                project,
+                Path::new(root),
+                |project| format!("Accepted: {project} was asked to start its Trial Child now."),
+            );
+        }
+        [command, child, root_flag, root] if command == "abort" && root_flag == "--state-root" => {
+            return ask(requests::Kind::Abort, child, Path::new(root), |child| {
+                format!("Accepted: Child {child} was asked to abort; its issue may be taken again.")
+            });
         }
         // Only reads the description: never touches the State root or what is Applied.
         [flag, path] if flag == "--description" => return read_only(Path::new(path)),
@@ -679,10 +696,16 @@ fn status_flags(args: &[OsString]) -> Option<(&OsString, bool)> {
     }
 }
 
-/// Asks the running Katabatic to act on `project` as `kind` says, and says what it answered.
-/// Refuses before writing anything when none is running, by the test `status` uses.
-fn ask(kind: requests::Kind, project: &OsString, state_root: &Path) -> ExitCode {
-    match run_request(kind, project, state_root) {
+/// Makes a Request of `kind` for `target` to the running Katabatic and says what it answered;
+/// `accepted` words the acceptance. Refuses before writing anything when none is running, by the
+/// test `status` uses.
+fn ask(
+    kind: requests::Kind,
+    target: &OsString,
+    state_root: &Path,
+    accepted: impl FnOnce(&str) -> String,
+) -> ExitCode {
+    match run_request(kind, target, state_root, accepted) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("katabatic: {message}");
@@ -691,7 +714,12 @@ fn ask(kind: requests::Kind, project: &OsString, state_root: &Path) -> ExitCode 
     }
 }
 
-fn run_request(kind: requests::Kind, project: &OsString, state_root: &Path) -> Result<(), String> {
+fn run_request(
+    kind: requests::Kind,
+    target: &OsString,
+    state_root: &Path,
+    accepted: impl FnOnce(&str) -> String,
+) -> Result<(), String> {
     let holder = lock::holder(state_root)
         .map_err(|e| format!("cannot tell whether Katabatic is running: {e}"))?;
     if holder.is_none() {
@@ -700,9 +728,12 @@ fn run_request(kind: requests::Kind, project: &OsString, state_root: &Path) -> R
             state_root.display()
         ));
     }
-    let project = project
-        .to_str()
-        .ok_or_else(|| format!("{project:?} is not a Project name"))?;
+    let target = target.to_str().ok_or_else(|| match kind {
+        requests::Kind::CheckNow | requests::Kind::TryAgain => {
+            format!("{target:?} is not a Project name")
+        }
+        requests::Kind::Abort => format!("{target:?} is not a Child"),
+    })?;
     // The bound is the Applied build's own: the running Katabatic answers by it too.
     let build = state_root
         .join(state_root::APPLIED)
@@ -719,7 +750,7 @@ fn run_request(kind: requests::Kind, project: &OsString, state_root: &Path) -> R
         .requests_max_age;
 
     let now = SystemTime::now();
-    let request = requests::from_cli(&mut Generator::new(), now, kind, project)
+    let request = requests::from_cli(&mut Generator::new(), now, kind, target)
         .map_err(|e| format!("cannot make the Request: {e}"))?;
     requests::write(state_root, &request).map_err(|e| {
         format!(
@@ -733,18 +764,11 @@ fn run_request(kind: requests::Kind, project: &OsString, state_root: &Path) -> R
     loop {
         match requests::answer(state_root, &request.id) {
             Ok(Some(requests::Answer::Accepted)) => {
-                match kind {
-                    requests::Kind::CheckNow => {
-                        println!("Accepted: {project} was asked to check for work now.")
-                    }
-                    requests::Kind::TryAgain => {
-                        println!("Accepted: {project} was asked to start its Trial Child now.")
-                    }
-                }
+                println!("{}", accepted(target));
                 return Ok(());
             }
             Ok(Some(requests::Answer::Refused(reason))) => {
-                return Err(format!("refused: {}", refusal_in_words(project, reason)));
+                return Err(format!("refused: {}", refusal_in_words(target, reason)));
             }
             Ok(None) => {}
             // The database may not be there yet, or be busy: ask again until the bound.
@@ -763,17 +787,17 @@ fn run_request(kind: requests::Kind, project: &OsString, state_root: &Path) -> R
     }
 }
 
-fn refusal_in_words(project: &str, reason: requests::Refusal) -> String {
+fn refusal_in_words(target: &str, reason: requests::Refusal) -> String {
     match reason {
-        requests::Refusal::NoSuchProject => format!("there is no Project named {project}"),
-        requests::Refusal::Disabled => format!("{project} is disabled"),
-        requests::Refusal::Asleep => format!("{project} is outside its Awake window"),
-        requests::Refusal::RateLimited => format!("{project}'s probe is rate limited"),
-        requests::Refusal::Stale => format!("the request for {project} was too old"),
-        requests::Refusal::Unreadable => format!("the request for {project} could not be read"),
-        requests::Refusal::NotBackingOff => format!("{project} is not Backing off"),
+        requests::Refusal::NoSuchProject => format!("there is no Project named {target}"),
+        requests::Refusal::Disabled => format!("{target} is disabled"),
+        requests::Refusal::Asleep => format!("{target} is outside its Awake window"),
+        requests::Refusal::RateLimited => format!("{target}'s probe is rate limited"),
+        requests::Refusal::Stale => format!("the request for {target} was too old"),
+        requests::Refusal::Unreadable => format!("the request for {target} could not be read"),
+        requests::Refusal::NotBackingOff => format!("{target} is not Backing off"),
         requests::Refusal::NoSuchChild => {
-            format!("no running Child is {project}: it has ended or never ran")
+            format!("no running Child is {target}: it has ended or never ran")
         }
     }
 }
