@@ -156,6 +156,7 @@ let
         evaluated.config.checkInterval
         evaluated.config.logRemoval
         evaluated.config.eventsRemoval
+        evaluated.config.childrenRemoval
         evaluated.config.awakeWindow
         evaluated.config.timeZone
         evaluated.config.appliedBuild
@@ -812,6 +813,7 @@ let
         checkInterval
         logRemoval
         eventsRemoval
+        childrenRemoval
         awakeWindow
         timeZone
         appliedBuild
