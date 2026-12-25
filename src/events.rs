@@ -720,21 +720,39 @@ impl<W: Write> Writer<W> {
         self.write_opened(opened, id, at, event)
     }
 
-    /// What the queue's bound has dropped since the queue was last written: how many, and the
-    /// `at` of the first and of the last.
-    pub fn lost(&self) -> Option<(u64, &str, &str)> {
-        self.lost
-            .as_ref()
-            .map(|lost| (lost.count, lost.from.as_str(), lost.to.as_str()))
-    }
-
     /// How many events wait for the database.
     pub fn queued(&self) -> usize {
         self.queue.len()
     }
 
     /// Writes the whole queue, in order, in one transaction; it is emptied only on commit.
+    /// Once it commits, what the queue dropped before then is recorded as an `events-lost`.
     pub fn flush(&mut self) -> rusqlite::Result<()> {
+        self.flush_queue()?;
+        self.record_loss(SystemTime::now());
+        Ok(())
+    }
+
+    /// Writes the `events-lost` for what the queue has dropped, if anything, through the usual
+    /// path so it has an identity, is queued until it lands, and reaches the file and stdout.
+    /// `lost` is taken first so the write's own flush finds nothing to record. Errors once the
+    /// line is queued are dropped, as it stays queued for the next flush. Earlier ones would lose
+    /// the span, but `at` is one the triggering write accepted or is now, so only the OS
+    /// randomness behind the identity can fail.
+    fn record_loss(&mut self, at: SystemTime) {
+        if let Some(lost) = self.lost.take() {
+            let _ = self.write(
+                at,
+                &Event::EventsLost {
+                    count: lost.count,
+                    from: lost.from,
+                    to: lost.to,
+                },
+            );
+        }
+    }
+
+    fn flush_queue(&mut self) -> rusqlite::Result<()> {
         if self.queue.is_empty() {
             return Ok(());
         }
@@ -791,7 +809,7 @@ impl<W: Write> Writer<W> {
             at: stamp,
             line: text.to_owned(),
         });
-        let database = opened.and_then(|()| self.flush()).err();
+        let database = opened.and_then(|()| self.flush_queue()).err();
         if database.is_none() {
             self.prune_on_new_day(at, &date);
         }
@@ -801,6 +819,10 @@ impl<W: Write> Writer<W> {
             .write_all(&line)
             .and_then(|()| self.out.flush())
             .err();
+        // After the triggering event's own file and stdout, so stdout stays in identity order.
+        if database.is_none() {
+            self.record_loss(at);
+        }
         match (database, file, stdout) {
             (None, None, None) => Ok(()),
             (database, file, stdout) => Err(WriteError::Output {
