@@ -16,6 +16,7 @@ const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> takes-up-children\n       \
                      katabatic status [--json] --state-root <dir>\n       \
                      katabatic check-now <project> --state-root <dir>\n       \
+                     katabatic try-again <project> --state-root <dir>\n       \
                      katabatic stats <project> --state-root <dir>\n       \
                      katabatic compare [<old-build>] <new-build> [--json]\n       \
                      katabatic apply <build> [--state-root <dir>]";
@@ -30,6 +31,7 @@ fn main() -> ExitCode {
                 && (command == "apply"
                     || command == "status"
                     || command == "check-now"
+                    || command == "try-again"
                     || command == "stats"
                     || command == "compare") =>
         {
@@ -93,7 +95,12 @@ fn main() -> ExitCode {
         [command, project, root_flag, root]
             if command == "check-now" && root_flag == "--state-root" =>
         {
-            return check_now(project, Path::new(root));
+            return ask(requests::Kind::CheckNow, project, Path::new(root));
+        }
+        [command, project, root_flag, root]
+            if command == "try-again" && root_flag == "--state-root" =>
+        {
+            return ask(requests::Kind::TryAgain, project, Path::new(root));
         }
         // Only reads the description: never touches the State root or what is Applied.
         [flag, path] if flag == "--description" => return read_only(Path::new(path)),
@@ -672,10 +679,10 @@ fn status_flags(args: &[OsString]) -> Option<(&OsString, bool)> {
     }
 }
 
-/// Asks the running Katabatic to look for work in `project` now, and says what it answered.
+/// Asks the running Katabatic to act on `project` as `kind` says, and says what it answered.
 /// Refuses before writing anything when none is running, by the test `status` uses.
-fn check_now(project: &OsString, state_root: &Path) -> ExitCode {
-    match run_check_now(project, state_root) {
+fn ask(kind: requests::Kind, project: &OsString, state_root: &Path) -> ExitCode {
+    match run_request(kind, project, state_root) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("katabatic: {message}");
@@ -684,7 +691,7 @@ fn check_now(project: &OsString, state_root: &Path) -> ExitCode {
     }
 }
 
-fn run_check_now(project: &OsString, state_root: &Path) -> Result<(), String> {
+fn run_request(kind: requests::Kind, project: &OsString, state_root: &Path) -> Result<(), String> {
     let holder = lock::holder(state_root)
         .map_err(|e| format!("cannot tell whether Katabatic is running: {e}"))?;
     if holder.is_none() {
@@ -712,13 +719,8 @@ fn run_check_now(project: &OsString, state_root: &Path) -> Result<(), String> {
         .requests_max_age;
 
     let now = SystemTime::now();
-    let request = requests::from_cli(
-        &mut Generator::new(),
-        now,
-        requests::Kind::CheckNow,
-        project,
-    )
-    .map_err(|e| format!("cannot make the Request: {e}"))?;
+    let request = requests::from_cli(&mut Generator::new(), now, kind, project)
+        .map_err(|e| format!("cannot make the Request: {e}"))?;
     requests::write(state_root, &request).map_err(|e| {
         format!(
             "cannot write the Request under {}: {e}",
@@ -731,7 +733,14 @@ fn run_check_now(project: &OsString, state_root: &Path) -> Result<(), String> {
     loop {
         match requests::answer(state_root, &request.id) {
             Ok(Some(requests::Answer::Accepted)) => {
-                println!("Accepted: {project} was asked to check for work now.");
+                match kind {
+                    requests::Kind::CheckNow => {
+                        println!("Accepted: {project} was asked to check for work now.")
+                    }
+                    requests::Kind::TryAgain => {
+                        println!("Accepted: {project} was asked to start its Trial Child now.")
+                    }
+                }
                 return Ok(());
             }
             Ok(Some(requests::Answer::Refused(reason))) => {
