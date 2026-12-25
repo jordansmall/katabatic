@@ -5491,6 +5491,72 @@ fn a_failing_project_backs_off_gets_one_trial_child_and_shares_again_once_it_com
     }
 }
 
+/// Runs the `try-again` command against `state_root`, as a user would.
+fn try_again(state_root: &Path, project: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_katabatic"))
+        .args(["try-again", project, "--state-root"])
+        .arg(state_root)
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn try_again_starts_a_backing_off_projects_trial_child_well_before_its_wait_ends() {
+    let run = Build {
+        work_demand: 1,
+        backing_off_threshold: Some(2),
+        // The wait is far past the test, so only the command can bring the Trial forward.
+        backing_off_first_wait: Some(600),
+        dispatch: Some(json!({ "STAND_IN_EXIT": "1" })),
+        pool: 16,
+        ..Build::default()
+    }
+    .start("try-again");
+    run.wait_for_event("backing-off");
+    let started = |run: &Run| run.events_named("child-started").len();
+    let before = started(&run);
+
+    let output = try_again(&run.state_root, "demo");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.trim_end(),
+        "Accepted: demo was asked to start its Trial Child now."
+    );
+    let brought = run.wait_for_event("trial-brought-forward");
+    assert_eq!(brought[0]["project"], "demo", "{brought:?}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while started(&run) <= before {
+        assert!(
+            Instant::now() < deadline,
+            "no Trial Child started: {:?}",
+            run.events()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn try_again_for_a_project_that_is_not_backing_off_prints_the_reason_and_exits_non_zero() {
+    let run = Build { ..Build::default() }.start("try-again-refused");
+    run.wait_for_event("demand-changed");
+
+    let output = try_again(&run.state_root, "demo");
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("refused: demo is not Backing off"),
+        "{stderr:?}"
+    );
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let refused = run.wait_for_stdout_event_where("request-refused", |_| true);
+    assert_eq!(refused[0]["reason"], "not-backing-off", "{refused:?}");
+}
+
 #[test]
 fn the_status_shows_a_backing_off_project_with_its_failures_and_next_trial_until_it_recovers() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
