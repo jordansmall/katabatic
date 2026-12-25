@@ -12182,3 +12182,198 @@ fn an_aborted_childs_end_is_excused_and_leaves_its_projects_failure_count_alone(
     assert_eq!(status.failures, 0);
     assert!(!status.backing_off);
 }
+
+fn paused(project: &str, ends: Duration, at: Duration) -> Event {
+    Event::Paused {
+        project: project.to_string(),
+        ends,
+        at,
+    }
+}
+
+fn resumed(project: &str, at: Duration) -> Event {
+    Event::Resumed {
+        project: project.to_string(),
+        at,
+    }
+}
+
+#[test]
+fn a_paused_project_starts_no_child_from_a_reading_with_demand() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+
+    let actions = core.handle(reading_of("alpha", secs(2), work_demand(2)));
+
+    assert_eq!(starts(&actions), vec![]);
+}
+
+#[test]
+fn a_paused_project_is_not_probed_when_its_probe_timer_fires() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+
+    let actions = core.handle(fired(Timer::Probe("alpha".into()), secs(61)));
+
+    assert_eq!(actions, vec![]);
+}
+
+#[test]
+fn a_paused_slowed_project_is_not_probed_early_for_a_slot_nobody_may_fill() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha"), project("beta")]), secs(0));
+    let first = core.handle(reading("beta", secs(1), 1));
+    let beta = started(&claiming_each(&mut core, first, secs(2)))[0];
+    core.handle(reading("alpha", secs(100), 1));
+    core.handle(paused("alpha", secs(5000), secs(110)));
+
+    let actions = ends(&mut core, beta, Ending::Complete, secs(150));
+
+    assert_eq!(probes(&actions), Vec::<String>::new());
+}
+
+#[test]
+fn a_resume_probes_the_project_at_once() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+    core.handle(paused("alpha", secs(1000), secs(2)));
+
+    let actions = core.handle(resumed("alpha", secs(10)));
+
+    assert_eq!(probes(&actions), ["alpha"]);
+}
+
+#[test]
+fn a_resume_lets_the_project_start_a_child_from_the_demand_it_already_showed() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+    core.handle(reading_of("alpha", secs(2), work_demand(2)));
+
+    let actions = core.handle(resumed("alpha", secs(10)));
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_paused_project_keeps_its_running_children_and_still_sweeps() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading_of("alpha", secs(1), work_demand(1)));
+    let child = started(&claiming_each(&mut core, first, secs(2)))[0];
+    core.handle(paused("alpha", secs(5000), secs(3)));
+
+    let swept = core.handle(fired(Timer::Sweep("alpha".into()), secs(700)));
+    let ended = ends(&mut core, child, Ending::Complete, secs(800));
+
+    assert_eq!(sweeps(&swept), 1);
+    assert_eq!(core.status("alpha").unwrap().running, 0);
+    assert_eq!(starts(&ended), vec![]);
+}
+
+#[test]
+fn a_paused_project_starts_no_trial_child_and_keeps_backing_off_through_the_pause() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    core.handle(paused("alpha", secs(5000), secs(40)));
+
+    let due = core.handle(trial_fired(secs(400)));
+
+    assert_eq!(starts(&due), vec![]);
+    assert!(core.status("alpha").unwrap().backing_off);
+    let resumed = core.handle(resumed("alpha", secs(500)));
+    assert_eq!(starts(&resumed), vec![("alpha".to_string(), 0)]);
+    assert!(core.status("alpha").unwrap().backing_off);
+}
+
+#[test]
+fn a_check_for_work_now_for_a_paused_project_is_refused_as_paused() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+
+    let actions = core.handle(check_now("alpha", secs(5)));
+
+    assert_eq!(actions, vec![refused("alpha", Refusal::Paused)]);
+}
+
+#[test]
+fn trying_again_for_a_paused_backing_off_project_is_refused_as_paused() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    core.handle(paused("alpha", secs(5000), secs(40)));
+
+    let actions = core.handle(try_again("alpha", secs(100)));
+
+    assert_eq!(
+        actions,
+        vec![Action::WriteEvent(Record::RequestRefused {
+            request: try_again_request(),
+            reason: Refusal::Paused,
+        })]
+    );
+}
+
+#[test]
+fn a_project_paused_at_the_start_is_not_probed_and_starts_nothing_until_it_resumes() {
+    let pauses = BTreeMap::from([("alpha".to_string(), secs(1000))]);
+    let (mut core, first) = Core::new_paused(
+        config(3, vec![project("alpha"), project("beta")]),
+        secs(0),
+        Box::new(Fixed(0)),
+        Vec::new(),
+        &pauses,
+    );
+    let first = passing_builds(&mut core, first, secs(0));
+
+    assert_eq!(probes(&first), ["beta"]);
+    assert_eq!(
+        starts(&core.handle(reading_of("alpha", secs(2), work_demand(1)))),
+        vec![]
+    );
+    let actions = core.handle(resumed("alpha", secs(10)));
+    assert_eq!(probes(&actions), ["alpha"]);
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_paused_project_is_not_probed_when_starting_resumes_and_is_when_its_pause_ends_after() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+    core.handle(stop_starting(2));
+
+    let actions = core.handle(resume_starting(4));
+
+    assert_eq!(probes(&actions), ["beta"]);
+    assert_eq!(probes(&core.handle(resumed("alpha", secs(10)))), ["alpha"]);
+}
+
+#[test]
+fn a_resume_while_starting_is_stopped_probes_the_project_once_starting_resumes() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+    core.handle(stop_starting(2));
+
+    assert_eq!(
+        probes(&core.handle(resumed("alpha", secs(3)))),
+        Vec::<String>::new()
+    );
+    assert_eq!(probes(&core.handle(resume_starting(4))), ["alpha"]);
+}
+
+#[test]
+fn a_project_resumed_while_asleep_is_probed_when_it_wakes_not_at_the_resume() {
+    let sleeper = ProjectConfig {
+        awake_window: daily(9, 17),
+        ..project("alpha")
+    };
+    let config = Config {
+        wall_origin: hours(10),
+        ..config(1, vec![sleeper])
+    };
+    let (mut core, _) = core_at(config, secs(0));
+    core.handle(fired(window("alpha"), hours(7)));
+    assert!(core.status("alpha").unwrap().asleep);
+    core.handle(paused("alpha", hours(20), hours(7)));
+
+    let actions = core.handle(resumed("alpha", hours(8)));
+
+    assert_eq!(probes(&actions), Vec::<String>::new());
+}

@@ -799,6 +799,7 @@ fn refusal_in_words(target: &str, reason: requests::Refusal) -> String {
         requests::Refusal::NoSuchChild => {
             format!("no running Child is {target}: it has ended or never ran")
         }
+        requests::Refusal::Paused => format!("{target} is Paused"),
     }
 }
 
