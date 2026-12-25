@@ -185,30 +185,59 @@ const BATCH: i64 = 1000;
 pub struct Cutoffs<'a> {
     /// Events whose `at` is before this are deleted.
     pub events_before: Option<&'a str>,
+    /// Children that ended before this are deleted. A running Child never is, and a Child that
+    /// never started has no time to compare, so it is left alone too.
+    pub children_before: Option<&'a str>,
 }
 
-/// Deletes what `cutoffs` name, returning the number of events deleted.
+/// Deletes what `cutoffs` name, returning the number of rows deleted, and gives the freed pages
+/// back to the file.
 ///
 /// Each batch is its own transaction, so a long backlog never holds the write lock for long: a
 /// reader's checkpoint and the Writer's next event wait on one batch, not on the whole prune.
 pub fn prune(db: &mut Connection, cutoffs: &Cutoffs) -> rusqlite::Result<usize> {
     let mut deleted = 0;
     if let Some(before) = cutoffs.events_before {
-        loop {
-            let tx = db.transaction()?;
-            let batch = tx.execute(
-                "DELETE FROM events WHERE rowid IN
-                   (SELECT rowid FROM events WHERE at < ?1 LIMIT ?2)",
-                params![before, BATCH],
-            )?;
-            tx.commit()?;
-            deleted += batch;
-            if batch < BATCH as usize {
-                break;
-            }
-        }
+        deleted += delete_in_batches(
+            db,
+            "DELETE FROM events WHERE rowid IN
+               (SELECT rowid FROM events WHERE at < ?1 LIMIT ?2)",
+            before,
+        )?;
+    }
+    if let Some(before) = cutoffs.children_before {
+        deleted += delete_in_batches(
+            db,
+            "DELETE FROM children WHERE rowid IN
+               (SELECT rowid FROM children WHERE state = 'ended' AND ended_at < ?1 LIMIT ?2)",
+            before,
+        )?;
+    }
+    if deleted > 0 {
+        // Each step frees one page, so the statement is stepped to its end.
+        let mut vacuum = db.prepare("PRAGMA incremental_vacuum")?;
+        let mut steps = vacuum.query([])?;
+        while steps.next()?.is_some() {}
+        // In WAL the main file shrinks only once a checkpoint has copied the vacuum into it. A
+        // reader holding the checkpoint busy is reported as a row, not an error, and the next
+        // checkpoint finishes the job.
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     }
     Ok(deleted)
+}
+
+/// Runs `sql`, a `DELETE` taking the cutoff and `BATCH`, until a batch comes up short.
+fn delete_in_batches(db: &mut Connection, sql: &str, before: &str) -> rusqlite::Result<usize> {
+    let mut deleted = 0;
+    loop {
+        let tx = db.transaction()?;
+        let batch = tx.execute(sql, params![before, BATCH])?;
+        tx.commit()?;
+        deleted += batch;
+        if batch < BATCH as usize {
+            return Ok(deleted);
+        }
+    }
 }
 
 /// Records `line`, an event line without its newline, under `id`, and brings the `children` table
