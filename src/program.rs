@@ -676,6 +676,20 @@ pub fn run(
                 model_acct: p.model_acct.clone(),
                 awake_window: p.awake_window.clone(),
             })
+            // The description says nothing more of a disabled Project than its name; the core
+            // needs the name to tell a Request for one from a Request for no Project at all.
+            .chain(description.disabled.iter().map(|name| ProjectConfig {
+                name: name.clone(),
+                enabled: false,
+                scope: String::new(),
+                tracker: String::new(),
+                has_pull_requests: false,
+                weight: 1,
+                cap: None,
+                idle_ceiling: None,
+                model_acct: None,
+                awake_window: Vec::new(),
+            }))
             .collect(),
     };
     let (survivors, crossed) = match handoff {
