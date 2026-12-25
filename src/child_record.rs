@@ -26,6 +26,9 @@ pub struct Token(pub u64);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub id: u64,
+    /// The Child's identity, minted before it started; absent in a record an earlier Katabatic wrote.
+    #[serde(default)]
+    pub child_id: Option<String>,
     pub project: String,
     /// `recover`, `research` or `work`.
     pub kind: String,
@@ -612,6 +615,7 @@ mod tests {
     fn record(id: u64) -> Record {
         Record {
             id,
+            child_id: None,
             project: "alpha".into(),
             kind: "work".into(),
             slot: 2,

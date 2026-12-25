@@ -165,6 +165,8 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         /// `research`, `work` or `recover`.
         kind: String,
         child_log: String,
@@ -178,6 +180,8 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
@@ -187,6 +191,8 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
@@ -197,6 +203,8 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
@@ -205,6 +213,8 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         kind: String,
         /// `held` or `launch-failed`.
         why: String,
@@ -216,6 +226,8 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         issue: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         record_id: Option<String>,
@@ -225,6 +237,8 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         issue: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         phase: Option<String>,
@@ -236,6 +250,8 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         issue: String,
         /// What the Child reported as its limit's reset, written as given and
         /// not checked to be a time; only when it reported one.
@@ -247,6 +263,8 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         issue: String,
         /// The reset reported when that wait began; only when one was reported.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -263,6 +281,8 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
         /// `exited` or `timed-out`.
@@ -297,12 +317,16 @@ pub enum Event {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         line: String,
     },
     TurnExpired {
         project: String,
         slot: u32,
         child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
     },
     Held {
         project: String,
