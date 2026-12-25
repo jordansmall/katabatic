@@ -15,8 +15,9 @@ would have bought little.
 
 It is built against the standard library, with operating-system threads and no
 async runtime. The starting dependencies are `libc`, for system calls the
-standard library does not expose, and `serde` with `serde_json`. Any further
-dependency needs its reason stated in the change that adds it.
+standard library does not expose, and `serde` with `serde_json`. `rusqlite`
+joined them for the Events database (ADR 0009). Any further dependency needs
+its reason stated in the change that adds it.
 
 The scheduling core takes events and returns actions and never waits. All
 waiting, on Children, pipes, timers and signals, lives at the edges, which send
