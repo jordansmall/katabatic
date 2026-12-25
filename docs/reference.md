@@ -2681,10 +2681,10 @@ made absolute when the program starts, as for the Events database.
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`, `waiting` (`null`, or `{reset}` while the Child waits out a limit, `reset` being the time it reported, as reported and unchecked, or `null` when it reported none); sorted by `child` |
 | `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
-| `projects[]` | `name`, `enabled`, `asleep`, `weight`, `cap`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
+| `projects[]` | `name`, `enabled`, `tracker`, `asleep`, `awakeWindow`, `weight`, `cap`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
-  `enabled: false`, `asleep: false`, `weight: null`, `cap: null`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `lastSweep: null`, `backingOff: null`, `running: 0`,
+  `enabled: false`, `tracker: null`, `asleep: false`, `awakeWindow: null`, `weight: null`, `cap: null`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `lastSweep: null`, `backingOff: null`, `running: 0`,
   `demand: {}` and a `null` `pin` and `spindriftVersion`. A directory under
   `<state root>/projects/` that matches no Project is not listed.
 - `held` lists the Holds in the core's order, each in the shape of the `held`
@@ -2694,6 +2694,8 @@ made absolute when the program starts, as for the Events database.
   field. The waiting Children of a `model-account` Hold are the `waiting` of
   their `children[]` entries.
 - `asleep` is true while an enabled Project is outside its Awake window or the host's (see Asleep Projects); it is false for a disabled Project. It is not a Hold, so `held` does not list it, and a Project enabled while asleep with no Box built yet still lists `box` until it wakes and its build passes.
+- `tracker` is `{name, scope}`, the Project's issue tracker as the configuration names it (for example `{"name": "github", "scope": "example/demo"}`), and `null` for a disabled Project.
+- `awakeWindow` is the Project's own Awake window, not the host's, as a list of `{start, end, days}` spans in the host's time zone: `start` and `end` are `HH:MM`, and `days` is the list of lowercase three-letter days (`mon` to `sun`) the span starts on, or `null` for every day. It is `[]` when the Project declares no window, and `null` for a disabled Project. `asleep` still reflects the host's window as well.
 - `weight` and `cap` are the Weight and Cap the scheduling rules read for an
   enabled Project: `weight` is never below 1, and `cap` is `null` for no Cap.
   Both are `null` for a disabled Project.
@@ -3534,7 +3536,12 @@ happened after a crash.
   from at most the last 4 KiB of the file and escaped; a Child with no Child
   log yet, or one that cannot be read or is blank, has none, and the peek is
   left out while the card is open, its tabs and selected log showing below its
-  line. When no Slot is
+  line. The issue is a link to `https://github.com/<scope>/issues/<number>`
+  when its Project's `tracker.name` in the status file is `github`, the
+  `tracker.scope` is a plain `owner/repo` and the issue is only digits; on any
+  other Tracker, or when the status file names none, it stays a plain
+  `#<number>`. History's issue links the same way, while the Slots' cards and
+  the Events page keep it plain. When no Slot is
   busy it says `Nothing is running.` The page follows
   the system's light or dark setting unless the query says `theme=light` or
   `theme=dark`, which pins that theme; any other value, or none, follows the
@@ -3626,7 +3633,8 @@ happened after a crash.
   other query parameters but `before`, so a changed filter starts from the
   newest Child, and the active ones are marked. A filter matching
   nothing says `No finished Child matches.` Each row links to `open` for its
-  Child (the issue and kind cell, stretched over the row), keeping the page's
+  Child (the issue and kind cell, stretched over the row; with a linked issue,
+  the row's link covers the kind alone), keeping the page's
   other query parameters but `tab`, so a finished Child opens in place with
   its tabs as a running one does, its row marked open; a Child
   whose `child-started` carries no `childId`, or whose identity is not plain,
@@ -3700,13 +3708,30 @@ happened after a crash.
   ordinary page load. `/projects` shows one card
   per Project, in the status file's order, in its palette colour, headed by
   its name and the same word and tone as the Ledger's Project line; a disabled
-  Project's card says only that. Otherwise a card lists, in order and each only
-  when it holds: the causes it is Held for as sentences (credentials,
-  foreign-claim, box, runtime and model-account; any other by its `cause`
+  Project's card says only that, besides its settings block (below).
+  Otherwise a card lists, in order and each only when it holds: the causes
+  it is Held for as sentences (credentials, foreign-claim, box, runtime and model-account; any other by its `cause`
   name), Backing off, probe, sweep, Demand per kind, `running N of Cap M ·
   Weight W` (`running N, no Cap · Weight W` without a Cap), External blockers,
   held on route, Children of an older build, and the Pin (its first 12
-  characters, the full value on hover) with the spindrift version. A card
+  characters, the full value on hover) with the spindrift version. Above the
+  cards the page reads the Pool size as a sentence (`The Pool is 4 Slots,
+  shared by every Project.`), and each card, below its facts, reads whether the
+  Project is enabled, its Cap, its Weight and its own Awake window (the status
+  file's `awakeWindow`, not the host's) each as a sentence of its own. The
+  Pool's sentence, and a card's sentences together, are followed by the
+  Configuration flake text that sets them, in a block of its own with a `Copy`
+  button: `pool.size = 4;` for the Pool, a `projects.<name> = {
+  enabled = true; weight = …; cap = …; awakeWindow = [ … ]; };` block for an
+  enabled Project (laid out over several lines, with `cap = null;` for no Cap,
+  and `weight` and `awakeWindow` left out when the status file carries none),
+  and `projects.<name>.enabled = false;` for a disabled one; a name that is not
+  a plain Nix identifier is quoted. A Project the status file does not say is
+  enabled or disabled has no settings block. The blocks are display only: the
+  Dashboard writes nothing, and each sentence says the setting is set in the
+  Configuration flake, so a lasting change is made there and Applied. `Copy`
+  puts the flake text on the clipboard, which the browser allows only on a
+  secure origin such as loopback; elsewhere the text stays selectable. A card
   whose name is plain, a disabled one too, has it as its anchor
   (`id="<name>"`) and ends with two links, History to `/?project=<name>` and
   Events to `/events?project=<name>`, each keeping only `look`, `theme` and
