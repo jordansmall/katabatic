@@ -145,6 +145,7 @@ pub const KINDS: &[&str] = &[
     "pr-merged",
     "request-accepted",
     "request-refused",
+    "trial-brought-forward",
     "stopping",
     "began-waiting-to-replace-itself",
     "replacement-cancelled",
@@ -501,6 +502,13 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         origin: Option<crate::requests::Origin>,
         reason: crate::requests::Refusal,
+    },
+    /// A Request brought the Project's Backing-off wait to an end now, so its Trial Child starts by
+    /// the ordinary rules rather than when the wait would have ended; tells a Trial started by hand
+    /// from one started by the wait. `request` is the Request's id.
+    TrialBroughtForward {
+        project: String,
+        request: String,
     },
     /// The first request to stop.
     Stopping,
@@ -1025,6 +1033,18 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&event).unwrap(),
             r#"{"event":"request-accepted","request":"01945f2c-0000-7000-8000-00000000000a","kind":"check-now","target":"demo","origin":{"via":"cli","user":"alice"}}"#
+        );
+    }
+
+    #[test]
+    fn a_trial_brought_forward_names_the_project_and_the_request() {
+        let event = Event::TrialBroughtForward {
+            project: "demo".into(),
+            request: "r1".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&event).unwrap(),
+            r#"{"event":"trial-brought-forward","project":"demo","request":"r1"}"#
         );
     }
 }

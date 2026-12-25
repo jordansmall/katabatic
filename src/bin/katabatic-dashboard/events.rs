@@ -578,6 +578,10 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
         "project-awake" => "Project inside its Awake window again".to_string(),
         "backing-off" => "Project started Backing off".to_string(),
         "backing-off-ended" => "Project stopped Backing off".to_string(),
+        "trial-brought-forward" => {
+            "Backing-off wait ended early at a Request, so the Trial Child may start now"
+                .to_string()
+        }
         "demand-changed" => format!(
             "Demand changed: work {}, research {}, recover {}",
             or_unknown("work"),
@@ -611,6 +615,12 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
                 (Some("check-now"), target) => {
                     format!(
                         "Request to check {} now",
+                        target.as_deref().unwrap_or("unknown")
+                    )
+                }
+                (Some("try-again"), target) => {
+                    format!(
+                        "Request to try {} again",
                         target.as_deref().unwrap_or("unknown")
                     )
                 }
@@ -648,6 +658,7 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
                     Some("rate-limited") => "Project is rate limited".to_string(),
                     Some("stale") => "Request is too old".to_string(),
                     Some("unreadable") => "Request file could not be read".to_string(),
+                    Some("not-backing-off") => "Project is not Backing off".to_string(),
                     Some(other) => other.to_string(),
                     None => "unknown".to_string(),
                 };
@@ -1192,6 +1203,31 @@ mod tests {
             "Request for unknown accepted, made by an unknown origin"
         );
     }
+
+    #[test]
+    fn a_try_again_request_and_its_outcome_read_as_sentences() {
+        let accepted = fields(
+            r#"{"event":"request-accepted","request":"r1","kind":"try-again","target":"demo","origin":{"via":"cli","user":"alice"}}"#,
+        );
+        assert_eq!(
+            sentence(&accepted, None),
+            "Request to try demo again accepted, made by alice at the command line"
+        );
+        let refused = fields(
+            r#"{"event":"request-refused","request":"r1","kind":"try-again","target":"demo","origin":{"via":"cli","user":"alice"},"reason":"not-backing-off"}"#,
+        );
+        assert_eq!(
+            sentence(&refused, None),
+            "Request to try demo again refused, made by alice at the command line: Project is not Backing off"
+        );
+        let brought =
+            fields(r#"{"event":"trial-brought-forward","project":"demo","request":"r1"}"#);
+        assert_eq!(
+            sentence(&brought, None),
+            "Backing-off wait ended early at a Request, so the Trial Child may start now"
+        );
+    }
+
     #[test]
     fn values_in_sentences_are_escaped() {
         let hostile = "<i>\"&'";
