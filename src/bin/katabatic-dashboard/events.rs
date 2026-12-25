@@ -582,6 +582,22 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
             "Backing-off wait ended early at a Request, so the Trial Child may start now"
                 .to_string()
         }
+        "paused" => {
+            let by_whom = match (
+                fields.get("origin").map(|origin| member(origin, "via")),
+                fields.get("origin").map(|origin| member(origin, "user")),
+            ) {
+                (Some(via), Some(user)) if via == "cli" && !user.is_empty() => {
+                    format!(", made by {user} at the command line")
+                }
+                (Some(via), _) if via == "cli" => ", made by the command line".to_string(),
+                (Some(via), _) if !via.is_empty() => format!(", made by {via}"),
+                _ => String::new(),
+            };
+            format!("Project paused until {}{by_whom}", or_unknown("ends"))
+        }
+        "resumed" => "Project resumed before its pause ended".to_string(),
+        "pause-expired" => format!("Project's pause ended at {}", or_unknown("ends")),
         "demand-changed" => format!(
             "Demand changed: work {}, research {}, recover {}",
             or_unknown("work"),
@@ -661,6 +677,7 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
                     Some("no-such-project") => "no such Project".to_string(),
                     Some("disabled") => "Project is disabled".to_string(),
                     Some("asleep") => "Project is outside its Awake window".to_string(),
+                    Some("paused") => "Project is Paused".to_string(),
                     Some("rate-limited") => "Project is rate limited".to_string(),
                     Some("stale") => "Request is too old".to_string(),
                     Some("unreadable") => "Request file could not be read".to_string(),
@@ -1179,6 +1196,7 @@ mod tests {
             ("no-such-project", "no such Project"),
             ("disabled", "Project is disabled"),
             ("asleep", "Project is outside its Awake window"),
+            ("paused", "Project is Paused"),
             ("rate-limited", "Project is rate limited"),
             ("stale", "Request is too old"),
             ("unreadable", "Request file could not be read"),
@@ -1243,6 +1261,34 @@ mod tests {
         assert_eq!(
             sentence(&refused, None),
             "Request to abort Child c-1 refused, made by alice at the command line: no running Child"
+        );
+    }
+
+    #[test]
+    fn a_pause_its_resume_and_its_expiry_read_as_sentences() {
+        let paused = fields(
+            r#"{"event":"paused","project":"demo","made":"2026-01-02T03:00:00Z","origin":{"via":"cli","user":"alice"},"ends":"2026-01-02T05:00:00Z"}"#,
+        );
+        assert_eq!(
+            sentence(&paused, None),
+            "Project paused until 2026-01-02T05:00:00Z, made by alice at the command line"
+        );
+        let partial =
+            fields(r#"{"event":"paused","project":"demo","ends":"2026-01-02T05:00:00Z"}"#);
+        assert_eq!(
+            sentence(&partial, None),
+            "Project paused until 2026-01-02T05:00:00Z"
+        );
+        let resumed = fields(r#"{"event":"resumed","project":"demo"}"#);
+        assert_eq!(
+            sentence(&resumed, None),
+            "Project resumed before its pause ended"
+        );
+        let expired =
+            fields(r#"{"event":"pause-expired","project":"demo","ends":"2026-01-02T05:00:00Z"}"#);
+        assert_eq!(
+            sentence(&expired, None),
+            "Project's pause ended at 2026-01-02T05:00:00Z"
         );
     }
 

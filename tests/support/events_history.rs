@@ -397,6 +397,19 @@ pub fn write_fixture_history(root: &Path) {
             origin: Some(Origin::Cli { user: s("alice") }),
             reason: Refusal::NoSuchChild,
         },
+        Event::Paused {
+            project: s(project),
+            made: some("2026-01-02T03:00:00Z"),
+            origin: Some(Origin::Cli { user: s("alice") }),
+            ends: s("2026-01-02T05:00:00Z"),
+        },
+        Event::Resumed {
+            project: s(project),
+        },
+        Event::PauseExpired {
+            project: s(project),
+            ends: s("2026-01-02T05:00:00Z"),
+        },
     ];
     let start = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
     for (second, event) in events.iter().enumerate() {

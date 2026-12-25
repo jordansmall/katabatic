@@ -146,6 +146,9 @@ pub const KINDS: &[&str] = &[
     "request-accepted",
     "request-refused",
     "trial-brought-forward",
+    "paused",
+    "resumed",
+    "pause-expired",
     "stopping",
     "began-waiting-to-replace-itself",
     "replacement-cancelled",
@@ -509,6 +512,29 @@ pub enum Event {
     TrialBroughtForward {
         project: String,
         request: String,
+    },
+    /// Katabatic first saw the Project's pause file, or saw its end replaced: pausing again
+    /// replaces the end, and a second `paused` records the new one. `made` and `ends` are
+    /// `YYYY-MM-DDTHH:MM:SSZ`. `made` and `origin` are absent for a pause file this build could
+    /// read the end of but not the rest.
+    Paused {
+        project: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        made: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        origin: Option<crate::requests::Origin>,
+        ends: String,
+    },
+    /// The pause file went away before its end. Katabatic only sees the file vanish, so it cannot
+    /// say who resumed.
+    Resumed {
+        project: String,
+    },
+    /// The pause reached its end. `ends` is the pause's own end, earlier than this event's time for
+    /// a pause found already ended when Katabatic started.
+    PauseExpired {
+        project: String,
+        ends: String,
     },
     /// The first request to stop.
     Stopping,
@@ -1046,6 +1072,55 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&event).unwrap(),
             r#"{"event":"trial-brought-forward","project":"demo","request":"r1"}"#
+        );
+    }
+
+    #[test]
+    fn a_pause_is_recorded_with_its_made_origin_and_end() {
+        let paused = Event::Paused {
+            project: "demo".into(),
+            made: Some("2026-01-02T03:00:00Z".into()),
+            origin: Some(crate::requests::Origin::Cli {
+                user: "alice".into(),
+            }),
+            ends: "2026-01-02T05:00:00Z".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&paused).unwrap(),
+            r#"{"event":"paused","project":"demo","made":"2026-01-02T03:00:00Z","origin":{"via":"cli","user":"alice"},"ends":"2026-01-02T05:00:00Z"}"#
+        );
+        let partial = Event::Paused {
+            project: "demo".into(),
+            made: None,
+            origin: None,
+            ends: "2026-01-02T05:00:00Z".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&partial).unwrap(),
+            r#"{"event":"paused","project":"demo","ends":"2026-01-02T05:00:00Z"}"#
+        );
+    }
+
+    #[test]
+    fn a_resume_names_only_the_project() {
+        let event = Event::Resumed {
+            project: "demo".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&event).unwrap(),
+            r#"{"event":"resumed","project":"demo"}"#
+        );
+    }
+
+    #[test]
+    fn a_pause_expiry_carries_the_pauses_own_end() {
+        let event = Event::PauseExpired {
+            project: "demo".into(),
+            ends: "2026-01-02T05:00:00Z".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&event).unwrap(),
+            r#"{"event":"pause-expired","project":"demo","ends":"2026-01-02T05:00:00Z"}"#
         );
     }
 }
