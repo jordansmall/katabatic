@@ -20,7 +20,7 @@ pub struct Segment {
 #[derive(Debug, PartialEq)]
 pub struct Bucket {
     pub start: i64,
-    /// `None` when the Events files do not reach back over the whole bucket, which is not the
+    /// `None` when the Events database does not reach back over the whole bucket, which is not the
     /// same as nothing running.
     pub segments: Option<Vec<Segment>>,
 }
@@ -91,16 +91,21 @@ pub fn format_value(value: f64) -> String {
     format!("{value:.1}")
 }
 
+/// Where the first bucket of the chart that ends at `now` begins.
+pub fn window_start(now: i64) -> i64 {
+    now.div_euclid(BUCKET_SECS) * BUCKET_SECS - (BUCKETS as i64 - 1) * BUCKET_SECS
+}
+
 pub fn build(
     now: i64,
     children: &[(String, i64, Option<i64>)],
     oldest: Option<i64>,
     pool_size: Option<u64>,
 ) -> Usage {
-    let current = now.div_euclid(BUCKET_SECS) * BUCKET_SECS;
+    let first = window_start(now);
     let buckets: Vec<Bucket> = (0..BUCKETS as i64)
         .map(|i| {
-            let start = current - (BUCKETS as i64 - 1 - i) * BUCKET_SECS;
+            let start = first + i * BUCKET_SECS;
             // The current bucket is only as long as it has been so far, so a Child running
             // through all of it reads 1.0 rather than a fraction of a half hour.
             let end = (start + BUCKET_SECS).min(now);
@@ -146,6 +151,12 @@ fn range(start: i64, offset: Option<Offset>) -> String {
     let suffix = if offset.is_some() { "" } else { " UTC" };
     let (from, to) = (clock(start, offset), clock(start + BUCKET_SECS, offset));
     format!("{from}–{to}{suffix}")
+}
+
+/// The Last 24 hours section when the read model is unavailable: the explanation in place of the
+/// bars.
+pub fn unavailable(explanation: &str) -> String {
+    format!("<section aria-label=\"Last 24 hours\">\n{explanation}\n</section>")
 }
 
 /// The Ledger's Last 24 hours section.

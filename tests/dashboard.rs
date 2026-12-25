@@ -6567,6 +6567,11 @@ fn usage_page(events: &[(i64, Event)], pool: u64) -> String {
 
 /// Writes `events`, each as of its Unix time, in time order through the writer under `root`.
 fn write_events(root: &Path, events: &[(i64, Event)]) {
+    // A Katabatic that has run and recorded nothing yet still has a database.
+    drop(
+        katabatic::events_database::open(&root.join(katabatic::events_database::FILE_NAME))
+            .unwrap(),
+    );
     let mut sorted: Vec<_> = events.iter().collect();
     sorted.sort_by_key(|(at, _)| *at);
     seed_events_at(
@@ -6580,15 +6585,30 @@ fn write_events(root: &Path, events: &[(i64, Event)]) {
     );
 }
 
+/// The identity is the Project's and the number's together: Children of different Projects share
+/// a number, and the database keys them by identity.
+fn usage_child_id(project: &str, child: u64) -> String {
+    format!("{project}-{child}")
+}
+
 fn usage_started(at: i64, project: &str, child: u64) -> (i64, Event) {
-    (at, child_started(project, 1, child, "work"))
+    (
+        at,
+        with_child_id(
+            child_started(project, 1, child, "work"),
+            &usage_child_id(project, child),
+        ),
+    )
 }
 
 fn usage_ended(at: i64, project: &str, child: u64) -> (i64, Event) {
     let log = format!("/var/lib/katabatic/projects/{project}/logs/child-{child}.log");
     (
         at,
-        child_ended_event(project, child, &log, Some("complete"), &[]),
+        with_child_id(
+            child_ended_event(project, child, &log, Some("complete"), &[]),
+            &usage_child_id(project, child),
+        ),
     )
 }
 
@@ -6680,6 +6700,46 @@ fn usage_still_renders_when_the_status_file_cannot_be_shown() {
         .map(|fill| fill.1)
         .collect();
     assert_eq!(heights, ["100.00"]);
+}
+
+#[test]
+fn the_last_24_hours_read_no_events_file() {
+    let start = current_half_hour() - 3 * HALF_HOUR;
+    let root = scratch("usage-no-events-files");
+    write_events(
+        &root,
+        &[
+            usage_started(start, "demo", 1),
+            usage_ended(start + 900, "demo", 1),
+        ],
+    );
+    assert!(root.join("events").is_dir());
+    fs::remove_dir_all(root.join("events")).unwrap();
+    let page = root_page_in(&root);
+    assert_eq!(
+        bar_text(&page, start),
+        format!("{}: 0.5 busy Slots (demo 0.5)", half_hour_range(start))
+    );
+}
+
+#[test]
+fn the_last_24_hours_with_no_events_database_say_so_and_the_status_files_parts_stand() {
+    let page = root_page_over_database("usage-no-database", |_| {});
+    let text = section_text(&page, "Last 24 hours");
+    assert!(text.contains("No Events database"), "{text}");
+    assert!(pill_texts(&page, "Last 24 hours").is_empty(), "{page}");
+    assert!(has_section(&page, "Headline"), "{page}");
+    assert!(has_section(&page, "Slots"), "{page}");
+
+    let root = scratch("usage-no-database-no-status");
+    let page = root_page_in(&root);
+    let text = section_text(&page, "Last 24 hours");
+    assert!(text.contains("No Events database"), "{text}");
+    assert!(pill_texts(&page, "Last 24 hours").is_empty(), "{page}");
+    assert!(
+        visible_text(&page).contains("No status file in this State root"),
+        "{page}"
+    );
 }
 
 #[test]
@@ -6935,7 +6995,7 @@ fn axis_labels(page: &str) -> Vec<String> {
 #[test]
 fn the_axis_reads_the_window_start_and_every_six_hours_after_it_ending_in_now() {
     let root = scratch("usage-axis");
-    fs::create_dir_all(root.join("events")).unwrap();
+    write_events(&root, &[]);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     for tz in [None, Some(60), Some(-90), Some(345)] {
         let path = tz.map_or("/".to_string(), |tz| format!("/?tz={tz}"));

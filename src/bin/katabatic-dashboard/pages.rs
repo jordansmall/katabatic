@@ -177,7 +177,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                         query,
                         now,
                         offset,
-                        &usage_section(state_root, Some(status.pool.size), offset),
+                        &usage_section(model.as_ref(), Some(status.pool.size), offset),
                         model.as_ref(),
                     )
                 ),
@@ -195,7 +195,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                 &header("/", query, None, now),
                 &format!(
                     "{explanation}{}\n{history}",
-                    usage_section(state_root, None, offset)
+                    usage_section(model.as_ref(), None, offset)
                 ),
             )
         }
@@ -227,17 +227,29 @@ fn header(path: &str, query: &Query, status: Option<&Status>, now: SystemTime) -
     }
 }
 
-/// The Last 24 hours section, worked out from the Events as of now; without a Pool size the bars
-/// are scaled to the busiest half hour.
-fn usage_section(state_root: &Path, pool_size: Option<u64>, offset: Option<Offset>) -> String {
+/// The Last 24 hours section, worked out from the Events database as of now; without a Pool size
+/// the bars are scaled to the busiest half hour. Says why in place when there is no read model.
+fn usage_section(
+    model: Result<&read_model::ReadModel, &read_model::Unavailable>,
+    pool_size: Option<u64>,
+    offset: Option<Offset>,
+) -> String {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
-    let spans = events::spans(state_root);
-    usage::render(
-        &usage::build(now, &spans.children, spans.oldest, pool_size),
-        offset,
-    )
+    match model
+        .map_err(|unavailable| unavailable.explanation())
+        .and_then(|model| {
+            model
+                .spans(usage::window_start(now))
+                .map_err(|unavailable| unavailable.explanation())
+        }) {
+        Ok(spans) => usage::render(
+            &usage::build(now, &spans.children, spans.oldest, pool_size),
+            offset,
+        ),
+        Err(explanation) => usage::unavailable(&explanation),
+    }
 }
 
 /// The decoded status, or the page body that says why there is none.
