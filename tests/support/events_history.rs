@@ -373,6 +373,23 @@ pub fn write_fixture_history(root: &Path) {
             origin: None,
             reason: Refusal::Unreadable,
         },
+        Event::RequestAccepted {
+            request: s("01945f2c-0000-7000-8000-00000000000e"),
+            kind: Kind::TryAgain,
+            target: s(project),
+            origin: Origin::Cli { user: s("alice") },
+        },
+        Event::TrialBroughtForward {
+            project: s(project),
+            request: s("01945f2c-0000-7000-8000-00000000000e"),
+        },
+        Event::RequestRefused {
+            request: s("01945f2c-0000-7000-8000-00000000000f"),
+            kind: Some(Kind::TryAgain),
+            target: Some(s(project)),
+            origin: Some(Origin::Cli { user: s("alice") }),
+            reason: Refusal::NotBackingOff,
+        },
     ];
     let start = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
     for (second, event) in events.iter().enumerate() {
