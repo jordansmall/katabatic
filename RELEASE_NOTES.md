@@ -8,6 +8,70 @@ commit-level record, see [`CHANGELOG.md`](CHANGELOG.md).
 A bullet tagged **⚠ Breaking** is a change that may need something changed on
 your end, depending on how you use Katabatic. It won't affect everyone.
 
+## 0.3.0 — 2026-12-24
+
+A live web Dashboard, Awake windows, shared usage limits, Weight and Cap, and
+more Runtimes.
+
+No breaking changes.
+
+- **A live, read-only Dashboard.** `katabatic-dashboard` is its own program
+  (and, with the Home Manager module, its own service). Its front page, the
+  Ledger, shows which Slots are busy, a card per running Child with a peek at
+  its log, Slot use over the last 24 hours, and a history of finished
+  Children you can filter by Project or to failures only. While the tab is
+  visible it refreshes every five seconds and shows times in your browser's
+  time zone. It listens on `127.0.0.1:8098` by default
+  (`dashboard.listenAddress`); a non-loopback address serves every Project's
+  logs to anyone who can reach it, with no login. When you Apply a new build,
+  the Dashboard switches to it on its own.
+- **Open any Child where it sits.** Click a running or finished Child to see
+  its Child log and each Pass log as tabs, followed live as they grow. A Pass
+  log reads as tidy rows (what the agent said, which tools it ran) with a
+  switch back to the raw text, and a finished Child shows whether its pull
+  request merged, was left open or merged later. The Projects page has a card
+  per Project with its Holds spelled out, `/events` is a filterable feed of
+  one sentence per event, and the header offers a dozen colour looks
+  (Solarized, Catppuccin, Gruvbox, Tokyo Night, Dracula, Nord and more), with
+  the default set by `dashboard.look`. The Events files gain `pr-merged`, and
+  a Child that exits cleanly without claiming anything now ends as
+  `nothing-claimed` instead of `failed`.
+- **Pause on a schedule or a usage limit.** Set `awakeWindow` (spans of the
+  week) and `timeZone` for the host, and optionally narrow it per Project.
+  Outside its window a Project is asleep: nothing is started, probed, swept or
+  built for it, but running Children finish. When a Child starts waiting out
+  a model usage limit, every Project on the same `modelAccount` (by default
+  they all share the host's one) is Held until the wait ends. The status and
+  the Dashboard show both.
+- **Weight, Cap and fuller Slots.** A Project's `weight` sets its share of
+  free Slots (Weight 2 is owed twice as many), `cap` limits how many Children
+  it runs at once, and its own `probe.idleCeiling` lets it probe less often
+  than the host when idle. `katabatic status` shows each Project's Weight and
+  Cap. A Project can now run more than one research or recover Child at once,
+  but only in Slots its work doesn't need. Two Projects on the same Issue
+  Tracker and scope count each other's claims, so neither is Held for issues
+  the other picked up, and a Project whose Code Forge has no pull requests
+  never gets a recover Child.
+- **podman, docker and rancher, and programs from the host.** Each Runtime's
+  program and helper programs can be set under `runtimes.<name>`, and any of
+  them can be an absolute path to a program already on the host instead of a
+  package. `rancher` has no default, so point it at the `nerdctl` matching
+  your Rancher Desktop install. Before building a Project's Box, Katabatic now
+  runs spindrift's Runtime check and Holds the Project if the host can't run
+  it.
+- **Look before you Apply, and keep the State root tidy.**
+  `katabatic compare [<old-build>] <new-build>` lists what a build changes for
+  the host and each Project without touching anything. `katabatic disk`
+  shows how much space each Project, the Events files and any leftovers take,
+  and `katabatic stats <project>` prints spindrift's stats for one Project.
+  Old logs and Events files can now be removed automatically with
+  `logRemoval` and `eventsRemoval` (both off by default).
+- **Easier to set up and run.** `nix flake init -t github:jordansmall/katabatic`
+  gives you a starter Configuration flake. If you don't use Home Manager, the
+  flake now exports a plain systemd user unit and a launchd agent. The Home
+  Manager module also sets up a launchd agent on macOS, though no Project can
+  be built on Darwin yet, and the build now tells you why.
+
 ## 0.2.0 — 2026-12-22
 
 Apply a new build without stopping work, and the scheduling settings 0.1.1
