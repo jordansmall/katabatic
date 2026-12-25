@@ -1468,12 +1468,20 @@ fn a_write_the_database_refuses_while_locked_is_kept_and_lands_once_it_is_free()
 const DAY: u64 = 86_400;
 
 fn pruning(root: &Path, events: Option<Duration>) -> Writer<Stdout> {
+    pruning_both(root, events, None)
+}
+
+fn pruning_both(
+    root: &Path,
+    events: Option<Duration>,
+    children: Option<Duration>,
+) -> Writer<Stdout> {
     Writer::new(root, Stdout::default())
         .unwrap()
         .removing(Removal {
             events,
             logs: None,
-            children: None,
+            children,
             projects: vec![],
         })
 }
@@ -1549,4 +1557,218 @@ fn without_an_events_removal_age_no_event_is_removed() {
         .write_as("new", today + Duration::from_secs(DAY), &child_gone())
         .unwrap();
     assert_eq!(ids(&root), ["new", "old", "young"]);
+}
+
+fn days_before(today: std::time::SystemTime, days: u64) -> std::time::SystemTime {
+    today - Duration::from_secs(days * DAY)
+}
+
+#[test]
+fn removing_only_events_leaves_the_children_those_events_described() {
+    let root = scratch("prune-events-keep-children");
+    let mut writer = pruning(&root, Some(Duration::from_secs(30 * DAY)));
+    let today = after(200 * DAY);
+    writer
+        .write_as("e1", days_before(today, 100), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e2", days_before(today, 99), &ended(Some("child-a")))
+        .unwrap();
+    writer.write_as("e3", today, &child_gone()).unwrap();
+    assert_eq!(ids(&root), ["e3"]);
+    assert_eq!(child::<String>(&root, "child-a", "state"), "ended");
+}
+
+#[test]
+fn removing_children_drops_those_ended_long_ago_and_never_a_running_one() {
+    let root = scratch("prune-children");
+    let mut writer = pruning_both(&root, None, Some(Duration::from_secs(30 * DAY)));
+    let today = after(200 * DAY);
+    for (id, ago) in [("old", 100), ("recent", 1)] {
+        writer
+            .write_as(
+                &format!("{id}-s"),
+                days_before(today, ago + 1),
+                &started(Some(id)),
+            )
+            .unwrap();
+        writer
+            .write_as(
+                &format!("{id}-e"),
+                days_before(today, ago),
+                &ended(Some(id)),
+            )
+            .unwrap();
+    }
+    writer
+        .write_as("r", days_before(today, 100), &started(Some("running")))
+        .unwrap();
+    writer.write(today, &child_gone()).unwrap();
+
+    let remaining: Vec<String> = read_only(&root)
+        .prepare("SELECT id FROM children_v1 ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(remaining, ["recent", "running"]);
+    // Only childrenRemoval is on, so every event stays.
+    assert_eq!(ids(&root).len(), 6);
+}
+
+#[test]
+fn removal_is_followed_by_a_vacuum_that_shrinks_the_database_file() {
+    let root = scratch("prune-vacuum");
+    let mut writer = pruning(&root, Some(Duration::from_secs(30 * DAY)));
+    let today = after(200 * DAY);
+    for n in 0..500 {
+        let event = Event::LeftoverChildGone {
+            project: "alpha".into(),
+            slot: 2,
+            child: n,
+            child_id: None,
+            child_log: "x".repeat(2000),
+            issue: None,
+        };
+        writer
+            .write_as(&format!("old{n:04}"), days_before(today, 100), &event)
+            .unwrap();
+    }
+    // The file only shrinks at a checkpoint. `before` needs one here, as the Writer's writes sit in
+    // the WAL; `after` relies on the checkpoint `prune` runs itself.
+    let file = root.join(katabatic::events_database::FILE_NAME);
+    Connection::open(&file)
+        .unwrap()
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    let before = fs::metadata(&file).unwrap().len();
+    assert!(before > 500_000, "{before}");
+    writer.write_as("new", today, &child_gone()).unwrap();
+    assert_eq!(ids(&root), ["new"]);
+    let after = fs::metadata(&file).unwrap().len();
+    assert!(after < before / 10, "{before} -> {after}");
+}
+
+#[test]
+fn removal_deletes_a_backlog_larger_than_one_batch() {
+    let root = scratch("prune-backlog");
+    let age = Some(Duration::from_secs(30 * DAY));
+    let today = after(200 * DAY);
+    // Written with removal off: removal at each new day would keep the backlog under one batch.
+    let mut backlog = Writer::new(&root, Stdout::default()).unwrap();
+    for n in 0..1200 {
+        let id = format!("old{n:04}");
+        let (start, end) = (days_before(today, 101), days_before(today, 100));
+        backlog
+            .write_as(&format!("{id}-s"), start, &started(Some(&id)))
+            .unwrap();
+        backlog
+            .write_as(&format!("{id}-e"), end, &ended(Some(&id)))
+            .unwrap();
+    }
+    backlog
+        .write_as("recent-s", days_before(today, 2), &started(Some("recent")))
+        .unwrap();
+    drop(backlog);
+
+    // The first write of a Writer only learns the day, because the ids here are not identities and
+    // the database yields no latest date; the later `new` write is the day turn that runs removal.
+    let mut writer = pruning_both(&root, age, age);
+    writer
+        .write_as("recent-e", days_before(today, 1), &ended(Some("recent")))
+        .unwrap();
+    writer.write_as("new", today, &child_gone()).unwrap();
+
+    assert_eq!(ids(&root), ["new", "recent-e", "recent-s"]);
+    let remaining: Vec<String> = read_only(&root)
+        .prepare("SELECT id FROM children_v1 ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(remaining, ["recent"]);
+}
+
+#[test]
+fn a_childs_row_still_names_its_logs_after_log_removal_has_deleted_them() {
+    let root = scratch("logs-removed");
+    let project = root.join("projects").join("alpha");
+    fs::create_dir_all(&project).unwrap();
+    let day_two = after(DAY);
+    let child_log = project.join("katabatic-child-7-0.log");
+    let pass_log = project.join("katabatic-child-7-1.log");
+    // The logs appear only after the first event, which starts a file and so runs removal itself.
+    let age_logs = || {
+        for path in [&child_log, &pass_log] {
+            fs::write(path, "x").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(day_two - Duration::from_secs(100 * DAY))
+                .unwrap();
+        }
+    };
+    let child_log = child_log.to_str().unwrap().to_owned();
+    let pass_log = pass_log.to_str().unwrap().to_owned();
+    let mut writer = Writer::new(&root, Stdout::default())
+        .unwrap()
+        .removing(Removal {
+            events: None,
+            logs: Some(Duration::from_secs(60 * DAY)),
+            children: None,
+            projects: vec!["alpha".into()],
+        });
+    let start = Event::ChildStarted {
+        project: "alpha".into(),
+        slot: 2,
+        child: 7,
+        child_id: Some("child-a".into()),
+        kind: "work".into(),
+        child_log: child_log.clone(),
+        pin: "abc123".into(),
+        spindrift_version: "1.2.3".into(),
+        configuration_revision: None,
+        model_account: None,
+    };
+    let end = Event::ChildEnded {
+        project: "alpha".into(),
+        slot: 2,
+        child: 7,
+        child_id: Some("child-a".into()),
+        issue: None,
+        exit: "exited".into(),
+        code: Some(0),
+        signal: None,
+        reason: None,
+        time_limit_seconds: None,
+        outcome: None,
+        recover: None,
+        note: None,
+        why: None,
+        settle_reason: None,
+        pr_url: None,
+        child_log: child_log.clone(),
+        pass_logs: vec![pass_log.clone()],
+        stopped_on_request: false,
+    };
+    writer.write_as("e1", at(), &start).unwrap();
+    writer
+        .write_as("e2", after(1), &box_started(Some(&pass_log)))
+        .unwrap();
+    writer.write_as("e3", after(2), &end).unwrap();
+    age_logs();
+    assert!(Path::new(&child_log).exists() && Path::new(&pass_log).exists());
+
+    // The first event of the next UTC day starts a new file, and removal runs then.
+    writer.write_as("e4", day_two, &child_gone()).unwrap();
+
+    assert!(!Path::new(&child_log).exists() && !Path::new(&pass_log).exists());
+    assert_eq!(child::<String>(&root, "child-a", "child_log"), child_log);
+    assert_eq!(
+        child::<String>(&root, "child-a", "pass_logs"),
+        format!("[\"{pass_log}\"]")
+    );
 }

@@ -659,8 +659,10 @@ impl<W: Write> Writer<W> {
 
     /// Has the Writer remove old files, as `removal` says, when it starts a day's file (the first
     /// event of a UTC day, even right after a restart) and at no other time. It also removes old
-    /// events from the Events database when an event is recorded on a later UTC day than the
-    /// database's latest, so a restart on the same day removes none.
+    /// events, and the Children that ended long ago, from the Events database when an event is
+    /// recorded on a later UTC day than the database's latest, so a restart on the same day removes
+    /// none. Removing a Child's row leaves its log files alone, and removing log files leaves the
+    /// row naming them.
     pub fn removing(mut self, removal: Removal) -> Self {
         self.removal = Some(removal);
         self
@@ -762,13 +764,20 @@ impl<W: Write> Writer<W> {
             return;
         }
         self.last_date = Some(date.to_owned());
-        let age = self.removal.as_ref().and_then(|removal| removal.events);
-        let before = age.and_then(|age| at.checked_sub(age)).and_then(rfc3339);
-        let (Some(before), Some(db)) = (before, self.database.as_mut()) else {
+        let cutoff =
+            |age: Option<Duration>| age.and_then(|age| at.checked_sub(age)).and_then(rfc3339);
+        let removal = self.removal.as_ref();
+        let events_before = cutoff(removal.and_then(|removal| removal.events));
+        let children_before = cutoff(removal.and_then(|removal| removal.children));
+        if events_before.is_none() && children_before.is_none() {
+            return;
+        }
+        let Some(db) = self.database.as_mut() else {
             return;
         };
         let cutoffs = events_database::Cutoffs {
-            events_before: Some(&before),
+            events_before: events_before.as_deref(),
+            children_before: children_before.as_deref(),
         };
         if let Err(error) = events_database::prune(db, &cutoffs) {
             eprintln!("katabatic: cannot remove old history: {error}");
