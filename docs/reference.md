@@ -1704,8 +1704,10 @@ katabatic.lib.mkConfiguration {
 | `runtimeCheck.timeLimit` | The time limit on a Runtime check, in seconds. A positive integer, default 120 (2 minutes). |
 | `logRemoval.enable`      | Whether Katabatic removes old logs from its Projects' state directories (see [Removing old files](#removing-old-files)). A bool, default `false`. |
 | `logRemoval.days`        | How old a log must be before it is removed, in days. A positive integer, default 60. |
-| `eventsRemoval.enable`   | Whether Katabatic removes old Events files. A bool, default `false`. |
-| `eventsRemoval.days`     | How old an Events file must be before it is removed, in days. A positive integer, default 120. |
+| `eventsRemoval.enable`   | Whether Katabatic removes old Events files and old events from the Events database (`events_v1`; the Children in `children_v1` they described stay). A bool, default `false`. |
+| `eventsRemoval.days`     | How old an Events file or an event must be before it is removed, in days. A positive integer, default 120. |
+| `childrenRemoval.enable` | Whether Katabatic removes Children that ended long ago from the Events database (`children_v1`; their events stay until `eventsRemoval` removes them, and their log files until `logRemoval` does). A bool, default `false`. |
+| `childrenRemoval.days`   | How long ago a Child must have ended before it is removed, in days. A positive integer, default 120. |
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
 | `awakeWindow`            | The spans of the week in which Katabatic acts for any Project; it is awake only inside them. A list of spans, default `[]`, which is always awake. A span is `{ start, end, days }`. `start` and `end` are a time of day as `HH:MM`, `00:00` to `23:59` with two digits for each part, in the host's `timeZone`; an `end` earlier than `start` means the span crosses midnight into the next day, and an `end` equal to `start` means it lasts a whole 24 hours. `days` is a non-empty list drawn from `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`, the days the span starts on (a span that crosses midnight ends on the day after; a day listed twice counts once), and defaults to `null`, which is every day. A malformed time of day, a day that is not one of those, or an empty `days` fails the evaluation naming the option. Every Project is asleep outside it: nothing is started, probed, swept or built for it, though Children already running finish (see Asleep Projects). An empty list is always awake. A span is read against the local wall clock in `timeZone`, so a daylight-saving change shifts it in elapsed time, not in clock time. |
 | `timeZone`               | The one time zone, as an IANA name such as `Europe/London`, in which every Awake window is read. Optional, default `null`, and shaped like an IANA name: letters, digits, `_`, `+` and `-`, with components separated by `/`, so a path such as `../x` fails naming `timeZone`. Required once `awakeWindow` is declared on the host or on an enabled Project; the name is not checked against the time zone database when the Configuration is evaluated, but the build puts the zone's TZif file from nixpkgs' `tzdata` in its description (`host.timeZoneFile`), so a name tzdata has no file for builds and is refused at the program's start and by `katabatic check` (see Running a build). |
@@ -1727,9 +1729,10 @@ katabatic.lib.mkConfiguration {
 | `nixProgram`             | The package whose main program is the `nix` a Box build runs, or the absolute location of a `nix` on the host as a string. Default: Katabatic's nixpkgs `nix`. |
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
-`logRemoval`, `eventsRemoval`, `checkInterval`, `appliedBuild`, `child`,
-`runtimes.bwrap`, `runtimes.podman`, `runtimes.docker`, `runtimes.rancher`,
-`nixProgram`, `timeZone` and `extraVars` options are host-wide: they are set
+`logRemoval`, `eventsRemoval`, `childrenRemoval`, `checkInterval`,
+`appliedBuild`, `child`, `runtimes.bwrap`, `runtimes.podman`,
+`runtimes.docker`, `runtimes.rancher`, `nixProgram`, `timeZone` and
+`extraVars` options are host-wide: they are set
 once at the top level, and a Project entry has no such option, except that it
 may set its own `probe.idleCeiling` (and `awakeWindow` is set on both). There
 are no per-Project variables: `projects.<name>.extraVars` fails as an unknown
@@ -2142,6 +2145,7 @@ the rest of its arguments.
 | `host.runtimeCheck.timeLimit`        | the `runtimeCheck.timeLimit` option, in whole seconds |
 | `host.logRemoval.*`                  | the `logRemoval` options: `enable` is a bool, `days` is a count of days |
 | `host.eventsRemoval.*`               | the `eventsRemoval` options, as for `logRemoval` |
+| `host.childrenRemoval.*`             | the `childrenRemoval` options, as for `logRemoval` |
 | `host.checkInterval`                 | the `checkInterval` option, in whole seconds   |
 | `host.awakeWindow`                   | the `awakeWindow` option, a list of `{ start, end, days }` with `start` and `end` as `HH:MM` strings and `days` a list of weekday names or `null`; always present, `[]` when none |
 | `host.timeZone`                      | the `timeZone` option; always present, `null` when unset |
@@ -2523,6 +2527,11 @@ written until they are retired.
   | `adopted` | 0 or 1; 1 for a Child taken up across the upgrade with no identity in its record, whose row is made from that record by `child-adopted` |
   | `ended_by` | null while running. `katabatic` when its own Katabatic saw it end. `leftover` when a later Katabatic dealt with it after an unclean end; `ended_at` is then the time it was dealt with |
 
+- A row outlives its events and its logs: removing events or log files leaves
+  it, and `child_log` and `pass_logs` go on naming files that may be gone.
+  `childrenRemoval` removes rows (see [Removing old
+  files](#removing-old-files)).
+
 - A Child's row is updated in the same transaction as the event that changes
   it, and an event whose `id` is already present changes no row. A started
   event, an adopted event, a not-started event and a claim write their
@@ -2586,9 +2595,10 @@ written until they are retired.
 
 #### Removing old files
 
-Both removals are off by default and set once for the host (`logRemoval`,
-`eventsRemoval`, each with `enable` and `days`). `src/removal.rs` does the
-work; it takes the time from its caller.
+The removals are off by default and set once for the host (`logRemoval`,
+`eventsRemoval` and `childrenRemoval`, each with `enable` and `days`).
+`src/removal.rs` does the work on files and takes the time from its caller; the
+Events database is pruned by the Writer in `src/events.rs`.
 
 - Log removal looks only in `<state root>/projects/<name>` of each Project in
   the description, enabled or not. It removes regular files named
@@ -2600,6 +2610,24 @@ work; it takes the time from its caller.
   is removed.
 - Events removal removes `<state root>/events/<YYYY-MM-DD>.jsonl` files more
   than `eventsRemoval.days` old.
+- Events database removal deletes, from `events_v1`, the events whose `at` is
+  more than `eventsRemoval.days` old (with `eventsRemoval` enabled), and, from
+  `children_v1`, the Children that ended more than `childrenRemoval.days` ago
+  (with `childrenRemoval` enabled). A running Child, and a Child that never
+  started, which has no end to compare, are never removed. Each setting removes
+  only its own view's rows: a Child outlives its events, and an event outlives
+  its Child's row.
+- Database removal runs when a UTC day turns over: when the first event
+  recorded on a later UTC day than the database's latest is written. The
+  latest day is read from the database when it is opened, so a restart or
+  Handoff on the same day removes nothing, and nothing depends on the Events
+  files. It deletes in batches of short transactions, so a long backlog never
+  holds the write lock for long. After any deletion it runs an incremental
+  vacuum and a checkpoint, so the file shrinks while Katabatic runs. A failure
+  is reported on stderr as `katabatic: cannot remove old history: <error>`.
+- Log removal never touches the database: a Child's row keeps naming its
+  `child_log` and `pass_logs` after those files are removed, and removing a
+  row leaves its log files for `logRemoval`.
 - Nothing else is touched: not the state directory stamp, a Pass log, a Local
   trace, an outbox bundle, the records database or any other spindrift file, a
   `projects/` directory that matches no Project, or a Runtime's image store.
@@ -4063,10 +4091,11 @@ that each options error above names what to fix, that unusable Project names fai
 that the host timing and limit settings' defaults reach the description, that
 changing one leaves the others at their defaults, and that a mistyped, zero or
 negative value, or one set on a Project entry, fails naming the setting, that
-`logRemoval` and `eventsRemoval` do the same, a mistyped switch or a zero,
-negative or mistyped `days` failing naming the option
+`logRemoval`, `eventsRemoval` and `childrenRemoval` do the same, a mistyped
+switch or a zero, negative or mistyped `days` failing naming the option
 (`logRemoval-days-zero`, `-days-negative`, `-days-wrong-type`,
-`-enable-wrong-type`, and the same for `eventsRemoval`), that a
+`-enable-wrong-type`, and the same for `eventsRemoval` and
+`childrenRemoval`), that a
 `checkInterval` below `probe.baseInterval` fails naming both and an equal one
 builds, and
 that the host Secrets file reaches the description and a relative, Nix path,
