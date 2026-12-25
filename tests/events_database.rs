@@ -182,6 +182,40 @@ fn a_database_at_an_older_version_is_migrated_at_open_and_its_views_answer() {
 }
 
 #[test]
+fn a_version_1_database_keeps_its_events_and_gains_children_v1() {
+    let root = scratch("migrate-v1");
+    {
+        // The `events` table exactly as version 1 defined it, with one event already in it.
+        let old = Connection::open(root.join("katabatic.db")).unwrap();
+        old.execute_batch(
+            "CREATE TABLE events (
+                id TEXT NOT NULL PRIMARY KEY,
+                at TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                project TEXT,
+                slot INTEGER,
+                child_id TEXT,
+                child INTEGER,
+                event TEXT NOT NULL
+            );
+            INSERT INTO events (id, at, kind, event)
+                VALUES ('old', '2025-12-31T00:00:00Z', 'stopping', '{\"event\":\"stopping\"}');
+            PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+
+    let ids: Vec<String> = rows(&root).into_iter().map(|row| row.0).collect();
+    assert_eq!(ids, ["e1", "old"]);
+    assert_eq!(child::<String>(&root, "child-a", "state"), "running");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn the_database_is_in_wal_mode_with_incremental_auto_vacuum() {
     let root = scratch("modes");
     let mut writer = Writer::new(&root, Stdout::default()).unwrap();
@@ -314,5 +348,175 @@ fn a_writer_whose_seed_read_fails_after_the_open_still_writes_with_a_clock_ident
         })
         .unwrap();
     assert_eq!(stored, 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn started(child_id: Option<&str>) -> Event {
+    Event::ChildStarted {
+        project: "alpha".into(),
+        slot: 2,
+        child: 7,
+        child_id: child_id.map(str::to_owned),
+        kind: "work".into(),
+        child_log: "/log/7".into(),
+        pin: "abc123".into(),
+        spindrift_version: "1.2.3".into(),
+        configuration_revision: Some("rev9".into()),
+    }
+}
+
+/// One column of one Child's `children_v1` row, read the way a reader would.
+fn child<T: rusqlite::types::FromSql>(root: &Path, id: &str, column: &str) -> T {
+    read_only(root)
+        .query_row(
+            &format!("SELECT {column} FROM children_v1 WHERE id = ?1"),
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn after(seconds: u64) -> std::time::SystemTime {
+    at() + Duration::from_secs(seconds)
+}
+
+#[test]
+fn a_started_child_is_one_running_row() {
+    let root = scratch("child-started");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+
+    let text = |column| child::<Option<String>>(&root, "child-a", column);
+    assert_eq!(child::<i64>(&root, "child-a", "number"), 7);
+    assert_eq!(child::<i64>(&root, "child-a", "slot"), 2);
+    assert_eq!(text("project").as_deref(), Some("alpha"));
+    assert_eq!(text("kind").as_deref(), Some("work"));
+    assert_eq!(text("pin").as_deref(), Some("abc123"));
+    assert_eq!(text("spindrift_version").as_deref(), Some("1.2.3"));
+    assert_eq!(text("configuration_revision").as_deref(), Some("rev9"));
+    assert_eq!(text("child_log").as_deref(), Some("/log/7"));
+    assert_eq!(text("state").as_deref(), Some("running"));
+    assert_eq!(text("started_at").as_deref(), Some("2026-01-02T03:04:05Z"));
+    assert_eq!(text("pass_logs").as_deref(), Some("[]"));
+    assert_eq!(child::<Option<i64>>(&root, "child-a", "seconds"), None);
+    assert_eq!(child::<i64>(&root, "child-a", "limit_waits"), 0);
+    assert_eq!(child::<i64>(&root, "child-a", "adopted"), 0);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_claimed_child_records_its_issue_record_and_when() {
+    let root = scratch("child-claimed");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as(
+            "e2",
+            after(3),
+            &Event::ChildClaimed {
+                project: "alpha".into(),
+                slot: 2,
+                child: 7,
+                child_id: Some("child-a".into()),
+                issue: "#12".into(),
+                record_id: Some("rec-1".into()),
+            },
+        )
+        .unwrap();
+
+    let text = |column| child::<Option<String>>(&root, "child-a", column);
+    assert_eq!(text("issue").as_deref(), Some("#12"));
+    assert_eq!(text("record_id").as_deref(), Some("rec-1"));
+    assert_eq!(text("claimed_at").as_deref(), Some("2026-01-02T03:04:08Z"));
+    assert_eq!(text("state").as_deref(), Some("running"));
+    assert_eq!(text("started_at").as_deref(), Some("2026-01-02T03:04:05Z"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn ended(child_id: Option<&str>) -> Event {
+    Event::ChildEnded {
+        project: "alpha".into(),
+        slot: 2,
+        child: 7,
+        child_id: child_id.map(str::to_owned),
+        issue: Some("#12".into()),
+        exit: "exited".into(),
+        code: Some(0),
+        signal: None,
+        reason: Some("done".into()),
+        time_limit_seconds: Some(600),
+        outcome: Some("landed".into()),
+        recover: Some("released".into()),
+        note: Some("a note".into()),
+        why: Some("because".into()),
+        settle_reason: None,
+        pr_url: Some("https://example.test/pr/1".into()),
+        child_log: "/log/7".into(),
+        pass_logs: vec!["/log/7.1".into()],
+        stopped_on_request: true,
+    }
+}
+
+#[test]
+fn an_ended_child_records_how_it_ended_and_how_long_it_ran() {
+    let root = scratch("child-ended");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e2", after(90), &ended(Some("child-a")))
+        .unwrap();
+
+    let text = |column| child::<Option<String>>(&root, "child-a", column);
+    assert_eq!(text("state").as_deref(), Some("ended"));
+    assert_eq!(text("ended_by").as_deref(), Some("katabatic"));
+    assert_eq!(text("ended_at").as_deref(), Some("2026-01-02T03:05:35Z"));
+    assert_eq!(child::<Option<i64>>(&root, "child-a", "seconds"), Some(90));
+    assert_eq!(text("issue").as_deref(), Some("#12"));
+    assert_eq!(text("exit").as_deref(), Some("exited"));
+    assert_eq!(child::<Option<i64>>(&root, "child-a", "code"), Some(0));
+    assert_eq!(child::<Option<i64>>(&root, "child-a", "signal"), None);
+    assert_eq!(text("reason").as_deref(), Some("done"));
+    assert_eq!(
+        child::<Option<i64>>(&root, "child-a", "time_limit_seconds"),
+        Some(600)
+    );
+    assert_eq!(
+        child::<Option<i64>>(&root, "child-a", "stopped_on_request"),
+        Some(1)
+    );
+    assert_eq!(text("outcome").as_deref(), Some("landed"));
+    assert_eq!(text("recover").as_deref(), Some("released"));
+    assert_eq!(text("note").as_deref(), Some("a note"));
+    assert_eq!(text("why").as_deref(), Some("because"));
+    assert_eq!(text("pr_url").as_deref(), Some("https://example.test/pr/1"));
+    assert_eq!(text("child_log").as_deref(), Some("/log/7"));
+    // Box-started events own the pass logs; the ended event's copy is not appended.
+    assert_eq!(text("pass_logs").as_deref(), Some("[]"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_ended_child_with_no_start_is_a_row_from_the_ended_fields_alone() {
+    let root = scratch("child-ended-alone");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", after(90), &ended(Some("child-b")))
+        .unwrap();
+
+    let text = |column| child::<Option<String>>(&root, "child-b", column);
+    assert_eq!(text("state").as_deref(), Some("ended"));
+    assert_eq!(text("kind"), None);
+    assert_eq!(text("started_at"), None);
+    assert_eq!(child::<Option<i64>>(&root, "child-b", "seconds"), None);
+    assert_eq!(text("project").as_deref(), Some("alpha"));
+    assert_eq!(child::<i64>(&root, "child-b", "number"), 7);
+    assert_eq!(text("child_log").as_deref(), Some("/log/7"));
+    assert_eq!(text("exit").as_deref(), Some("exited"));
     let _ = fs::remove_dir_all(&root);
 }

@@ -692,13 +692,15 @@ impl<W: Write> Writer<W> {
         let db = self.database()?;
         let line = std::str::from_utf8(line)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
-        events_database::insert(db, id, line)
+        let tx = db.transaction()?;
+        events_database::insert(&tx, id, line)?;
+        tx.commit()
     }
 
     /// The connection, opened if need be. Opening is the one moment the database is read: the
     /// identities are seeded from its greatest, so their order holds across a Handoff's `exec`.
     /// A seed that cannot be read leaves the clock alone to order them.
-    fn database(&mut self) -> rusqlite::Result<&rusqlite::Connection> {
+    fn database(&mut self) -> rusqlite::Result<&mut rusqlite::Connection> {
         if self.database.is_none() {
             let db = events_database::open(&self.database_path)?;
             if let Ok(Some(greatest)) = events_database::greatest_id(&db) {
@@ -706,7 +708,7 @@ impl<W: Write> Writer<W> {
             }
             self.database = Some(db);
         }
-        Ok(self.database.as_ref().expect("opened above"))
+        Ok(self.database.as_mut().expect("opened above"))
     }
 
     fn file_line(&mut self, at: SystemTime, date: String, line: &[u8]) -> io::Result<()> {
