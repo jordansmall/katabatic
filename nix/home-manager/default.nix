@@ -43,7 +43,7 @@ in
     };
 
     dashboard.enable = lib.mkEnableOption ''
-      the Katabatic Dashboard, a read-only web view of the State root, as a
+      the Katabatic Dashboard, a web view of the State root, as a
       service of its own beside Katabatic's. It listens on the Applied build's
       `dashboard.listenAddress` and replaces itself when a new build is
       Applied. It does nothing without `services.katabatic.enable`
