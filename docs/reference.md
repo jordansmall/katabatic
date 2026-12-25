@@ -773,8 +773,9 @@ dev shells set. The Runtime check test likewise decodes
 Each Published surface has a directory of committed fixtures under
 `tests/fixtures/`; `tests/fixtures/events/` holds the Events file of one
 UTC day, `2026-01-02.jsonl`, with one line of every shape,
-`tests/fixtures/events-database/` holds `events_v1.txt`, a text dump of what
-the Events database's `events_v1` view returns for that same history, and
+`tests/fixtures/events-database/` holds `events_v1.txt` and `children_v1.txt`,
+text dumps of what the Events database's `events_v1` and `children_v1` views
+return for that same history, and
 `tests/fixtures/status/` holds the status file, `status.json`, produced the
 same way; `tests/fixtures/status-command/` holds the `status.json` that
 `katabatic status --json` prints, produced by the real writer and the real
@@ -2485,8 +2486,8 @@ with a busy timeout of 5 seconds and incremental auto-vacuum. Its descriptors
 are close-on-exec, so none survives a Handoff. The Events files are still
 written until they are retired.
 
-- The published surface is the view `events_v1`, and a reader uses nothing
-  else. Its columns are:
+- The published surface is the two views `events_v1` and `children_v1`, and a
+  reader uses nothing else. The columns of `events_v1` are:
 
   | Column | Meaning |
   | ------ | ------- |
@@ -2497,21 +2498,60 @@ written until they are retired.
   | `child_id` | the event's `childId`, null when the event has none |
   | `event` | the JSON object, exactly as printed on stdout |
 
-- The tables beneath the view are internal and may change between versions.
+- `children_v1` gives one row per Child, kept up to date by the events. It is
+  filled from events written after the upgrade only: a Child seen before it
+  has no row, or a partial one from its later events. Its columns are:
+
+  | Column | Meaning |
+  | ------ | ------- |
+  | `id` | the Child's identity, its `childId`; `ORDER BY id` is start order and `ORDER BY ended_at, id` is finish order |
+  | `number` | the display number, as `child` in events |
+  | `project`, `kind`, `slot`, `model_account` | as started; `model_account` is null for the host's own |
+  | `pin`, `spindrift_version`, `configuration_revision` | as started |
+  | `state` | `running`, `ended` or `not-started` |
+  | `not_started_why`, `not_started_error` | for `not-started` only |
+  | `started_at`, `claimed_at`, `ended_at`, `seconds` | RFC 3339 text; `seconds` is derived from start and end, in whole seconds, and null until the row has both `started_at` and `ended_at` |
+  | `issue`, `record_id` | from its claim |
+  | `exit`, `code`, `signal`, `reason`, `time_limit_seconds`, `stopped_on_request` | how it ended; `stopped_on_request` is 0 or 1 |
+  | `outcome`, `note`, `why`, `recover`, `pr_url` | its settled result |
+  | `pr_merged_at` | when Katabatic learned its pull request merged |
+  | `child_log`, `pass_logs` | `pass_logs` is a JSON array of the Pass logs, in order |
+  | `limit_waits` | how many times it began Waiting out a limit |
+  | `adopted` | 0 or 1; 1 for a Child taken up across the upgrade with no identity in its record |
+  | `ended_by` | `katabatic`, or `leftover` when a later Katabatic dealt with it |
+
+- A Child's row is updated in the same transaction as the event that changes
+  it, and an event whose `id` is already present changes no row. A started
+  event, a not-started event and a claim write their columns. A Box started
+  adds its Pass log to `pass_logs`. Waiting out a limit counts up
+  `limit_waits`. An ended event sets `ended_by` to `katabatic`. A
+  `recover-outcome` sets `recover` on the latest ended row for its Project
+  and issue. A `pr-merged` sets `pr_merged_at` on the named Child's row, or,
+  for a late one, which names none, on the Project's latest row for the issue
+  that has a `pr_url`; the first time learned is kept. An event with no
+  `childId` changes no row otherwise. A Child whose first event seen is not
+  its start, such as one that ended with no start recorded, still gets a row,
+  from the fields of the events seen. Nothing sets `adopted` or `ended_by`
+  `leftover` yet.
+
+- The tables beneath the views are internal and may change between versions.
   So is `PRAGMA user_version`, the mark Katabatic uses to bring an older
   database up to date at open, in one transaction that also redefines
-  `events_v1`, so the view keeps its columns and meanings.
+  `events_v1` and `children_v1`, so each view keeps its columns and meanings.
 - An event whose `id` is already present is not inserted again.
 - The database is written before stdout, so an event seen on stdout is
   already recorded. A failed write is reported on stderr as `katabatic: cannot
   write the Events database: ...`, once until a write next succeeds; the
   program goes on and the Events files are still written meanwhile.
 - To read it by hand: `sqlite3 -readonly <state root>/katabatic.db 'SELECT at,
-  kind, project FROM events_v1 ORDER BY id DESC LIMIT 20'`.
-- `tests/fixtures/events-database/events_v1.txt` is a text dump of what
-  `events_v1` returns after the fixture history is written, produced by the
-  real writer with each `id` shown as `ID`; the surfaces test reads only the
-  view.
+  kind, project FROM events_v1 ORDER BY id DESC LIMIT 20'`, or `'SELECT
+  number, state, seconds, outcome FROM children_v1 ORDER BY id DESC LIMIT
+  20'`.
+- `tests/fixtures/events-database/events_v1.txt` and `children_v1.txt` are
+  text dumps of what `events_v1` and `children_v1` return after the fixture
+  history is written, produced by the real writer; `events_v1` shows each
+  `id` as `ID`, since it is random, and `children_v1` is ordered by `id`. The
+  surfaces test reads only the views.
 
 #### Removing old files
 
