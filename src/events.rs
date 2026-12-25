@@ -634,6 +634,9 @@ pub struct Writer<W: Write> {
     removal: Option<Removal>,
     /// The date removal last ran for.
     removed: Option<String>,
+    /// The latest UTC date an event is known to be in the database for: read at open, then moved
+    /// by each line recorded. A later date than this is a day turnover, which prunes the database.
+    last_date: Option<String>,
 }
 
 impl<W: Write> Writer<W> {
@@ -650,11 +653,14 @@ impl<W: Write> Writer<W> {
             current: None,
             removal: None,
             removed: None,
+            last_date: None,
         })
     }
 
     /// Has the Writer remove old files, as `removal` says, when it starts a day's file (the first
-    /// event of a UTC day, even right after a restart) and at no other time.
+    /// event of a UTC day, even right after a restart) and at no other time. It also removes old
+    /// events from the Events database when an event is recorded on a later UTC day than the
+    /// database's latest, so a restart on the same day removes none.
     pub fn removing(mut self, removal: Removal) -> Self {
         self.removal = Some(removal);
         self
@@ -726,6 +732,9 @@ impl<W: Write> Writer<W> {
             .map_err(|e| WriteError::Unwritable(io::Error::other(e)))?;
         self.queue.push((id.to_owned(), text.to_owned()));
         let database = opened.and_then(|()| self.flush()).err();
+        if database.is_none() {
+            self.prune_on_new_day(at, &date);
+        }
         let file = self.file_line(at, date, &line).err();
         let stdout = self
             .out
@@ -742,6 +751,30 @@ impl<W: Write> Writer<W> {
         }
     }
 
+    /// Prunes the database when `date` is later than any recorded so far. An empty database has
+    /// nothing to prune. A failure is reported and costs the line nothing.
+    fn prune_on_new_day(&mut self, at: SystemTime, date: &str) {
+        let Some(last) = self.last_date.as_deref() else {
+            self.last_date = Some(date.to_owned());
+            return;
+        };
+        if date <= last {
+            return;
+        }
+        self.last_date = Some(date.to_owned());
+        let age = self.removal.as_ref().and_then(|removal| removal.events);
+        let before = age.and_then(|age| at.checked_sub(age)).and_then(rfc3339);
+        let (Some(before), Some(db)) = (before, self.database.as_mut()) else {
+            return;
+        };
+        let cutoffs = events_database::Cutoffs {
+            events_before: Some(&before),
+        };
+        if let Err(error) = events_database::prune(db, &cutoffs) {
+            eprintln!("katabatic: cannot remove old history: {error}");
+        }
+    }
+
     /// The connection, opened if need be. Opening is the one moment the database is read: the
     /// identities are seeded from its greatest, so their order holds across a Handoff's `exec`.
     /// A seed that cannot be read leaves the clock alone to order them.
@@ -751,6 +784,7 @@ impl<W: Write> Writer<W> {
             if let Ok(Some(greatest)) = events_database::greatest_id(&db) {
                 self.identities.seed(&greatest);
             }
+            self.last_date = events_database::latest_date(&db).ok().flatten();
             self.database = Some(db);
         }
         Ok(self.database.as_mut().expect("opened above"))
