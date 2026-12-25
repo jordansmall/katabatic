@@ -21,6 +21,10 @@ pub struct Description {
     pub dashboard_listen_address: String,
     /// The Dashboard look it opens in, as written: the Dashboard owns the list of looks and checks the name.
     pub dashboard_look: Option<String>,
+    /// Whether the Dashboard renders actions and accepts writes.
+    pub dashboard_actions_enable: bool,
+    /// The operator's word that an authenticating proxy fronts the Dashboard; actions at a non-loopback address need it.
+    pub dashboard_actions_behind_authenticating_proxy: bool,
     pub spindrift_version: String,
     /// The program this description was built beside, not the result's wrapper.
     pub katabatic: PathBuf,
@@ -295,8 +299,16 @@ struct RawHost {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawDashboard {
+    actions: RawDashboardActions,
     listen_address: String,
     look: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawDashboardActions {
+    enable: bool,
+    behind_authenticating_proxy: bool,
 }
 
 #[derive(Deserialize)]
@@ -490,6 +502,12 @@ pub fn parse(path: &Path, bytes: &[u8]) -> Result<Description, Error> {
         host_settings: raw.host.host_settings(),
         dashboard_listen_address: raw.host.dashboard.listen_address,
         dashboard_look: raw.host.dashboard.look,
+        dashboard_actions_enable: raw.host.dashboard.actions.enable,
+        dashboard_actions_behind_authenticating_proxy: raw
+            .host
+            .dashboard
+            .actions
+            .behind_authenticating_proxy,
         runtime: raw.host.runtime,
         spindrift_version: raw.spindrift_version,
         katabatic: raw.katabatic,

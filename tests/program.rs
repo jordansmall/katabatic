@@ -951,7 +951,7 @@ impl Build {
                 "eventsRemoval": { "enable": false, "days": 120 },
                 "childrenRemoval": { "enable": false, "days": 120 },
                 "logRemoval": { "enable": self.log_removal_days.is_some(), "days": self.log_removal_days.unwrap_or(60) },
-                "dashboard": { "listenAddress": "127.0.0.1:8098" },
+                "dashboard": { "actions": { "behindAuthenticatingProxy": false, "enable": false }, "listenAddress": "127.0.0.1:8098" },
                 "child": { "abortWait": self.abort_wait, "leftoverCheckInterval": self.leftover_check_interval, "turnBound": self.turn_bound },
                 "gitConfig": git_config,
                 "lateMergeSweep": { "interval": self.sweep_interval.unwrap_or(602), "timeLimit": 302 },

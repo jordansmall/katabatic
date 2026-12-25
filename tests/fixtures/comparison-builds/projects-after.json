@@ -25,6 +25,10 @@
       "enable": false
     },
     "dashboard": {
+      "actions": {
+        "behindAuthenticatingProxy": false,
+        "enable": false
+      },
       "listenAddress": "127.0.0.1:8098",
       "look": "ledger"
     },
