@@ -165,6 +165,22 @@ pub struct Project {
     /// `None` when the Project is disabled, so no Tracker is known.
     #[serde(default)]
     pub tracker: Option<Tracker>,
+    /// `None` when the Project is disabled, or the file predates the field; empty when the
+    /// Project has no window of its own.
+    #[serde(default)]
+    pub awake_window: Option<Vec<Span>>,
+}
+
+/// One span of a Project's Awake window, as the Configuration flake wrote it.
+#[derive(Deserialize)]
+pub struct Span {
+    #[serde(default)]
+    pub start: String,
+    #[serde(default)]
+    pub end: String,
+    /// Lowercase three-letter weekdays; `None` is every day.
+    #[serde(default)]
+    pub days: Option<Vec<String>>,
 }
 
 /// Where a Project's issues live; `scope` is as the Tracker names it (`owner/repo` on GitHub).

@@ -297,3 +297,15 @@ document.addEventListener('visibilitychange', tick);
 document.addEventListener('visibilitychange', follow);
 if (visible()) refresh(false);
 follow();
+
+// A settings block's Copy button puts its flake text on the clipboard. Delegated, because a
+// refresh replaces the cards. `clipboard` is absent outside a secure origin; the text stays selectable.
+document.addEventListener('click', (event) => {
+  const button = event.target.closest?.('button.copy');
+  const text = button?.parentElement.querySelector('pre')?.textContent;
+  if (text === undefined || !navigator.clipboard) return;
+  navigator.clipboard.writeText(text).then(() => {
+    button.textContent = 'Copied';
+    setTimeout(() => (button.textContent = 'Copy'), 1500);
+  }, () => {});
+});
