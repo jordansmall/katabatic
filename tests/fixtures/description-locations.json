@@ -54,6 +54,9 @@
     "programLocations": {
       "/nix/store/00000000000000000000000000000000-katabatic-program-nix/bin/nix": "/nonexistent-host/nix-bin/nix"
     },
+    "requests": {
+      "maxAge": 30
+    },
     "runtime": "bwrap",
     "runtimeCheck": {
       "timeLimit": 120

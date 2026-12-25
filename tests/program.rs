@@ -956,6 +956,7 @@ impl Build {
                 "pool": { "size": self.pool },
                 "programLocations": {},
                 "probe": { "baseInterval": PROBE_BASE_INTERVAL_SECS, "idleCeiling": self.host_idle_ceiling.unwrap_or(601), "timeLimit": self.probe_time_limit.unwrap_or(30) },
+                "requests": { "maxAge": 30 },
                 "runtime": "bwrap",
                 "runtimeCheck": { "timeLimit": 124 },
                 "secretsFile": needs_credential.then_some(&secrets),

@@ -76,6 +76,8 @@ pub struct HostSettings {
     pub applied_build_check_interval: Duration,
     /// How long Apply waits for the running Katabatic to become the new build.
     pub applied_build_apply_wait: Duration,
+    /// The staleness bound on a Request: how long the command waits for the answering event.
+    pub requests_max_age: Duration,
     /// Files older than this are removed from the Child logs, the kept output of failed probes,
     /// sweeps and Box builds; `None` removes nothing.
     pub log_removal_age: Option<Duration>,
@@ -276,6 +278,7 @@ struct RawHost {
     program_locations: BTreeMap<PathBuf, PathBuf>,
     pool: RawPool,
     probe: RawProbe,
+    requests: RawRequests,
     runtime: String,
     runtime_check: RawRuntimeCheck,
     secrets_file: Option<PathBuf>,
@@ -298,6 +301,12 @@ struct RawDashboard {
 struct RawRemoval {
     enable: bool,
     days: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawRequests {
+    max_age: u64,
 }
 
 #[derive(Deserialize)]
@@ -514,6 +523,7 @@ impl RawHost {
             check_interval: secs(self.check_interval),
             applied_build_check_interval: secs(self.applied_build.check_interval),
             applied_build_apply_wait: secs(self.applied_build.apply_wait),
+            requests_max_age: secs(self.requests.max_age),
             log_removal_age: self.log_removal.age(),
             events_removal_age: self.events_removal.age(),
             children_removal_age: self.children_removal.age(),

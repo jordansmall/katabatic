@@ -160,6 +160,7 @@ let
         evaluated.config.awakeWindow
         evaluated.config.timeZone
         evaluated.config.appliedBuild
+        evaluated.config.requests
         evaluated.config.child
         evaluated.config.git
         evaluated.config.secretsFile
@@ -817,6 +818,7 @@ let
         awakeWindow
         timeZone
         appliedBuild
+        requests
         child
         ;
     }

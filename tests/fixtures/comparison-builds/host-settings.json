@@ -55,6 +55,9 @@
       "timeLimit": 120
     },
     "programLocations": {},
+    "requests": {
+      "maxAge": 30
+    },
     "runtime": "bwrap",
     "runtimeCheck": {
       "timeLimit": 120

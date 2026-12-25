@@ -51,6 +51,7 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     assert_eq!(host.check_interval, secs(303));
     assert_eq!(host.applied_build_check_interval, secs(3));
     assert_eq!(host.applied_build_apply_wait, secs(305));
+    assert_eq!(host.requests_max_age, secs(31));
     assert_eq!(host.log_removal_age, Some(secs(7 * 86_400)));
     assert_eq!(host.events_removal_age, None);
     assert_eq!(host.children_removal_age, None);
