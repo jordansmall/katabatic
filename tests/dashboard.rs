@@ -6277,7 +6277,7 @@ fn root_page_of_root_at(root: &PathBuf, path: &str) -> String {
 }
 
 #[test]
-fn the_history_lists_children_by_when_they_ended_newest_first() {
+fn the_history_lists_children_in_start_order_latest_first() {
     let root = root_with_events(&[
         history_started(ago(600), "alpha", 1, "work"),
         history_started(ago(300), "beta", 2, "work"),
@@ -6287,8 +6287,8 @@ fn the_history_lists_children_by_when_they_ended_newest_first() {
     let page = root_page_of_root(&root);
     let rows = pill_texts(&page, "History");
     assert_eq!(rows.len(), 2, "{rows:?}");
-    assert!(rows[0].contains("alpha #11 work"), "{rows:?}");
-    assert!(rows[1].contains("beta #22 work"), "{rows:?}");
+    assert!(rows[0].contains("beta #22 work"), "{rows:?}");
+    assert!(rows[1].contains("alpha #11 work"), "{rows:?}");
 }
 
 /// `count` Children of `demo`, numbered from 1000, each ended ten seconds after the one before.
@@ -6356,16 +6356,16 @@ fn paged_history_numbers(dashboard: &Dashboard, first: &str) -> Vec<Vec<u32>> {
 }
 
 #[test]
-fn paging_the_history_neither_repeats_nor_skips_children_that_ended_together() {
+fn paging_the_history_neither_repeats_nor_skips_children() {
     let now = seconds_now();
     let plain = |child: u32, back: u64| {
         [
-            history_started(now - 1000 - u64::from(child), "demo", child, "work"),
+            history_started(now - 2000 + u64::from(child), "demo", child, "work"),
             history_ended(now - back, "demo", child, 100 + child, "complete"),
         ]
     };
     let gone = |child: u32, back: u64| {
-        let started = history_started(now - 1000 - u64::from(child), "demo", child, "work");
+        let started = history_started(now - 2000 + u64::from(child), "demo", child, "work");
         let gone = Event::LeftoverChildGone {
             project: "demo".into(),
             slot: 1,
@@ -6394,8 +6394,8 @@ fn paging_the_history_neither_repeats_nor_skips_children_that_ended_together() {
     let everything = paged_history_numbers(&dashboard, "/?size=1000").concat();
     assert_eq!(
         everything,
-        [101, 102, 103, 106, 107, 110, 108, 104, 105, 109],
-        "the newest ended first, ties by identity"
+        [110, 109, 108, 107, 106, 105, 104, 103, 102, 101],
+        "the latest started first"
     );
     for size in 1..=4 {
         let pages = paged_history_numbers(&dashboard, &format!("/?size={size}"));
@@ -6791,10 +6791,10 @@ fn the_history_groups_rows_under_today_and_yesterday() {
     let day = seconds_now() / 86_400;
     let today_noon = day * 86_400 + 43_200;
     let root = root_with_events(&[
-        history_started(today_noon - 60, "alpha", 1, "work"),
-        history_ended(today_noon, "alpha", 1, 11, "complete"),
-        history_started(today_noon - 86_400 - 60, "beta", 2, "work"),
-        history_ended(today_noon - 86_400, "beta", 2, 22, "complete"),
+        history_started(today_noon - 60, "alpha", 2, "work"),
+        history_ended(today_noon, "alpha", 2, 11, "complete"),
+        history_started(today_noon - 86_400 - 60, "beta", 1, "work"),
+        history_ended(today_noon - 86_400, "beta", 1, 22, "complete"),
     ]);
     let text = section_text(&root_page_of_root(&root), "History");
     let position = |needle: &str| {
