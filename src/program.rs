@@ -397,6 +397,13 @@ struct Live {
     record: Option<child_record::Record>,
 }
 
+/// The running Child that holds the durable id an abort Request names.
+fn aborted_child(live: &HashMap<(String, u32), Live>, target: &str) -> Option<ChildId> {
+    live.values()
+        .find(|l| l.child_id.as_deref() == Some(target))
+        .map(|l| l.child)
+}
+
 /// An enabled Project as far as naming a blocker's owner needs it. The description keeps a
 /// disabled Project by name alone, so a disabled owner cannot be recognised.
 struct Owner {
@@ -1503,11 +1510,11 @@ impl Edge {
                 continue;
             }
             let at = self.origin.elapsed();
-            let actions = core.handle(Event::Request {
-                request,
-                child: None,
-                at,
-            });
+            let child = match request.kind {
+                requests::Kind::Abort => aborted_child(&self.live, &request.target),
+                _ => None,
+            };
+            let actions = core.handle(Event::Request { request, child, at });
             self.carry_out(actions);
         }
     }
@@ -2416,7 +2423,12 @@ impl Edge {
                 Action::Sweep { project } => self.sweep(&project),
                 Action::CheckRuntime { project } => self.check_runtime(&project),
                 Action::SetTimer { timer, at } => self.set_timer(timer, at),
-                Action::AbortChild { .. } => {}
+                // None when the Child ended between take-up and now.
+                Action::AbortChild { child } => {
+                    if let Some(live) = self.live.values().find(|l| l.child == child) {
+                        live.stop.abort();
+                    }
+                }
             }
         }
     }
@@ -3538,6 +3550,32 @@ fn note_name(note: NoteClass) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn live(child: u64, child_id: Option<&str>) -> Live {
+        Live {
+            child: ChildId(child),
+            child_id: child_id.map(String::from),
+            stop: Stop::default(),
+            kind: Kind::Work,
+            issue: None,
+            started: SystemTime::UNIX_EPOCH,
+            claimed: None,
+            wait_reset: None,
+            record: None,
+        }
+    }
+
+    #[test]
+    fn an_abort_target_names_the_live_child_holding_that_durable_id() {
+        let children = HashMap::from([
+            (("api".to_string(), 0), live(1, Some("aaa"))),
+            (("api".to_string(), 1), live(2, Some("bbb"))),
+            (("web".to_string(), 0), live(3, None)),
+        ]);
+
+        assert_eq!(aborted_child(&children, "bbb"), Some(ChildId(2)));
+        assert_eq!(aborted_child(&children, "ccc"), None);
+    }
 
     fn failed_runtime_check(rows: Vec<runtime_check::FailingRow>) -> RuntimeChecked {
         RuntimeChecked {

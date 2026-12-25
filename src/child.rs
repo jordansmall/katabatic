@@ -214,8 +214,21 @@ impl Stop {
     /// The first request lets the Child finish its issue (SIGTERM), the second asks it to abort
     /// (SIGINT); later ones send nothing, as the launcher reads no third signal.
     pub fn request(&self) {
-        // A different signal each time: same-kind deliveries can coalesce into one.
         let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        self.request_locked(&mut requests);
+    }
+
+    /// Sends whichever of the two stop signals this Child has not yet had, so one already
+    /// draining gets only the abort. Under one lock, so a whole-host stop cannot interleave.
+    pub fn abort(&self) {
+        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        while *requests < 2 {
+            self.request_locked(&mut requests);
+        }
+    }
+
+    fn request_locked(&self, requests: &mut u32) {
+        // A different signal each time: same-kind deliveries can coalesce into one.
         let before = *requests;
         *requests = before.saturating_add(1);
         match before {
@@ -1042,5 +1055,29 @@ fn end_wait(waiting: &mut bool, messages: &Sender<Message>, project: &str, slot:
             project: project.to_string(),
             slot,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn requests(stop: &Stop) -> u32 {
+        *stop.requests.lock().unwrap()
+    }
+
+    #[test]
+    fn abort_counts_both_stop_signals_whether_or_not_one_was_already_sent() {
+        let fresh = Stop::default();
+        fresh.abort();
+        assert_eq!(requests(&fresh), 2);
+
+        let draining = Stop::default();
+        draining.request();
+        draining.abort();
+        assert_eq!(requests(&draining), 2);
+
+        fresh.abort();
+        assert_eq!(requests(&fresh), 2);
     }
 }
