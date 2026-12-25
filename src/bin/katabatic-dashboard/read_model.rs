@@ -7,7 +7,7 @@ use std::path::Path;
 use katabatic::events_database::FILE_NAME;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::events::Child;
+use crate::events::{Child, Filter, Recent};
 use crate::pages::escape;
 
 /// Why there is no read model to show.
@@ -111,6 +111,25 @@ fn percent_encode(text: &str) -> String {
 }
 
 impl ReadModel {
+    /// The feed `filter` keeps, newest first, read lazily so the scan stops once the page is full.
+    pub(crate) fn recent(&self, filter: Filter<'_>) -> Result<Recent, Unavailable> {
+        let unreadable = |e: rusqlite::Error| Unavailable::Unreadable(e.to_string());
+        let mut statement = self
+            .db
+            .prepare("SELECT substr(at, 1, 10), event FROM events_v1 ORDER BY id DESC")
+            .map_err(unreadable)?;
+        let mut rows = statement.query([]).map_err(unreadable)?;
+        let mut recent = Recent::new();
+        while let Some(row) = rows.next().map_err(unreadable)? {
+            let day = row.get(0).map_err(unreadable)?;
+            let line = row.get(1).map_err(unreadable)?;
+            if recent.take(filter, day, line) {
+                break;
+            }
+        }
+        Ok(recent)
+    }
+
     /// The Child whose identity is `id`; none when `id` names no row, or a row that never started.
     pub(crate) fn child(&self, id: &str) -> Result<Option<Child>, Unavailable> {
         let unreadable = |e: rusqlite::Error| Unavailable::Unreadable(e.to_string());

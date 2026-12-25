@@ -54,6 +54,16 @@ pub fn route(
             let projects: Vec<String> = shown(status::read(state_root))
                 .map(|status| status.projects.iter().map(|p| p.name.clone()).collect())
                 .unwrap_or_default();
+            let body = match read_model::open(state_root) {
+                Ok(model) => events::render(
+                    &model,
+                    SystemTime::now(),
+                    Offset::from_query(&query),
+                    &query,
+                    &projects,
+                ),
+                Err(unavailable) => unavailable.explanation(),
+            };
             Response::html(
                 200,
                 page(
@@ -63,13 +73,7 @@ pub fn route(
                     "Events",
                     Some(NavEntry::Events),
                     LEDGER_SCRIPT,
-                    &events::render(
-                        state_root,
-                        SystemTime::now(),
-                        Offset::from_query(&query),
-                        &query,
-                        &projects,
-                    ),
+                    &body,
                 ),
             )
         }
