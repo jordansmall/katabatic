@@ -1,7 +1,6 @@
-//! The Events file: one JSON object per line, appended to `<state root>/events/<date>.jsonl`.
+//! The Events: one JSON object per line, recorded in the Events database and written to stdout.
 
 use std::collections::VecDeque;
-use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,7 +11,7 @@ use crate::events_database;
 use crate::identity::Generator;
 use crate::removal::{self, Removal};
 
-/// The Events file's own format marker, carried on every line.
+/// The Events' own format marker, carried on every line.
 pub const SCHEMA: u64 = 1;
 
 /// Year, month, day and seconds into the day, in UTC; `None` before the epoch. Written by hand
@@ -622,7 +621,6 @@ pub enum WriteError {
     /// The line was made; each target that refused it is `Some`.
     Output {
         database: Option<rusqlite::Error>,
-        file: Option<io::Error>,
         stdout: Option<io::Error>,
     },
 }
@@ -646,10 +644,9 @@ struct Lost {
     to: String,
 }
 
-/// Records each event in the Events database, appends it to the day's file under
-/// `<state root>/events/`, and writes it to `out`.
+/// Records each event in the Events database and writes it to `out`.
 pub struct Writer<W: Write> {
-    events_dir: PathBuf,
+    state_root: PathBuf,
     database_path: PathBuf,
     /// Opened by the first write that can, so a database that cannot be opened costs the run
     /// nothing but its rows. One connection per process: SQLite's locks are the process's own.
@@ -663,49 +660,46 @@ pub struct Writer<W: Write> {
     /// Set by the first entry dropped since the queue was last written.
     lost: Option<Lost>,
     out: W,
-    /// The file for the date last written, kept open across lines.
-    current: Option<(String, File)>,
     removal: Option<Removal>,
-    /// The date removal last ran for.
+    /// The date log removal last ran for.
     removed: Option<String>,
     /// The latest UTC date an event is known to be in the database for: read at open, then moved
-    /// by each line recorded. A later date than this is a day turnover, which prunes the database.
+    /// by each line recorded. A later date than this is a day turnover, which prunes the database
+    /// and removes old logs.
     last_date: Option<String>,
 }
 
 impl<W: Write> Writer<W> {
-    /// Absolutizes `state_root` now so a later change of working directory cannot move the files.
+    /// Absolutizes `state_root` now so a later change of working directory cannot move the database.
     pub fn new(state_root: &Path, out: W) -> io::Result<Self> {
         let state_root = std::path::absolute(state_root)?;
         Ok(Writer {
-            events_dir: state_root.join("events"),
             database_path: state_root.join(crate::events_database::FILE_NAME),
+            state_root,
             database: None,
             identities: Generator::new(),
             queue: VecDeque::new(),
             lost: None,
             out,
-            current: None,
             removal: None,
             removed: None,
             last_date: None,
         })
     }
 
-    /// Has the Writer remove old files, as `removal` says, when it starts a day's file (the first
-    /// event of a UTC day, even right after a restart) and at no other time. It also removes old
-    /// events, and the Children that ended long ago, from the Events database when an event is
-    /// recorded on a later UTC day than the database's latest, so a restart on the same day removes
-    /// none. Removing a Child's row leaves its log files alone, and removing log files leaves the
-    /// row naming them.
+    /// Has the Writer remove old logs, as `removal` says, when an event is written on a later UTC
+    /// day than the database's latest, or the database holds none, and at no other time: a restart
+    /// on the same day removes none. On that same turnover it removes old events, and the Children
+    /// that ended long ago, from the database. Removing a Child's row leaves its log files alone,
+    /// and removing log files leaves the row naming them.
     pub fn removing(mut self, removal: Removal) -> Self {
         self.removal = Some(removal);
         self
     }
 
     /// Writes `event` as of `at` under a new identity: the line joins the database queue, which is
-    /// written whole, then goes to the file named for `at`'s UTC date, then to the sink; the file
-    /// and the sink are flushed. A queue that cannot be written is kept for the next attempt.
+    /// written whole, then goes to the sink, which is flushed. A queue that cannot be written is
+    /// kept for the next attempt.
     pub fn write(&mut self, at: SystemTime, event: &Event) -> Result<(), WriteError> {
         // Opened before the identity is made so the seed is in place for the first one; a failure
         // is carried to the line's write, so each line costs one attempt to open.
@@ -734,7 +728,7 @@ impl<W: Write> Writer<W> {
     }
 
     /// Writes the `events-lost` for what the queue has dropped, if anything, through the usual
-    /// path so it has an identity, is queued until it lands, and reaches the file and stdout.
+    /// path so it has an identity, is queued until it lands, and reaches stdout.
     /// `lost` is taken first so the write's own flush finds nothing to record. Errors once the
     /// line is queued are dropped, as it stays queued for the next flush. Earlier ones would lose
     /// the span, but `at` is one the triggering write accepted or is now, so only the OS
@@ -810,26 +804,23 @@ impl<W: Write> Writer<W> {
             line: text.to_owned(),
         });
         let database = opened.and_then(|()| self.flush_queue()).err();
+        // Before the prune moves `last_date`, and whether or not the line reached the database.
+        self.remove_on_new_day(at, &date);
         if database.is_none() {
             self.prune_on_new_day(at, &date);
         }
-        let file = self.file_line(at, date, &line).err();
         let stdout = self
             .out
             .write_all(&line)
             .and_then(|()| self.out.flush())
             .err();
-        // After the triggering event's own file and stdout, so stdout stays in identity order.
+        // After the triggering event's own stdout line, so stdout stays in identity order.
         if database.is_none() {
             self.record_loss(at);
         }
-        match (database, file, stdout) {
-            (None, None, None) => Ok(()),
-            (database, file, stdout) => Err(WriteError::Output {
-                database,
-                file,
-                stdout,
-            }),
+        match (database, stdout) {
+            (None, None) => Ok(()),
+            (database, stdout) => Err(WriteError::Output { database, stdout }),
         }
     }
 
@@ -879,64 +870,20 @@ impl<W: Write> Writer<W> {
         Ok(self.database.as_mut().expect("opened above"))
     }
 
-    fn file_line(&mut self, at: SystemTime, date: String, line: &[u8]) -> io::Result<()> {
-        // Removal follows the day's file being started, not a change of date within this Writer:
-        // a program that stops overnight, or Applies, opens its first file already on the new day.
-        let mut starts_day = false;
-        let mut written = Ok(());
-        if !matches!(&self.current, Some((open, _)) if *open == date) {
-            let (started, opened) = open_day(&self.events_dir, &date);
-            starts_day = started;
-            match opened {
-                Ok(file) => self.current = Some((date.clone(), file)),
-                Err(error) => written = Err(error),
-            }
+    /// Removes old logs once per date, on a day turnover (see `removing`). A database that keeps
+    /// failing never moves `last_date`, so `removed` holds it to one removal a date.
+    fn remove_on_new_day(&mut self, at: SystemTime, date: &str) {
+        let turned_over = self.last_date.as_deref().is_none_or(|last| date > last);
+        if !turned_over || self.removed.as_deref() == Some(date) {
+            return;
         }
-        if written.is_ok()
-            && let Some((_, file)) = &mut self.current
-        {
-            written = append(file, line);
-        }
-        // Once per date, so a file that keeps failing to open does not remove on every event.
-        if starts_day
-            && self.removed.as_deref() != Some(&date)
-            && let (Some(removal), Some(state_root)) = (&self.removal, self.events_dir.parent())
-        {
-            for (path, error) in removal::run(state_root, at, removal) {
+        if let Some(removal) = &self.removal {
+            for (path, error) in removal::run(&self.state_root, at, removal) {
                 eprintln!("katabatic: cannot remove {}: {error}", path.display());
             }
-            self.removed = Some(date);
+            self.removed = Some(date.to_owned());
         }
-        written
     }
-}
-
-/// Opens the day's file for appending. The flag says this call started the day's file; it is also
-/// set when the file could not be made, since a day that cannot be recorded is still a new day.
-fn open_day(events_dir: &Path, date: &str) -> (bool, io::Result<File>) {
-    let path = events_dir.join(format!("{date}.jsonl"));
-    let mut options = OpenOptions::new();
-    options.append(true);
-    let opened =
-        fs::create_dir_all(events_dir).and_then(|()| options.clone().create_new(true).open(&path));
-    match opened {
-        // create_dir_all also reports AlreadyExists when the events path is not a directory.
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && events_dir.is_dir() => {
-            (false, options.open(&path))
-        }
-        opened => (true, opened),
-    }
-}
-
-fn append(file: &mut File, line: &[u8]) -> io::Result<()> {
-    let before = file.metadata()?.len();
-    let written = file.write_all(line).and_then(|()| file.flush());
-    if written.is_err() {
-        // A short write leaves a fragment the next line would be appended to. Best effort:
-        // the file may be unwritable for the same reason the line was.
-        let _ = file.set_len(before);
-    }
-    written
 }
 
 #[cfg(test)]
@@ -944,7 +891,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// `KINDS` is what a reader of the Events files checks its sentences against, so it must
+    /// `KINDS` is what a reader of the Events checks its sentences against, so it must
     /// name exactly the variants of `Event`. Read from this file's own text because a variant
     /// cannot be listed without building one.
     #[test]

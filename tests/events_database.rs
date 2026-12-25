@@ -246,7 +246,6 @@ fn a_database_that_cannot_be_opened_still_leaves_the_line_on_stdout() {
         error,
         katabatic::events::WriteError::Output {
             database: Some(_),
-            file: None,
             stdout: None
         }
     ));
@@ -1809,7 +1808,7 @@ fn a_childs_row_still_names_its_logs_after_log_removal_has_deleted_them() {
     let day_two = after(DAY);
     let child_log = project.join("katabatic-child-7-0.log");
     let pass_log = project.join("katabatic-child-7-1.log");
-    // The logs appear only after the first event, which starts a file and so runs removal itself.
+    // The logs appear only after the first event, which runs removal itself on an empty database.
     let age_logs = || {
         for path in [&child_log, &pass_log] {
             fs::write(path, "x").unwrap();
@@ -1872,7 +1871,7 @@ fn a_childs_row_still_names_its_logs_after_log_removal_has_deleted_them() {
     age_logs();
     assert!(Path::new(&child_log).exists() && Path::new(&pass_log).exists());
 
-    // The first event of the next UTC day starts a new file, and removal runs then.
+    // The first event of the next UTC day turns the day over, and removal runs then.
     writer.write_as("e4", day_two, &child_gone()).unwrap();
 
     assert!(!Path::new(&child_log).exists() && !Path::new(&pass_log).exists());
