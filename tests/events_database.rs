@@ -217,3 +217,101 @@ fn a_database_that_cannot_be_opened_still_leaves_the_line_on_stdout() {
     assert_eq!(out.lines().len(), 1);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_new_writer_issues_identities_after_the_greatest_one_in_the_database() {
+    let root = scratch("seeded");
+    let future = UNIX_EPOCH + Duration::from_secs(4_000_000_000);
+    {
+        let mut first = Writer::new(&root, Stdout::default()).unwrap();
+        first.write(future, &Event::Stopping).unwrap();
+    }
+    // A Handoff's exec starts a new Writer with a clock behind the one the last Writer used.
+    let out = Stdout::default();
+    let mut second = Writer::new(&root, out.clone()).unwrap();
+    second.write(at(), &Event::Stopping).unwrap();
+
+    let ids: Vec<String> = rows(&root).into_iter().map(|row| row.0).collect();
+    assert_eq!(ids.len(), 2);
+    let issued: serde_json::Value = serde_json::from_str(&out.lines()[0]).unwrap();
+    assert_eq!(issued["id"], ids[1]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_writer_that_cannot_read_the_database_issues_identities_from_the_clock() {
+    let root = scratch("unreadable");
+    fs::create_dir(root.join("katabatic.db")).unwrap();
+    let out = Stdout::default();
+    let mut writer = Writer::new(&root, out.clone()).unwrap();
+
+    // The database refuses the row; the identity is still made and the other targets get it.
+    let _ = writer.write(at(), &Event::Stopping);
+
+    let line: serde_json::Value = serde_json::from_str(&out.lines()[0]).unwrap();
+    let id = line["id"].as_str().unwrap();
+    let millis = at().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    assert_eq!(id[..8], format!("{millis:012x}")[..8]);
+    assert_eq!(id[9..13], format!("{millis:012x}")[8..]);
+    assert_eq!(&id[14..15], "7");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_caller_id_that_sorts_above_every_identity_does_not_hide_the_seed() {
+    let root = scratch("seeded-past-caller-id");
+    let future = UNIX_EPOCH + Duration::from_secs(4_000_000_000);
+    let future_id = {
+        let out = Stdout::default();
+        let mut first = Writer::new(&root, out.clone()).unwrap();
+        first.write(future, &Event::Stopping).unwrap();
+        // 's' sorts above every hex digit, so this row is the table's max(id).
+        first.write_as("same", at(), &Event::Stopping).unwrap();
+        let line: serde_json::Value = serde_json::from_str(&out.lines()[0]).unwrap();
+        line["id"].as_str().unwrap().to_owned()
+    };
+    let out = Stdout::default();
+    let mut second = Writer::new(&root, out.clone()).unwrap();
+    second.write(at(), &Event::Stopping).unwrap();
+
+    let line: serde_json::Value = serde_json::from_str(&out.lines()[0]).unwrap();
+    assert!(line["id"].as_str().unwrap() > future_id.as_str());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_writer_whose_seed_read_fails_after_the_open_still_writes_with_a_clock_identity() {
+    let root = scratch("seed-read-fails");
+    {
+        let mut first = Writer::new(&root, Stdout::default()).unwrap();
+        first.write_as("a", at(), &Event::Stopping).unwrap();
+        let db = Connection::open(root.join("katabatic.db")).unwrap();
+        // A BLOB id of the right shape passes the seed's filter, but `max(id)` then comes back
+        // as a BLOB, which cannot be read as the text the seed wants.
+        db.execute(
+            "INSERT INTO events (id, at, kind, event)
+             VALUES (CAST('ffffffff-ffff-7fff-8fff-ffffffffffff' AS BLOB), '', '', '')",
+            [],
+        )
+        .unwrap();
+    }
+    let out = Stdout::default();
+    let mut writer = Writer::new(&root, out.clone()).unwrap();
+
+    // The database opened, so the row must land even though the seed could not be read.
+    writer.write(at(), &Event::Stopping).unwrap();
+
+    let line: serde_json::Value = serde_json::from_str(&out.lines()[0]).unwrap();
+    let id = line["id"].as_str().unwrap();
+    let millis = at().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    assert_eq!(id[..8], format!("{millis:012x}")[..8]);
+    assert_eq!(id[9..13], format!("{millis:012x}")[8..]);
+    assert_eq!(&id[14..15], "7");
+    let stored: i64 = read_only(&root)
+        .query_row("SELECT count(*) FROM events_v1 WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, 1);
+    let _ = fs::remove_dir_all(&root);
+}
