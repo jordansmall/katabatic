@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use katabatic::{
     child_record, comparison, description, disk, events, gc_root, identity::Generator, launch,
-    lock, program, requests, state_root, status, status_command,
+    lock, pauses, program, requests, state_root, status, status_command,
 };
 
 const USAGE: &str = "usage: katabatic --description <path>\n       \
@@ -18,6 +18,8 @@ const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic check-now <project> --state-root <dir>\n       \
                      katabatic try-again <project> --state-root <dir>\n       \
                      katabatic abort <child> --state-root <dir>\n       \
+                     katabatic pause <project> [<length>] --state-root <dir>\n       \
+                     katabatic resume <project> --state-root <dir>\n       \
                      katabatic stats <project> --state-root <dir>\n       \
                      katabatic compare [<old-build>] <new-build> [--json]\n       \
                      katabatic apply <build> [--state-root <dir>]";
@@ -34,6 +36,8 @@ fn main() -> ExitCode {
                     || command == "check-now"
                     || command == "try-again"
                     || command == "abort"
+                    || command == "pause"
+                    || command == "resume"
                     || command == "stats"
                     || command == "compare") =>
         {
@@ -118,6 +122,21 @@ fn main() -> ExitCode {
             return ask(requests::Kind::Abort, child, Path::new(root), |child| {
                 format!("Accepted: Child {child} was asked to abort; its issue may be taken again.")
             });
+        }
+        [command, project, root_flag, root]
+            if command == "pause" && root_flag == "--state-root" =>
+        {
+            return pause(project, None, Path::new(root));
+        }
+        [command, project, length, root_flag, root]
+            if command == "pause" && root_flag == "--state-root" =>
+        {
+            return pause(project, Some(length), Path::new(root));
+        }
+        [command, project, root_flag, root]
+            if command == "resume" && root_flag == "--state-root" =>
+        {
+            return resume(project, Path::new(root));
         }
         // Only reads the description: never touches the State root or what is Applied.
         [flag, path] if flag == "--description" => return read_only(Path::new(path)),
@@ -785,6 +804,106 @@ fn run_request(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Pauses `project` for `length`, or for the longest pause when none is given. Works whether or
+/// not Katabatic is running: a pause is a file the running one notices, not a Request.
+fn pause(project: &OsString, length: Option<&OsString>, state_root: &Path) -> ExitCode {
+    match run_pause(project, length, state_root) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("katabatic: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// A length of time as `<n>s`, `<n>m`, `<n>h` or `<n>d`, or a bare number of seconds. Nothing in
+/// the codebase parses durations from text, and a pause is hours to days, so the suffix form
+/// keeps `pause demo 2h` readable. Zero is no length at all.
+fn parse_length(text: &str) -> Option<Duration> {
+    let (digits, unit) = match text.char_indices().last()? {
+        (at, 's') => (&text[..at], 1),
+        (at, 'm') => (&text[..at], 60),
+        (at, 'h') => (&text[..at], 3_600),
+        (at, 'd') => (&text[..at], 86_400),
+        _ => (text, 1),
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let seconds = digits.parse::<u64>().ok()?.checked_mul(unit)?;
+    (seconds > 0).then(|| Duration::from_secs(seconds))
+}
+
+/// The Applied build's description, for the commands that work with Katabatic down.
+fn applied_description(state_root: &Path) -> Result<description::Description, String> {
+    let build = state_root
+        .join(state_root::APPLIED)
+        .canonicalize()
+        .map_err(|e| {
+            format!(
+                "nothing is Applied at {}: a build must be Applied first ({e})",
+                state_root.display()
+            )
+        })?;
+    description::read(&build.join("description.json")).map_err(|e| e.to_string())
+}
+
+/// Removes `project`'s pause at once.
+fn resume(project: &OsString, state_root: &Path) -> ExitCode {
+    match run_resume(project, state_root) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("katabatic: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_resume(project: &OsString, state_root: &Path) -> Result<(), String> {
+    let project = project
+        .to_str()
+        .ok_or_else(|| format!("{project:?} is not a Project name"))?;
+    let description = applied_description(state_root)?;
+    if pauses::resume(state_root, &description, project).map_err(|e| e.to_string())? {
+        println!("Resumed: {project} is no longer Paused.");
+    } else {
+        println!("{project} was not Paused.");
+    }
+    Ok(())
+}
+
+fn run_pause(
+    project: &OsString,
+    length: Option<&OsString>,
+    state_root: &Path,
+) -> Result<(), String> {
+    let project = project
+        .to_str()
+        .ok_or_else(|| format!("{project:?} is not a Project name"))?;
+    let length = length
+        .map(|text| {
+            text.to_str().and_then(parse_length).ok_or_else(|| {
+                format!("{text:?} is not a length: give a whole number of s, m, h or d, like 90m")
+            })
+        })
+        .transpose()?;
+    let description = applied_description(state_root)?;
+    let (_, user) =
+        launch::current_account().map_err(|e| format!("cannot tell who you are: {e}"))?;
+    let made = pauses::pause(
+        state_root,
+        &description,
+        project,
+        length,
+        requests::Origin::Cli { user },
+        SystemTime::now(),
+    )
+    .map_err(|e| e.to_string())?;
+    let ends = events::rfc3339(made.ends).unwrap_or_default();
+    println!("Paused: {project} until {ends}.");
+    Ok(())
 }
 
 fn refusal_in_words(target: &str, reason: requests::Refusal) -> String {

@@ -168,3 +168,72 @@ fn a_write_leaves_no_temporary_file_behind() {
     names.sort();
     assert_eq!(names, ["katabatic-stamp.json", "pause.json"]);
 }
+
+fn fixture() -> katabatic::description::Description {
+    katabatic::description::read(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description.json"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_pause_defaults_to_the_longest_and_writes_it() {
+    let (root, description) = (scratch(), fixture());
+    let origin = Origin::Cli {
+        user: "alice".into(),
+    };
+    let made = pauses::pause(
+        &root,
+        &description,
+        "demo",
+        None,
+        origin,
+        at(0) + Duration::from_millis(900),
+    )
+    .unwrap();
+    assert_eq!(made.made, at(0));
+    assert_eq!(made.ends, at(0) + description.host_settings.pause_longest);
+    assert_eq!(pauses::read(&root, "demo"), Some(Found::Known(made)));
+}
+
+#[test]
+fn a_pause_longer_than_the_longest_or_for_an_undeclared_project_is_refused() {
+    let (root, description) = (scratch(), fixture());
+    let origin = Origin::Cli {
+        user: "alice".into(),
+    };
+    let longest = description.host_settings.pause_longest;
+    let too_long = pauses::pause(
+        &root,
+        &description,
+        "demo",
+        Some(longest + Duration::from_secs(1)),
+        origin.clone(),
+        at(0),
+    );
+    assert!(matches!(too_long, Err(pauses::Refused::TooLong { .. })));
+    let undeclared = pauses::pause(&root, &description, "nope", None, origin, at(0));
+    assert!(matches!(
+        undeclared,
+        Err(pauses::Refused::Undeclared { .. })
+    ));
+    assert_eq!(pauses::read(&root, "demo"), None);
+    assert!(matches!(
+        pauses::resume(&root, &description, "nope"),
+        Err(pauses::Refused::Undeclared { .. })
+    ));
+}
+
+#[test]
+fn a_pause_whose_end_cannot_be_represented_is_refused_not_a_panic() {
+    let (root, mut description) = (scratch(), fixture());
+    description.host_settings.pause_longest = Duration::MAX;
+    let origin = Origin::Cli {
+        user: "alice".into(),
+    };
+    for length in [None, Some(Duration::MAX)] {
+        let refused = pauses::pause(&root, &description, "demo", length, origin.clone(), at(0));
+        assert!(matches!(refused, Err(pauses::Refused::EndsTooFar { .. })));
+    }
+    assert_eq!(pauses::read(&root, "demo"), None);
+}
