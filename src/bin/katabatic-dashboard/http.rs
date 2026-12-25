@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::actions;
 use crate::pages;
 use crate::query::Look;
 
@@ -15,15 +16,21 @@ pub struct Actions {
     /// Present exactly when actions are on: made once at start, so a page carries it only to
     /// whoever could already read the page, and a request without it is not from one.
     pub token: Option<Arc<str>>,
+    /// `dashboard.actions.behindAuthenticatingProxy`: the Dashboard is addressed by whatever
+    /// host the proxy forwards, so a POST need not name a loopback host.
+    pub behind_proxy: bool,
 }
 
 impl Actions {
     pub fn off() -> Actions {
-        Actions { token: None }
+        Actions {
+            token: None,
+            behind_proxy: false,
+        }
     }
 
     /// Actions on, with a fresh random token; the error says why none could be made.
-    pub fn on() -> Result<Actions, String> {
+    pub fn on(behind_proxy: bool) -> Result<Actions, String> {
         let mut bytes = [0u8; 32];
         std::fs::File::open("/dev/urandom")
             .and_then(|mut random| random.read_exact(&mut bytes))
@@ -31,15 +38,21 @@ impl Actions {
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         Ok(Actions {
             token: Some(token.into()),
+            behind_proxy,
         })
     }
 }
 
-/// A request head larger than this is dropped; the Dashboard reads no request bodies.
+/// A request head larger than this is dropped.
 const MAX_HEAD: usize = 8 * 1024;
+/// The one form the Dashboard accepts is a Child's id and a token; anything larger is not it.
+const MAX_BODY: usize = 4096;
 /// Bounds the whole head, not each read: a per-read timeout lets a client sending one byte
 /// every few seconds hold its thread indefinitely.
 const HEAD_DEADLINE: Duration = Duration::from_secs(5);
+/// Bounds the whole drain of a refused POST body, not each read, for the same reason as
+/// `HEAD_DEADLINE`.
+const DRAIN_DEADLINE: Duration = Duration::from_millis(500);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Connections beyond this are answered 503 without a thread, so a flood of idle clients
 /// cannot exhaust the operator user's thread limit that Katabatic's Children share.
@@ -51,6 +64,8 @@ pub struct Response {
     pub content_type: &'static str,
     /// The whole value of a `Content-Range` header, for 206 and 416.
     pub content_range: Option<String>,
+    /// Further whole headers as name and value, such as `Location`.
+    pub headers: Vec<(&'static str, String)>,
     pub body: Vec<u8>,
 }
 
@@ -60,7 +75,15 @@ impl Response {
             status,
             content_type: "text/html; charset=utf-8",
             content_range: None,
+            headers: Vec::new(),
             body: body.into_bytes(),
+        }
+    }
+
+    pub fn text(status: u16, body: String) -> Response {
+        Response {
+            content_type: "text/plain; charset=utf-8",
+            ..Response::html(status, body)
         }
     }
 }
@@ -128,10 +151,10 @@ fn refuse(mut stream: TcpStream) {
 
 fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions: &Actions) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    let Some((line, range, readable)) = request_head(&mut stream) else {
+    let Some(head) = request_head(&mut stream) else {
         return;
     };
-    let mut parts = line.split_whitespace();
+    let mut parts = head.line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let head_only = method == "HEAD";
     let target = target.split('#').next().unwrap_or("");
@@ -142,19 +165,27 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions:
             default_look,
             path,
             query,
-            range.as_deref(),
-            readable,
+            head.range.as_deref(),
+            head.readable,
             actions,
         )
+    } else if method == "POST" && actions.token.is_some() && path == "/abort" {
+        actions::abort(state_root, actions, &head, || read_body(&mut stream, &head))
     } else {
         pages::method_not_allowed(state_root, default_look, path, query)
     };
     let reason = match response.status {
         200 => "OK",
         206 => "Partial Content",
+        303 => "See Other",
+        400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Content Too Large",
         416 => "Range Not Satisfiable",
+        500 => "Internal Server Error",
         503 => "Service Unavailable",
         // An empty reason phrase is valid HTTP, so a status added later still gets a reply.
         _ => "",
@@ -169,8 +200,13 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions:
         Some(value) => format!("Content-Range: {value}\r\nVary: Log-View\r\n"),
         None => String::new(),
     };
+    let extra: String = response
+        .headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect();
     let mut out = format!(
-        "HTTP/1.1 {} {reason}\r\n{allow}{content_range}Content-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\n{allow}{content_range}{extra}Content-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         response.status,
         response.content_type,
         response.body.len()
@@ -180,12 +216,43 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions:
         out.extend_from_slice(&response.body);
     }
     let _ = stream.write_all(&out);
+    if method == "POST" {
+        // Closing with a refused body unread would reset the connection and could discard the
+        // answer before the client reads it.
+        let _ = stream.shutdown(Shutdown::Write);
+        let deadline = Instant::now() + DRAIN_DEADLINE;
+        let mut drained = 0;
+        while drained < 4 * MAX_BODY {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let _ = stream.set_read_timeout(Some(remaining.min(Duration::from_millis(50))));
+            match stream.read(&mut [0u8; 1024]) {
+                Ok(n) if n > 0 => drained += n,
+                _ => break,
+            }
+        }
+    }
 }
 
-/// The request line, the value of any `Range` header and whether a `Log-View: readable` header
-/// came, once the whole head has arrived; `None` for a head that is too large, never finishes,
-/// or has a request line that is not text.
-fn request_head(stream: &mut TcpStream) -> Option<(String, Option<String>, bool)> {
+/// What `handle` needs of a request head.
+pub struct Head {
+    pub line: String,
+    pub range: Option<String>,
+    /// Whether a `Log-View: readable` header came.
+    pub readable: bool,
+    pub host: Option<String>,
+    pub origin: Option<String>,
+    pub referer: Option<String>,
+    pub content_length: Option<usize>,
+    /// Body bytes the last read of the head carried past the blank line.
+    early_body: Vec<u8>,
+}
+
+/// The head, once it has all arrived; `None` for a head that is too large, never finishes, or
+/// has a request line that is not text.
+fn request_head(stream: &mut TcpStream) -> Option<Head> {
     let deadline = Instant::now() + HEAD_DEADLINE;
     let mut head = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -211,17 +278,66 @@ fn request_head(stream: &mut TcpStream) -> Option<(String, Option<String>, bool)
         .find(|&i| head[i..].starts_with(b"\r\n\r\n") || head[i..].starts_with(b"\n\n"))
         .unwrap_or(head.len());
     let headers = &head[end..blank];
-    Some((line, range_header(headers), log_view_readable(headers)))
+    let terminator = if head[blank..].starts_with(b"\r\n\r\n") {
+        4
+    } else {
+        2
+    };
+    Some(Head {
+        line,
+        range: header_value(headers, "range"),
+        readable: log_view_readable(headers),
+        host: header_value(headers, "host"),
+        origin: header_value(headers, "origin"),
+        referer: header_value(headers, "referer"),
+        // `usize::parse` takes a leading `+`, which a length never has.
+        content_length: header_value(headers, "content-length")
+            .filter(|v| v.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|v| v.parse().ok()),
+        early_body: head.get(blank + terminator..).unwrap_or_default().to_vec(),
+    })
 }
 
-/// The value of the first `Range` header; other headers may hold any bytes, so they are read
+/// The request body, exactly `Content-Length` bytes of it; the refusal to give when there is no
+/// length, it is over `MAX_BODY`, or the body does not arrive in time.
+fn read_body(stream: &mut TcpStream, head: &Head) -> Result<Vec<u8>, Response> {
+    let Some(length) = head.content_length else {
+        return Err(Response::text(
+            400,
+            "The request has no Content-Length.".into(),
+        ));
+    };
+    if length > MAX_BODY {
+        return Err(Response::text(413, "The request body is too large.".into()));
+    }
+    let incomplete = || Response::text(400, "The request body did not arrive.".into());
+    let mut body = head.early_body.clone();
+    body.truncate(length);
+    let deadline = Instant::now() + HEAD_DEADLINE;
+    while body.len() < length {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(incomplete)?;
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|_| incomplete())?;
+        let mut chunk = vec![0u8; length - body.len()];
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return Err(incomplete()),
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+        }
+    }
+    Ok(body)
+}
+
+/// The value of the first header of that name; headers may hold any bytes, so they are read
 /// lossily rather than failing the request.
-fn range_header(headers: &[u8]) -> Option<String> {
+fn header_value(headers: &[u8], wanted: &str) -> Option<String> {
     let text = String::from_utf8_lossy(headers);
     text.split('\n').find_map(|line| {
         let (name, value) = line.split_once(':')?;
         name.trim()
-            .eq_ignore_ascii_case("range")
+            .eq_ignore_ascii_case(wanted)
             .then(|| value.trim().to_string())
     })
 }

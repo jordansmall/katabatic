@@ -1,6 +1,7 @@
 //! The Dashboard: a read-only web view over a State root's status file and Events database. A
 //! separate program from Katabatic, so the unattended loop never holds a network listener.
 
+mod actions;
 mod events;
 mod follow;
 mod history;
@@ -152,7 +153,7 @@ fn main() -> ExitCode {
         eprintln!("katabatic-dashboard: serving every Project's logs unauthenticated on {bound}");
     }
     let actions = if actions_enabled {
-        match http::Actions::on() {
+        match http::Actions::on(behind_proxy) {
             Ok(actions) => actions,
             Err(error) => {
                 eprintln!("katabatic-dashboard: {error}");

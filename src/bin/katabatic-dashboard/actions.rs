@@ -1,0 +1,207 @@
+//! What the Dashboard writes: a POST that asks Katabatic to abort a Child.
+
+use std::path::Path;
+use std::time::SystemTime;
+
+use katabatic::identity::Generator;
+use katabatic::requests;
+
+use crate::http::{Actions, Head, Response};
+
+/// Answers `POST /abort`; `read_body` is called only once the request is known to come from the
+/// Dashboard's own page, so a refused POST costs nothing to read.
+pub fn abort(
+    state_root: &Path,
+    actions: &Actions,
+    head: &Head,
+    read_body: impl FnOnce() -> Result<Vec<u8>, Response>,
+) -> Response {
+    if let Err(refusal) = same_origin(actions, head) {
+        return Response::text(403, refusal.into());
+    }
+    let body = match read_body() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let form = Form::parse(&body);
+    let sent = form.get("token").unwrap_or("");
+    let expected = actions.token.as_deref().unwrap_or("");
+    if expected.is_empty() || !same_bytes(sent.as_bytes(), expected.as_bytes()) {
+        return Response::text(403, "The request carries no valid token.".into());
+    }
+    let Some(child) = form.get("child").filter(|child| !child.is_empty()) else {
+        return Response::text(400, "The form names no Child.".into());
+    };
+    match katabatic::lock::holder(state_root) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return Response::text(
+                409,
+                format!(
+                    "Katabatic is not running with the State root {}",
+                    state_root.display()
+                ),
+            );
+        }
+        Err(e) => {
+            return Response::text(
+                500,
+                format!("cannot tell whether Katabatic is running: {e}"),
+            );
+        }
+    }
+    let request = match requests::from_dashboard(
+        &mut Generator::new(),
+        SystemTime::now(),
+        requests::Kind::Abort,
+        child,
+    ) {
+        Ok(request) => request,
+        Err(e) => return Response::text(500, format!("cannot make the Request: {e}")),
+    };
+    if let Err(e) = requests::write(state_root, &request) {
+        return Response::text(
+            500,
+            format!(
+                "cannot write the Request under {}: {e}",
+                state_root.display()
+            ),
+        );
+    }
+    let mut response = Response::text(303, format!("Request {} made.\n", request.id));
+    response.headers = vec![
+        (
+            "Location",
+            format!("/?request={}&abort={}", encode(&request.id), encode(child)),
+        ),
+        ("X-Katabatic-Request", request.id),
+    ];
+    response
+}
+
+/// An `application/x-www-form-urlencoded` body.
+struct Form(Vec<(String, String)>);
+
+impl Form {
+    /// A field that is not valid percent-encoding or UTF-8 is left out.
+    fn parse(body: &[u8]) -> Form {
+        let text = String::from_utf8_lossy(body);
+        Form(
+            text.split('&')
+                .filter_map(|field| {
+                    let (name, value) = field.split_once('=')?;
+                    Some((decode(name)?, decode(value)?))
+                })
+                .collect(),
+        )
+    }
+
+    /// The first field of that name.
+    fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+fn decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' => {
+                let pair = text.get(i + 1..i + 3)?;
+                out.push(u8::from_str_radix(pair, 16).ok()?);
+                i += 2;
+            }
+            byte => out.push(byte),
+        }
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Percent-encodes everything but the unreserved characters, for a query value.
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+/// Whether the POST names, in `Origin` or else `Referer`, the host and port the browser
+/// addressed the Dashboard by; the sentence says why not.
+fn same_origin(actions: &Actions, head: &Head) -> Result<(), &'static str> {
+    let source = head
+        .origin
+        .as_deref()
+        .or(head.referer.as_deref())
+        .ok_or("The request names no Origin or Referer.")?;
+    let host = head.host.as_deref().unwrap_or("");
+    let (scheme, rest) = source
+        .split_once("://")
+        .ok_or("The request comes from another origin.")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let default_port = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return Err("The request comes from another origin."),
+    };
+    match (
+        authority_of(authority, default_port),
+        authority_of(host, default_port),
+    ) {
+        (Some(from), Some(own)) if from == own && (actions.behind_proxy || is_loopback(&own.0)) => {
+            Ok(())
+        }
+        _ => Err("The request comes from another origin."),
+    }
+}
+
+/// A lowercase host and port from `host[:port]` or `[v6][:port]`; `None` when it is not one.
+fn authority_of(authority: &str, default_port: u16) -> Option<(String, u16)> {
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(bracketed) => {
+            let (address, after) = bracketed.split_once(']')?;
+            (format!("[{address}]"), after.strip_prefix(':'))
+        }
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host.to_string(), Some(port)),
+            None => (authority.to_string(), None),
+        },
+    };
+    if host.is_empty() || host.contains(['@', ' ']) {
+        return None;
+    }
+    let port = match port {
+        Some(port) => port.parse().ok()?,
+        None => default_port,
+    };
+    Some((host.to_ascii_lowercase(), port))
+}
+
+/// Names a loopback host. Without this a foreign page, whose domain was rebound to this address,
+/// would be same-origin with a `Host` naming that domain and could POST freely.
+fn is_loopback(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|address| address.is_loopback())
+        || host
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(|address| address.parse::<std::net::Ipv6Addr>().ok())
+            .is_some_and(|address| address.is_loopback())
+}
+
+/// Compares without stopping at the first difference, so timing does not reveal the token.
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |all, (x, y)| all | (x ^ y)) == 0
+}

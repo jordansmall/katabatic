@@ -107,6 +107,7 @@ fn read(named: &str, range: Option<&str>, readable: bool) -> Option<Response> {
             status: 200,
             content_type,
             content_range: None,
+            headers: Vec::new(),
             body,
         });
     };
@@ -119,6 +120,7 @@ fn read(named: &str, range: Option<&str>, readable: bool) -> Option<Response> {
             status: 416,
             content_type,
             content_range: Some(format!("bytes */{length}")),
+            headers: Vec::new(),
             body: Vec::new(),
         })
     };
@@ -150,6 +152,7 @@ fn read(named: &str, range: Option<&str>, readable: bool) -> Option<Response> {
             status: 206,
             content_type: "text/html; charset=utf-8",
             content_range: Some(format!("bytes {start}-{end}/{length}")),
+            headers: Vec::new(),
             body: readable::items(&readable::all_rows(&text)).into_bytes(),
         });
     }
@@ -157,6 +160,7 @@ fn read(named: &str, range: Option<&str>, readable: bool) -> Option<Response> {
         status: 206,
         content_type,
         content_range: Some(format!("bytes {start}-{}/{length}", length - 1)),
+        headers: Vec::new(),
         body,
     })
 }
