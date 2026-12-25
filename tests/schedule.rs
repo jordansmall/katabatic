@@ -76,7 +76,9 @@ fn is_box_action(action: &Action) -> bool {
     matches!(
         action,
         Action::BuildBox { .. }
-            | Action::WriteEvent(Record::BoxHeld { .. } | Record::BoxHoldEnded { .. })
+            | Action::WriteEvent(
+                Record::BoxBuilt { .. } | Record::BoxHeld { .. } | Record::BoxHoldEnded { .. }
+            )
             | Action::SetTimer {
                 timer: Timer::BoxBuild(_),
                 ..
@@ -7082,7 +7084,7 @@ fn a_passing_build_releases_the_project_and_its_waiting_demand_is_acted_on() {
 }
 
 #[test]
-fn a_failed_or_timed_out_build_leaves_the_project_held_and_records_nothing() {
+fn a_failed_or_timed_out_build_leaves_the_project_held_and_is_recorded() {
     let both_at_once = Config {
         box_builds: 2,
         ..config(2, vec![project("alpha"), project("beta")])
@@ -7094,8 +7096,16 @@ fn a_failed_or_timed_out_build_leaves_the_project_held_and_records_nothing() {
     let failed = core.handle(box_built("alpha", BoxResult::Failed, secs(2)));
     let timed_out = core.handle(box_built("beta", BoxResult::TimedOut, secs(2)));
 
-    for actions in [failed, timed_out] {
-        assert!(actions.iter().all(|a| matches!(a, Action::SetTimer { .. })));
+    for (actions, project, result) in [
+        (failed, "alpha", BoxResult::Failed),
+        (timed_out, "beta", BoxResult::TimedOut),
+    ] {
+        assert_eq!(actions[0], box_built_record(project, result, 0));
+        assert!(
+            actions[1..]
+                .iter()
+                .all(|a| matches!(a, Action::SetTimer { .. }))
+        );
     }
     assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
     assert_eq!(core.status("beta").unwrap().held, vec![BOX_CAUSE]);
@@ -7109,10 +7119,13 @@ fn a_failed_build_falls_due_again_one_check_interval_later() {
 
     assert_eq!(
         actions,
-        vec![Action::SetTimer {
-            timer: Timer::BoxBuild("alpha".to_string()),
-            at: secs(902)
-        }]
+        vec![
+            box_built_record("alpha", BoxResult::Failed, 0),
+            Action::SetTimer {
+                timer: Timer::BoxBuild("alpha".to_string()),
+                at: secs(902)
+            }
+        ]
     );
 }
 
@@ -7288,10 +7301,15 @@ fn successive_failed_builds_keep_the_project_held_until_one_passes() {
     assert!(!records.contains(&held));
     assert_eq!(
         records,
-        vec![Action::WriteEvent(Record::BoxHoldEnded {
-            project: "alpha".to_string(),
-            output: "alpha-build.log".to_string()
-        })]
+        vec![
+            box_built_record("alpha", BoxResult::Failed, 0),
+            box_built_record("alpha", BoxResult::Failed, 0),
+            box_built_record("alpha", BoxResult::Passed, 0),
+            Action::WriteEvent(Record::BoxHoldEnded {
+                project: "alpha".to_string(),
+                output: "alpha-build.log".to_string()
+            })
+        ]
     );
 }
 
@@ -7421,13 +7439,19 @@ fn a_passing_build_leaves_a_hold_an_edge_reported_in_force() {
     assert_eq!(core.status("alpha").unwrap().held, vec!["operator"]);
 }
 
+// The edge only reports builds the core asked for, so this path is effectively
+// unreachable; the record is still written as before, not as a feature.
 #[test]
-fn a_build_that_ends_for_a_project_the_core_does_not_know_does_nothing() {
+fn a_build_that_ends_for_a_project_the_core_does_not_know_changes_nothing_but_the_record() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(box_built("gamma", BoxResult::Passed, secs(2)));
 
-    assert_eq!(actions, vec![]);
+    // Only the line, which is no Hold and starts nothing.
+    assert_eq!(
+        actions,
+        vec![box_built_record("gamma", BoxResult::Passed, 0)]
+    );
 }
 
 #[test]
@@ -7513,6 +7537,147 @@ fn a_passing_build_schedules_the_next_check_and_a_routine_pass_writes_nothing() 
     );
 }
 
+fn box_built_in(project: &str, result: BoxResult, seconds: u64, at: Duration) -> Event {
+    Event::BoxBuilt {
+        project: project.to_string(),
+        result,
+        output: format!("{project}-build.log"),
+        seconds,
+        at,
+    }
+}
+
+fn box_built_record(project: &str, result: BoxResult, seconds: u64) -> Action {
+    Action::WriteEvent(Record::BoxBuilt {
+        project: project.to_string(),
+        result,
+        output: format!("{project}-build.log"),
+        seconds,
+    })
+}
+
+#[test]
+fn the_first_build_since_start_is_recorded_with_its_seconds_and_a_rebuild_that_passes_is_not() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(box_built_in("alpha", BoxResult::Passed, 7, secs(2)));
+    assert_eq!(first[0], box_built_record("alpha", BoxResult::Passed, 7));
+
+    core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild("alpha".to_string()),
+        at: secs(902),
+    });
+    let second = core.handle(box_built_in("alpha", BoxResult::Passed, 9, secs(910)));
+    assert!(!second.iter().any(|a| matches!(a, Action::WriteEvent(_))));
+}
+
+fn recorded_builds(actions: &[Action]) -> Vec<&Action> {
+    actions
+        .iter()
+        .filter(|a| matches!(a, Action::WriteEvent(Record::BoxBuilt { .. })))
+        .collect()
+}
+
+fn rebuild_fires(core: &mut Core, project: &str, at: u64) {
+    core.handle(Event::TimerFired {
+        timer: Timer::BoxBuild(project.to_string()),
+        at: secs(at),
+    });
+}
+
+#[test]
+fn a_project_enabled_mid_run_has_its_first_build_recorded_but_another_rebuild_that_passes_is_not() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha"), disabled("beta")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(2)));
+    let enabled = pass_checks(
+        &mut core,
+        Event::Configured {
+            config: config(2, vec![project("alpha"), project("beta")]),
+            at: secs(3),
+        },
+    );
+    assert!(enabled.contains(&build_box("beta")));
+
+    let first = core.handle(box_built("beta", BoxResult::Passed, secs(5)));
+    assert_eq!(first[0], box_built_record("beta", BoxResult::Passed, 0));
+
+    rebuild_fires(&mut core, "alpha", 902);
+    let routine = core.handle(box_built("alpha", BoxResult::Passed, secs(910)));
+    assert_eq!(recorded_builds(&routine), Vec::<&Action>::new());
+}
+
+#[test]
+fn a_project_enabled_again_has_its_next_build_recorded_even_after_a_pass() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    core.handle(box_built("alpha", BoxResult::Passed, secs(1)));
+    reconfigured(&mut core, config(2, vec![disabled("alpha")]), secs(2));
+    let asked = pass_checks(
+        &mut core,
+        Event::Configured {
+            config: config(2, vec![project("alpha")]),
+            at: secs(3),
+        },
+    );
+    assert!(asked.contains(&build_box("alpha")));
+
+    let again = core.handle(box_built("alpha", BoxResult::Passed, secs(4)));
+
+    assert_eq!(again[0], box_built_record("alpha", BoxResult::Passed, 0));
+}
+
+#[test]
+fn a_passing_build_asked_before_a_disable_is_no_first_but_a_failed_one_is_recorded() {
+    for (result, recorded) in [(BoxResult::Passed, false), (BoxResult::TimedOut, true)] {
+        let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+        reconfigured(&mut core, config(2, vec![disabled("alpha")]), secs(1));
+
+        let ended = core.handle(box_built("alpha", result, secs(2)));
+
+        assert_eq!(recorded_builds(&ended).len(), usize::from(recorded));
+    }
+}
+
+#[test]
+fn a_failed_and_a_timed_out_build_are_recorded_and_so_is_the_first_pass_after_each() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    let mut at = 0;
+    for failure in [BoxResult::Failed, BoxResult::TimedOut] {
+        at += 1000;
+        let failed = core.handle(box_built_in("alpha", failure, 3, secs(at)));
+        assert_eq!(failed[0], box_built_record("alpha", failure, 3));
+        rebuild_fires(&mut core, "alpha", at + 900);
+
+        at += 1000;
+        let passed = core.handle(box_built_in("alpha", BoxResult::Passed, 4, secs(at)));
+        assert_eq!(passed[0], box_built_record("alpha", BoxResult::Passed, 4));
+        rebuild_fires(&mut core, "alpha", at + 900);
+
+        at += 1000;
+        let routine = core.handle(box_built("alpha", BoxResult::Passed, secs(at)));
+        assert_eq!(recorded_builds(&routine), Vec::<&Action>::new());
+        rebuild_fires(&mut core, "alpha", at + 900);
+    }
+}
+
+#[test]
+fn a_recorded_build_comes_before_the_hold_records_of_the_same_build() {
+    let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
+    let failed = core.handle(box_built("alpha", BoxResult::Failed, secs(1)));
+    assert_eq!(failed[0], box_built_record("alpha", BoxResult::Failed, 0));
+    rebuild_fires(&mut core, "alpha", 901);
+
+    let passed = core.handle(box_built("alpha", BoxResult::Passed, secs(910)));
+
+    let at = |wanted: &Action| passed.iter().position(|a| a == wanted).unwrap();
+    assert_eq!(at(&box_built_record("alpha", BoxResult::Passed, 0)), 0);
+    assert!(
+        at(&Action::WriteEvent(Record::BoxHoldEnded {
+            project: "alpha".to_string(),
+            output: "alpha-build.log".to_string()
+        })) > 0
+    );
+}
+
 /// A core whose Box is ready and whose routine rebuild has just been asked.
 fn rebuilding() -> Core {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
@@ -7536,7 +7701,7 @@ fn a_routine_rebuild_does_not_hold_the_project_and_children_keep_starting() {
 }
 
 #[test]
-fn a_routine_rebuild_that_fails_holds_the_project_and_writes_one_event() {
+fn a_routine_rebuild_that_fails_holds_the_project_and_writes_its_build_then_one_hold() {
     let mut core = rebuilding();
 
     let failed = core.handle(box_built("alpha", BoxResult::Failed, secs(910)));
@@ -7546,9 +7711,12 @@ fn a_routine_rebuild_that_fails_holds_the_project_and_writes_one_event() {
             .iter()
             .filter(|a| matches!(a, Action::WriteEvent(_)))
             .collect::<Vec<_>>(),
-        vec![&Action::WriteEvent(Record::BoxHeld {
-            project: "alpha".to_string()
-        })]
+        vec![
+            &box_built_record("alpha", BoxResult::Failed, 0),
+            &Action::WriteEvent(Record::BoxHeld {
+                project: "alpha".to_string()
+            })
+        ]
     );
     assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
     let blocked = core.handle(reading("alpha", secs(911), 1));
@@ -7565,7 +7733,13 @@ fn a_routine_rebuild_that_keeps_failing_writes_no_second_hold_and_a_pass_ends_it
     });
 
     let again = core.handle(box_built("alpha", BoxResult::TimedOut, secs(1820)));
-    assert!(!again.iter().any(|a| matches!(a, Action::WriteEvent(_))));
+    assert_eq!(
+        again
+            .iter()
+            .filter(|a| matches!(a, Action::WriteEvent(_)))
+            .collect::<Vec<_>>(),
+        vec![&box_built_record("alpha", BoxResult::TimedOut, 0)]
+    );
 
     core.handle(Event::TimerFired {
         timer: Timer::BoxBuild("alpha".to_string()),
@@ -7793,6 +7967,7 @@ fn a_project_disabled_and_enabled_again_while_held_records_one_hold() {
     assert_eq!(
         released,
         vec![
+            box_built_record("beta", BoxResult::Passed, 0),
             Action::SetTimer {
                 timer: Timer::BoxBuild("beta".to_string()),
                 at: secs(904)
