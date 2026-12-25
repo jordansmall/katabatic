@@ -669,7 +669,7 @@ fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String
 
 /// Home directory and login name of whoever Katabatic runs as, from the
 /// account database rather than the process environment.
-fn current_account() -> io::Result<(String, String)> {
+pub fn current_account() -> io::Result<(String, String)> {
     use std::ffi::CStr;
     let mut buf = vec![0 as libc::c_char; 4096];
     loop {
