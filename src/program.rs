@@ -784,6 +784,17 @@ pub fn run(
         );
     }
     handed.extend(crossed);
+    // The Apply that removed a Project is the one whose build starts here, so what it removed
+    // has its pause taken now.
+    let declared: Vec<String> = description
+        .projects
+        .iter()
+        .map(|p| p.name.clone())
+        .chain(description.disabled.iter().cloned())
+        .collect();
+    for (project, e) in pauses::remove_undeclared(&edge.state_root, &declared) {
+        eprintln!("katabatic: cannot remove the pause of the removed Project {project}: {e}");
+    }
     let paused = edge.read_pauses_at_start();
     let (mut core, first) = Core::new_paused(
         config,

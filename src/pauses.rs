@@ -122,3 +122,25 @@ fn known(value: serde_json::Value) -> Option<Pause> {
         ends: parse_rfc3339(&document.ends)?,
     })
 }
+
+/// Removes the pause of every Project under `projects/` that `declared` does not name, so a
+/// Project removed by an Apply does not come back Paused if it is ever declared again. Each
+/// failure to remove one comes back with the Project's name.
+pub fn remove_undeclared(state_root: &Path, declared: &[String]) -> Vec<(String, io::Error)> {
+    let Ok(entries) = fs::read_dir(state_root.join("projects")) else {
+        return Vec::new();
+    };
+    let mut failed = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if declared.contains(&name) {
+            continue;
+        }
+        if let Err(e) = remove(state_root, &name) {
+            failed.push((name, e));
+        }
+    }
+    failed
+}

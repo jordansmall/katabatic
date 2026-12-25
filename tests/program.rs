@@ -10451,3 +10451,113 @@ fn a_pause_made_while_katabatic_runs_is_recorded_with_who_made_it_and_a_later_en
     assert_eq!(events.len(), 2, "{events:?}");
     assert!(run.events_named("resumed").is_empty());
 }
+
+#[test]
+fn a_pause_survives_a_restart_and_an_apply_to_another_build_and_an_apply_removing_the_project_removes_its_pause()
+ {
+    let state_root = scratch_dir("pause-survives").join("state");
+    let build = || Build {
+        work_demand: 4,
+        second_project: Some("other"),
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    };
+    let first = build().start("pause-survives");
+    first.wait_for_event("demand-changed");
+    let ends = pause_for(&state_root, "demo", Duration::from_secs(3600));
+    first.wait_for_event("paused");
+    drop(first);
+
+    let run = build().start("pause-survives-restarted");
+    run.wait_for_stdout_event_where("child-started", |e| e["project"] == "other");
+    assert_eq!(count(&run.log(), "start demand"), 0, "{:?}", run.log());
+
+    let next = build().lay_down("pause-survives-next");
+    apply(&state_root, &next);
+    wait_for_replacements(&run, 1);
+    // The incoming build reading the other Project's Demand shows it is up and has seen the pause.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while count(&run_log_of(&next, "other-log"), "start demand") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the incoming build never read the other Project's Demand"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        count(&run_log(&next), "start demand"),
+        0,
+        "{:?}",
+        run_log(&next)
+    );
+    assert_eq!(
+        katabatic::pauses::read(&state_root, "demo").map(|p| p.ends()),
+        Some(ends)
+    );
+    assert!(run.events_named("pause-expired").is_empty());
+
+    let without = Build {
+        project: "other",
+        work_demand: 4,
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .lay_down("pause-survives-without");
+    apply(&state_root, &without);
+    wait_for_replacements(&run, 2);
+    // `replaced` is recorded before the incoming build removes undeclared pauses.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while katabatic::pauses::path(&state_root, "demo").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the removed Project's pause was left"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(run);
+    remove_build(&next);
+    remove_build(&without);
+}
+
+fn wait_for_replacements(run: &Run, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while run.events_named("replaced").len() < count {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn run_log(build: &Path) -> Vec<String> {
+    run_log_of(build, "log")
+}
+
+fn run_log_of(build: &Path, name: &str) -> Vec<String> {
+    fs::read_to_string(build.join(name))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn a_disabled_projects_pause_is_kept_for_when_it_is_enabled_again() {
+    let state_root = scratch_dir("pause-disabled").join("state");
+    let ends = pause_for(&state_root, "demo", Duration::from_secs(3600));
+    let mut run = Build {
+        disabled: true,
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("pause-disabled");
+    // Nothing is started for a disabled Project, so there is no output to wait for; the program
+    // exiting after it took in its configuration shows it has had its chance to remove the pause.
+    run.wait_for_stop_handler();
+    run.signal_program("TERM");
+    run.wait_for_exit(Duration::from_secs(10));
+
+    assert_eq!(
+        katabatic::pauses::read(&state_root, "demo").map(|p| p.ends()),
+        Some(ends)
+    );
+}
