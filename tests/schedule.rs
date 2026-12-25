@@ -4102,6 +4102,252 @@ fn a_childs_exit_returns_its_slowed_projects_probe_interval_to_the_base() {
     }));
 }
 
+/// A Pool of one filled by beta, alpha's reading slowed and alpha then Held, so
+/// that beta's exit frees a Slot nobody may fill.
+fn a_slot_nobody_may_fill(core: &mut Core) -> ChildId {
+    let first = core.handle(reading("beta", secs(1), 1));
+    let child = started(&claiming_each(core, first, secs(2)))[0];
+    core.handle(reading("alpha", secs(100), 1));
+    core.handle(held("alpha", "quota", secs(150)));
+    child
+}
+
+#[test]
+fn a_childs_exit_with_no_project_to_fill_the_slot_probes_the_slowed_projects_at_once() {
+    let config = config(
+        1,
+        vec![
+            project("alpha"),
+            project("beta"),
+            project("gamma"),
+            project("delta"),
+        ],
+    );
+    let (mut core, _) = core_at(config, secs(0));
+    let child = a_slot_nobody_may_fill(&mut core);
+    core.handle(reading("gamma", secs(101), 0));
+    core.handle(held("delta", "quota", secs(102)));
+    core.handle(reading("delta", secs(103), 1));
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(200),
+    });
+
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(probes(&actions), vec!["alpha".to_string()]);
+}
+
+#[test]
+fn a_childs_exit_that_leaves_a_slot_a_project_can_fill_makes_no_early_probe() {
+    let (mut core, _) = core_at(two_projects_in_a_pool_of_one(), secs(0));
+    let first = core.handle(reading("beta", secs(1), 1));
+    let child = started(&claiming_each(&mut core, first, secs(2)))[0];
+    core.handle(reading("alpha", secs(100), 1));
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(200),
+    });
+
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+    assert_eq!(probes(&actions), Vec::<String>::new());
+}
+
+#[test]
+fn a_childs_exit_after_starting_was_stopped_makes_no_early_probe() {
+    let (mut core, _) = core_at(two_projects_in_a_pool_of_one(), secs(0));
+    let child = a_slot_nobody_may_fill(&mut core);
+    core.handle(Event::StopStarting { at: secs(160) });
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(200),
+    });
+
+    assert_eq!(probes(&actions), Vec::<String>::new());
+}
+
+#[test]
+fn a_childs_exit_while_another_child_is_in_its_starting_turn_defers_the_early_probe_to_its_claim() {
+    let config = config(3, vec![project("alpha"), project("beta"), project("gamma")]);
+    let (mut core, _) = core_at(config, secs(0));
+    let first = core.handle(reading("beta", secs(1), 3));
+    let betas = started(&claiming_each(&mut core, first, secs(2)));
+    assert_eq!(betas.len(), 3);
+    core.handle(reading("alpha", secs(100), 1));
+    core.handle(reading("gamma", secs(101), 1));
+    core.handle(held("alpha", "quota", secs(150)));
+    let filled = core.handle(Event::ChildEnded {
+        child: betas[0],
+        at: secs(200),
+    });
+    let gammas = started(&filled);
+    assert_eq!(starts(&filled), vec![("gamma".to_string(), 0)]);
+
+    let actions = core.handle(Event::ChildEnded {
+        child: betas[1],
+        at: secs(201),
+    });
+
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(probes(&actions), Vec::<String>::new());
+
+    let claimed = core.handle(Event::ChildClaimed {
+        issue: "1".into(),
+        child: gammas[0],
+        at: secs(202),
+    });
+
+    // Gamma is not probed: its start reset its slowed mark.
+    assert_eq!(probes(&claimed), vec!["alpha".to_string()]);
+}
+
+#[test]
+fn a_slowed_project_with_a_probe_in_flight_is_not_probed_again_by_a_childs_exit() {
+    let (mut core, _) = core_at(two_projects_in_a_pool_of_one(), secs(0));
+    let child = a_slot_nobody_may_fill(&mut core);
+    let due = core.handle(fired(Timer::Probe("alpha".into()), secs(700)));
+    assert_eq!(probes(&due), vec!["alpha".to_string()]);
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(800),
+    });
+
+    assert_eq!(probes(&actions), Vec::<String>::new());
+}
+
+#[test]
+fn a_slowed_project_that_is_asleep_is_not_probed_early() {
+    let sleeper = ProjectConfig {
+        awake_window: daily(9, 17),
+        ..project("alpha")
+    };
+    let config = Config {
+        wall_origin: hours(10),
+        ..config(1, vec![sleeper, project("beta")])
+    };
+    let (mut core, _) = core_at(config, secs(0));
+    let first = core.handle(reading("beta", secs(1), 1));
+    let child = started(&claiming_each(&mut core, first, secs(2)))[0];
+    core.handle(reading("alpha", secs(100), 1));
+    core.handle(fired(window("alpha"), hours(7)));
+    assert!(core.status("alpha").unwrap().asleep);
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: hours(7) + secs(10),
+    });
+
+    assert_eq!(probes(&actions), Vec::<String>::new());
+}
+
+#[test]
+fn a_slowed_project_that_has_been_disabled_is_not_probed_early() {
+    let (mut core, _) = core_at(two_projects_in_a_pool_of_one(), secs(0));
+    let child = a_slot_nobody_may_fill(&mut core);
+    configured(
+        &mut core,
+        config(1, vec![disabled("alpha"), project("beta")]),
+        secs(160),
+    );
+
+    let actions = core.handle(Event::ChildEnded {
+        child,
+        at: secs(200),
+    });
+
+    assert_eq!(probes(&actions), Vec::<String>::new());
+}
+
+#[test]
+fn an_early_probe_that_reads_nothing_does_not_bring_another_while_the_slot_stays_free() {
+    let config = config(1, vec![project("alpha"), project("beta"), project("gamma")]);
+    let (mut core, _) = core_at(config, secs(0));
+    let child = a_slot_nobody_may_fill(&mut core);
+    let ended = core.handle(Event::ChildEnded {
+        child,
+        at: secs(200),
+    });
+    assert_eq!(probes(&ended), vec!["alpha".to_string()]);
+
+    let empty = core.handle(reading("alpha", secs(210), 0));
+    let later = core.handle(reading("gamma", secs(220), 0));
+
+    assert_eq!(probes(&empty), Vec::<String>::new());
+    assert_eq!(probes(&later), Vec::<String>::new());
+}
+
+#[test]
+fn an_early_probe_that_fails_does_not_bring_another_while_the_slot_stays_free() {
+    let config = config(1, vec![project("alpha"), project("beta"), project("gamma")]);
+    let (mut core, _) = core_at(config, secs(0));
+    let child = a_slot_nobody_may_fill(&mut core);
+    let ended = core.handle(Event::ChildEnded {
+        child,
+        at: secs(200),
+    });
+    assert_eq!(probes(&ended), vec!["alpha".to_string()]);
+
+    let failed = core.handle(failed_probe("alpha", secs(210)));
+    let later = core.handle(reading("gamma", secs(220), 0));
+
+    assert_eq!(probes(&failed), Vec::<String>::new());
+    assert_eq!(probes(&later), Vec::<String>::new());
+}
+
+#[test]
+fn the_reading_from_an_early_probe_times_the_next_probe_one_base_interval_on_with_the_pool_not_full()
+ {
+    // Cap 0 rather than a hold: a Held reading is never slowed, which would
+    // hide whether the Pool being full is what decides the interval.
+    let capped = ProjectConfig {
+        cap: Some(0),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(1, vec![capped, project("beta")]), secs(0));
+    let first = core.handle(reading("beta", secs(1), 1));
+    let child = started(&claiming_each(&mut core, first, secs(2)))[0];
+    core.handle(reading("alpha", secs(100), 1));
+    let ended = core.handle(Event::ChildEnded {
+        child,
+        at: secs(200),
+    });
+    assert_eq!(probes(&ended), vec!["alpha".to_string()]);
+
+    core.handle(reading("alpha", secs(210), 1));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(270)));
+    assert_eq!(status.probe_interval, Some(secs(60)));
+}
+
+#[test]
+fn the_reading_from_an_early_probe_times_the_next_probe_one_idle_ceiling_on_if_the_pool_has_filled_again()
+ {
+    let config = config(1, vec![project("alpha"), project("beta"), project("gamma")]);
+    let (mut core, _) = core_at(config, secs(0));
+    let child = a_slot_nobody_may_fill(&mut core);
+    let ended = core.handle(Event::ChildEnded {
+        child,
+        at: secs(200),
+    });
+    assert_eq!(probes(&ended), vec!["alpha".to_string()]);
+    let first = core.handle(reading("gamma", secs(205), 1));
+    assert_eq!(
+        started(&claiming_each(&mut core, first, secs(206))).len(),
+        1
+    );
+    core.handle(hold_ended("alpha", "quota", secs(207)));
+
+    core.handle(reading("alpha", secs(210), 1));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.next_probe, Some(secs(810)));
+    assert_eq!(status.probe_interval, Some(secs(600)));
+}
+
 #[test]
 fn freed_slots_go_to_slowed_projects_by_weight_from_their_latest_readings_without_a_probe() {
     let config = config(
