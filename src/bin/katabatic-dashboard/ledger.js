@@ -178,6 +178,8 @@ document.addEventListener('click', (event) => {
   const link = event.target.closest && event.target.closest('a[href]');
   if (!link || event.defaultPrevented || event.button !== 0) return;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  // The Older link is a page load too, so the browser keeps the page it came from for Back.
+  if (link.hasAttribute('data-older')) return;
   // The list pages' own links are ordinary page loads.
   if (location.pathname === '/projects' || location.pathname === '/events') return;
   const to = new URL(link.getAttribute('href'), location.href);

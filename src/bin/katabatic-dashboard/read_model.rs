@@ -120,9 +120,6 @@ fn percent_encode(text: &str) -> String {
     out
 }
 
-/// How many Children History shows. Distinct from the Events page's size, which counts lines.
-const HISTORY_LIMIT: usize = 200;
-
 /// The first `leftover-child-gone` or `leftover-child-ended` of the Child `c`, if any.
 const GONE_AT: &str = "(SELECT min(e.at) FROM events_v1 e WHERE e.child_id = c.id
                          AND e.kind IN ('leftover-child-gone', 'leftover-child-ended'))";
@@ -243,13 +240,27 @@ fn child_sql() -> String {
 /// files UTC RFC 3339 times, which sort as text. Their end is the row's own `ended_at`, so
 /// `children_ended` is in this order, no sort is needed and a reader that stops early reads no
 /// further.
-fn history_sql() -> String {
+///
+/// With `after`, only those that come after the Child `?2` ended at `?1` in that order: the key
+/// condition lets the index be entered at that key and not read from the top.
+fn history_sql(after: bool) -> String {
     let (columns, ended) = (reconciled_columns(), ended_child());
+    let seek = if after {
+        "AND (c.ended_at < ?1 OR (c.ended_at = ?1 AND c.id > ?2))"
+    } else {
+        ""
+    };
     format!(
         "SELECT {columns} FROM children_v1 c
-         WHERE {ended} AND coalesce(c.ended_by, '') <> 'leftover'
+         WHERE {ended} AND coalesce(c.ended_by, '') <> 'leftover' {seek}
          ORDER BY c.ended_at DESC, c.id ASC"
     )
+}
+
+/// The Child `?1` if History shows it: a row of `history_sql` or `history_leftovers_sql`.
+fn history_cursor_sql() -> String {
+    let (columns, ended) = (reconciled_columns(), ended_child());
+    format!("SELECT {columns} FROM children_v1 c WHERE c.id = ?1 AND {ended}")
 }
 
 /// The ended Children a leftover event closed, in the order of `history_sql` by their reconciled
@@ -449,35 +460,58 @@ impl ReadModel {
             .or_else(|| child.started.clone()))
     }
 
-    /// The Children that have ended and `keep` keeps, newest ended first, at most
-    /// `HISTORY_LIMIT`; and the Projects of every ended Child, sorted, before `keep` narrowed
-    /// them. Children that ended at the same moment keep start order (the identity is a UUIDv7,
-    /// so it sorts by start).
+    /// The Children that have ended and `keep` keeps, newest ended first, `size` of them from just
+    /// past the Child `before` (from the newest, for none or one History does not show); and the
+    /// Projects of every ended Child, sorted, before `keep` narrowed them. Children that ended at
+    /// the same moment keep start order (the identity is a UUIDv7, so it sorts by start). When
+    /// more follow the page, `older` is the identity of its last Child.
     ///
     /// `keep` runs here rather than in the query because the failed tone is a rule of the page,
-    /// and the limit counts the Children kept. Rows are read only as far as that takes. Only the
-    /// Child `open` names has its Child log's time looked up; it is the one whose log shows.
+    /// and the page counts the Children kept. Rows are read only as far as that takes, one more
+    /// than the page to learn whether an older one exists. Only the Child `open` names has its
+    /// Child log's time looked up; it is the one whose log shows.
     pub(crate) fn history(
         &self,
         keep: impl Fn(&Child) -> bool,
         open: Option<&str>,
+        before: Option<&str>,
+        size: usize,
     ) -> Result<History, Unavailable> {
+        let cursor = match before {
+            Some(id) => self
+                .db
+                .query_row(&history_cursor_sql(), [id], child_of)
+                .optional()
+                .map_err(unreadable)?,
+            None => None,
+        };
         let mut leftovers = {
             let mut statement = self
                 .db
                 .prepare(&history_leftovers_sql())
                 .map_err(unreadable)?;
-            statement
+            let mut leftovers = statement
                 .query_map([], child_of)
                 .map_err(unreadable)?
                 .collect::<Result<std::collections::VecDeque<_>, _>>()
-                .map_err(unreadable)?
+                .map_err(unreadable)?;
+            if let Some(cursor) = &cursor {
+                leftovers.retain(|child| precedes(cursor, child));
+            }
+            leftovers
         };
-        let mut statement = self.db.prepare(&history_sql()).map_err(unreadable)?;
-        let mut rows = statement.query([]).map_err(unreadable)?;
+        let mut statement = self
+            .db
+            .prepare(&history_sql(cursor.is_some()))
+            .map_err(unreadable)?;
+        let mut rows = match &cursor {
+            Some(cursor) => statement.query(rusqlite::params![cursor.ended_at, cursor.id]),
+            None => statement.query([]),
+        }
+        .map_err(unreadable)?;
         let mut ahead = None;
         let mut children = Vec::new();
-        while children.len() < HISTORY_LIMIT {
+        while children.len() <= size {
             if ahead.is_none() {
                 ahead = match rows.next().map_err(unreadable)? {
                     Some(row) => Some(child_of(row).map_err(unreadable)?),
@@ -506,6 +540,12 @@ impl ReadModel {
             };
             children.push(child);
         }
+        let more = children.len() > size;
+        children.truncate(size);
+        let older = children
+            .last()
+            .filter(|_| more)
+            .and_then(|child| child.id.clone());
         let mut statement = self.db.prepare(&projects_sql()).map_err(unreadable)?;
         let projects = statement
             .query_map([], |row| row.get::<_, String>(0))
@@ -514,6 +554,8 @@ impl ReadModel {
             .map_err(unreadable)?;
         Ok(History {
             children,
+            older,
+            paged: cursor.is_some(),
             projects: projects.into_iter().collect(),
         })
     }
@@ -727,7 +769,8 @@ mod tests {
         }
         for (sql, parameters) in [
             (child_sql(), 1),
-            (history_sql(), 0),
+            (history_sql(false), 0),
+            (history_sql(true), 2),
             (history_leftovers_sql(), 0),
             (projects_sql(), 0),
             (CHILD_LOG_SQL.to_string(), 2),
@@ -751,13 +794,24 @@ mod tests {
         }
         // The rows come off `children_ended` already in order, to be read only as far as the page
         // needs; a sort beneath a subquery is of one Child's events.
-        let history = plan(&model, &history_sql(), 0);
+        let history = plan(&model, &history_sql(false), 0);
         let rows = history
             .iter()
             .take_while(|line| !line.starts_with("CORRELATED"));
         let rows: Vec<_> = rows.collect();
         assert_eq!(rows.len(), 1, "{history:#?}");
         assert!(rows[0].contains("children_ended"), "{history:#?}");
+        // A page past a cursor enters the same index at the cursor's key: no sort, no scan.
+        let seek = plan(&model, &history_sql(true), 2);
+        let rows: Vec<_> = seek
+            .iter()
+            .take_while(|line| !line.starts_with("CORRELATED"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{seek:#?}");
+        assert!(
+            rows[0].contains("children_ended (state=? AND ended_at>? AND ended_at<?)"),
+            "{seek:#?}"
+        );
         // The leftover rows are read by their own index and sorted, however the end reconciles.
         let leftovers = plan(&model, &history_leftovers_sql(), 0);
         assert!(leftovers[0].contains("children_leftover"), "{leftovers:#?}");
@@ -904,7 +958,10 @@ mod tests {
                 ended("2026-06-01T10:06:00Z", "c", 1, ""),
             ],
         );
-        let history = model.history(|_| true, None).ok().unwrap();
+        let history = model
+            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .ok()
+            .unwrap();
         assert_eq!(ids(&history), ["id-c-1", "id-a-1", "id-b-1"]);
         assert_eq!(history.projects, ["a", "b", "c"]);
     }
@@ -926,7 +983,10 @@ mod tests {
                 leftover("2026-06-01T12:00:00Z", "leftover-child-gone", "a", 1),
             ],
         );
-        let history = model.history(|_| true, None).ok().unwrap();
+        let history = model
+            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .ok()
+            .unwrap();
         assert_eq!(ids(&history), ["id-a-1", "id-b-1"]);
     }
 
@@ -943,7 +1003,10 @@ mod tests {
                 r#"{"at":"2026-06-01T10:05:00Z","event":"child-ended","child":2,"childId":"no-project","outcome":"complete"}"#.to_string(),
             ],
         );
-        let history = model.history(|_| true, None).ok().unwrap();
+        let history = model
+            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .ok()
+            .unwrap();
         assert_eq!(ids(&history), ["id-a-1"]);
         assert_eq!(history.projects, ["a"]);
     }
@@ -951,21 +1014,36 @@ mod tests {
     #[test]
     fn history_keeps_to_what_is_kept_and_caps_the_kept() {
         let mut lines = Vec::new();
-        for n in 0..=HISTORY_LIMIT as u64 {
+        let total = 2 * crate::query::PAGE_SIZE as u64 + 1;
+        for n in 0..=total {
             let at = format!("2026-06-01T10:{:02}:{:02}Z", n / 60, n % 60);
             lines.push(started(&at, "a", n));
             lines.push(ended(&at, "a", n, ""));
         }
         let model = model_of("cap", &lines);
-        let history = model.history(|_| true, None).ok().unwrap();
-        assert_eq!(history.children.len(), HISTORY_LIMIT);
-        assert_eq!(history.children[0].child, HISTORY_LIMIT.to_string());
-        assert_eq!(history.children[HISTORY_LIMIT - 1].child, "1");
-        let odd = model
-            .history(|child| child.child.parse::<u64>().unwrap() % 2 == 1, None)
+        let history = model
+            .history(|_| true, None, None, crate::query::PAGE_SIZE)
             .ok()
             .unwrap();
-        assert_eq!(odd.children.len(), 100);
+        let size = crate::query::PAGE_SIZE;
+        assert_eq!(history.children.len(), size);
+        assert_eq!(history.children[0].child, total.to_string());
+        assert_eq!(
+            history.older.as_deref(),
+            history.children[size - 1].id.as_deref()
+        );
+        let odd = model
+            .history(
+                |child| child.child.parse::<u64>().unwrap() % 2 == 1,
+                None,
+                None,
+                size,
+            )
+            .ok()
+            .unwrap();
+        // The cap counts the kept: 101 odd Children, over twice as many read.
+        assert_eq!(odd.children.len(), size);
+        assert!(odd.older.is_some());
         assert_eq!(history.projects, odd.projects);
     }
 
@@ -985,7 +1063,10 @@ mod tests {
                 ended("2026-06-01T10:07:00Z", "a", 2, ""),
             ],
         );
-        let history = model.history(|_| true, None).ok().unwrap();
+        let history = model
+            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .ok()
+            .unwrap();
         let reasons: Vec<_> = history
             .children
             .iter()
@@ -1008,7 +1089,12 @@ mod tests {
                 merge.to_string(),
             ],
         );
-        model.history(|_| true, None).ok().unwrap().children[0].merged_later
+        model
+            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .ok()
+            .unwrap()
+            .children[0]
+            .merged_later
     }
 
     fn late_merge(at: &str) -> String {
@@ -1053,7 +1139,10 @@ mod tests {
                 leftover("2026-06-02T09:30:00Z", "leftover-child-gone", "b", 1),
             ],
         );
-        let history = model.history(|_| true, None).ok().unwrap();
+        let history = model
+            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .ok()
+            .unwrap();
         assert_eq!(ids(&history), ["id-b-1"]);
         assert_eq!(
             history.children[0].ended_at.as_deref(),

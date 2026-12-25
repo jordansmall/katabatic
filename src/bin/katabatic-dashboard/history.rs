@@ -50,7 +50,13 @@ pub fn render(
     let today = day_number(now, offset);
     let longest = history.children.iter().filter_map(duration).max();
     let mut body = filters(history, filter, query);
-    if history.children.is_empty() {
+    if history.children.is_empty() && history.paged {
+        let newest = format!("/{}", query.with("before", None));
+        body.push_str(&format!(
+            "<p>No older Child. <a href=\"{}\">Newest</a></p>\n",
+            escape(&newest)
+        ));
+    } else if history.children.is_empty() {
         body.push_str(if *filter == Filter::default() {
             "<p>No Child has finished yet.</p>\n"
         } else {
@@ -90,6 +96,12 @@ pub fn render(
     if current.is_some() {
         body.push_str("</ul>\n");
     }
+    if let Some(id) = &history.older {
+        body.push_str(&format!(
+            "<p><a data-older href=\"/{}\">Older</a></p>\n",
+            escape(&query.with("before", Some(id)))
+        ));
+    }
     format!("<section aria-label=\"History\">\n{body}</section>")
 }
 
@@ -97,7 +109,8 @@ pub fn render(
 /// other parameter of the page.
 fn filters(history: &events::History, filter: &Filter, query: &Query) -> String {
     let link = |label: &str, name: &str, value: Option<&str>, active: bool| {
-        let href = format!("/{}", query.with(name, value));
+        // A changed filter starts History over from its newest row.
+        let href = format!("/{}", query.without("before").with(name, value));
         let current = if active { " aria-current=\"true\"" } else { "" };
         format!(
             "<a href=\"{}\"{current}>{}</a>",
@@ -441,6 +454,8 @@ mod tests {
         events::History {
             children,
             projects: Vec::new(),
+            older: None,
+            paged: false,
         }
     }
 

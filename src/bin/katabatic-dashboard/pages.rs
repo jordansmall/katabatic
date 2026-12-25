@@ -153,7 +153,12 @@ fn root(state_root: &Path, query: &Query) -> Response {
         .map_err(|unavailable| unavailable.explanation())
         .and_then(|model| {
             model
-                .history(|c| filter.keeps(c), query.get("open"))
+                .history(
+                    |c| filter.keeps(c),
+                    query.get("open"),
+                    query.before(),
+                    query.page_size(),
+                )
                 .map_err(|unavailable| unavailable.explanation())
         });
     let history = |removal_days| match &history_data {

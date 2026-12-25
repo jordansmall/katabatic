@@ -172,6 +172,10 @@ pub struct History {
     /// The Projects of every ended Child, sorted, before the filter narrowed them: the choices a
     /// filter offers must not shrink to the one chosen.
     pub projects: Vec<String>,
+    /// The identity of the last Child shown when older ones follow: where the next page starts.
+    pub older: Option<String>,
+    /// Whether the page follows a `before` cursor that was accepted.
+    pub paged: bool,
 }
 
 /// A pull request URL, linked only when it is http or https: the value comes from an Events
