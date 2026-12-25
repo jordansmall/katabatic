@@ -13,6 +13,7 @@ pub mod identity;
 pub mod launch;
 pub mod lock;
 pub mod old_roots;
+pub mod pauses;
 pub mod program;
 pub mod removal;
 mod report;
