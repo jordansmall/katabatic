@@ -78,6 +78,8 @@ pub struct HostSettings {
     pub applied_build_apply_wait: Duration,
     /// The staleness bound on a Request: how long the command waits for the answering event.
     pub requests_max_age: Duration,
+    /// The longest a Project may be paused for.
+    pub pause_longest: Duration,
     /// Files older than this are removed from the Child logs, the kept output of failed probes,
     /// sweeps and Box builds; `None` removes nothing.
     pub log_removal_age: Option<Duration>,
@@ -276,6 +278,7 @@ struct RawHost {
     log_removal: RawRemoval,
     nix_program: PathBuf,
     program_locations: BTreeMap<PathBuf, PathBuf>,
+    pause: RawPause,
     pool: RawPool,
     probe: RawProbe,
     requests: RawRequests,
@@ -301,6 +304,12 @@ struct RawDashboard {
 struct RawRemoval {
     enable: bool,
     days: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawPause {
+    longest: u64,
 }
 
 #[derive(Deserialize)]
@@ -524,6 +533,7 @@ impl RawHost {
             applied_build_check_interval: secs(self.applied_build.check_interval),
             applied_build_apply_wait: secs(self.applied_build.apply_wait),
             requests_max_age: secs(self.requests.max_age),
+            pause_longest: secs(self.pause.longest),
             log_removal_age: self.log_removal.age(),
             events_removal_age: self.events_removal.age(),
             children_removal_age: self.children_removal.age(),

@@ -956,6 +956,7 @@ impl Build {
                 "gitConfig": git_config,
                 "lateMergeSweep": { "interval": self.sweep_interval.unwrap_or(602), "timeLimit": 302 },
                 "nixProgram": program,
+                "pause": { "longest": 86400 },
                 "pool": { "size": self.pool },
                 "programLocations": {},
                 "probe": { "baseInterval": PROBE_BASE_INTERVAL_SECS, "idleCeiling": self.host_idle_ceiling.unwrap_or(601), "timeLimit": self.probe_time_limit.unwrap_or(30) },

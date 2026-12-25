@@ -266,6 +266,8 @@ in
 
     requests.maxAge = seconds 30 "The staleness bound on a Request: how long the command waits for the answering event";
 
+    pause.longest = seconds 86400 "The longest a Project may be paused for";
+
     logRemoval =
       removal 60 "Child logs and the kept output of failed probes, sweeps and Box builds"
         "Age is judged from the file's modification time.";

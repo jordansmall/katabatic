@@ -161,6 +161,7 @@ let
         evaluated.config.timeZone
         evaluated.config.appliedBuild
         evaluated.config.requests
+        evaluated.config.pause
         evaluated.config.child
         evaluated.config.git
         evaluated.config.secretsFile
@@ -819,6 +820,7 @@ let
         timeZone
         appliedBuild
         requests
+        pause
         child
         ;
     }
