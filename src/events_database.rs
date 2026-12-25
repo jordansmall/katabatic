@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 /// Long enough that a reader's checkpoint is not mistaken for an outage.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -65,6 +65,30 @@ fn migrate(db: &mut Connection) -> rusqlite::Result<()> {
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.commit()
+}
+
+/// The greatest canonical lower-case UUIDv7 in the `events` table, `None` while it holds none. The
+/// Writer reads it once, at open, to seed its identities.
+///
+/// The shape is filtered in SQL: a caller's id (`write_as`) can sort above every identity, and an
+/// unfiltered `max` would return it and hide the valid ones beneath.
+pub fn greatest_id(db: &Connection) -> rusqlite::Result<Option<String>> {
+    const HEX: &str = "[0-9a-f]";
+    let shape = format!(
+        "{}-{}-7{}-[89ab]{}-{}",
+        HEX.repeat(8),
+        HEX.repeat(4),
+        HEX.repeat(3),
+        HEX.repeat(3),
+        HEX.repeat(12),
+    );
+    // Not `max(id) ... WHERE`: that aggregate reads every row; this walks the key down to a match.
+    db.query_row(
+        "SELECT id FROM events WHERE id GLOB ?1 ORDER BY id DESC LIMIT 1",
+        [shape],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 /// Records `line`, an event line without its newline, under `id`. An `id` already present is
