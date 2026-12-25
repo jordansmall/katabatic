@@ -1328,6 +1328,38 @@ fn projects_page_of(projects: serde_json::Value) -> String {
 }
 
 #[test]
+fn settings_read_as_sentences_each_with_the_flake_text_that_sets_them() {
+    let mut document = status_document(
+        4,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    document["projects"] = serde_json::json!([
+        {"name": "demo", "enabled": true, "weight": 3, "cap": 2, "awakeWindow": [
+            {"start": "09:00", "end": "17:30", "days": ["mon", "tue", "fri"]},
+            {"start": "22:00", "end": "06:00", "days": null},
+        ]},
+        {"name": "quiet", "enabled": false, "weight": null, "cap": null, "awakeWindow": null},
+    ]);
+    let file = scratch("settings").join("status.json");
+    fs::write(&file, serde_json::to_string(&document).unwrap()).unwrap();
+    let page = page_for(&file, "/projects");
+    let text = visible_text(&page);
+    for expected in [
+        "The Pool is 4 Slots, shared by every Project. It is set in your Configuration flake, so change it there and Apply.",
+        "pool.size = 4;",
+        "demo is enabled. It may run up to 2 Children at once. It has Weight 3 when Projects compete for Slots. It is awake only on Mon, Tue and Fri from 09:00 to 17:30, and every day from 22:00 to 06:00 the next day, inside the host's Awake window. These are set in your Configuration flake, so change them there and Apply.",
+        "projects.demo = { enabled = true; weight = 3; cap = 2; awakeWindow = [ { start = \"09:00\"; end = \"17:30\"; days = [ \"mon\" \"tue\" \"fri\" ]; } { start = \"22:00\"; end = \"06:00\"; } ]; };",
+        "quiet is turned off: Katabatic does not evaluate, build or check it. It is set in your Configuration flake, so change it there and Apply.",
+        "projects.quiet.enabled = false;",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    assert!(page.contains("\n  weight = 3;\n  cap = 2;\n"), "{page}");
+}
+
+#[test]
 fn a_quiet_project_says_running_has_demand_or_idle() {
     let page = projects_page_of(serde_json::json!([
         {"name": "busy", "running": 3, "demand": {"work": {"count": 2}}},

@@ -10,6 +10,7 @@ use crate::ledger;
 use crate::logs;
 use crate::query::{self, Look, Offset, Query, Side, Theme};
 use crate::read_model;
+use crate::settings;
 use crate::status::{self, Project, Reading, Status};
 use crate::usage;
 
@@ -830,6 +831,13 @@ article.project { padding: 0.75rem 1rem; background: var(--surface);
   border: 1px solid var(--hairline); border-left: 0.3rem solid var(--project); }
 article.project h2 { margin: 0 0 0.5rem; font-size: 1rem; }
 article.project .facts { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.settings { margin: 0 0 1rem; color: var(--muted); }
+article.project .settings { margin: 0.75rem 0 0; }
+.settings p { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+.settings pre { margin: 0 0 0.25rem; padding: 0.5rem 0.75rem; font: var(--log-font); color: var(--text); }
+.settings .copy { padding: 0.1rem 0.5rem; border: 1px solid var(--hairline); background: none;
+  color: var(--muted); font: inherit; font-size: 0.75rem; cursor: pointer; }
+.settings .copy:hover { color: var(--text); }
 section[aria-label=\"Child\"] [data-tone=\"success\"] { color: var(--success); }
 section[aria-label=\"Child\"] [data-tone=\"neutral\"] { color: var(--muted); }
 section[aria-label=\"Events\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
@@ -1134,7 +1142,8 @@ fn render_projects(
     offset: Option<Offset>,
     now: SystemTime,
 ) -> String {
-    let mut out = String::from("<div class=\"projects\">\n");
+    let mut out = settings::pool_block(status.pool.size);
+    out.push_str("<div class=\"projects\">\n");
     for project in &status.projects {
         out.push_str(&project_card(project, query, offset, now));
     }
@@ -1209,6 +1218,7 @@ fn project_card(
         }
         card.push_str("</ul>\n");
     }
+    card.push_str(&settings::project_block(project));
     if plain {
         let filter = query.settings_with("project", &project.name);
         card.push_str(&format!(
