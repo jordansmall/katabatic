@@ -443,6 +443,8 @@ pub enum Event {
         slot: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         child: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
         issue: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pr_url: Option<String>,

@@ -1007,6 +1007,7 @@ impl Edge {
                 project: project.to_owned(),
                 slot: None,
                 child: None,
+                child_id: None,
                 issue: issue.clone(),
                 pr_url: None,
                 late: true,
@@ -1813,11 +1814,12 @@ impl Edge {
         let Some(live) = self.live.get(&(project.to_string(), slot)) else {
             return;
         };
-        let child = live.child.0;
+        let (child, child_id) = (live.child.0, live.child_id.clone());
         self.emit(&events::Event::PrMerged {
             project: project.to_string(),
             slot: Some(slot),
             child: Some(child),
+            child_id,
             issue,
             pr_url,
             late: false,
