@@ -9926,6 +9926,75 @@ fn a_request_older_than_the_max_age_is_refused_as_stale_and_nothing_is_probed() 
 }
 
 #[test]
+fn a_request_made_while_a_replacement_waits_is_answered_once_by_the_incoming_build() {
+    let mut run = Build {
+        check_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("request-handoff");
+    run.wait_for("a dispatch Child", |log| count(log, "start dispatch") == 1);
+    let next = Build::default().lay_down("request-handoff-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+
+    katabatic::requests::write(
+        &run.state_root,
+        &a_check_now_request("handoff-1", SystemTime::now()),
+    )
+    .unwrap();
+    // Several ticks, each a second: the outgoing build would have answered by now.
+    thread::sleep(Duration::from_millis(3500));
+    let answers = |run: &Run| -> Vec<Value> {
+        let mut events = run.events();
+        events.retain(|e| {
+            (e["event"] == "request-accepted" || e["event"] == "request-refused")
+                && e["request"] == "handoff-1"
+        });
+        events
+    };
+    assert!(answers(&run).is_empty(), "{:?}", run.event_lines());
+    assert!(run.events_named("replaced").is_empty());
+    assert!(
+        katabatic::requests::path(&run.state_root)
+            .join("handoff-1.json")
+            .exists(),
+        "the outgoing build took the Request up"
+    );
+
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    run.wait_for_event("replaced");
+    run.wait_for_event_where("request-accepted", |e| e["request"] == "handoff-1");
+    thread::sleep(Duration::from_millis(3000));
+
+    let events = run.events();
+    let replaced_at = events
+        .iter()
+        .position(|e| e["event"] == "replaced")
+        .unwrap();
+    let answered = answers(&run);
+    assert_eq!(answered.len(), 1, "{:?}", run.event_lines());
+    assert_eq!(answered[0]["event"], "request-accepted", "{answered:?}");
+    let answer_at = events
+        .iter()
+        .position(|e| e["request"] == "handoff-1")
+        .unwrap();
+    assert!(replaced_at < answer_at, "{:?}", run.event_lines());
+    assert!(
+        katabatic::requests::path(&run.state_root)
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none(),
+        "the Request file was left"
+    );
+    drop(run);
+    remove_build(&next);
+}
+
+#[test]
 fn a_request_file_that_is_not_a_request_or_has_an_unknown_schema_is_refused_as_unreadable_and_scheduling_carries_on()
  {
     let run = Build::default().start("request-unreadable");
