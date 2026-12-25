@@ -88,6 +88,24 @@ impl Run {
             .collect()
     }
 
+    /// The `event` column of `events_v1`, read as a reader would: read-only, the view alone. The
+    /// view promises no order (ids within a millisecond are random), so the strings come sorted.
+    fn event_column(&self) -> Vec<String> {
+        let db = rusqlite::Connection::open_with_flags(
+            self.state_root.join("katabatic.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        let mut statement = db
+            .prepare("SELECT event FROM events_v1 ORDER BY event")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
     /// The Events files' lines, parsed.
     fn events(&self) -> Vec<Value> {
         self.event_lines()
@@ -2802,6 +2820,11 @@ fn the_events_file_holds_exactly_the_json_lines_the_program_printed() {
     assert!(!filed.is_empty());
     let printed: Vec<String> = run.stdout().lines().map(String::from).collect();
     assert_eq!(filed, printed);
+    // Same lines, same count, none missing or doubled; sorted because the view has no write
+    // order a reader could use.
+    let mut sorted = printed.clone();
+    sorted.sort();
+    assert_eq!(run.event_column(), sorted);
     for line in &printed {
         let event: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
         assert!(event.is_object(), "{line:?}");
@@ -2916,6 +2939,75 @@ fn a_stdout_that_cannot_be_written_is_named_once_and_the_events_file_is_still_wr
     assert_eq!(lines.len(), 1, "{stderr:?}");
     assert!(lines[0].contains("stdout"), "{stderr:?}");
     assert!(!lines[0].contains("Events file"), "{stderr:?}");
+}
+
+#[test]
+fn an_events_database_that_cannot_be_written_is_named_once_until_a_write_succeeds() {
+    let box_line = |issue: &str, phase: &str| {
+        format!(r#"{{"v":1,"event":"box","issue":"{issue}","phase":"{phase}","pass_log":"p.log"}}"#)
+    };
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let state_root = scratch_dir("database-failure").join("state");
+    // A directory where the database should be: every open fails until it is removed.
+    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    let run = Build {
+        pool: 1,
+        work_demand: 2,
+        state_root: Some(state_root.clone()),
+        dispatch_runs: Some(json!([
+            {
+                "STAND_IN_REPORT": format!("{}\n{}\n", box_line("1", "initial"), box_line("1", "fix")),
+                "STAND_IN_WAIT_FOR": "@ROOT@/heal",
+                "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+            },
+            {
+                "STAND_IN_REPORT": format!("{}\n", box_line("2", "initial")),
+                "STAND_IN_WAIT_FOR": "@ROOT@/locked",
+                "STAND_IN_REPORT_AFTER": format!("{}\n", box_line("2", "fix")),
+            },
+        ])),
+        ..Build::default()
+    }
+    .start("database-failure");
+    let database_lines = |run: &Run| {
+        run.stderr()
+            .lines()
+            .filter(|l| l.contains("cannot write the Events database"))
+            .count()
+    };
+
+    // The Events file is written after the database, so both failures are behind this event.
+    run.wait_for_event_where("box-started", |e| e["issue"] == "1" && e["phase"] == "fix");
+    assert_eq!(database_lines(&run), 1, "{:?}", run.stderr());
+
+    fs::remove_dir(state_root.join("katabatic.db")).unwrap();
+    fs::write(run.root.join("heal"), "").unwrap();
+    run.wait_for_event_where("box-started", |e| {
+        e["issue"] == "2" && e["phase"] == "initial"
+    });
+    assert_eq!(database_lines(&run), 1, "{:?}", run.stderr());
+    assert!(
+        run.event_column()
+            .iter()
+            .any(|e| e.contains(r#""issue":"2""#)),
+        "{:?}",
+        run.event_column()
+    );
+
+    // Another connection holding the write lock makes the next insert fail once the busy timeout
+    // runs out.
+    let blocker = rusqlite::Connection::open(state_root.join("katabatic.db")).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    fs::write(run.root.join("locked"), "").unwrap();
+    run.wait_for_event_where("box-started", |e| e["issue"] == "2" && e["phase"] == "fix");
+    // The report follows the event's own file line, so it may not be on stderr yet.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while database_lines(&run) < 2 {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(database_lines(&run), 2, "{:?}", run.stderr());
+    blocker.execute_batch("ROLLBACK").unwrap();
 }
 
 #[test]
@@ -8672,4 +8764,52 @@ fn a_repeated_merged_settled_record_writes_one_pr_merged_event() {
 
     let merged = run.events_named("pr-merged");
     assert_eq!(merged.len(), 1, "{merged:?}");
+}
+
+#[test]
+fn the_events_database_is_not_open_in_the_program_that_replaces_katabatic() {
+    let mut run = Build {
+        check_interval: Some(1),
+        ..Build::default()
+    }
+    .start("replace-database-fds");
+    run.wait_for("a first probe", |log| count(log, "start demand") >= 1);
+    let next = Build::default().lay_down("replace-database-fds-next");
+    // The program runs the wrapper with an empty environment, so `readlink` is named by its path.
+    let readlink = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("readlink"))
+        .find(|readlink| readlink.is_file())
+        .unwrap();
+    let open = next.join("open-descriptors");
+    let wrapper = next.join("bin").join("katabatic");
+    // The marker comes after the list, so the test never reads half of it.
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *--handoff*) ;; *) exit 0;; esac\nfor fd in /proc/$$/fd/*; do '{readlink}' \"$fd\"; done > '{open}'\n: > '{open}.done'\n",
+            readlink = readlink.display(),
+            open = open.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    apply(&run.state_root, &next);
+
+    let done = next.join("open-descriptors.done");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the replacement never listed its descriptors"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // The database was in use, so its descriptors were the program's to leak.
+    assert!(!run.event_column().is_empty());
+    let listed = fs::read_to_string(&open).unwrap();
+    assert!(!listed.is_empty(), "no descriptors listed");
+    assert!(!listed.contains("katabatic.db"), "{listed}");
+    drop(run);
+    remove_build(&next);
 }
