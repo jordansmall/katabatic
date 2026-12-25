@@ -28,6 +28,10 @@
       "leftoverCheckInterval": 4,
       "turnBound": 123
     },
+    "childrenRemoval": {
+      "days": 121,
+      "enable": false
+    },
     "dashboard": {
       "listenAddress": "127.0.0.1:8098",
       "look": "ledger"

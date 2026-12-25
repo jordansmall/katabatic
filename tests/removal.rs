@@ -41,6 +41,7 @@ fn removal(logs: Option<u64>, events: Option<u64>) -> Removal {
     Removal {
         logs: logs.map(|d| Duration::from_secs(d * DAY)),
         events: events.map(|d| Duration::from_secs(d * DAY)),
+        children: None,
         projects: vec!["alpha".into()],
     }
 }

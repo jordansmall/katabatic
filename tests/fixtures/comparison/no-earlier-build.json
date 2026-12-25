@@ -73,6 +73,16 @@
       "new": 120
     },
     {
+      "setting": "childrenRemoval.days",
+      "old": null,
+      "new": 120
+    },
+    {
+      "setting": "childrenRemoval.enable",
+      "old": null,
+      "new": false
+    },
+    {
       "setting": "dashboard.listenAddress",
       "old": null,
       "new": "127.0.0.1:8098"

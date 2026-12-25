@@ -13,6 +13,9 @@ use crate::description::Description;
 pub struct Removal {
     pub logs: Option<Duration>,
     pub events: Option<Duration>,
+    /// Children that ended longer ago are removed from the Events database, by the events Writer
+    /// when a UTC day turns over.
+    pub children: Option<Duration>,
     /// The Projects whose directories under `projects/` may be cleared of logs.
     pub projects: Vec<String>,
 }
@@ -25,6 +28,7 @@ impl Removal {
         Removal {
             logs: settings.log_removal_age,
             events: settings.events_removal_age,
+            children: settings.children_removal_age,
             projects: description
                 .projects
                 .iter()

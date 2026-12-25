@@ -154,6 +154,7 @@ fn removal_runs_when_the_file_rolls_over_to_a_new_day_and_at_no_other_time() {
     let mut writer = Writer::new(&root, Vec::new()).unwrap().removing(Removal {
         logs: Some(Duration::from_secs(60 * DAY)),
         events: Some(Duration::from_secs(30 * DAY)),
+        children: None,
         projects: vec!["alpha".into()],
     });
 
@@ -186,6 +187,7 @@ fn a_writer_that_opens_an_existing_days_file_removes_nothing() {
     let mut writer = Writer::new(&root, Vec::new()).unwrap().removing(Removal {
         logs: Some(Duration::from_secs(86_400)),
         events: None,
+        children: None,
         projects: vec!["alpha".into()],
     });
 
@@ -213,6 +215,7 @@ fn a_writer_whose_first_write_starts_the_days_file_removes_old_files() {
     let mut writer = Writer::new(&root, Vec::new()).unwrap().removing(Removal {
         logs: Some(Duration::from_secs(86_400)),
         events: None,
+        children: None,
         projects: vec!["alpha".into()],
     });
 
@@ -231,6 +234,7 @@ fn a_step_back_to_a_day_whose_file_exists_removes_nothing() {
     let mut writer = Writer::new(&root, Vec::new()).unwrap().removing(Removal {
         logs: Some(Duration::from_secs(86_400)),
         events: None,
+        children: None,
         projects: vec!["alpha".into()],
     });
     writer.write(before, &Event::Stopping).unwrap();
@@ -258,6 +262,7 @@ fn writer_with_unmakeable_events_dir(root: &Path) -> (Writer<Vec<u8>>, PathBuf) 
     let writer = Writer::new(root, Vec::new()).unwrap().removing(Removal {
         logs: Some(Duration::from_secs(86_400)),
         events: None,
+        children: None,
         projects: vec!["alpha".into()],
     });
     (writer, root.join("projects/alpha/katabatic-child-1-0.log"))
