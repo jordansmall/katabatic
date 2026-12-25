@@ -3125,10 +3125,14 @@ Projects, so it comes first, as with `check`.
   name order, what Katabatic keeps in the Project's state directory
   (`<dir>/projects/<name>`) apart from what spindrift keeps there. Katabatic's
   are the top-level entries whose names begin `katabatic-`; everything else
-  there is spindrift's. It also measures the Events files in `<dir>/events`
-  together (everything under it counts, whatever its name), and the leftovers:
-  each directory under `<dir>/projects` that matches no Project of the
-  description.
+  there is spindrift's. It also measures the Events database,
+  `<dir>/katabatic.db`, together with the write-ahead log and the other files
+  SQLite keeps beside it (`-wal`, `-shm`, `-journal`); the old Events files in
+  `<dir>/events` together (everything under it counts, whatever its name), so
+  an operator can see they can be reclaimed once Katabatic no longer writes
+  them; and the leftovers: each directory under `<dir>/projects` that matches
+  no Project of the description. The Events database is not measured when
+  there is none, nor the Events files when there is no `<dir>/events`.
 - Sizes are apparent bytes (file lengths, not blocks), summed over regular
   files. A symlink is never followed and counts for nothing. A Runtime's image
   store is not measured.
@@ -3138,11 +3142,15 @@ Projects, so it comes first, as with `check`.
   U+FFFD, both when matching it against Project names and in either form.
 - `--json` is a Published surface: one pretty-printed document ending in a
   newline,
-  `{"schema": 1, "projects": [{"name": str, "katabaticBytes": int,
-  "spindriftBytes": int}], "eventsBytes": int, "leftovers": [{"name": str,
-  "bytes": int}]}`. `schema` is this form's own integer marker, currently `1`.
-  A Project with no state directory reads `0` for both sizes. `leftovers` is
-  in name order and empty when there are none. Its fixture is
+  `{"schema": 2, "projects": [{"name": str, "katabaticBytes": int,
+  "spindriftBytes": int}], "eventsDatabaseBytes": int, "eventsBytes": int,
+  "leftovers": [{"name": str, "bytes": int}]}`. `schema` is this form's own
+  integer marker, currently `2`; it is bumped only when a field is renamed or
+  removed, changes type or changes meaning, never for an addition. Schema 2 is
+  where `eventsBytes` became omittable. `eventsDatabaseBytes` is omitted when
+  there is no Events database, and `eventsBytes` when there is no
+  `<dir>/events`. A Project with no state directory reads `0` for both sizes.
+  `leftovers` is in name order and empty when there are none. Its fixture is
   `tests/fixtures/disk/disk.json`.
 - With no State root at `<dir>`, or something other than a directory there,
   both forms print `katabatic: no State root at <dir>` on stderr and exit 1; a
