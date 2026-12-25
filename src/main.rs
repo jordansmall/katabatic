@@ -772,6 +772,9 @@ fn refusal_in_words(project: &str, reason: requests::Refusal) -> String {
         requests::Refusal::Stale => format!("the request for {project} was too old"),
         requests::Refusal::Unreadable => format!("the request for {project} could not be read"),
         requests::Refusal::NotBackingOff => format!("{project} is not Backing off"),
+        requests::Refusal::NoSuchChild => {
+            format!("no running Child is {project}: it has ended or never ran")
+        }
     }
 }
 

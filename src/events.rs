@@ -999,6 +999,7 @@ mod tests {
             (Refusal::RateLimited, "rate-limited"),
             (Refusal::Stale, "stale"),
             (Refusal::Unreadable, "unreadable"),
+            (Refusal::NoSuchChild, "no-such-child"),
         ] {
             assert!(line(reason).ends_with(&format!(r#""reason":"{word}"}}"#)));
         }
