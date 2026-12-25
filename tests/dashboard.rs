@@ -2996,6 +2996,63 @@ fn a_child_log_the_database_names_is_served_as_plain_text() {
 }
 
 #[test]
+fn with_the_database_missing_no_log_is_served_and_the_page_says_why() {
+    let (root, child_log, _, _) = root_with_logs();
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(root.join(format!("katabatic.db{suffix}")));
+    }
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/log{}", child_log.display()));
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    let body = body_of(&response);
+    assert!(!body.contains("child log text"), "{response}");
+    assert!(
+        body.contains("No Events database in this State root"),
+        "{response}"
+    );
+
+    let other = dashboard.get("/no/such/page");
+    assert!(other.starts_with("HTTP/1.1 404"), "{other}");
+    assert!(body_of(&other).contains("No such page"), "{other}");
+}
+
+#[test]
+fn with_the_database_missing_a_path_only_resembling_log_is_not_found() {
+    let (root, _, _, _) = root_with_logs();
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(root.join(format!("katabatic.db{suffix}")));
+    }
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/logfoo");
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+    assert!(body_of(&response).contains("No such page"), "{response}");
+}
+
+#[test]
+fn with_views_the_database_cannot_query_no_log_is_served_and_the_page_says_why() {
+    let (root, child_log, _, _) = root_with_logs();
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(root.join(format!("katabatic.db{suffix}")));
+    }
+    let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+    db.execute_batch(
+        "CREATE VIEW events_v1 AS SELECT 1 AS id;
+         CREATE VIEW children_v1 AS SELECT 1 AS id;",
+    )
+    .unwrap();
+    drop(db);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/log{}", child_log.display()));
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    let body = body_of(&response);
+    assert!(!body.contains("child log text"), "{response}");
+    assert!(
+        body.contains("The Events database cannot be read"),
+        "{response}"
+    );
+}
+
+#[test]
 fn an_offset_range_answers_the_rest_of_the_log_as_partial_content() {
     let (root, child_log, _, _) = root_with_logs();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);

@@ -127,6 +127,7 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look) {
         404 => "Not Found",
         405 => "Method Not Allowed",
         416 => "Range Not Satisfiable",
+        503 => "Service Unavailable",
         // An empty reason phrase is valid HTTP, so a status added later still gets a reply.
         _ => "",
     };

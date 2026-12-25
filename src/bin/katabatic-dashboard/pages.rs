@@ -74,10 +74,21 @@ pub fn route(
             )
         }
         _ => child_page(state_root, &query, path)
-            .or_else(|| {
-                logs::serve(state_root, path, range, readable)
-                    .ok()
-                    .flatten()
+            .or_else(|| match logs::serve(state_root, path, range, readable) {
+                Ok(served) => served,
+                // Not 200: a client fetching a log must not take the explanation for its bytes.
+                Err(unavailable) => Some(Response::html(
+                    503,
+                    page(
+                        state_root,
+                        path,
+                        &query,
+                        "Log unavailable",
+                        None,
+                        "",
+                        &unavailable.explanation(),
+                    ),
+                )),
             })
             .unwrap_or_else(|| {
                 Response::html(
