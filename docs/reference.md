@@ -3755,14 +3755,19 @@ happened after a crash.
   judged from the newest event of the Child that names it. With the database
   missing, unopenable or without the `_v1` views, or a query on it failing,
   the page answers `200` and says so in place of the Child.
-- `/log<path>` serves a log file only when an event names it: `childLog`,
-  `passLog` or `passLogs`. The request is compared as received against the
-  percent-encoded form of each path an event gives; it is never decoded,
-  joined or normalised, so no request, a traversal included, reaches a file no
-  event named. Anything else is `404`. A file is served as
-  `text/plain; charset=utf-8`; one that is not a regular file is `404`. A Pass
-  log is served at the path the launcher reported, absolute or with `..`
-  included, so the launcher's report decides which Pass log files are served.
+- `/log<path>` serves a log file only when the Events database names it,
+  read through the read model: a `children_v1` row's Child log or Pass logs,
+  or an `events_v1` event's `childLog`, `passLog`, `passLogs` or `output`
+  (such as a Box build's or a sweep's output). No Events file is read to
+  decide. With the database missing or unavailable no log is served: the
+  answer is `503` and the page says why. The request is compared as received
+  against the percent-encoded form of each path the database gives; it is
+  never decoded, joined or normalised, so no request, a traversal included,
+  reaches a file the database did not name. Anything else is `404`. A file is
+  served as `text/plain; charset=utf-8`; one that is not a regular file is
+  `404`. A Pass log is served at the path the launcher reported, absolute or
+  with `..` included, so the launcher's report decides which Pass log files
+  are served.
   One `Range` request header is honoured, so a client can follow a log by
   asking only for bytes it has not seen. `bytes=N-` answers `206` with the
   bytes from N to the end and `Content-Range: bytes N-<last>/<length>`;
@@ -3771,10 +3776,10 @@ happened after a crash.
   included, answers `416` with `Content-Range: bytes */<length>`. Any other
   `Range` form (a closed range such as `bytes=0-4`, several ranges, another
   unit, `bytes=-0`) is ignored and the whole file is served `200`. The range
-  is a header, so the as-received path comparison is unchanged and a path no
-  event names is still `404`. A `Log-View: readable` header beside an honoured
-  range asks for the range's readable rows instead of its bytes: `206` as
-  `text/html; charset=utf-8`, one escaped `<li data-kind="<kind>">` per row by
+  is a header, so the as-received path comparison is unchanged and a path the
+  database does not name is still `404`. A `Log-View: readable` header
+  beside an honoured range asks for the range's readable rows instead of its
+  bytes: `206` as `text/html; charset=utf-8`, one escaped `<li data-kind="<kind>">` per row by
   the readable view's rules, a line that is not JSON shown as written. Its
   `Content-Range` still counts raw bytes and ends at the last whole line's
   newline, so the next range starts on a line boundary; a `bytes=-N` range
