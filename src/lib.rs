@@ -8,6 +8,7 @@ pub mod description;
 pub mod disk;
 pub mod events;
 pub mod gc_root;
+pub mod identity;
 pub mod launch;
 pub mod lock;
 pub mod old_roots;
