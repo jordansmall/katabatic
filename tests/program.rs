@@ -2009,6 +2009,19 @@ fn a_restart_drains_then_aborts_a_child_left_running_and_starts_nothing_until_it
     let started = first.events_named("child-started");
     assert_eq!(asked[0]["childLog"], started[0]["childLog"]);
     assert_eq!(ended[0]["childLog"], started[0]["childLog"]);
+    // Asked to stop closes the row; the later ended finds it closed and leaves it.
+    // `leftover-child-ended` alone closing a row needs the Child to end between the liveness check
+    // and the signal, which a stand-in cannot stage; tests/events_database.rs covers it.
+    let child_id = started[0]["childId"].as_str().unwrap();
+    assert_eq!(second.child_column(child_id, "state").unwrap(), "ended");
+    assert_eq!(
+        second.child_column(child_id, "ended_by").unwrap(),
+        "leftover"
+    );
+    assert_eq!(
+        second.child_column(child_id, "ended_at").unwrap(),
+        asked[0]["at"].as_str().unwrap()
+    );
     // The abort wait is 5s: starting follows the Child's exit, not the end of the wait.
     assert!(
         began.elapsed() < Duration::from_secs(4),
@@ -2239,6 +2252,21 @@ fn a_leftover_child_that_ends_while_the_program_stops_still_loses_its_record() {
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0]["project"], "demo");
     assert_eq!(ended[0]["issue"], "1");
+    let child_id = first.events_named("child-started")[0]["childId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Closed by the ask; the ended that follows leaves the row alone.
+    let asked = second.events_named("leftover-child-asked-to-stop");
+    assert_eq!(second.child_column(&child_id, "state").unwrap(), "ended");
+    assert_eq!(
+        second.child_column(&child_id, "ended_by").unwrap(),
+        "leftover"
+    );
+    assert_eq!(
+        second.child_column(&child_id, "ended_at").unwrap(),
+        asked[0]["at"].as_str().unwrap()
+    );
     assert_eq!(
         second.events_named("leftover-child-ended").len(),
         1,
@@ -2958,6 +2986,22 @@ fn a_further_box_the_child_reports_is_a_second_box_started() {
 }
 
 impl Run {
+    /// One column of the `children_v1` row whose `id` is `child_id`, read as a reader would:
+    /// read-only, the view alone. `None` when the row is absent or the column is NULL.
+    fn child_column(&self, child_id: &str, column: &str) -> Option<String> {
+        let db = rusqlite::Connection::open_with_flags(
+            self.state_root.join("katabatic.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        db.query_row(
+            &format!("SELECT {column} FROM children_v1 WHERE id = ?1"),
+            [child_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(None)
+    }
+
     /// The `event` and `child` columns of the `events_v1` rows whose `child_id` is `child_id`.
     fn events_of_child_id(&self, child_id: &str) -> Vec<(String, i64)> {
         let db = rusqlite::Connection::open_with_flags(
@@ -3030,6 +3074,28 @@ fn every_event_about_one_child_carries_its_own_child_id_and_two_children_differ(
             .collect();
         assert_eq!(ids_in_view, ids_in_file, "{id}");
     }
+}
+
+#[test]
+fn a_child_that_ends_while_its_katabatic_runs_is_ended_by_katabatic() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
+        ..Build::default()
+    }
+    .start("ended-by-katabatic");
+    let ended = run.wait_for_event("child-ended")[0].clone();
+    let id = ended["childId"].as_str().unwrap();
+
+    assert_eq!(run.child_column(id, "state").unwrap(), "ended");
+    assert_eq!(run.child_column(id, "ended_by").unwrap(), "katabatic");
+    assert_eq!(
+        run.child_column(id, "ended_at").unwrap(),
+        ended["at"].as_str().unwrap()
+    );
 }
 
 #[test]
@@ -5298,6 +5364,16 @@ fn a_recorded_child_whose_process_is_gone_is_removed_with_an_event_naming_it_and
     assert_eq!(gone[0]["issue"], "1");
     let started = first.events_named("child-started");
     assert_eq!(gone[0]["childLog"], started[0]["childLog"]);
+    let child_id = started[0]["childId"].as_str().unwrap();
+    assert_eq!(second.child_column(child_id, "state").unwrap(), "ended");
+    assert_eq!(
+        second.child_column(child_id, "ended_by").unwrap(),
+        "leftover"
+    );
+    assert_eq!(
+        second.child_column(child_id, "ended_at").unwrap(),
+        gone[0]["at"].as_str().unwrap()
+    );
     assert!(
         second
             .events_named("leftover-child-asked-to-stop")
