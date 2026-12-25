@@ -624,6 +624,10 @@ pub struct Writer<W: Write> {
     /// nothing but its rows. One connection per process: SQLite's locks are the process's own.
     database: Option<rusqlite::Connection>,
     identities: Generator,
+    /// Events not yet in the database, with their identities and lines (no newline), in the
+    /// order they were made. An entry leaves only when a transaction holding it commits, so a
+    /// failed write loses nothing; a repeat of one is a no-op by its identity.
+    queue: Vec<(String, String)>,
     out: W,
     /// The file for the date last written, kept open across lines.
     current: Option<(String, File)>,
@@ -641,6 +645,7 @@ impl<W: Write> Writer<W> {
             database_path: state_root.join(crate::events_database::FILE_NAME),
             database: None,
             identities: Generator::new(),
+            queue: Vec::new(),
             out,
             current: None,
             removal: None,
@@ -655,8 +660,9 @@ impl<W: Write> Writer<W> {
         self
     }
 
-    /// Writes `event` as of `at` under a new identity: the line goes to the database, then to the
-    /// file named for `at`'s UTC date, then to the sink; the file and the sink are flushed.
+    /// Writes `event` as of `at` under a new identity: the line joins the database queue, which is
+    /// written whole, then goes to the file named for `at`'s UTC date, then to the sink; the file
+    /// and the sink are flushed. A queue that cannot be written is kept for the next attempt.
     pub fn write(&mut self, at: SystemTime, event: &Event) -> Result<(), WriteError> {
         // Opened before the identity is made so the seed is in place for the first one; a failure
         // is carried to the line's write, so each line costs one attempt to open.
@@ -669,6 +675,27 @@ impl<W: Write> Writer<W> {
     pub fn write_as(&mut self, id: &str, at: SystemTime, event: &Event) -> Result<(), WriteError> {
         let opened = self.database().map(|_| ());
         self.write_opened(opened, id, at, event)
+    }
+
+    /// How many events wait for the database.
+    pub fn queued(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Writes the whole queue, in order, in one transaction; it is emptied only on commit.
+    pub fn flush(&mut self) -> rusqlite::Result<()> {
+        if self.queue.is_empty() {
+            return Ok(());
+        }
+        self.database()?;
+        let db = self.database.as_mut().expect("opened above");
+        let tx = db.transaction()?;
+        for (id, line) in &self.queue {
+            events_database::insert(&tx, id, line)?;
+        }
+        tx.commit()?;
+        self.queue.clear();
+        Ok(())
     }
 
     /// The body of a write, given the outcome of opening the database for this line.
@@ -694,11 +721,11 @@ impl<W: Write> Writer<W> {
         .map_err(|e| WriteError::Unwritable(io::Error::other(e)))?;
         line.push(b'\n');
 
-        // The database comes before stdout, so a line seen there is already recorded. A target
-        // that cannot be written still leaves the line on the others.
-        let database = opened
-            .and_then(|()| self.database_line(id, &line[..line.len() - 1]))
-            .err();
+        // A target that cannot be written still leaves the line on the others.
+        let text = std::str::from_utf8(&line[..line.len() - 1])
+            .map_err(|e| WriteError::Unwritable(io::Error::other(e)))?;
+        self.queue.push((id.to_owned(), text.to_owned()));
+        let database = opened.and_then(|()| self.flush()).err();
         let file = self.file_line(at, date, &line).err();
         let stdout = self
             .out
@@ -713,15 +740,6 @@ impl<W: Write> Writer<W> {
                 stdout,
             }),
         }
-    }
-
-    fn database_line(&mut self, id: &str, line: &[u8]) -> rusqlite::Result<()> {
-        let db = self.database()?;
-        let line = std::str::from_utf8(line)
-            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
-        let tx = db.transaction()?;
-        events_database::insert(&tx, id, line)?;
-        tx.commit()
     }
 
     /// The connection, opened if need be. Opening is the one moment the database is read: the

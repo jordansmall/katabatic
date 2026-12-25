@@ -1347,3 +1347,119 @@ fn a_newer_database_whose_version_is_only_in_a_leftover_wal_is_left_untouched() 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&source);
 }
+
+/// Makes the database unopenable by putting a directory where the file goes; `heal` undoes it.
+fn break_database(root: &Path) {
+    fs::create_dir(root.join("katabatic.db")).unwrap();
+}
+
+fn heal_database(root: &Path) {
+    fs::remove_dir(root.join("katabatic.db")).unwrap();
+}
+
+#[test]
+fn events_written_while_the_database_is_unwritable_are_recorded_in_order_once_it_is() {
+    let root = scratch("queued");
+    break_database(&root);
+    let out = Stdout::default();
+    let mut writer = Writer::new(&root, out.clone()).unwrap();
+
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap_err();
+    writer
+        .write_as("e2", after(5), &ended(Some("child-a")))
+        .unwrap_err();
+    assert_eq!(out.lines().len(), 2);
+
+    heal_database(&root);
+    writer.write_as("e3", after(6), &Event::Stopping).unwrap();
+
+    let ids: Vec<String> = rows(&root).into_iter().map(|row| row.0).collect();
+    assert_eq!(ids, ["e1", "e2", "e3"]);
+    let lines: Vec<String> = rows(&root).into_iter().map(|row| row.7).collect();
+    assert_eq!(lines, out.lines());
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "started_at").as_deref(),
+        Some("2026-01-02T03:04:05Z")
+    );
+    assert_eq!(child::<i64>(&root, "child-a", "seconds"), 5);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn flush_writes_the_queue_with_no_new_event_and_then_has_nothing_to_do() {
+    let root = scratch("flush");
+    break_database(&root);
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer.write_as("e1", at(), &Event::Stopping).unwrap_err();
+    writer.write_as("e2", at(), &child_gone()).unwrap_err();
+    assert_eq!(writer.queued(), 2);
+    writer.flush().unwrap_err();
+    assert_eq!(writer.queued(), 2);
+
+    heal_database(&root);
+    writer.flush().unwrap();
+    assert_eq!(writer.queued(), 0);
+    writer.flush().unwrap();
+
+    let ids: Vec<String> = rows(&root).into_iter().map(|row| row.0).collect();
+    assert_eq!(ids, ["e1", "e2"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_queued_event_the_database_already_holds_changes_nothing_when_flushed() {
+    let root = scratch("queued-repeat");
+    break_database(&root);
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap_err();
+
+    // The first attempt's commit may have landed before it was reported failed; the Child has
+    // since moved on.
+    heal_database(&root);
+    let mut other = Writer::new(&root, Stdout::default()).unwrap();
+    other
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    other
+        .write_as("e2", after(5), &ended(Some("child-a")))
+        .unwrap();
+
+    writer.flush().unwrap();
+
+    let ids: Vec<String> = rows(&root).into_iter().map(|row| row.0).collect();
+    assert_eq!(ids, ["e1", "e2"]);
+    assert_ne!(child::<String>(&root, "child-a", "state"), "running");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_write_the_database_refuses_while_locked_is_kept_and_lands_once_it_is_free() {
+    let root = scratch("locked");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer.write_as("e1", at(), &Event::Stopping).unwrap();
+
+    let holder = Connection::open(root.join("katabatic.db")).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // Waits out the busy timeout, then fails with the connection still open.
+    let error = writer.write_as("e2", at(), &Event::Stopping).unwrap_err();
+    assert!(matches!(
+        error,
+        katabatic::events::WriteError::Output {
+            database: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(writer.queued(), 1);
+
+    holder.execute_batch("ROLLBACK").unwrap();
+    writer.write_as("e3", at(), &Event::Stopping).unwrap();
+    assert_eq!(writer.queued(), 0);
+
+    let ids: Vec<String> = rows(&root).into_iter().map(|row| row.0).collect();
+    assert_eq!(ids, ["e1", "e2", "e3"]);
+    let _ = fs::remove_dir_all(&root);
+}
