@@ -614,6 +614,8 @@ fn the_disk_command_json_matches_its_fixture() {
     write("projects/demo/pass-1.log", 100);
     write("projects/gone/old.log", 7);
     write("events/2026-01-02.jsonl", 20);
+    write("katabatic.db", 300);
+    write("katabatic.db-wal", 40);
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_katabatic"))
         .env_clear()
