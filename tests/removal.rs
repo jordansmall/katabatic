@@ -98,18 +98,15 @@ fn logs_older_than_the_age_are_removed_and_newer_ones_kept() {
 }
 
 #[test]
-fn events_files_older_than_the_age_are_removed_and_newer_ones_kept() {
+fn removing_events_never_touches_the_events_directory() {
     let root = scratch("events");
-    let old = root.join("events").join("2026-01-01.jsonl");
-    let new = root.join("events").join("2026-01-02.jsonl");
-    file(&old, 121);
-    file(&new, 119);
+    let old = root.join("events").join("2020-01-01.jsonl");
+    file(&old, 1000);
 
     let failed = removal::run(&root, now(), &removal(None, Some(120)));
 
     assert!(failed.is_empty());
-    assert!(!old.exists());
-    assert!(new.exists());
+    assert!(old.exists());
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -172,12 +169,12 @@ fn no_log_is_removed_while_a_child_record_cannot_be_read() {
     removal::run(&root, now(), &removal(Some(60), Some(60)));
 
     assert!(log.exists());
-    assert!(!events.exists());
+    assert!(events.exists());
     let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
-fn files_that_are_not_katabatics_logs_or_events_files_are_untouched() {
+fn files_that_are_not_katabatics_logs_are_untouched() {
     let root = scratch("untouched");
     let dir = project_dir(&root, "alpha");
     let kept = [
@@ -186,6 +183,7 @@ fn files_that_are_not_katabatics_logs_or_events_files_are_untouched() {
         dir.join("katabatic-child-1-1.txt"),
         dir.join("trace").join("katabatic-child-1-1.log"),
         project_dir(&root, "stranger").join("katabatic-child-1-1.log"),
+        root.join("events").join("2020-01-01.jsonl"),
         root.join("events").join("notes.txt"),
         root.join("events").join("2026-01-01.jsonl.bak"),
         root.join("katabatic-child-1-1.log"),
