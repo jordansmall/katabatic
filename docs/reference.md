@@ -3445,8 +3445,8 @@ happened after a crash.
   A Project whose name is plain is a link to its card, `/projects#<name>`,
   keeping `look`, `theme` and `tz`; a name that is not plain is not linked.
   The query parameter
-  `open=<project>/<child>/<started at>`, the drill-in's key and compared the
-  same way, as received, opens that Child in place, in its Running card or, once
+  `open=<id>`, with `<id>` the Child's identity (the drill-in's key, compared
+  as received), opens that Child in place, in its Running card or, once
   finished, in its History row: one tab for its Child log,
   then one for each Pass log its events name, in order. `tab=<n>` selects a
   tab, `0` being the Child log; a value that is not plain digits or names no
@@ -3473,12 +3473,19 @@ happened after a crash.
   and is offered only for such a Pass log, never the Child log; tab links,
   `Close` and the refresh keep `log`. Each busy Slot's card in
   the strip, and the whole of its Running card, links to `open` for its Child,
-  keeping the page's other query parameters but `tab`; a Slot whose Child has
-  no `child-started`, or whose key holds a character outside `A-Za-z0-9-._~:`,
-  is not linked. A Slot's card always links to `open`; the open Running card's
-  link, and the open History row's, go to `/` without `open` and `tab` (other
-  parameters kept), so opening it again closes it, and the open logs also
-  carry a `Close` link to the same place.
+  keeping the page's other query parameters but `tab`. A live Child's identity
+  is found in `children_v1`, as the newest running row of the card's Project,
+  number and Slot, since the status file carries none; a leftover's is found
+  in the Events files. A live Child with no running row (the database
+  unavailable, or behind the Events files) takes its card's phase, log peek
+  and start from the latest not-ended `child-started` of its Project,
+  number and Slot, but has no link; with the database unavailable, Running
+  says why after its cards. A Slot with no identity, or whose identity holds a
+  character outside `A-Za-z0-9-._~:`, is not linked. A Slot's card always
+  links to `open`; the open Running card's link, and the open History row's,
+  go to `/` without `open` and `tab` (other parameters kept), so opening it
+  again closes it, and the open logs also carry a `Close` link to the same
+  place.
   Below that, Last 24 hours shows 48 half-hour bars: the 47 most recent whole
   UTC half hours and the current one, measured over the time so far. Each
   bar is stacked by Project in its colour, softened toward the card, on a
@@ -3601,7 +3608,8 @@ happened after a crash.
   Child (the issue and kind cell, stretched over the row), keeping the page's
   other query parameters but `tab`, so a finished Child opens in place with
   its tabs as a running one does, its row marked open; a Child
-  with no `child-started`, or whose key is not plain, is not linked. An
+  whose `child-started` carries no `childId`, or whose identity is not plain,
+  is not linked. An
   Events file or the `events/` directory that
   cannot be read is named above the rows.
   While the page is visible, a small inline script fetches it again every
@@ -3707,22 +3715,24 @@ happened after a crash.
   filters) and works without the script. When nothing matches, the page says
   `No events match.` with a link that clears the filters, keeping `look`, `theme`
   and `tz`.
-- It reads only the status file, the Events files and the log files they name,
-  afresh on every request. It holds no state and writes nothing, never starts,
-  stops or schedules anything, never calls the stats passthrough, and shows no
-  cost.
-- On `/events`, the Child of an event that belongs to a Child links to
-  that Child's drill-in. The Child is the latest `child-started` of the same
-  Project and Child id at or before the event, since ids restart on a fresh
-  run. A `leftover-child-gone`, `leftover-child-asked-to-stop` or
-  `leftover-child-ended` event is written by a later run, so it links to the
-  `child-started` of the same Project and Child id whose `childLog` it repeats,
-  and is plain text when it has no `childLog`. A `child-not-started` event is
-  never linked, as that Child has no start. With no such `child-started` known
-  (it was in a removed Events file, or the Child was never started), the Child
-  is plain text.
-- `/child/<project>/<child>/<started at>`, with `<started at>` the `at` of the
-  Child's `child-started` event, shows one Child. Its section lists the
+- It reads only the status file, the Events files, the Events database and the
+  log files they name, afresh on every request. It opens the database
+  `katabatic.db` read-only: `immutable` when it has no `-wal` file, and
+  otherwise with a read-only `-shm`, which reads a live writer's committed
+  rows without touching its files. Opening it creates and changes no file; a
+  `-wal` with no `-shm` beside it (left by a crash) counts as unopenable. It
+  reads only `events_v1` and `children_v1`: a
+  Child's drill-in and a live Child's identity on the Ledger come from it,
+  while History and the Ledger's other sections still come from the Events
+  files. It holds no state and writes nothing, never starts, stops or
+  schedules anything, never calls the stats passthrough, and shows no cost.
+- On `/events`, the Child of an event that belongs to a Child links to that
+  Child's drill-in, `/child/<childId>`, from the `childId` the event itself
+  carries. An event without a plain `childId` has its Child as plain text, and
+  a `child-not-started` event is never linked, as that Child has no start.
+- `/child/<id>`, with `<id>` the Child's identity (`children_v1.id`, the
+  `childId` of its events), shows one Child, read from its row in
+  `children_v1`. Its section lists the
   Project (in its colour), Kind, Issue, Slot, Outcome (in History's tone;
   `none yet: this Child is still running` while it has no end), Note, Why,
   Started and Ended (the date and `HH:MM` at the request's `tz`), Duration
@@ -3732,15 +3742,15 @@ happened after a crash.
   are in the same section, as on the Ledger: a tab for each, linking to the
   drill-in itself with `tab=<n>` and the query kept, the log of the selected
   tab (`pruned`, `missing`, `unreadable` or `none` as on the Ledger), and no
-  Close link. Its events end where the same Child id starts again. A key no
-  `child-started` matches is `404`. A Child an earlier Katabatic left behind is
-  shown ended by the `leftover-child-gone` or `leftover-child-ended` of the same
-  Project and Child id that repeats its `childLog`, wherever that event sits in
-  the history; an older such event with no `childLog` ends no Child, so that
-  Child is still shown running. The segments are compared as received,
-  never decoded, so a Project name, Child id or start time holding a
-  character outside `A-Za-z0-9-._~:` has no reachable drill-in and is not
-  linked.
+  Close link. An id that names no row, one whose Child never started (no
+  `child-started`, or `not-started`), and one holding a character outside
+  `A-Za-z0-9-._~:` are `404`; the id is compared as received, never decoded.
+  A Child an earlier Katabatic left behind is shown ended by its
+  `leftover-child-gone` or `leftover-child-ended`, at the first of them; a
+  `leftover-child-asked-to-stop` leaves it shown running. A log's `pruned` is
+  judged from the newest event of the Child that names it. With the database
+  missing, unopenable or without the `_v1` views, or a query on it failing,
+  the page answers `200` and says so in place of the Child.
 - `/log<path>` serves a log file only when an event names it: `childLog`,
   `passLog` or `passLogs`. The request is compared as received against the
   percent-encoded form of each path an event gives; it is never decoded,
