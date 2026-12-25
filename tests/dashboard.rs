@@ -2262,7 +2262,8 @@ fn seed_event_lines(root: &Path, files: &[(String, String)]) {
     for (_, text) in files {
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
             id += 1;
-            katabatic::events_database::insert(&tx, &format!("{id:08}"), line).unwrap();
+            let id = format!("01945f2c-0000-7000-8000-{id:012x}");
+            katabatic::events_database::insert(&tx, &id, line).unwrap();
         }
     }
     tx.commit().unwrap();
@@ -2345,7 +2346,7 @@ fn event_line(at: &str, event: &str) -> String {
 
 #[test]
 fn events_are_newest_first_across_day_files_and_only_the_latest_are_shown() {
-    const LIMIT: usize = 200;
+    const LIMIT: usize = 100;
     let older: String = (0..LIMIT)
         .map(|n| {
             event_line(
@@ -2367,16 +2368,236 @@ fn events_are_newest_first_across_day_files_and_only_the_latest_are_shown() {
             .unwrap_or_else(|| panic!("{name}"))
     };
     assert!(position("new-4") < position("new-0"));
-    assert!(position("new-0") < position("old-199"));
-    assert!(position("old-199") < position("old-5"));
+    assert!(position("new-0") < position("old-99"));
+    assert!(position("old-99") < position("old-5"));
     assert!(!page.contains(">old-4<"), "{page}");
     assert!(position("new-0") > page.find("<h3>Friday 2 January</h3>").unwrap());
     assert!(
         page.find("<h3>Friday 2 January</h3>").unwrap()
             < page.find("<h3>Thursday 1 January</h3>").unwrap()
     );
-    assert!(page.find("<h3>Thursday 1 January</h3>").unwrap() < position("old-199"));
+    assert!(page.find("<h3>Thursday 1 January</h3>").unwrap() < position("old-99"));
     assert_eq!(page.matches("<h3>").count(), 2, "{page}");
+}
+
+/// One day's file of `count` events named `n-0`, `n-1`, ... in write order.
+fn numbered_events(count: usize) -> Vec<(String, String)> {
+    let lines: String = (0..count)
+        .map(|n| event_line("2026-01-02T00:00:00Z", &format!("n-{n}")))
+        .collect();
+    vec![("2026-01-02.jsonl".into(), lines)]
+}
+
+/// The numbers of the `n-<number>` events a page shows, in the order shown.
+fn shown_numbers(page: &str) -> Vec<usize> {
+    page.split(EVENT_ROW)
+        .skip(1)
+        .map(|row| {
+            let name = row.split(">n-").nth(1).unwrap_or_else(|| panic!("{row}"));
+            name.split('<').next().unwrap().parse().unwrap()
+        })
+        .collect()
+}
+
+/// The `href` of the page's Older link, HTML-unescaped, if it has one.
+fn older_href(page: &str) -> Option<String> {
+    page.split("<a href=\"").skip(1).find_map(|rest| {
+        let (href, text) = rest.split_once("\">")?;
+        (text.starts_with("Older")).then(|| href.replace("&amp;", "&"))
+    })
+}
+
+#[test]
+fn events_show_a_hundred_rows_and_an_older_link_to_the_next_hundred() {
+    let root = scratch("events-older");
+    seed_event_lines(&root, &numbered_events(250));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = body_of(&dashboard.get("/events")).to_string();
+    assert_eq!(shown_numbers(&page), (150..250).rev().collect::<Vec<_>>());
+    let href = older_href(&page).unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(href, "/events?before=01945f2c-0000-7000-8000-000000000097");
+    let second = body_of(&dashboard.get(&href)).to_string();
+    assert_eq!(shown_numbers(&second), (50..150).rev().collect::<Vec<_>>());
+    let third = body_of(&dashboard.get(&older_href(&second).unwrap())).to_string();
+    assert_eq!(shown_numbers(&third), (0..50).rev().collect::<Vec<_>>());
+    assert_eq!(older_href(&third), None, "{third}");
+}
+
+#[test]
+fn a_cursor_with_nothing_older_says_so_and_links_to_the_newest_page() {
+    let root = scratch("events-no-older");
+    seed_event_lines(&root, &numbered_events(3));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page =
+        body_of(&dashboard.get("/events?before=01945f2c-0000-7000-8000-000000000001&theme=dark"))
+            .to_string();
+    assert!(!page.contains("No events yet"), "{page}");
+    assert!(page.contains("No older events."), "{page}");
+    assert!(
+        page.contains("href=\"/events?theme=dark\">Newest</a>"),
+        "{page}"
+    );
+}
+
+#[test]
+fn the_page_size_is_held_to_a_thousand_and_a_bad_one_means_a_hundred() {
+    let root = scratch("events-size");
+    seed_event_lines(&root, &numbered_events(1100));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let shown = |query: &str| {
+        let page = body_of(&dashboard.get(&format!("/events{query}"))).to_string();
+        shown_numbers(&page).len()
+    };
+    assert_eq!(shown("?size=5000"), 1000);
+    assert_eq!(shown("?size=99999999999999999999999"), 1000);
+    assert_eq!(shown("?size=1000"), 1000);
+    assert_eq!(shown("?size=7"), 7);
+    for bad in ["0", "", "-5", "ten", "1e3", "+7", "7.5"] {
+        assert_eq!(shown(&format!("?size={bad}")), 100, "size={bad}");
+    }
+}
+
+#[test]
+fn a_malformed_or_unknown_before_is_ignored_and_the_first_page_shows() {
+    let root = scratch("events-before-bad");
+    seed_event_lines(&root, &numbered_events(250));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let first = shown_numbers(body_of(&dashboard.get("/events")));
+    assert_eq!(first.len(), 100);
+    for bad in [
+        "",
+        "junk",
+        "0000000000",
+        "01945f2c-0000-7000-8000-00000000009",
+        "01945f2c-0000-7000-8000-00000000009g",
+        "01945F2C-0000-7000-8000-000000000097",
+        "01945f2c-0000-4000-8000-000000000097",
+        "01945f2c-0000-7000-c000-000000000097",
+        // Well formed, but names no row.
+        "01945f2c-0000-7000-8000-000000000fff",
+        "01945f2c-0000-7000-8000-000000000000",
+        "ffffffff-ffff-7fff-bfff-ffffffffffff",
+    ] {
+        let page = body_of(&dashboard.get(&format!("/events?before={bad}"))).to_string();
+        let numbers = shown_numbers(&page);
+        assert_eq!(numbers, first, "before={bad}");
+    }
+}
+
+/// One file of events `n-0`, `n-1`, ...: those below `split` of Project `old`, the rest `new`.
+fn two_projects(split: usize, total: usize, old: &str, new: &str) -> Vec<(String, String)> {
+    let lines: String = (0..total)
+        .map(|n| {
+            let project = if n < split { old } else { new };
+            format!(
+                "{{\"schema\":1,\"at\":\"2026-01-02T00:00:00Z\",\"event\":\"n-{n}\",\"project\":\"{project}\"}}\n"
+            )
+        })
+        .collect();
+    vec![("2026-01-02.jsonl".into(), lines)]
+}
+
+#[test]
+fn the_older_link_keeps_every_other_parameter_and_the_last_page_has_none() {
+    let root = scratch("events-older-params");
+    seed_event_lines(&root, &two_projects(30, 60, "b", "a"));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let query = "?project=a&look=ledger&theme=dark&tz=60&size=10&junk";
+    let page = body_of(&dashboard.get(&format!("/events{query}"))).to_string();
+    assert_eq!(shown_numbers(&page), (50..60).rev().collect::<Vec<_>>());
+    let href = older_href(&page).unwrap_or_else(|| panic!("{page}"));
+    // Last row shown is n-50, the 51st row.
+    assert_eq!(
+        href,
+        format!("/events{query}&before=01945f2c-0000-7000-8000-{:012x}", 51)
+    );
+    // A filter chosen on the older page starts that feed over.
+    let second = body_of(&dashboard.get(&href)).to_string();
+    assert_eq!(shown_numbers(&second), (40..50).rev().collect::<Vec<_>>());
+    let nav = second
+        .split("<nav aria-label=\"Filter events\">")
+        .nth(1)
+        .unwrap();
+    let nav = nav.split("</nav>").next().unwrap();
+    assert!(nav.contains("size=10") && !nav.contains("before="), "{nav}");
+    // Page four is the last one, and a page that fills exactly has no link either.
+    let last = format!("{query}&before=01945f2c-0000-7000-8000-{:012x}", 41);
+    let last = body_of(&dashboard.get(&format!("/events{last}"))).to_string();
+    assert_eq!(shown_numbers(&last), (30..40).rev().collect::<Vec<_>>());
+    assert_eq!(older_href(&last), None, "{last}");
+    let exact = body_of(&dashboard.get("/events?project=a&size=30")).to_string();
+    assert_eq!(shown_numbers(&exact).len(), 30);
+    assert_eq!(older_href(&exact), None, "{exact}");
+}
+
+#[test]
+fn a_kind_link_in_a_row_starts_the_filtered_feed_from_the_newest_row() {
+    let root = scratch("events-older-kind-link");
+    seed_event_lines(&root, &numbered_events(60));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let before = format!("01945f2c-0000-7000-8000-{:012x}", 51);
+    let page = body_of(&dashboard.get(&format!("/events?size=10&before={before}"))).to_string();
+    let links: Vec<String> = page
+        .split("<a href=\"/events?")
+        .skip(1)
+        .filter_map(|tag| tag.split('"').next())
+        .filter(|href| href.contains("kind=n-"))
+        .map(|href| href.replace("&amp;", "&"))
+        .collect();
+    assert!(!links.is_empty(), "{page}");
+    for href in links {
+        assert!(
+            href.contains("size=10") && !href.contains("before="),
+            "{href}"
+        );
+    }
+}
+
+#[test]
+fn the_older_link_is_a_plain_link_the_refresh_script_leaves_alone() {
+    let root = scratch("events-older-plain");
+    seed_event_lines(&root, &numbered_events(150));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = body_of(&dashboard.get("/events?theme=dark&size=20")).to_string();
+    let link = "<a href=\"/events?theme=dark&amp;size=20&amp;before=01945f2c-0000-7000-8000-000000000083\">Older</a>";
+    // Inside the section the script refreshes, below the list, so a refresh swaps it with the rows.
+    let section = section_html(&page, "Events");
+    assert!(
+        section
+            .trim_end()
+            .ends_with(&format!("</ul>\n<p>{link}</p>")),
+        "{section}"
+    );
+    // The script does not take over clicks on the list pages, and a refresh keeps `before`.
+    let script = dashboard.get("/");
+    assert!(
+        script.contains("location.pathname === '/events'"),
+        "{script}"
+    );
+    assert!(
+        script.contains("location.search.slice(1).split('&')"),
+        "{script}"
+    );
+    // A plain GET of the link, as a browser with the script off sends it, serves the older page.
+    let href = older_href(&page).unwrap();
+    let older = body_of(&dashboard.get(&href)).to_string();
+    assert_eq!(shown_numbers(&older), (110..130).rev().collect::<Vec<_>>());
+}
+
+#[test]
+fn a_project_with_nothing_older_is_still_a_known_project_on_an_older_page() {
+    let root = scratch("events-older-known");
+    seed_event_lines(&root, &two_projects(30, 60, "b", "a"));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let before = format!("01945f2c-0000-7000-8000-{:012x}", 31);
+    let page = body_of(&dashboard.get(&format!("/events?project=a&before={before}"))).to_string();
+    // Project `a` is kept, not ignored: ignoring it would show `b`'s older rows.
+    assert!(page.contains("No older events."), "{page}");
+    assert!(
+        page.contains("href=\"/events?project=a\">Newest</a>"),
+        "{page}"
+    );
+    assert!(shown_numbers(&page).is_empty(), "{page}");
 }
 
 fn fixture_events(name: &str) -> Vec<(String, String)> {
@@ -2589,7 +2810,12 @@ fn a_torn_last_line_is_shown_raw_while_the_others_render() {
         &[("2026-01-02.jsonl".into(), format!("{whole}{whole}"))],
     );
     let torn = "{\"schema\":1,\"at\":\"2026-01-02T00:00:01Z\",\"event\":\"chi";
-    seed_torn_row(&root, "00000003", "2026-01-02T00:00:01Z", torn);
+    seed_torn_row(
+        &root,
+        "01945f2c-0000-7000-8000-000000000003",
+        "2026-01-02T00:00:01Z",
+        torn,
+    );
     let page = events_page_of(&root);
     assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
     assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
