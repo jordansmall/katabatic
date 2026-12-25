@@ -31,8 +31,8 @@ fn scratch(label: &str) -> PathBuf {
     dir
 }
 
-/// Writes `events` into `root`'s Events files with the real writer, each as of its time and in the
-/// order given; the writer files each by the UTC day of its time.
+/// Writes `events` into `root`'s Events database with the real writer, each as of its time and in
+/// the order given.
 fn seed_events_at<'a>(root: &Path, events: impl IntoIterator<Item = (SystemTime, &'a Event)>) {
     let mut writer = Writer::new(root, Vec::new()).unwrap();
     for (at, event) in events {
@@ -3793,8 +3793,8 @@ fn a_malformed_event_row_does_not_stop_the_named_logs_being_served() {
     assert_eq!(body_of(&response), "child log text\n");
 }
 
-/// A State root whose database names a Box build's output and a sweep's kept output, with the
-/// Events files removed. Returns the root and the two files.
+/// A State root whose database names a Box build's output and a sweep's kept output, with no
+/// Events files. Returns the root and the two files.
 fn root_with_event_outputs() -> (PathBuf, PathBuf, PathBuf) {
     let root = scratch("logs-outputs");
     let (build, sweep) = (root.join("build-output.log"), root.join("sweep-output.log"));
@@ -6212,7 +6212,7 @@ fn seconds_now() -> u64 {
         .as_secs()
 }
 
-/// A State root whose Events files the writer fills with `events`, each as of its Unix time.
+/// A State root whose Events database the writer fills with `events`, each as of its Unix time.
 fn root_with_events(events: &[(u64, Event)]) -> PathBuf {
     let root = scratch("history");
     seed_events_at(

@@ -13,8 +13,21 @@ your end, depending on how you use Katabatic. It won't affect everyone.
 A live web Dashboard, Awake windows, shared usage limits, Weight and Cap, and
 more Runtimes.
 
-No breaking changes.
+**⚠ Breaking changes** this release: the Events files are retired.
 
+- **⚠ Breaking: the Events files are retired; events live in the Events
+  database.** Katabatic no longer writes, reads or removes
+  `<state root>/events/`. Every event is recorded in `<state root>/katabatic.db`
+  instead, where its `events_v1` and `children_v1` views are the history to
+  read (`sqlite3 -readonly <state root>/katabatic.db 'SELECT at, kind, project
+  FROM events_v1 ORDER BY id DESC LIMIT 20'`); what Katabatic prints on stdout
+  is unchanged. Old Events files are left where they are, neither imported nor
+  removed, and `katabatic disk` still measures them: delete them when you no
+  longer want them. They are JSON lines, one event per line, so
+  `jq -c . <state root>/events/*.jsonl` reads them. `eventsRemoval` now
+  removes old events from the database only, never files. Rolling back through
+  Apply to an earlier build records events as files again, which leaves a gap
+  in the database for that time.
 - **A live, read-only Dashboard.** `katabatic-dashboard` is its own program
   (and, with the Home Manager module, its own service). Its front page, the
   Ledger, shows which Slots are busy, a card per running Child with a peek at
@@ -33,7 +46,7 @@ No breaking changes.
   per Project with its Holds spelled out, `/events` is a filterable feed of
   one sentence per event, and the header offers a dozen colour looks
   (Solarized, Catppuccin, Gruvbox, Tokyo Night, Dracula, Nord and more), with
-  the default set by `dashboard.look`. The Events files gain `pr-merged`, and
+  the default set by `dashboard.look`. Events gain `pr-merged`, and
   a Child that exits cleanly without claiming anything now ends as
   `nothing-claimed` instead of `failed`.
 - **Pause on a schedule or a usage limit.** Set `awakeWindow` (spans of the

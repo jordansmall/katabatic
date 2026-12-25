@@ -1,4 +1,4 @@
-//! The Dashboard: a read-only web view over a State root's status file and Events files. A
+//! The Dashboard: a read-only web view over a State root's status file and Events database. A
 //! separate program from Katabatic, so the unattended loop never holds a network listener.
 
 mod events;
