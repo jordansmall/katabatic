@@ -2134,6 +2134,116 @@ fn abort_makes_the_named_child_stop_in_two_steps_and_says_it_was_accepted() {
     assert!(!other.iter().any(|l| l.starts_with("signal ")), "{other:?}");
 }
 
+/// A `katabatic-dashboard` serving `state_root` on a loopback port of its own, killed on drop.
+struct DashboardProcess {
+    child: Child,
+    serving: String,
+}
+
+impl DashboardProcess {
+    fn start(state_root: &Path, description: &Path) -> Self {
+        use std::io::BufRead;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_katabatic-dashboard"))
+            .arg("--state-root")
+            .arg(state_root)
+            .arg("--description")
+            .arg(description)
+            .args(["--listen", "127.0.0.1:0"])
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let serving = line
+            .trim_end()
+            .strip_prefix("katabatic-dashboard: serving ")
+            .unwrap_or_else(|| panic!("no serving line, got {line:?}"))
+            .to_string();
+        DashboardProcess { child, serving }
+    }
+
+    fn request(&self, raw: &str) -> String {
+        use std::io::Read;
+        let mut stream = std::net::TcpStream::connect(&self.serving).unwrap();
+        stream.write_all(raw.as_bytes()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+}
+
+impl Drop for DashboardProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn an_abort_posted_to_the_dashboard_makes_the_named_child_stop_as_the_command_does() {
+    let (run, child_id) = start_two_children("abort-dashboard");
+    let mut description: Value =
+        serde_json::from_slice(&fs::read(run.root.join("description.json")).unwrap()).unwrap();
+    description["host"]["dashboard"]["actions"]["enable"] = json!(true);
+    let description_path = run.root.join("dashboard-description.json");
+    fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
+    let dashboard = DashboardProcess::start(&run.state_root, &description_path);
+    // The form needs the Child both in the status file, written after its child-started event,
+    // and in the read model, which a page may find busy while Katabatic writes to it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let page = loop {
+        let page = dashboard.request(&format!(
+            "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            dashboard.serving
+        ));
+        if page.contains("name=\"token\" value=\"") {
+            break page;
+        }
+        assert!(Instant::now() < deadline, "no token field in {page}");
+        thread::sleep(Duration::from_millis(20));
+    };
+    let token = page
+        .split_once("name=\"token\" value=\"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    let body = format!("child={child_id}&token={token}");
+
+    let response = dashboard.request(&format!(
+        "POST /abort HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {1}\r\nConnection: close\r\n\r\n{body}",
+        dashboard.serving,
+        body.len()
+    ));
+
+    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
+    let ends = run.wait_for_event_where("child-ended", |e| e["project"] == "demo");
+    assert_eq!(ends[0]["stoppedOnRequest"], true, "{ends:?}");
+    let log = run.log();
+    let mut signals: Vec<&str> = log
+        .iter()
+        .filter_map(|l| l.strip_prefix("signal "))
+        .map(|l| l.split(' ').next().unwrap())
+        .collect();
+    signals.sort();
+    assert_eq!(signals, ["INT", "TERM"], "{log:?}");
+    let other = run.log_of("other-log");
+    assert!(!other.iter().any(|l| l.starts_with("signal ")), "{other:?}");
+    let accepted = run.wait_for_event_where("request-accepted", |e| e["kind"] == "abort");
+    assert_eq!(accepted[0]["target"], child_id, "{accepted:?}");
+    assert_eq!(
+        accepted[0]["origin"],
+        json!({ "via": "dashboard" }),
+        "{accepted:?}"
+    );
+}
+
 #[test]
 fn abort_for_a_child_that_has_ended_is_refused_and_exits_non_zero() {
     let (run, child_id) = start_two_children("abort-ended");
