@@ -66,8 +66,8 @@ const MIGRATIONS: &[&str] = &[
         ended_by TEXT
     )",
     // Internal, like the layout: the read model's per-request work follows these, not the length
-    // of the history. `children_ended` is in History's order, so it is read newest first and
-    // stopped early.
+    // of the history. `children_ended` serves the 24-hour window, spans and usage reads, which stop
+    // at the window's edge.
     "CREATE INDEX events_child_id ON events (child_id);
      CREATE INDEX children_ended ON children (state, ended_at DESC, id);
      CREATE INDEX children_project_number ON children (project, number);
