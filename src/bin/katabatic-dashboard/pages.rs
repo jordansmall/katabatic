@@ -9,6 +9,7 @@ use crate::http::Response;
 use crate::ledger;
 use crate::logs;
 use crate::query::{self, Look, Offset, Query, Side, Theme};
+use crate::read_model;
 use crate::status::{self, Project, Reading, Status};
 use crate::usage;
 
@@ -91,11 +92,10 @@ pub fn route(
     }
 }
 
-/// `/child/<project>/<child id>/<at of its child-started event>`.
+/// `/child/<identity>`, the identity `children_v1` keys the Child by.
 fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> {
-    let mut parts = path.strip_prefix("/child/")?.split('/');
-    let (project, child, started) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() {
+    let id = path.strip_prefix("/child/")?;
+    if !events::is_plain(id) {
         return None;
     }
     let status = shown(status::read(state_root)).ok();
@@ -103,15 +103,14 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
         .as_deref()
         .and_then(|status| status.katabatic.removal_days());
     let now = SystemTime::now();
-    let body = events::render_child(
-        state_root,
-        project,
-        child,
-        started,
-        removal_days,
-        query,
-        now,
-    )?;
+    let body = match read_model::open(state_root) {
+        Ok(model) => match model.child(id) {
+            Ok(Some(facts)) => events::render_child(&facts, removal_days, query, now),
+            Ok(None) => return None,
+            Err(unavailable) => unavailable.explanation(),
+        },
+        Err(unavailable) => unavailable.explanation(),
+    };
     let under_nav = header(path, query, status.as_deref(), now);
     Some(Response::html(
         200,

@@ -474,7 +474,7 @@ fn capitalised(sentence: &str) -> String {
 }
 
 /// Whether `open` (`<project>/<child id>/<started at>`) names `child`, each segment compared as
-/// received, as `events::find` does.
+/// received.
 pub(crate) fn is_open(child: &events::Child, query: &Query) -> bool {
     let Some(open) = query.get("open") else {
         return false;
