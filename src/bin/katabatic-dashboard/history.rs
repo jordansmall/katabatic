@@ -34,6 +34,11 @@ pub(crate) const MONTHS: [&str; 12] = [
     "December",
 ];
 
+/// History's section when the read model is unavailable: the explanation in place of the rows.
+pub fn unavailable(explanation: &str) -> String {
+    format!("<section aria-label=\"History\">\n{explanation}\n</section>")
+}
+
 pub fn render(
     history: &events::History,
     filter: &Filter,
@@ -45,10 +50,7 @@ pub fn render(
     let today = day_number(now, offset);
     let longest = history.children.iter().filter_map(duration).max();
     let mut body = filters(history, filter, query);
-    for path in &history.unreadable {
-        body.push_str(&format!("<p>Could not read {}.</p>\n", escape(path)));
-    }
-    if history.children.is_empty() && history.unreadable.is_empty() {
+    if history.children.is_empty() {
         body.push_str(if *filter == Filter::default() {
             "<p>No Child has finished yet.</p>\n"
         } else {
@@ -408,6 +410,7 @@ fn duration_text(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read_model::Unavailable;
 
     fn at(text: &str) -> SystemTime {
         parse_rfc3339(text).unwrap()
@@ -438,7 +441,6 @@ mod tests {
         events::History {
             children,
             projects: Vec::new(),
-            unreadable: Vec::new(),
         }
     }
 
@@ -666,34 +668,17 @@ mod tests {
         assert!(!page.contains("no claim"), "{page}");
     }
     #[test]
-    fn unreadable_events_are_named_above_the_rows_that_still_render() {
-        let page = show(
-            &events::History {
-                unreadable: vec!["/state/<b>/events.jsonl".into()],
-                ..history(vec![ended("2026-12-23T10:10:00Z")])
-            },
-            at("2026-12-23T12:00:00Z"),
-            None,
+    fn an_unavailable_read_model_is_explained_in_place_of_the_rows() {
+        let page = unavailable(&Unavailable::Unopenable("<b>bad</b>".into()).explanation());
+        assert!(
+            page.starts_with("<section aria-label=\"History\">"),
+            "{page}"
         );
-        let note = page
-            .find("Could not read /state/&lt;b&gt;/events.jsonl.")
-            .unwrap();
-        assert!(note < page.find("<ul>").unwrap());
-        assert!(page.contains("<li data-tone"));
-    }
-
-    #[test]
-    fn nothing_read_does_not_claim_that_nothing_finished() {
-        let page = show(
-            &events::History {
-                unreadable: vec!["/state/events".into()],
-                ..history(Vec::new())
-            },
-            at("2026-12-23T12:00:00Z"),
-            None,
+        assert!(
+            page.contains("cannot be opened: &lt;b&gt;bad&lt;/b&gt;"),
+            "{page}"
         );
-        assert!(page.contains("Could not read /state/events."));
-        assert!(!page.contains("No Child has finished yet."));
+        assert!(!page.contains("<ul>") && !page.contains("No Child has finished yet."));
     }
 
     #[test]
