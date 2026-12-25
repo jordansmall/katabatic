@@ -3143,6 +3143,31 @@ fn a_database_that_cannot_be_written_never_stops_a_child_starting_with_its_ident
 }
 
 #[test]
+fn while_the_database_cannot_be_written_children_start_on_time_and_stdout_carries_every_event() {
+    let state_root = scratch_dir("database-unwritable-stdout").join("state");
+    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(state_root),
+        ..Build::default()
+    }
+    .start("database-unwritable-stdout");
+
+    run.wait_for_within("the Child to start", Duration::from_secs(5), |log| {
+        log.iter().any(|l| l.starts_with("start dispatch"))
+    });
+    run.wait_for_event("child-started");
+
+    let mut on_stdout: Vec<String> = run.stdout().lines().map(String::from).collect();
+    let mut in_files = run.event_lines();
+    on_stdout.sort();
+    in_files.sort();
+    assert!(on_stdout.iter().any(|l| l.contains("child-started")));
+    assert_eq!(on_stdout, in_files);
+}
+
+#[test]
 fn a_quiet_writer_with_a_queue_catches_up_on_its_timer_without_a_new_event() {
     let state_root = scratch_dir("database-catch-up").join("state");
     // A directory where the database should be: every open fails until it is removed.
