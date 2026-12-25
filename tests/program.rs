@@ -5679,6 +5679,42 @@ fn a_program_replaces_itself_mid_issue_and_the_new_program_ends_the_child_that_c
 }
 
 #[test]
+fn a_child_handed_across_a_replacement_keeps_its_child_id_in_its_record_and_on_its_later_events() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("replace-child-id");
+    let before = run.wait_for_event("child-claimed")[0]["childId"].clone();
+    assert!(before.is_string(), "{before:?}");
+    let next = Build::default().lay_down("replace-child-id-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    let records: Vec<Value> = fs::read_dir(run.state_root.join("children"))
+        .unwrap()
+        .map(|entry| serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap())
+        .collect();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["child_id"], before, "{records:?}");
+
+    fs::write(run.root.join("release"), "").unwrap();
+    let ended = &run.wait_for_event("child-ended")[0];
+    assert_eq!(ended["childId"], before, "{ended:?}");
+    drop(run);
+    remove_build(&next);
+}
+
+#[test]
 fn a_child_waiting_out_a_limit_across_a_replacement_ends_its_wait_in_the_new_program() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;

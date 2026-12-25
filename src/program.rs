@@ -239,8 +239,8 @@ struct Edge {
 /// A Child the edge still holds.
 struct Live {
     child: ChildId,
-    /// Minted before the Child starts; `None` for a Child taken up from a Handoff, until that
-    /// path reads it from the record.
+    /// Minted before the Child starts; a Child taken up from a Handoff keeps the one its record
+    /// holds, `None` when an older build left none.
     child_id: Option<String>,
     stop: Stop,
     kind: Kind,
@@ -1529,7 +1529,7 @@ impl Edge {
                 (record.project.clone(), record.slot),
                 Live {
                     child,
-                    child_id: None,
+                    child_id: record.child_id.clone(),
                     stop,
                     kind,
                     issue: record.issue.clone(),
