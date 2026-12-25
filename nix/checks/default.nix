@@ -132,6 +132,7 @@ let
           days = 7;
         };
         eventsRemoval.days = 121;
+        childrenRemoval.days = 121;
         secretsFile = "/run/secrets/katabatic.env";
         timeZone = "Europe/London";
         awakeWindow = [
@@ -561,6 +562,19 @@ let
       '';
       expect = [
         "projects.demo.eventsRemoval"
+        "does not exist"
+      ];
+    };
+    childrenRemoval-set-on-a-project = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          projects.demo = { flake = stubFlake; childrenRemoval.enable = true; };
+        }
+      '';
+      expect = [
+        "projects.demo.childrenRemoval"
         "does not exist"
       ];
     };
@@ -1888,6 +1902,7 @@ let
       [
         "logRemoval"
         "eventsRemoval"
+        "childrenRemoval"
       ]
   )
   # One per group the Configuration forces: a bad host setting must be
@@ -1928,6 +1943,7 @@ let
         "appliedBuild.applyWait"
         "logRemoval.days"
         "eventsRemoval.days"
+        "childrenRemoval.days"
       ]
   );
 
@@ -3294,6 +3310,7 @@ in
           appliedBuild: {checkInterval: 2, applyWait: 300},
           logRemoval: {enable: false, days: 60},
           eventsRemoval: {enable: false, days: 120},
+          childrenRemoval: {enable: false, days: 120},
           extraVars: {},
           awakeWindow: [],
           timeZone: null,
@@ -3461,6 +3478,7 @@ in
           appliedBuild: {checkInterval: 2, applyWait: 300},
           logRemoval: {enable: false, days: 60},
           eventsRemoval: {enable: false, days: 120},
+          childrenRemoval: {enable: false, days: 120},
           extraVars: {},
           awakeWindow: [],
           timeZone: null,
@@ -3485,6 +3503,7 @@ in
           hostSettings = {
             logRemoval.enable = true;
             eventsRemoval.enable = true;
+            childrenRemoval.enable = true;
           };
         }).packages.${system}.default;
     in
@@ -3494,8 +3513,8 @@ in
         inherit enabled;
       }
       ''
-        jq -e '.host | .logRemoval == {enable: true, days: 60} and .eventsRemoval == {enable: true, days: 120}' $enabled/description.json >/dev/null || {
-          echo "description.json: expected logRemoval and eventsRemoval enabled at their default ages (60 and 120 days)" >&2
+        jq -e '.host | .logRemoval == {enable: true, days: 60} and .eventsRemoval == {enable: true, days: 120} and .childrenRemoval == {enable: true, days: 120}' $enabled/description.json >/dev/null || {
+          echo "description.json: expected logRemoval, eventsRemoval and childrenRemoval enabled at their default ages (60, 120 and 120 days)" >&2
           jq .host $enabled/description.json >&2
           exit 1
         }
