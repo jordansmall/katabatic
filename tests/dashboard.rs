@@ -50,6 +50,24 @@ fn seed_events<T: AsRef<str>>(root: &Path, events: &[(T, Event)]) {
     );
 }
 
+/// What `plant_events_file` records as an event: an Events file is no longer written or read, so
+/// it must never reach a page.
+const BOGUS_EVENT: &str = "bogus-events-file-event";
+
+/// Plants an Events file, with a line the database does not hold, at the path the retired Writer
+/// used, and returns the path.
+fn plant_events_file(root: &Path) -> PathBuf {
+    let dir = root.join("events");
+    fs::create_dir_all(&dir).unwrap();
+    let day = dir.join("2026-01-02.jsonl");
+    let line = format!(
+        "{{\"schema\":1,\"at\":\"2026-01-02T03:00:30Z\",\"event\":\"{BOGUS_EVENT}\",\
+         \"project\":\"bogus-project\"}}\n"
+    );
+    fs::write(&day, line).unwrap();
+    day
+}
+
 /// A Child's identity as the writer keys it, derived from its number: Children of one test that
 /// share a number are told apart with `with_child_id`.
 fn child_id_of(child: u64) -> String {
@@ -549,7 +567,6 @@ fn serving_writes_nothing_under_the_state_root() {
     events_history::write_fixture_history(&root);
     let before = tree(&root);
     assert!(before.contains_key("status.json"));
-    assert!(before.contains_key("events/2026-01-02.jsonl"));
     assert!(before.contains_key("katabatic.db"));
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let ledger = dashboard.get("/");
@@ -2307,39 +2324,6 @@ fn events_page_at(root: &PathBuf, path: &str) -> String {
 const EVENT_ROW: &str = "<li class=\"event\"";
 const RAW_ROW: &str = "<li class=\"raw\">";
 
-fn event_lines_of(dir: &str) -> Vec<(String, String)> {
-    let mut files = Vec::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        files.push((
-            path.file_name().unwrap().to_str().unwrap().to_string(),
-            fs::read_to_string(&path).unwrap(),
-        ));
-    }
-    assert!(!files.is_empty());
-    files
-}
-
-#[test]
-fn every_committed_events_fixture_renders_a_row_per_line() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/events");
-    let files = event_lines_of(dir);
-    let root = scratch("events-fixtures");
-    seed_event_lines(&root, &files);
-    // The fixtures hold routine events, which the feed hides unless asked.
-    let page = events_page_at(&root, "/events?routine=1");
-    let lines: Vec<serde_json::Value> = files
-        .iter()
-        .flat_map(|(_, text)| text.lines())
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(page.matches(EVENT_ROW).count(), lines.len(), "{page}");
-    assert_eq!(page.matches(RAW_ROW).count(), 0, "{page}");
-    for line in &lines {
-        assert!(page.contains(line["event"].as_str().unwrap()), "{line}");
-    }
-}
-
 fn event_line(at: &str, event: &str) -> String {
     format!("{{\"schema\":1,\"at\":\"{at}\",\"event\":\"{event}\"}}\n")
 }
@@ -2602,19 +2586,29 @@ fn a_project_with_nothing_older_is_still_a_known_project_on_an_older_page() {
     assert!(shown_numbers(&page).is_empty(), "{page}");
 }
 
-fn fixture_events(name: &str) -> Vec<(String, String)> {
-    event_lines_of(&format!(
-        "{}/tests/fixtures/dashboard/{name}/events",
-        env!("CARGO_MANIFEST_DIR")
-    ))
+/// Lines no typed `Writer` builds: an unknown field, an unknown kind, a field of any shape.
+fn unknown_field_events() -> Vec<(String, String)> {
+    let lines = [
+        r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"child-started","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","kind":"work","futureEventField":"ignored-by-nobody","childLog":"/var/lib/katabatic/projects/demo/logs/child-7.log"}"#,
+        r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"sleeping-on-it","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","depth":{"layers":3},"note":"a <b>future</b> event"}"#,
+        r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"child-ended","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","outcome":"complete","futureEventField":["a","b"]}"#,
+    ];
+    vec![("2026-01-03.jsonl".into(), lines.join("\n"))]
+}
+
+/// Lines whose schema marker is another number, absent, or of the wrong type.
+fn unknown_marker_events() -> Vec<(String, String)> {
+    let lines = [
+        r#"{"schema":2,"at":"2026-01-03T01:00:00Z","event":"child-started","project":"demo","note":"<b>raw & unescaped</b>"}"#,
+        r#"{"at":"2026-01-03T01:00:01Z","event":"no-marker-at-all"}"#,
+        r#"{"schema":"1","at":"2026-01-03T01:00:02Z","event":"marker-of-the-wrong-type"}"#,
+    ];
+    vec![("2026-01-03.jsonl".into(), lines.join("\n"))]
 }
 
 #[test]
 fn events_with_unknown_fields_and_kinds_render_normally() {
-    let files = fixture_events("unknown-field");
-    let text = &files[0].1;
-    assert!(text.contains("futureEventField") && text.contains("sleeping-on-it"));
-    let page = events_page_for(&files);
+    let page = events_page_for(&unknown_field_events());
     assert_eq!(page.matches(EVENT_ROW).count(), 3, "{page}");
     assert_eq!(page.matches(RAW_ROW).count(), 0, "{page}");
     assert!(page.contains(">sleeping-on-it<"), "{page}");
@@ -2623,7 +2617,7 @@ fn events_with_unknown_fields_and_kinds_render_normally() {
 
 #[test]
 fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
-    let page = events_page_for(&fixture_events("unknown-field"));
+    let page = events_page_for(&unknown_field_events());
     let row = page
         .split(EVENT_ROW)
         .find(|row| row.contains(">sleeping-on-it<"))
@@ -2790,8 +2784,7 @@ fn every_other_field_sits_in_the_rows_disclosure_escaped_keys_too() {
 
 #[test]
 fn events_with_another_marker_are_shown_raw_and_not_interpreted() {
-    let files = fixture_events("unknown-marker");
-    let page = events_page_for(&files);
+    let page = events_page_for(&unknown_marker_events());
     assert_eq!(page.matches(RAW_ROW).count(), 3, "{page}");
     assert_eq!(page.matches(EVENT_ROW).count(), 0, "{page}");
     assert!(page.contains(NOT_BUILT_FOR), "{page}");
@@ -2832,59 +2825,11 @@ fn a_torn_last_line_is_shown_raw_while_the_others_render() {
     );
 }
 
-// Events files (removed with them): a torn line, a line torn inside a multibyte character, a day
-// file that cannot be read, blank lines and files that are not a day.
-#[test]
-fn broken_and_stray_events_files_beside_the_database_are_not_read() {
-    let root = scratch("stray-events-files");
-    seed_events(
-        &root,
-        &[
-            ("2026-01-02T00:00:00Z", Event::Stopping),
-            ("2026-01-02T00:00:01Z", Event::Stopping),
-        ],
-    );
-    let events = root.join("events");
-    let torn = "{\"schema\":1,\"at\":\"2026-01-02T00:00:02Z\",\"event\":\"chi";
-    let mut day = fs::read(events.join("2026-01-02.jsonl")).unwrap();
-    day.extend_from_slice(format!("\n\n{torn}").as_bytes());
-    fs::write(events.join("2026-01-02.jsonl"), day).unwrap();
-    fs::write(
-        events.join("2026-01-05.jsonl"),
-        b"{\"schema\":1,\"note\":\"caf\xC3",
-    )
-    .unwrap();
-    // A directory cannot be read as a file, whoever runs the test.
-    fs::create_dir_all(events.join("2026-01-04.jsonl")).unwrap();
-    for name in ["notes.jsonl", "2026-01-03.jsonl.tmp"] {
-        fs::write(
-            events.join(name),
-            event_line("2026-01-09T00:00:00Z", "stray"),
-        )
-        .unwrap();
-    }
-    let page = events_page_of(&root);
-    assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
-    assert_eq!(page.matches(RAW_ROW).count(), 0, "{page}");
-    assert_eq!(page.matches("<h3>").count(), 1, "{page}");
-    for artifact in [
-        "not valid JSON",
-        "not valid UTF-8",
-        "could not be read",
-        "2026-01-04.jsonl",
-        "stray",
-        "&quot;chi",
-    ] {
-        assert!(!page.contains(artifact), "{artifact}: {page}");
-    }
-}
-
 // Events files (removed with them): an events directory that cannot be listed.
 #[test]
 fn an_events_directory_that_cannot_be_listed_beside_the_database_is_not_named() {
     let root = scratch("unlistable-events");
     seed_events(&root, &[("2026-01-03T00:00:00Z", Event::Stopping)]);
-    fs::remove_dir_all(root.join("events")).unwrap();
     // A file cannot be listed as a directory, whoever runs the test.
     fs::write(root.join("events"), "").unwrap();
     let page = events_page_of(&root);
@@ -2914,9 +2859,10 @@ fn the_events_page_reads_the_database_not_the_events_files() {
             ("2026-01-03T04:00:00Z", Event::Stopping),
         ],
     );
-    fs::remove_dir_all(root.join("events")).unwrap();
+    plant_events_file(&root);
     let page = events_page_at(&root, "/events");
     assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
+    assert!(!page.contains(BOGUS_EVENT), "{page}");
     assert!(page.contains("Katabatic is stopping"), "{page}");
     assert!(page.contains("<h3>Saturday 3 January</h3>"), "{page}");
     assert!(page.contains("<h3>Friday 2 January</h3>"), "{page}");
@@ -3226,7 +3172,7 @@ fn a_pull_request_that_is_not_http_is_not_a_link() {
 }
 
 /// A State root whose database names a Child log and a Pass log that exist, next to a file it
-/// does not name, with the Events files removed. Returns the root and the three paths.
+/// does not name. Returns the root and the three paths.
 fn root_with_logs() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let root = scratch("logs");
     let dir = root.join("projects/demo");
@@ -3257,8 +3203,6 @@ fn root_with_logs() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
             ),
         ],
     );
-    // The database alone names the logs: a Dashboard that read an Events file would find none.
-    fs::remove_dir_all(root.join("events")).unwrap();
     (root, child_log, pass_log, secret)
 }
 
@@ -3273,6 +3217,47 @@ fn a_child_log_the_database_names_is_served_as_plain_text() {
         "{response}"
     );
     assert_eq!(body_of(&response), "child log text\n");
+}
+
+#[test]
+fn every_page_works_with_no_events_directory_and_ignores_one() {
+    let (root, child_log, _, _) = root_with_logs();
+    assert!(!root.join("events").exists());
+    let paths = [
+        "/".to_string(),
+        "/projects".to_string(),
+        "/events".to_string(),
+        "/events?routine=1".to_string(),
+        format!("/child/{}", child_id_of(1)),
+        format!("/log{}", child_log.display()),
+    ];
+    let pages_of = |root: &PathBuf| -> Vec<String> {
+        let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
+        paths
+            .iter()
+            .map(|path| {
+                let response = dashboard.get(path);
+                assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+                body_of(&response).to_string()
+            })
+            .collect()
+    };
+    let without = pages_of(&root);
+    assert_eq!(without[5], "child log text\n");
+    assert!(without[2].contains("demo"), "{}", without[2]);
+    assert!(without[4].contains("child log text") || without[4].contains("data-log"));
+    assert!(!root.join("events").exists());
+
+    let day = plant_events_file(&root);
+    let planted = tree(&root.join("events"));
+    let with = pages_of(&root);
+    for (path, page) in paths.iter().zip(&with) {
+        assert!(!page.contains(BOGUS_EVENT), "{path}: {page}");
+        assert!(!page.contains("bogus-project"), "{path}: {page}");
+    }
+    assert_eq!(with[2..], without[2..]);
+    assert_eq!(tree(&root.join("events")), planted);
+    assert!(day.is_file());
 }
 
 #[test]
@@ -3836,7 +3821,6 @@ fn root_with_event_outputs() -> (PathBuf, PathBuf, PathBuf) {
             ),
         ],
     );
-    fs::remove_dir_all(root.join("events")).unwrap();
     (root, build, sweep)
 }
 
@@ -3869,7 +3853,6 @@ fn a_named_log_that_log_removal_deleted_is_pruned_with_only_the_database() {
             child_started_with_log("demo", 1, log.to_str().unwrap()),
         )],
     );
-    fs::remove_dir_all(root.join("events")).unwrap();
     fs::remove_file(&log).unwrap();
     fs::write(
         root.join("status.json"),
@@ -6986,14 +6969,11 @@ fn the_projects_page_shows_the_status_files_cards_whatever_the_events_database_i
     });
     assert!(healthy.contains(CARD), "{healthy}");
     type Prepare<'a> = &'a dyn Fn(&Path);
-    let shapes: [(&str, Prepare); 3] = [
+    let shapes: [(&str, Prepare); 2] = [
         ("projects-no-database", &|_| {}),
         ("projects-no-views", &|root| {
             let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
             db.execute_batch("CREATE TABLE unrelated (x)").unwrap();
-        }),
-        ("projects-no-events-directory", &|root| {
-            let _ = fs::remove_dir_all(root.join("events"));
         }),
     ];
     for (label, prepare) in shapes {
@@ -7261,9 +7241,9 @@ fn the_last_24_hours_read_no_events_file() {
             usage_ended(start + 900, "demo", 1),
         ],
     );
-    assert!(root.join("events").is_dir());
-    fs::remove_dir_all(root.join("events")).unwrap();
+    plant_events_file(&root);
     let page = root_page_in(&root);
+    assert!(!page.contains(BOGUS_EVENT), "{page}");
     assert_eq!(
         bar_text(&page, start),
         format!("{}: 0.5 busy Slots (demo 0.5)", half_hour_range(start))
@@ -9348,7 +9328,7 @@ fn a_known_kinds_row_reads_its_sentence_naming_the_child_and_the_issue() {
 
 #[test]
 fn the_disclosure_lists_the_kind_and_the_child_the_sentence_replaced() {
-    let page = events_page_for(&fixture_events("unknown-field"));
+    let page = events_page_for(&unknown_field_events());
     let row = event_row_with(&page, "sleeping-on-it");
     let disclosure = row.split("<details>").nth(1).unwrap();
     assert!(disclosure.contains(">sleeping-on-it</a>"), "{row}");
@@ -9774,7 +9754,6 @@ fn an_unknown_look_in_the_query_falls_to_the_default_look() {
 fn the_default_look_is_the_look_of_every_page() {
     let description = description_with_look("default-look-other", Some("dracula"));
     let root = scratch("default-look-other-root");
-    fs::create_dir_all(root.join("events")).unwrap();
     let dashboard = Dashboard::start(
         &root,
         &[
@@ -10106,7 +10085,7 @@ fn the_running_cards_read_no_events_file() {
             (at.as_str(), box_started_in("demo", 1, Some("initial"))),
         ],
     );
-    fs::remove_dir_all(root.join("events")).unwrap();
+    plant_events_file(&root);
     let page = root_page_of_root(&root);
     let running = section_html(&page, "Running");
     assert!(
@@ -10234,9 +10213,10 @@ fn the_history_reads_no_events_file() {
         history_started(ago(20), "demo", 1, "work"),
         history_ended(ago(10), "demo", 1, 7, "complete"),
     ]);
-    fs::remove_dir_all(root.join("events")).unwrap();
+    plant_events_file(&root);
     let page = root_page_of_root(&root);
     let rows = pill_texts(&page, "History");
+    assert!(!page.contains(BOGUS_EVENT), "{page}");
     assert_eq!(rows.len(), 1, "{page}");
     assert!(rows[0].contains("demo #7 work"), "{rows:?}");
 }
