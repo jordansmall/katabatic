@@ -1268,20 +1268,6 @@ pub fn render(
     out
 }
 
-/// Every log path any event names: the only files the Dashboard serves.
-#[expect(
-    dead_code,
-    reason = "served from the read model now; removed in the next slice"
-)]
-pub fn named_logs(state_root: &Path) -> Vec<String> {
-    let mut paths = Vec::new();
-    for event in interpreted(state_root) {
-        paths.extend(text(&event, "childLog").map(str::to_string));
-        paths.extend(pass_logs(&event).into_iter().map(str::to_string));
-    }
-    paths
-}
-
 /// What the Ledger's Usage is worked out from, in one reading of the Events.
 pub struct Spans {
     /// Each Child's Project, start and end in Unix seconds; the end is `None` while it runs.
