@@ -760,5 +760,24 @@ fn refusal_in_words(project: &str, reason: requests::Refusal) -> String {
         requests::Refusal::Disabled => format!("{project} is disabled"),
         requests::Refusal::Asleep => format!("{project} is outside its Awake window"),
         requests::Refusal::RateLimited => format!("{project}'s probe is rate limited"),
+        requests::Refusal::Stale => format!("the request for {project} was too old"),
+        requests::Refusal::Unreadable => format!("the request for {project} could not be read"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_or_unreadable_request_is_refused_in_words() {
+        assert_eq!(
+            refusal_in_words("alpha", requests::Refusal::Stale),
+            "the request for alpha was too old"
+        );
+        assert_eq!(
+            refusal_in_words("alpha", requests::Refusal::Unreadable),
+            "the request for alpha could not be read"
+        );
     }
 }

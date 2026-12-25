@@ -37,6 +37,10 @@ pub enum Refusal {
     Asleep,
     /// The target Project's probe is rate limited.
     RateLimited,
+    /// The Request was older than `requests.maxAge` when Katabatic read it.
+    Stale,
+    /// The Request could not be read, or its schema is not one this build knows.
+    Unreadable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,10 +135,14 @@ pub struct TakenUp {
     /// Files it could not remove. They are left in place and not taken up, so they are not answered
     /// again on each tick, and they do not hold back the files after them.
     pub stuck: Vec<(PathBuf, io::Error)>,
+    /// The stem of each file removed but not readable as a Request: unreadable, not JSON, of the
+    /// wrong shape, or of a schema this build does not know. `write` names a file for its Request's
+    /// id, so the stem lets the waiting command recognise its own Request being refused.
+    pub unreadable: Vec<String>,
 }
 
 /// Read and remove every Request file, in name order. A file that cannot be read as a Request is
-/// removed and left out. A missing directory holds none.
+/// removed and reported in `unreadable`. A missing directory holds none.
 pub fn take_up(state_root: &Path) -> io::Result<TakenUp> {
     let entries = match fs::read_dir(path(state_root)) {
         Ok(entries) => entries,
@@ -161,8 +169,14 @@ pub fn take_up(state_root: &Path) -> io::Result<TakenUp> {
                 continue;
             }
         }
-        if let Some(request) = text.ok().and_then(|text| parse(&text)) {
-            taken.requests.push(request);
+        match text.ok().and_then(|text| parse(&text)) {
+            Some(request) => taken.requests.push(request),
+            None => taken.unreadable.push(
+                file.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
         }
     }
     Ok(taken)
@@ -215,6 +229,9 @@ pub fn answer(state_root: &Path, id: &str) -> rusqlite::Result<Option<Answer>> {
 
 fn parse(text: &str) -> Option<Request> {
     let document: Document = serde_json::from_str(text).ok()?;
+    if document.schema != SCHEMA {
+        return None;
+    }
     Some(Request {
         id: document.id,
         kind: document.kind,
@@ -278,12 +295,28 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_file_is_removed_and_skipped() {
+    fn an_unreadable_file_is_removed_and_reported_by_its_stem() {
         let root = scratch("unreadable");
         write(&root, &sample("one")).unwrap();
         fs::write(path(&root).join("bad.json"), "not json").unwrap();
 
-        assert_eq!(take_up(&root).unwrap().requests, vec![sample("one")]);
+        let taken = take_up(&root).unwrap();
+        assert_eq!(taken.requests, vec![sample("one")]);
+        assert_eq!(taken.unreadable, vec!["bad".to_string()]);
+        assert_eq!(fs::read_dir(path(&root)).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_request_of_an_unknown_schema_is_not_taken_up() {
+        let root = scratch("unknown-schema");
+        let file = write(&root, &sample("one")).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"schema\": 1"));
+        fs::write(&file, text.replace("\"schema\": 1", "\"schema\": 2")).unwrap();
+
+        let taken = take_up(&root).unwrap();
+        assert_eq!(taken.requests, Vec::new());
+        assert_eq!(taken.unreadable, vec!["one".to_string()]);
         assert_eq!(fs::read_dir(path(&root)).unwrap().count(), 0);
     }
 
