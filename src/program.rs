@@ -257,6 +257,9 @@ struct Edge {
     abort_wait: Duration,
     base_interval: Duration,
     probe_time_limit: Duration,
+    /// A Request made longer ago than this is refused as stale. Decided here, not in the core,
+    /// which has no wall clock.
+    requests_max_age: Duration,
     origin: Instant,
     /// Each Project's `next_trial` as a stamp, with the core time it was made for. The stamp is
     /// fixed when `next_trial` changes, not recomputed per pass: a stamp from the wall clock
@@ -566,6 +569,7 @@ pub fn run(
         abort_wait: settings.child_abort_wait,
         base_interval: settings.probe_base_interval,
         probe_time_limit: settings.probe_time_limit,
+        requests_max_age: settings.requests_max_age,
         origin,
         next_trial_stamps: HashMap::new(),
         inputs,
@@ -1474,7 +1478,30 @@ impl Edge {
             Some(_) => {}
             None => self.requests_unreadable = false,
         }
+        for request in taken.unreadable {
+            self.emit(&events::Event::RequestRefused {
+                request,
+                kind: None,
+                target: None,
+                origin: None,
+                reason: requests::Refusal::Unreadable,
+            });
+        }
         for request in taken.requests {
+            // A `made` in the future is not stale.
+            let age = SystemTime::now()
+                .duration_since(request.made)
+                .unwrap_or_default();
+            if age > self.requests_max_age {
+                self.emit(&events::Event::RequestRefused {
+                    request: request.id,
+                    kind: Some(request.kind),
+                    target: Some(request.target),
+                    origin: Some(request.origin),
+                    reason: requests::Refusal::Stale,
+                });
+                continue;
+            }
             let at = self.origin.elapsed();
             let actions = core.handle(Event::Request { request, at });
             self.carry_out(actions);
