@@ -22,6 +22,8 @@ const SCHEMA: u32 = 1;
 pub enum Kind {
     /// Look for work in the target Project now rather than at its next probe.
     CheckNow,
+    /// Start the target Project's Trial Child now rather than when its Backing-off wait ends.
+    TryAgain,
 }
 
 /// Why a Request was refused. A closed list that later tickets extend; each word is written to the
@@ -41,6 +43,8 @@ pub enum Refusal {
     Stale,
     /// The Request could not be read, or its schema is not one this build knows.
     Unreadable,
+    /// The target Project is not Backing off.
+    NotBackingOff,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,6 +386,18 @@ mod tests {
         assert_eq!(
             answer(&root, id).unwrap(),
             Some(Answer::Refused(Refusal::Unreadable))
+        );
+    }
+
+    #[test]
+    fn the_try_again_kind_and_not_backing_off_refusal_keep_their_words() {
+        assert_eq!(
+            serde_json::to_string(&Kind::TryAgain).unwrap(),
+            r#""try-again""#
+        );
+        assert_eq!(
+            serde_json::to_string(&Refusal::NotBackingOff).unwrap(),
+            r#""not-backing-off""#
         );
     }
 }
