@@ -2830,6 +2830,7 @@ impl Edge {
                     pin: build.pin.clone(),
                     spindrift_version: build.spindrift_version.clone(),
                     configuration_revision: self.revision.clone(),
+                    model_account: build.model_acct.clone(),
                 };
                 self.emit(&event);
             }

@@ -75,6 +75,7 @@ pub fn write_fixture_history(root: &Path) {
             pin: s("0123456789abcdef0123456789abcdef01234567"),
             spindrift_version: s("1.4.2"),
             configuration_revision: some("fedcba9876543210fedcba9876543210fedcba98"),
+            model_account: some("work-acct"),
         },
         Event::ChildNotStarted {
             project: s(project),

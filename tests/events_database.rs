@@ -352,6 +352,10 @@ fn a_writer_whose_seed_read_fails_after_the_open_still_writes_with_a_clock_ident
 }
 
 fn started(child_id: Option<&str>) -> Event {
+    started_on(child_id, None)
+}
+
+fn started_on(child_id: Option<&str>, model_account: Option<&str>) -> Event {
     Event::ChildStarted {
         project: "alpha".into(),
         slot: 2,
@@ -362,6 +366,7 @@ fn started(child_id: Option<&str>) -> Event {
         pin: "abc123".into(),
         spindrift_version: "1.2.3".into(),
         configuration_revision: Some("rev9".into()),
+        model_account: model_account.map(str::to_owned),
     }
 }
 
@@ -403,6 +408,23 @@ fn a_started_child_is_one_running_row() {
     assert_eq!(child::<Option<i64>>(&root, "child-a", "seconds"), None);
     assert_eq!(child::<i64>(&root, "child-a", "limit_waits"), 0);
     assert_eq!(child::<i64>(&root, "child-a", "adopted"), 0);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_started_child_keeps_the_model_account_it_started_with() {
+    let root = scratch("child-model-account");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started_on(Some("child-a"), Some("work-acct")))
+        .unwrap();
+    writer
+        .write_as("e2", at(), &started_on(Some("child-b"), None))
+        .unwrap();
+
+    let account = |id| child::<Option<String>>(&root, id, "model_account");
+    assert_eq!(account("child-a").as_deref(), Some("work-acct"));
+    assert_eq!(account("child-b"), None);
     let _ = fs::remove_dir_all(&root);
 }
 

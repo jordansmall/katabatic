@@ -2804,6 +2804,7 @@ fn child_started_carries_the_projects_pin_and_version_and_the_configurations_rev
     let run = Build {
         work_demand: 1,
         revision: Some(revision),
+        model_acct: Some("team-a"),
         ..Build::default()
     }
     .start("child-provenance");
@@ -2817,6 +2818,7 @@ fn child_started_carries_the_projects_pin_and_version_and_the_configurations_rev
     );
     assert_eq!(started["spindriftVersion"], "0.40.0", "{started:?}");
     assert_eq!(started["configurationRevision"], revision, "{started:?}");
+    assert_eq!(started["modelAccount"], "team-a", "{started:?}");
     assert!(
         started["slot"].is_u64() && started["child"].is_u64(),
         "{started:?}"
@@ -2832,6 +2834,7 @@ fn child_started_leaves_out_the_revision_of_a_dirty_build() {
     .start("child-dirty");
 
     let started = &run.wait_for_event("child-started")[0];
+    assert!(started.get("modelAccount").is_none(), "{started:?}");
     assert!(
         started.get("configurationRevision").is_none(),
         "{started:?}"
