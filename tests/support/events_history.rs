@@ -390,6 +390,13 @@ pub fn write_fixture_history(root: &Path) {
             origin: Some(Origin::Cli { user: s("alice") }),
             reason: Refusal::NotBackingOff,
         },
+        Event::RequestRefused {
+            request: s("01945f2c-0000-7000-8000-0000000000f0"),
+            kind: Some(Kind::Abort),
+            target: Some(s("01945f2c-0000-7000-8000-0000000000c1")),
+            origin: Some(Origin::Cli { user: s("alice") }),
+            reason: Refusal::NoSuchChild,
+        },
     ];
     let start = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
     for (second, event) in events.iter().enumerate() {

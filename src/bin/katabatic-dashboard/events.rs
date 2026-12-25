@@ -624,6 +624,12 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
                         target.as_deref().unwrap_or("unknown")
                     )
                 }
+                (Some("abort"), target) => {
+                    format!(
+                        "Request to abort Child {}",
+                        target.as_deref().unwrap_or("unknown")
+                    )
+                }
                 (Some(other), target) => {
                     format!(
                         "Request {other} for {}",
@@ -659,6 +665,7 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
                     Some("stale") => "Request is too old".to_string(),
                     Some("unreadable") => "Request file could not be read".to_string(),
                     Some("not-backing-off") => "Project is not Backing off".to_string(),
+                    Some("no-such-child") => "no running Child".to_string(),
                     Some(other) => other.to_string(),
                     None => "unknown".to_string(),
                 };
@@ -1225,6 +1232,17 @@ mod tests {
         assert_eq!(
             sentence(&brought, None),
             "Backing-off wait ended early at a Request, so the Trial Child may start now"
+        );
+    }
+
+    #[test]
+    fn an_abort_request_reads_as_a_sentence_naming_the_child() {
+        let refused = fields(
+            r#"{"event":"request-refused","request":"r1","kind":"abort","target":"c-1","origin":{"via":"cli","user":"alice"},"reason":"no-such-child"}"#,
+        );
+        assert_eq!(
+            sentence(&refused, None),
+            "Request to abort Child c-1 refused, made by alice at the command line: no running Child"
         );
     }
 

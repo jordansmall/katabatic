@@ -24,6 +24,9 @@ pub enum Kind {
     CheckNow,
     /// Start the target Project's Trial Child now rather than when its Backing-off wait ends.
     TryAgain,
+    /// Abort the target Child. The target is the Child's durable identity (its `child_id` in the
+    /// Events database), not a Project name.
+    Abort,
 }
 
 /// Why a Request was refused. A closed list that later tickets extend; each word is written to the
@@ -45,6 +48,8 @@ pub enum Refusal {
     Unreadable,
     /// The target Project is not Backing off.
     NotBackingOff,
+    /// The target names no running Child: it has ended or never ran.
+    NoSuchChild,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +65,7 @@ pub struct Request {
     /// Not the event envelope's `id`: this names the Request, not anything logged about it.
     pub id: String,
     pub kind: Kind,
-    /// The Project's name.
+    /// The Project's name; for an abort, the Child's durable identity (its `child_id`).
     pub target: String,
     pub made: SystemTime,
     pub origin: Origin,
@@ -278,6 +283,24 @@ mod tests {
 
         assert_eq!(take_up(&root).unwrap().requests, vec![request]);
         assert_eq!(fs::read_dir(path(&root)).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_abort_request_carries_a_child_id_as_its_target() {
+        let root = scratch("abort-round-trip");
+        let request = Request {
+            kind: Kind::Abort,
+            target: "01945f2c-0000-7000-8000-000000000001".to_string(),
+            ..sample("one")
+        };
+        let file = write(&root, &request).unwrap();
+        assert!(
+            fs::read_to_string(file)
+                .unwrap()
+                .contains(r#""kind": "abort""#)
+        );
+
+        assert_eq!(take_up(&root).unwrap().requests, vec![request]);
     }
 
     #[test]
