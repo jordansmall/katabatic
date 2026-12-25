@@ -28,6 +28,7 @@ use crate::lock;
 use crate::old_roots;
 use crate::removal::Removal;
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
+use crate::requests;
 use crate::runtime_check::{self, RuntimeChecked};
 use crate::schedule::{
     self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
@@ -68,6 +69,10 @@ enum Input {
         named: PathBuf,
         read: u64,
     },
+    /// The watcher's tick: the Requests directory is to be looked at. The program, not the
+    /// watcher, takes the files up, so none is removed once it is stopping or replacing and
+    /// has nobody to answer it.
+    RequestsDue,
     /// A Child an earlier Katabatic left running, which was still alive after the abort wait, is
     /// gone: the id the core knows it by, and the record to remove.
     LeftoverEnded {
@@ -276,6 +281,8 @@ struct Edge {
     held: HashMap<String, events::HeldCause>,
     /// Set by the first request to stop; the core is not called again after it.
     stopping: bool,
+    /// Whether the last look at the Requests directory failed, so a lasting failure is told once.
+    requests_unreadable: bool,
     /// The stops `step` has heard; `stop_unheard` compares it with what the signal handler took.
     stops_heard: u64,
     /// Probes started and not yet read. Each ends within its time limit, and the program
@@ -580,6 +587,7 @@ pub fn run(
         live: HashMap::new(),
         held: HashMap::new(),
         stopping: false,
+        requests_unreadable: false,
         stops_heard: 0,
         probes: 0,
         sweeps_running: 0,
@@ -811,7 +819,7 @@ fn locked(read: &Mutex<LinkRead>) -> MutexGuard<'_, LinkRead> {
 /// Looks at the Applied-build link every `interval` and sends `Input::LinkMoved` each time it
 /// names a build other than the one last read, by the watcher or by `replace`: a move back to
 /// the running build is seen too, and a build `replace` already resolved is not named again. A
-/// link that cannot be resolved is not a move.
+/// link that cannot be resolved is not a move. Each tick also sends `Input::RequestsDue`.
 fn watch_the_link(
     state_root: &Path,
     last: Arc<Mutex<LinkRead>>,
@@ -824,16 +832,21 @@ fn watch_the_link(
         loop {
             thread::sleep(interval);
             // Read and sent under the lock, so no read of `replace` falls between them.
-            let mut seen = locked(&last);
-            if let Ok(named) = link.canonicalize()
-                && named != seen.named
             {
-                seen.name(&link, named.clone());
-                seen.reads += 1;
-                let read = seen.reads;
-                if inputs.send(Input::LinkMoved { named, read }).is_err() {
-                    return;
+                let mut seen = locked(&last);
+                if let Ok(named) = link.canonicalize()
+                    && named != seen.named
+                {
+                    seen.name(&link, named.clone());
+                    seen.reads += 1;
+                    let read = seen.reads;
+                    if inputs.send(Input::LinkMoved { named, read }).is_err() {
+                        return;
+                    }
                 }
+            }
+            if inputs.send(Input::RequestsDue).is_err() {
+                return;
             }
         }
     });
@@ -1065,7 +1078,7 @@ impl Edge {
                 Vec::new()
             }
             Input::Child(message) => self.child_events(message, at),
-            Input::Stop | Input::LinkMoved { .. } => Vec::new(),
+            Input::Stop | Input::LinkMoved { .. } | Input::RequestsDue => Vec::new(),
             Input::LeftoverEnded {
                 child,
                 file,
@@ -1396,6 +1409,8 @@ impl Edge {
             // Heard of only to count it out: the build that asked is going.
         } else if let Input::LinkMoved { named, read } = input {
             self.link_moved(core, named, read);
+        } else if matches!(input, Input::RequestsDue) {
+            self.take_up_requests(core);
         } else if matches!(input, Input::Stop) {
             let first = !self.stopping;
             self.stop();
@@ -1419,6 +1434,37 @@ impl Edge {
         }
         self.sync_roots();
         self.write_status(core);
+    }
+
+    /// Passes each Request in the Requests directory to the core. Not while stopping or waiting
+    /// to replace: nobody here would answer it, and the build that runs next takes it up.
+    fn take_up_requests(&mut self, core: &mut Core) {
+        if self.stopping || self.replacing.is_some() {
+            return;
+        }
+        let taken = match requests::take_up(&self.state_root) {
+            Ok(taken) => taken,
+            Err(e) => {
+                if !self.requests_unreadable {
+                    eprintln!("katabatic: cannot take up Requests: {e}");
+                }
+                self.requests_unreadable = true;
+                return;
+            }
+        };
+        match taken.stuck.first() {
+            Some((file, e)) if !self.requests_unreadable => {
+                eprintln!("katabatic: cannot remove {}: {e}", file.display());
+                self.requests_unreadable = true;
+            }
+            Some(_) => {}
+            None => self.requests_unreadable = false,
+        }
+        for request in taken.requests {
+            let at = self.origin.elapsed();
+            let actions = core.handle(Event::Request { request, at });
+            self.carry_out(actions);
+        }
     }
 
     /// Takes every Child's record up to date with what releasing it gives back, keeps each report
