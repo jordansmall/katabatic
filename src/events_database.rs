@@ -180,7 +180,8 @@ pub fn insert(tx: &Transaction, id: &str, line: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Applies one event to its Child's row, creating the row if this is the first event seen of it.
+/// Applies one event to its Child's row, creating the row if this is the first event seen of it
+/// (a leftover event only closes a row that exists).
 /// An event with no `childId` (an older line) touches no row; `recover-outcome` and a late
 /// `pr-merged`, which never have one, are the exceptions.
 fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Result<()> {
@@ -382,7 +383,22 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                 ],
             )?;
         }
+        Some("leftover-child-gone" | "leftover-child-asked-to-stop" | "leftover-child-ended") => {
+            close_leftover(tx, child_id, text("at"))?
+        }
         _ => {}
     }
+    Ok(())
+}
+
+/// Closes the row of a Child an earlier Katabatic left running. Only a `running` row closes: one
+/// already `ended` (by its own Katabatic, or by an earlier leftover event) keeps what it has, and
+/// a Child with no row gets none.
+fn close_leftover(tx: &Transaction, child_id: &str, at: Option<&str>) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE children SET state = 'ended', ended_by = 'leftover', ended_at = ?2
+         WHERE id = ?1 AND state = 'running'",
+        params![child_id, at],
+    )?;
     Ok(())
 }
