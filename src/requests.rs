@@ -168,6 +168,51 @@ pub fn take_up(state_root: &Path) -> io::Result<TakenUp> {
     Ok(taken)
 }
 
+/// What the running Katabatic said of a Request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Accepted,
+    Refused(Refusal),
+}
+
+/// The answer to the Request `id` in the Events database, `None` until one is written. Reads
+/// through the published view only and never opens the database for writing, so it is safe beside
+/// the running Katabatic. An event this build cannot read is no answer.
+pub fn answer(state_root: &Path, id: &str) -> rusqlite::Result<Option<Answer>> {
+    #[derive(Deserialize)]
+    struct Line {
+        event: String,
+        request: String,
+        reason: Option<Refusal>,
+    }
+
+    let file = state_root.join(crate::events_database::FILE_NAME);
+    let db =
+        rusqlite::Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // No cut-off on the event id: it comes from Katabatic's clock and `id` from the CLI's, so the
+    // two cannot be ordered.
+    let mut statement = db.prepare(
+        "SELECT event FROM events_v1
+         WHERE kind IN ('request-accepted', 'request-refused')
+           AND json_extract(event, '$.request') = ?1 ORDER BY id",
+    )?;
+    let lines = statement.query_map([id], |row| row.get::<_, String>(0))?;
+    for line in lines {
+        let Ok(line) = serde_json::from_str::<Line>(&line?) else {
+            continue;
+        };
+        if line.request != id {
+            continue;
+        }
+        match (line.event.as_str(), line.reason) {
+            ("request-accepted", _) => return Ok(Some(Answer::Accepted)),
+            ("request-refused", Some(reason)) => return Ok(Some(Answer::Refused(reason))),
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
 fn parse(text: &str) -> Option<Request> {
     let document: Document = serde_json::from_str(text).ok()?;
     Some(Request {
@@ -263,5 +308,25 @@ mod tests {
         assert_eq!(first.target, "alpha");
         let (_, user) = current_account().unwrap();
         assert_eq!(first.origin, Origin::Cli { user });
+    }
+
+    #[test]
+    fn an_answer_sorting_before_the_request_id_is_found() {
+        let root = scratch("answer-sorts-lower");
+        let id = "ffffffff-ffff-7fff-bfff-ffffffffffff";
+        let mut writer = crate::events::Writer::new(&root, Vec::new()).unwrap();
+        let accepted = crate::events::Event::RequestAccepted {
+            request: id.to_string(),
+            kind: Kind::CheckNow,
+            target: "alpha".to_string(),
+            origin: Origin::Cli {
+                user: "jordan".to_string(),
+            },
+        };
+        writer
+            .write(parse_rfc3339("2026-12-25T10:00:00Z").unwrap(), &accepted)
+            .unwrap();
+
+        assert_eq!(answer(&root, id).unwrap(), Some(Answer::Accepted));
     }
 }

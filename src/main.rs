@@ -5,8 +5,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
 use katabatic::{
-    child_record, comparison, description, disk, events, gc_root, launch, lock, program,
-    state_root, status, status_command,
+    child_record, comparison, description, disk, events, gc_root, identity::Generator, launch,
+    lock, program, requests, state_root, status, status_command,
 };
 
 const USAGE: &str = "usage: katabatic --description <path>\n       \
@@ -15,6 +15,7 @@ const USAGE: &str = "usage: katabatic --description <path>\n       \
                      katabatic --description <path> disk [--json] --state-root <dir>\n       \
                      katabatic --description <path> takes-up-children\n       \
                      katabatic status [--json] --state-root <dir>\n       \
+                     katabatic check-now <project> --state-root <dir>\n       \
                      katabatic stats <project> --state-root <dir>\n       \
                      katabatic compare [<old-build>] <new-build> [--json]\n       \
                      katabatic apply <build> [--state-root <dir>]";
@@ -28,6 +29,7 @@ fn main() -> ExitCode {
             if flag == "--description"
                 && (command == "apply"
                     || command == "status"
+                    || command == "check-now"
                     || command == "stats"
                     || command == "compare") =>
         {
@@ -87,6 +89,11 @@ fn main() -> ExitCode {
             if command == "stats" && root_flag == "--state-root" =>
         {
             return stats(project, Path::new(root));
+        }
+        [command, project, root_flag, root]
+            if command == "check-now" && root_flag == "--state-root" =>
+        {
+            return check_now(project, Path::new(root));
         }
         // Only reads the description: never touches the State root or what is Applied.
         [flag, path] if flag == "--description" => return read_only(Path::new(path)),
@@ -662,5 +669,96 @@ fn status_flags(args: &[OsString]) -> Option<(&OsString, bool)> {
         }
         [root_flag, root] if root_flag == "--state-root" => Some((root, false)),
         _ => None,
+    }
+}
+
+/// Asks the running Katabatic to look for work in `project` now, and says what it answered.
+/// Refuses before writing anything when none is running, by the test `status` uses.
+fn check_now(project: &OsString, state_root: &Path) -> ExitCode {
+    match run_check_now(project, state_root) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("katabatic: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_check_now(project: &OsString, state_root: &Path) -> Result<(), String> {
+    let holder = lock::holder(state_root)
+        .map_err(|e| format!("cannot tell whether Katabatic is running: {e}"))?;
+    if holder.is_none() {
+        return Err(format!(
+            "Katabatic is not running with the State root {}",
+            state_root.display()
+        ));
+    }
+    let project = project
+        .to_str()
+        .ok_or_else(|| format!("{project:?} is not a Project name"))?;
+    // The bound is the Applied build's own: the running Katabatic answers by it too.
+    let build = state_root
+        .join(state_root::APPLIED)
+        .canonicalize()
+        .map_err(|e| {
+            format!(
+                "nothing is Applied at {}: a build must be Applied first ({e})",
+                state_root.display()
+            )
+        })?;
+    let max_age = description::read(&build.join("description.json"))
+        .map_err(|e| e.to_string())?
+        .host_settings
+        .requests_max_age;
+
+    let now = SystemTime::now();
+    let request = requests::from_cli(
+        &mut Generator::new(),
+        now,
+        requests::Kind::CheckNow,
+        project,
+    )
+    .map_err(|e| format!("cannot make the Request: {e}"))?;
+    requests::write(state_root, &request).map_err(|e| {
+        format!(
+            "cannot write the Request under {}: {e}",
+            state_root.display()
+        )
+    })?;
+
+    let deadline = Instant::now() + max_age;
+    let mut unreadable = None;
+    loop {
+        match requests::answer(state_root, &request.id) {
+            Ok(Some(requests::Answer::Accepted)) => {
+                println!("Accepted: {project} was asked to check for work now.");
+                return Ok(());
+            }
+            Ok(Some(requests::Answer::Refused(reason))) => {
+                return Err(format!("refused: {}", refusal_in_words(project, reason)));
+            }
+            Ok(None) => {}
+            // The database may not be there yet, or be busy: ask again until the bound.
+            Err(e) => unreadable = Some(e),
+        }
+        if Instant::now() >= deadline {
+            let why = unreadable
+                .map(|e| format!(" (the Events database could not be read: {e})"))
+                .unwrap_or_default();
+            return Err(format!(
+                "no answer from Katabatic within {} seconds{why}",
+                max_age.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn refusal_in_words(project: &str, reason: requests::Refusal) -> String {
+    match reason {
+        requests::Refusal::NoSuchProject => format!("there is no Project named {project}"),
+        requests::Refusal::Disabled => format!("{project} is disabled"),
+        requests::Refusal::Asleep => format!("{project} is outside its Awake window"),
+        requests::Refusal::RateLimited => format!("{project}'s probe is rate limited"),
     }
 }
