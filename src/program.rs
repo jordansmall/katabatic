@@ -22,6 +22,7 @@ use crate::child_record::{self, Leftover};
 use crate::demand::{BlockerState, Cause, Held, Probe, Prober, Reading};
 use crate::description::Description;
 use crate::events::{self, Writer, rfc3339};
+use crate::identity;
 use crate::launch::{Host, Project};
 use crate::lock;
 use crate::old_roots;
@@ -113,6 +114,8 @@ struct Edge {
     /// Whether the last write to the Events database, to the Events file, and to stdout failed:
     /// a target that keeps failing is reported once, not once per event.
     unwritable: (bool, bool, bool),
+    /// Mints each Child's identity before it is spawned, apart from the Events database.
+    child_ids: identity::Generator,
     prober: Prober,
     abort_wait: Duration,
     base_interval: Duration,
@@ -236,6 +239,9 @@ struct Edge {
 /// A Child the edge still holds.
 struct Live {
     child: ChildId,
+    /// Minted before the Child starts; `None` for a Child taken up from a Handoff, until that
+    /// path reads it from the record.
+    child_id: Option<String>,
     stop: Stop,
     kind: Kind,
     /// The issue it claimed, which a later Box event does not repeat.
@@ -407,6 +413,7 @@ pub fn run(
         revision: description.revision.clone(),
         writer,
         unwritable: (false, false, false),
+        child_ids: identity::Generator::new(),
         prober: Prober::new(),
         abort_wait: settings.child_abort_wait,
         base_interval: settings.probe_base_interval,
@@ -1522,6 +1529,7 @@ impl Edge {
                 (record.project.clone(), record.slot),
                 Live {
                     child,
+                    child_id: None,
                     stop,
                     kind,
                     issue: record.issue.clone(),
@@ -1698,11 +1706,12 @@ impl Edge {
                 );
             }
         }
-        let child = live.child.0;
+        let (child, child_id) = (live.child.0, live.child_id.clone());
         self.emit(&events::Event::ChildClaimed {
             project: project.to_string(),
             slot,
             child,
+            child_id,
             issue: issue.to_string(),
             record_id,
         });
@@ -1723,11 +1732,12 @@ impl Edge {
         let Some(issue) = live.issue.clone() else {
             return;
         };
-        let child = live.child.0;
+        let (child, child_id) = (live.child.0, live.child_id.clone());
         self.emit(&events::Event::BoxStarted {
             project: project.to_string(),
             slot,
             child,
+            child_id,
             issue,
             phase,
             pass_log: pass_log.map(|p| p.to_string_lossy().into_owned()),
@@ -1738,13 +1748,14 @@ impl Edge {
         if let Some(live) = self.live.get_mut(&(project.to_string(), slot)) {
             live.wait_reset = reset.clone();
         }
-        let Some((child, issue)) = self.claimed_child(project, slot) else {
+        let Some((child, child_id, issue)) = self.claimed_child(project, slot) else {
             return;
         };
         self.emit(&events::Event::WaitingOutALimit {
             project: project.to_string(),
             slot,
             child,
+            child_id,
             issue,
             reset,
         });
@@ -1755,22 +1766,23 @@ impl Edge {
             .live
             .get_mut(&(project.to_string(), slot))
             .and_then(|live| live.wait_reset.take());
-        let Some((child, issue)) = self.claimed_child(project, slot) else {
+        let Some((child, child_id, issue)) = self.claimed_child(project, slot) else {
             return;
         };
         self.emit(&events::Event::WaitingOutALimitEnded {
             project: project.to_string(),
             slot,
             child,
+            child_id,
             issue,
             reset,
         });
     }
 
-    /// The id and issue of the live Child in `slot`; one that has claimed nothing has no issue.
-    fn claimed_child(&self, project: &str, slot: u32) -> Option<(u64, String)> {
+    /// The number, identity and issue of the live Child in `slot`; one that has claimed nothing has no issue.
+    fn claimed_child(&self, project: &str, slot: u32) -> Option<(u64, Option<String>, String)> {
         let live = self.live.get(&(project.to_string(), slot))?;
-        Some((live.child.0, live.issue.clone()?))
+        Some((live.child.0, live.child_id.clone(), live.issue.clone()?))
     }
 
     /// What a Child reported that changes neither its claim nor its outcome.
@@ -1783,11 +1795,12 @@ impl Edge {
                 let Some(live) = self.live.get(&(project.to_string(), slot)) else {
                     return;
                 };
-                let child = live.child.0;
+                let (child, child_id) = (live.child.0, live.child_id.clone());
                 self.emit(&events::Event::ReportLineUndecodable {
                     project: project.to_string(),
                     slot,
                     child,
+                    child_id,
                     line,
                 });
             }
@@ -1816,7 +1829,7 @@ impl Edge {
         let Some(live) = self.live.get(&(end.project.clone(), end.slot)) else {
             return;
         };
-        let event = end_event(live.child.0, end);
+        let event = end_event(live.child.0, live.child_id.clone(), end);
         self.emit(&event);
     }
 
@@ -1977,10 +1990,10 @@ impl Edge {
                 missing,
                 files,
             } => {
-                let Some((child, kind)) = self
+                let Some((child, child_id, kind)) = self
                     .live
                     .get(&(project.clone(), slot))
-                    .map(|live| (live.child, live.kind))
+                    .map(|live| (live.child, live.child_id.clone(), live.kind))
                 else {
                     return Vec::new();
                 };
@@ -1990,6 +2003,7 @@ impl Edge {
                     project,
                     slot,
                     child: child.0,
+                    child_id,
                     kind: kind_name(&kind).into(),
                     why: "held".into(),
                     error: None,
@@ -2152,6 +2166,14 @@ impl Edge {
             let _ = self.inputs.send(Input::StartFailed(child));
             return;
         };
+        let child_id = match self.child_ids.next(SystemTime::now()) {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!("katabatic: cannot start a Child of {project}: {e}");
+                let _ = self.inputs.send(Input::StartFailed(child));
+                return;
+            }
+        };
         let started = child::start(
             &self.host,
             launch_project,
@@ -2167,7 +2189,8 @@ impl Edge {
         match started {
             Ok(stop) => {
                 let started = SystemTime::now();
-                let record = self.child_record(&stop, child, project, kind, slot, started);
+                let record =
+                    self.child_record(&stop, (child, &child_id), project, kind, slot, started);
                 if let Some(record) = &record {
                     self.recorded.insert(
                         child_record::path(&self.state_root, record),
@@ -2176,6 +2199,7 @@ impl Edge {
                 }
                 let live = Live {
                     child,
+                    child_id: Some(child_id),
                     stop,
                     kind,
                     issue: None,
@@ -2193,6 +2217,7 @@ impl Edge {
                     project: project.to_string(),
                     slot,
                     child: child.0,
+                    child_id: Some(child_id),
                     kind: kind_name(&kind).into(),
                     why: "launch-failed".into(),
                     error: Some(launcher_text(&e.to_string())),
@@ -2209,7 +2234,7 @@ impl Edge {
     fn child_record(
         &self,
         stop: &Stop,
-        child: ChildId,
+        (child, child_id): (ChildId, &str),
         project: &str,
         kind: Kind,
         slot: u32,
@@ -2219,6 +2244,7 @@ impl Edge {
         let build = self.builds.get(project)?;
         let record = child_record::Record {
             id: child.0,
+            child_id: Some(child_id.to_string()),
             project: project.to_string(),
             kind: kind_name(&kind).into(),
             slot,
@@ -2696,11 +2722,11 @@ impl Edge {
                 let Ok(slot) = u32::try_from(*slot) else {
                     return;
                 };
-                let Some(child_log) = self
-                    .live
-                    .get(&(project.clone(), slot))
-                    .and_then(|live| live.stop.child_log())
-                    .map(|path| path.to_string_lossy().into_owned())
+                let Some((child_log, child_id)) =
+                    self.live.get(&(project.clone(), slot)).and_then(|live| {
+                        let log = live.stop.child_log()?.to_string_lossy().into_owned();
+                        Some((log, live.child_id.clone()))
+                    })
                 else {
                     return;
                 };
@@ -2711,6 +2737,7 @@ impl Edge {
                     project: project.clone(),
                     slot,
                     child: child.0,
+                    child_id,
                     kind: kind_name(k).into(),
                     child_log,
                     pin: build.pin.clone(),
@@ -2720,7 +2747,7 @@ impl Edge {
                 self.emit(&event);
             }
             Record::TurnExpired { child } => {
-                let Some(((project, slot), _)) =
+                let Some(((project, slot), live)) =
                     self.live.iter().find(|(_, live)| live.child == *child)
                 else {
                     return;
@@ -2729,6 +2756,7 @@ impl Edge {
                     project: project.clone(),
                     slot: *slot,
                     child: child.0,
+                    child_id: live.child_id.clone(),
                 };
                 self.emit(&event);
             }
@@ -2780,10 +2808,11 @@ impl Edge {
 }
 
 fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Event {
-    let (project, slot, child, child_log, issue) = (
+    let (project, slot, child, child_id, child_log, issue) = (
         record.project.clone(),
         record.slot,
         record.id,
+        None,
         record.log.to_string_lossy().into_owned(),
         record.issue.clone(),
     );
@@ -2792,6 +2821,7 @@ fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Even
             project,
             slot,
             child,
+            child_id,
             child_log,
             issue,
         },
@@ -2799,6 +2829,7 @@ fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Even
             project,
             slot,
             child,
+            child_id,
             child_log,
             issue,
         },
@@ -2806,6 +2837,7 @@ fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Even
             project,
             slot,
             child,
+            child_id,
             child_log,
             issue,
         },
@@ -3102,7 +3134,7 @@ fn credentials_cause(
     }
 }
 
-fn end_event(child: u64, end: &child::End) -> events::Event {
+fn end_event(child: u64, child_id: Option<String>, end: &child::End) -> events::Event {
     let (exit, code, signal, reason, time_limit_seconds) = match end.exit {
         child::Exit::Exited { code, signal } => (
             "exited",
@@ -3120,6 +3152,7 @@ fn end_event(child: u64, end: &child::End) -> events::Event {
         project: end.project.clone(),
         slot: end.slot,
         child,
+        child_id,
         issue: end.issue.clone(),
         exit: exit.into(),
         code,
@@ -3872,7 +3905,7 @@ mod tests {
     }
 
     fn ended_as_json(end: &child::End) -> String {
-        serde_json::to_string(&end_event(7, end)).unwrap()
+        serde_json::to_string(&end_event(7, None, end)).unwrap()
     }
 
     #[test]
@@ -3955,6 +3988,7 @@ mod tests {
     ) -> (PathBuf, child_record::Record) {
         let record = child_record::Record {
             id,
+            child_id: None,
             project: project.into(),
             kind: kind.into(),
             slot,

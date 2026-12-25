@@ -105,7 +105,7 @@ pub fn insert(db: &Connection, id: &str, line: &str) -> rusqlite::Result<()> {
     };
     db.execute(
         "INSERT INTO events (id, at, kind, project, slot, child_id, child, event)
-         VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(id) DO NOTHING",
         params![
             id,
@@ -114,6 +114,7 @@ pub fn insert(db: &Connection, id: &str, line: &str) -> rusqlite::Result<()> {
             text("event"),
             text("project"),
             number("slot"),
+            text("childId"),
             number("child"),
             line,
         ],

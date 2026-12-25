@@ -2916,6 +2916,95 @@ fn a_further_box_the_child_reports_is_a_second_box_started() {
     assert_eq!(boxes[1]["child"], boxes[0]["child"], "{boxes:?}");
 }
 
+impl Run {
+    /// The `event` and `child` columns of the `events_v1` rows whose `child_id` is `child_id`.
+    fn events_of_child_id(&self, child_id: &str) -> Vec<(String, i64)> {
+        let db = rusqlite::Connection::open_with_flags(
+            self.state_root.join("katabatic.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        let mut statement = db
+            .prepare("SELECT event, child FROM events_v1 WHERE child_id = ?1 ORDER BY event, id")
+            .unwrap();
+        statement
+            .query_map([child_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+}
+
+#[test]
+fn every_event_about_one_child_carries_its_own_child_id_and_two_children_differ() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let run = Build {
+        pool: 2,
+        work_demand: 2,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{claim}\n{settled}\n") })),
+        ..Build::default()
+    }
+    .start("child-id");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while run.events_named("child-ended").len() < 2 {
+        assert!(Instant::now() < deadline, "{:?}", run.event_lines());
+        thread::sleep(Duration::from_millis(20));
+    }
+    let events = run.events();
+    let started = run.events_named("child-started");
+    assert!(started.len() >= 2, "{started:?}");
+    let ids: Vec<&str> = started
+        .iter()
+        .map(|e| e["childId"].as_str().unwrap_or_else(|| panic!("{e:?}")))
+        .collect();
+    assert_ne!(ids[0], ids[1], "{started:?}");
+    for id in &ids {
+        assert_eq!(id.len(), 36, "{id}");
+        assert_eq!(id.as_bytes()[14], b'7', "{id}");
+    }
+
+    for first in &started[..2] {
+        let (number, id) = (&first["child"], first["childId"].as_str().unwrap());
+        let mine: Vec<&Value> = events.iter().filter(|e| e["child"] == *number).collect();
+        assert!(mine.len() >= 3, "{mine:?}");
+        for event in &mine {
+            assert_eq!(event["childId"], id, "{event:?}");
+        }
+        let mut ids_in_file: Vec<&str> = mine.iter().map(|e| e["id"].as_str().unwrap()).collect();
+        ids_in_file.sort();
+        let mut from_view: Vec<Value> = run
+            .events_of_child_id(id)
+            .into_iter()
+            .map(|(event, child)| {
+                assert_eq!(Some(child), number.as_i64());
+                serde_json::from_str(&event).unwrap()
+            })
+            .collect();
+        from_view.sort_by_key(|e| e["id"].as_str().unwrap().to_string());
+        let ids_in_view: Vec<&str> = from_view
+            .iter()
+            .map(|e| e["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids_in_view, ids_in_file, "{id}");
+    }
+}
+
+#[test]
+fn the_childs_record_holds_the_child_id_its_events_carry() {
+    let (run, _) = leave_a_child_behind("record-child-id", Signals::ExitOn(2), 5);
+
+    let started = &run.events_named("child-started")[0];
+    let records: Vec<Value> = fs::read_dir(run.state_root.join("children"))
+        .unwrap()
+        .map(|entry| serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap())
+        .collect();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["child_id"], started["childId"], "{records:?}");
+    assert!(started["childId"].is_string(), "{started:?}");
+}
+
 #[test]
 fn a_stdout_that_cannot_be_written_is_named_once_and_the_events_file_is_still_written() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;

@@ -610,6 +610,7 @@ fn a_child_released_while_waiting_reports_the_waits_end_after_its_crossing_is_wr
     let released = stop.release().expect("a running Child can be released");
     let record = child_record::Record {
         id: 1,
+        child_id: None,
         project: fx.project.name.clone(),
         kind: "work".to_string(),
         slot: 1,

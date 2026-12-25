@@ -59,6 +59,7 @@ fn child_gone() -> Event {
         project: "alpha".into(),
         slot: 2,
         child: 41,
+        child_id: None,
         child_log: "/log".into(),
         issue: None,
     }

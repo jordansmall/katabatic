@@ -127,6 +127,7 @@ fn the_log_of_a_running_child_is_kept_however_old() {
         &root,
         &Record {
             id: 1,
+            child_id: None,
             project: "alpha".into(),
             kind: "work".into(),
             slot: 0,
