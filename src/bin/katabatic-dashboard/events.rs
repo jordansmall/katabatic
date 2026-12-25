@@ -298,6 +298,8 @@ fn pass_logs(event: &Fields) -> Vec<&str> {
 /// What the events of one Child say about it.
 #[derive(Default)]
 pub(crate) struct Child {
+    /// The identity the Events database keys it by; only the read model sets it.
+    pub(crate) id: Option<String>,
     pub(crate) project: String,
     pub(crate) child: String,
     /// The `at` of its `child-started`.
@@ -529,18 +531,6 @@ pub(crate) fn is_web_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
-/// The Child that started at `started`, with every segment compared as received.
-pub(crate) fn find<'a>(
-    children: &'a [Child],
-    project: &str,
-    child: &str,
-    started: &str,
-) -> Option<&'a Child> {
-    children
-        .iter()
-        .find(|c| c.project == project && c.child == child && c.started.as_deref() == Some(started))
-}
-
 /// Whether a log an event names is still on disk.
 pub(crate) enum LogState {
     Present,
@@ -569,18 +559,16 @@ pub(crate) fn log_state(
     }
 }
 
-/// The drill-in for one Child, or `None` when no such Child started then.
+/// The drill-in for one Child, from its row.
 pub fn render_child(
-    state_root: &Path,
-    project: &str,
-    child: &str,
-    started: &str,
+    facts: &Child,
     removal_days: Option<u64>,
     query: &Query,
     now: SystemTime,
-) -> Option<String> {
-    let all = children(state_root);
-    let facts = find(&all, project, child, started)?;
+) -> String {
+    let (project, child) = (&facts.project, &facts.child);
+    // The read model returns only Children that started, so this is always the start.
+    let started = facts.started.as_deref().unwrap_or_default();
     let offset = Offset::from_query(query);
     let outcome = if facts.ended {
         format!(
@@ -633,10 +621,10 @@ pub fn render_child(
         facts,
         query,
         removal_days,
-        &format!("/child/{project}/{child}/{started}"),
+        &format!("/child/{}", facts.id.as_deref().unwrap_or_default()),
         false,
     );
-    Some(format!(
+    format!(
         "<h1>Child {} of {}, started {}</h1>\n<section aria-label=\"Child\" data-colour=\"{slot}\">\n\
          <dl>\n<dt>Project</dt><dd><span data-colour=\"{slot}\"></span>{}</dd>\n\
          <dt>Kind</dt><dd>{}</dd>\n<dt>Issue</dt><dd>{}</dd>\n<dt>Slot</dt><dd>{}</dd>\n\
@@ -655,7 +643,7 @@ pub fn render_child(
         shown(&facts.why),
         instant(&facts.started),
         instant(&facts.ended_at),
-    ))
+    )
 }
 
 /// A string as itself, anything else as compact JSON.

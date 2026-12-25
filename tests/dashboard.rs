@@ -50,13 +50,34 @@ fn seed_events<T: AsRef<str>>(root: &Path, events: &[(T, Event)]) {
     );
 }
 
+/// A Child's identity as the writer keys it, derived from its number: Children of one test that
+/// share a number are told apart with `with_child_id`.
+fn child_id_of(child: u64) -> String {
+    format!("01945f2c-0000-7000-8000-{child:012x}")
+}
+
+/// `event`, one of a Child's, as that of the Child `id`.
+fn with_child_id(mut event: Event, id: &str) -> Event {
+    let (Event::ChildStarted { child_id, .. }
+    | Event::ChildEnded { child_id, .. }
+    | Event::ChildNotStarted { child_id, .. }
+    | Event::BoxStarted { child_id, .. }
+    | Event::LeftoverChildEnded { child_id, .. }
+    | Event::LeftoverChildGone { child_id, .. }) = &mut event
+    else {
+        unreachable!("not an event of a Child")
+    };
+    *child_id = Some(id.into());
+    event
+}
+
 /// A `child-started` event; the build identity is fixed because no test here reads it.
 fn child_started(project: &str, slot: u32, child: u64, kind: &str) -> Event {
     Event::ChildStarted {
         project: project.into(),
         slot,
         child,
-        child_id: None,
+        child_id: Some(child_id_of(child)),
         kind: kind.into(),
         child_log: format!("/var/lib/katabatic/projects/{project}/logs/child-{child}.log"),
         pin: "0123456789abcdef".into(),
@@ -93,7 +114,7 @@ fn child_ended_event(
         project: project.into(),
         slot: 1,
         child,
-        child_id: None,
+        child_id: Some(child_id_of(child)),
         issue: None,
         exit: "exited".into(),
         code: Some(0),
@@ -118,7 +139,7 @@ fn box_started_event(project: &str, child: u64, pass_log: &str) -> Event {
         project: project.into(),
         slot: 1,
         child,
-        child_id: None,
+        child_id: Some(child_id_of(child)),
         issue: "9".into(),
         phase: None,
         pass_log: Some(pass_log.into()),
@@ -130,7 +151,7 @@ fn child_not_started_event(project: &str, child: u64) -> Event {
         project: project.into(),
         slot: 1,
         child,
-        child_id: None,
+        child_id: Some(child_id_of(child)),
         kind: "work".into(),
         why: "held".into(),
         error: None,
@@ -240,7 +261,7 @@ fn the_list_pages_carry_the_refresh_script_and_others_do_not() {
 fn the_drill_in_carries_the_ledgers_refresh_script() {
     let (root, _, _, _) = root_with_logs();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/child/demo/1/2026-01-02T03:00:00Z");
+    let response = dashboard.get(&format!("/child/{}", child_id_of(1)));
     assert!(response.contains("<script type=\"module\">"), "{response}");
     assert!(response.contains("<pre data-log=\""), "{response}");
 }
@@ -525,7 +546,7 @@ fn serving_writes_nothing_under_the_state_root() {
         "/projects",
         "/events",
         "/nowhere",
-        "/child/demo/7/2026-01-02T03:04:05Z",
+        "/child/01945f2c-0000-7000-8000-000000000007",
         "/projects?look=nord&theme=dark&tz=60",
         "/events?look=solarized&theme=light",
         "/nowhere?look=dracula",
@@ -2643,7 +2664,7 @@ fn fixture_history_page(path: &str) -> String {
 
 #[test]
 fn a_childs_drill_in_shows_its_outcome_issue_pull_request_and_logs() {
-    let response = fixture_history_page("/child/demo/7/2026-01-02T03:04:05Z");
+    let response = fixture_history_page("/child/01945f2c-0000-7000-8000-000000000007");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let body = body_of(&response);
     assert!(body.contains("complete"), "{body}");
@@ -2679,7 +2700,7 @@ fn a_childs_drill_in_reads_like_an_open_ledger_card() {
         ("2026-01-02T03:04:05Z", child_started("demo", 1, 7, "work")),
         ("2026-01-02T03:04:11Z", ended),
     ];
-    let response = seeded_page(&events, "/child/demo/7/2026-01-02T03:04:05Z?tz=60");
+    let response = seeded_page(&events, &format!("/child/{}?tz=60", child_id_of(7)));
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let body = body_of(&response);
     for fact in [
@@ -2703,7 +2724,7 @@ fn a_childs_drill_in_reads_like_an_open_ledger_card() {
 #[test]
 fn a_running_childs_drill_in_says_so_and_shows_how_long_it_has_run() {
     let events = [("2026-01-02T03:04:05Z", child_started("demo", 1, 3, "work"))];
-    let response = seeded_page(&events, "/child/demo/3/2026-01-02T03:04:05Z?tz=-90");
+    let response = seeded_page(&events, &format!("/child/{}?tz=-90", child_id_of(3)));
     let body = body_of(&response);
     for fact in [
         "<dt>Outcome</dt><dd data-outcome>none yet: this Child is still running</dd>",
@@ -2715,26 +2736,35 @@ fn a_running_childs_drill_in_says_so_and_shows_how_long_it_has_run() {
     }
 }
 
-// Events files (removed with them): a string slot and a non-time.
 #[test]
 fn everything_a_drill_in_takes_from_the_events_is_escaped() {
-    let lines = concat!(
-        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","slot":"<s>","child":1,"kind":"<k>"}"#,
-        "\n",
-        r#"{"schema":1,"at":"<e>","event":"child-ended","project":"demo","child":1,"issue":"<i>","outcome":"<o>","note":"<n>","why":"<w>","prUrl":"<pr>","childLog":"<c>","passLogs":["<l>"]}"#,
-        "\n",
-    );
-    let response = drill_in_page(lines, "/child/demo/1/2026-01-02T03:00:00Z");
+    let mut ended = child_ended_event("demo", 1, "<c>", Some("<o>"), &[]);
+    let Event::ChildEnded {
+        issue,
+        note,
+        why,
+        pr_url,
+        ..
+    } = &mut ended
+    else {
+        unreachable!("not a ChildEnded event")
+    };
+    *issue = Some("<i>".into());
+    *note = Some("<n>".into());
+    *why = Some("<w>".into());
+    *pr_url = Some("<pr>".into());
+    let events = [
+        ("2026-01-02T03:00:00Z", child_started("demo", 1, 1, "<k>")),
+        ("2026-01-02T03:00:05Z", box_started_event("demo", 1, "<l>")),
+        ("2026-01-02T03:01:00Z", ended),
+    ];
+    let response = seeded_page(&events, &format!("/child/{}", child_id_of(1)));
     let body = body_of(&response);
-    for raw in [
-        "<s>", "<k>", "<e>", "<i>", "<o>", "<n>", "<w>", "<pr>", "<c>", "<l>",
-    ] {
+    for raw in ["<k>", "<i>", "<o>", "<n>", "<w>", "<pr>", "<c>", "<l>"] {
         assert!(!body.contains(raw), "{raw}: {body}");
     }
     for escaped in [
-        "&lt;s&gt;",
         "&lt;k&gt;",
-        "&lt;e&gt;",
         "&lt;i&gt;",
         "&lt;o&gt;",
         "&lt;n&gt;",
@@ -2746,27 +2776,37 @@ fn everything_a_drill_in_takes_from_the_events_is_escaped() {
 }
 
 #[test]
-fn an_unknown_child_key_is_not_found() {
+fn a_malformed_or_unknown_child_identity_is_not_found() {
     for path in [
-        "/child/demo/7/2026-01-02T03:04:06Z",
-        "/child/demo/8/2026-01-02T03:04:05Z",
-        "/child/other/7/2026-01-02T03:04:05Z",
-        "/child/demo/7",
-        "/child/demo/7/2026-01-02T03:04:05Z/more",
+        "/child/01945f2c-0000-7000-8000-000000000099",
+        "/child/demo",
+        "/child/demo/7/2026-01-02T03:04:05Z",
+        "/child/01945f2c-0000-7000-8000-000000000007/more",
+        "/child/01945f2c-0000-7000-8000-000000000007%20",
+        "/child/%30",
+        "/child/",
+        // Its row is `not-started`: that Child never started, so it has no drill-in.
+        "/child/01945f2c-0000-7000-8000-000000000008",
     ] {
         let response = fixture_history_page(path);
         assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
     }
 }
 
-// Events files (removed with them): a child-started with no time.
 #[test]
-fn a_child_started_without_an_at_has_no_drill_in() {
-    let lines = concat!(
-        r#"{"schema":1,"event":"child-started","project":"demo","slot":1,"child":1,"childLog":"/logs/child-1.log"}"#,
-        "\n",
-    );
-    let response = drill_in_page(lines, "/child/demo/1/");
+fn a_child_with_no_start_has_no_drill_in() {
+    let events = [(
+        "2026-01-02T03:04:05Z",
+        Event::ChildClaimed {
+            project: "demo".into(),
+            slot: 1,
+            child: 1,
+            child_id: Some(child_id_of(1)),
+            issue: "12".into(),
+            record_id: None,
+        },
+    )];
+    let response = seeded_page(&events, &format!("/child/{}", child_id_of(1)));
     assert!(response.starts_with("HTTP/1.1 404"), "{response}");
 }
 
@@ -2782,7 +2822,7 @@ fn a_running_child_has_no_outcome_yet_and_shows_its_pass_log() {
             box_started_event("demo", 3, "/logs/pass-1.log"),
         ),
     ];
-    let response = seeded_page(&events, "/child/demo/3/2026-01-02T03:04:05Z");
+    let response = seeded_page(&events, &format!("/child/{}", child_id_of(3)));
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let body = body_of(&response);
     assert!(body.contains("still running"), "{body}");
@@ -2791,11 +2831,16 @@ fn a_running_child_has_no_outcome_yet_and_shows_its_pass_log() {
 }
 
 #[test]
-fn a_drill_in_stops_where_the_same_child_id_starts_again() {
+fn a_drill_in_stops_where_the_same_child_number_starts_again() {
+    let (old_id, new_id) = (child_id_of(0), "01945f2c-0000-7000-8000-0000000000a0");
     let events = [
         (
             "2026-01-02T03:00:00Z",
             child_started_with_log("demo", 0, "/logs/old.log"),
+        ),
+        (
+            "2026-01-02T03:00:30Z",
+            box_started_event("demo", 0, "/logs/old-pass.log"),
         ),
         (
             "2026-01-02T03:01:00Z",
@@ -2809,19 +2854,23 @@ fn a_drill_in_stops_where_the_same_child_id_starts_again() {
         ),
         (
             "2026-01-02T04:00:00Z",
-            child_started_with_log("demo", 0, "/logs/new.log"),
+            with_child_id(child_started_with_log("demo", 0, "/logs/new.log"), new_id),
         ),
     ];
-    let old = seeded_page(&events, "/child/demo/0/2026-01-02T03:00:00Z");
+    let root = scratch("drill-in");
+    seed_events(&root, &events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let old = dashboard.get(&format!("/child/{old_id}"));
     assert!(body_of(&old).contains(">Pass log 1</a>"), "{old}");
-    let new = seeded_page(&events, "/child/demo/0/2026-01-02T04:00:00Z");
+    let new = dashboard.get(&format!("/child/{new_id}"));
     assert!(body_of(&new).contains("still running"), "{new}");
     assert!(body_of(&new).contains(">Child log</a>"), "{new}");
     assert!(!body_of(&new).contains("Pass log 1"), "{new}");
 }
 
 #[test]
-fn a_leftover_child_ended_ends_the_child_even_after_the_id_starts_again() {
+fn a_leftover_child_ended_ends_the_child_even_after_the_number_starts_again() {
+    let second_id = "01945f2c-0000-7000-8000-0000000000a3";
     let events = [
         (
             "2026-01-02T03:00:00Z",
@@ -2829,7 +2878,7 @@ fn a_leftover_child_ended_ends_the_child_even_after_the_id_starts_again() {
         ),
         (
             "2026-01-02T04:00:00Z",
-            child_started_with_log("demo", 3, "/logs/b.log"),
+            with_child_id(child_started_with_log("demo", 3, "/logs/b.log"), second_id),
         ),
         (
             "2026-01-02T04:00:30Z",
@@ -2837,18 +2886,21 @@ fn a_leftover_child_ended_ends_the_child_even_after_the_id_starts_again() {
                 project: "demo".into(),
                 slot: 1,
                 child: 3,
-                child_id: None,
+                child_id: Some(child_id_of(3)),
                 child_log: "/logs/a.log".into(),
                 issue: Some("12".into()),
             },
         ),
     ];
-    let first = seeded_page(&events, "/child/demo/3/2026-01-02T03:00:00Z");
+    let root = scratch("drill-in");
+    seed_events(&root, &events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let first = dashboard.get(&format!("/child/{}", child_id_of(3)));
     let first = body_of(&first);
     assert!(!first.contains("still running"), "{first}");
     assert!(first.contains("none recorded"), "{first}");
     assert!(first.contains("<dt>Issue</dt><dd>12</dd>"), "{first}");
-    let second = seeded_page(&events, "/child/demo/3/2026-01-02T04:00:00Z");
+    let second = dashboard.get(&format!("/child/{second_id}"));
     let second = body_of(&second);
     assert!(second.contains("still running"), "{second}");
     assert!(!second.contains("<dd>12</dd>"), "{second}");
@@ -2868,7 +2920,7 @@ fn a_pull_request_that_is_not_http_is_not_a_link() {
         ),
         ("2026-01-02T03:01:00Z", ended),
     ];
-    let response = seeded_page(&events, "/child/demo/1/2026-01-02T03:00:00Z");
+    let response = seeded_page(&events, &format!("/child/{}", child_id_of(1)));
     let body = body_of(&response);
     assert!(!body.contains("href=\"javascript"), "{body}");
     assert!(
@@ -3506,7 +3558,7 @@ fn a_named_path_is_served_by_its_encoded_form() {
     let encoded = format!("/log{}/odd%20dir/a%26b%25c.log", root.display());
     let response = dashboard.get(&encoded);
     assert_eq!(body_of(&response), "odd name\n", "{response}");
-    let page = dashboard.get("/child/demo/1/2026-01-02T03:00:00Z");
+    let page = dashboard.get(&format!("/child/{}", child_id_of(1)));
     assert!(
         body_of(&page).contains(&format!("<pre data-log=\"{encoded}\">")),
         "{page}"
@@ -3528,7 +3580,7 @@ fn absent_logs_page(at: &str, status: Option<&str>, tab: usize) -> String {
         fs::write(root.join("status.json"), status).unwrap();
     }
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(&format!("/child/demo/1/{at}?tab={tab}"));
+    let response = dashboard.get(&format!("/child/{}?tab={tab}", child_id_of(1)));
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
 }
@@ -3649,7 +3701,7 @@ fn an_absent_log_is_pruned_only_once_the_event_is_older_than_the_removal_days() 
 }
 
 #[test]
-fn an_asked_to_stop_event_of_a_restarted_id_keeps_the_log_missing_and_the_child_running() {
+fn an_asked_to_stop_event_of_a_restarted_number_keeps_the_log_missing_not_pruned() {
     let root = scratch("asked-to-stop-restarted");
     seed_events(
         &root,
@@ -3660,7 +3712,10 @@ fn an_asked_to_stop_event_of_a_restarted_id_keeps_the_log_missing_and_the_child_
             ),
             (
                 "2000-01-02T00:00:00Z",
-                child_started_with_log("demo", 1, "/gone/other.log"),
+                with_child_id(
+                    child_started_with_log("demo", 1, "/gone/other.log"),
+                    "01945f2c-0000-7000-8000-0000000000a1",
+                ),
             ),
             (
                 "2999-01-01T00:00:00Z",
@@ -3668,7 +3723,7 @@ fn an_asked_to_stop_event_of_a_restarted_id_keeps_the_log_missing_and_the_child_
                     project: "demo".into(),
                     slot: 0,
                     child: 1,
-                    child_id: None,
+                    child_id: Some(child_id_of(1)),
                     child_log: "/gone/child.log".into(),
                     issue: None,
                 },
@@ -3681,7 +3736,7 @@ fn an_asked_to_stop_event_of_a_restarted_id_keeps_the_log_missing_and_the_child_
     )
     .unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/child/demo/1/2000-01-01T00:00:00Z");
+    let response = dashboard.get(&format!("/child/{}", child_id_of(1)));
     let body = body_of(&response);
     assert!(
         body.contains("<p><span class=\"missing\">missing</span></p>"),
@@ -3689,6 +3744,86 @@ fn an_asked_to_stop_event_of_a_restarted_id_keeps_the_log_missing_and_the_child_
     );
     assert!(
         body.contains("none yet: this Child is still running"),
+        "{body}"
+    );
+}
+
+#[test]
+fn an_asked_to_stop_freshens_the_log_time_of_a_child_started_long_ago() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let root = scratch("asked-to-stop-recently");
+    seed_events(
+        &root,
+        &[
+            (
+                "2000-01-01T00:00:00Z".to_string(),
+                child_started_with_log("demo", 1, "/gone/child.log"),
+            ),
+            (
+                rfc3339_utc(now - 60),
+                Event::LeftoverChildAskedToStop {
+                    project: "demo".into(),
+                    slot: 0,
+                    child: 1,
+                    child_id: Some(child_id_of(1)),
+                    child_log: "/gone/child.log".into(),
+                    issue: None,
+                },
+            ),
+        ],
+    );
+    fs::write(
+        root.join("status.json"),
+        status_with_removal(r#"{"days":1}"#),
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/child/{}", child_id_of(1)));
+    let body = body_of(&response);
+    assert!(
+        body.contains("<p><span class=\"missing\">missing</span></p>"),
+        "{body}"
+    );
+    assert!(!body.contains("pruned"), "{body}");
+}
+
+#[test]
+fn a_leftover_closed_child_whose_events_are_removed_keeps_the_row_it_has() {
+    let root = scratch("leftover-events-removed");
+    seed_events(
+        &root,
+        &[
+            (
+                "2026-01-02T03:00:00Z",
+                child_started_with_log("demo", 6, "/logs/a.log"),
+            ),
+            (
+                "2026-01-02T03:10:00Z",
+                Event::LeftoverChildGone {
+                    project: "demo".into(),
+                    slot: 1,
+                    child: 6,
+                    child_id: Some(child_id_of(6)),
+                    child_log: "/logs/a.log".into(),
+                    issue: None,
+                },
+            ),
+        ],
+    );
+    // Old events are removed per table, so the closed row can outlive its leftover event.
+    let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+    db.execute("DELETE FROM events WHERE kind = 'leftover-child-gone'", [])
+        .unwrap();
+    drop(db);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/child/{}", child_id_of(6)));
+    let body = body_of(&response);
+    assert!(!body.contains("still running"), "{body}");
+    assert!(
+        body.contains("<time datetime=\"2026-01-02T03:10:00Z\">"),
         "{body}"
     );
 }
@@ -3824,34 +3959,76 @@ fn a_leftover_child_gone_inside_the_range_ends_the_child() {
                 project: "demo".into(),
                 slot: 1,
                 child: 4,
-                child_id: None,
+                child_id: Some(child_id_of(4)),
                 child_log: "/logs/a.log".into(),
                 issue: None,
             },
         ),
     ];
-    let response = seeded_page(&events, "/child/demo/4/2026-01-02T03:00:00Z");
+    let response = seeded_page(&events, &format!("/child/{}", child_id_of(4)));
     let body = body_of(&response);
     assert!(!body.contains("still running"), "{body}");
     assert!(body.contains("none recorded"), "{body}");
 }
 
-// Events files (removed with them): a leftover-child-gone with no child log.
 #[test]
-fn leftover_events_of_another_child_log_and_unstarted_children_do_not_end_the_child() {
-    let lines = concat!(
-        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":5,"childLog":"/logs/a.log"}"#,
-        "\n",
-        r#"{"schema":1,"at":"2026-01-02T03:10:00Z","event":"leftover-child-ended","project":"demo","slot":1,"child":5,"childLog":"/logs/other.log"}"#,
-        "\n",
-        r#"{"schema":1,"at":"2026-01-02T03:20:00Z","event":"leftover-child-gone","project":"demo","slot":1,"child":5}"#,
-        "\n",
-        r#"{"schema":1,"at":"2026-01-02T03:25:00Z","event":"leftover-child-asked-to-stop","project":"demo","slot":1,"child":5,"childLog":"/logs/a.log"}"#,
-        "\n",
-        r#"{"schema":1,"at":"2026-01-02T03:30:00Z","event":"child-not-started","project":"demo","slot":1,"child":5}"#,
-        "\n",
-    );
-    let response = drill_in_page(lines, "/child/demo/5/2026-01-02T03:00:00Z");
+fn leftover_events_and_unstarted_children_of_another_identity_do_not_end_the_child() {
+    let other = "01945f2c-0000-7000-8000-0000000000b5";
+    let events = [
+        (
+            "2026-01-02T03:00:00Z",
+            child_started_with_log("demo", 5, "/logs/a.log"),
+        ),
+        (
+            "2026-01-02T03:10:00Z",
+            Event::LeftoverChildEnded {
+                project: "demo".into(),
+                slot: 1,
+                child: 5,
+                child_id: Some(other.into()),
+                child_log: "/logs/other.log".into(),
+                issue: None,
+            },
+        ),
+        (
+            "2026-01-02T03:20:00Z",
+            Event::LeftoverChildGone {
+                project: "demo".into(),
+                slot: 1,
+                child: 5,
+                child_id: Some(other.into()),
+                child_log: "/logs/other.log".into(),
+                issue: None,
+            },
+        ),
+        (
+            "2026-01-02T03:25:00Z",
+            Event::LeftoverChildAskedToStop {
+                project: "demo".into(),
+                slot: 1,
+                child: 5,
+                child_id: Some(other.into()),
+                child_log: "/logs/other.log".into(),
+                issue: None,
+            },
+        ),
+        (
+            "2026-01-02T03:28:00Z",
+            Event::LeftoverChildAskedToStop {
+                project: "demo".into(),
+                slot: 1,
+                child: 5,
+                child_id: Some(child_id_of(5)),
+                child_log: "/logs/a.log".into(),
+                issue: None,
+            },
+        ),
+        (
+            "2026-01-02T03:30:00Z",
+            with_child_id(child_not_started_event("demo", 5), other),
+        ),
+    ];
+    let response = seeded_page(&events, &format!("/child/{}", child_id_of(5)));
     let body = body_of(&response);
     assert!(body.contains("still running"), "{body}");
 }
@@ -4450,7 +4627,7 @@ fn other_pages_with(query: &str) -> Vec<(String, String)> {
     [
         "/projects",
         "/events",
-        "/child/demo/7/2026-01-02T03:04:05Z",
+        "/child/01945f2c-0000-7000-8000-000000000007",
         "/nowhere",
     ]
     .iter()
@@ -7952,7 +8129,7 @@ fn drill_in_with_logs(query: &str) -> String {
         ],
     );
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(&format!("/child/demo/1/2026-01-02T03:00:00Z{query}"));
+    let response = dashboard.get(&format!("/child/{}{query}", child_id_of(1)));
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
 }
@@ -8015,9 +8192,9 @@ fn ledger_page_described_by(description: &Path, target: &str) -> String {
 fn a_drill_ins_logs_are_tabs_with_the_child_log_first_and_tab_selects_one() {
     let body = drill_in_with_logs("?tz=60");
     let tabs = [
-        "<a href=\"/child/demo/1/2026-01-02T03:00:00Z?tz=60&amp;tab=0\" aria-current=\"page\">Child log</a>",
-        "<a href=\"/child/demo/1/2026-01-02T03:00:00Z?tz=60&amp;tab=1\">Pass log 1</a>",
-        "<a href=\"/child/demo/1/2026-01-02T03:00:00Z?tz=60&amp;tab=2\">Pass log 2</a>",
+        "<a href=\"/child/01945f2c-0000-7000-8000-000000000001?tz=60&amp;tab=0\" aria-current=\"page\">Child log</a>",
+        "<a href=\"/child/01945f2c-0000-7000-8000-000000000001?tz=60&amp;tab=1\">Pass log 1</a>",
+        "<a href=\"/child/01945f2c-0000-7000-8000-000000000001?tz=60&amp;tab=2\">Pass log 2</a>",
     ];
     let mut from = 0;
     for tab in tabs {
@@ -8032,7 +8209,7 @@ fn a_drill_ins_logs_are_tabs_with_the_child_log_first_and_tab_selects_one() {
     assert!(body.contains("text of pass-2.log"), "{body}");
     assert!(!body.contains("text of child.log"), "{body}");
     assert!(
-        body.contains("<a href=\"/child/demo/1/2026-01-02T03:00:00Z?tz=60&amp;tab=2\" aria-current=\"page\">Pass log 2</a>"),
+        body.contains("<a href=\"/child/01945f2c-0000-7000-8000-000000000001?tz=60&amp;tab=2\" aria-current=\"page\">Pass log 2</a>"),
         "{body}"
     );
     assert!(!body.contains("class=\"close\""), "{body}");
@@ -8051,7 +8228,7 @@ fn the_drills_in_log_sits_in_the_child_section_the_script_swaps() {
         )],
     );
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let page = dashboard.get("/child/demo/3/2026-01-02T03:04:05Z");
+    let page = dashboard.get(&format!("/child/{}", child_id_of(3)));
     let page = body_of(&page);
     let child = page
         .find("<section aria-label=\"Child\" data-colour=")
@@ -8068,7 +8245,7 @@ fn the_drills_in_log_sits_in_the_child_section_the_script_swaps() {
     // Both sections close after the log, so the Child section holds it.
     assert!(page[log..].matches("</section>").count() >= 2, "{page}");
     assert!(page.contains("data-since="), "{page}");
-    let script = dashboard.get("/child/demo/3/2026-01-02T03:04:05Z");
+    let script = dashboard.get(&format!("/child/{}", child_id_of(3)));
     assert!(
         script.contains("'section[aria-label=\"Child\"]'"),
         "{script}"
