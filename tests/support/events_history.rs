@@ -10,6 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use katabatic::events::{
     BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, Writer,
 };
+use katabatic::requests::{Kind, Origin, Refusal};
 
 pub fn s(text: &str) -> String {
     text.to_string()
@@ -344,6 +345,19 @@ pub fn write_fixture_history(root: &Path) {
             count: 12,
             from: s("2026-01-02T02:00:00Z"),
             to: s("2026-01-02T02:30:00Z"),
+        },
+        Event::RequestAccepted {
+            request: s("01945f2c-0000-7000-8000-00000000000a"),
+            kind: Kind::CheckNow,
+            target: s(project),
+            origin: Origin::Cli { user: s("alice") },
+        },
+        Event::RequestRefused {
+            request: s("01945f2c-0000-7000-8000-00000000000b"),
+            kind: Kind::CheckNow,
+            target: s("gone"),
+            origin: Origin::Cli { user: s("alice") },
+            reason: Refusal::NoSuchProject,
         },
     ];
     let start = UNIX_EPOCH + Duration::from_secs(1_767_323_045);

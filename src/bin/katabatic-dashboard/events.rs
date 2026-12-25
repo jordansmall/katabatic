@@ -605,6 +605,37 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
                 format!("Pull request for {issue} merged late{pull_request}")
             }
         }
+        "request-accepted" | "request-refused" => {
+            let target = or_unknown("target");
+            let request = match field("kind").as_deref() {
+                Some("check-now") => format!("Request to check {target} now"),
+                Some(other) => format!("Request {other} for {target}"),
+                None => format!("Request for {target}"),
+            };
+            let origin = fields.get("origin");
+            let by = |key: &str| origin.and_then(|origin| member(origin, key).into());
+            let by_whom = match (by("via").as_deref(), by("user")) {
+                (Some("cli"), Some(user)) if !user.is_empty() => {
+                    format!("{user} at the command line")
+                }
+                (Some("cli"), _) => "the command line".to_string(),
+                (Some(via), _) if !via.is_empty() => via.to_string(),
+                _ => "an unknown origin".to_string(),
+            };
+            if kind == "request-accepted" {
+                format!("{request} accepted, made by {by_whom}")
+            } else {
+                let why = match field("reason").as_deref() {
+                    Some("no-such-project") => "no such Project".to_string(),
+                    Some("disabled") => "Project is disabled".to_string(),
+                    Some("asleep") => "Project is outside its Awake window".to_string(),
+                    Some("rate-limited") => "Project is rate limited".to_string(),
+                    Some(other) => other.to_string(),
+                    None => "unknown".to_string(),
+                };
+                format!("{request} refused, made by {by_whom}: {why}")
+            }
+        }
         "stopping" => "Katabatic is stopping".to_string(),
         "began-waiting-to-replace-itself" => format!(
             "Katabatic began waiting to be replaced by build {}",
@@ -1100,12 +1131,40 @@ mod tests {
     }
 
     #[test]
+    fn a_request_reads_as_a_sentence_with_who_made_it_and_why_it_was_refused() {
+        let accepted = fields(
+            r#"{"event":"request-accepted","request":"r1","kind":"check-now","target":"demo","origin":{"via":"cli","user":"alice"}}"#,
+        );
+        assert_eq!(
+            sentence(&accepted, None),
+            "Request to check demo now accepted, made by alice at the command line"
+        );
+        for (reason, said) in [
+            ("no-such-project", "no such Project"),
+            ("disabled", "Project is disabled"),
+            ("asleep", "Project is outside its Awake window"),
+            ("rate-limited", "Project is rate limited"),
+            ("from-later", "from-later"),
+        ] {
+            let refused = fields(&format!(
+                r#"{{"event":"request-refused","request":"r1","kind":"check-now","target":"demo","origin":{{"via":"cli","user":"alice"}},"reason":"{reason}"}}"#
+            ));
+            assert_eq!(
+                sentence(&refused, None),
+                format!(
+                    "Request to check demo now refused, made by alice at the command line: {said}"
+                )
+            );
+        }
+    }
+    #[test]
     fn values_in_sentences_are_escaped() {
         let hostile = "<i>\"&'";
         let strings = [
             "child", "issue", "slot", "kind", "why", "error", "phase", "reset", "outcome",
             "reason", "exit", "recover", "note", "cause", "result", "account", "message",
             "applied", "old", "new", "from", "to", "work", "research", "children", "count",
+            "request", "target",
         ];
         for kind in katabatic::events::KINDS
             .iter()
@@ -1118,6 +1177,10 @@ mod tests {
             }
             event.insert("event".into(), kind.into());
             event.insert("prUrl".into(), hostile.into());
+            event.insert(
+                "origin".into(),
+                serde_json::json!({"via": hostile, "user": hostile}),
+            );
             event.insert("need".into(), serde_json::json!([[hostile]]));
             event.insert(
                 "issues".into(),

@@ -24,6 +24,21 @@ pub enum Kind {
     CheckNow,
 }
 
+/// Why a Request was refused. A closed list that later tickets extend; each word is written to the
+/// Events database, so a reason once named keeps its word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Refusal {
+    /// The target names no configured Project.
+    NoSuchProject,
+    /// The target Project is disabled.
+    Disabled,
+    /// The target Project is outside its Awake window.
+    Asleep,
+    /// The target Project's probe is rate limited.
+    RateLimited,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "via", rename_all = "kebab-case")]
 pub enum Origin {
