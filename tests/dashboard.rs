@@ -6454,6 +6454,49 @@ fn the_history_over_a_database_without_its_views_names_them() {
 }
 
 #[test]
+fn the_projects_page_shows_the_status_files_cards_whatever_the_events_database_is() {
+    let projects_page = |label: &str, prepare: &dyn Fn(&Path)| {
+        let root = scratch(label);
+        fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/status/status.json"
+            ),
+            root.join("status.json"),
+        )
+        .unwrap();
+        prepare(&root);
+        let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+        let response = dashboard.get("/projects");
+        assert!(response.starts_with("HTTP/1.1 200"), "{label}: {response}");
+        body_of(&response).to_string()
+    };
+    let healthy = projects_page("projects-healthy-database", &|root| {
+        let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE e (x); CREATE VIEW events_v1 AS SELECT * FROM e; \
+             CREATE VIEW children_v1 AS SELECT * FROM e",
+        )
+        .unwrap();
+    });
+    assert!(healthy.contains(CARD), "{healthy}");
+    type Prepare<'a> = &'a dyn Fn(&Path);
+    let shapes: [(&str, Prepare); 3] = [
+        ("projects-no-database", &|_| {}),
+        ("projects-no-views", &|root| {
+            let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+            db.execute_batch("CREATE TABLE unrelated (x)").unwrap();
+        }),
+        ("projects-no-events-directory", &|root| {
+            let _ = fs::remove_dir_all(root.join("events"));
+        }),
+    ];
+    for (label, prepare) in shapes {
+        assert_eq!(projects_page(label, prepare), healthy, "{label}");
+    }
+}
+
+#[test]
 fn the_history_still_shows_when_the_status_file_cannot_be_shown() {
     let unknown_marker = concat!(
         env!("CARGO_MANIFEST_DIR"),
