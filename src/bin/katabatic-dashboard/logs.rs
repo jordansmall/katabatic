@@ -81,7 +81,10 @@ pub fn serve(
     range: Option<&str>,
     readable: bool,
 ) -> Result<Option<Response>, Unavailable> {
-    if !request.starts_with(PREFIX) {
+    if !request
+        .strip_prefix(PREFIX)
+        .is_some_and(|rest| rest.starts_with('/'))
+    {
         return Ok(None);
     }
     let named = read_model::open(state_root)?
