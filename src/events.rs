@@ -143,6 +143,8 @@ pub const KINDS: &[&str] = &[
     "sweep-recovered",
     "late-merge-recorded",
     "pr-merged",
+    "request-accepted",
+    "request-refused",
     "stopping",
     "began-waiting-to-replace-itself",
     "replacement-cancelled",
@@ -477,6 +479,23 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         pr_url: Option<String>,
         late: bool,
+    },
+    /// A Request was taken up to be acted on. `request` is the Request's id: the line's own `id`
+    /// names the event.
+    RequestAccepted {
+        request: String,
+        kind: crate::requests::Kind,
+        /// The Project's name.
+        target: String,
+        origin: crate::requests::Origin,
+    },
+    /// A Request was turned away; the other fields are the same as `RequestAccepted`'s.
+    RequestRefused {
+        request: String,
+        kind: crate::requests::Kind,
+        target: String,
+        origin: crate::requests::Origin,
+        reason: crate::requests::Refusal,
     },
     /// The first request to stop.
     Stopping,
@@ -940,5 +959,49 @@ mod tests {
             Some("2025-12-31T23:59:59Z".into())
         );
         assert_eq!(rfc3339(UNIX_EPOCH - Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn a_refused_request_names_its_reason_beside_the_request() {
+        use crate::requests::Refusal;
+        let line = |reason| {
+            serde_json::to_string(&Event::RequestRefused {
+                request: "r1".into(),
+                kind: crate::requests::Kind::CheckNow,
+                target: "demo".into(),
+                origin: crate::requests::Origin::Cli {
+                    user: "alice".into(),
+                },
+                reason,
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            line(Refusal::NoSuchProject),
+            r#"{"event":"request-refused","request":"r1","kind":"check-now","target":"demo","origin":{"via":"cli","user":"alice"},"reason":"no-such-project"}"#
+        );
+        for (reason, word) in [
+            (Refusal::Disabled, "disabled"),
+            (Refusal::Asleep, "asleep"),
+            (Refusal::RateLimited, "rate-limited"),
+        ] {
+            assert!(line(reason).ends_with(&format!(r#""reason":"{word}"}}"#)));
+        }
+    }
+
+    #[test]
+    fn an_accepted_request_names_its_id_kind_target_and_origin() {
+        let event = Event::RequestAccepted {
+            request: "01945f2c-0000-7000-8000-00000000000a".into(),
+            kind: crate::requests::Kind::CheckNow,
+            target: "demo".into(),
+            origin: crate::requests::Origin::Cli {
+                user: "alice".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&event).unwrap(),
+            r#"{"event":"request-accepted","request":"01945f2c-0000-7000-8000-00000000000a","kind":"check-now","target":"demo","origin":{"via":"cli","user":"alice"}}"#
+        );
     }
 }
