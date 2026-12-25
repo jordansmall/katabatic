@@ -1039,6 +1039,31 @@ Requests). The core answers it with `request-accepted` or
   probed at once, but its failure wait is not shortened: the interval stays
   the failure's until a reading with counts ends it (see A failing probe).
 
+### A try again
+
+A Request of kind `try-again` asks a Backing-off Project to start its Trial
+Child now (see Backing off and The try-again command). The core answers it
+with `request-accepted` or `request-refused`, by the first of these that
+holds:
+
+- A Project the build does not declare is refused as `no-such-project`, a
+  disabled one as `disabled`, an asleep one as `asleep` (see Asleep Projects),
+  and one that is not Backing off as `not-backing-off`. A rate-limited probe
+  does not refuse it.
+- Otherwise it is accepted. The Backing-off wait ends now, and the core
+  writes `trial-brought-forward` right after `request-accepted`. The Trial
+  Child then starts by the ordinary rules: it takes a Slot and the starting
+  turn as any Child does, and waits for them when the Pool is full or the
+  Project is at its Cap. A Held Project starts none until it is released, and
+  the retry gap after a counted failure still holds (see Backing off).
+- A Trial Child already running, or a wait that has already ended (the Trial
+  waiting only for a Slot, the Cap, a hold or the retry gap), answers it: the
+  Request is accepted and nothing changes, and no `trial-brought-forward` is
+  written.
+- Trying again does not end Backing off: only a Child completing its issue
+  does. A failing Trial Child lengthens the next wait as usual, so asking again
+  and again cannot start a stream of failing Children.
+
 ### A failing probe
 
 - A probe that got no answer (`CouldNotAsk`, but for `Held`) or was refused for
@@ -1176,7 +1201,8 @@ Requests). The core answers it with `request-accepted` or
   When the Trial Child completes, the Project leaves Backing off (below).
 - Held wins: a Held Project starts no Trial Child. The wait keeps running; once
   the Project is released a Trial Child starts at once if the wait is over,
-  with no further wait.
+  with no further wait. A try-again Request does not change this (see A try
+  again).
 - Leaving: a non-recover `Complete` ending from any Child, a Trial Child or
   one that was already running, clears the count and ends Backing off at once;
   the core writes one `BackingOffEnded { project }` record, whenever a Project
@@ -2426,8 +2452,9 @@ program skips a leading `--description <path>` before these three forms.
 | `sweep-failed` | `project`, `output`? | a sweep failed when none failed since the last success, or as the first sweep since the program started; `output` is the file that kept what it printed, omitted when nothing ran (missing credentials, or a launcher that would not start) |
 | `sweep-recovered` | `project` | a sweep succeeded after a failure |
 | `late-merge-recorded` | `project`, `issue` | a sweep reported a late merge of `issue`; one for each issue, every time a sweep reports them, on a success or a failure |
-| `request-accepted` | `request`, `kind` (`check-now`), `target`, `origin` (`{"via": "cli", "user": <the Unix user>}`) | a Request was taken up and its probe is, or is now, under way (see A check now); `request` is the Request's id, not the line's `id`, and `target` is the Project's name |
-| `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `rate-limited`, `stale`, `unreadable`) | a Request was turned away; the other fields are as for `request-accepted`, except that for `unreadable` the file could not be read as a Request, so `request` is the file's name without `.json` and there is no `kind`, `target` or `origin` (see Requests). The reasons are a closed list that later tickets extend |
+| `request-accepted` | `request`, `kind` (`check-now`, `try-again`), `target`, `origin` (`{"via": "cli", "user": <the Unix user>}`) | a Request was taken up: for `check-now` its probe is, or is now, under way (see A check now), and for `try-again` the Trial Child may start now, or is already running (see A try again); `request` is the Request's id, not the line's `id`, and `target` is the Project's name |
+| `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `rate-limited` for `check-now` only, `not-backing-off` for `try-again` only, `stale`, `unreadable`) | a Request was turned away; the other fields are as for `request-accepted`, except that for `unreadable` the file could not be read as a Request, so `request` is the file's name without `.json` and there is no `kind`, `target` or `origin` (see Requests). The reasons are a closed list that later tickets extend |
+| `trial-brought-forward` | `project`, `request` | a `try-again` Request ended a Project's Backing-off wait early; written right after that Request's `request-accepted`, and not for a Request accepted with a Trial Child already running or the wait already ended. It tells a Trial Child started by hand from one started by the wait |
 | `stopping` | none | the first request to stop |
 | `began-waiting-to-replace-itself` | `running`, `applied` | the Applied-build link names a build other than the running one; both are build directories. Written once; from then on nothing of the running build is started (see The Applied build) |
 | `replacement-cancelled` | `running`, `applied` | after `began-waiting-to-replace-itself`, the replacement is off: the link names the running build again, and Children start again; or a stop request came, and `stopping` follows. `applied` is the build the program had been waiting for |
@@ -3309,10 +3336,27 @@ Request (see Requests, next), waits for the answer, and writes nothing else.
   Katabatic within <n> seconds` on stderr and exits 1. The Request may still be
   taken up later: the bound is the command's wait, not the Request's life.
 
+#### The try-again command
+
+`katabatic try-again <project> --state-root <dir>` asks the running Katabatic
+to start a Backing-off Project's Trial Child now, rather than when its wait is
+over. It makes a Request and waits for the answer exactly as `check-now` does:
+it refuses before writing when Katabatic is not running at `<dir>`, and waits
+up to `requests.maxAge`.
+
+- On `request-accepted` it prints `Accepted: <project> was asked to start its
+  Trial Child now.` on stdout and exits 0. Accepted means the wait has ended,
+  or a Trial Child is already running, not that one has started: it waits for
+  a Slot and the starting turn as any Child does.
+- On `request-refused` it prints `katabatic: refused: <reason in words>` on
+  stderr and exits 1. The reasons are those of A try again: there is no
+  Project of that name, it is disabled, it is outside its Awake window, or it
+  is not Backing off.
+
 #### Requests
 
-A Request is an operator's ask of the running Katabatic. The only kind so far
-is `check-now`.
+A Request is an operator's ask of the running Katabatic. The kinds so far are
+`check-now` and `try-again`.
 
 - A Request is a small JSON file, `<state root>/requests/<id>.json`, holding
   `schema` (currently `1`), `id`, `kind`, `target` (the Project's name), `made`
