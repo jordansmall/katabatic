@@ -434,6 +434,19 @@ pub enum Event {
         child: Option<ChildId>,
         at: Duration,
     },
+    /// The Project is Paused until `ends`, a time on the core's own clock. A pause already in
+    /// force has its end replaced. The core records nothing for it: the edge did, as it made
+    /// the pause.
+    Paused {
+        project: String,
+        ends: Duration,
+        at: Duration,
+    },
+    /// The Project's pause is lifted at once.
+    Resumed {
+        project: String,
+        at: Duration,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -615,6 +628,10 @@ struct ProjectState {
     awake_window: Vec<Span>,
     /// Outside its own window or the host's; kept in step with them by `sync_window`.
     asleep: bool,
+    /// When its pause ends, on the core's clock; `None` when it is not Paused. A Paused
+    /// Project starts no Child and is not probed, while its Children and sweeps go on. Kept apart
+    /// from `asleep` and from Backing off, which a pause leaves as they are.
+    paused_until: Option<Duration>,
     /// When the timer for its next window change fires; `None` when neither window changes.
     window_due: Option<Duration>,
     stranded: BTreeSet<(String, Kind)>,
@@ -876,6 +893,19 @@ impl Core {
         source: Box<dyn Source>,
         handed: Vec<Handed>,
     ) -> (Core, Vec<Action>) {
+        Core::new_paused(config, at, source, handed, &BTreeMap::new())
+    }
+
+    /// `new` with Projects already Paused, each until its time on the core's clock. A pause must
+    /// be given here rather than as an `Event::Paused` after, which would come once the first
+    /// probe was already asked for.
+    pub fn new_paused(
+        config: Config,
+        at: Duration,
+        source: Box<dyn Source>,
+        handed: Vec<Handed>,
+        pauses: &BTreeMap<String, Duration>,
+    ) -> (Core, Vec<Action>) {
         let mut core = Core {
             source,
             base_interval: config.base_interval,
@@ -957,7 +987,7 @@ impl Core {
                 project: h.project,
             })
             .collect();
-        let mut actions = core.enable(&config.projects, at);
+        let mut actions = core.enable(&config.projects, pauses, at);
         actions.extend(core.start_due_builds(at));
         let actions = core.with_acct_records(&BTreeSet::new(), actions);
         (core, actions)
@@ -1042,7 +1072,12 @@ impl Core {
     /// Probes each enabled Project not yet known, once however often it is listed.
     /// A known Project only has its scope, Code Forge flag, weight, Cap and idle ceiling
     /// refreshed.
-    fn enable(&mut self, projects: &[ProjectConfig], at: Duration) -> Vec<Action> {
+    fn enable(
+        &mut self,
+        projects: &[ProjectConfig],
+        pauses: &BTreeMap<String, Duration>,
+        at: Duration,
+    ) -> Vec<Action> {
         let mut actions = Vec::new();
         for p in projects.iter().filter(|p| p.enabled) {
             if let Some(known) = self.projects.get_mut(&p.name) {
@@ -1059,6 +1094,7 @@ impl Core {
             }
             // Readings taken before this enabling are stale.
             let asleep = !self.awake_at(&p.awake_window, at);
+            let paused_until = pauses.get(&p.name).copied();
             let mut state = ProjectState {
                 has_pull_requests: p.has_pull_requests,
                 scope: p.scope.clone(),
@@ -1071,10 +1107,12 @@ impl Core {
                 model_acct: p.model_acct.clone(),
                 awake_window: p.awake_window.clone(),
                 asleep,
+                paused_until,
                 ..ProjectState::default()
             };
-            // An asleep Project is probed when it wakes, not by a timer that would be ignored.
-            if !asleep {
+            // An asleep Project is probed when it wakes and a Paused one when it resumes, not by a
+            // timer that would be ignored.
+            if !asleep && paused_until.is_none() {
                 actions.push(place_probe(
                     &mut *self.source,
                     self.base_interval,
@@ -1162,13 +1200,16 @@ impl Core {
             else {
                 continue;
             };
-            actions.push(place_probe(
-                &mut *self.source,
-                self.base_interval,
-                state,
-                &name,
-                at,
-            ));
+            // A Paused Project is probed when its pause ends; its sweep still goes on.
+            if state.paused_until.is_none() {
+                actions.push(place_probe(
+                    &mut *self.source,
+                    self.base_interval,
+                    state,
+                    &name,
+                    at,
+                ));
+            }
             let sweep_due = due_after(&mut *self.source, at, self.sweep_interval);
             state.next_sweep = Some(sweep_due);
             actions.push(Action::SetTimer {
@@ -1411,7 +1452,7 @@ impl Core {
                 // Running Children of a removed Project still hold their Slots.
                 self.children
                     .retain(|c| c.ended_at.is_none() || self.projects.contains_key(&c.project));
-                actions.extend(self.enable(&config.projects, at));
+                actions.extend(self.enable(&config.projects, &BTreeMap::new(), at));
                 // enable has refreshed scopes and trackers: a pair that no longer shares
                 // one has stopped being matched, whether or not either Project was removed.
                 let still_siblings: BTreeSet<_> = self
@@ -1840,7 +1881,12 @@ impl Core {
                 // The core cannot cancel a timer it set, so one from an older reading
                 // still fires.
                 // Asleep, the due stays as it is, for waking to find.
-                Some(state) if !state.asleep && state.next_probe.is_some_and(|due| at >= due) => {
+                // Paused, likewise for the resume.
+                Some(state)
+                    if !state.asleep
+                        && state.paused_until.is_none()
+                        && state.next_probe.is_some_and(|due| at >= due) =>
+                {
                     state.next_probe = None;
                     vec![Action::Probe { project }]
                 }
@@ -2036,6 +2082,13 @@ impl Core {
             }
             Event::ResumeStarting { at } => self.resume(at),
             Event::Request { request, child, at } => self.take_up(request, child, at),
+            Event::Paused { project, ends, .. } => {
+                if let Some(state) = self.projects.get_mut(&project) {
+                    state.paused_until = Some(ends);
+                }
+                Vec::new()
+            }
+            Event::Resumed { project, at } => self.lift_pause(&project, at),
             Event::HoldEnded { project, cause, at } => {
                 let Some(causes) = self.holds.get_mut(&project) else {
                     return Vec::new();
@@ -2194,7 +2247,11 @@ impl Core {
         // their ceiling. No timer; the reading it returns times the next probe.
         if unfillable {
             for (name, state) in self.projects.iter_mut() {
-                if state.slowed && !state.asleep && state.next_probe.is_some() {
+                if state.slowed
+                    && !state.asleep
+                    && state.paused_until.is_none()
+                    && state.next_probe.is_some()
+                {
                     state.next_probe = None;
                     actions.push(Action::Probe {
                         project: name.clone(),
@@ -2236,6 +2293,7 @@ impl Core {
             .is_some_and(|cap| self.running(project) >= cap);
         if capped
             || self.is_asleep(project)
+            || self.is_paused(project)
             || self.is_held(project)
             || self.retry_at.get(project).is_some_and(|due| at < *due)
         {
@@ -2326,7 +2384,9 @@ impl Core {
             })];
         };
         let try_again = request.kind == RequestKind::TryAgain;
-        let reason = if state.asleep {
+        let reason = if state.paused_until.is_some() {
+            Some(Refusal::Paused)
+        } else if state.asleep {
             Some(Refusal::Asleep)
         } else if try_again {
             (!self.backing_off.contains_key(&request.target)).then_some(Refusal::NotBackingOff)
@@ -2633,13 +2693,17 @@ impl Core {
         let Some(state) = self.projects.get_mut(project) else {
             return Vec::new();
         };
-        let mut actions = vec![place_probe(
-            &mut *self.source,
-            self.base_interval,
-            state,
-            project,
-            at,
-        )];
+        let mut actions = Vec::new();
+        // A Paused Project is probed when its pause ends; its sweep still goes on.
+        if state.paused_until.is_none() {
+            actions.push(place_probe(
+                &mut *self.source,
+                self.base_interval,
+                state,
+                project,
+                at,
+            ));
+        }
         actions.extend(self.sweep_now(project, at));
         // Its check was skipped at enabling, or has not passed since.
         if !self.runtime_passing.contains(project) {
@@ -2685,6 +2749,36 @@ impl Core {
             },
             timer,
         ]
+    }
+
+    /// Ends a Project's pause. It is probed as when it wakes, which is what an asleep or stopped
+    /// core would do for it later, and may start Children again. Its sweeps never stopped and
+    /// Backing off was kept, so nothing else needs redoing.
+    fn lift_pause(&mut self, project: &str, at: Duration) -> Vec<Action> {
+        let Some(state) = self.projects.get_mut(project) else {
+            return Vec::new();
+        };
+        if state.paused_until.take().is_none() {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        if !self.stopping && !state.asleep {
+            actions.push(place_probe(
+                &mut *self.source,
+                self.base_interval,
+                state,
+                project,
+                at,
+            ));
+        }
+        actions.extend(self.fill_all(at));
+        actions
+    }
+
+    fn is_paused(&self, project: &str) -> bool {
+        self.projects
+            .get(project)
+            .is_some_and(|state| state.paused_until.is_some())
     }
 
     fn is_asleep(&self, project: &str) -> bool {

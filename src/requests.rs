@@ -50,6 +50,8 @@ pub enum Refusal {
     NotBackingOff,
     /// The target names no running Child: it has ended or never ran.
     NoSuchChild,
+    /// The target Project is Paused: nothing is started or probed for it until it resumes.
+    Paused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

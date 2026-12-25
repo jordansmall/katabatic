@@ -1026,6 +1026,7 @@ mod tests {
             (Refusal::Stale, "stale"),
             (Refusal::Unreadable, "unreadable"),
             (Refusal::NoSuchChild, "no-such-child"),
+            (Refusal::Paused, "paused"),
         ] {
             assert!(line(reason).ends_with(&format!(r#""reason":"{word}"}}"#)));
         }
