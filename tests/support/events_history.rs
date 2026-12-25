@@ -354,10 +354,24 @@ pub fn write_fixture_history(root: &Path) {
         },
         Event::RequestRefused {
             request: s("01945f2c-0000-7000-8000-00000000000b"),
-            kind: Kind::CheckNow,
-            target: s("gone"),
-            origin: Origin::Cli { user: s("alice") },
+            kind: Some(Kind::CheckNow),
+            target: Some(s("gone")),
+            origin: Some(Origin::Cli { user: s("alice") }),
             reason: Refusal::NoSuchProject,
+        },
+        Event::RequestRefused {
+            request: s("01945f2c-0000-7000-8000-00000000000c"),
+            kind: Some(Kind::CheckNow),
+            target: Some(s(project)),
+            origin: Some(Origin::Cli { user: s("alice") }),
+            reason: Refusal::Stale,
+        },
+        Event::RequestRefused {
+            request: s("01945f2c-0000-7000-8000-00000000000d"),
+            kind: None,
+            target: None,
+            origin: None,
+            reason: Refusal::Unreadable,
         },
     ];
     let start = UNIX_EPOCH + Duration::from_secs(1_767_323_045);

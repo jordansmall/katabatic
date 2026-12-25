@@ -606,34 +606,52 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
             }
         }
         "request-accepted" | "request-refused" => {
-            let target = or_unknown("target");
-            let request = match field("kind").as_deref() {
-                Some("check-now") => format!("Request to check {target} now"),
-                Some(other) => format!("Request {other} for {target}"),
-                None => format!("Request for {target}"),
+            // An unreadable Request's file gave no target, so name it by its id.
+            let request = match (field("kind").as_deref(), field("target")) {
+                (Some("check-now"), target) => {
+                    format!(
+                        "Request to check {} now",
+                        target.as_deref().unwrap_or("unknown")
+                    )
+                }
+                (Some(other), target) => {
+                    format!(
+                        "Request {other} for {}",
+                        target.as_deref().unwrap_or("unknown")
+                    )
+                }
+                (None, Some(target)) => format!("Request for {target}"),
+                (None, None) if kind == "request-refused" => {
+                    format!("Request {}", or_unknown("request"))
+                }
+                (None, None) => "Request for unknown".to_string(),
             };
             let origin = fields.get("origin");
             let by = |key: &str| origin.and_then(|origin| member(origin, key).into());
             let by_whom = match (by("via").as_deref(), by("user")) {
+                // Only an unreadable Request has no origin to name.
+                _ if origin.is_none() && kind == "request-refused" => String::new(),
                 (Some("cli"), Some(user)) if !user.is_empty() => {
-                    format!("{user} at the command line")
+                    format!(", made by {user} at the command line")
                 }
-                (Some("cli"), _) => "the command line".to_string(),
-                (Some(via), _) if !via.is_empty() => via.to_string(),
-                _ => "an unknown origin".to_string(),
+                (Some("cli"), _) => ", made by the command line".to_string(),
+                (Some(via), _) if !via.is_empty() => format!(", made by {via}"),
+                _ => ", made by an unknown origin".to_string(),
             };
             if kind == "request-accepted" {
-                format!("{request} accepted, made by {by_whom}")
+                format!("{request} accepted{by_whom}")
             } else {
                 let why = match field("reason").as_deref() {
                     Some("no-such-project") => "no such Project".to_string(),
                     Some("disabled") => "Project is disabled".to_string(),
                     Some("asleep") => "Project is outside its Awake window".to_string(),
                     Some("rate-limited") => "Project is rate limited".to_string(),
+                    Some("stale") => "Request is too old".to_string(),
+                    Some("unreadable") => "Request file could not be read".to_string(),
                     Some(other) => other.to_string(),
                     None => "unknown".to_string(),
                 };
-                format!("{request} refused, made by {by_whom}: {why}")
+                format!("{request} refused{by_whom}: {why}")
             }
         }
         "stopping" => "Katabatic is stopping".to_string(),
@@ -1144,6 +1162,8 @@ mod tests {
             ("disabled", "Project is disabled"),
             ("asleep", "Project is outside its Awake window"),
             ("rate-limited", "Project is rate limited"),
+            ("stale", "Request is too old"),
+            ("unreadable", "Request file could not be read"),
             ("from-later", "from-later"),
         ] {
             let refused = fields(&format!(
@@ -1156,6 +1176,21 @@ mod tests {
                 )
             );
         }
+        let unreadable =
+            fields(r#"{"event":"request-refused","request":"r1","reason":"unreadable"}"#);
+        assert_eq!(
+            sentence(&unreadable, None),
+            "Request r1 refused: Request file could not be read"
+        );
+    }
+
+    #[test]
+    fn an_accepted_request_with_no_kind_or_target_is_not_named_by_its_id() {
+        let accepted = fields(r#"{"event":"request-accepted","request":"r1"}"#);
+        assert_eq!(
+            sentence(&accepted, None),
+            "Request for unknown accepted, made by an unknown origin"
+        );
     }
     #[test]
     fn values_in_sentences_are_escaped() {

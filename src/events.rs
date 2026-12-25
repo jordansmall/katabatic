@@ -489,12 +489,17 @@ pub enum Event {
         target: String,
         origin: crate::requests::Origin,
     },
-    /// A Request was turned away; the other fields are the same as `RequestAccepted`'s.
+    /// A Request was turned away; the other fields are the same as `RequestAccepted`'s. `kind`,
+    /// `target` and `origin` are absent only for an unreadable Request: its file gave none of them.
+    /// A stale Request carries all three.
     RequestRefused {
         request: String,
-        kind: crate::requests::Kind,
-        target: String,
-        origin: crate::requests::Origin,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::requests::Kind>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        origin: Option<crate::requests::Origin>,
         reason: crate::requests::Refusal,
     },
     /// The first request to stop.
@@ -967,11 +972,11 @@ mod tests {
         let line = |reason| {
             serde_json::to_string(&Event::RequestRefused {
                 request: "r1".into(),
-                kind: crate::requests::Kind::CheckNow,
-                target: "demo".into(),
-                origin: crate::requests::Origin::Cli {
+                kind: Some(crate::requests::Kind::CheckNow),
+                target: Some("demo".into()),
+                origin: Some(crate::requests::Origin::Cli {
                     user: "alice".into(),
-                },
+                }),
                 reason,
             })
             .unwrap()
@@ -984,9 +989,27 @@ mod tests {
             (Refusal::Disabled, "disabled"),
             (Refusal::Asleep, "asleep"),
             (Refusal::RateLimited, "rate-limited"),
+            (Refusal::Stale, "stale"),
+            (Refusal::Unreadable, "unreadable"),
         ] {
             assert!(line(reason).ends_with(&format!(r#""reason":"{word}"}}"#)));
         }
+    }
+
+    #[test]
+    fn an_unreadable_request_is_refused_without_the_fields_its_file_did_not_give() {
+        let line = serde_json::to_string(&Event::RequestRefused {
+            request: "r1".into(),
+            kind: None,
+            target: None,
+            origin: None,
+            reason: crate::requests::Refusal::Unreadable,
+        })
+        .unwrap();
+        assert_eq!(
+            line,
+            r#"{"event":"request-refused","request":"r1","reason":"unreadable"}"#
+        );
     }
 
     #[test]

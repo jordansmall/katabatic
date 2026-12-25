@@ -362,4 +362,26 @@ mod tests {
 
         assert_eq!(answer(&root, id).unwrap(), Some(Answer::Accepted));
     }
+
+    #[test]
+    fn an_unreadable_request_is_answered_though_its_refusal_names_no_target() {
+        let root = scratch("answer-unreadable");
+        let id = "01945f2c-0000-7000-8000-00000000000d";
+        let mut writer = crate::events::Writer::new(&root, Vec::new()).unwrap();
+        let refused = crate::events::Event::RequestRefused {
+            request: id.to_string(),
+            kind: None,
+            target: None,
+            origin: None,
+            reason: Refusal::Unreadable,
+        };
+        writer
+            .write(parse_rfc3339("2026-12-25T10:00:00Z").unwrap(), &refused)
+            .unwrap();
+
+        assert_eq!(
+            answer(&root, id).unwrap(),
+            Some(Answer::Refused(Refusal::Unreadable))
+        );
+    }
 }
