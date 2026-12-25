@@ -108,11 +108,11 @@ struct Edge {
     builds: HashMap<String, Build>,
     /// The Configuration's revision; absent for a dirty build.
     revision: Option<String>,
-    /// Every event goes through it, to the Events file and to stdout.
+    /// Every event goes through it, to the Events database, the Events file and stdout.
     writer: Writer<io::Stdout>,
-    /// Whether the last write to the Events file, and to stdout, failed: a target that keeps
-    /// failing is reported once, not once per event.
-    unwritable: (bool, bool),
+    /// Whether the last write to the Events database, to the Events file, and to stdout failed:
+    /// a target that keeps failing is reported once, not once per event.
+    unwritable: (bool, bool, bool),
     prober: Prober,
     abort_wait: Duration,
     base_interval: Duration,
@@ -406,7 +406,7 @@ pub fn run(
             .collect(),
         revision: description.revision.clone(),
         writer,
-        unwritable: (false, false),
+        unwritable: (false, false, false),
         prober: Prober::new(),
         abort_wait: settings.child_abort_wait,
         base_interval: settings.probe_base_interval,
@@ -2654,16 +2654,23 @@ impl Edge {
     /// Writes `event` as of now. A failure is reported and the program goes on: the Events file
     /// is a record of what happened, not a condition of it.
     fn emit(&mut self, event: &events::Event) {
-        let (file, stdout) = match self.writer.write(SystemTime::now(), event) {
-            Ok(()) => (None, None),
+        let (database, file, stdout) = match self.writer.write(SystemTime::now(), event) {
+            Ok(()) => (None, None, None),
             Err(events::WriteError::Unwritable(e)) => {
                 eprintln!("katabatic: cannot make an event line: {e}");
                 return;
             }
-            Err(events::WriteError::Output { file, stdout }) => (file, stdout),
+            Err(events::WriteError::Output {
+                database,
+                file,
+                stdout,
+            }) => (database, file, stdout),
         };
-        let (was_file, was_stdout) = self.unwritable;
-        self.unwritable = (file.is_some(), stdout.is_some());
+        let (was_database, was_file, was_stdout) = self.unwritable;
+        self.unwritable = (database.is_some(), file.is_some(), stdout.is_some());
+        if let Some(e) = database.filter(|_| !was_database) {
+            eprintln!("katabatic: cannot write the Events database: {e}");
+        }
         if let Some(e) = file.filter(|_| !was_file) {
             eprintln!("katabatic: cannot write the Events file: {e}");
         }

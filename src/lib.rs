@@ -7,6 +7,7 @@ pub mod demand;
 pub mod description;
 pub mod disk;
 pub mod events;
+pub mod events_database;
 pub mod gc_root;
 pub mod identity;
 pub mod launch;

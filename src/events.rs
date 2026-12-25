@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::events_database;
 use crate::identity;
 use crate::removal::{self, Removal};
 
@@ -555,14 +556,20 @@ pub enum WriteError {
     Unwritable(io::Error),
     /// The line was made; each target that refused it is `Some`.
     Output {
+        database: Option<rusqlite::Error>,
         file: Option<io::Error>,
         stdout: Option<io::Error>,
     },
 }
 
-/// Appends each event to the day's file under `<state root>/events/` and to `out`.
+/// Records each event in the Events database, appends it to the day's file under
+/// `<state root>/events/`, and writes it to `out`.
 pub struct Writer<W: Write> {
     events_dir: PathBuf,
+    database_path: PathBuf,
+    /// Opened by the first write that can, so a database that cannot be opened costs the run
+    /// nothing but its rows. One connection per process: SQLite's locks are the process's own.
+    database: Option<rusqlite::Connection>,
     out: W,
     /// The file for the date last written, kept open across lines.
     current: Option<(String, File)>,
@@ -574,8 +581,11 @@ pub struct Writer<W: Write> {
 impl<W: Write> Writer<W> {
     /// Absolutizes `state_root` now so a later change of working directory cannot move the files.
     pub fn new(state_root: &Path, out: W) -> io::Result<Self> {
+        let state_root = std::path::absolute(state_root)?;
         Ok(Writer {
-            events_dir: std::path::absolute(state_root)?.join("events"),
+            events_dir: state_root.join("events"),
+            database_path: state_root.join("katabatic.db"),
+            database: None,
             out,
             current: None,
             removal: None,
@@ -590,8 +600,8 @@ impl<W: Write> Writer<W> {
         self
     }
 
-    /// Writes `event` as of `at` under a new identity: the line goes to the file named for `at`'s
-    /// UTC date first, then to the sink; both are flushed.
+    /// Writes `event` as of `at` under a new identity: the line goes to the database, then to the
+    /// file named for `at`'s UTC date, then to the sink; the file and the sink are flushed.
     pub fn write(&mut self, at: SystemTime, event: &Event) -> Result<(), WriteError> {
         let id = identity::v7(at).map_err(WriteError::Unwritable)?;
         self.write_as(&id, at, event)
@@ -614,17 +624,35 @@ impl<W: Write> Writer<W> {
         .map_err(|e| WriteError::Unwritable(io::Error::other(e)))?;
         line.push(b'\n');
 
-        // A file that cannot be written still leaves the line on stdout.
+        // The database comes before stdout, so a line seen there is already recorded. A target
+        // that cannot be written still leaves the line on the others.
+        let database = self.database_line(id, &line[..line.len() - 1]).err();
         let file = self.file_line(at, date, &line).err();
         let stdout = self
             .out
             .write_all(&line)
             .and_then(|()| self.out.flush())
             .err();
-        match (file, stdout) {
-            (None, None) => Ok(()),
-            (file, stdout) => Err(WriteError::Output { file, stdout }),
+        match (database, file, stdout) {
+            (None, None, None) => Ok(()),
+            (database, file, stdout) => Err(WriteError::Output {
+                database,
+                file,
+                stdout,
+            }),
         }
+    }
+
+    fn database_line(&mut self, id: &str, line: &[u8]) -> rusqlite::Result<()> {
+        let db = match &self.database {
+            Some(db) => db,
+            None => self
+                .database
+                .insert(events_database::open(&self.database_path)?),
+        };
+        let line = std::str::from_utf8(line)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+        events_database::insert(db, id, line)
     }
 
     fn file_line(&mut self, at: SystemTime, date: String, line: &[u8]) -> io::Result<()> {
