@@ -6957,6 +6957,52 @@ fn a_stop_request_after_a_replacement_reaches_the_child_that_crossed() {
 }
 
 #[test]
+fn a_handoff_that_cannot_write_its_queue_reports_the_count_lost_and_does_not_carry_it_across() {
+    let state_root = scratch_dir("handoff-loses-queue").join("state");
+    // A directory where the database should be: every open fails until it is removed.
+    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    let run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("handoff-loses-queue");
+    run.wait_for_event("child-started");
+    let next = Build::default().lay_down("handoff-loses-queue-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    let stderr = run.stderr();
+    let lost: usize = stderr
+        .lines()
+        .find(|l| l.contains("lost to the Handoff"))
+        .unwrap_or_else(|| panic!("no loss line in {stderr:?}"))
+        .split_whitespace()
+        .find_map(|word| word.parse().ok())
+        .expect("a count");
+    assert!(lost > 0, "{stderr:?}");
+    // The new program's own queue goes in once the database can be written; the old one's
+    // events never do.
+    fs::remove_dir(state_root.join("katabatic.db")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !state_root.join("katabatic.db").is_file()
+        || run.stdout().lines().count() != run.event_column().len() + lost
+    {
+        assert!(
+            Instant::now() < deadline,
+            "{lost} lost, {} in the database of {} on stdout, {:?}",
+            run.event_column().len(),
+            run.stdout().lines().count(),
+            run.stderr()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    remove_build(&next);
+}
+
+#[test]
 fn a_stop_signal_during_the_handoffs_event_drain_is_not_lost() {
     let state_root = scratch_dir("stop-during-handoff-drain").join("state");
     fs::create_dir_all(&state_root).unwrap();

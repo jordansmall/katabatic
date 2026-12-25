@@ -107,8 +107,9 @@ const QUEUE_RETRY: Duration = Duration::from_secs(1);
 /// What the writer thread is asked to do.
 enum WriteRequest {
     Write(SystemTime, Box<events::Event>),
-    /// Answered once everything sent before it has been written.
-    Drain(Sender<()>),
+    /// Answered, once everything sent before it has been tried, with how many events the
+    /// database still has not taken.
+    Drain(Sender<usize>),
 }
 
 /// The Writer on a thread of its own. SQLite waits out its busy timeout on a locked database,
@@ -143,7 +144,13 @@ impl EventWriter {
                             write_reporting(&mut writer, &mut unwritable, at, &event);
                         }
                         Ok(WriteRequest::Drain(done)) => {
-                            let _ = done.send(());
+                            // The last try: the exec this drain comes before takes the queue.
+                            report_failure(
+                                &mut unwritable.0,
+                                writer.flush().err(),
+                                "the Events database",
+                            );
+                            let _ = done.send(writer.queued());
                         }
                         // A quiet host still catches up: nothing new came to carry the queue.
                         // The same try runs once more as the program lets go of the thread.
@@ -175,15 +182,17 @@ impl EventWriter {
         }
     }
 
-    /// Returns when every event sent so far has been written, or tried. Before an `exec`, which
-    /// would take the thread, and with it the queue, along.
-    fn drain(&self) {
+    /// Returns when every event sent so far has been written, or tried, and the queue tried once
+    /// more; the count is what stays queued. Before an `exec`, which would take the thread, and
+    /// with it the queue, along. Zero when the thread is gone: nothing is left to lose.
+    fn drain(&self) -> usize {
         let (done, wait) = mpsc::channel();
         if let Some(requests) = &self.requests
             && requests.send(WriteRequest::Drain(done)).is_ok()
         {
-            let _ = wait.recv();
+            return wait.recv().unwrap_or(0);
         }
+        0
     }
 }
 
@@ -1710,11 +1719,19 @@ impl Edge {
         // The exec ends the writer thread with the process: what it has not written is lost. The
         // drain can take long, so it comes first: a stop signal arriving during it is caught by
         // the check below.
-        self.writer.drain();
+        let lost = self.writer.drain();
         // A signal landing after this check, before the new program installs its handler, is
         // still lost; the window is the exec itself.
         if stop_unheard(self.stops_heard) {
             return None;
+        }
+        // If the exec fails the program carries on and keeps the queue; the line then claims a
+        // loss that did not happen, which beats claiming none for one that did.
+        if lost > 0 {
+            let events = if lost == 1 { "event" } else { "events" };
+            eprintln!(
+                "katabatic: {lost} {events} not yet in the Events database, lost to the Handoff"
+            );
         }
         Some(exec_or_carry_on(&mut command))
     }
@@ -4197,5 +4214,55 @@ mod tests {
         let issues: Vec<_> = handed.iter().map(|h| h.issue.as_deref()).collect();
         assert_eq!(issues, [Some("issue-1"), None, Some("issue-3"), None]);
         assert!(handed.iter().all(|h| !h.waiting));
+    }
+
+    fn queued_writer(name: &str) -> (EventWriter, PathBuf) {
+        let root = std::env::temp_dir().join(format!("katabatic-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // A directory where the database should be: every open fails until it is removed.
+        std::fs::create_dir_all(root.join(crate::events_database::FILE_NAME)).unwrap();
+        let writer = EventWriter::spawn(Writer::new(&root, io::stdout()).unwrap()).unwrap();
+        for child in 0..3 {
+            writer.send(
+                SystemTime::now(),
+                events::Event::LeftoverChildGone {
+                    project: "api".into(),
+                    slot: 1,
+                    child,
+                    child_id: None,
+                    child_log: "child.log".into(),
+                    issue: None,
+                },
+            );
+        }
+        writer.drain();
+        (writer, root)
+    }
+
+    fn rows_in(root: &Path) -> i64 {
+        let db =
+            crate::events_database::open(&root.join(crate::events_database::FILE_NAME)).unwrap();
+        db.query_row("SELECT count(*) FROM events_v1", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_drain_writes_the_queue_when_the_database_can_be_written_by_then() {
+        let (writer, root) = queued_writer("drain-writes");
+        let database = root.join(crate::events_database::FILE_NAME);
+        std::fs::remove_dir(&database).unwrap();
+
+        assert_eq!(writer.drain(), 0);
+
+        assert_eq!(rows_in(&root), 3);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_drain_counts_the_events_the_database_still_refuses() {
+        let (writer, root) = queued_writer("drain-counts");
+
+        assert_eq!(writer.drain(), 3);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
