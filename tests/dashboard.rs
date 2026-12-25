@@ -6105,6 +6105,124 @@ fn an_unmatched_running_card_has_the_same_line_without_a_link() {
 }
 
 #[test]
+fn a_github_projects_child_links_its_issue_and_another_trackers_does_not() {
+    let mut document = status_document(
+        2,
+        &[
+            ("busy", Some("demo"), Some(1)),
+            ("busy", Some("other"), Some(2)),
+        ],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
+            {"child": 2, "project": "other", "slot": 1, "kind": "work", "issue": "17"},
+        ]),
+        serde_json::json!([]),
+    );
+    document["projects"] = serde_json::json!([
+        {"name": "demo", "tracker": {"name": "github", "scope": "owner/repo"}},
+        {"name": "other", "tracker": {"name": "gitlab", "scope": "owner/repo"}},
+    ]);
+    let page = root_page_of(&document);
+    let running = section_html(&page, "Running");
+    assert!(
+        running.contains(
+            "<a href=\"https://github.com/owner/repo/issues/42\" rel=\"noreferrer\">#42</a>"
+        ),
+        "{running}"
+    );
+    assert!(running.contains("#17"), "{running}");
+    assert!(!running.contains("/issues/17"), "{running}");
+}
+
+#[test]
+fn a_linked_issue_does_not_nest_in_a_running_cards_own_link() {
+    let mut document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([]),
+    );
+    document["projects"] = serde_json::json!([
+        {"name": "demo", "tracker": {"name": "github", "scope": "owner/repo"}},
+    ]);
+    let started = ("2026-01-02T03:04:05Z", child_started("demo", 0, 1, "work"));
+    let page = seeded_root_page(&document, &[started]);
+    let running = section_html(&page, "Running");
+    assert!(
+        running.contains(
+            "<a href=\"https://github.com/owner/repo/issues/10\" rel=\"noreferrer\">#10</a>"
+        ),
+        "{running}"
+    );
+    assert!(
+        running.contains("<a class=\"card-open\" href=\"/?open="),
+        "{running}"
+    );
+    // No anchor opens inside another: each opens after the last has closed.
+    let mut depth = 0;
+    for piece in running.split('<') {
+        if piece.starts_with("a ") {
+            depth += 1;
+            assert_eq!(depth, 1, "{running}");
+        } else if piece.starts_with("/a>") {
+            depth -= 1;
+        }
+    }
+}
+
+#[test]
+fn an_open_running_card_with_a_linked_issue_labels_its_overlay_close_child_log() {
+    let mut document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([]),
+    );
+    document["projects"] = serde_json::json!([
+        {"name": "demo", "tracker": {"name": "github", "scope": "owner/repo"}},
+    ]);
+    let started = ("2026-01-02T03:04:05Z", child_started("demo", 0, 1, "work"));
+    let open = format!("/?open={}", child_id_of(1));
+    let page = seeded_status_page(&document, &[started], &open);
+    let running = section_html(&page, "Running");
+    assert!(
+        running.contains("class=\"card-open\" href=\"/\" aria-label=\"Close Child log\""),
+        "{running}"
+    );
+    assert!(!running.contains("Open Child log"), "{running}");
+}
+
+#[test]
+fn an_open_history_row_with_a_linked_issue_labels_its_link_close_child_log() {
+    let (started, ended) = (ago(300), ago(100));
+    let root = root_with_events(&[
+        history_started(started, "alpha", 1, "work"),
+        history_ended(ended, "alpha", 1, 11, "complete"),
+    ]);
+    let mut document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    document["projects"] = serde_json::json!([
+        {"name": "alpha", "tracker": {"name": "github", "scope": "owner/repo"}},
+    ]);
+    fs::write(root.join("status.json"), document.to_string()).unwrap();
+    let page = root_page_of_root_at(&root, &format!("/?open={}", child_id_of(1)));
+    let section = section_html(&page, "History");
+    assert!(
+        section.contains("<a data-open href=\"/\" aria-label=\"Close Child log\">work</a>"),
+        "{section}"
+    );
+    assert!(!section.contains("Open Child log"), "{section}");
+}
+
+#[test]
 fn a_card_peeks_at_the_last_three_lines_of_its_child_log() {
     let running = running_with_child_log(Some(b"one\ntwo\nthree\nfour\nfive\n"));
     assert_eq!(running, "demo #10 work 10m three four five");

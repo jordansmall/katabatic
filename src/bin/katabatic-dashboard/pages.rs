@@ -161,13 +161,13 @@ fn root(state_root: &Path, query: &Query) -> Response {
                 )
                 .map_err(|unavailable| unavailable.explanation())
         });
-    let history = |removal_days| match &history_data {
-        Ok(data) => history::render(data, &filter, query, now, offset, removal_days),
+    let history = |removal_days, projects: &[status::Project]| match &history_data {
+        Ok(data) => history::render(data, &filter, query, now, offset, removal_days, projects),
         Err(explanation) => history::unavailable(explanation),
     };
     let html = match shown(status::read(state_root)) {
         Ok(status) => {
-            let history = history(status.katabatic.removal_days());
+            let history = history(status.katabatic.removal_days(), &status.projects);
             layout(
                 "Katabatic",
                 query,
@@ -190,7 +190,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
         }
         Err(explanation) => {
             // Without the status file pruned cannot be told from missing, so absent logs read as missing.
-            let history = history(None);
+            let history = history(None, &[]);
             layout(
                 "Katabatic",
                 query,
@@ -803,6 +803,11 @@ section[aria-label=\"History\"] li > div > * { min-width: 0; overflow: hidden; t
   white-space: nowrap; }
 section[aria-label=\"History\"] li > div > a[data-open] { color: inherit; text-decoration: none; }
 section[aria-label=\"History\"] li > div > a[data-open]::after { content: ''; position: absolute; inset: 0; }
+section[aria-label=\"History\"] li > div > span[data-work] > a[data-open] { color: inherit; text-decoration: none; }
+section[aria-label=\"History\"] li > div > span[data-work] > a[data-open]::after { content: ''; position: absolute; inset: 0; }
+section[aria-label=\"History\"] li > div > span[data-work] > a:not([data-open]) { position: relative; z-index: 1;
+  color: inherit; text-decoration: none; }
+section[aria-label=\"History\"] li > div > span[data-work] > a:not([data-open]):hover { text-decoration: underline; }
 section[aria-label=\"History\"] time { position: relative; z-index: 1; justify-self: start;
   color: var(--faint); font-variant-numeric: tabular-nums; }
 section[aria-label=\"History\"] [data-run] { display: flex; align-items: center; gap: 0.5rem; }
@@ -889,6 +894,12 @@ section[aria-label=\"Running\"] > ul > li { border: 1px solid var(--hairline); b
   background: var(--surface); transition: box-shadow 0.15s; }
 section[aria-label=\"Running\"] > ul > li:has(> a):hover { box-shadow: 0 1px 8px var(--shadow); }
 section[aria-label=\"Running\"] > ul > li > a { display: block; }
+section[aria-label=\"Running\"] > ul > li > .card { position: relative; }
+section[aria-label=\"Running\"] > ul > li:has(> .card):hover { box-shadow: 0 1px 8px var(--shadow); }
+section[aria-label=\"Running\"] .card-open { position: absolute; inset: 0; border-radius: 10px; }
+section[aria-label=\"Running\"] .issue a { position: relative; z-index: 1; color: inherit;
+  text-decoration: none; }
+section[aria-label=\"Running\"] .issue a:hover { text-decoration: underline; }
 section[aria-label=\"Running\"] .run-line { display: flex; gap: 0.6rem; align-items: baseline;
   padding: 0.75rem 1rem 0.5rem; font-size: 0.9rem; }
 section[aria-label=\"Running\"] .dot { display: block; flex: none; width: 8px; height: 8px;
