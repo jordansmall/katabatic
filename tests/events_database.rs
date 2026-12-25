@@ -1940,3 +1940,46 @@ fn an_older_database_gains_the_indexes_the_read_model_walks() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn removing_events_deletes_database_rows_and_never_touches_the_events_directory() {
+    let root = scratch("prune-leaves-events-dir");
+    let dir = root.join("events");
+    fs::create_dir_all(&dir).unwrap();
+    let day_file = dir.join("2020-01-01.jsonl");
+    fs::write(&day_file, "{\"old\":true}\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&day_file)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(DAY))
+        .unwrap();
+    let listing = |dir: &Path| {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = (
+        listing(&dir),
+        fs::read(&day_file).unwrap(),
+        fs::metadata(&day_file).unwrap().modified().unwrap(),
+    );
+
+    let mut writer = pruning(&root, Some(Duration::from_secs(30 * DAY)));
+    let today = after(200 * DAY);
+    writer
+        .write_as("old", days_before(today, 100), &child_gone())
+        .unwrap();
+    writer.write_as("new", today, &child_gone()).unwrap();
+
+    assert_eq!(ids(&root), ["new"]);
+    let after = (
+        listing(&dir),
+        fs::read(&day_file).unwrap(),
+        fs::metadata(&day_file).unwrap().modified().unwrap(),
+    );
+    assert_eq!(after, before);
+}

@@ -1,5 +1,5 @@
-//! Removing the old files Katabatic leaves in the State root: Child and kept-output logs of its
-//! Projects, and Events files. Takes the time from the caller so it is a function of the files.
+//! Removing the old logs Katabatic leaves in the State root: Child and kept-output logs of its
+//! Projects. Takes the time from the caller so it is a function of the files.
 
 use std::ffi::OsString;
 use std::io;
@@ -12,6 +12,8 @@ use crate::description::Description;
 /// What to remove: an age past which each kind goes, `None` leaving that kind alone.
 pub struct Removal {
     pub logs: Option<Duration>,
+    /// Events older than this are removed from the Events database, by the events Writer when a UTC
+    /// day turns over. `run` leaves the database alone.
     pub events: Option<Duration>,
     /// Children that ended longer ago are removed from the Events database, by the events Writer
     /// when a UTC day turns over.
@@ -70,27 +72,7 @@ pub fn run(state_root: &Path, now: SystemTime, removal: &Removal) -> Vec<(PathBu
             });
         }
     }
-    if let Some(age) = removal.events {
-        remove_old(
-            &state_root.join("events"),
-            now,
-            age,
-            &mut failed,
-            is_day_file,
-        );
-    }
     failed
-}
-
-/// An Events file's name, `YYYY-MM-DD.jsonl`, as the Writer makes it.
-fn is_day_file(name: &str) -> bool {
-    name.strip_suffix(".jsonl").is_some_and(|date| {
-        date.len() == 10
-            && date.bytes().enumerate().all(|(i, b)| match i {
-                4 | 7 => b == b'-',
-                _ => b.is_ascii_digit(),
-            })
-    })
 }
 
 /// Removes the regular files of `dir` that `wanted` accepts by name and that were last modified
