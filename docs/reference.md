@@ -2311,7 +2311,11 @@ program skips a leading `--description <path>` before these three forms.
   back off it, so the file holds only whole lines.
 - A line is one JSON object, with keys in this order: `schema`, `id`, `at`,
   `event`, then the event's fields. `id` is the event's identity: a UUIDv7 in
-  canonical lower-case text, unique per event. `schema` is the Events file's
+  canonical lower-case text, unique per event. Identities increase in write
+  order, so sorting by `id` is write order; it does not depend on the clock.
+  Across a Handoff it holds only if the new program can open the Events
+  database, which its identities carry on from; if it can't, they come from
+  the clock alone. `schema` is the Events file's
   own plain integer marker, currently `1` (not spindrift's `series`). It is
   bumped only when an event or field is renamed or removed, changes type or
   changes meaning, never for an addition. `at` is the time in UTC as RFC 3339
@@ -2475,7 +2479,7 @@ written until they are retired.
 
   | Column | Meaning |
   | ------ | ------- |
-  | `id` | the event's identity, a UUIDv7 in canonical lower-case text |
+  | `id` | the event's identity, a UUIDv7 in canonical lower-case text; `ORDER BY id` is write order, whatever the clock did, across a Handoff too, unless the table holds an id at the very end of the UUIDv7 range (only bad content can), after which new ids restart from the clock |
   | `at` | the event's time, the same UTC RFC 3339 text as the event's `at` |
   | `kind` | the event's name, its `event` |
   | `project`, `slot`, `child` | as in the event, null when the event has none |
@@ -2492,7 +2496,7 @@ written until they are retired.
   write the Events database: ...`, once until a write next succeeds; the
   program goes on and the Events files are still written meanwhile.
 - To read it by hand: `sqlite3 -readonly <state root>/katabatic.db 'SELECT at,
-  kind, project FROM events_v1 ORDER BY at DESC LIMIT 20'`.
+  kind, project FROM events_v1 ORDER BY id DESC LIMIT 20'`.
 - `tests/fixtures/events-database/events_v1.txt` is a text dump of what
   `events_v1` returns after the fixture history is written, produced by the
   real writer with each `id` shown as `ID`; the surfaces test reads only the
