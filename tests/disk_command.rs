@@ -83,7 +83,7 @@ fn sizes_are_split_between_katabatic_and_spindrift_per_project_with_events_and_l
     assert_eq!(
         report,
         json!({
-            "schema": 1,
+            "schema": 2,
             "projects": [
                 { "name": "demo", "katabaticBytes": 15, "spindriftBytes": 1100 },
                 { "name": "off", "katabaticBytes": 0, "spindriftBytes": 0 },
@@ -446,6 +446,20 @@ fn without_database_files_nothing_is_said_of_the_events_database() {
 }
 
 #[test]
+fn a_directory_named_like_the_database_is_not_an_events_database() {
+    let description = build("database-dir");
+    let root = scratch("database-dir");
+    write(&root.join("katabatic.db/inside"), 20);
+
+    let output = disk(&description, &root, true);
+    assert!(output.status.success(), "{output:?}");
+
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report.get("eventsDatabaseBytes").is_none(), "{report}");
+    clean(&description, &root);
+}
+
+#[test]
 fn the_human_form_shows_the_events_database_before_the_events_files() {
     let description = build("human-database");
     let root = scratch("human-database");
@@ -465,5 +479,44 @@ fn the_human_form_shows_the_events_database_before_the_events_files() {
          Events database: 130 B\n\
          Events files: 20 B\n"
     );
+    clean(&description, &root);
+}
+
+#[test]
+fn without_an_events_directory_nothing_is_said_of_the_events_files() {
+    let description = build("no-events-dir");
+    let root = scratch("no-events-dir");
+    write(&root.join("katabatic.db"), 100);
+
+    let json_output = disk(&description, &root, true);
+    let human_output = disk(&description, &root, false);
+
+    assert!(json_output.status.success(), "{json_output:?}");
+    let report: Value = serde_json::from_slice(&json_output.stdout).unwrap();
+    assert_eq!(report["eventsDatabaseBytes"], json!(100));
+    assert!(report.get("eventsBytes").is_none(), "{report}");
+    let stdout = String::from_utf8(human_output.stdout).unwrap();
+    assert!(stdout.contains("Events database: 100 B\n"), "{stdout}");
+    assert!(!stdout.contains("Events files"), "{stdout}");
+    clean(&description, &root);
+}
+
+#[test]
+fn with_a_database_and_an_events_directory_both_are_reported() {
+    let description = build("both");
+    let root = scratch("both");
+    write(&root.join("katabatic.db"), 100);
+    write(&root.join("events/2026-01-02.jsonl"), 20);
+
+    let json_output = disk(&description, &root, true);
+    let human_output = disk(&description, &root, false);
+
+    assert!(json_output.status.success(), "{json_output:?}");
+    let report: Value = serde_json::from_slice(&json_output.stdout).unwrap();
+    assert_eq!(report["eventsDatabaseBytes"], json!(100));
+    assert_eq!(report["eventsBytes"], json!(20));
+    let stdout = String::from_utf8(human_output.stdout).unwrap();
+    assert!(stdout.contains("Events database: 100 B\n"), "{stdout}");
+    assert!(stdout.contains("Events files: 20 B\n"), "{stdout}");
     clean(&description, &root);
 }

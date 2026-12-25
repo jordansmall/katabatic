@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "projects": [
     {
       "name": "demo",
@@ -12,6 +12,7 @@
       "spindriftBytes": 0
     }
   ],
+  "eventsDatabaseBytes": 340,
   "eventsBytes": 20,
   "leftovers": [
     {

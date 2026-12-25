@@ -12,7 +12,7 @@ use crate::events_database;
 use crate::status_command::escape_controls;
 
 /// The machine-readable form's own format marker.
-pub const SCHEMA: u64 = 1;
+pub const SCHEMA: u64 = 2;
 
 /// The prefix of the names Katabatic gives its own files in a Project's state directory;
 /// everything else there is spindrift's.
@@ -43,7 +43,8 @@ struct Report {
     projects: Vec<ProjectUse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     events_database_bytes: Option<u64>,
-    events_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    events_bytes: Option<u64>,
     leftovers: Vec<Leftover>,
 }
 
@@ -111,7 +112,7 @@ fn measure(description: &Description, state_root: &Path) -> Result<Report, Error
         schema: SCHEMA,
         projects,
         events_database_bytes: database_size(state_root)?,
-        events_bytes: size(&state_root.join("events"))?,
+        events_bytes: present_size(&state_root.join("events"))?,
         leftovers,
     })
 }
@@ -139,7 +140,9 @@ pub fn human(description: &Description, state_root: &Path) -> Result<String, Err
     if let Some(bytes) = report.events_database_bytes {
         lines.push(format!("Events database: {}", readable(bytes)));
     }
-    lines.push(format!("Events files: {}", readable(report.events_bytes)));
+    if let Some(bytes) = report.events_bytes {
+        lines.push(format!("Events files: {}", readable(bytes)));
+    }
     if !report.leftovers.is_empty() {
         lines.push("Leftovers".to_string());
         for l in &report.leftovers {
@@ -207,20 +210,33 @@ fn entries(dir: &Path) -> Result<Vec<fs::DirEntry>, Error> {
 }
 
 /// The Events database plus the files SQLite keeps beside it. The write-ahead log holds
-/// committed rows the main file does not yet, so it belongs in the size. `None` when none exists.
+/// committed rows the main file does not yet, so it belongs in the size. Only regular files count,
+/// so a directory or symlink under one of these names is no database; `None` when none exists.
 fn database_size(state_root: &Path) -> Result<Option<u64>, Error> {
     let mut found = false;
     let mut total = 0;
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let path = state_root.join(format!("{}{suffix}", events_database::FILE_NAME));
         match fs::symlink_metadata(&path) {
-            Ok(_) => found = true,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Ok(metadata) if metadata.is_file() => {
+                found = true;
+                total += metadata.len();
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::Read(path, e)),
         }
-        total += size(&path)?;
     }
     Ok(found.then_some(total))
+}
+
+/// `size` of whatever exists at `path`, even a non-directory; `None` when nothing does.
+fn present_size(path: &Path) -> Result<Option<u64>, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => size(path).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::Read(path.to_path_buf(), e)),
+    }
 }
 
 /// The apparent bytes of the regular files at or under `path`. A symlink counts for nothing and
