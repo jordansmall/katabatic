@@ -100,6 +100,10 @@ impl schedule::Source for Drawn {
     }
 }
 
+/// How long a queued event waits for a new one before the queue is tried again. A locked
+/// database already costs its busy timeout per attempt, so retries cannot pile up on one.
+const QUEUE_RETRY: Duration = Duration::from_secs(1);
+
 /// What the writer thread is asked to do.
 enum WriteRequest {
     Write(SystemTime, Box<events::Event>),
@@ -124,15 +128,34 @@ impl EventWriter {
             .spawn(move || {
                 // Whether the last write to the Events database, to the Events file, and to
                 // stdout failed: a target that keeps failing is reported once, not once per
-                // event.
+                // event or retry.
                 let mut unwritable = (false, false, false);
-                for request in queue {
+                loop {
+                    let request = if writer.queued() == 0 {
+                        queue
+                            .recv()
+                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                    } else {
+                        queue.recv_timeout(QUEUE_RETRY)
+                    };
                     match request {
-                        WriteRequest::Write(at, event) => {
+                        Ok(WriteRequest::Write(at, event)) => {
                             write_reporting(&mut writer, &mut unwritable, at, &event);
                         }
-                        WriteRequest::Drain(done) => {
+                        Ok(WriteRequest::Drain(done)) => {
                             let _ = done.send(());
+                        }
+                        // A quiet host still catches up: nothing new came to carry the queue.
+                        // The same try runs once more as the program lets go of the thread.
+                        Err(stop) => {
+                            report_failure(
+                                &mut unwritable.0,
+                                writer.flush().err(),
+                                "the Events database",
+                            );
+                            if stop == mpsc::RecvTimeoutError::Disconnected {
+                                break;
+                            }
                         }
                     }
                 }
@@ -193,17 +216,20 @@ fn write_reporting(
             stdout,
         }) => (database, file, stdout),
     };
-    let (was_database, was_file, was_stdout) = *unwritable;
-    *unwritable = (database.is_some(), file.is_some(), stdout.is_some());
-    if let Some(e) = database.filter(|_| !was_database) {
-        eprintln!("katabatic: cannot write the Events database: {e}");
+    report_failure(&mut unwritable.0, database, "the Events database");
+    report_failure(&mut unwritable.1, file, "the Events file");
+    report_failure(&mut unwritable.2, stdout, "to stdout");
+}
+
+/// Names a failure to write `target` unless the last attempt failed too. `None` is a success,
+/// after which the next failure is named again.
+fn report_failure(failing: &mut bool, failure: Option<impl std::fmt::Display>, target: &str) {
+    if let Some(e) = &failure
+        && !*failing
+    {
+        eprintln!("katabatic: cannot write {target}: {e}");
     }
-    if let Some(e) = file.filter(|_| !was_file) {
-        eprintln!("katabatic: cannot write the Events file: {e}");
-    }
-    if let Some(e) = stdout.filter(|_| !was_stdout) {
-        eprintln!("katabatic: cannot write to stdout: {e}");
-    }
+    *failing = failure.is_some();
 }
 
 struct Edge {

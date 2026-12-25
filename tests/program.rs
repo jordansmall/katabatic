@@ -3143,6 +3143,102 @@ fn a_database_that_cannot_be_written_never_stops_a_child_starting_with_its_ident
 }
 
 #[test]
+fn a_quiet_writer_with_a_queue_catches_up_on_its_timer_without_a_new_event() {
+    let state_root = scratch_dir("database-catch-up").join("state");
+    // A directory where the database should be: every open fails until it is removed.
+    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("database-catch-up");
+    run.wait_for_within("the Child to start", Duration::from_secs(5), |log| {
+        log.iter().any(|l| l.starts_with("start dispatch"))
+    });
+    run.wait_for_event("child-started");
+    // Nothing more is written once the Child is up and quiet; what is on stdout now is all
+    // the database will ever be owed.
+    thread::sleep(Duration::from_millis(500));
+    let owed = run.stdout().lines().count();
+    assert!(owed > 0);
+
+    fs::remove_dir(state_root.join("katabatic.db")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !state_root.join("katabatic.db").is_file() || run.event_column().len() < owed {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(run.stdout().lines().count(), owed, "{:?}", run.stdout());
+    assert_eq!(run.event_column().len(), owed);
+}
+
+#[test]
+fn retries_on_the_timer_add_no_report_to_a_run_of_failed_writes_and_a_failure_after_a_success_does()
+{
+    let box_line = |phase: &str| {
+        format!(r#"{{"v":1,"event":"box","issue":"1","phase":"{phase}","pass_log":"p.log"}}"#)
+    };
+    let state_root = scratch_dir("database-retry-reports").join("state");
+    // A directory where the database should be: every open fails until it is removed.
+    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        state_root: Some(state_root.clone()),
+        dispatch_runs: Some(json!([{
+            "STAND_IN_REPORT": format!("{}\n", box_line("initial")),
+            "STAND_IN_WAIT_FOR": "@ROOT@/locked",
+            "STAND_IN_REPORT_AFTER": format!("{}\n", box_line("fix")),
+        }])),
+        ..Build::default()
+    }
+    .start("database-retry-reports");
+    let database_lines = |run: &Run| {
+        run.stderr()
+            .lines()
+            .filter(|l| l.contains("cannot write the Events database"))
+            .count()
+    };
+    let wait_for_database = |run: &Run, what: &str, done: &dyn Fn(&[String]) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(state_root.join("katabatic.db").is_file() && done(&run.event_column())) {
+            assert!(Instant::now() < deadline, "{what}: {:?}", run.stderr());
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    run.wait_for_event_where("box-started", |e| e["phase"] == "initial");
+    // Several retries fail while the writer is quiet, and say nothing.
+    thread::sleep(Duration::from_millis(2_500));
+    assert_eq!(database_lines(&run), 1, "{:?}", run.stderr());
+
+    fs::remove_dir(state_root.join("katabatic.db")).unwrap();
+    wait_for_database(&run, "the queue to catch up", &|column| {
+        column.iter().any(|e| e.contains(r#""phase":"initial""#))
+    });
+    assert_eq!(database_lines(&run), 1, "{:?}", run.stderr());
+
+    let blocker = rusqlite::Connection::open(state_root.join("katabatic.db")).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    fs::write(run.root.join("locked"), "").unwrap();
+    run.wait_for_event_where("box-started", |e| e["phase"] == "fix");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while database_lines(&run) < 2 {
+        assert!(Instant::now() < deadline, "{:?}", run.stderr());
+        thread::sleep(Duration::from_millis(20));
+    }
+    // The timer goes on failing against the lock, and goes on saying nothing.
+    thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(database_lines(&run), 2, "{:?}", run.stderr());
+    blocker.execute_batch("ROLLBACK").unwrap();
+    wait_for_database(&run, "the queue to catch up", &|column| {
+        column.iter().any(|e| e.contains(r#""phase":"fix""#))
+    });
+}
+
+#[test]
 fn a_database_that_is_locked_never_delays_a_child_starting() {
     let state_root = scratch_dir("database-locked-start").join("state");
     fs::create_dir_all(&state_root).unwrap();
