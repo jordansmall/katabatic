@@ -83,6 +83,16 @@
       "new": false
     },
     {
+      "setting": "dashboard.actions.behindAuthenticatingProxy",
+      "old": null,
+      "new": false
+    },
+    {
+      "setting": "dashboard.actions.enable",
+      "old": null,
+      "new": false
+    },
+    {
       "setting": "dashboard.listenAddress",
       "old": null,
       "new": "127.0.0.1:8098"

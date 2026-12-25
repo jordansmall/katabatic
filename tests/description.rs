@@ -1027,3 +1027,11 @@ fn a_description_without_a_dashboard_look_hands_out_none() {
 
     assert_eq!(description::read(&path).unwrap().dashboard_look, None);
 }
+
+#[test]
+fn the_fixture_hands_out_the_dashboard_actions_settings() {
+    let description = description::read(&fixture()).unwrap();
+
+    assert!(description.dashboard_actions_enable);
+    assert!(description.dashboard_actions_behind_authenticating_proxy);
+}

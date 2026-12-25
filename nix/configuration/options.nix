@@ -174,36 +174,60 @@ in
       description = "How many Boxes the pool runs at once.";
     };
 
-    # The Dashboard does not read the description; this is the value its
-    # `--listen` is to be given once a service runs it. The pattern mirrors
-    # Rust's `SocketAddr` (no host names, port required, octets and port in
-    # range, a numeric IPv6 scope); bracket classes stand in for `\.` and
-    # `\]`, which Nix's regex dialect rejects.
-    dashboard.listenAddress = lib.mkOption {
-      type =
-        let
-          octet = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])";
-          port = "([0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
-        in
-        lib.types.strMatching "(${octet}([.]${octet}){3}|[[][0-9a-fA-F:.]+(%[0-9]+)?[]]):${port}";
-      default = "127.0.0.1:8098";
-      description = ''
-        The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`.
-        Loopback by default; a non-loopback address serves every Project's
-        logs to anyone who can reach it, unauthenticated.
-      '';
-    };
+    dashboard = {
+      # The Dashboard does not read the description; this is the value its
+      # `--listen` is to be given once a service runs it. The pattern mirrors
+      # Rust's `SocketAddr` (no host names, port required, octets and port in
+      # range, a numeric IPv6 scope); bracket classes stand in for `\.` and
+      # `\]`, which Nix's regex dialect rejects.
+      listenAddress = lib.mkOption {
+        type =
+          let
+            octet = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])";
+            port = "([0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
+          in
+          lib.types.strMatching "(${octet}([.]${octet}){3}|[[][0-9a-fA-F:.]+(%[0-9]+)?[]]):${port}";
+        default = "127.0.0.1:8098";
+        description = ''
+          The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`.
+          Loopback by default; a non-loopback address serves every Project's
+          logs to anyone who can reach it, unauthenticated.
+        '';
+      };
 
-    # `looks.json` lists the Dashboard's looks in `Look::ALL` order; a test in
-    # the Dashboard fails if the two drift, so a look added to one alone
-    # never ships.
-    dashboard.look = lib.mkOption {
-      type = lib.types.enum (lib.importJSON ./looks.json);
-      default = "ledger";
-      description = ''
-        The look every Dashboard page opens in, unless the URL asks for
-        another with `?look=`. `ledger` is the Ledger's own neutral look.
-      '';
+      # `looks.json` lists the Dashboard's looks in `Look::ALL` order; a test
+      # in the Dashboard fails if the two drift, so a look added to one alone
+      # never ships.
+      look = lib.mkOption {
+        type = lib.types.enum (lib.importJSON ./looks.json);
+        default = "ledger";
+        description = ''
+          The look every Dashboard page opens in, unless the URL asks for
+          another with `?look=`. `ledger` is the Ledger's own neutral look.
+        '';
+      };
+
+      actions = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Whether the Dashboard renders actions and accepts writes. Off, it
+            renders no action and refuses every write.
+          '';
+        };
+
+        behindAuthenticatingProxy = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Declares that an authenticating proxy fronts the Dashboard. With
+            `dashboard.actions.enable` on and a `dashboard.listenAddress` that
+            is not loopback, the Dashboard refuses to start unless this is
+            true.
+          '';
+        };
+      };
     };
 
     probe = {

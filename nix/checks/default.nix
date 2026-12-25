@@ -129,6 +129,10 @@ let
         appliedBuild.applyWait = 305;
         requests.maxAge = 31;
         pause.longest = 86401;
+        dashboard.actions = {
+          enable = true;
+          behindAuthenticatingProxy = true;
+        };
         logRemoval = {
           enable = true;
           days = 7;
@@ -3309,7 +3313,7 @@ in
           child: {abortWait: 120, leftoverCheckInterval: 5, turnBound: 120},
           boxBuild: {concurrency: 1, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
-          dashboard: {listenAddress: "127.0.0.1:8098", look: "ledger"},
+          dashboard: {actions: {enable: false, behindAuthenticatingProxy: false}, listenAddress: "127.0.0.1:8098", look: "ledger"},
           checkInterval: 300,
           appliedBuild: {checkInterval: 2, applyWait: 300},
           requests: {maxAge: 30},
@@ -3479,7 +3483,7 @@ in
           child: {abortWait: 120, leftoverCheckInterval: 5, turnBound: 120},
           boxBuild: {concurrency: 3, timeLimit: 7200},
           runtimeCheck: {timeLimit: 120},
-          dashboard: {listenAddress: "127.0.0.1:8098", look: "ledger"},
+          dashboard: {actions: {enable: false, behindAuthenticatingProxy: false}, listenAddress: "127.0.0.1:8098", look: "ledger"},
           checkInterval: 450,
           appliedBuild: {checkInterval: 2, applyWait: 300},
           requests: {maxAge: 30},
