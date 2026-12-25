@@ -91,19 +91,19 @@ impl Run {
     /// The `event` column of `events_v1`, read as a reader would: read-only, the view alone. The
     /// view promises no order (ids within a millisecond are random), so the strings come sorted.
     fn event_column(&self) -> Vec<String> {
+        self.try_event_column().unwrap()
+    }
+
+    /// [`Self::event_column`], or the error a reader meets: the writer creates the file before
+    /// its schema, so a poll that starts once the file exists can find no `events_v1` yet.
+    fn try_event_column(&self) -> rusqlite::Result<Vec<String>> {
         let db = rusqlite::Connection::open_with_flags(
             self.state_root.join("katabatic.db"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .unwrap();
-        let mut statement = db
-            .prepare("SELECT event FROM events_v1 ORDER BY event")
-            .unwrap();
-        statement
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect()
+        )?;
+        let mut statement = db.prepare("SELECT event FROM events_v1 ORDER BY event")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        rows.collect()
     }
 
     /// The Events files' lines, parsed.
@@ -3193,7 +3193,10 @@ fn a_quiet_writer_with_a_queue_catches_up_on_its_timer_without_a_new_event() {
 
     fs::remove_dir(state_root.join("katabatic.db")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !state_root.join("katabatic.db").is_file() || run.event_column().len() < owed {
+    while !run
+        .try_event_column()
+        .is_ok_and(|events| events.len() >= owed)
+    {
         assert!(Instant::now() < deadline, "{:?}", run.stderr());
         thread::sleep(Duration::from_millis(50));
     }
@@ -3230,7 +3233,7 @@ fn retries_on_the_timer_add_no_report_to_a_run_of_failed_writes_and_a_failure_af
     };
     let wait_for_database = |run: &Run, what: &str, done: &dyn Fn(&[String]) -> bool| {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !(state_root.join("katabatic.db").is_file() && done(&run.event_column())) {
+        while !run.try_event_column().is_ok_and(|events| done(&events)) {
             assert!(Instant::now() < deadline, "{what}: {:?}", run.stderr());
             thread::sleep(Duration::from_millis(50));
         }
@@ -7014,13 +7017,14 @@ fn a_handoff_that_cannot_write_its_queue_reports_the_count_lost_and_does_not_car
     // events never do.
     fs::remove_dir(state_root.join("katabatic.db")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !state_root.join("katabatic.db").is_file()
-        || run.stdout().lines().count() != run.event_column().len() + lost
+    while !run
+        .try_event_column()
+        .is_ok_and(|events| run.stdout().lines().count() == events.len() + lost)
     {
         assert!(
             Instant::now() < deadline,
-            "{lost} lost, {} in the database of {} on stdout, {:?}",
-            run.event_column().len(),
+            "{lost} lost, {:?} in the database of {} on stdout, {:?}",
+            run.try_event_column().map(|events| events.len()),
             run.stdout().lines().count(),
             run.stderr()
         );
