@@ -1074,3 +1074,111 @@ fn replaying_every_kind_of_child_event_under_the_same_ids_leaves_the_rows_unchan
     assert_eq!(rows(&root), before);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A leftover event of the given kind (`gone`, `asked`, or `ended`) for the Child `child_id`.
+fn leftover(kind: &str, child_id: Option<&str>) -> Event {
+    let (project, slot, child, child_id, child_log, issue) = (
+        "alpha".to_string(),
+        2,
+        7,
+        child_id.map(str::to_owned),
+        "/log/7".to_string(),
+        Some("#12".to_string()),
+    );
+    match kind {
+        "gone" => Event::LeftoverChildGone {
+            project,
+            slot,
+            child,
+            child_id,
+            child_log,
+            issue,
+        },
+        "asked" => Event::LeftoverChildAskedToStop {
+            project,
+            slot,
+            child,
+            child_id,
+            child_log,
+            issue,
+        },
+        _ => Event::LeftoverChildEnded {
+            project,
+            slot,
+            child,
+            child_id,
+            child_log,
+            issue,
+        },
+    }
+}
+
+#[test]
+fn a_leftover_event_closes_the_running_row_of_its_child_as_ended_by_a_leftover() {
+    for (kind, name) in [
+        ("ended", "leftover-ended"),
+        ("gone", "leftover-gone"),
+        ("asked", "leftover-asked"),
+    ] {
+        let root = scratch(name);
+        let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+        writer
+            .write_as("e1", at(), &started(Some("child-a")))
+            .unwrap();
+        writer
+            .write_as("e2", after(30), &leftover(kind, Some("child-a")))
+            .unwrap();
+
+        let text = |column| child::<Option<String>>(&root, "child-a", column);
+        assert_eq!(text("state").as_deref(), Some("ended"), "{kind}");
+        assert_eq!(text("ended_by").as_deref(), Some("leftover"), "{kind}");
+        assert_eq!(text("ended_at").as_deref(), Some("2026-01-02T03:04:35Z"));
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn a_leftover_event_after_its_childs_row_ended_changes_nothing() {
+    let root = scratch("leftover-after-ended");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e2", after(10), &ended(Some("child-a")))
+        .unwrap();
+    let before = whole_row(&root, "child-a");
+    for (i, kind) in ["asked", "ended", "gone"].into_iter().enumerate() {
+        writer
+            .write_as(
+                &format!("l{i}"),
+                after(60),
+                &leftover(kind, Some("child-a")),
+            )
+            .unwrap();
+    }
+
+    assert_eq!(whole_row(&root, "child-a"), before);
+    let text = |column| child::<Option<String>>(&root, "child-a", column);
+    assert_eq!(text("ended_by").as_deref(), Some("katabatic"));
+    assert_eq!(text("ended_at").as_deref(), Some("2026-01-02T03:04:15Z"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_leftover_event_for_a_child_with_no_row_creates_none() {
+    let root = scratch("leftover-no-row");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &leftover("ended", Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e2", at(), &leftover("gone", None))
+        .unwrap();
+
+    let rows: i64 = read_only(&root)
+        .query_row("SELECT count(*) FROM children_v1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    let _ = fs::remove_dir_all(&root);
+}
