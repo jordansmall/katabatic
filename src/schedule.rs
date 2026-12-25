@@ -1434,6 +1434,11 @@ impl Core {
                     .filter_map(|name| self.projects.get(name))
                     .map(|other| other.read_at)
                     .fold(seen, Duration::min);
+                // Judged on arrival: `fill_all` below may start Children, and a
+                // claim this reading newly finds may Hold the Project.
+                let slowed = self.pool_full()
+                    && !self.is_held(&project)
+                    && !self.backing_off.contains_key(&project);
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
                 };
@@ -1452,7 +1457,7 @@ impl Core {
                     }
                     state.growing = true;
                 } else {
-                    state.interval = self.base_interval;
+                    state.interval = if slowed { ceiling } else { self.base_interval };
                     state.growing = false;
                 }
                 let next = due_after(&mut *self.source, at, state.interval);
@@ -2117,6 +2122,14 @@ impl Core {
         count.saturating_sub(unseen)
     }
 
+    fn pool_full(&self) -> bool {
+        self.children
+            .iter()
+            .filter(|c| c.ended_at.is_none())
+            .count()
+            >= self.pool_size
+    }
+
     /// A freed Slot may suit any Project with Demand, not only the one whose
     /// Child ended: each start goes to the Project that may start a Child with
     /// the fewest running Children per Weight, then the oldest last start.
@@ -2124,15 +2137,7 @@ impl Core {
         let mut actions = Vec::new();
         // A lowered Pool can hold Children in Slots past its new size, so
         // count them all rather than only looking for a free Slot below it.
-        while !self.stopping
-            && self.starting.is_none()
-            && self
-                .children
-                .iter()
-                .filter(|c| c.ended_at.is_none())
-                .count()
-                < self.pool_size
-        {
+        while !self.stopping && self.starting.is_none() && !self.pool_full() {
             let Some((project, kind)) = self.next_start(at) else {
                 break;
             };
