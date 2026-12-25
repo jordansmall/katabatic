@@ -134,7 +134,10 @@
           };
 
           devShells.ci = pkgs.mkShell {
-            packages = toolchain pkgs;
+            packages = toolchain pkgs ++ [
+              pkgs.pkg-config
+              pkgs.sqlite
+            ];
             # The producer-written report fixture the tests decode lives in the pinned source.
             KATABATIC_SPINDRIFT_SRC = "${spindrift}";
           };

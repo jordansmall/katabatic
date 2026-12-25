@@ -11,6 +11,8 @@ pkgs.rustPlatform.buildRustPackage {
   version = (lib.importTOML "${crate}/Cargo.toml").package.version;
   src = crate;
   cargoLock.lockFile = "${crate}/Cargo.lock";
+  nativeBuildInputs = [ pkgs.pkg-config ];
+  buildInputs = [ pkgs.sqlite ];
   # The tests need the stand-in example; CI's cargo job runs them.
   doCheck = false;
   meta.license = lib.licenses.mit;
