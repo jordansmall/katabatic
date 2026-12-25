@@ -9,6 +9,12 @@ use std::time::{Duration, Instant};
 use crate::pages;
 use crate::query::Look;
 
+/// What the Dashboard may do beyond reading, from the description's `dashboard.actions`.
+#[derive(Clone, Copy)]
+pub struct Actions {
+    pub enabled: bool,
+}
+
 /// A request head larger than this is dropped; the Dashboard reads no request bodies.
 const MAX_HEAD: usize = 8 * 1024;
 /// Bounds the whole head, not each read: a per-read timeout lets a client sending one byte
@@ -39,7 +45,7 @@ impl Response {
     }
 }
 
-pub fn serve(listener: TcpListener, state_root: Arc<Path>, default_look: Look) {
+pub fn serve(listener: TcpListener, state_root: Arc<Path>, default_look: Look, _actions: Actions) {
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let stream = match stream {

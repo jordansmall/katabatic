@@ -4613,6 +4613,58 @@ fn a_malformed_listen_address_in_the_description_is_refused_naming_the_setting()
     assert!(stderr.contains("dashboard.listenAddress"), "{stderr}");
 }
 
+/// A description like the fixture's, with the Dashboard's actions settings and address as given.
+fn description_with_actions(label: &str, listen: &str, enable: bool, proxy: bool) -> PathBuf {
+    let path = description_listening_on(label, listen);
+    let text = fs::read_to_string(&path).unwrap();
+    let original = "\"behindAuthenticatingProxy\": true,\n        \"enable\": true";
+    assert!(text.contains(original));
+    fs::write(
+        &path,
+        text.replace(
+            original,
+            &format!("\"behindAuthenticatingProxy\": {proxy},\n        \"enable\": {enable}"),
+        ),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn actions_at_a_non_loopback_address_without_a_proxy_are_refused_saying_why() {
+    let description = description_with_actions("actions-open", "0.0.0.0:0", true, false);
+    let (code, stderr) = refused(&["--description", description.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("dashboard.actions.enable"), "{stderr}");
+    assert!(
+        stderr.contains("dashboard.actions.behindAuthenticatingProxy"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("unauthenticated write access"), "{stderr}");
+}
+
+#[test]
+fn actions_at_a_non_loopback_address_start_behind_an_authenticating_proxy() {
+    let description = description_with_actions("actions-proxied", "0.0.0.0:0", true, true);
+    let dashboard = Dashboard::start(
+        &scratch("actions-proxied-root"),
+        &["--description", description.to_str().unwrap()],
+    );
+    let response = dashboard.get("/");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
+#[test]
+fn a_non_loopback_address_starts_with_actions_off() {
+    let description = description_with_actions("actions-off", "0.0.0.0:0", false, false);
+    let dashboard = Dashboard::start(
+        &scratch("actions-off-root"),
+        &["--description", description.to_str().unwrap()],
+    );
+    let response = dashboard.get("/");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
 /// A Dashboard started through the Applied-build link, as the service starts it, its output
 /// read on threads so that a wait for a line is bounded.
 struct Followed {
