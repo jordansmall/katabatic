@@ -91,6 +91,22 @@
     "projects": [
       {
         "asleep": true,
+        "awakeWindow": [
+          {
+            "days": [
+              "mon",
+              "tue",
+              "fri"
+            ],
+            "end": "17:30",
+            "start": "09:00"
+          },
+          {
+            "days": null,
+            "end": "06:00",
+            "start": "22:00"
+          }
+        ],
         "backingOff": {
           "failures": 3,
           "nextTrial": "2026-01-02T03:04:35Z"
@@ -154,10 +170,21 @@
         "running": 3,
         "spindriftVersion": "1.4.2",
         "sweepFailing": false,
+        "tracker": {
+          "name": "github",
+          "scope": "example/demo"
+        },
         "weight": 2
       },
       {
         "asleep": false,
+        "awakeWindow": [
+          {
+            "days": null,
+            "end": "00:00",
+            "start": "00:00"
+          }
+        ],
         "backingOff": null,
         "cap": null,
         "demand": {
@@ -214,10 +241,15 @@
         "running": 0,
         "spindriftVersion": "1.4.2",
         "sweepFailing": true,
+        "tracker": {
+          "name": "github",
+          "scope": "example/locked"
+        },
         "weight": 1
       },
       {
         "asleep": false,
+        "awakeWindow": [],
         "backingOff": null,
         "cap": null,
         "demand": {},
@@ -238,10 +270,15 @@
         "running": 0,
         "spindriftVersion": "1.4.2",
         "sweepFailing": false,
+        "tracker": {
+          "name": "github",
+          "scope": "example/limited"
+        },
         "weight": 1
       },
       {
         "asleep": false,
+        "awakeWindow": null,
         "backingOff": null,
         "cap": null,
         "demand": {},
@@ -258,6 +295,7 @@
         "running": 0,
         "spindriftVersion": null,
         "sweepFailing": false,
+        "tracker": null,
         "weight": null
       }
     ],

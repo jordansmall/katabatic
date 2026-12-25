@@ -518,6 +518,8 @@ struct Build {
     model_acct: Option<&'static str>,
     /// The second Project's Model account, in place of the host's.
     second_acct: Option<&'static str>,
+    /// The second Project's Issue Tracker as `(name, scope)`, in place of GitHub on its own scope.
+    second_tracker: Option<(&'static str, &'static str)>,
     /// The second Project's probes answer only once `<root>/other-gate` exists, so a test can
     /// make its Demand arrive after something else has happened.
     second_probe_gated: bool,
@@ -640,6 +642,7 @@ impl Default for Build {
             no_pull_requests: false,
             model_acct: None,
             second_acct: None,
+            second_tracker: None,
             second_probe_gated: false,
             third_project: None,
             third_acct: None,
@@ -988,18 +991,23 @@ impl Build {
             "revision": self.revision,
             "spindriftVersion": "0.40.0",
         });
-        for (name, shares_scope, acct) in [
+        for (name, shares_scope, acct, tracker) in [
             (
                 self.second_project,
                 self.second_shares_scope,
                 self.second_acct,
+                self.second_tracker,
             ),
-            (self.third_project, false, self.third_acct),
+            (self.third_project, false, self.third_acct, None),
         ] {
             let Some(name) = name else { continue };
             let mut second = description["projects"][self.project].clone();
             if !shares_scope {
                 second["issueTracker"]["scope"] = json!(format!("example/{name}"));
+            }
+            if let Some((tracker_name, scope)) = tracker {
+                second["issueTracker"]["name"] = json!(tracker_name);
+                second["issueTracker"]["scope"] = json!(scope);
             }
             let launcher = bin.join(name);
             let launcher = launcher.to_str().unwrap();
@@ -5005,6 +5013,76 @@ fn a_disabled_project_is_in_the_status_file_as_not_enabled_and_not_held() {
     assert_eq!(demo["enabled"], false, "{status}");
     assert_eq!(demo["held"], json!([]), "{status}");
     assert_eq!(demo["running"], 0, "{status}");
+    assert!(demo["tracker"].is_null(), "{status}");
+    assert!(demo["awakeWindow"].is_null(), "{status}");
+}
+
+/// The Project named `name` in a status document.
+fn status_project(status: &Value, name: &str) -> Value {
+    status["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {status}"))
+        .clone()
+}
+
+#[test]
+fn each_project_in_the_status_file_carries_its_own_tracker_and_an_unset_awake_window_as_empty() {
+    let run = Build {
+        second_project: Some("other"),
+        second_tracker: Some(("jira", "OTHER")),
+        ..Build::default()
+    }
+    .start("status-tracker");
+
+    let status = run.wait_for_status("both Projects", |s| {
+        s["projects"].as_array().is_some_and(|p| p.len() == 2)
+    });
+    let demo = status_project(&status, "demo");
+    let other = status_project(&status, "other");
+    assert_eq!(
+        demo["tracker"],
+        json!({ "name": "github", "scope": "example/demo" }),
+        "{status}"
+    );
+    assert_eq!(
+        other["tracker"],
+        json!({ "name": "jira", "scope": "OTHER" }),
+        "{status}"
+    );
+    assert_eq!(demo["awakeWindow"], json!([]), "{status}");
+    assert_eq!(other["awakeWindow"], json!([]), "{status}");
+}
+
+#[test]
+fn a_projects_awake_window_is_in_the_status_file_as_the_description_wrote_it() {
+    let run = Build {
+        first_asleep: true,
+        second_project: Some("other"),
+        ..Build::default()
+    }
+    .start("status-awake-window");
+
+    let status = run.wait_for_status("both Projects", |s| {
+        s["projects"].as_array().is_some_and(|p| p.len() == 2)
+    });
+    let description: Value =
+        serde_json::from_slice(&fs::read(run.root.join("description.json")).unwrap()).unwrap();
+    let written = &description["projects"]["demo"]["awakeWindow"];
+    assert_eq!(written[0]["start"], "00:00", "{description}");
+    assert_eq!(written[0]["end"], "00:01", "{description}");
+    assert_eq!(
+        &status_project(&status, "demo")["awakeWindow"],
+        written,
+        "{status}"
+    );
+    assert_eq!(
+        status_project(&status, "other")["awakeWindow"],
+        json!([]),
+        "{status}"
+    );
 }
 
 #[test]

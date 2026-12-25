@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
+use crate::description::{Span, TimeOfDay, Weekday};
 use crate::events::{BlockedIssue, HeldCause, rfc3339};
 
 pub const SCHEMA: u64 = 1;
@@ -183,8 +184,13 @@ pub struct BackingOffStatus {
 pub struct ProjectStatus {
     pub name: String,
     pub enabled: bool,
+    /// The Project's issue tracker; `None` for a disabled Project, whose Consumer was never read.
+    pub tracker: Option<TrackerStatus>,
     /// Outside its Awake window or the host's: starts nothing new, and is not Held for it.
     pub asleep: bool,
+    /// The Project's own Awake window, not the host's; empty when it declares none, `None` for a
+    /// disabled Project, which the configuration says nothing more of.
+    pub awake_window: Option<Vec<AwakeSpan>>,
     /// The Weight the scheduling rules divide by; `None` while the core holds no state for the
     /// Project, as when it is disabled.
     pub weight: Option<u64>,
@@ -214,6 +220,48 @@ pub struct ProjectStatus {
     /// `None` for a disabled Project, which the configuration says nothing more of.
     pub pin: Option<String>,
     pub spindrift_version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerStatus {
+    pub name: String,
+    pub scope: String,
+}
+
+/// One span of an Awake window, in the host's time zone, in the description's spelling.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwakeSpan {
+    /// `HH:MM`.
+    pub start: String,
+    /// `HH:MM`; earlier than `start` means the span crosses midnight.
+    pub end: String,
+    /// The days the span starts on, as `mon` to `sun`; `None` means every day.
+    pub days: Option<Vec<String>>,
+}
+
+impl From<&Span> for AwakeSpan {
+    fn from(span: &Span) -> Self {
+        let time = |t: TimeOfDay| format!("{:02}:{:02}", t.hour, t.minute);
+        let day = |d: &Weekday| match d {
+            Weekday::Mon => "mon",
+            Weekday::Tue => "tue",
+            Weekday::Wed => "wed",
+            Weekday::Thu => "thu",
+            Weekday::Fri => "fri",
+            Weekday::Sat => "sat",
+            Weekday::Sun => "sun",
+        };
+        AwakeSpan {
+            start: time(span.start),
+            end: time(span.end),
+            days: span
+                .days
+                .as_ref()
+                .map(|days| days.iter().map(|d| day(d).to_owned()).collect()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

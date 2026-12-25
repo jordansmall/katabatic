@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use katabatic::description::{Span, TimeOfDay, Weekday};
 use katabatic::events::{CredentialFile, HeldCause};
 use katabatic::status::{
-    self, Applied, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
+    self, Applied, AwakeSpan, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
     LeftoverState, LeftoverStatus, LogRemoval, OlderBuildChild, Pool, ProjectStatus, Replacement,
-    Slot, SlotState, StartingTurn, Status, WaitingStatus,
+    Slot, SlotState, StartingTurn, Status, TrackerStatus, WaitingStatus,
 };
 use katabatic::status_command;
 
@@ -272,6 +273,12 @@ fn the_crate_version_is_masked_before_comparing() {
 fn sample_status() -> Status {
     let pin = "0123456789abcdef0123456789abcdef01234567";
     let revision = "fedcba9876543210fedcba9876543210fedcba98";
+    let tracker = |project: &str| {
+        Some(TrackerStatus {
+            name: s("github"),
+            scope: format!("example/{project}"),
+        })
+    };
     let reading = |count, asked: &str, failed| DemandReading {
         count,
         asked: s(asked),
@@ -359,7 +366,20 @@ fn sample_status() -> Status {
             ProjectStatus {
                 name: s("demo"),
                 enabled: true,
+                tracker: tracker("demo"),
                 asleep: true,
+                awake_window: Some(vec![
+                    AwakeSpan {
+                        start: s("09:00"),
+                        end: s("17:30"),
+                        days: Some(vec![s("mon"), s("tue"), s("fri")]),
+                    },
+                    AwakeSpan {
+                        start: s("22:00"),
+                        end: s("06:00"),
+                        days: None,
+                    },
+                ]),
                 weight: Some(2),
                 cap: Some(3),
                 held: Vec::new(),
@@ -400,7 +420,13 @@ fn sample_status() -> Status {
             ProjectStatus {
                 name: s("locked"),
                 enabled: true,
+                tracker: tracker("locked"),
                 asleep: false,
+                awake_window: Some(vec![AwakeSpan {
+                    start: s("00:00"),
+                    end: s("00:00"),
+                    days: None,
+                }]),
                 weight: Some(1),
                 cap: None,
                 held: vec![HeldCause::Credentials {
@@ -438,7 +464,9 @@ fn sample_status() -> Status {
             ProjectStatus {
                 name: s("limited"),
                 enabled: true,
+                tracker: tracker("limited"),
                 asleep: false,
+                awake_window: Some(Vec::new()),
                 weight: Some(1),
                 cap: None,
                 held: vec![HeldCause::ModelAccount],
@@ -458,7 +486,9 @@ fn sample_status() -> Status {
             ProjectStatus {
                 name: s("quiet"),
                 enabled: false,
+                tracker: None,
                 asleep: false,
+                awake_window: None,
                 weight: None,
                 cap: None,
                 held: Vec::new(),
@@ -576,6 +606,38 @@ fn a_status_before_the_epoch_is_refused() {
     let _ = fs::remove_dir_all(&root);
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(found.is_empty());
+}
+
+#[test]
+fn an_awake_span_is_the_descriptions_spelling_of_its_times_and_days() {
+    let at = |hour, minute| TimeOfDay { hour, minute };
+    let span = Span {
+        start: at(9, 5),
+        end: at(17, 30),
+        days: Some(vec![
+            Weekday::Sun,
+            Weekday::Mon,
+            Weekday::Tue,
+            Weekday::Wed,
+            Weekday::Thu,
+            Weekday::Fri,
+            Weekday::Sat,
+        ]),
+    };
+    let awake = AwakeSpan::from(&span);
+    assert_eq!(awake.start, "09:05");
+    assert_eq!(awake.end, "17:30");
+    assert_eq!(
+        awake.days,
+        Some(
+            ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+                .map(String::from)
+                .to_vec()
+        )
+    );
+
+    let every_day = Span { days: None, ..span };
+    assert_eq!(AwakeSpan::from(&every_day).days, None);
 }
 
 #[test]

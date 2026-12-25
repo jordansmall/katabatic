@@ -89,7 +89,27 @@
     {
       "name": "demo",
       "enabled": true,
+      "tracker": {
+        "name": "github",
+        "scope": "example/demo"
+      },
       "asleep": true,
+      "awakeWindow": [
+        {
+          "start": "09:00",
+          "end": "17:30",
+          "days": [
+            "mon",
+            "tue",
+            "fri"
+          ]
+        },
+        {
+          "start": "22:00",
+          "end": "06:00",
+          "days": null
+        }
+      ],
       "weight": 2,
       "cap": 3,
       "held": [],
@@ -156,7 +176,18 @@
     {
       "name": "locked",
       "enabled": true,
+      "tracker": {
+        "name": "github",
+        "scope": "example/locked"
+      },
       "asleep": false,
+      "awakeWindow": [
+        {
+          "start": "00:00",
+          "end": "00:00",
+          "days": null
+        }
+      ],
       "weight": 1,
       "cap": null,
       "held": [
@@ -216,7 +247,12 @@
     {
       "name": "limited",
       "enabled": true,
+      "tracker": {
+        "name": "github",
+        "scope": "example/limited"
+      },
       "asleep": false,
+      "awakeWindow": [],
       "weight": 1,
       "cap": null,
       "held": [
@@ -240,7 +276,9 @@
     {
       "name": "quiet",
       "enabled": false,
+      "tracker": null,
       "asleep": false,
+      "awakeWindow": null,
       "weight": null,
       "cap": null,
       "held": [],

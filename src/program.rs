@@ -450,11 +450,14 @@ fn owning_project(owners: &[Owner], holder: &str, blocker: &str) -> Option<Strin
     }
 }
 
-/// A Project's pin, the spindrift version it runs and the Model account its Children use.
+/// A Project's pin, the spindrift version it runs, the Model account its Children use, its issue
+/// tracker and its own Awake window.
 struct Build {
     pin: String,
     spindrift_version: String,
     model_acct: Option<String>,
+    tracker: status::TrackerStatus,
+    awake_window: Vec<status::AwakeSpan>,
 }
 
 /// What a program that replaced itself passes to its successor, which runs in the same process.
@@ -540,6 +543,11 @@ pub fn run(
                     pin: p.pin.clone(),
                     spindrift_version: p.spindrift_version.clone(),
                     model_acct: p.model_acct.clone(),
+                    tracker: status::TrackerStatus {
+                        name: p.issue_tracker.name.clone(),
+                        scope: p.issue_tracker.scope.clone(),
+                    },
+                    awake_window: p.awake_window.iter().map(status::AwakeSpan::from).collect(),
                 };
                 (p.name.clone(), build)
             })
@@ -2691,7 +2699,9 @@ impl Edge {
                     status::ProjectStatus {
                         name: name.clone(),
                         enabled: build.is_some(),
+                        tracker: build.map(|b| b.tracker.clone()),
                         asleep: scheduled.as_ref().is_some_and(|s| s.asleep),
+                        awake_window: build.map(|b| b.awake_window.clone()),
                         weight: scheduled.as_ref().and_then(|s| s.weight).map(|w| w as u64),
                         cap: scheduled.as_ref().and_then(|s| s.cap).map(|c| c as u64),
                         held: self.held_causes(core, name),
