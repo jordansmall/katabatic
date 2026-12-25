@@ -13,6 +13,13 @@ use crate::readable;
 use crate::status::{Child, Project, Slot, Status, Tracker};
 use katabatic::events::parse_rfc3339;
 
+/// What the Running cards need to offer an abort: the page's token, and why the button cannot be
+/// pressed when it cannot.
+pub struct Abort<'a> {
+    pub token: &'a str,
+    pub unavailable: Option<String>,
+}
+
 /// `usage` is the already rendered Last 24 hours section.
 pub fn render(
     status: &Status,
@@ -21,6 +28,7 @@ pub fn render(
     offset: Option<Offset>,
     usage: &str,
     model: Result<&ReadModel, &Unavailable>,
+    abort: Option<&Abort>,
 ) -> String {
     let (by_slot, unavailable) = children_by_slot(status, model);
     format!(
@@ -42,7 +50,7 @@ pub fn render(
             .map(|project| format!("<li>{}</li>\n", project_line(project, query)))
             .collect::<String>(),
         usage,
-        running(status, &by_slot, unavailable, query, now, offset)
+        running(status, &by_slot, unavailable, query, now, offset, abort)
     )
 }
 
@@ -53,6 +61,7 @@ fn running(
     query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
+    abort: Option<&Abort>,
 ) -> String {
     let mut busy: Vec<(&Slot, Option<SystemTime>, Option<&events::Child>)> = status
         .pool
@@ -68,7 +77,7 @@ fn running(
     busy.sort_by_key(|(_, started, _)| (started.is_none(), *started));
     let cards: String = busy
         .iter()
-        .map(|(slot, started, matched)| card(status, slot, *started, *matched, query, now, offset))
+        .map(|(slot, _, matched)| card(status, slot, *matched, query, now, offset, abort))
         .collect();
     if cards.is_empty() {
         return "<section aria-label=\"Running\"><p>Nothing is running.</p></section>".into();
@@ -147,12 +156,13 @@ fn started(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> Opt
 fn card(
     status: &Status,
     slot: &Slot,
-    started: Option<SystemTime>,
     matched: Option<&events::Child>,
     query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
+    abort: Option<&Abort>,
 ) -> String {
+    let started = started(status, slot, matched);
     let project = slot.project.as_deref().unwrap_or("");
     let (issue, kind) = held(status, slot);
     let tracker = tracker_of(&status.projects, project);
@@ -223,9 +233,37 @@ fn card(
         ),
         href => link_to(inner, href),
     };
+    // Beside the card, not in it: a form cannot nest in the card's link. Only the read model
+    // knows a Child's durable id, so a Child it lacks cannot be named and gets no button.
+    let abort = abort
+        .zip(matched.and_then(|child| child.id.as_deref()))
+        .map_or_else(String::new, |(abort, id)| abort_form(abort, id));
     format!(
-        "<li data-colour=\"{}\">{card}{logs}</li>\n",
+        "<li data-colour=\"{}\">{card}{abort}{logs}</li>\n",
         palette_slot(project)
+    )
+}
+
+/// The inline-confirmed abort of the Child `id`: a plain form, so it needs no script.
+fn abort_form(abort: &Abort, id: &str) -> String {
+    let (disabled, why) = match &abort.unavailable {
+        Some(why) => (
+            " disabled",
+            format!(" <span class=\"note\">{}</span>", escape(why)),
+        ),
+        None => ("", String::new()),
+    };
+    format!(
+        "<details class=\"abort\" aria-label=\"Abort {}\"><summary>Abort</summary>\n\
+         <p>The Child stops mid-work, cleans up its Boxes and hands the issue back for another \
+         run. This can't be taken back.</p>\n\
+         <form method=\"post\" action=\"/abort\">\
+         <input type=\"hidden\" name=\"child\" value=\"{}\">\
+         <input type=\"hidden\" name=\"token\" value=\"{}\">\
+         <button type=\"submit\"{disabled}>Abort this Child</button>{why}</form></details>\n",
+        escape(id),
+        escape(id),
+        escape(abort.token)
     )
 }
 

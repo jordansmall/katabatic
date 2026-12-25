@@ -10422,3 +10422,110 @@ fn the_history_reads_no_events_file() {
     assert_eq!(rows.len(), 1, "{page}");
     assert!(rows[0].contains("demo #7 work"), "{rows:?}");
 }
+
+/// A status document with one busy Slot, a Child of `demo` whose durable id is
+/// `child_id_of(7)`, served by a Dashboard started with the actions setting as given, under
+/// `root`; returns the Dashboard.
+fn dashboard_with_a_running_child(root: &PathBuf, actions: bool) -> Dashboard {
+    let document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(7))],
+        serde_json::json!([
+            {"child": 7, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
+        ]),
+        serde_json::json!([]),
+    );
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    seed_events(
+        root,
+        &[("2026-01-02T03:04:05Z", child_started("demo", 0, 7, "work"))],
+    );
+    let description = description_with_actions("abort-button", "127.0.0.1:0", actions, false);
+    Dashboard::start(root, &["--description", description.to_str().unwrap()])
+}
+
+#[test]
+fn a_running_card_offers_an_abort_form_naming_the_child_and_carrying_a_token() {
+    let root = scratch("abort-button-running");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let page = body_of(&dashboard.get("/")).to_string();
+    let running = section_html(&page, "Running");
+    assert!(
+        running.contains("<form method=\"post\" action=\"/abort\">"),
+        "{running}"
+    );
+    assert!(
+        running.contains(&format!(
+            "<input type=\"hidden\" name=\"child\" value=\"{}\">",
+            child_id_of(7)
+        )),
+        "{running}"
+    );
+    let token = running
+        .split_once("<input type=\"hidden\" name=\"token\" value=\"")
+        .unwrap_or_else(|| panic!("no token field in {running}"))
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    assert_eq!(token.len(), 64, "{token}");
+    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()), "{token}");
+    assert!(
+        running.contains(
+            "stops mid-work, cleans up its Boxes and hands the issue back for another run. \
+             This can't be taken back."
+        ),
+        "{running}"
+    );
+    // carryOpen keeps an open confirmation open across refreshes by this label, as the card's
+    // text it would otherwise fall back on changes with the elapsed time.
+    assert!(
+        running.contains(&format!(
+            "<details class=\"abort\" aria-label=\"Abort {}\">",
+            child_id_of(7)
+        )),
+        "{running}"
+    );
+    assert!(running.contains("Abort this Child"), "{running}");
+    assert!(!running.contains("disabled"), "{running}");
+}
+
+#[test]
+fn with_actions_off_no_page_has_a_form_or_a_token() {
+    let root = scratch("abort-button-off");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, false);
+    let id = child_id_of(7);
+    for path in [
+        "/".to_string(),
+        format!("/?open={id}"),
+        "/projects".to_string(),
+        "/events".to_string(),
+        format!("/child/{id}"),
+    ] {
+        let response = dashboard.get(&path);
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        let page = body_of(&response);
+        for action in ["<form", "method=\"post\"", "name=\"token\"", "/abort"] {
+            assert!(!page.contains(action), "{path} has {action}: {page}");
+        }
+    }
+}
+
+#[test]
+fn with_katabatic_not_running_the_abort_button_is_disabled_and_says_why() {
+    let root = scratch("abort-button-stopped");
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let page = body_of(&dashboard.get("/")).to_string();
+    let running = section_html(&page, "Running");
+    assert!(
+        running.contains("<button type=\"submit\" disabled>Abort this Child</button>"),
+        "{running}"
+    );
+    assert!(running.contains("Katabatic is not running"), "{running}");
+}

@@ -10,9 +10,29 @@ use crate::pages;
 use crate::query::Look;
 
 /// What the Dashboard may do beyond reading, from the description's `dashboard.actions`.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Actions {
-    pub enabled: bool,
+    /// Present exactly when actions are on: made once at start, so a page carries it only to
+    /// whoever could already read the page, and a request without it is not from one.
+    pub token: Option<Arc<str>>,
+}
+
+impl Actions {
+    pub fn off() -> Actions {
+        Actions { token: None }
+    }
+
+    /// Actions on, with a fresh random token; the error says why none could be made.
+    pub fn on() -> Result<Actions, String> {
+        let mut bytes = [0u8; 32];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut random| random.read_exact(&mut bytes))
+            .map_err(|e| format!("cannot read a random token from /dev/urandom: {e}"))?;
+        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        Ok(Actions {
+            token: Some(token.into()),
+        })
+    }
 }
 
 /// A request head larger than this is dropped; the Dashboard reads no request bodies.
@@ -45,7 +65,7 @@ impl Response {
     }
 }
 
-pub fn serve(listener: TcpListener, state_root: Arc<Path>, default_look: Look, _actions: Actions) {
+pub fn serve(listener: TcpListener, state_root: Arc<Path>, default_look: Look, actions: Actions) {
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let stream = match stream {
@@ -61,9 +81,10 @@ pub fn serve(listener: TcpListener, state_root: Arc<Path>, default_look: Look, _
             continue;
         };
         let state_root = Arc::clone(&state_root);
+        let actions = actions.clone();
         let spawned = thread::Builder::new().spawn(move || {
             let _slot = slot;
-            handle(stream, &state_root, default_look);
+            handle(stream, &state_root, default_look, &actions);
         });
         // On failure the closure, and with it the stream and slot, is already dropped.
         if spawned.is_err() {
@@ -105,7 +126,7 @@ fn refuse(mut stream: TcpStream) {
     let _ = stream.read(&mut [0u8; 1024]);
 }
 
-fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look) {
+fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions: &Actions) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Some((line, range, readable)) = request_head(&mut stream) else {
         return;
@@ -123,6 +144,7 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look) {
             query,
             range.as_deref(),
             readable,
+            actions,
         )
     } else {
         pages::method_not_allowed(state_root, default_look, path, query)
