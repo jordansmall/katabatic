@@ -2401,9 +2401,11 @@ fn shown_numbers(page: &str) -> Vec<usize> {
 
 /// The `href` of the page's Older link, HTML-unescaped, if it has one.
 fn older_href(page: &str) -> Option<String> {
-    page.split("<a href=\"").skip(1).find_map(|rest| {
-        let (href, text) = rest.split_once("\">")?;
-        (text.starts_with("Older")).then(|| href.replace("&amp;", "&"))
+    page.split("<a ").skip(1).find_map(|tag| {
+        let (attributes, text) = tag.split_once('>')?;
+        let href = attributes.split("href=\"").nth(1)?.split('"').next()?;
+        text.starts_with("Older")
+            .then(|| href.replace("&amp;", "&"))
     })
 }
 
@@ -6289,11 +6291,11 @@ fn the_history_lists_children_by_when_they_ended_newest_first() {
     assert!(rows[1].contains("beta #22 work"), "{rows:?}");
 }
 
-#[test]
-fn the_history_shows_at_most_the_200_newest_children() {
+/// `count` Children of `demo`, numbered from 1000, each ended ten seconds after the one before.
+fn demo_children(count: u32) -> Vec<(u64, Event)> {
     let mut lines = Vec::new();
-    for child in 0..201u32 {
-        let back = 10_000 - u64::from(child) * 10;
+    for child in 0..count {
+        let back = 100_000 - u64::from(child) * 10;
         lines.push(history_started(ago(back + 5), "demo", child, "work"));
         lines.push(history_ended(
             ago(back),
@@ -6303,12 +6305,271 @@ fn the_history_shows_at_most_the_200_newest_children() {
             "complete",
         ));
     }
-    let page = root_page_of_root(&root_with_events(&lines));
-    let rows = pill_texts(&page, "History");
-    assert_eq!(rows.len(), 200, "{}", rows.len());
-    assert!(rows[0].contains("#1200 work"), "{}", rows[0]);
-    assert!(rows[199].contains("#1001 work"), "{}", rows[199]);
-    assert!(!page.contains("#1000 "), "the oldest is dropped");
+    lines
+}
+
+/// The issue numbers of the History rows a page shows, in order.
+fn history_numbers(page: &str) -> Vec<u32> {
+    pill_texts(page, "History")
+        .iter()
+        .map(|row| {
+            let number = row.split('#').nth(1).unwrap_or_else(|| panic!("{row}"));
+            number.split(' ').next().unwrap().parse().unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn the_history_shows_a_hundred_children_and_an_older_link_to_the_next_hundred() {
+    let root = root_with_events(&demo_children(250));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = body_of(&dashboard.get("/")).to_string();
+    assert_eq!(
+        history_numbers(&page),
+        (1150..1250).rev().collect::<Vec<_>>()
+    );
+    let href = older_href(&page).unwrap_or_else(|| panic!("{page}"));
+    let second = body_of(&dashboard.get(&href)).to_string();
+    assert_eq!(
+        history_numbers(&second),
+        (1050..1150).rev().collect::<Vec<_>>()
+    );
+    let third = body_of(&dashboard.get(&older_href(&second).unwrap())).to_string();
+    assert_eq!(
+        history_numbers(&third),
+        (1000..1050).rev().collect::<Vec<_>>()
+    );
+    assert_eq!(older_href(&third), None, "{third}");
+}
+
+/// The issue numbers of every page from the first, following the Older link to the end.
+fn paged_history_numbers(dashboard: &Dashboard, first: &str) -> Vec<Vec<u32>> {
+    let mut pages = Vec::new();
+    let mut path = Some(first.to_string());
+    while let Some(next) = path {
+        let page = body_of(&dashboard.get(&next)).to_string();
+        pages.push(history_numbers(&page));
+        path = older_href(&page);
+        assert!(pages.len() < 50, "the Older link never ends");
+    }
+    pages
+}
+
+#[test]
+fn paging_the_history_neither_repeats_nor_skips_children_that_ended_together() {
+    let now = seconds_now();
+    let plain = |child: u32, back: u64| {
+        [
+            history_started(now - 1000 - u64::from(child), "demo", child, "work"),
+            history_ended(now - back, "demo", child, 100 + child, "complete"),
+        ]
+    };
+    let gone = |child: u32, back: u64| {
+        let started = history_started(now - 1000 - u64::from(child), "demo", child, "work");
+        let gone = Event::LeftoverChildGone {
+            project: "demo".into(),
+            slot: 1,
+            child: u64::from(child),
+            child_id: Some(child_id_of(u64::from(child))),
+            child_log: format!("/logs/demo-{child}.log"),
+            issue: Some((100 + child).to_string()),
+        };
+        [started, (now - back, gone)]
+    };
+    // Ties on the end, across plain and leftover-closed Children, and across page boundaries.
+    let mut events: Vec<(u64, Event)> =
+        [(1, 100), (2, 100), (3, 100), (10, 100), (4, 200), (5, 200)]
+            .into_iter()
+            .flat_map(|(child, back)| plain(child, back))
+            .chain(
+                [(6, 100), (7, 100), (8, 150)]
+                    .into_iter()
+                    .flat_map(|(child, back)| gone(child, back)),
+            )
+            .chain(plain(9, 300))
+            .collect();
+    events.sort_by_key(|(at, _)| *at);
+    let root = root_with_events(&events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let everything = paged_history_numbers(&dashboard, "/?size=1000").concat();
+    assert_eq!(
+        everything,
+        [101, 102, 103, 106, 107, 110, 108, 104, 105, 109],
+        "the newest ended first, ties by identity"
+    );
+    for size in 1..=4 {
+        let pages = paged_history_numbers(&dashboard, &format!("/?size={size}"));
+        assert!(
+            pages[..pages.len() - 1]
+                .iter()
+                .all(|page| page.len() == size)
+        );
+        assert_eq!(pages.concat(), everything, "size={size}");
+    }
+}
+
+#[test]
+fn the_history_page_size_is_held_to_a_thousand_and_a_bad_one_means_a_hundred() {
+    let root = root_with_events(&demo_children(1100));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let shown = |query: &str| history_numbers(body_of(&dashboard.get(&format!("/{query}")))).len();
+    assert_eq!(shown("?size=5000"), 1000);
+    assert_eq!(shown("?size=99999999999999999999999"), 1000);
+    assert_eq!(shown("?size=7"), 7);
+    for bad in ["0", "", "-5", "ten", "7.5"] {
+        assert_eq!(shown(&format!("?size={bad}")), 100, "size={bad}");
+    }
+}
+
+#[test]
+fn a_malformed_or_unknown_history_before_is_ignored_and_the_first_page_shows() {
+    let mut events = demo_children(150);
+    // Running, so no row of History though its identity is a Child's.
+    events.push(history_started(ago(5), "demo", 900, "work"));
+    let root = root_with_events(&events);
+    let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+    let event_id: String = db
+        .query_row("SELECT id FROM events LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    drop(db);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let first = history_numbers(body_of(&dashboard.get("/")));
+    assert_eq!(first.len(), 100);
+    for bad in [
+        "",
+        "junk",
+        "01945F2C-0000-7000-8000-000000000003",
+        "01945f2c-0000-7000-8000-00000000000g",
+        "01945f2c-0000-4000-8000-000000000003",
+        // Well formed, but no Child has it, or one that is not in History, or an event has it.
+        "01945f2c-0000-7000-8000-000000000fff",
+        &child_id_of(900),
+        &event_id,
+    ] {
+        let page = body_of(&dashboard.get(&format!("/?before={bad}"))).to_string();
+        assert_eq!(history_numbers(&page), first, "before={bad}");
+    }
+}
+
+#[test]
+fn the_history_older_link_keeps_every_other_parameter_and_the_last_page_has_none() {
+    let root = root_with_events(&demo_children(30));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let query = format!(
+        "?project=demo&failed=1&look=ledger&theme=dark&tz=60&size=10&open={}&junk",
+        child_id_of(5)
+    );
+    let page = body_of(&dashboard.get(&format!("/{query}"))).to_string();
+    assert_eq!(
+        history_numbers(&page),
+        Vec::<u32>::new(),
+        "all complete: {page}"
+    );
+    let query = query.replace("&failed=1", "");
+    let page = body_of(&dashboard.get(&format!("/{query}"))).to_string();
+    assert_eq!(
+        history_numbers(&page),
+        (1020..1030).rev().collect::<Vec<_>>()
+    );
+    let href = older_href(&page).unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(href, format!("/{query}&before={}", child_id_of(20)));
+    // A filter chosen on an older page starts History over from its newest row.
+    let second = body_of(&dashboard.get(&href)).to_string();
+    assert_eq!(
+        history_numbers(&second),
+        (1010..1020).rev().collect::<Vec<_>>()
+    );
+    // The heading row: Events, All, the Project, failures only.
+    let filters = &hrefs(&second, "History")[..4];
+    assert_eq!(filters[0], "/events");
+    for link in &filters[1..] {
+        assert!(
+            link.contains("size=10") && !link.contains("before="),
+            "{link}"
+        );
+    }
+    // The last page, and a page that fills exactly, have no link.
+    let last = format!("/?project=demo&size=10&before={}", child_id_of(10));
+    let last = body_of(&dashboard.get(&last)).to_string();
+    assert_eq!(
+        history_numbers(&last),
+        (1000..1010).rev().collect::<Vec<_>>()
+    );
+    assert_eq!(older_href(&last), None, "{last}");
+    let exact = body_of(&dashboard.get("/?size=30")).to_string();
+    assert_eq!(history_numbers(&exact).len(), 30);
+    assert_eq!(older_href(&exact), None, "{exact}");
+}
+
+#[test]
+fn a_known_before_with_nothing_older_says_so_instead_of_that_no_child_finished() {
+    let root = root_with_events(&demo_children(30));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page =
+        body_of(&dashboard.get(&format!("/?before={}&theme=dark", child_id_of(0)))).to_string();
+    let section = section_html(&page, "History");
+    assert!(!section.contains("No Child has finished yet."), "{section}");
+    assert!(
+        section.contains("<p>No older Child. <a href=\"/?theme=dark\">Newest</a></p>"),
+        "{section}"
+    );
+}
+
+#[test]
+fn the_history_older_link_is_a_plain_link_the_refresh_script_leaves_alone() {
+    let root = root_with_events(&demo_children(150));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = body_of(&dashboard.get("/?theme=dark&size=20")).to_string();
+    let link = format!(
+        "<a data-older href=\"/?theme=dark&amp;size=20&amp;before={}\">Older</a>",
+        child_id_of(130)
+    );
+    // Inside the section the script refreshes, below the rows, so a refresh swaps it with them.
+    let section = section_html(&page, "History");
+    assert!(
+        section
+            .trim_end()
+            .ends_with(&format!("</ul>\n<p>{link}</p>")),
+        "{section}"
+    );
+    // The script's click handler skips it, so the browser loads the older page and keeps its own
+    // history; a refresh of that page keeps `before` with the rest of the query.
+    let script = dashboard.get("/");
+    assert!(
+        script.contains("link.hasAttribute('data-older')"),
+        "{script}"
+    );
+    assert!(
+        script.contains("location.search.slice(1).split('&')"),
+        "{script}"
+    );
+    // A plain GET of the link, as a browser with the script off sends it, serves the older page.
+    let older = body_of(&dashboard.get(&older_href(&page).unwrap())).to_string();
+    assert_eq!(
+        history_numbers(&older),
+        (1110..1130).rev().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn paging_the_history_leaves_the_projects_it_offers_those_of_every_ended_child() {
+    let mut events = vec![
+        history_started(ago(200_000), "zeta", 900, "work"),
+        history_ended(ago(199_990), "zeta", 900, 9, "complete"),
+    ];
+    events.extend(demo_children(120));
+    let root = root_with_events(&events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for path in ["/", "/?size=10"] {
+        let page = body_of(&dashboard.get(path)).to_string();
+        assert!(!page.contains("zeta #"), "{path}: zeta is on an older page");
+        assert!(
+            hrefs(&page, "History")
+                .iter()
+                .any(|href| href.ends_with("project=zeta")),
+            "{path}: {page}"
+        );
+    }
 }
 
 #[test]
@@ -6352,9 +6613,9 @@ fn the_history_with_failed_1_shows_only_failures() {
 }
 
 #[test]
-fn the_history_filters_by_project_and_failure_together_before_capping_at_200() {
+fn the_history_filters_by_project_and_failure_together_before_capping_at_100() {
     let mut lines = Vec::new();
-    // 201 failures of alpha, under three newer rows that each miss one of the filters.
+    // 201 failures (the page holds 100) of alpha, under three newer rows that each miss one of the filters.
     for child in 0..201u32 {
         let back = 10_000 - u64::from(child) * 10;
         lines.push(history_started(ago(back + 5), "alpha", child, "work"));
@@ -6378,13 +6639,9 @@ fn the_history_filters_by_project_and_failure_together_before_capping_at_200() {
 
     let page = root_page_of_root_at(&root, "/?project=alpha&failed=1");
     let rows = pill_texts(&page, "History");
-    assert_eq!(rows.len(), 200, "{}", rows.len());
+    assert_eq!(rows.len(), 100, "{}", rows.len());
     assert!(rows[0].contains("alpha #1200 work failed"), "{}", rows[0]);
-    assert!(
-        rows[199].contains("alpha #1001 work failed"),
-        "{}",
-        rows[199]
-    );
+    assert!(rows[99].contains("alpha #1101 work failed"), "{}", rows[99]);
     assert!(!page.contains("#2000 "), "{page}");
 }
 
