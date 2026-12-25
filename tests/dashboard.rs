@@ -62,6 +62,7 @@ fn child_started(project: &str, slot: u32, child: u64, kind: &str) -> Event {
         pin: "0123456789abcdef".into(),
         spindrift_version: "1.0.0".into(),
         configuration_revision: None,
+        model_account: None,
     }
 }
 

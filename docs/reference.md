@@ -2344,7 +2344,7 @@ program skips a leading `--description <path>` before these three forms.
 
 | Event | Fields | When |
 | ----- | ------ | ---- |
-| `child-started` | `project`, `slot`, `child`, `childId`?, `kind` (`research`, `work`), `childLog`, `pin`, `spindriftVersion`, `configurationRevision`? | a Child is started; `childLog` is the Child log and `pin` the Pin it runs |
+| `child-started` | `project`, `slot`, `child`, `childId`?, `kind` (`research`, `work`), `childLog`, `pin`, `spindriftVersion`, `configurationRevision`?, `modelAccount`? | a Child is started; `childLog` is the Child log and `pin` the Pin it runs; `modelAccount` is the name of its Model account, absent for the host's own |
 | `child-not-started` | `project`, `slot`, `child`, `childId`?, `kind`, `why` (`held`, `launch-failed`), `error`? | a Child was not started: its Project was Held for credentials, or the launcher could not be run, when `error` is the io error |
 | `child-claimed` | `project`, `slot`, `child`, `childId`?, `issue`, `recordId`? | a Child claimed an issue |
 | `box-started` | `project`, `slot`, `child`, `childId`?, `issue`, `phase`?, `passLog`? | a Child started a Box of its claimed issue, the first one included; `passLog` is that Box's Pass log |

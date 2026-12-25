@@ -174,6 +174,9 @@ pub enum Event {
         spindrift_version: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         configuration_revision: Option<String>,
+        /// The Child's Model account; left out for the host's own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model_account: Option<String>,
     },
     /// A Child an earlier Katabatic left a record of had already gone when this one started.
     LeftoverChildGone {

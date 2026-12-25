@@ -222,14 +222,16 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
         Some("child-started") => {
             tx.execute(
                 "INSERT INTO children (id, number, project, kind, slot, pin, spindrift_version,
-                                       configuration_revision, state, started_at, child_log)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'running', ?9, ?10)
+                                       configuration_revision, state, started_at, child_log,
+                                       model_account)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'running', ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET
                     number = excluded.number, project = excluded.project,
                     kind = excluded.kind, slot = excluded.slot, pin = excluded.pin,
                     spindrift_version = excluded.spindrift_version,
                     configuration_revision = excluded.configuration_revision,
-                    started_at = excluded.started_at, child_log = excluded.child_log",
+                    started_at = excluded.started_at, child_log = excluded.child_log,
+                    model_account = excluded.model_account",
                 params![
                     child_id,
                     number("child"),
@@ -241,6 +243,7 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                     text("configurationRevision"),
                     text("at"),
                     text("childLog"),
+                    text("modelAccount"),
                 ],
             )?;
         }
