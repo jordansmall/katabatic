@@ -1215,22 +1215,34 @@ mod tests {
         assert_eq!(sentence(&clean, None), "Child 4 ended: exited");
     }
 
+    /// A State root whose Events database holds `days`' lines, in day order and then line order,
+    /// through the database's own `insert`, so a later line is a newer row. There is no `events/`.
     fn state_root_with(label: &str, days: &[(&str, &[&str])]) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
             "katabatic-dashboard-events-{label}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("events")).unwrap();
-        for (day, lines) in days {
-            let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
-            fs::write(root.join("events").join(format!("{day}.jsonl")), body).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let mut db =
+            katabatic::events_database::open(&root.join(katabatic::events_database::FILE_NAME))
+                .unwrap();
+        let mut days: Vec<_> = days.iter().collect();
+        days.sort_by_key(|(day, _)| *day);
+        let tx = db.transaction().unwrap();
+        let mut id = 0;
+        for (_, lines) in days {
+            for line in *lines {
+                id += 1;
+                let id = format!("01945f2c-0000-7000-8000-{id:012x}");
+                katabatic::events_database::insert(&tx, &id, line).unwrap();
+            }
         }
+        tx.commit().unwrap();
         root
     }
 
-    /// `render` over a database built from the day files of `root`, one row per line, each filed
-    /// under its file's day.
+    /// `render` over the database of `root`.
     fn render_files(
         root: &Path,
         now: SystemTime,
@@ -1238,24 +1250,6 @@ mod tests {
         query: &Query,
         status_projects: &[String],
     ) -> String {
-        let db = katabatic::events_database::open(&root.join("katabatic.db")).unwrap();
-        let mut files: Vec<_> = fs::read_dir(root.join("events"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        files.sort();
-        for path in files {
-            let day = path.file_stem().unwrap().to_string_lossy().into_owned();
-            let body = fs::read_to_string(&path).unwrap();
-            for (at, line) in body.lines().enumerate() {
-                db.execute(
-                    "INSERT INTO events (id, at, kind, event) VALUES (?1, ?2, '', ?3)",
-                    (format!("{day}-{at:06}"), format!("{day}T00:00:00Z"), line),
-                )
-                .unwrap();
-            }
-        }
-        drop(db);
         let model = crate::read_model::open(root).unwrap_or_else(|_| panic!("no read model"));
         render(&model, now, offset, query, status_projects)
     }
@@ -1293,65 +1287,6 @@ mod tests {
             .collect();
         assert_eq!(headings, ["Today", "Yesterday", "Monday 21 December"]);
         assert_eq!(page.matches("<ul>").count(), 3, "{page}");
-    }
-
-    #[test]
-    fn a_torn_line_sits_with_the_newest_dated_event_of_its_file() {
-        let root = state_root_with(
-            "events-torn-offset",
-            &[(
-                "2026-01-02",
-                &[
-                    r#"{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a"}"#,
-                    r#"{"schema":1,"at":"2026-01-02T23:30:00Z","event":"b"}"#,
-                    r#"{"schema":1,"at":"2026-01-0"#,
-                ],
-            )],
-        );
-        let now = parse_rfc3339("2026-12-24T00:00:00Z").unwrap();
-        let page = render_files(
-            &root,
-            now,
-            Some(Offset::minutes(60)),
-            &Query::parse(""),
-            &[],
-        );
-        let _ = fs::remove_dir_all(&root);
-
-        let days: Vec<&str> = page.split("<h3>").skip(1).collect();
-        let headings: Vec<&str> = days
-            .iter()
-            .map(|part| part.split("</h3>").next().unwrap())
-            .collect();
-        assert_eq!(
-            headings,
-            ["Saturday 3 January", "Friday 2 January"],
-            "{page}"
-        );
-        assert!(days[0].contains("class=\"raw\""), "{page}");
-        assert!(!days[1].contains("class=\"raw\""), "{page}");
-    }
-
-    #[test]
-    fn an_event_whose_at_does_not_parse_stays_in_the_day_around_it() {
-        let root = state_root_with(
-            "events-unparseable-at",
-            &[(
-                "2026-01-02",
-                &[
-                    r#"{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a"}"#,
-                    r#"{"schema":1,"at":"yesterday-ish","event":"b"}"#,
-                    r#"{"schema":1,"at":"2026-01-02T11:00:00Z","event":"c"}"#,
-                ],
-            )],
-        );
-        let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let page = render_files(&root, now, None, &Query::parse(""), &[]);
-        let _ = fs::remove_dir_all(&root);
-
-        assert_eq!(page.matches("<h3>").count(), 1, "{page}");
-        assert!(page.contains("<h3>Today</h3>"), "{page}");
-        assert_eq!(page.matches("<li class=\"event\"").count(), 3, "{page}");
     }
 
     #[test]
@@ -1572,7 +1507,11 @@ mod tests {
     fn a_raw_row_stays_unless_a_project_or_kind_is_asked_for() {
         // The interpreted event makes Project `a` and kind `a` known, so they are not ignored.
         let known = event_line("a", r#","project":"a""#);
-        let lines = [r#"{"schema":1,"at":"#, r#"{"schema":2}"#, known.as_str()];
+        let lines = [
+            r#"{"schema":3,"at":"2026-01-02T09:00:00Z","event":"x"}"#,
+            r#"{"schema":2,"at":"2026-01-02T09:30:00Z","event":"x"}"#,
+            known.as_str(),
+        ];
         let raw = |query| {
             feed_of("raw-rows", &lines, query)
                 .matches("class=\"raw\"")
