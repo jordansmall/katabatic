@@ -135,6 +135,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
         Ok(status) => {
             let history = history(status.katabatic.removal_days());
             let children = events::children(state_root);
+            let model = read_model::open(state_root);
             layout(
                 "Katabatic",
                 query,
@@ -151,6 +152,7 @@ fn root(state_root: &Path, query: &Query) -> Response {
                         now,
                         offset,
                         &usage_section(state_root, Some(status.pool.size), offset),
+                        model.as_ref(),
                     )
                 ),
             )

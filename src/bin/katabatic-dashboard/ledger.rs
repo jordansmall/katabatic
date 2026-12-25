@@ -8,6 +8,7 @@ use crate::events;
 use crate::logs;
 use crate::pages::{compact_duration, escape};
 use crate::query::{Offset, Query, local};
+use crate::read_model::{ReadModel, Unavailable};
 use crate::readable;
 use crate::status::{Child, Leftover, Project, Slot, Status};
 use katabatic::events::parse_rfc3339;
@@ -20,12 +21,9 @@ pub fn render(
     now: SystemTime,
     offset: Option<Offset>,
     usage: &str,
+    model: Result<&ReadModel, &Unavailable>,
 ) -> String {
-    let live: Vec<&events::Child> = status
-        .children
-        .iter()
-        .filter_map(|child| live_match(events, child))
-        .collect();
+    let (live, unavailable) = live_matches(status, events, model);
     format!(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul style=\"--slot-width: {}ch\">\n{}</ul></section>\n\
@@ -37,7 +35,10 @@ pub fn render(
             .pool
             .slots
             .iter()
-            .map(|slot| slot_item(status, slot, matched(status, events, &live, slot), query))
+            .map(|slot| {
+                let matched = matched(status, events, &live, slot);
+                slot_item(status, slot, matched, query)
+            })
             .collect::<String>(),
         status
             .projects
@@ -45,19 +46,20 @@ pub fn render(
             .map(|project| format!("<li>{}</li>\n", project_line(project, query)))
             .collect::<String>(),
         usage,
-        running(status, events, &live, query, now, offset)
+        running(status, events, &live, unavailable, query, now, offset)
     )
 }
 
 fn running(
     status: &Status,
     events: &[events::Child],
-    live: &[&events::Child],
+    live: &[(u64, Matched)],
+    unavailable: Option<String>,
     query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
 ) -> String {
-    let mut busy: Vec<(&Slot, Option<SystemTime>, Option<&events::Child>)> = status
+    let mut busy: Vec<(&Slot, Option<SystemTime>, Option<Matched>)> = status
         .pool
         .slots
         .iter()
@@ -76,25 +78,80 @@ fn running(
     if cards.is_empty() {
         return "<section aria-label=\"Running\"><p>Nothing is running.</p></section>".into();
     }
-    format!("<section aria-label=\"Running\"><ul>\n{cards}</ul></section>")
+    // A live card is the one the status file alone makes, so only it loses a link to the database.
+    let explanation = unavailable
+        .filter(|_| {
+            busy.iter()
+                .any(|(slot, ..)| live_child(status, slot).is_some())
+        })
+        .unwrap_or_default();
+    format!("<section aria-label=\"Running\"><ul>\n{cards}</ul>{explanation}</section>")
 }
 
-/// The Events Child a live status Child is: the latest not-ended one of its project, id and Slot.
-fn live_match<'a>(events: &'a [events::Child], child: &Child) -> Option<&'a events::Child> {
-    let (project, id, slot) = (child.project.as_deref()?, child.child?, child.slot?);
-    events.iter().rev().find(|e| {
-        !e.ended
-            && e.project == project
-            && e.child == id.to_string()
-            && e.slot.as_deref() == Some(&slot.to_string())
-    })
+/// An Events Child matched to a busy Slot. `linked` is whether its identity is certain enough to
+/// link to and open: a live Child's is only when the read model's running row gave it.
+#[derive(Clone, Copy)]
+struct Matched<'a> {
+    child: &'a events::Child,
+    linked: bool,
+}
+
+/// The Events Child of each live status Child, by its Slot. The status file carries no identity,
+/// so it is the one the read model's running row names, else (the database missing, failing or
+/// not yet holding the row) the latest not-ended one of its project, number and Slot, whose
+/// facts show but which no link names. Also why the read model could not be asked, when so.
+fn live_matches<'a>(
+    status: &Status,
+    events: &'a [events::Child],
+    model: Result<&ReadModel, &Unavailable>,
+) -> (Vec<(u64, Matched<'a>)>, Option<String>) {
+    let mut unavailable = model.as_ref().err().map(|why| why.explanation());
+    let mut live = Vec::new();
+    for child in &status.children {
+        let (Some(project), Some(number), Some(slot)) =
+            (child.project.as_deref(), child.child, child.slot)
+        else {
+            continue;
+        };
+        let id = match &model {
+            Ok(model) => model.running(project, number, slot).unwrap_or_else(|why| {
+                unavailable.get_or_insert_with(|| why.explanation());
+                None
+            }),
+            Err(_) => None,
+        };
+        let by_identity = id.and_then(|id| events.iter().find(|e| e.id.as_deref() == Some(&id)));
+        let matched = match by_identity {
+            Some(child) => Some(Matched {
+                child,
+                linked: true,
+            }),
+            None => events
+                .iter()
+                .rev()
+                .find(|e| {
+                    !e.ended
+                        && e.project == project
+                        && e.child == number.to_string()
+                        && e.slot.as_deref() == Some(&slot.to_string())
+                })
+                .map(|child| Matched {
+                    child,
+                    linked: false,
+                }),
+        };
+        if let Some(matched) = matched {
+            live.push((slot, matched));
+        }
+    }
+    (live, unavailable)
 }
 
 /// The Events Child a leftover is: the latest not-ended one of its project and id that no live
 /// status Child is. Not matched by Slot, which a restart may have moved it from.
 fn leftover_match<'a>(
     events: &'a [events::Child],
-    live: &[&events::Child],
+    live: &[(u64, Matched)],
     leftover: &Leftover,
 ) -> Option<&'a events::Child> {
     let (project, id) = (leftover.project.as_deref()?, leftover.child?);
@@ -102,7 +159,7 @@ fn leftover_match<'a>(
         !e.ended
             && e.project == project
             && e.child == id.to_string()
-            && !live.iter().any(|taken| std::ptr::eq(*taken, *e))
+            && !live.iter().any(|(_, taken)| std::ptr::eq(taken.child, *e))
     })
 }
 
@@ -110,21 +167,26 @@ fn leftover_match<'a>(
 fn matched<'a>(
     status: &Status,
     events: &'a [events::Child],
-    live: &[&events::Child],
+    live: &[(u64, Matched<'a>)],
     slot: &Slot,
-) -> Option<&'a events::Child> {
-    if let Some(child) = live_child(status, slot) {
-        live_match(events, child)
+) -> Option<Matched<'a>> {
+    if live_child(status, slot).is_some() {
+        live.iter()
+            .find(|(live_slot, _)| *live_slot == slot.slot)
+            .map(|(_, matched)| *matched)
     } else {
         let leftover = status.leftovers.iter().find(|l| l.slot == slot.slot)?;
-        leftover_match(events, live, leftover)
+        leftover_match(events, live, leftover).map(|child| Matched {
+            child,
+            linked: true,
+        })
     }
 }
 
 /// When the Slot's Child started: the Events say, else (for a live Child) the status file.
-fn started(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> Option<SystemTime> {
+fn started(status: &Status, slot: &Slot, matched: Option<Matched>) -> Option<SystemTime> {
     matched
-        .and_then(|matched| matched.started.as_deref())
+        .and_then(|matched| matched.child.started.as_deref())
         .or_else(|| live_child(status, slot)?.started.as_deref())
         .and_then(parse_rfc3339)
 }
@@ -133,7 +195,7 @@ fn card(
     status: &Status,
     slot: &Slot,
     started: Option<SystemTime>,
-    matched: Option<&events::Child>,
+    matched: Option<Matched>,
     query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
@@ -165,7 +227,9 @@ fn card(
             compact_duration(age.as_secs())
         )
     });
-    let open = matched.filter(|matched| is_open(matched, query));
+    let linked_child = matched.filter(|m| m.linked).map(|m| m.child);
+    let matched = matched.map(|m| m.child);
+    let open = linked_child.filter(|child| is_open(child, query));
     // The logs replace the peek: they show far more of the same Child log.
     let peek = matched
         .filter(|_| open.is_none())
@@ -191,7 +255,7 @@ fn card(
     });
     let card_link = match open {
         Some(_) => Some(close_href(query)),
-        None => matched.and_then(|child| open_href(child, query)),
+        None => linked_child.and_then(|child| open_href(child, query)),
     };
     format!(
         "<li data-colour=\"{}\">{}{logs}</li>\n",
@@ -325,12 +389,7 @@ pub(crate) fn palette_slot(name: &str) -> u64 {
     hash % PALETTE
 }
 
-fn slot_item(
-    status: &Status,
-    slot: &Slot,
-    matched: Option<&events::Child>,
-    query: &Query,
-) -> String {
+fn slot_item(status: &Status, slot: &Slot, matched: Option<Matched>, query: &Query) -> String {
     if slot.state != "busy" {
         return "<li>free</li>\n".into();
     }
@@ -348,8 +407,9 @@ fn slot_item(
 }
 
 /// `text` as a link that opens `matched`, when `open_href` can name it.
-fn linked(text: String, matched: Option<&events::Child>, query: &Query) -> String {
-    link_to(text, matched.and_then(|child| open_href(child, query)))
+fn linked(text: String, matched: Option<Matched>, query: &Query) -> String {
+    let child = matched.filter(|m| m.linked).map(|m| m.child);
+    link_to(text, child.and_then(|child| open_href(child, query)))
 }
 
 fn link_to(text: String, href: Option<String>) -> String {
