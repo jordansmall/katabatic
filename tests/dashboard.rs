@@ -31,13 +31,23 @@ fn scratch(label: &str) -> PathBuf {
     dir
 }
 
-/// Writes `events` into `root`'s Events files with the real writer, each as of its RFC 3339 time
-/// and in the order given; the writer files each by the UTC day of its time.
-fn seed_events(root: &Path, events: &[(&str, Event)]) {
+/// Writes `events` into `root`'s Events files with the real writer, each as of its time and in the
+/// order given; the writer files each by the UTC day of its time.
+fn seed_events_at<'a>(root: &Path, events: impl IntoIterator<Item = (SystemTime, &'a Event)>) {
     let mut writer = Writer::new(root, Vec::new()).unwrap();
     for (at, event) in events {
-        writer.write(parse_rfc3339(at).unwrap(), event).unwrap();
+        writer.write(at, event).unwrap();
     }
+}
+
+/// `seed_events_at` with each event's time given as RFC 3339 text.
+fn seed_events<T: AsRef<str>>(root: &Path, events: &[(T, Event)]) {
+    seed_events_at(
+        root,
+        events
+            .iter()
+            .map(|(at, event)| (parse_rfc3339(at.as_ref()).unwrap(), event)),
+    );
 }
 
 /// A `child-started` event; the build identity is fixed because no test here reads it.
@@ -5559,15 +5569,14 @@ fn seconds_now() -> u64 {
 /// A State root whose Events files the writer fills with `events`, each as of its Unix time.
 fn root_with_events(events: &[(u64, Event)]) -> PathBuf {
     let root = scratch("history");
-    let mut writer = Writer::new(&root, Vec::new()).unwrap();
-    for (at, event) in events {
-        writer
-            .write(UNIX_EPOCH + Duration::from_secs(*at), event)
-            .unwrap();
-    }
+    seed_events_at(
+        &root,
+        events
+            .iter()
+            .map(|(at, event)| (UNIX_EPOCH + Duration::from_secs(*at), event)),
+    );
     root
 }
-
 fn history_started(at: u64, project: &str, child: u32, kind: &str) -> (u64, Event) {
     let started = child_started(project, 1, u64::from(child), kind);
     (
@@ -6088,14 +6097,18 @@ fn usage_page(events: &[(i64, Event)], pool: u64) -> String {
 }
 
 /// Writes `events`, each as of its Unix time, in time order through the writer under `root`.
-fn write_events(root: &std::path::Path, events: &[(i64, Event)]) {
+fn write_events(root: &Path, events: &[(i64, Event)]) {
     let mut sorted: Vec<_> = events.iter().collect();
     sorted.sort_by_key(|(at, _)| *at);
-    let mut writer = Writer::new(root, Vec::new()).unwrap();
-    for (at, event) in sorted {
-        let at = UNIX_EPOCH + Duration::from_secs(u64::try_from(*at).unwrap());
-        writer.write(at, event).unwrap();
-    }
+    seed_events_at(
+        root,
+        sorted.into_iter().map(|(at, event)| {
+            (
+                UNIX_EPOCH + Duration::from_secs(u64::try_from(*at).unwrap()),
+                event,
+            )
+        }),
+    );
 }
 
 fn usage_started(at: i64, project: &str, child: u64) -> (i64, Event) {
@@ -6453,6 +6466,7 @@ fn axis_labels(page: &str) -> Vec<String> {
 #[test]
 fn the_axis_reads_the_window_start_and_every_six_hours_after_it_ending_in_now() {
     let root = scratch("usage-axis");
+    fs::create_dir_all(root.join("events")).unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     for tz in [None, Some(60), Some(-90), Some(345)] {
         let path = tz.map_or("/".to_string(), |tz| format!("/?tz={tz}"));
@@ -8233,12 +8247,8 @@ fn child_ended_rows_carry_the_success_neutral_and_failure_tones_by_historys_rule
             child_started("demo", 1, 8, "work"),
         ),
     ];
-    let events: Vec<(&str, Event)> = timed
-        .iter()
-        .map(|(at, event)| (at.as_str(), event.clone()))
-        .collect();
     let root = scratch("events");
-    seed_events(&root, &events);
+    seed_events(&root, &timed);
     let page = events_page_of(&root);
     for (child, tone) in [
         (1, "success"),
@@ -8290,12 +8300,8 @@ fn a_pull_request_in_a_sentence_is_linked_only_for_http_and_https() {
         merged(5, "https://example.test/pull/5"),
         merged(6, "javascript:alert(6)"),
     ];
-    let events: Vec<(&str, Event)> = timed
-        .iter()
-        .map(|(at, event)| (at.as_str(), event.clone()))
-        .collect();
     let root = scratch("events");
-    seed_events(&root, &events);
+    seed_events(&root, &timed);
     let page = events_page_of(&root);
     let sentence_of = |child: u32| {
         let row = event_row_with(&page, &format!("datetime=\"2026-01-02T03:0{child}:00Z\""));
@@ -8620,6 +8626,7 @@ fn an_unknown_look_in_the_query_falls_to_the_default_look() {
 fn the_default_look_is_the_look_of_every_page() {
     let description = description_with_look("default-look-other", Some("dracula"));
     let root = scratch("default-look-other-root");
+    fs::create_dir_all(root.join("events")).unwrap();
     let dashboard = Dashboard::start(
         &root,
         &[
