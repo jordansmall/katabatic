@@ -2294,7 +2294,10 @@ program skips a leading `--description <path>` before these three forms.
   new file, old files are kept unless `eventsRemoval` is enabled (see
   [Removing old files](#removing-old-files)), and the `events` directory is
   created at the first write. Each line is recorded in the database, then
-  written to the file, then to stdout. The state
+  written to the file, then to stdout, by a thread of its own that writes in
+  the order the events happened: a database that is locked or slow delays the
+  lines, never what the program does, and the program writes what is queued
+  before it replaces itself or stops. The state
   root is made absolute when the program starts, so the location does not
   depend on the working directory. A state root that cannot be made absolute
   stops the program with a `katabatic: ...` line and exit code 1.
