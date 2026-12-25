@@ -1,5 +1,6 @@
 //! The Dashboard as an outside reader sees it: a spawned program, its stdout and stderr, and
-//! the HTTP it speaks. Nothing here reaches into the crate.
+//! the HTTP it speaks. The crate is reached only to seed history: events are built as
+//! `katabatic::events::Event` and written by its `Writer`.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -8,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use katabatic::events::{Event, Writer, parse_rfc3339};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -23,6 +26,29 @@ fn scratch(label: &str) -> PathBuf {
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Writes `events` into `root`'s Events files with the real writer, each as of its RFC 3339 time
+/// and in the order given; the writer files each by the UTC day of its time.
+fn seed_events(root: &Path, events: &[(&str, Event)]) {
+    let mut writer = Writer::new(root, Vec::new()).unwrap();
+    for (at, event) in events {
+        writer.write(parse_rfc3339(at).unwrap(), event).unwrap();
+    }
+}
+
+/// A `child-started` event; the build identity is fixed because no test here reads it.
+fn child_started_event(project: &str, slot: u32, child: u64, kind: &str) -> Event {
+    Event::ChildStarted {
+        project: project.into(),
+        slot,
+        child,
+        kind: kind.into(),
+        child_log: format!("/var/lib/katabatic/projects/{project}/logs/child-{child}.log"),
+        pin: "0123456789abcdef".into(),
+        spindrift_version: "1.0.0".into(),
+        configuration_revision: None,
+    }
 }
 
 struct Dashboard {
@@ -398,15 +424,13 @@ fn serving_writes_nothing_under_the_state_root() {
         root.join("status.json"),
     )
     .unwrap();
-    fs::create_dir_all(root.join("events")).unwrap();
-    fs::copy(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/events/2026-01-02.jsonl"
-        ),
-        root.join("events/2026-01-02.jsonl"),
-    )
-    .unwrap();
+    seed_events(
+        &root,
+        &[(
+            "2026-01-02T03:00:00Z",
+            child_started_event("demo", 1, 7, "work"),
+        )],
+    );
     let before = tree(&root);
     assert!(before.contains_key("status.json"));
     assert!(before.contains_key("events/2026-01-02.jsonl"));
@@ -2153,6 +2177,7 @@ fn event_lines_of(dir: &str) -> Vec<(String, String)> {
     files
 }
 
+// Events files (removed with them): committed fixture lines, not writer output.
 #[test]
 fn every_committed_events_fixture_renders_a_row_per_line() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/events");
@@ -2180,6 +2205,7 @@ fn event_line(at: &str, event: &str) -> String {
     format!("{{\"schema\":1,\"at\":\"{at}\",\"event\":\"{event}\"}}\n")
 }
 
+// Events files (removed with them): its kinds are made-up names the writer has no event for.
 #[test]
 fn events_are_newest_first_across_day_files_and_only_the_latest_are_shown() {
     const LIMIT: usize = 200;
@@ -2223,6 +2249,7 @@ fn fixture_events(name: &str) -> Vec<(String, String)> {
     ))
 }
 
+// Events files (removed with them): unknown fields and kinds.
 #[test]
 fn events_with_unknown_fields_and_kinds_render_normally() {
     let files = fixture_events("unknown-field");
@@ -2235,6 +2262,7 @@ fn events_with_unknown_fields_and_kinds_render_normally() {
     assert!(!page.contains(NOT_BUILT_FOR), "{page}");
 }
 
+// Events files (removed with them): unknown fields and kinds.
 #[test]
 fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
     let page = events_page_for(&fixture_events("unknown-field"));
@@ -2271,6 +2299,7 @@ fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
     assert!(first.contains("kind: work"), "{first}");
 }
 
+// Events files (removed with them): config-reloaded is not a kind the writer writes.
 #[test]
 fn an_event_shows_its_project_by_name_in_its_colour_and_a_hostless_one_says_host() {
     let page = events_page_for(&[(
@@ -2307,12 +2336,7 @@ fn an_event_shows_its_project_by_name_in_its_colour_and_a_hostless_one_says_host
 #[test]
 fn day_headings_shift_with_tz_and_are_utc_days_without_it() {
     let root = scratch("events-tz");
-    fs::create_dir_all(root.join("events")).unwrap();
-    fs::write(
-        root.join("events").join("2026-01-02.jsonl"),
-        event_line("2026-01-02T23:30:00Z", "late"),
-    )
-    .unwrap();
+    seed_events(&root, &[("2026-01-02T23:30:00Z", Event::Stopping)]);
     let utc = events_page_at(&root, "/events");
     assert!(utc.contains("<h3>Friday 2 January</h3>"), "{utc}");
     assert!(utc.contains(">23:30</time>"), "{utc}");
@@ -2322,6 +2346,7 @@ fn day_headings_shift_with_tz_and_are_utc_days_without_it() {
     assert!(east.contains("title=\"2026-01-02T23:30:00Z\""), "{east}");
 }
 
+// Events files (removed with them): unparseable and missing times.
 #[test]
 fn an_event_row_shows_the_clock_time_with_the_full_at_on_hover() {
     let page = events_page_for(&[(
@@ -2350,6 +2375,7 @@ fn an_event_row_shows_the_clock_time_with_the_full_at_on_hover() {
     assert!(section.contains("<time>unknown</time>"), "{section}");
 }
 
+// Events files (removed with them): unknown fields.
 #[test]
 fn every_other_field_sits_in_the_rows_disclosure_escaped_keys_too() {
     let page = events_page_for(&[(
@@ -2383,6 +2409,7 @@ fn every_other_field_sits_in_the_rows_disclosure_escaped_keys_too() {
     );
 }
 
+// Events files (removed with them): another schema marker.
 #[test]
 fn events_with_another_marker_are_shown_raw_and_not_interpreted() {
     let files = fixture_events("unknown-marker");
@@ -2398,6 +2425,7 @@ fn events_with_another_marker_are_shown_raw_and_not_interpreted() {
     assert!(!page.contains(">child-started<"), "{page}");
 }
 
+// Events files (removed with them): a torn line.
 #[test]
 fn a_torn_last_line_is_shown_raw_while_the_others_render() {
     let whole = event_line("2026-01-02T00:00:00Z", "stopping");
@@ -2416,6 +2444,7 @@ fn a_torn_last_line_is_shown_raw_while_the_others_render() {
     );
 }
 
+// Events files (removed with them): a torn line.
 #[test]
 fn a_last_line_torn_inside_a_multibyte_character_is_shown_raw_while_the_others_render() {
     let whole = event_line("2026-01-02T00:00:00Z", "stopping");
@@ -2438,11 +2467,7 @@ fn a_day_file_that_cannot_be_read_is_named_in_a_raw_row_and_the_other_days_rende
     let events = root.join("events");
     // A directory cannot be read as a file, whoever runs the test.
     fs::create_dir_all(events.join("2026-01-04.jsonl")).unwrap();
-    fs::write(
-        events.join("2026-01-03.jsonl"),
-        event_line("2026-01-03T00:00:00Z", "stopping"),
-    )
-    .unwrap();
+    seed_events(&root, &[("2026-01-03T00:00:00Z", Event::Stopping)]);
     let page = events_page_of(&root);
     assert_eq!(page.matches(EVENT_ROW).count(), 1, "{page}");
     assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
@@ -2468,6 +2493,7 @@ fn an_events_directory_that_cannot_be_listed_is_named_not_taken_for_no_events() 
     assert!(!page.contains("<h3>"), "{page}");
 }
 
+// Events files (removed with them): blank lines and non-day files.
 #[test]
 fn blank_lines_and_files_that_are_not_a_day_are_not_events() {
     let whole = event_line("2026-01-02T00:00:00Z", "stopping");
@@ -2498,6 +2524,7 @@ fn no_events_directory_or_no_event_files_is_said_so_with_a_200() {
     assert!(events_page_for(&[]).contains("No events yet"));
 }
 
+// Events files (removed with them): unknown fields and a non-time.
 #[test]
 fn event_fields_are_escaped() {
     let line = "{\"schema\":1,\"at\":\"<i>t</i>\",\"event\":\"<script>x</script>\",\
