@@ -53,6 +53,7 @@ fn reading_the_fixture_hands_out_the_host_settings_and_the_project() {
     assert_eq!(host.applied_build_apply_wait, secs(305));
     assert_eq!(host.log_removal_age, Some(secs(7 * 86_400)));
     assert_eq!(host.events_removal_age, None);
+    assert_eq!(host.children_removal_age, None);
 
     assert_eq!(description.projects.len(), 1);
     let demo = &description.projects[0];
@@ -797,8 +798,34 @@ fn a_removal_setting_is_an_age_only_when_enabled() {
 }
 
 #[test]
+fn a_children_removal_setting_is_an_age_only_when_enabled() {
+    let build = unique_dir("children-removal");
+    let path = build.join("description.json");
+    fs::write(
+        &path,
+        fixture_with(|d| {
+            d["host"]["childrenRemoval"] = serde_json::json!({ "enable": true, "days": 90 });
+        }),
+    )
+    .unwrap();
+    let host = description::read(&path).unwrap().host_settings;
+    assert_eq!(
+        host.children_removal_age,
+        Some(Duration::from_secs(90 * 86_400))
+    );
+
+    fs::write(
+        &path,
+        fixture_with(|d| d["host"]["childrenRemoval"]["enable"] = false.into()),
+    )
+    .unwrap();
+    let host = description::read(&path).unwrap().host_settings;
+    assert_eq!(host.children_removal_age, None);
+}
+
+#[test]
 fn a_description_without_a_removal_setting_is_refused_naming_it() {
-    for field in ["logRemoval", "eventsRemoval"] {
+    for field in ["logRemoval", "eventsRemoval", "childrenRemoval"] {
         let text = fixture_with(|d| {
             d["host"].as_object_mut().unwrap().remove(field);
         });

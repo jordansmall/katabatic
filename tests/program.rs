@@ -898,6 +898,7 @@ impl Build {
                 "appliedBuild": { "applyWait": self.apply_wait.unwrap_or(305), "checkInterval": self.check_interval.unwrap_or(3) },
                 "extraVars": {},
                 "eventsRemoval": { "enable": false, "days": 120 },
+                "childrenRemoval": { "enable": false, "days": 120 },
                 "logRemoval": { "enable": self.log_removal_days.is_some(), "days": self.log_removal_days.unwrap_or(60) },
                 "dashboard": { "listenAddress": "127.0.0.1:8098" },
                 "child": { "abortWait": self.abort_wait, "leftoverCheckInterval": self.leftover_check_interval, "turnBound": self.turn_bound },

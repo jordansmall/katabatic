@@ -81,6 +81,9 @@ pub struct HostSettings {
     pub log_removal_age: Option<Duration>,
     /// Files older than this are removed from the Events files; `None` removes nothing.
     pub events_removal_age: Option<Duration>,
+    /// Children that ended longer ago than this are removed from the Events database; `None`
+    /// removes nothing.
+    pub children_removal_age: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -263,6 +266,7 @@ struct RawHost {
     box_build: RawBoxBuild,
     check_interval: u64,
     child: RawChild,
+    children_removal: RawRemoval,
     dashboard: RawDashboard,
     events_removal: RawRemoval,
     git_config: PathBuf,
@@ -512,6 +516,7 @@ impl RawHost {
             applied_build_apply_wait: secs(self.applied_build.apply_wait),
             log_removal_age: self.log_removal.age(),
             events_removal_age: self.events_removal.age(),
+            children_removal_age: self.children_removal.age(),
         }
     }
 }
