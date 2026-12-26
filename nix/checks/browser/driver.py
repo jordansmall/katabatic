@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -1125,14 +1126,19 @@ def child_id(number):
 
 def seeded_history(root, count):
     """`count` ended Children numbered 1 to N, each ending an hour after the one before."""
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    stamp = lambda moment: moment.strftime("%Y-%m-%dT%H:%M:%SZ")
     for number in range(1, count + 1):
+        began = start + timedelta(hours=number)
         root.insert_child(
             id=child_id(number), number=number, project="demo", kind="issue", slot=0,
-            state="ended", started_at=f"2026-01-01T{number:02d}:00:00Z",
-            ended_at=f"2026-01-01T{number:02d}:30:00Z", outcome="complete",
+            state="ended", started_at=stamp(began),
+            ended_at=stamp(began + timedelta(minutes=30)), outcome="complete",
         )
 
 
+# These pages are short, so the Older link is in view at once; without this the scroll would load it.
+NO_SCROLL_LOADING = "delete window.IntersectionObserver"
 HISTORY_KEYS = """() => [...document.querySelectorAll('section[data-part="history"] [data-key]')]
     .map((el) => el.dataset.key)"""
 
@@ -1142,6 +1148,7 @@ def test_the_older_link_loads_older_rows_in_place_and_keeps_focus_in_history(har
     seeded_history(root, 8)
     url = harness.serve(root)
     page = harness.page(width=800)
+    page.add_init_script(NO_SCROLL_LOADING)
     page.goto(url + "/?size=3")
     page.evaluate("window.__loaded = true")
     assert page.evaluate(HISTORY_KEYS) == [child_id(n) for n in (8, 7, 6)]
@@ -1164,6 +1171,7 @@ def test_loaded_older_rows_survive_a_refresh_and_a_reload(harness):
     seeded_history(root, 8)
     url = harness.serve(root)
     page = harness.page(width=800)
+    page.add_init_script(NO_SCROLL_LOADING)
     page.goto(url + "/?size=3")
     page.locator("a[data-older]").focus()
     page.keyboard.press("Enter")
@@ -1185,6 +1193,129 @@ def test_loaded_older_rows_survive_a_refresh_and_a_reload(harness):
     page.keyboard.press("Enter")
     expect(rows).to_have_count(8, timeout=10_000)
     assert page.url.count("through=") == 1 and f"through={child_id(1)}" in page.url, page.url
+
+
+def test_scrolling_the_older_link_into_view_loads_older_rows_in_place(harness):
+    root = harness.state_root("older-scroll")
+    seeded_history(root, 30)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?size=20")
+    page.evaluate("window.__loaded = true")
+    link = page.locator("a[data-older]")
+    assert page.evaluate("document.querySelector('a[data-older]').getBoundingClientRect().top > innerHeight + 400")
+    page.wait_for_timeout(500)
+    assert len(page.evaluate(HISTORY_KEYS)) == 20, "loaded before the link neared the view"
+
+    link.scroll_into_view_if_needed()
+
+    rows = page.locator('section[data-part="history"] [data-key]')
+    expect(rows).to_have_count(30, timeout=10_000)
+    assert page.evaluate("window.__loaded === true"), "the page reloaded"
+    assert f"through={child_id(1)}" in page.url, page.url
+    assert page.evaluate("document.activeElement === document.body"), "scrolling moved focus"
+
+
+def test_a_load_is_announced_in_a_polite_live_region(harness):
+    root = harness.state_root("older-announce")
+    seeded_history(root, 8)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.add_init_script(NO_SCROLL_LOADING)
+    page.goto(url + "/?size=3")
+    page.locator("a[data-older]").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator('section[data-part="history"] [data-key]')).to_have_count(6, timeout=10_000)
+
+    live = page.locator('[aria-live="polite"]')
+    expect(live).to_have_text("Loaded 3 older Children.", timeout=10_000)
+    assert page.evaluate("!document.querySelector('[aria-live]').closest('[data-part]')"), "inside a swapped part"
+
+
+def test_a_load_that_runs_into_the_cap_announces_the_cap(harness):
+    root = harness.state_root("older-capped")
+    seeded_history(root, 1001)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.add_init_script(NO_SCROLL_LOADING)
+    page.goto(url + "/?size=1000")
+    rows = page.locator('section[data-part="history"] [data-key]')
+    expect(rows).to_have_count(1000)
+
+    page.locator("a[data-older]").focus()
+    page.keyboard.press("Enter")
+
+    live = page.locator('[aria-live="polite"]')
+    expect(live).to_have_text("History shows at most 1000 Children at once.", timeout=10_000)
+    expect(rows).to_have_count(1000)
+    assert page.evaluate(
+        "!!document.activeElement.closest('section[data-part=\"history\"]')"
+    ), "focus left History"
+
+
+def _count_requests_failing(page, needle):
+    """Abort every request whose URL contains `needle`, counting them."""
+    seen = []
+
+    def handle(route):
+        seen.append(route.request.url)
+        route.abort()
+
+    page.route(f"**/*{needle}*", handle)
+    return seen
+
+
+def test_a_failed_older_fetch_is_not_retried_back_to_back(harness):
+    root = harness.state_root("older-down")
+    seeded_history(root, 30)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?size=20")
+    seen = _count_requests_failing(page, "before=")
+
+    page.locator("a[data-older]").scroll_into_view_if_needed()
+    page.wait_for_timeout(2_000)
+
+    assert len(seen) == 1, f"{len(seen)} older fetches in 2 s"
+    assert len(page.evaluate(HISTORY_KEYS)) == 20
+
+
+def test_failed_refreshes_after_an_older_fetch_are_not_retried_back_to_back(harness):
+    root = harness.state_root("older-refresh-down")
+    seeded_history(root, 30)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?size=20")
+    seen = _count_requests_failing(page, "through=")
+
+    page.locator("a[data-older]").scroll_into_view_if_needed()
+    page.wait_for_timeout(2_000)
+
+    # One more is allowed for a timed tick refresh landing in the window; the regressed loop made hundreds.
+    assert 1 <= len(seen) <= 4, f"{len(seen)} refreshes in 2 s"
+    assert len(page.evaluate(HISTORY_KEYS)) == 20
+
+
+def test_older_rows_load_once_the_server_is_back(harness):
+    root = harness.state_root("older-back")
+    seeded_history(root, 30)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?size=20")
+    seen = _count_requests_failing(page, "before=")
+
+    page.locator("a[data-older]").scroll_into_view_if_needed()
+    for _ in range(50):
+        if seen:
+            break
+        page.wait_for_timeout(100)
+    assert seen, "no older fetch was attempted"
+    page.unroute("**/*before=*")
+
+    # The link stays in view and unchanged, so only the delayed retry starts the load again.
+    rows = page.locator('section[data-part="history"] [data-key]')
+    expect(rows).to_have_count(30, timeout=15_000)
+    assert "through=" in page.url, page.url
 
 
 TESTS = [
@@ -1219,6 +1350,12 @@ TESTS = [
     test_the_first_live_value_decides_for_the_server_and_the_script_alike,
     test_the_older_link_loads_older_rows_in_place_and_keeps_focus_in_history,
     test_loaded_older_rows_survive_a_refresh_and_a_reload,
+    test_scrolling_the_older_link_into_view_loads_older_rows_in_place,
+    test_a_load_is_announced_in_a_polite_live_region,
+    test_a_load_that_runs_into_the_cap_announces_the_cap,
+    test_a_failed_older_fetch_is_not_retried_back_to_back,
+    test_failed_refreshes_after_an_older_fetch_are_not_retried_back_to_back,
+    test_older_rows_load_once_the_server_is_back,
 ]
 
 

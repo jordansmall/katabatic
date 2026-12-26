@@ -345,6 +345,7 @@ async function refresh(link) {
   else document.documentElement.removeAttribute('data-look');
   const scheme = next.querySelector('meta[name="color-scheme"]');
   if (scheme) document.querySelector('meta[name="color-scheme"]').content = scheme.content;
+  watchOlder();
 }
 
 // Escape hides the figures of the bar under the pointer or focus, without hiding them from a
@@ -367,47 +368,112 @@ const undismiss = (event) => {
 document.addEventListener('focusout', undismiss);
 document.addEventListener('mouseout', undismiss);
 
-const HISTORY_KEYS = '[data-part="history"] [data-key]';
+const HISTORY = '[data-part="history"]';
+const HISTORY_KEYS = HISTORY + ' [data-key]';
+const OLDER = HISTORY + ' [data-older]';
+const historyKeys = () => [...document.querySelectorAll(HISTORY_KEYS)].map((el) => el.dataset.key);
+const capped = () => !!document.querySelector(HISTORY + ' [data-capped]');
 let loadingOlder = false;
+const TICK_MS = 5000; // the refresh period, and the wait before retrying a failed load
+let retryOlder = null; // the pending re-observe after a failed load
+let emptyFor = null; // the Older address whose load added nothing, so scrolling does not ask again
+
+// A polite live region for what a load did. The script makes it, so a page without the script has
+// none, and it sits outside the parts a refresh swaps; a whole-body swap would take it, so it is
+// put back before each use.
+const announcer = document.createElement('p');
+announcer.className = 'visually-hidden';
+announcer.setAttribute('aria-live', 'polite');
+announcer.setAttribute('data-announce', '');
+document.body.append(announcer);
+function announce(text) {
+  if (!announcer.isConnected) document.body.append(announcer);
+  announcer.textContent = text;
+}
 
 // Load the rows the Older link leads to into History without leaving the page: ask the plain
 // older page which Child it ends on, put `through=` that Child in the address, and let the
 // keyed refresh insert the rows between. Resolves with the number of rows added, 0 when there
-// is nothing older or a load is already running.
-async function loadOlder(link) {
+// is nothing older or a load is already running. Activation moves focus to the first added row;
+// scrolling (`focus: false`) must not.
+async function loadOlder(link, { focus = true } = {}) {
   if (loadingOlder) return 0;
   loadingOlder = true;
+  const href = link.href;
+  let failed = true;
   try {
     let page;
     try {
-      const response = await fetch(link.href);
+      const response = await fetch(href);
       if (!response.ok) return 0;
       page = new DOMParser().parseFromString(await response.text(), 'text/html');
     } catch (error) {
       return 0;
     }
     const last = [...page.querySelectorAll(HISTORY_KEYS)].pop();
-    if (!last) return 0;
+    if (!last) {
+      failed = false;
+      emptyFor = href;
+      announce('No older Child.');
+      return 0;
+    }
     const segments = location.search.slice(1).split('&').filter((s) => s && s.split('=')[0] !== 'through');
     segments.push('through=' + last.dataset.key);
     // As in-page links do, so Back leaves the Ledger rather than stepping through loads.
     history.replaceState(null, '', location.pathname + '?' + segments.join('&'));
     // Only the rows grew: the open log, if any, is still the view on screen.
     openFor = location.search;
-    const shown = new Set([...document.querySelectorAll(HISTORY_KEYS)].map((el) => el.dataset.key));
-    await refresh(false);
+    const shown = new Set(historyKeys());
+    // A timed refresh started meanwhile cancels this one but brings the same rows, and may still be
+    // in flight; refreshing again until the rows are in settles it either way.
+    // At the cap the server renders the same rows however far `through` reaches, so the key never
+    // appears; further refreshes would only re-render a thousand rows.
+    for (let tries = 0; tries < 3 && !capped() && !historyKeys().includes(last.dataset.key); tries++) await refresh(false);
     const added = [...document.querySelectorAll(HISTORY_KEYS)].filter((el) => !shown.has(el.dataset.key));
+    const cap = document.querySelector(HISTORY + ' [data-capped]');
+    // No rows and no cap means every refresh failed, not that nothing is older: stay quiet and let
+    // the next tick insert them, rather than telling the reader History has ended.
+    if (!added.length && !cap) return 0;
+    failed = false;
     // The Older link's address changed with the load, so the refresh cannot refocus it.
     const first = added[0];
-    if (first) {
+    if (focus && first) {
       const target = first.querySelector('a[href]') || first;
       if (target === first) first.tabIndex = -1;
       target.focus();
     }
+    const loaded = added.length === 1 ? 'Loaded 1 older Child.' : `Loaded ${added.length} older Children.`;
+    const end = cap ? cap.textContent.trim() : document.querySelector(HISTORY + ' [data-older]') === null ? 'No older Child.' : '';
+    announce([added.length ? loaded : '', end].filter(Boolean).join(' '));
     return added.length;
   } finally {
     loadingOlder = false;
+    // Observing again at once would report the link still in view and retry back-to-back while the
+    // server is down; wait a tick instead.
+    clearTimeout(retryOlder);
+    if (failed) retryOlder = setTimeout(() => watchOlder(true), TICK_MS);
+    else watchOlder(true);
   }
+}
+
+// Start loading when the Older link nears the view. Refreshing replaces the link, so each one is
+// observed afresh; without IntersectionObserver the link just works when activated.
+let watched = null;
+const nearing = typeof IntersectionObserver === 'function'
+  ? new IntersectionObserver((entries) => {
+      const link = document.querySelector(OLDER);
+      if (!entries.some((e) => e.isIntersecting) || !link || loadingOlder || capped() || link.href === emptyFor) return;
+      loadOlder(link, { focus: false });
+    }, { rootMargin: '0px 0px 400px 0px' })
+  : null;
+function watchOlder(again = false) {
+  if (!nearing) return;
+  const link = document.querySelector(OLDER);
+  if (link === watched && !again) return;
+  // Observing afresh reports the link's state again, which a load that ended while it was in view needs.
+  if (watched) nearing.unobserve(watched);
+  watched = link;
+  if (link) nearing.observe(link);
 }
 
 document.addEventListener('click', (event) => {
@@ -538,13 +604,14 @@ function stamp(root, now = Math.floor(Date.now() / 1000)) {
 }
 
 const tick = () => live() && refresh();
-setInterval(tick, 5000);
+setInterval(tick, TICK_MS);
 setInterval(follow, 2000);
 setInterval(() => live() && stamp(document), 1000);
 document.addEventListener('visibilitychange', tick);
 document.addEventListener('visibilitychange', follow);
 tick();
 follow();
+watchOlder();
 
 // A settings block's Copy button puts its flake text on the clipboard. Delegated, because a
 // refresh replaces the cards. `clipboard` is absent outside a secure origin; the text stays selectable.
