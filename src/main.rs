@@ -818,38 +818,6 @@ fn pause(project: &OsString, length: Option<&OsString>, state_root: &Path) -> Ex
     }
 }
 
-/// A length of time as `<n>s`, `<n>m`, `<n>h` or `<n>d`, or a bare number of seconds. Nothing in
-/// the codebase parses durations from text, and a pause is hours to days, so the suffix form
-/// keeps `pause demo 2h` readable. Zero is no length at all.
-fn parse_length(text: &str) -> Option<Duration> {
-    let (digits, unit) = match text.char_indices().last()? {
-        (at, 's') => (&text[..at], 1),
-        (at, 'm') => (&text[..at], 60),
-        (at, 'h') => (&text[..at], 3_600),
-        (at, 'd') => (&text[..at], 86_400),
-        _ => (text, 1),
-    };
-    if !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let seconds = digits.parse::<u64>().ok()?.checked_mul(unit)?;
-    (seconds > 0).then(|| Duration::from_secs(seconds))
-}
-
-/// The Applied build's description, for the commands that work with Katabatic down.
-fn applied_description(state_root: &Path) -> Result<description::Description, String> {
-    let build = state_root
-        .join(state_root::APPLIED)
-        .canonicalize()
-        .map_err(|e| {
-            format!(
-                "nothing is Applied at {}: a build must be Applied first ({e})",
-                state_root.display()
-            )
-        })?;
-    description::read(&build.join("description.json")).map_err(|e| e.to_string())
-}
-
 /// Removes `project`'s pause at once.
 fn resume(project: &OsString, state_root: &Path) -> ExitCode {
     match run_resume(project, state_root) {
@@ -865,7 +833,7 @@ fn run_resume(project: &OsString, state_root: &Path) -> Result<(), String> {
     let project = project
         .to_str()
         .ok_or_else(|| format!("{project:?} is not a Project name"))?;
-    let description = applied_description(state_root)?;
+    let description = pauses::applied_description(state_root)?;
     if pauses::resume(state_root, &description, project).map_err(|e| e.to_string())? {
         println!("Resumed: {project} is no longer Paused.");
     } else {
@@ -884,12 +852,12 @@ fn run_pause(
         .ok_or_else(|| format!("{project:?} is not a Project name"))?;
     let length = length
         .map(|text| {
-            text.to_str().and_then(parse_length).ok_or_else(|| {
-                format!("{text:?} is not a length: give a whole number of s, m, h or d, like 90m")
-            })
+            text.to_str()
+                .and_then(pauses::parse_length)
+                .ok_or_else(|| pauses::not_a_length(text))
         })
         .transpose()?;
-    let description = applied_description(state_root)?;
+    let description = pauses::applied_description(state_root)?;
     let (_, user) =
         launch::current_account().map_err(|e| format!("cannot tell who you are: {e}"))?;
     let made = pauses::pause(
