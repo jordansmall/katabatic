@@ -1102,14 +1102,14 @@ fn nav(query: &Query, current: Option<NavEntry>) -> String {
 /// `age` is already escaped text.
 fn age_paragraph(age: &str, written: Option<u64>) -> String {
     let written = written.map_or_else(String::new, |secs| format!(" data-ago=\"{secs}\""));
-    format!("<p aria-label=\"Status age\" data-part=\"status-age\"{written}>{age}</p>\n")
+    format!("<p data-part=\"status-age\"{written}>{age}</p>\n")
 }
 
 /// The header's note that clock times are UTC; absent when the query carries a usable `tz`.
 fn utc_note(offset: Option<Offset>) -> &'static str {
     match offset {
         Some(_) => "",
-        None => "<p aria-label=\"Time zone\">Times are in UTC.</p>\n",
+        None => "<p>Times are in UTC.</p>\n",
     }
 }
 
@@ -1150,9 +1150,11 @@ fn theme_control(path: &str, query: &Query, theme: Theme, look: Look) -> String 
 
 /// The fixed icon of a one-sided look; the span names it, as the link's label names the switch.
 fn one_side_pill(side: Side) -> String {
+    // The wrapper paragraph cannot carry a name, so the icon's name says what it is the theme
+    // of; the tooltip keeps the bare note it always showed.
     let note = side.note();
     format!(
-        "<p aria-label=\"Theme\"><span role=\"img\" aria-label=\"{note}\" title=\"{note}\">{}</span></p>\n",
+        "<p data-part=\"theme\"><span role=\"img\" aria-label=\"Theme: {note}\" title=\"{note}\">{}</span></p>\n",
         theme_icon(side.theme())
     )
 }
@@ -1163,7 +1165,7 @@ fn theme_switch(path: &str, query: &Query, theme: Theme) -> String {
     // One text for both the accessible name and the tooltip: the icon carries no words.
     let name = format!("Theme: {}. Switch to {}", theme.name(), theme.next().name());
     format!(
-        "<p aria-label=\"Theme\"><a href=\"{}\" title=\"{name}\" aria-label=\"{name}\">{}</a></p>\n",
+        "<p data-part=\"theme\"><a href=\"{}\" title=\"{name}\" aria-label=\"{name}\">{}</a></p>\n",
         escape(&href),
         theme_icon(theme)
     )

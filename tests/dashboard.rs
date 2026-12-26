@@ -317,7 +317,7 @@ fn the_ledger_script_swaps_only_the_parts_the_page_renders() {
         let part = format!("[data-part=\"{}\"]", label.to_lowercase().replace(' ', "-"));
         assert!(script.contains(&part), "script lacks {part}: {script}");
     }
-    assert!(page.contains("<p aria-label=\"Status age\""), "{page}");
+    assert!(page.contains("<p data-part=\"status-age\""), "{page}");
     assert!(script.contains("[data-part=\"status-age\"]"), "{script}");
 }
 
@@ -859,9 +859,9 @@ fn rfc3339_ago(ago: i64) -> String {
     )
 }
 
-/// The visible text of the `<p>` carrying `aria-label="Status age"` (not the script's selector for it).
+/// The visible text of the `<p>` carrying `data-part="status-age"` (not the script's selector for it).
 fn status_age(page: &str) -> String {
-    let label = "<p aria-label=\"Status age\"";
+    let label = "<p data-part=\"status-age\"";
     let at = page
         .find(label)
         .unwrap_or_else(|| panic!("no status age in {page}"))
@@ -944,7 +944,7 @@ fn the_nav_marks_the_current_page() {
 fn the_header_age_carries_the_instant_it_is_measured_from() {
     let page = root_page_written("2026-01-02T03:04:05Z");
     assert!(
-        page.contains("<p aria-label=\"Status age\" data-part=\"status-age\" data-ago=\"1767323045\">Status written "),
+        page.contains("<p data-part=\"status-age\" data-ago=\"1767323045\">Status written "),
         "{page}"
     );
 }
@@ -952,10 +952,7 @@ fn the_header_age_carries_the_instant_it_is_measured_from() {
 #[test]
 fn an_unreadable_status_time_carries_no_instant() {
     let page = root_page_written("not a time");
-    assert!(
-        page.contains("<p aria-label=\"Status age\" data-part=\"status-age\">"),
-        "{page}"
-    );
+    assert!(page.contains("<p data-part=\"status-age\">"), "{page}");
     assert!(!page.contains("data-ago=\""), "{page}");
 }
 
@@ -5331,7 +5328,10 @@ fn every_other_page_carries_the_ledgers_header() {
     }
     for (path, response) in other_pages_with("?tz=60") {
         let page = body_of(&response);
-        assert!(!page.contains("aria-label=\"Time zone\""), "{path}: {page}");
+        assert!(
+            !visible_text(page).contains("Times are in UTC."),
+            "{path}: {page}"
+        );
     }
 }
 
@@ -5366,13 +5366,13 @@ fn a_one_sided_look_gives_other_pages_a_fixed_icon_in_place_of_the_switch() {
             assert!(!element.contains("<a"), "{look} {path}: {page}");
             assert!(
                 element.contains(&format!(
-                    "role=\"img\" aria-label=\"{note}\" title=\"{note}\""
+                    "role=\"img\" aria-label=\"Theme: {note}\" title=\"{note}\""
                 )),
                 "{look} {path}: {page}"
             );
             assert!(element.contains("<svg"), "{look} {path}: {page}");
             assert!(!visible_text(page).contains(note), "{look} {path}: {page}");
-            assert!(!page.contains("Theme: "), "{look} {path}: {page}");
+            assert!(!page.contains("Switch to"), "{look} {path}: {page}");
         }
     }
 }
@@ -5446,9 +5446,9 @@ fn other_pages_omit_the_age_when_the_status_file_cannot_be_shown() {
         let response = dashboard.get(path);
         // The refresh script names the selector, so look only at the markup after it.
         let response = without_script(&response);
-        assert!(!response.contains("aria-label=\"Status age\""), "{path}");
+        assert!(!response.contains("data-part=\"status-age\""), "{path}");
         assert!(response.contains("aria-label=\"Look\""), "{path}");
-        assert!(response.contains("aria-label=\"Theme\""), "{path}");
+        assert!(response.contains("data-part=\"theme\""), "{path}");
     }
 }
 
@@ -5473,7 +5473,7 @@ fn theme_switch_parts(page: &str) -> (String, String, String) {
 
 /// What sits inside the header's `Theme` element.
 fn theme_element(page: &str) -> &str {
-    let open = "<p aria-label=\"Theme\">";
+    let open = "<p data-part=\"theme\">";
     let start = page
         .find(open)
         .unwrap_or_else(|| panic!("no Theme switch in {page}"))
@@ -5689,14 +5689,14 @@ fn a_one_sided_look_shows_its_side_as_a_fixed_icon_and_links_keep_the_theme() {
         assert!(!element.contains("<a"), "{page}");
         assert!(
             element.contains(&format!(
-                "<span role=\"img\" aria-label=\"{note}\" title=\"{note}\">"
+                "<span role=\"img\" aria-label=\"Theme: {note}\" title=\"{note}\">"
             )),
             "{page}"
         );
         // The same drawing the two-sided switch shows for that side.
         let (_, _, icon) = theme_switch_parts(&ledger_page_at(&format!("/?{side}")));
         assert_eq!(icon_in(element), icon, "{page}");
-        assert!(!page.contains("Theme: "), "{page}");
+        assert!(!page.contains("Switch to"), "{page}");
         let hrefs: Vec<String> = look_menu(&page).into_iter().map(|e| e.0).collect();
         assert_eq!(hrefs.len(), 12, "{page}");
         for href in hrefs {
@@ -9724,7 +9724,7 @@ fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
         assert!(page.contains(part), "{path}: {page}");
         assert!(page.contains(selector), "{path} script lacks {selector}");
         assert!(
-            page.contains("<p aria-label=\"Status age\""),
+            page.contains("<p data-part=\"status-age\""),
             "{path}: {page}"
         );
         let anchors: Vec<&str> = without_script(&page).split("<a ").skip(1).collect();
@@ -9752,7 +9752,7 @@ fn the_list_pages_header_age_carries_the_instant_it_is_measured_from() {
     for path in ["/projects", "/events"] {
         let page = root_page_of_root_at(&root, path);
         assert!(
-            page.contains("<p aria-label=\"Status age\" data-part=\"status-age\" data-ago=\"1767323045\">Status written "),
+            page.contains("<p data-part=\"status-age\" data-ago=\"1767323045\">Status written "),
             "{path}: {page}"
         );
     }
@@ -12631,4 +12631,34 @@ fn each_documents_one_top_level_heading_names_it_and_hides_unless_the_page_shows
         let main = page.split_once("<main>").unwrap().1.trim_start();
         assert!(main.starts_with(heading), "{path}: {main}");
     }
+}
+
+#[test]
+fn no_paragraph_carries_a_label_and_the_fixed_theme_icon_names_the_theme() {
+    let mut pages: Vec<(String, String)> = Vec::new();
+    for query in ["", "?look=nord"] {
+        for (path, response) in other_pages_with(query) {
+            pages.push((format!("{path}{query}"), body_of(&response).to_string()));
+        }
+        pages.push((format!("/{query}"), ledger_page_at(&format!("/{query}"))));
+    }
+    for (path, page) in &pages {
+        for opening in page.split("<p").skip(1) {
+            // `<p>` and `<p ...>`, not `<pre>` or `<path>`.
+            if !opening.starts_with(' ') && !opening.starts_with('>') {
+                continue;
+            }
+            let tag = &opening[..opening.find('>').unwrap()];
+            assert!(!tag.contains("aria-label"), "{path}: <p{tag}>");
+        }
+    }
+    let nord = pages
+        .iter()
+        .find(|(path, _)| path == "/?look=nord")
+        .unwrap();
+    assert!(
+        theme_element(&nord.1).contains("aria-label=\"Theme: Dark only\" title=\"Dark only\""),
+        "{}",
+        nord.1
+    );
 }
