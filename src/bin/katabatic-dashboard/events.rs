@@ -1040,7 +1040,7 @@ pub fn render(
         if !read_any && filter.project.is_none() && filter.kind.is_none() {
             return "<p>No events yet in this State root.</p>".into();
         }
-        let clear = format!("/events{}", query.only(&["look", "theme", "tz"]));
+        let clear = format!("/events{}", query.settings());
         return format!(
             "{}<p>No events match. <a href=\"{}\">Clear the filters</a></p>",
             filters(&filter, query, &projects),

@@ -255,9 +255,10 @@ fn header(path: &str, query: &Query, status: Option<&Status>, now: SystemTime) -
     let path = path.as_str();
     let (theme, look) = (Theme::from_query(query), Look::from_query(query));
     let switch = format!(
-        "{}{}{}",
+        "{}{}{}{}",
         look_menu(path, query, look),
         theme_control(path, query, theme, look),
+        live_control(path, query),
         utc_note(Offset::from_query(query))
     );
     match status {
@@ -1080,7 +1081,7 @@ enum NavEntry {
 
 /// The header's nav; its links carry only the settings, never another page's own parameters.
 fn nav(query: &Query, current: Option<NavEntry>) -> String {
-    let settings = query.only(&["look", "theme", "tz"]);
+    let settings = query.settings();
     let links: Vec<String> = [
         (NavEntry::Ledger, "/", "Katabatic"),
         (NavEntry::Projects, "/projects", "Projects"),
@@ -1106,6 +1107,25 @@ fn nav(query: &Query, current: Option<NavEntry>) -> String {
 fn age_paragraph(age: &str, written: Option<u64>) -> String {
     let written = written.map_or_else(String::new, |secs| format!(" data-ago=\"{secs}\""));
     format!("<p data-part=\"status-age\"{written}>{age}</p>\n")
+}
+
+/// The header's toggle for live updates: a link to pause them, or when `live=off` is set a note
+/// that they are paused and a link to resume. Both lead back to `path` with its own query, `live`
+/// set to `off` or every `live` segment dropped.
+fn live_control(path: &str, query: &Query) -> String {
+    if query.get("live") == Some("off") {
+        let href = format!("{path}{}", query.with("live", None));
+        format!(
+            "<p data-part=\"live\">Updates paused. <a href=\"{}\">Resume updates</a></p>\n",
+            escape(&href)
+        )
+    } else {
+        let href = format!("{path}{}", query.with("live", Some("off")));
+        format!(
+            "<p data-part=\"live\"><a href=\"{}\">Pause updates</a></p>\n",
+            escape(&href)
+        )
+    }
 }
 
 /// The header's note that clock times are UTC; absent when the query carries a usable `tz`.
