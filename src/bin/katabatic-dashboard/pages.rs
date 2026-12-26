@@ -35,7 +35,13 @@ pub fn route(
             let (status, body) = match &reading {
                 Ok(status) => (
                     Some(&**status),
-                    render_projects(status, &query, offset, now),
+                    render_projects(
+                        status,
+                        &query,
+                        offset,
+                        now,
+                        offered(state_root, actions).as_ref(),
+                    ),
                 ),
                 Err(explanation) => (None, explanation.clone()),
             };
@@ -142,6 +148,19 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
 /// Re-fetches the Ledger every few seconds and swaps the result in; the file says what it keeps.
 const LEDGER_SCRIPT: &str = include_str!("ledger.js");
 
+/// What the actions' forms need, or `None` with actions off. Read per render, so the buttons
+/// follow Katabatic starting and stopping.
+fn offered<'a>(state_root: &Path, actions: &'a Actions) -> Option<ledger::Offered<'a>> {
+    actions.token.as_deref().map(|token| ledger::Offered {
+        token,
+        unavailable: match katabatic::lock::holder(state_root) {
+            Ok(Some(_)) => None,
+            Ok(None) => Some("Katabatic is not running".to_string()),
+            Err(e) => Some(format!("cannot tell whether Katabatic is running: {e}")),
+        },
+    })
+}
+
 /// The Ledger, with the status file's age in the header, then History; when the status file
 /// cannot be shown, why in place of the Headline, Slots, Projects and Running, with Last 24 hours
 /// and History still following.
@@ -167,15 +186,7 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
         Ok(data) => history::render(data, &filter, query, now, offset, removal_days, projects),
         Err(explanation) => history::unavailable(explanation),
     };
-    // Read per render, so the buttons follow Katabatic starting and stopping.
-    let abort = actions.token.as_deref().map(|token| ledger::Abort {
-        token,
-        unavailable: match katabatic::lock::holder(state_root) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some("Katabatic is not running".to_string()),
-            Err(e) => Some(format!("cannot tell whether Katabatic is running: {e}")),
-        },
-    });
+    let offered = offered(state_root, actions);
     let html = match shown(status::read(state_root)) {
         Ok(status) => {
             let history = history(status.katabatic.removal_days(), &status.projects);
@@ -195,7 +206,7 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
                         offset,
                         &usage_section(model.as_ref(), Some(status.pool.size), offset),
                         model.as_ref(),
-                        abort.as_ref(),
+                        offered.as_ref(),
                     )
                 ),
             )
@@ -844,6 +855,10 @@ article.project h2 { margin: 0 0 0.5rem; font-size: 1rem; }
 article.project .facts { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .settings { margin: 0 0 1rem; color: var(--muted); }
 article.project .settings { margin: 0.75rem 0 0; }
+.project-actions { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; margin: 0.5rem 0 0;
+  font-size: 0.8125rem; }
+.project-actions form { display: inline-flex; gap: 0.35rem; align-items: center; }
+.project-actions .note { color: var(--warning); }
 .settings p { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
 .settings pre { margin: 0 0 0.25rem; padding: 0.5rem 0.75rem; font: var(--log-font); color: var(--text); }
 .settings .copy { padding: 0.1rem 0.5rem; border: 1px solid var(--hairline); background: none;
@@ -1157,11 +1172,12 @@ fn render_projects(
     query: &Query,
     offset: Option<Offset>,
     now: SystemTime,
+    offered: Option<&ledger::Offered>,
 ) -> String {
     let mut out = settings::pool_block(status.pool.size);
     out.push_str("<div class=\"projects\">\n");
     for project in &status.projects {
-        out.push_str(&project_card(project, query, offset, now));
+        out.push_str(&project_card(project, query, offset, now, offered));
     }
     out.push_str("</div>");
     out
@@ -1207,6 +1223,7 @@ fn project_card(
     query: &Query,
     offset: Option<Offset>,
     now: SystemTime,
+    offered: Option<&ledger::Offered>,
 ) -> String {
     let (word, tone) = ledger::state_word(project);
     let plain = events::is_plain(&project.name);
@@ -1233,6 +1250,10 @@ fn project_card(
             card.push_str(&format!("<li>{fact}</li>"));
         }
         card.push_str("</ul>\n");
+    }
+    if let Some(offered) = offered {
+        card.push_str(&ledger::project_actions(offered, project));
+        card.push('\n');
     }
     card.push_str(&settings::project_block(project));
     if plain {
