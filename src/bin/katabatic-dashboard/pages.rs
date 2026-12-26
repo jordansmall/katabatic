@@ -132,9 +132,13 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
         .as_deref()
         .and_then(|status| status.katabatic.removal_days());
     let now = SystemTime::now();
+    let mut title = "Child".to_string();
     let body = match read_model::open(state_root) {
         Ok(model) => match model.child(id) {
-            Ok(Some(facts)) => events::render_child(&facts, removal_days, query, now),
+            Ok(Some(facts)) => {
+                title = format!("Child {} of {}", facts.child, facts.project);
+                events::render_child(&facts, removal_days, query, now)
+            }
             Ok(None) => return None,
             Err(unavailable) => unavailable.explanation(),
         },
@@ -143,7 +147,7 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
     let under_nav = header(path, query, status.as_deref(), now);
     Some(Response::html(
         200,
-        layout("Child", query, None, "", LEDGER_SCRIPT, &under_nav, &body),
+        layout(&title, query, None, "", LEDGER_SCRIPT, &under_nav, &body),
     ))
 }
 
@@ -1224,10 +1228,11 @@ fn layout(
         format!("<script type=\"module\">\n{script}</script>\n")
     };
     format!(
-        "<!doctype html>\n<html{html_attr}{look_attr}><head><meta charset=\"utf-8\">\n\
-         <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>{title}</title>\n\
+        "<!doctype html>\n<html lang=\"en\"{html_attr}{look_attr}><head><meta charset=\"utf-8\">\n\
+         <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>{}</title>\n\
          {script}<style>\n{STYLE}</style></head>\n\
-         <body{body_attr}>\n<header>\n{nav}\n{under_nav}</header>\n{body}\n</body></html>\n"
+         <body{body_attr}>\n<header>\n{nav}\n{under_nav}</header>\n<main>\n{body}\n</main>\n</body></html>\n",
+        escape(title)
     )
 }
 

@@ -5049,13 +5049,19 @@ fn ledger_page_at(path: &str) -> String {
 #[test]
 fn theme_dark_in_the_query_is_written_onto_the_page() {
     let page = ledger_page_at("/?theme=dark");
-    assert!(page.contains("<html data-theme=\"dark\">"), "{page}");
+    assert!(
+        page.contains("<html lang=\"en\" data-theme=\"dark\">"),
+        "{page}"
+    );
 }
 
 #[test]
 fn theme_light_in_the_query_is_written_onto_the_page() {
     let page = ledger_page_at("/?theme=light");
-    assert!(page.contains("<html data-theme=\"light\">"), "{page}");
+    assert!(
+        page.contains("<html lang=\"en\" data-theme=\"light\">"),
+        "{page}"
+    );
     assert!(page.contains("<meta name=\"color-scheme\" content=\"light\">"));
 }
 
@@ -5069,8 +5075,8 @@ fn a_pinned_page_says_its_colour_scheme_in_the_meta_tag() {
 fn an_unknown_theme_follows_the_system() {
     for target in ["/?theme=blue", "/?theme=Dark", "/?theme=", "/?theme", "/"] {
         let page = ledger_page_at(target);
-        assert!(page.contains("<html>"), "{target}: {page}");
-        assert!(!page.contains("<html data-theme"), "{target}");
+        assert!(page.contains("<html lang=\"en\">"), "{target}: {page}");
+        assert!(!page.contains("<html lang=\"en\" data-theme"), "{target}");
         assert!(page.contains("content=\"light dark\""), "{target}");
     }
 }
@@ -5079,13 +5085,16 @@ fn an_unknown_theme_follows_the_system() {
 fn malformed_query_parameters_are_ignored_and_the_ledger_renders() {
     let page = ledger_page_at("/?foo=1&&=x&theme&%zz");
     assert_eq!(section_text(&page, "Headline"), "All one Slots are free.");
-    assert!(!page.contains("<html data-theme"));
+    assert!(!page.contains("<html lang=\"en\" data-theme"));
 }
 
 #[test]
 fn a_pin_is_found_among_other_parameters() {
     let page = ledger_page_at("/?x=1&theme=dark&y");
-    assert!(page.contains("<html data-theme=\"dark\">"), "{page}");
+    assert!(
+        page.contains("<html lang=\"en\" data-theme=\"dark\">"),
+        "{page}"
+    );
 }
 
 #[test]
@@ -5102,7 +5111,7 @@ fn the_explanation_page_at_root_is_pinned_too() {
     let response = dashboard.get("/?theme=dark");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(
-        response.contains("<html data-theme=\"dark\">"),
+        response.contains("<html lang=\"en\" data-theme=\"dark\">"),
         "{response}"
     );
 }
@@ -5110,42 +5119,48 @@ fn the_explanation_page_at_root_is_pinned_too() {
 #[test]
 fn the_look_in_the_query_is_written_onto_the_page() {
     for (target, html) in [
-        ("/?look=solarized", "<html data-look=\"solarized\">"),
+        (
+            "/?look=solarized",
+            "<html lang=\"en\" data-look=\"solarized\">",
+        ),
         (
             "/?look=catppuccin-frappe",
-            "<html data-look=\"catppuccin-frappe\">",
+            "<html lang=\"en\" data-look=\"catppuccin-frappe\">",
         ),
         (
             "/?look=catppuccin-macchiato",
-            "<html data-look=\"catppuccin-macchiato\">",
+            "<html lang=\"en\" data-look=\"catppuccin-macchiato\">",
         ),
         (
             "/?look=catppuccin-mocha&theme=dark",
-            "<html data-theme=\"dark\" data-look=\"catppuccin-mocha\">",
+            "<html lang=\"en\" data-theme=\"dark\" data-look=\"catppuccin-mocha\">",
         ),
-        ("/?look=gruvbox", "<html data-look=\"gruvbox\">"),
-        ("/?look=tokyo-night", "<html data-look=\"tokyo-night\">"),
+        ("/?look=gruvbox", "<html lang=\"en\" data-look=\"gruvbox\">"),
+        (
+            "/?look=tokyo-night",
+            "<html lang=\"en\" data-look=\"tokyo-night\">",
+        ),
         (
             "/?look=tokyo-night-storm",
-            "<html data-look=\"tokyo-night-storm\">",
+            "<html lang=\"en\" data-look=\"tokyo-night-storm\">",
         ),
         (
             "/?look=tokyo-night-moon&theme=dark",
-            "<html data-theme=\"dark\" data-look=\"tokyo-night-moon\">",
+            "<html lang=\"en\" data-theme=\"dark\" data-look=\"tokyo-night-moon\">",
         ),
-        ("/?look=dracula", "<html data-look=\"dracula\">"),
-        ("/?look=nord", "<html data-look=\"nord\">"),
+        ("/?look=dracula", "<html lang=\"en\" data-look=\"dracula\">"),
+        ("/?look=nord", "<html lang=\"en\" data-look=\"nord\">"),
         (
             "/?look=nord-snow-storm&theme=dark",
-            "<html data-look=\"nord-snow-storm\">",
+            "<html lang=\"en\" data-look=\"nord-snow-storm\">",
         ),
         (
             "/?look=solarized&theme=light",
-            "<html data-theme=\"light\" data-look=\"solarized\">",
+            "<html lang=\"en\" data-theme=\"light\" data-look=\"solarized\">",
         ),
         (
             "/?theme=dark&look=solarized",
-            "<html data-theme=\"dark\" data-look=\"solarized\">",
+            "<html lang=\"en\" data-theme=\"dark\" data-look=\"solarized\">",
         ),
     ] {
         let page = ledger_page_at(target);
@@ -5164,7 +5179,7 @@ fn an_unknown_or_absent_look_is_the_ledgers_own() {
         "/?look",
     ] {
         let page = ledger_page_at(target);
-        assert!(page.contains("<html>"), "{target}: {page}");
+        assert!(page.contains("<html lang=\"en\">"), "{target}: {page}");
     }
 }
 
@@ -5210,13 +5225,14 @@ fn other_pages_with(query: &str) -> Vec<(String, String)> {
 fn other_pages_take_the_look_and_theme_from_the_query() {
     for (path, response) in other_pages_with("?look=catppuccin-mocha&theme=dark") {
         assert!(
-            response.contains("<html data-theme=\"dark\" data-look=\"catppuccin-mocha\">"),
+            response
+                .contains("<html lang=\"en\" data-theme=\"dark\" data-look=\"catppuccin-mocha\">"),
             "{path}: {response}"
         );
     }
     for (path, response) in other_pages_with("?look=nord&theme=light") {
         assert!(
-            response.contains("<html data-look=\"nord\">"),
+            response.contains("<html lang=\"en\" data-look=\"nord\">"),
             "{path}: {response}"
         );
     }
@@ -5294,7 +5310,7 @@ fn other_pages_ignore_unknown_and_malformed_settings() {
     for query in ["?look=nope&theme=purple&tz=abc", "?tz=99999&look=&theme="] {
         for (path, response) in other_pages_with(query) {
             let page = body_of(&response);
-            assert!(page.contains("<html>"), "{path}{query}: {page}");
+            assert!(page.contains("<html lang=\"en\">"), "{path}{query}: {page}");
             assert_eq!(
                 theme_switch(page).1,
                 "Theme: Auto. Switch to Light",
@@ -5345,7 +5361,7 @@ fn the_method_not_allowed_page_carries_the_header_too() {
         .request("POST /projects?look=catppuccin-mocha&theme=dark HTTP/1.1\r\nHost: x\r\n\r\n");
     assert!(response.starts_with("HTTP/1.1 405"), "{response}");
     assert!(
-        response.contains("<html data-theme=\"dark\" data-look=\"catppuccin-mocha\">"),
+        response.contains("<html lang=\"en\" data-theme=\"dark\" data-look=\"catppuccin-mocha\">"),
         "{response}"
     );
     assert!(response.contains("aria-label=\"Look\""), "{response}");
@@ -5576,7 +5592,7 @@ fn a_one_sided_look_renders_its_side_whatever_the_theme_says() {
             let target = format!("/?look={look}{theme}");
             let page = ledger_page_at(&target);
             assert!(
-                page.contains(&format!("<html data-look=\"{look}\">")),
+                page.contains(&format!("<html lang=\"en\" data-look=\"{look}\">")),
                 "{target}: no theme pin written: {page}"
             );
             assert!(
@@ -10130,7 +10146,10 @@ fn a_non_plain_projects_card_has_no_anchor_or_links_and_is_escaped() {
 #[test]
 fn a_page_with_no_look_opens_in_the_default_look_the_description_names() {
     let page = ledger_page_defaulting_to("dracula", "/");
-    assert!(page.contains("<html data-look=\"dracula\">"), "{page}");
+    assert!(
+        page.contains("<html lang=\"en\" data-look=\"dracula\">"),
+        "{page}"
+    );
 }
 
 #[test]
@@ -10138,16 +10157,19 @@ fn a_description_naming_the_ledger_or_no_look_opens_in_the_ledgers_own_look() {
     for look in [Some("ledger"), None] {
         let description = description_with_look("ledger-default", look);
         let page = ledger_page_described_by(&description, "/");
-        assert!(page.contains("<html>"), "{look:?}: {page}");
+        assert!(page.contains("<html lang=\"en\">"), "{look:?}: {page}");
     }
 }
 
 #[test]
 fn a_look_in_the_query_overrides_the_default_look() {
     let page = ledger_page_defaulting_to("dracula", "/?look=solarized");
-    assert!(page.contains("<html data-look=\"solarized\">"), "{page}");
+    assert!(
+        page.contains("<html lang=\"en\" data-look=\"solarized\">"),
+        "{page}"
+    );
     let page = ledger_page_defaulting_to("dracula", "/?look=ledger");
-    assert!(page.contains("<html>"), "{page}");
+    assert!(page.contains("<html lang=\"en\">"), "{page}");
 }
 
 #[test]
@@ -10155,7 +10177,7 @@ fn an_unknown_look_in_the_query_falls_to_the_default_look() {
     for target in ["/?look=sepia", "/?look=", "/?look=SOLARIZED", "/?look"] {
         let page = ledger_page_defaulting_to("dracula", target);
         assert!(
-            page.contains("<html data-look=\"dracula\">"),
+            page.contains("<html lang=\"en\" data-look=\"dracula\">"),
             "{target}: {page}"
         );
     }
@@ -10177,14 +10199,14 @@ fn the_default_look_is_the_look_of_every_page() {
     for path in ["/projects", "/events", "/nowhere"] {
         let response = dashboard.get(path);
         assert!(
-            response.contains("<html data-look=\"dracula\">"),
+            response.contains("<html lang=\"en\" data-look=\"dracula\">"),
             "{path}: {response}"
         );
     }
     let response = dashboard.request("POST /events HTTP/1.1\r\nHost: x\r\n\r\n");
     assert!(response.starts_with("HTTP/1.1 405"), "{response}");
     assert!(
-        response.contains("<html data-look=\"dracula\">"),
+        response.contains("<html lang=\"en\" data-look=\"dracula\">"),
         "{response}"
     );
 }
@@ -10219,7 +10241,10 @@ fn the_look_menu_links_the_default_look_without_look_and_the_ledger_with_it() {
 #[test]
 fn a_one_sided_default_look_behaves_as_any_one_sided_look() {
     let page = ledger_page_defaulting_to("nord", "/?theme=light");
-    assert!(page.contains("<html data-look=\"nord\">"), "{page}");
+    assert!(
+        page.contains("<html lang=\"en\" data-look=\"nord\">"),
+        "{page}"
+    );
     assert!(page.contains("Dark only"), "{page}");
     assert!(
         look_menu(&page).iter().any(|e| e.0 == "/?theme=light"),
@@ -12374,4 +12399,38 @@ fn every_hours_figures_sit_inside_its_own_bar_for_screen_readers() {
             format!("{}: {figures}", half_hour_range(at))
         );
     }
+}
+
+#[test]
+fn every_document_declares_its_language_and_keeps_its_content_in_one_main() {
+    let (root, _, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let child = format!("/child/{}", child_id_of(1));
+    for (path, status) in [
+        ("/", "HTTP/1.1 200"),
+        ("/projects", "HTTP/1.1 200"),
+        ("/events", "HTTP/1.1 200"),
+        (child.as_str(), "HTTP/1.1 200"),
+        ("/nowhere", "HTTP/1.1 404"),
+    ] {
+        let response = dashboard.get(path);
+        assert!(response.starts_with(status), "{path}: {response}");
+        let page = body_of(&response);
+        assert!(page.contains("<html lang=\"en\""), "{path}: {page}");
+        assert_eq!(page.matches("<main").count(), 1, "{path}: {page}");
+        assert_eq!(page.matches("</main>").count(), 1, "{path}: {page}");
+        let main = page.split_once("<main").unwrap().1;
+        let main = main.split_once("</main>").unwrap().0;
+        assert!(!main.contains("<header"), "{path}: {page}");
+    }
+}
+
+#[test]
+fn a_childs_page_title_names_its_project_and_child() {
+    let events = [("2026-01-02T03:00:00Z", child_started("<demo>", 1, 3, "k"))];
+    let response = seeded_page(&events, &format!("/child/{}", child_id_of(3)));
+    assert!(
+        response.contains("<title>Child 3 of &lt;demo&gt;</title>"),
+        "{response}"
+    );
 }
