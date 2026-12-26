@@ -1013,6 +1013,9 @@ section[data-part=\"open-child\"] pre { margin: 0; max-height: 70vh; overflow-y:
 section[data-part=\"running\"] section[data-part=\"open-child\"],
 section[data-part=\"history\"] section[data-part=\"open-child\"] { margin: 0;
   padding: 0 1rem 0.75rem; }
+@media (prefers-reduced-motion: no-preference) {
+  section[data-part=\"open-child\"] { transition: height 0.2s ease-out; }
+}
 section[data-part=\"running\"] > ul { display: grid; grid-template-columns: minmax(0, 1fr);
   gap: 0.6rem; }
 section[data-part=\"running\"] > ul > li { border: 1px solid var(--hairline); border-radius: 10px;
@@ -2086,6 +2089,83 @@ mod tests {
         assert!(selected.contains("position: relative"), "{selected}");
         let strip = rule_at("section[data-part=\"open-child\"] ul[aria-label=\"Logs\"] {");
         assert!(strip.contains("margin-bottom: -1px"), "{strip}");
+    }
+
+    #[test]
+    fn open_child_shade_transition_sits_under_the_reduced_motion_check() {
+        let head = "@media (prefers-reduced-motion: no-preference)";
+        let mut blocks = Vec::new();
+        let mut from = 0;
+        while let Some(found) = STYLE[from..].find(head) {
+            let start = from + found;
+            let mut depth = 0;
+            let mut end = None;
+            for (i, c) in STYLE[start..].char_indices() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(start + i + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let end = end.expect("block closes");
+            blocks.push((start, end));
+            from = end;
+        }
+
+        let open_child = "section[data-part=\"open-child\"] {";
+        assert!(
+            blocks.iter().any(|&(start, end)| {
+                STYLE[start..end]
+                    .split_once(open_child)
+                    .is_some_and(|(_, rule)| {
+                        rule.split('}')
+                            .next()
+                            .unwrap()
+                            .contains("transition: height 0.2s")
+                    })
+            }),
+            "open-child height transition is not inside a reduced-motion block"
+        );
+
+        let mut outside = String::new();
+        let mut last = 0;
+        for &(start, end) in &blocks {
+            outside.push_str(&STYLE[last..start]);
+            last = end;
+        }
+        outside.push_str(&STYLE[last..]);
+        // A shorthand naming no property (`transition: 0.2s`) transitions `all`, height included.
+        let timing = ["ease", "ease-in", "ease-out", "ease-in-out", "linear"];
+        let property = |t: &&str| {
+            !timing.contains(t) && !t.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        };
+        for rule in outside.split('}') {
+            let body = rule.rsplit('{').next().unwrap();
+            for decl in body.split(';') {
+                let Some((name, value)) = decl.split_once(':') else {
+                    continue;
+                };
+                let name = name.trim();
+                if name != "transition" && name != "transition-property" {
+                    continue;
+                }
+                for item in value.split(',') {
+                    let tokens: Vec<&str> = item.split_whitespace().collect();
+                    let broad = tokens.iter().any(|&t| t == "height" || t == "all")
+                        || (name == "transition" && !tokens.iter().any(property));
+                    assert!(
+                        !broad,
+                        "height or all transition outside the reduced-motion check: {rule}"
+                    );
+                }
+            }
+        }
     }
 
     const TOKENS: [&str; 28] = [
