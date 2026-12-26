@@ -3933,6 +3933,13 @@ instance to read what happened after a crash.
   (green). Hovering over the outcome shows the reason as written. A row
   with no reason, or one not listed, keeps the outcome as above; the row's
   colour and `failed=1` are unchanged, so `left open` is not a failure.
+  A research Child that settled on a verdict (its `child-ended` completed with
+  settle reason `verdict` and `why` `verdict <word>`) shows the word as
+  written in place of `complete`: green for `recommend`, amber for `unclear`,
+  muted for `reject` and the plain text colour for any other word, with
+  `verdict` in its title. Whatever it says, a verdict is a completed Child,
+  so `failed=1` leaves it out, and the Child's page names the same word as
+  its Outcome.
   `project=<name>` keeps one Project's Children,
   the name compared as received (an empty one is ignored), and `failed=1`
   (exactly `1`) keeps the red ones; together they keep the Children matching
