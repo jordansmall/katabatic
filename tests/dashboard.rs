@@ -9098,6 +9098,61 @@ fn the_history_names_what_became_of_a_pull_request_by_its_settle_reason() {
     }
 }
 
+/// A research Child's `child-ended` for issue `100 + child`: no pull request, a `verdict` settle
+/// and the verdict in `why`.
+fn history_verdict(at: u64, project: &str, child: u32, why: &str) -> (u64, Event) {
+    let (at, mut event) = history_ended(at, project, child, 100 + child, "complete");
+    let Event::ChildEnded {
+        settle_reason,
+        why: why_field,
+        ..
+    } = &mut event
+    else {
+        unreachable!("not a ChildEnded event")
+    };
+    *settle_reason = Some("verdict".into());
+    *why_field = Some(why.into());
+    (at, event)
+}
+
+/// The outcome span of the History row of issue `100 + child`.
+fn history_outcome_span(history: &str, child: u32) -> String {
+    let row = history
+        .split("<li")
+        .find(|row| row.contains(&format!("#{}", 100 + child)))
+        .unwrap();
+    let start = row.find("<span data-outcome").unwrap();
+    let end = start + row[start..].find("</span>").unwrap() + "</span>".len();
+    row[start..end].to_string()
+}
+
+#[test]
+fn a_research_childs_verdict_is_its_outcome_in_the_history() {
+    let mut events = Vec::new();
+    for (child, word) in [(1, "recommend"), (2, "reject"), (3, "unclear")] {
+        events.push(history_started(ago(900), "demo", child, "research"));
+        events.push(history_verdict(
+            ago(800 - u64::from(child)),
+            "demo",
+            child,
+            &format!("verdict {word}"),
+        ));
+    }
+    let page = root_page_of_root(&root_with_events(&events));
+    let history = section_html(&page, "History");
+    for (child, tone, word) in [
+        (1, "success", "recommend"),
+        (2, "muted", "reject"),
+        (3, "warning", "unclear"),
+    ] {
+        assert_eq!(
+            history_outcome_span(history, child),
+            format!("<span data-outcome data-settle=\"{tone}\" title=\"verdict\">{word}</span>")
+        );
+    }
+    assert_eq!(history.matches("data-tone=\"success\"").count(), 3);
+}
+
 #[test]
 fn an_outcome_that_is_not_complete_keeps_its_own_word_and_gets_no_settle_title() {
     let page = root_page_of_root(&root_with_events(&[
@@ -9200,6 +9255,32 @@ fn the_settle_colours_come_after_the_row_tones_so_they_win_the_tie() {
     let warning = at("[data-outcome][data-settle=\"warning\"] { color: var(--warning); }");
     assert!(tone < warning);
     at("[data-outcome][data-settle=\"success\"] { color: var(--success); }");
+}
+
+#[test]
+fn an_unknown_verdict_word_shows_as_written_in_a_neutral_tone() {
+    let page = root_page_of_root(&root_with_events(&[
+        history_started(ago(900), "demo", 1, "research"),
+        history_verdict(ago(800), "demo", 1, "verdict defer"),
+        history_started(ago(900), "demo", 2, "research"),
+        history_verdict(ago(790), "demo", 2, "verdict <b>"),
+    ]));
+    let history = section_html(&page, "History");
+    assert_eq!(
+        history_outcome_span(history, 1),
+        "<span data-outcome data-settle=\"neutral\" title=\"verdict\">defer</span>"
+    );
+    assert_eq!(
+        history_outcome_span(history, 2),
+        "<span data-outcome data-settle=\"neutral\" title=\"verdict\">&lt;b&gt;</span>"
+    );
+    assert_eq!(history.matches("data-tone=\"success\"").count(), 2);
+
+    let at = |needle: &str| page.find(needle).unwrap_or_else(|| panic!("{needle}"));
+    let row_tone = at("[data-tone=\"success\"] [data-outcome]");
+    let muted = at("[data-outcome][data-settle=\"muted\"] { color: var(--muted); }");
+    let neutral = at("[data-outcome][data-settle=\"neutral\"] { color: inherit; }");
+    assert!(row_tone < muted && row_tone < neutral);
 }
 
 #[test]
