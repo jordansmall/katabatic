@@ -250,9 +250,8 @@ def test_the_open_childs_log_follows_appended_lines(harness):
     assert shown.inner_text().startswith("first line\nsecond line"), shown.inner_text()
 
 
-def test_history_and_events_do_not_scroll_sideways_at_320_pixels(harness):
-    root = harness.state_root("narrow")
-    project = "a-rather-long-project-name"
+def seed_history_and_events(root, project):
+    """Three ended Children of `project`, each with a PR link and a child-started event."""
     for n in range(1, 4):
         root.insert_child(
             id=f"{project}-{n}", number=n, project=project, kind="issue", slot=0,
@@ -269,6 +268,11 @@ def test_history_and_events_do_not_scroll_sideways_at_320_pixels(harness):
             id=f"event-{n}", at=f"2026-01-02T0{n}:00:00Z", kind="child-started",
             project=project, slot=0, child_id=f"{project}-{n}", child=n, event=line,
         )
+
+
+def test_history_and_events_do_not_scroll_sideways_at_320_pixels(harness):
+    root = harness.state_root("narrow")
+    seed_history_and_events(root, "a-rather-long-project-name")
     url = harness.serve(root)
     page = harness.page(width=320)
     for path, section in (("/", "history"), ("/events", "events")):
@@ -312,6 +316,36 @@ def test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels(harness)
     assert width <= 320, f"scrolls sideways: scrollWidth {width} > innerWidth 320"
 
 
+# WCAG 1.4.12 text spacing, the most a reader may impose without losing content.
+TEXT_SPACING = """* { line-height: 1.5 !important; letter-spacing: 0.12em !important;
+  word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }"""
+
+# A cell cuts text off when it clips (overflow other than visible) content wider or taller than its
+# box; scrollWidth and scrollHeight count the clipped part. An ellipsis only appears on such a cell.
+CLIPPED_CELLS = """section => [...section.querySelectorAll('li > div *')].filter(cell => {
+  const style = getComputedStyle(cell);
+  const clips = [style.overflowX, style.overflowY].some(value => value !== 'visible');
+  return clips && (cell.scrollWidth > cell.clientWidth || cell.scrollHeight > cell.clientHeight);
+}).map(cell => cell.tagName.toLowerCase() + ' ' + cell.textContent.trim())"""
+
+
+def test_history_and_events_cells_wrap_instead_of_cutting_text_off(harness):
+    root = harness.state_root("wrapping")
+    seed_history_and_events(root, "a-project-with-a-name-long-enough-to-overflow-any-column-" * 2)
+    url = harness.serve(root)
+    for width in (320, 1280):
+        page = harness.page(width=width)
+        for path, section in (("/", "history"), ("/events", "events")):
+            page.goto(url + path)
+            page.add_style_tag(content=TEXT_SPACING)
+            cut_off = page.locator(f'section[data-part="{section}"]').evaluate(CLIPPED_CELLS)
+            assert not cut_off, f"{path} at {width}px cuts off: {cut_off}"
+            if width == 1280:
+                first_row = page.locator(f'section[data-part="{section}"] li').first
+                lefts = first_row.evaluate(CELL_LEFTS)
+                assert len(set(lefts)) > 1, f"{path} at {width}px lost its columns: lefts {lefts}"
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -319,6 +353,7 @@ TESTS = [
     test_the_open_childs_log_follows_appended_lines,
     test_history_and_events_do_not_scroll_sideways_at_320_pixels,
     test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels,
+    test_history_and_events_cells_wrap_instead_of_cutting_text_off,
 ]
 
 

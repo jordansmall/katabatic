@@ -893,9 +893,7 @@ section[data-part=\"history\"] li > div { position: relative; display: grid; ali
   padding: 0.5rem 1rem; font-size: 0.9rem; }
 section[data-part=\"history\"] > ul > li:not(.open) > div:hover { background: var(--surface); }
 section[data-part=\"history\"] li[data-event] > div { grid-template-columns: 3.4rem 8.5rem 1fr; }
-section[data-part=\"history\"] li[data-event] > div > [data-sentence] { white-space: normal; }
-section[data-part=\"history\"] li > div > * { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; }
+section[data-part=\"history\"] li > div > * { min-width: 0; overflow-wrap: anywhere; }
 section[data-part=\"history\"] li > div > a[data-open] { color: inherit; text-decoration: none; }
 section[data-part=\"history\"] li > div > a[data-open]::after { content: ''; position: absolute; inset: 0; }
 section[data-part=\"history\"] li > div > span[data-work] > a[data-open] { color: inherit; text-decoration: none; }
@@ -950,10 +948,8 @@ section[data-part=\"events\"] > ul > li { border-bottom: 1px solid var(--hairlin
   color: var(--text); }
 section[data-part=\"events\"] li > div { display: grid; align-items: center; column-gap: 0.75rem;
   grid-template-columns: 3.4rem 8.5rem 1fr 4.5rem; padding: 0.5rem 0; }
-section[data-part=\"events\"] li > div > * { min-width: 0; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-section[data-part=\"events\"] li > div > span[data-sentence] { margin: 0; font-size: inherit;
-  white-space: normal; overflow-wrap: anywhere; }
+section[data-part=\"events\"] li > div > * { min-width: 0; overflow-wrap: anywhere; }
+section[data-part=\"events\"] li > div > span[data-sentence] { margin: 0; font-size: inherit; }
 section[data-part=\"events\"] li > div > span[data-sentence][data-tone=\"success\"] {
   color: var(--success); }
 section[data-part=\"events\"] li > div > span[data-sentence][data-tone=\"neutral\"] {
@@ -967,8 +963,7 @@ section[data-part=\"events\"] li.raw { padding: 0.5rem 0; color: var(--muted); }
 @media (max-width: 40rem) {
 section[data-part=\"history\"] li > div, section[data-part=\"history\"] li[data-event] > div,
 section[data-part=\"events\"] li > div { grid-template-columns: minmax(0, 1fr); row-gap: 0.125rem; }
-section[data-part=\"history\"] li > div > *, section[data-part=\"events\"] li > div > * {
-  overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+section[data-part=\"events\"] details { padding-left: 0; }
 }
 nav[aria-label=\"Filter events\"] { margin: 0 0 1rem; }
 nav[aria-label=\"Filter events\"] a[aria-current] { font-weight: 600; text-decoration: underline; }
