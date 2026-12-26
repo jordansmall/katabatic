@@ -53,13 +53,14 @@ pub fn render(
     let today = day_number(now, offset);
     let longest = history.children.iter().filter_map(duration).max();
     let mut body = filters(history, filter, query);
-    if history.children.is_empty() && history.paged {
+    let eventless = history.events.is_empty();
+    if history.children.is_empty() && eventless && history.paged {
         let newest = format!("/{}", query.with("before", None));
         body.push_str(&format!(
             "<p>No older Child. <a href=\"{}\">Newest</a></p>\n",
             escape(&newest)
         ));
-    } else if history.children.is_empty() {
+    } else if history.children.is_empty() && eventless {
         body.push_str(if *filter == Filter::default() {
             "<p>No Child has finished yet.</p>\n"
         } else {
@@ -72,9 +73,32 @@ pub fn render(
         .children
         .iter()
         .position(|child| ledger::is_open(child, query));
-    for (index, child) in history.children.iter().enumerate() {
+    // A Project's own events go among its Children by time, newest first.
+    let mut events = history.events.iter().peekable();
+    let mut children = history.children.iter().enumerate().peekable();
+    loop {
+        let event_first = match (children.peek(), events.peek()) {
+            (None, None) => break,
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            (Some((_, child)), Some(event)) => child.started.as_deref() < Some(event.at.as_str()),
+        };
+        let event = if event_first { events.next() } else { None };
+        // An unreadable event has no row, so it must not open a day heading either.
+        let event_row = match event {
+            Some(event) => match events::project_event_row(event, offset) {
+                Some(row) => Some(row),
+                None => continue,
+            },
+            None => None,
+        };
         // Rows are in start order, so the start day keeps each day's rows contiguous.
-        let at = child.started.as_deref();
+        let at = match event {
+            Some(event) => Some(event.at.as_str()),
+            None => children
+                .peek()
+                .and_then(|(_, child)| child.started.as_deref()),
+        };
         let day = at
             .and_then(parse_rfc3339)
             .map(|time| day_number(time, offset));
@@ -88,6 +112,13 @@ pub fn render(
             ));
             current = Some(day);
         }
+        if let Some(row) = event_row {
+            body.push_str(&row);
+            continue;
+        }
+        let Some((index, child)) = children.next() else {
+            continue;
+        };
         body.push_str(&row(
             child,
             Some(index) == open_at,
@@ -480,6 +511,8 @@ mod tests {
     fn history(children: Vec<events::Child>) -> events::History {
         events::History {
             children,
+            events: Vec::new(),
+            cursor_started: None,
             projects: Vec::new(),
             older: None,
             paged: false,
