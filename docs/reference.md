@@ -3754,16 +3754,17 @@ instance to read what happened after a crash.
   connection beyond that is answered `503`.
 - `/` is the Ledger. Its header says how long ago the status file was
   written (`just now` for a time in the future). It opens with a headline,
-  `<busy> of <pool size> Slots in use.` or `All <pool size> Slots are free.`,
-  with zero to twelve written as words and larger numbers as digits. Below it
-  is a strip of one card per Slot, either `free` or naming its Project, then
-  `#<issue> · <kind>` of the Child holding it (`claiming · <kind>` before the
-  Child has claimed an issue, and no kind for a Child an earlier Katabatic
-  left behind). Every card is one size, wide enough for the widest card's
-  text, and shows its whole text: the strip wraps onto more rows in Slot
-  order, and on a page too narrow for a card the text wraps inside the cards,
-  which grow taller together. Below that, on one line, is every Project with
-  one word for its state, the first that holds of
+  `<busy> of <pool size> slots in use.` or `All <pool size> slots are free.`,
+  with zero to twelve written as words and larger numbers as digits, and
+  `slots` in lowercase as in any sentence. Below it is a strip of one card per
+  Slot, either `free` or naming its Project, then `#<issue> · <kind>` of the
+  Child holding it (`claiming · <kind>` before the Child has claimed an issue,
+  and no kind for a Child an earlier Katabatic left behind). Every card is one
+  size, wide enough for the widest card's text, and shows its whole text: the
+  strip wraps onto more rows in Slot order, and on a page too narrow for a
+  card the text wraps inside the cards, which grow taller together. Below
+  that, on one line, is every Project with one word for its state, the first
+  that holds of
   `disabled`, `asleep`, `Paused` (followed by `until <time>`, the pause's end,
   shown as the Projects page shows times), `Held`, `Backing off`,
   `probe failing` (its latest probe failed), `running N`, `has Demand` (a count
