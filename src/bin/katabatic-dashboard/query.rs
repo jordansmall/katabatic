@@ -149,6 +149,17 @@ impl<'a> Query<'a> {
         let child = self.get("abort").filter(|id| is_identity(id))?;
         Some((request, child))
     }
+
+    /// The Request and the Project it asked about, as the Dashboard's redirect after a check or a
+    /// try again names them: the action's name, `check-now` or `try-again`, and the Project. The
+    /// Events page's `project=` key filters a list, so this has keys of its own.
+    pub fn asked_project(&self) -> Option<(&'a str, &'static str, &'a str)> {
+        let request = self.get("request").filter(|id| is_identity(id))?;
+        ["check-now", "try-again"].into_iter().find_map(|action| {
+            let project = self.get(action).filter(|project| !project.is_empty())?;
+            Some((request, action, project))
+        })
+    }
 }
 
 /// How many rows a list page shows when the query does not say.

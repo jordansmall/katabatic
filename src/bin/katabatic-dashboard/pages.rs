@@ -9,7 +9,7 @@ use crate::http::{Actions, Response};
 use crate::ledger;
 use crate::logs;
 use crate::query::{self, Look, Offset, Query, Side, Theme};
-use crate::read_model;
+use crate::read_model::{self, ReadModel, Unavailable};
 use crate::settings;
 use crate::status::{self, Project, Reading, Status};
 use crate::usage;
@@ -32,6 +32,7 @@ pub fn route(
             let now = SystemTime::now();
             // One read, so the header's age and the cards describe the same file.
             let reading = shown(status::read(state_root));
+            let model = read_model::open(state_root);
             let (status, body) = match &reading {
                 Ok(status) => (
                     Some(&**status),
@@ -40,6 +41,7 @@ pub fn route(
                         &query,
                         offset,
                         now,
+                        model.as_ref(),
                         offered(state_root, actions).as_ref(),
                     ),
                 ),
@@ -1172,12 +1174,21 @@ fn render_projects(
     query: &Query,
     offset: Option<Offset>,
     now: SystemTime,
+    model: Result<&ReadModel, &Unavailable>,
     offered: Option<&ledger::Offered>,
 ) -> String {
+    let asked = ledger::asked_project(query, model, offset);
     let mut out = settings::pool_block(status.pool.size);
     out.push_str("<div class=\"projects\">\n");
     for project in &status.projects {
-        out.push_str(&project_card(project, query, offset, now, offered));
+        out.push_str(&project_card(
+            project,
+            query,
+            offset,
+            now,
+            offered,
+            asked.as_ref(),
+        ));
     }
     out.push_str("</div>");
     out
@@ -1224,6 +1235,7 @@ fn project_card(
     offset: Option<Offset>,
     now: SystemTime,
     offered: Option<&ledger::Offered>,
+    asked: Option<&ledger::ProjectAsked>,
 ) -> String {
     let (word, tone) = ledger::state_word(project);
     let plain = events::is_plain(&project.name);
@@ -1252,9 +1264,14 @@ fn project_card(
         card.push_str("</ul>\n");
     }
     if let Some(offered) = offered {
-        card.push_str(&ledger::project_actions(offered, project));
+        card.push_str(&ledger::project_actions(
+            offered,
+            project,
+            ledger::Page::Projects,
+        ));
         card.push('\n');
     }
+    card.push_str(ledger::ProjectAsked::line_for(asked, &project.name));
     card.push_str(&settings::project_block(project));
     if plain {
         let filter = query.settings_with("project", &project.name);
