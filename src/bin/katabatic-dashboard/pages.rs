@@ -778,13 +778,13 @@ body { max-width: 62rem; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; background
 a { color: inherit; }
 body[data-page=\"ledger\"] a { text-decoration: none; }
 body[data-page=\"ledger\"] section p a { text-decoration: underline; }
-header { display: flex; justify-content: space-between; align-items: baseline;
-  margin-bottom: 3rem; color: var(--muted); font-size: 0.875rem; }
+header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+  gap: 0.5rem 1.25rem; margin-bottom: 3rem; color: var(--muted); font-size: 0.875rem; }
 header nav a { margin-right: 1.25rem; text-decoration: none; }
 header nav a:first-child { color: var(--text); font-weight: 600; }
 header nav a[aria-current] { color: var(--text); text-decoration: underline; text-underline-offset: 0.25em; }
 header p { margin: 0; }
-header > div { display: flex; gap: 1.25rem; align-items: baseline; }
+header > div { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; align-items: baseline; }
 header > :not(nav) a, header > :not(nav) span[role=img] { padding: 0 0.6rem; border: 1px solid var(--hairline);
   border-radius: 999px; font-size: 0.8125rem; text-decoration: none; }
 header > :not(nav) a:hover { color: var(--text); border-color: var(--dash); }
@@ -964,6 +964,9 @@ section[data-part=\"events\"] li.raw { padding: 0.5rem 0; color: var(--muted); }
 section[data-part=\"history\"] li > div, section[data-part=\"history\"] li[data-event] > div,
 section[data-part=\"events\"] li > div { grid-template-columns: minmax(0, 1fr); row-gap: 0.125rem; }
 section[data-part=\"events\"] details { padding-left: 0; }
+header { position: relative; }
+header details { position: static; }
+header details ul { right: auto; left: 0; }
 }
 nav[aria-label=\"Filter events\"] { margin: 0 0 1rem; }
 nav[aria-label=\"Filter events\"] a[aria-current] { font-weight: 600; text-decoration: underline; }
