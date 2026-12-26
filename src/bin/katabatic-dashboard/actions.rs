@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use katabatic::identity::Generator;
+use katabatic::pauses;
 use katabatic::requests;
 
 use crate::http::{Actions, Head, Response};
@@ -85,6 +86,64 @@ pub fn request(
         ("X-Katabatic-Request", request.id),
     ];
     response
+}
+
+/// Whether a POST to `path` pauses or resumes a Project, which it does with a file, not a Request.
+pub fn is_pause_or_resume(path: &str) -> bool {
+    matches!(path, "/pause" | "/resume")
+}
+
+/// Answers a POST to `/pause` or `/resume`: the same library calls the commands make, on the
+/// Applied build's description, so the two refuse alike. Nothing here needs Katabatic running.
+pub fn pause_or_resume(
+    path: &str,
+    state_root: &Path,
+    actions: &Actions,
+    head: &Head,
+    read_body: impl FnOnce() -> Result<Vec<u8>, Response>,
+) -> Response {
+    let form = match guarded(actions, head, read_body) {
+        Ok(form) => form,
+        Err(refusal) => return refusal,
+    };
+    let Some(project) = form.get("project").filter(|project| !project.is_empty()) else {
+        return Response::text(400, "The form names no Project.".into());
+    };
+    let length = match form.get("length").filter(|length| !length.is_empty()) {
+        Some(text) if path == "/pause" => match pauses::parse_length(text.trim()) {
+            Some(length) => Some(length),
+            None => return Response::text(400, pauses::not_a_length(&text)),
+        },
+        _ => None,
+    };
+    let description = match pauses::applied_description(state_root) {
+        Ok(description) => description,
+        Err(why) => return Response::text(409, why),
+    };
+    let done = if path == "/pause" {
+        pauses::pause(
+            state_root,
+            &description,
+            project,
+            length,
+            requests::Origin::Dashboard,
+            SystemTime::now(),
+        )
+        .map(drop)
+    } else {
+        pauses::resume(state_root, &description, project).map(drop)
+    };
+    match done {
+        Ok(()) => {
+            let mut response = Response::text(303, "Done.\n".into());
+            response.headers = vec![("Location", "/".to_string())];
+            response
+        }
+        Err(
+            refused @ (pauses::Refused::CannotWrite { .. } | pauses::Refused::CannotRemove { .. }),
+        ) => Response::text(500, refused.to_string()),
+        Err(refused) => Response::text(400, refused.to_string()),
+    }
 }
 
 /// The form of a POST that comes from the Dashboard's own page and carries its token. Every POST

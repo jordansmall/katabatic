@@ -11372,3 +11372,248 @@ fn a_project_post_naming_no_project_is_refused_and_writes_nothing() {
         nothing_requested(&root);
     }
 }
+
+/// A State root whose Applied build holds the fixture description (Project `demo`), and a
+/// Dashboard over it. No Katabatic runs: pause and resume do not need one.
+fn dashboard_with_an_applied_build(label: &str, actions: bool) -> (PathBuf, Dashboard) {
+    let root = scratch(label);
+    let build = scratch(&format!("{label}-build"));
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description.json"),
+        build.join("description.json"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&build, root.join("applied")).unwrap();
+    let dashboard = dashboard_with_projects_at(&root, label, project_actions_projects(), actions);
+    (root, dashboard)
+}
+
+fn pause_body(token: &str, length: &str) -> String {
+    format!("project=demo&length={length}&token={token}")
+}
+
+/// The fixture description's `pause.longest`.
+const LONGEST: u64 = 86401;
+
+/// Asserts `ends` is `length` seconds after now, within the seconds the test took.
+fn assert_ends_in(ends: SystemTime, length: u64) {
+    let from_now = ends
+        .duration_since(SystemTime::now())
+        .unwrap_or_default()
+        .as_secs();
+    assert!(
+        (length.saturating_sub(10)..=length).contains(&from_now),
+        "ends {from_now}s from now, wanted about {length}s"
+    );
+}
+
+#[test]
+fn a_pause_post_with_no_length_pauses_the_project_for_the_longest_pause_without_katabatic() {
+    let (root, dashboard) = dashboard_with_an_applied_build("pause-post-longest", true);
+    let token = page_token(&dashboard);
+
+    let response = post_to(
+        &dashboard,
+        "/pause",
+        &same_origin(&dashboard),
+        &pause_body(&token, ""),
+    );
+
+    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
+    assert_eq!(header_of(&response, "Location"), Some("/"), "{response}");
+    let Some(katabatic::pauses::Found::Known(pause)) = katabatic::pauses::read(&root, "demo")
+    else {
+        panic!("no pause: {response}");
+    };
+    assert_eq!(pause.origin, katabatic::requests::Origin::Dashboard);
+    assert_ends_in(pause.ends, LONGEST);
+    nothing_requested(&root);
+}
+
+#[test]
+fn a_pause_post_with_a_length_pauses_the_project_that_long() {
+    let (root, dashboard) = dashboard_with_an_applied_build("pause-post-length", true);
+    let token = page_token(&dashboard);
+
+    let response = post_to(
+        &dashboard,
+        "/pause",
+        &same_origin(&dashboard),
+        &pause_body(&token, "90m"),
+    );
+
+    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
+    let ends = katabatic::pauses::read(&root, "demo").unwrap().ends();
+    assert_ends_in(ends, 90 * 60);
+}
+
+#[test]
+fn a_pause_post_refused_by_the_library_or_the_length_writes_nothing() {
+    let (root, dashboard) = dashboard_with_an_applied_build("pause-post-refused", true);
+    let token = page_token(&dashboard);
+    let too_long = format!("{}s", LONGEST + 1);
+    for (body, status, said) in [
+        (
+            pause_body(&token, &too_long),
+            400,
+            format!(
+                "a pause of {} seconds is longer than the longest, {LONGEST} seconds",
+                LONGEST + 1
+            ),
+        ),
+        (
+            pause_body(&token, "soon"),
+            400,
+            "\"soon\" is not a length".to_string(),
+        ),
+        (
+            pause_body(&token, "0"),
+            400,
+            "\"0\" is not a length".to_string(),
+        ),
+        (
+            format!("project=nobody&token={token}"),
+            400,
+            "there is no Project named nobody".to_string(),
+        ),
+        (
+            format!("project=&token={token}"),
+            400,
+            "names no Project".to_string(),
+        ),
+    ] {
+        let response = post_to(&dashboard, "/pause", &same_origin(&dashboard), &body);
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}")),
+            "{body}: {response}"
+        );
+        assert!(body_of(&response).contains(&said), "{body}: {response}");
+        assert_eq!(katabatic::pauses::read(&root, "demo"), None);
+        assert_eq!(katabatic::pauses::read(&root, "nobody"), None);
+    }
+}
+
+#[test]
+fn a_pause_post_with_nothing_applied_is_refused_and_writes_nothing() {
+    let root = scratch("pause-post-unapplied");
+    let dashboard = dashboard_with_projects_at(
+        &root,
+        "pause-post-unapplied",
+        project_actions_projects(),
+        true,
+    );
+    let token = page_token(&dashboard);
+
+    let response = post_to(
+        &dashboard,
+        "/pause",
+        &same_origin(&dashboard),
+        &pause_body(&token, ""),
+    );
+
+    assert!(response.starts_with("HTTP/1.1 409"), "{response}");
+    assert!(
+        body_of(&response).contains("nothing is Applied"),
+        "{response}"
+    );
+    assert_eq!(katabatic::pauses::read(&root, "demo"), None);
+}
+
+#[test]
+fn a_resume_post_removes_the_pause_without_katabatic() {
+    let (root, dashboard) = dashboard_with_an_applied_build("resume-post", true);
+    let token = page_token(&dashboard);
+    let paused = post_to(
+        &dashboard,
+        "/pause",
+        &same_origin(&dashboard),
+        &pause_body(&token, "1h"),
+    );
+    assert!(paused.starts_with("HTTP/1.1 303"), "{paused}");
+    assert!(katabatic::pauses::read(&root, "demo").is_some());
+
+    let response = post_to(
+        &dashboard,
+        "/resume",
+        &same_origin(&dashboard),
+        &format!("project=demo&token={token}"),
+    );
+
+    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
+    assert_eq!(header_of(&response, "Location"), Some("/"), "{response}");
+    assert_eq!(katabatic::pauses::read(&root, "demo"), None);
+}
+
+#[test]
+fn a_forged_pause_or_resume_post_is_refused_and_writes_nothing() {
+    for path in ["/pause", "/resume"] {
+        let label = format!("pause-post-forged{}", path.replace('/', "-"));
+        let (root, dashboard) = dashboard_with_an_applied_build(&label, true);
+        let token = page_token(&dashboard);
+        let other = token.replace(&token[..1], if token.starts_with('0') { "1" } else { "0" });
+        let kept = katabatic::pauses::pause(
+            &root,
+            &katabatic::description::read(&root.join("applied/description.json")).unwrap(),
+            "demo",
+            None,
+            katabatic::requests::Origin::Dashboard,
+            SystemTime::now(),
+        )
+        .unwrap();
+        let cases = [
+            (
+                "a foreign Origin",
+                "Origin: http://evil.example\r\n".to_string(),
+                pause_body(&token, ""),
+            ),
+            (
+                "a foreign Referer",
+                "Referer: http://evil.example/page\r\n".to_string(),
+                pause_body(&token, ""),
+            ),
+            (
+                "no Origin or Referer",
+                String::new(),
+                pause_body(&token, ""),
+            ),
+            (
+                "no token",
+                same_origin(&dashboard),
+                "project=demo".to_string(),
+            ),
+            (
+                "a wrong token",
+                same_origin(&dashboard),
+                pause_body(&other, ""),
+            ),
+        ];
+        for (what, headers, body) in cases {
+            let response = post_to(&dashboard, path, &headers, &body);
+            assert!(
+                response.starts_with("HTTP/1.1 403"),
+                "{path} with {what}: {response}"
+            );
+        }
+        let found = katabatic::pauses::read(&root, "demo");
+        assert!(
+            matches!(found, Some(katabatic::pauses::Found::Known(ref p)) if *p == kept),
+            "{path} changed the pause: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn with_actions_off_a_pause_or_resume_post_is_refused_and_writes_nothing() {
+    for path in ["/pause", "/resume"] {
+        let label = format!("pause-post-off{}", path.replace('/', "-"));
+        let (root, dashboard) = dashboard_with_an_applied_build(&label, false);
+        let response = post_to(
+            &dashboard,
+            path,
+            &same_origin(&dashboard),
+            "project=demo&token=",
+        );
+        assert!(response.starts_with("HTTP/1.1 405"), "{path}: {response}");
+        assert_eq!(katabatic::pauses::read(&root, "demo"), None);
+    }
+}
