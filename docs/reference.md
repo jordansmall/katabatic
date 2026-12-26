@@ -1018,7 +1018,7 @@ any, holds the starting turn.
 
 ### A check now
 
-A Request of kind `check-now` asks for a Project's probe at once (see The
+A Request of kind `check-now`, made by the command or on the Dashboard, asks for a Project's probe at once (see The
 check-now command). A Request refused as `stale` never reaches the core (see
 Requests). The core answers it with `request-accepted` or
 `request-refused`, by the first of these that holds:
@@ -1042,7 +1042,7 @@ Requests). The core answers it with `request-accepted` or
 
 ### A try again
 
-A Request of kind `try-again` asks a Backing-off Project to start its Trial
+A Request of kind `try-again`, made by the command or on the Dashboard, asks a Backing-off Project to start its Trial
 Child now (see Backing off and The try-again command). The core answers it
 with `request-accepted` or `request-refused`, by the first of these that
 holds:
@@ -1677,6 +1677,9 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   Project for good. The `paused` event and the status then carry the end only.
 - The status shows `pause` (see The status file), and the human `status` adds a
   `Paused:` row to the Project.
+- The Dashboard can pause and resume a Project with actions on, writing and
+  removing the same file as the commands, with origin `{"via": "dashboard"}`
+  (see The Dashboard). It shows a Paused Project as `Paused`, until its end.
 
 ### Lengthened waits
 
@@ -1867,7 +1870,7 @@ katabatic.lib.mkConfiguration {
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
 | `dashboard.listenAddress` | The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`; a host name, or an address with no port, is refused naming the option. Default `127.0.0.1:8098` (loopback). A non-loopback address serves every Project's logs to anyone who can reach it, unauthenticated. The Dashboard of a build listens on its own build's value (see The Dashboard). |
 | `dashboard.look` | The look the Dashboard opens every page in when the query names none: one of `ledger` (the Ledger's own neutral look), `solarized`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `gruvbox`, `tokyo-night`, `tokyo-night-storm`, `tokyo-night-moon`, `dracula`, `nord` or `nord-snow-storm`. Any other value is refused naming the option. Default `ledger`. The Dashboard of a build opens in its own build's value (see The Dashboard). |
-| `dashboard.actions.enable` | Whether the Dashboard offers actions and accepts writes. Off, no page renders an action and every `POST` is answered `405`. On, each Running card on the Ledger offers an abort (see The Dashboard). Default `false`. |
+| `dashboard.actions.enable` | Whether the Dashboard offers actions and accepts writes. Off, no page renders an action and every `POST` is answered `405`. On, each Running card on the Ledger offers an abort, and each Project offers to check for work now, try again now, pause and resume (see The Dashboard). Default `false`. |
 | `dashboard.actions.behindAuthenticatingProxy` | Declares that an authenticating proxy fronts the Dashboard. With `dashboard.actions.enable` on and a `dashboard.listenAddress` that is not loopback, the Dashboard exits 1 at start unless this is `true`; with it `true`, a write is also accepted for a `Host` that is not loopback. Default `false`. It authenticates nothing itself: it is the operator's word. |
 | `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs, or the absolute location of a `bwrap` on the host as a string. Default: Katabatic's nixpkgs `bubblewrap`. |
 | `runtimes.bwrap.helperPrograms` | The packages whose main programs a launcher's `bwrap` runs by bare name, in search-path order; an entry may instead be the absolute location of a program on the host as a string, reached by its last component. Default, in order: `pasta` (from `passt`) and `sh` (from `dash`). A declared list replaces the default, in the order written. |
@@ -3724,7 +3727,8 @@ unchanged. There is no time limit.
 <ip:port>] [--listener <fd>]` is a program of its own in the same build, so
 Katabatic itself never holds a network listener. It is a view of one
 State root, read-only unless `dashboard.actions.enable` is set, when it can
-also ask Katabatic to abort a Child. It holds no Children and no state and
+also ask Katabatic to abort a Child, to check a Project for work or to try a
+Backing-off Project again, and can pause and resume a Project. It holds no Children and no state and
 never takes the lock, so it runs and serves whether or not Katabatic runs, for
 instance to read what happened after a crash.
 
@@ -3743,8 +3747,8 @@ instance to read what happened after a crash.
   stderr and exits 2. Once bound it prints `katabatic-dashboard: serving
   <addr>` on stdout. A non-loopback address also prints a warning on stderr at
   start that it is serving every Project's logs unauthenticated.
-- It answers `GET` and `HEAD` and, with actions on, `POST /abort` (see
-  below). Any other method, and any `POST` with actions off, is answered `405`
+- It answers `GET` and `HEAD` and, with actions on, `POST` to `/abort`,
+  `/check-now`, `/try-again`, `/pause` and `/resume` (see below). Any other method, and any `POST` with actions off, is answered `405`
   with `Allow: GET, HEAD`; `404` is for a path that is not below. It is a plain HTTP server on the
   standard library, one thread per connection and at most 32 at once; a
   connection beyond that is answered `503`.
@@ -3760,8 +3764,11 @@ instance to read what happened after a crash.
   order, and on a page too narrow for a card the text wraps inside the cards,
   which grow taller together. Below that, on one line, is every Project with
   one word for its state, the first that holds of
-  `disabled`, `asleep`, `Held`, `Backing off`, `probe failing` (its latest
-  probe failed), `running N`, `has Demand` (a count above zero) and `idle`.
+  `disabled`, `asleep`, `Paused` (followed by `until <time>`, the pause's end,
+  shown as the Projects page shows times), `Held`, `Backing off`,
+  `probe failing` (its latest probe failed), `running N`, `has Demand` (a count
+  above zero) and `idle`. With actions on, each Project's place also offers
+  that Project's actions, and says what became of one just asked (see below).
   A Project whose name is plain is a link to its card, `/projects#<name>`,
   keeping `look`, `theme` and `tz`; a name that is not plain is not linked.
   The query parameter
@@ -3929,7 +3936,16 @@ instance to read what happened after a crash.
   `project=<name>` keeps one Project's Children,
   the name compared as received (an empty one is ignored), and `failed=1`
   (exactly `1`) keeps the red ones; together they keep the Children matching
-  both, and the page counts only the Children kept. On History's heading
+  both, and the page counts only the Children kept. With `project=` and
+  without `failed=1`, History also lists that Project's own Requests and
+  pauses among its Children, each as a row of its time, the Project and one
+  sentence, as the Events feed words it, newest first with the Children: its
+  `check-now` and `try-again` Requests with their answers, and its `paused`,
+  `resumed` and `pause-expired` events. An `abort` is not listed, as its target
+  is a Child. They are those from the start of the oldest Child on the page,
+  when older Children follow, up to the start of the Child the page follows,
+  at most the page's size. A Project with only such rows does not read `No
+  finished Child matches.` On History's heading
   line, with the link to `/events`, are the filter links `All`, one per
   Project with a finished Child in the Events (a name with a character
   outside `A-Za-z0-9-._~:` gets none), and `failures only`, which drops
@@ -4015,7 +4031,7 @@ instance to read what happened after a crash.
   Project's card says only that, besides its settings block (below).
   Otherwise a card lists, in order and each only when it holds: the causes
   it is Held for as sentences (credentials, foreign-claim, box, runtime and model-account; any other by its `cause`
-  name), Backing off, probe, sweep, Demand per kind, `running N of Cap M ·
+  name), `Paused until <time>`, Backing off, probe, sweep, Demand per kind, `running N of Cap M ·
   Weight W` (`running N, no Cap · Weight W` without a Cap), External blockers,
   held on route, Children of an older build, and the Pin (its first 12
   characters, the full value on hover) with the spindrift version. Above the
@@ -4039,13 +4055,17 @@ instance to read what happened after a crash.
   whose name is plain, a disabled one too, has it as its anchor
   (`id="<name>"`) and ends with two links, History to `/?project=<name>` and
   Events to `/events?project=<name>`, each keeping only `look`, `theme` and
-  `tz`; a name that is not plain gets neither the anchor nor the links. The time
+  `tz`; a name that is not plain gets neither the anchor nor the links. With
+  actions on, a card, a disabled one too, also offers the Project's actions
+  between its facts and its settings block, and says what became of one just
+  asked (see below). The time
   Demand was asked, the sweep ended, the next Trial Child is due and a Foreign
   claim was stamped show as a clock time at the `tz` offset, naming the day
   when more than a day away, with the full time on hover. When the status file
   is absent, cannot be read or has another marker, the page says so in place of
-  the cards, as the Ledger does. It reads only the status file, so it shows
-  the same cards whatever state the Events database is in. `/events` shows the recent history as a feed,
+  the cards, as the Ledger does. It reads the status file for its cards, so they show
+  whatever state the Events database is in; it reads the
+  Events database only for the answer to a Request just asked (see below). `/events` shows the recent history as a feed,
   newest first, 100 rows by default (paged as below), from `events_v1` in the
   Events database. With the database missing, unopenable or without the `_v1` views, or a query on it
   failing, the page says so in place of the feed. Rows sit under day headings
@@ -4069,7 +4089,9 @@ instance to read what happened after a crash.
   unless the query has `routine=1` (only exactly `1` turns it on): a `box-built`
   whose result is `passed`, and `demand-changed`, `box-started` and
   `child-claimed`. A `box-built` that failed or timed out is never routine, nor
-  is a raw row. `project=<name>` keeps only the events of that Project, and
+  is a raw row. `project=<name>` keeps only the events of that Project, with the `check-now`
+  and `try-again` Requests aimed at it (their `request-accepted` and
+  `request-refused` carry it as `target`, not `project`), and
   `kind=<event name>` keeps only the events whose `event` is that name, compared
   as received, routine or not. The filters combine, and an empty or unknown
   value is ignored: a Project neither the status file nor any event names, or a
@@ -4181,8 +4203,9 @@ instance to read what happened after a crash.
   reach the address sees every Project, whether or not actions are on.
 
 Actions are off unless `dashboard.actions.enable` is set. Off, no page renders
-an action or a form and every `POST` is answered `405`. On, the one action is
-an abort, and it is made on the Ledger:
+an action or a form and every `POST` is answered `405`. On, there is an abort,
+made on the Ledger, and four actions on a Project, each offered on the
+Project's place on the Ledger and on its card on the Projects page:
 
 - Each Running card offers `Abort`, which opens an inline confirmation, with no
   script needed: the Child "stops mid-work, cleans up its Boxes and hands the
@@ -4190,13 +4213,36 @@ an abort, and it is made on the Ledger:
   form to `POST /abort` with the fields `child` (the Child's identity) and
   `token`. While Katabatic is not running (the test `status` uses, read on each
   render) the button is disabled and says `Katabatic is not running`.
+- A Project's place offers `Check for work now`, always, and `Try again now`,
+  only while the Project is Backing off: a check for work now and a try again
+  now (see A check now and A try again). It offers `Pause` while the Project
+  is not Paused and `Resume` while it is. `Pause` comes with a text field for
+  the length, in the grammar of `katabatic pause` (`90m`, `2h`, `1d`, or a bare
+  number of seconds); left empty, the pause lasts `pause.longest`, and a longer
+  one is refused. Each button submits a form to `POST /check-now`,
+  `/try-again`, `/pause` or `/resume` with the fields `project` and `token`,
+  and `length` for `/pause`. A form on the Projects page also carries `page`,
+  so that it comes back to the Projects page and not the Ledger.
+- `Check for work now` and `Try again now` are Requests, written as the
+  abort's is. While Katabatic is not running they are disabled in the same
+  way, with `Katabatic is not running` beside them. `Pause` and `Resume` are
+  not Requests: they write and remove the pause file as `katabatic pause` and
+  `resume` do (see The pause and resume commands), with origin
+  `{"via": "dashboard"}`, from the Applied build's description. They work
+  whether or not Katabatic runs, so they are never disabled for it. What the
+  commands refuse is refused alike, with `400` and the sentence the command
+  prints: a Project that is disabled or not declared, and for a pause a length
+  that is zero, longer than the longest or not one of the forms. `409` with
+  why is for no Applied build to read, and `500` for a file that cannot be
+  written or removed. A `resume` of a Project that was not Paused is not an
+  error.
 - With a non-loopback `dashboard.listenAddress`, the Dashboard exits 1 at start
   unless `dashboard.actions.behindAuthenticatingProxy` is also set, saying
   that it would offer write access to anyone who can reach the address.
   The check is made on the address actually bound, so an inherited
   `--listener` is held to it too. The Dashboard has no authentication of its
   own; the setting only records that a proxy supplies it.
-- A `POST /abort` is checked before anything is written, in this order, and
+- Every `POST` is checked before anything is written, in this order, and
   turned away with a plain-text sentence saying why: `403` when it names
   neither `Origin` nor `Referer` (the first is used when both are sent), or the
   one it names is not the host and port of its `Host` header, or, unless
@@ -4205,7 +4251,8 @@ an abort, and it is made on the Ledger:
   domain rebound to the Dashboard's address from being the same origin. Then
   `400` for one with no `Content-Length`, `413` for a body over 4096 bytes and
   `400` for one that does not arrive; `403` for a `token` that is not the
-  page's; `400` for a form naming no `child`; `409` with `Katabatic is not
+  page's; `400` for a form naming no `child` (an abort) or no `project` (the rest). For
+  a Request, then `409` with `Katabatic is not
   running with the State root <dir>` when no Katabatic holds the State root
   lock, as the commands say; and `500` when that cannot be told or the Request
   cannot be made or written. A `POST` to any other path is answered `405`.
@@ -4218,12 +4265,18 @@ an abort, and it is made on the Ledger:
   A new build's Dashboard, which replaces the old one in the same process, makes
   a new token, so a page loaded before the replacement is answered `403` until
   it is reloaded.
-- An accepted `POST` writes a Request of kind `abort` with the library function
-  `katabatic abort` uses, and origin `{"via": "dashboard"}`, so the Events page
-  says it was `made on the Dashboard`. It answers `303` to
-  `/?request=<id>&abort=<child>`, with the Request's id also in
-  `X-Katabatic-Request`. Katabatic takes the Request up as for the command (see
-  The abort command), so it waits for the next tick of the link watcher.
+- An accepted `POST` to `/abort`, `/check-now` or `/try-again` writes a Request
+  of that kind with the library function the command uses, and origin
+  `{"via": "dashboard"}`, so the Events page says it was `made on the
+  Dashboard`. It answers `303` to `/?request=<id>&abort=<child>`, or for a
+  Project to `/?request=<id>&check-now=<project>` or
+  `/?request=<id>&try-again=<project>`, with `/projects` in place of `/` from
+  the Projects page, and the Request's id also in `X-Katabatic-Request`.
+  Katabatic takes the Request up as for the command (see The abort command),
+  so it waits for the next tick of the link watcher. An accepted `/pause` or
+  `/resume` writes no Request and answers `303` to `/` or `/projects` with
+  nothing in the query; a pause made on the Dashboard reads `made on the
+  Dashboard` in the sentence of its `paused` event, as a Request does.
 - The page at that address says what became of the Request, read from the
   Events database: on the Child's Running card, `Abort asked: waiting for
   Katabatic` until an event names the Request, then `Aborting since HH:MM`
@@ -4231,6 +4284,14 @@ an abort, and it is made on the Ledger:
   When the Child has no Running card (it has ended), the same line heads the
   Running section. This line is shown whether or not actions are on, as it only
   reads.
+- A check or a try again is told the same way, in the Project's place on the
+  page it was asked on: `Check asked: waiting for Katabatic` until an event
+  names the Request, then `Check accepted at HH:MM` or `Check refused: <reason
+  in words>`, and likewise `Try again asked`, `Try again accepted at` and
+  `Try again refused`. A pause or a resume has no such line: the page it comes
+  back to shows the Project `Paused until <time>`, or not, as the status file
+  last written by a running Katabatic has it, so a pause made while Katabatic
+  is down shows only once it next writes that file.
 
 Run from a build, the Dashboard follows the Applied build:
 
