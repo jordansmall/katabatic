@@ -38,7 +38,9 @@ pub(crate) const MONTHS: [&str; 12] = [
 
 /// History's section when the read model is unavailable: the explanation in place of the rows.
 pub fn unavailable(explanation: &str) -> String {
-    format!("<section aria-label=\"History\" data-part=\"history\">\n{explanation}\n</section>")
+    format!(
+        "<section aria-labelledby=\"history-heading\" data-part=\"history\"><h2 id=\"history-heading\">History</h2>\n{explanation}\n</section>"
+    )
 }
 
 pub fn render(
@@ -138,7 +140,9 @@ pub fn render(
             escape(&query.with("before", Some(id)))
         ));
     }
-    format!("<section aria-label=\"History\" data-part=\"history\">\n{body}</section>")
+    format!(
+        "<section aria-labelledby=\"history-heading\" data-part=\"history\"><h2 id=\"history-heading\">History</h2>\n{body}</section>"
+    )
 }
 
 /// The heading row: the Events link, then links that set or drop one filter and keep every
@@ -844,7 +848,7 @@ mod tests {
     fn an_unavailable_read_model_is_explained_in_place_of_the_rows() {
         let page = unavailable(&Unavailable::Unopenable("<b>bad</b>".into()).explanation());
         assert!(
-            page.starts_with("<section aria-label=\"History\" data-part=\"history\">"),
+            page.starts_with("<section aria-labelledby=\"history-heading\" data-part=\"history\"><h2 id=\"history-heading\">History</h2>"),
             "{page}"
         );
         assert!(

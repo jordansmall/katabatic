@@ -157,7 +157,7 @@ fn range(start: i64, offset: Option<Offset>) -> String {
 /// bars.
 pub fn unavailable(explanation: &str) -> String {
     format!(
-        "<section aria-label=\"Last 24 hours\" data-part=\"last-24-hours\">\n{explanation}\n</section>"
+        "<section aria-labelledby=\"last-24-hours-heading\" data-part=\"last-24-hours\"><h2 id=\"last-24-hours-heading\">Last 24 hours</h2>\n{explanation}\n</section>"
     )
 }
 
@@ -178,7 +178,7 @@ pub fn render(usage: &Usage, offset: Option<Offset>) -> String {
         .map(|bucket| bar(usage, bucket, offset))
         .collect();
     format!(
-        "<section aria-label=\"Last 24 hours\" data-part=\"last-24-hours\"><p>{summary}</p>\n<ol>\n{bars}</ol>\n<div>{}</div></section>",
+        "<section aria-labelledby=\"last-24-hours-heading\" data-part=\"last-24-hours\"><h2 id=\"last-24-hours-heading\">Last 24 hours</h2><p>{summary}</p>\n<ol>\n{bars}</ol>\n<div>{}</div></section>",
         axis(usage.buckets[0].start, offset)
     )
 }
