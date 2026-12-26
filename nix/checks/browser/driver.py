@@ -101,6 +101,11 @@ class StateRoot:
             f"INSERT INTO events ({names}) VALUES ({marks})", tuple(columns.values())
         )
 
+    def insert_note(self, id, at, **fields):
+        """A note event, its line carrying `fields` as detail."""
+        line = {"schema": 1, "event": "note", "at": at, **fields}
+        self.insert_event(id=id, at=at, kind="note", event=json.dumps(line))
+
     def end_child(self, id, **columns):
         """Finishes the children row `id`, setting `columns` such as ended_at and outcome."""
         assignments = ", ".join(f"{name} = ?" for name in columns)
@@ -160,6 +165,13 @@ class Harness:
         for process in self.processes:
             process.terminate()
             process.wait()
+
+
+def without_tz(href):
+    """`href` less its `tz=` query segments, as the script's own comparison drops them."""
+    path, _, query = href.partition("?")
+    rest = [s for s in query.split("&") if s and not s.startswith("tz=")]
+    return path + "?" + "&".join(rest) if rest else path
 
 
 def test_the_ledger_loads_at_320_pixels_with_reduced_motion(harness):
@@ -832,6 +844,186 @@ def test_focus_stays_on_a_slot_card_activated_by_keyboard(harness):
     assert focused == [href, True], focused
 
 
+def test_focus_stays_on_an_event_rows_disclosure_through_a_refresh(harness):
+    root = harness.state_root("event-row")
+    root.insert_note("e1", "2026-01-02T03:00:00Z", detail="first")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+
+    # The first refresh swaps the whole page; once the UTC note is gone, a part swap is next.
+    expect(page.get_by_text("Times are in UTC.")).to_have_count(0, timeout=10_000)
+    summary = page.locator("li.event summary", has_text="details")
+    summary.focus()
+    page.evaluate("window.__old = document.activeElement")
+
+    root.insert_note("e2", "2026-01-02T03:01:00Z", detail="second")
+    expect(page.locator("li.event")).to_have_count(2, timeout=10_000)
+
+    assert page.evaluate("!window.__old.isConnected"), "the row was not swapped"
+    focused = page.evaluate(
+        "[document.activeElement.localName, document.activeElement.parentElement.textContent]"
+    )
+    assert focused[0] == "summary" and "first" in focused[1], focused
+
+
+def test_focus_stays_on_the_look_menu_through_the_first_refresh(harness):
+    root = harness.state_root("look-menu")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    # The first refresh adds `tz`, dropping the UTC note, which swaps the whole page, Look menu
+    # included. Hold its fetch until focus is set, so it cannot land first.
+    held = []
+    page.route("**/*tz=*", lambda route: held.append(route))
+    page.goto(url + "/")
+    summary = page.locator('details[data-part="look"] summary')
+    summary.focus()
+    page.evaluate("window.__old = document.activeElement")
+    while not held:
+        page.wait_for_timeout(50)
+    expect(page.get_by_text("Times are in UTC.")).to_have_count(1)
+    held[0].continue_()
+
+    expect(page.get_by_text("Times are in UTC.")).to_have_count(0, timeout=10_000)
+
+    assert page.evaluate("!window.__old.isConnected"), "the menu was not swapped"
+    expect(summary).to_be_focused()
+
+
+def test_focus_stays_on_a_link_through_a_refresh_that_swaps_the_whole_page(harness):
+    root = harness.state_root("whole-page")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z",
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    held = []
+    page.route("**/*tz=*", lambda route: held.append(route))
+    page.goto(url + "/")
+    link = page.locator('[data-part="slots"] a[href]').first
+    href = link.get_attribute("href")
+    link.focus()
+    page.evaluate("window.__old = document.activeElement")
+    while not held:
+        page.wait_for_timeout(50)
+    expect(page.get_by_text("Times are in UTC.")).to_have_count(1)
+    held[0].continue_()
+
+    expect(page.get_by_text("Times are in UTC.")).to_have_count(0, timeout=10_000)
+
+    assert page.evaluate("!window.__old.isConnected"), "the page was not swapped"
+    focused = page.evaluate(
+        "[document.activeElement.localName, document.activeElement.getAttribute('href')]"
+    )
+    # The refresh adds `tz` to every link.
+    assert focused[0] == "a" and without_tz(focused[1]) == without_tz(href), focused
+
+
+def test_focus_moved_during_a_clicks_fetch_is_left_alone(harness):
+    root = harness.state_root("focus-moved")
+    for number, project in enumerate(["demo", "other"], start=1):
+        root.insert_child(
+            id=f"{project}-1", number=number, project=project, kind="issue", slot=0, state="ended",
+            started_at="2026-01-02T03:00:00Z", ended_at="2026-01-02T03:10:00Z", outcome="merged",
+        )
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    expect(page.get_by_text("Times are in UTC.")).to_have_count(0, timeout=10_000)
+
+    # Only the click's request is held; a tick's, for the same address, goes through.
+    held = []
+    page.route("**/*project=demo*", lambda route: route.continue_() if held else held.append(route))
+    filters = '[data-part="history"] > p a'
+    page.locator(filters, has_text="demo").focus()
+    page.keyboard.press("Enter")
+    while not held:
+        page.wait_for_timeout(50)
+    page.locator(filters, has_text="other").focus()
+    held[0].continue_()
+
+    expect(page.locator(filters, has_text="demo")).to_have_attribute("aria-current", "true")
+    focused = page.evaluate("[document.activeElement.localName, document.activeElement.textContent]")
+    assert focused[0] == "a" and "other" in focused[1], focused
+
+
+def test_focus_moves_into_the_open_child_when_it_has_no_log_view(harness):
+    root = harness.state_root("open-card-no-log")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z",
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    card = page.locator('[data-part="running"] a[href*="open=demo-1"]')
+    expect(card).to_be_visible()
+    card.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator('[data-part="open-child"]')).to_be_visible()
+
+    inside = page.evaluate("document.activeElement.closest('[data-part=open-child]') !== null")
+    assert inside, page.evaluate("document.activeElement.outerHTML")
+
+
+def test_focus_goes_to_the_look_summary_when_a_mouse_click_shuts_the_menu(harness):
+    root = harness.state_root("look-entry-mouse")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    menu = page.locator('details[data-part="look"]')
+    menu.locator("summary").click()
+    entry = menu.locator("a:not([aria-current])").first
+    expect(entry).to_be_visible()
+    href = entry.get_attribute("href")
+    entry.click()
+    expect(page.locator(f'details[data-part="look"] a[href="{href}"]')).to_have_attribute(
+        "aria-current", "true"
+    )
+
+    expect(menu).not_to_have_attribute("open", "")
+    expect(menu.locator("summary")).to_be_focused()
+
+
+def test_focus_still_moves_to_the_log_view_when_a_tick_supersedes_the_clicks_fetch(harness):
+    root = harness.state_root("tick-over-click")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    expect(page.get_by_text("Times are in UTC.")).to_have_count(0, timeout=10_000)
+
+    # Only the click's request is held: the tick's, for the same address, goes through.
+    held = []
+    page.route(
+        "**/*open=demo-1*",
+        lambda route: route.continue_() if held else held.append(route),
+    )
+    card = page.locator('[data-part="running"] a[href*="open=demo-1"]')
+    card.focus()
+    page.keyboard.press("Enter")
+    while not held:
+        page.wait_for_timeout(50)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+    shown = page.locator('[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("first line")
+    expect(shown).to_be_focused()
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -852,6 +1044,13 @@ TESTS = [
     test_focus_moves_to_the_log_view_when_a_running_card_is_opened_by_keyboard,
     test_focus_returns_to_the_card_when_an_open_child_is_closed_by_keyboard,
     test_focus_stays_on_a_slot_card_activated_by_keyboard,
+    test_focus_moves_into_the_open_child_when_it_has_no_log_view,
+    test_focus_goes_to_the_look_summary_when_a_mouse_click_shuts_the_menu,
+    test_focus_stays_on_an_event_rows_disclosure_through_a_refresh,
+    test_focus_stays_on_the_look_menu_through_the_first_refresh,
+    test_focus_stays_on_a_link_through_a_refresh_that_swaps_the_whole_page,
+    test_focus_moved_during_a_clicks_fetch_is_left_alone,
+    test_focus_still_moves_to_the_log_view_when_a_tick_supersedes_the_clicks_fetch,
 ]
 
 

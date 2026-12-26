@@ -42,24 +42,26 @@ function skeleton(doc) {
   return clone.innerHTML;
 }
 
-// Open the disclosures under `fresh` that the reader has open under `old`. The Look menu is
+// Each disclosure under `root` with the key that finds it again after a swap. The Look menu is
 // matched by its `data-part` hook: its parent's text holds the ticking status age. A Child's
 // abort form is matched by its label. Rows carry no ids, so the others are matched by their
 // parent's text (stable while the row is unchanged) and their place among the ones sharing it.
+function keyed(root) {
+  const seen = new Map();
+  return [...root.querySelectorAll('details')].map((d) => {
+    const part = d.dataset.part;
+    if (part !== undefined) return [d, 'part\0' + part];
+    const label = d.getAttribute('aria-label');
+    if (label !== null) return [d, 'label\0' + label];
+    const text = d.parentElement.textContent;
+    const n = seen.get(text) || 0;
+    seen.set(text, n + 1);
+    return [d, 'text\0' + n + '\0' + text];
+  });
+}
+
+// Open the disclosures under `fresh` that the reader has open under `old`.
 function carryOpen(old, fresh) {
-  const keyed = (root) => {
-    const seen = new Map();
-    return [...root.querySelectorAll('details')].map((d) => {
-      const part = d.dataset.part;
-      if (part !== undefined) return [d, 'part\0' + part];
-      const label = d.getAttribute('aria-label');
-      if (label !== null) return [d, 'label\0' + label];
-      const text = d.parentElement.textContent;
-      const n = seen.get(text) || 0;
-      seen.set(text, n + 1);
-      return [d, 'text\0' + n + '\0' + text];
-    });
-  };
   const match = new Map(keyed(fresh).map(([d, key]) => [key, d]));
   for (const [d, key] of keyed(old)) if (d.open) match.get(key)?.setAttribute('open', '');
 }
@@ -214,8 +216,14 @@ function reconcile(o, f, log) {
   return true;
 }
 
+// The click whose refresh has not reached its swap. A tick that aborts that refresh takes the
+// click over, or its focus targets would never be tried.
+let pending;
+
 // `clicked` is the link a click activated: focus follows it, not the page body, across the swap.
-async function refresh(clicked) {
+async function refresh(link) {
+  const clicked = link || pending;
+  pending = clicked;
   const id = ++latest;
   const asked = location.search;
   // Raw segments, not URLSearchParams: the server never percent-decodes,
@@ -234,17 +242,27 @@ async function refresh(clicked) {
   }
   const next = new DOMParser().parseFromString(text, 'text/html');
   if (id !== latest) return; // a newer refresh has started
+  pending = undefined;
   const shown = LOG + ', ' + READABLE;
   const old = document.querySelector(shown);
   const fresh = next.querySelector(shown);
-  const active = clicked || document.activeElement;
+  // Focus the user moved elsewhere while the click loaded is not taken back.
+  const here = document.activeElement;
+  const click = here === clicked || here === document.body || here === null ? clicked : undefined;
+  const active = click || here;
   const href = active ? active.getAttribute('href') : null;
-  const sameHref = (a) => a.getAttribute('href') === href;
+  // The first refresh adds `tz` to every link, so the one that had focus is matched without it.
+  const bare = (h) => {
+    const [path, query = ''] = h.split('?');
+    const rest = query.split('&').filter((s) => s && !s.startsWith('tz='));
+    return rest.length ? path + '?' + rest.join('&') : path;
+  };
+  const sameHref = (a) => bare(a.getAttribute('href')) === bare(href);
   // Which of the links sharing this href had focus (Running and History can both link one `?open=`).
   const nth = href === null ? -1 : [...document.querySelectorAll('a[href]')].filter(sameHref).indexOf(active);
   const partOf = (a) => a.closest('[data-part]')?.dataset.part;
   const part = active ? partOf(active) : undefined;
-  const nthInPart = !clicked || href === null ? -1
+  const nthInPart = !click || href === null ? -1
     : [...document.querySelectorAll('a[href]')].filter((a) => sameHref(a) && partOf(a) === part).indexOf(active);
   // A keyboard-focused bar is found again by its bucket start, as the window moves on between
   // refreshes. One a mouse click focused shows no figures, so it is not refocused.
@@ -277,6 +295,8 @@ async function refresh(clicked) {
         return [...document.querySelectorAll(part)].map((o, i) => [o, fresher[i]]);
       });
   const [x, y] = [window.scrollX, window.scrollY];
+  const disclosure = active?.closest?.('summary')?.parentElement;
+  const disclosed = disclosure && keyed(document).find(([d]) => d === disclosure)?.[1];
   const typed = lengthsTyped();
   for (const [o, f] of pairs) {
     carryOpen(o, f);
@@ -294,15 +314,23 @@ async function refresh(clicked) {
   // Only if it is gone does focus go to the log view just opened, or the card of the Child
   // just closed.
   if (href !== null && !active.isConnected) {
-    const opened = clicked && to && to !== was ? document.querySelector(shown) : null;
-    const card = clicked && was && !to
+    // A Child with no log file has no log view, only its tabs and Close.
+    const opened = click && to && to !== was
+      ? document.querySelector(shown) || document.querySelector('[data-part="open-child"] a[href]')
+      : null;
+    const card = click && was && !to
       ? [...document.querySelectorAll('[data-part="running"] a[href], [data-part="history"] a[href]')]
           .find((a) => openSegment(new URL(a.href).search) === was)
       : null;
     const links = [...document.querySelectorAll('a[href]')].filter(sameHref);
-    const same = clicked && links.filter((a) => partOf(a) === part)[nthInPart];
+    const same = click && links.filter((a) => partOf(a) === part)[nthInPart];
     const target = same || opened || card || links[nth] || links[0];
-    if (target) target.focus({ preventScroll: true });
+    // A mouse click shut the Look menu, and focus() on an entry in a shut menu does nothing.
+    const reachable = target && (target.closest('details:not([open])')?.querySelector('summary') || target);
+    if (reachable) reachable.focus({ preventScroll: true });
+  }
+  if (disclosed && !disclosure.isConnected) {
+    keyed(document).find(([, key]) => key === disclosed)?.[0].querySelector('summary').focus({ preventScroll: true });
   }
   const swapped = [...document.querySelectorAll(BARS)];
   // Before focusing below, so the focus does not flash the figures.
