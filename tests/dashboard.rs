@@ -11923,3 +11923,124 @@ fn with_actions_off_a_pause_or_resume_post_is_refused_and_writes_nothing() {
         assert_eq!(katabatic::pauses::read(&root, "demo"), None);
     }
 }
+
+#[test]
+fn a_projects_history_reads_its_own_requests_and_pauses_as_sentences() {
+    use katabatic::requests::{Kind, Origin, Refusal};
+    let request =
+        |kind, target: &str, accepted| match answered_project_request(accepted, kind, target) {
+            Event::RequestRefused {
+                request,
+                kind,
+                target,
+                origin,
+                ..
+            } => Event::RequestRefused {
+                request,
+                kind,
+                target,
+                origin,
+                reason: Refusal::NotBackingOff,
+            },
+            accepted => accepted,
+        };
+    let root = root_with_events(&[
+        history_started(ago(900), "demo", 1, "work"),
+        history_ended(ago(800), "demo", 1, 11, "complete"),
+        (ago(700), request(Kind::CheckNow, "demo", true)),
+        (ago(600), request(Kind::TryAgain, "demo", false)),
+        (
+            ago(500),
+            Event::Paused {
+                project: "demo".into(),
+                made: None,
+                origin: Some(Origin::Dashboard),
+                ends: "2026-01-02T05:00:00Z".into(),
+            },
+        ),
+        (
+            ago(400),
+            Event::Resumed {
+                project: "demo".into(),
+            },
+        ),
+        (
+            ago(300),
+            Event::PauseExpired {
+                project: "demo".into(),
+                ends: "2026-01-02T05:00:00Z".into(),
+            },
+        ),
+        (ago(200), request(Kind::CheckNow, "other", true)),
+    ]);
+    let page = root_page_of_root_at(&root, "/?project=demo");
+    let rows = pill_texts(&page, "History");
+    let expected = [
+        "Project's pause ended at 2026-01-02T05:00:00Z",
+        "Project resumed before its pause ended",
+        "Project paused until 2026-01-02T05:00:00Z, made on the Dashboard",
+        "Request to try demo again refused, made on the Dashboard: Project is not Backing off",
+        "Request to check demo now accepted, made on the Dashboard",
+        "demo #11 work",
+    ];
+    assert_eq!(rows.len(), expected.len(), "{rows:#?}");
+    for (row, sentence) in rows.iter().zip(expected) {
+        assert!(row.contains(sentence), "{sentence}: {row}");
+    }
+    let general = pill_texts(&root_page_of_root(&root), "History");
+    assert_eq!(general.len(), 1, "{general:#?}");
+}
+
+#[test]
+fn a_projects_history_has_no_day_heading_for_an_event_it_cannot_read() {
+    let root = root_with_events(&[
+        history_started(ago(900), "demo", 1, "work"),
+        history_ended(ago(800), "demo", 1, 11, "complete"),
+    ]);
+    // A Project's pause, but of a marker this Dashboard was not built for, on a day of its own.
+    seed_event_lines(
+        &root,
+        &[(
+            "a".into(),
+            "{\"schema\":99,\"at\":\"2020-03-04T05:06:07Z\",\"event\":\"paused\",\
+             \"project\":\"demo\"}\n"
+                .into(),
+        )],
+    );
+    let page = root_page_of_root_at(&root, "/?project=demo");
+    let history = section_html(&page, "History");
+    assert_eq!(history.matches("<h3>").count(), 1, "{history}");
+}
+
+#[test]
+fn the_events_page_filtered_to_a_project_lists_the_requests_aimed_at_it() {
+    use katabatic::requests::Kind;
+    let root = root_with_events(&[
+        // A Project the feed has an event of its own for is one the filter knows.
+        (
+            ago(400),
+            Event::Resumed {
+                project: "demo".into(),
+            },
+        ),
+        (
+            ago(300),
+            answered_project_request(true, Kind::CheckNow, "demo"),
+        ),
+        (
+            ago(200),
+            answered_project_request(true, Kind::CheckNow, "other"),
+        ),
+        (
+            ago(100),
+            answered_project_request(true, Kind::Abort, "demo-1"),
+        ),
+    ]);
+    let page = root_page_of_root_at(&root, "/events?project=demo");
+    assert!(
+        page.contains("Request to check demo now accepted"),
+        "{page}"
+    );
+    assert!(!page.contains("Request to check other now"), "{page}");
+    assert!(!page.contains("Request to abort"), "{page}");
+}

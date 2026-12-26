@@ -9,7 +9,7 @@ use katabatic::events::{parse_rfc3339, rfc3339};
 use katabatic::events_database::FILE_NAME;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::events::{Child, Filter, History, Recent, unix_seconds};
+use crate::events::{Child, Filter, History, ProjectEvent, Recent, unix_seconds};
 use crate::pages::escape;
 
 /// Why there is no read model to show.
@@ -519,10 +519,61 @@ impl ReadModel {
             .map_err(unreadable)?;
         Ok(History {
             children,
+            events: Vec::new(),
+            cursor_started: cursor.as_ref().and_then(|cursor| cursor.started.clone()),
             older,
             paged: cursor.is_some(),
             projects: projects.into_iter().collect(),
         })
+    }
+
+    /// Fills `history.events` with the Requests and pauses of `project`, newest first, that fall
+    /// in the span of the page of Children it holds: from the start of its oldest Child, when
+    /// older ones follow, to the start of the Child the page follows, when it follows one. At
+    /// most `size` of them, so a Project with many Requests does not read them all.
+    ///
+    /// A Request names its Project as `target`, not `project`. Only check-now and try-again
+    /// target a Project: an abort's target is a Child.
+    pub(crate) fn project_events(
+        &self,
+        history: &mut History,
+        project: &str,
+        size: usize,
+    ) -> Result<(), Unavailable> {
+        let from = history
+            .older
+            .as_ref()
+            .and_then(|_| history.children.last())
+            .and_then(|child| child.started.as_deref());
+        let until = history.cursor_started.as_deref();
+        let size = i64::try_from(size).unwrap_or(i64::MAX);
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT at, event FROM (
+                     SELECT at, event, id FROM events_v1
+                     WHERE kind IN ('paused', 'resumed', 'pause-expired') AND project = ?1
+                     UNION ALL
+                     SELECT at, event, id FROM events_v1
+                     WHERE kind IN ('request-accepted', 'request-refused')
+                       AND json_extract(event, '$.target') = ?1
+                       AND json_extract(event, '$.kind') IN ('check-now', 'try-again')
+                 )
+                 WHERE (?2 IS NULL OR at >= ?2) AND (?3 IS NULL OR at < ?3)
+                 ORDER BY at DESC, id DESC LIMIT ?4",
+            )
+            .map_err(unreadable)?;
+        history.events = statement
+            .query_map(rusqlite::params![project, from, until, size], |row| {
+                Ok(ProjectEvent {
+                    at: row.get(0)?,
+                    line: row.get(1)?,
+                })
+            })
+            .map_err(unreadable)?
+            .collect::<Result<_, _>>()
+            .map_err(unreadable)?;
+        Ok(())
     }
 
     /// The running Child of `project` that is `number`, in `slot`: the newest such row. The start

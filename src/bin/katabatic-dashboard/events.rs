@@ -101,7 +101,16 @@ impl<'a> Filter<'a> {
         let Some(fields) = event else {
             return self.project.is_none() && self.kind.is_none();
         };
-        let project = fields.get("project").filter(|value| !value.is_null());
+        // A Request aimed at a Project names it as its target, not as its project; an abort's
+        // target is a Child.
+        let aimed = matches!(
+            text(fields, "event"),
+            Some("request-accepted" | "request-refused")
+        ) && matches!(text(fields, "kind"), Some("check-now" | "try-again"));
+        let project = fields
+            .get("project")
+            .or_else(|| fields.get("target").filter(|_| aimed))
+            .filter(|value| !value.is_null());
         self.project
             .is_none_or(|wanted| project.map(plain).as_deref() == Some(wanted))
             && self
@@ -165,10 +174,21 @@ pub(crate) struct Child {
     pub(crate) phase: Option<String>,
 }
 
+/// An event of a Project's own, as the read model reads it: its time and its line.
+pub(crate) struct ProjectEvent {
+    pub(crate) at: String,
+    pub(crate) line: String,
+}
+
 /// The Children that have ended, newest first, with the Projects of every ended Child; the read
 /// model builds it.
 pub struct History {
     pub children: Vec<Child>,
+    /// A Project's own Requests and pauses, newest first, within the span of the Children shown.
+    /// Empty until the read model is asked for one Project's.
+    pub(crate) events: Vec<ProjectEvent>,
+    /// The start of the Child `before` named, when History shows it: this page ends there.
+    pub(crate) cursor_started: Option<String>,
     /// The Projects of every ended Child, sorted, before the filter narrowed them: the choices a
     /// filter offers must not shrink to the one chosen.
     pub projects: Vec<String>,
@@ -608,6 +628,7 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
                     format!(", made by {user} at the command line")
                 }
                 (Some(via), _) if via == "cli" => ", made by the command line".to_string(),
+                (Some(via), _) if via == "dashboard" => ", made on the Dashboard".to_string(),
                 (Some(via), _) if !via.is_empty() => format!(", made by {via}"),
                 _ => String::new(),
             };
@@ -722,6 +743,31 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
         ),
         _ => return None,
     })
+}
+
+/// A Project's own event as a row of its History: the time, the Project and the sentence the
+/// Events page gives it. `None` for a line that is not an interpreted event.
+pub(crate) fn project_event_row(event: &ProjectEvent, offset: Option<Offset>) -> Option<String> {
+    let Reading::Event(fields) = read_line(&event.line) else {
+        return None;
+    };
+    let at = escape(&event.at);
+    let time = if parse_rfc3339(&event.at).is_some() {
+        let shown = local(&event.at, offset)[11..16].to_string();
+        format!("<time datetime=\"{at}\" title=\"{at}\">{shown}</time>")
+    } else {
+        format!("<time title=\"{at}\">{at}</time>")
+    };
+    let name = fields.get("project").filter(|v| !v.is_null()).map(plain);
+    // A Request names its Project as its target.
+    let name = name.or_else(|| text(&fields, "target").map(str::to_string))?;
+    let slot = ledger::palette_slot(&name);
+    Some(format!(
+        "<li data-event data-colour=\"{slot}\"><div>{time} \
+         <span><span data-colour=\"{slot}\"></span>{}</span> <span data-sentence>{}</span></div></li>\n",
+        escape(&name),
+        sentence(&fields, None)
+    ))
 }
 
 fn event_row(fields: &Fields, offset: Option<Offset>, query: &Query) -> String {
@@ -1278,6 +1324,17 @@ mod tests {
         assert_eq!(
             sentence(&refused, None),
             "Request to abort Child c-1 refused, made by alice at the command line: no running Child"
+        );
+    }
+
+    #[test]
+    fn a_pause_made_on_the_dashboard_says_so_as_a_request_does() {
+        let paused = fields(
+            r#"{"event":"paused","project":"demo","origin":{"via":"dashboard"},"ends":"2026-01-02T05:00:00Z"}"#,
+        );
+        assert_eq!(
+            sentence(&paused, None),
+            "Project paused until 2026-01-02T05:00:00Z, made on the Dashboard"
         );
     }
 

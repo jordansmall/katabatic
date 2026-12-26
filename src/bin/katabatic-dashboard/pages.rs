@@ -171,7 +171,7 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
     let now = SystemTime::now();
     let filter = history::Filter::from_query(query);
     let model = read_model::open(state_root);
-    let history_data = model
+    let mut history_data = model
         .as_ref()
         .map_err(|unavailable| unavailable.explanation())
         .and_then(|model| {
@@ -184,6 +184,14 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
                 )
                 .map_err(|unavailable| unavailable.explanation())
         });
+    // Only one Project's History carries its Requests and pauses, and not with the failures
+    // only, which they are not.
+    if let (Ok(data), Ok(model), Some(project), false) =
+        (&mut history_data, &model, filter.project, filter.failed)
+        && let Err(unavailable) = model.project_events(data, project, query.page_size())
+    {
+        history_data = Err(unavailable.explanation());
+    }
     let history = |removal_days, projects: &[status::Project]| match &history_data {
         Ok(data) => history::render(data, &filter, query, now, offset, removal_days, projects),
         Err(explanation) => history::unavailable(explanation),
@@ -824,6 +832,8 @@ section[aria-label=\"History\"] li > div { position: relative; display: grid; al
   grid-template-columns: 3.4rem 8.5rem 1fr 7.5rem 8.5rem 1.6rem; column-gap: 0.75rem;
   padding: 0.5rem 1rem; font-size: 0.9rem; }
 section[aria-label=\"History\"] > ul > li:not(.open) > div:hover { background: var(--surface); }
+section[aria-label=\"History\"] li[data-event] > div { grid-template-columns: 3.4rem 8.5rem 1fr; }
+section[aria-label=\"History\"] li[data-event] > div > [data-sentence] { white-space: normal; }
 section[aria-label=\"History\"] li > div > * { min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
 section[aria-label=\"History\"] li > div > a[data-open] { color: inherit; text-decoration: none; }
