@@ -10998,3 +10998,40 @@ fn an_answer_for_a_child_with_no_running_card_tops_the_running_section() {
     let card = running.split("<li").nth(1).unwrap();
     assert!(!card.contains("Abort refused"), "{card}");
 }
+
+#[test]
+fn a_paused_project_says_paused_until_its_end_on_the_ledger_and_its_card() {
+    let ends = "2026-01-02T03:04:05Z";
+    let until = timed(ends, "2026-01-02 03:04:05 UTC", "Fri 2 Jan 03:04");
+    let projects = serde_json::json!([
+        {"name": "napping", "pause": {"made": "2026-01-01T00:00:00Z", "origin": "operator", "ends": ends}},
+        {"name": "partial", "pause": {"ends": ends}},
+        {"name": "off", "enabled": false, "pause": {"ends": ends}},
+        {"name": "sleepy", "asleep": true, "pause": {"ends": ends}},
+        {"name": "stuck", "held": [{"cause": "manual"}], "pause": {"ends": ends}},
+        {"name": "backoff", "backingOff": {"failures": 2}, "pause": {"ends": ends}},
+        {"name": "older"}
+    ]);
+    let ledger = projects_page_of(projects.clone());
+    assert_eq!(
+        pill_texts(&ledger, "Projects"),
+        [
+            "napping Paused until Fri 2 Jan 03:04",
+            "partial Paused until Fri 2 Jan 03:04",
+            "off disabled",
+            "sleepy asleep",
+            "stuck Paused until Fri 2 Jan 03:04",
+            "backoff Paused until Fri 2 Jan 03:04",
+            "older idle"
+        ]
+    );
+    let page = page_of_projects("paused-card", projects);
+    assert_eq!(
+        facts_of(&page, "napping"),
+        [format!("Paused until {until}")]
+    );
+    assert_eq!(
+        facts_of(&page, "stuck"),
+        ["manual".to_string(), format!("Paused until {until}")]
+    );
+}

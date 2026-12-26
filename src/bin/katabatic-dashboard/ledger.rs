@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::events;
 use crate::logs;
-use crate::pages::{compact_duration, escape};
+use crate::pages::{compact_duration, escape, time_text};
 use crate::query::{Offset, Query, local};
 use crate::read_model::{ReadModel, Unavailable};
 use crate::readable;
@@ -48,7 +48,7 @@ pub fn render(
         status
             .projects
             .iter()
-            .map(|project| format!("<li>{}</li>\n", project_line(project, query)))
+            .map(|project| format!("<li>{}</li>\n", project_line(project, query, now, offset)))
             .collect::<String>(),
         usage,
         running(
@@ -412,7 +412,12 @@ impl Tone {
     }
 }
 
-fn project_line(project: &Project, query: &Query) -> String {
+fn project_line(
+    project: &Project,
+    query: &Query,
+    now: SystemTime,
+    offset: Option<Offset>,
+) -> String {
     let (word, tone) = state_word(project);
     let name = escape(&project.name);
     let name = if events::is_plain(&project.name) {
@@ -422,8 +427,15 @@ fn project_line(project: &Project, query: &Query) -> String {
     } else {
         name
     };
+    // Disabled and asleep outrank Paused and show no end.
+    let until = match &project.pause {
+        Some(pause) if word == "Paused" => {
+            format!(" until {}", time_text(&pause.ends, offset, now))
+        }
+        _ => String::new(),
+    };
     format!(
-        "<span data-colour=\"{}\"></span> {} <span data-tone=\"{}\">{}</span>",
+        "<span data-colour=\"{}\"></span> {} <span data-tone=\"{}\">{}</span>{until}",
         palette_slot(&project.name),
         name,
         tone.name(),
@@ -441,6 +453,8 @@ pub(crate) fn state_word(project: &Project) -> (String, Tone) {
         ("disabled".into(), Tone::Muted)
     } else if project.asleep {
         ("asleep".into(), Tone::Muted)
+    } else if project.pause.is_some() {
+        ("Paused".into(), Tone::Warning)
     } else if !project.held.is_empty() {
         ("Held".into(), Tone::Warning)
     } else if project.backing_off.is_some() {
