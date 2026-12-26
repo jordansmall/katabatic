@@ -12493,6 +12493,11 @@ fn every_document_declares_its_language_and_keeps_its_content_in_one_main() {
         let main = page.split_once("<main").unwrap().1;
         let main = main.split_once("</main>").unwrap().0;
         assert!(!main.contains("<header"), "{path}: {page}");
+        assert_eq!(page.matches("<h1").count(), 1, "{path}: {page}");
+        assert!(
+            main.trim_start_matches(">").trim_start().starts_with("<h1"),
+            "{path}: {page}"
+        );
     }
 }
 
@@ -12606,5 +12611,24 @@ fn history_and_events_day_headings_sit_one_level_below_their_sections_heading() 
         assert!(levels.len() >= 2, "{title} has no day headings: {page}");
         assert_eq!(levels[0], '2', "{title}: {levels:?}");
         assert!(levels[1..].iter().all(|&l| l == '3'), "{title}: {levels:?}");
+    }
+}
+
+#[test]
+fn each_documents_one_top_level_heading_names_it_and_hides_unless_the_page_shows_it() {
+    let (root, _, _, _) = root_with_logs();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let child = format!("/child/{}", child_id_of(1));
+    for (path, heading) in [
+        ("/", "<h1 class=\"visually-hidden\">Katabatic</h1>"),
+        ("/projects", "<h1 class=\"visually-hidden\">Projects</h1>"),
+        ("/events", "<h1 class=\"visually-hidden\">Events</h1>"),
+        (child.as_str(), "<h1>Child 1 of "),
+        ("/nowhere", "<h1 class=\"visually-hidden\">Not found</h1>"),
+    ] {
+        let response = dashboard.get(path);
+        let page = body_of(&response);
+        let main = page.split_once("<main>").unwrap().1.trim_start();
+        assert!(main.starts_with(heading), "{path}: {main}");
     }
 }

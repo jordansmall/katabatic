@@ -1197,6 +1197,7 @@ fn theme_icon(theme: Theme) -> &'static str {
 
 /// `data_page` names the page on `<body>` for CSS to key on, or is empty for none.
 /// `script` is inline JavaScript for the head, or empty for a page that has none.
+/// A `body` holding its own `<h1>` is left to it; any other gets a hidden one naming the page.
 fn layout(
     title: &str,
     query: &Query,
@@ -1224,6 +1225,11 @@ fn layout(
     } else {
         format!(" data-page=\"{data_page}\"")
     };
+    let h1 = if body.contains("<h1") {
+        String::new()
+    } else {
+        format!("<h1 class=\"visually-hidden\">{}</h1>\n", escape(title))
+    };
     let script = if script.is_empty() {
         String::new()
     } else {
@@ -1233,7 +1239,7 @@ fn layout(
         "<!doctype html>\n<html lang=\"en\"{html_attr}{look_attr}><head><meta charset=\"utf-8\">\n\
          <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>{}</title>\n\
          {script}<style>\n{STYLE}</style></head>\n\
-         <body{body_attr}>\n<header>\n{nav}\n{under_nav}</header>\n<main>\n{body}\n</main>\n</body></html>\n",
+         <body{body_attr}>\n<header>\n{nav}\n{under_nav}</header>\n<main>\n{h1}{body}\n</main>\n</body></html>\n",
         escape(title)
     )
 }
