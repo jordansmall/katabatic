@@ -382,7 +382,9 @@ pub fn method_not_allowed(
 }
 
 /// Writes a value block once, so a variant shares it between its media query and its pin.
-/// The Project colours repeat in each variant so that a look's block is complete on its own.
+/// The Project colours repeat in each variant so that a look's block is complete on its own;
+/// each `--project-text-N` is its `--project-N`, or that colour moved along its own hue just far
+/// enough to read as text (4.5:1) on both grounds, since the identity colour itself must not change.
 macro_rules! ledger_light {
     () => {
         "\
@@ -391,6 +393,8 @@ macro_rules! ledger_light {
   --warning: #a6610a; --failure: #c0392b; --success: #2a7d4f;
   --project-0: #60a5fa; --project-1: #34d399; --project-2: #f472b6; --project-3: #fbbf24;
   --project-4: #a78bfa; --project-5: #22d3ee; --project-6: #fb923c; --project-7: #f87171;
+  --project-text-0: #4373af; --project-text-1: #1f7f5c; --project-text-2: #ad5181; --project-text-3: #8d6b14;
+  --project-text-4: #7864b4; --project-text-5: #147c8c; --project-text-6: #a66028; --project-text-7: #b55252;
   --shadow: #0000000f;
 "
     };
@@ -404,6 +408,8 @@ macro_rules! ledger_dark {
   --warning: #e0a050; --failure: #ef7b6c; --success: #5fc08a;
   --project-0: #60a5fa; --project-1: #34d399; --project-2: #f472b6; --project-3: #fbbf24;
   --project-4: #a78bfa; --project-5: #22d3ee; --project-6: #fb923c; --project-7: #f87171;
+  --project-text-0: #60a5fa; --project-text-1: #34d399; --project-text-2: #f472b6; --project-text-3: #fbbf24;
+  --project-text-4: #a78bfa; --project-text-5: #22d3ee; --project-text-6: #fb923c; --project-text-7: #f87171;
   --shadow: #00000066;
 "
     };
@@ -422,6 +428,8 @@ macro_rules! solarized_light {
   --warning: #846400; --failure: #c52d2a; --success: #616f00;
   --project-0: #268bd2; --project-1: #859900; --project-2: #d33682; --project-3: #b58900;
   --project-4: #6c71c4; --project-5: #2aa198; --project-6: #cb4b16; --project-7: #dc322f;
+  --project-text-0: #1e6ca4; --project-text-1: #606e00; --project-text-2: #ba3072; --project-text-3: #846400;
+  --project-text-4: #5d61a9; --project-text-5: #1e746d; --project-text-6: #b54314; --project-text-7: #c42d2a;
   --shadow: #0736421a;
 "
     };
@@ -435,6 +443,8 @@ macro_rules! solarized_dark {
   --warning: #bb9315; --failure: #e87674; --success: #8fa114;
   --project-0: #268bd2; --project-1: #859900; --project-2: #d33682; --project-3: #b58900;
   --project-4: #6c71c4; --project-5: #2aa198; --project-6: #cb4b16; --project-7: #dc322f;
+  --project-text-0: #4b9fda; --project-text-1: #8fa114; --project-text-2: #e174a9; --project-text-3: #bc9417;
+  --project-text-4: #8f93d2; --project-text-5: #39a89f; --project-text-6: #db815c; --project-text-7: #e87674;
   --shadow: #00000066;
 "
     };
@@ -451,6 +461,8 @@ macro_rules! catppuccin_latte {
   --warning: #935d13; --failure: #d00f39; --success: #307820;
   --project-0: #1e66f5; --project-1: #40a02b; --project-2: #ea76cb; --project-3: #df8e1d;
   --project-4: #8839ef; --project-5: #179299; --project-6: #fe640b; --project-7: #d20f39;
+  --project-text-0: #1c5fe4; --project-text-1: #307820; --project-text-2: #9a4e86; --project-text-3: #915c13;
+  --project-text-4: #8738ed; --project-text-5: #127379; --project-text-6: #b24608; --project-text-7: #d00f38;
   --shadow: #4c4f691a;
 "
     };
@@ -464,6 +476,8 @@ macro_rules! catppuccin_frappe {
   --warning: #e5c890; --failure: #e78284; --success: #a6d189;
   --project-0: #8caaee; --project-1: #a6d189; --project-2: #f4b8e4; --project-3: #e5c890;
   --project-4: #ca9ee6; --project-5: #81c8be; --project-6: #ef9f76; --project-7: #e78284;
+  --project-text-0: #8caaee; --project-text-1: #a6d189; --project-text-2: #f4b8e4; --project-text-3: #e5c890;
+  --project-text-4: #ca9ee6; --project-text-5: #81c8be; --project-text-6: #ef9f76; --project-text-7: #e78284;
   --shadow: #00000066;
 "
     };
@@ -477,6 +491,8 @@ macro_rules! catppuccin_macchiato {
   --warning: #eed49f; --failure: #ed8796; --success: #a6da95;
   --project-0: #8aadf4; --project-1: #a6da95; --project-2: #f5bde6; --project-3: #eed49f;
   --project-4: #c6a0f6; --project-5: #8bd5ca; --project-6: #f5a97f; --project-7: #ed8796;
+  --project-text-0: #8aadf4; --project-text-1: #a6da95; --project-text-2: #f5bde6; --project-text-3: #eed49f;
+  --project-text-4: #c6a0f6; --project-text-5: #8bd5ca; --project-text-6: #f5a97f; --project-text-7: #ed8796;
   --shadow: #00000066;
 "
     };
@@ -490,6 +506,8 @@ macro_rules! catppuccin_mocha {
   --warning: #f9e2af; --failure: #f38ba8; --success: #a6e3a1;
   --project-0: #89b4fa; --project-1: #a6e3a1; --project-2: #f5c2e7; --project-3: #f9e2af;
   --project-4: #cba6f7; --project-5: #94e2d5; --project-6: #fab387; --project-7: #f38ba8;
+  --project-text-0: #89b4fa; --project-text-1: #a6e3a1; --project-text-2: #f5c2e7; --project-text-3: #f9e2af;
+  --project-text-4: #cba6f7; --project-text-5: #94e2d5; --project-text-6: #fab387; --project-text-7: #f38ba8;
   --shadow: #00000066;
 "
     };
@@ -506,6 +524,8 @@ macro_rules! gruvbox_light {
   --warning: #86570f; --failure: #9d0006; --success: #68630c;
   --project-0: #076678; --project-1: #79740e; --project-2: #8f3f71; --project-3: #b57614;
   --project-4: #b16286; --project-5: #427b58; --project-6: #af3a03; --project-7: #9d0006;
+  --project-text-0: #076678; --project-text-1: #67630c; --project-text-2: #8f3f71; --project-text-3: #86570f;
+  --project-text-4: #8c4d6a; --project-text-5: #396b4d; --project-text-6: #ad3903; --project-text-7: #9d0006;
   --shadow: #3c38361a;
 "
     };
@@ -519,6 +539,8 @@ macro_rules! gruvbox_dark {
   --warning: #fabd2f; --failure: #fc7b6b; --success: #b8bb26;
   --project-0: #83a598; --project-1: #b8bb26; --project-2: #d3869b; --project-3: #fabd2f;
   --project-4: #b16286; --project-5: #8ec07c; --project-6: #fe8019; --project-7: #fb4934;
+  --project-text-0: #88a99c; --project-text-1: #b8bb26; --project-text-2: #d68da1; --project-text-3: #fabd2f;
+  --project-text-4: #c993ac; --project-text-5: #8ec07c; --project-text-6: #fe8019; --project-text-7: #fc7c6d;
   --shadow: #00000066;
 "
     };
@@ -537,6 +559,8 @@ macro_rules! tokyo_night_day {
   --warning: #735833; --failure: #b21e49; --success: #4c6431;
   --project-0: #2e7de9; --project-1: #587539; --project-2: #d20065; --project-3: #8c6c3e;
   --project-4: #7847bd; --project-5: #007197; --project-6: #b15c00; --project-7: #f52a65;
+  --project-text-0: #225baa; --project-text-1: #4b6330; --project-text-2: #b70058; --project-text-3: #715732;
+  --project-text-4: #7243b4; --project-text-5: #006385; --project-text-6: #8f4b00; --project-text-7: #b01e49;
   --shadow: #3760bf1a;
 "
     };
@@ -550,6 +574,8 @@ macro_rules! tokyo_night_night {
   --warning: #e0af68; --failure: #f7768e; --success: #9ece6a;
   --project-0: #7aa2f7; --project-1: #9ece6a; --project-2: #ff007c; --project-3: #e0af68;
   --project-4: #9d7cd8; --project-5: #7dcfff; --project-6: #ff9e64; --project-7: #f7768e;
+  --project-text-0: #7aa2f7; --project-text-1: #9ece6a; --project-text-2: #ff007c; --project-text-3: #e0af68;
+  --project-text-4: #9d7cd8; --project-text-5: #7dcfff; --project-text-6: #ff9e64; --project-text-7: #f7768e;
   --shadow: #00000066;
 "
     };
@@ -563,6 +589,8 @@ macro_rules! tokyo_night_storm {
   --warning: #e0af68; --failure: #f7768e; --success: #9ece6a;
   --project-0: #7aa2f7; --project-1: #9ece6a; --project-2: #ff007c; --project-3: #e0af68;
   --project-4: #9d7cd8; --project-5: #7dcfff; --project-6: #ff9e64; --project-7: #f7768e;
+  --project-text-0: #7aa2f7; --project-text-1: #9ece6a; --project-text-2: #ff429e; --project-text-3: #e0af68;
+  --project-text-4: #9f7fd9; --project-text-5: #7dcfff; --project-text-6: #ff9e64; --project-text-7: #f7768e;
   --shadow: #00000066;
 "
     };
@@ -576,6 +604,8 @@ macro_rules! tokyo_night_moon {
   --warning: #ffc777; --failure: #ff757f; --success: #c3e88d;
   --project-0: #82aaff; --project-1: #c3e88d; --project-2: #fca7ea; --project-3: #ffc777;
   --project-4: #c099ff; --project-5: #86e1fc; --project-6: #ff966c; --project-7: #ff757f;
+  --project-text-0: #82aaff; --project-text-1: #c3e88d; --project-text-2: #fca7ea; --project-text-3: #ffc777;
+  --project-text-4: #c099ff; --project-text-5: #86e1fc; --project-text-6: #ff966c; --project-text-7: #ff757f;
   --shadow: #00000066;
 "
     };
@@ -597,6 +627,8 @@ macro_rules! alucard {
   --warning: #7c6714; --failure: #c03728; --success: #14710a;
   --project-0: #0081d6; --project-1: #14710a; --project-2: #a3144d; --project-3: #846e15;
   --project-4: #644ac9; --project-5: #036a96; --project-6: #a34d14; --project-7: #cb3a2a;
+  --project-text-0: #006cb4; --project-text-1: #14710a; --project-text-2: #a3144d; --project-text-3: #7c6714;
+  --project-text-4: #644ac9; --project-text-5: #036a96; --project-text-6: #a34d14; --project-text-7: #bf3727;
   --shadow: #1f1f1f1a;
 "
     };
@@ -610,6 +642,8 @@ macro_rules! dracula {
   --warning: #f1fa8c; --failure: #ff5555; --success: #50fa7b;
   --project-0: #6272a4; --project-1: #50fa7b; --project-2: #ff79c6; --project-3: #f1fa8c;
   --project-4: #bd93f9; --project-5: #8be9fd; --project-6: #ffb86c; --project-7: #ff5555;
+  --project-text-0: #8390b7; --project-text-1: #50fa7b; --project-text-2: #ff79c6; --project-text-3: #f1fa8c;
+  --project-text-4: #bd93f9; --project-text-5: #8be9fd; --project-text-6: #ffb86c; --project-text-7: #ff5555;
   --shadow: #00000066;
 "
     };
@@ -627,6 +661,8 @@ macro_rules! nord {
   --warning: #ebcb8b; --failure: #d89fa4; --success: #a3be8c;
   --project-0: #81a1c1; --project-1: #a3be8c; --project-2: #b48ead; --project-3: #ebcb8b;
   --project-4: #5e81ac; --project-5: #88c0d0; --project-6: #d08770; --project-7: #bf616a;
+  --project-text-0: #96b1cc; --project-text-1: #a3be8c; --project-text-2: #c3a5bd; --project-text-3: #ebcb8b;
+  --project-text-4: #9ab0cb; --project-text-5: #88c0d0; --project-text-6: #daa08e; --project-text-7: #d89fa4;
   --shadow: #00000066;
 "
     };
@@ -645,6 +681,8 @@ macro_rules! nord_snow_storm {
   --warning: #7f5c16; --failure: #954c53; --success: #50693c;
   --project-0: #668db4; --project-1: #719454; --project-2: #a87ca0; --project-3: #b2811f;
   --project-4: #44648f; --project-5: #4494ab; --project-6: #c87358; --project-7: #bf616a;
+  --project-text-0: #486480; --project-text-1: #50693c; --project-text-2: #775872; --project-text-3: #7e5c16;
+  --project-text-4: #43638e; --project-text-5: #306979; --project-text-6: #8e523e; --project-text-7: #954c53;
   --shadow: #2e34401a;
 "
     };
@@ -720,14 +758,14 @@ const STYLE: &str = concat!(
     one_sided_look!("nord", "dark", nord!()),
     one_sided_look!("nord-snow-storm", "light", nord_snow_storm!()),
     "\
-[data-colour=\"0\"] { --project: var(--project-0); }
-[data-colour=\"1\"] { --project: var(--project-1); }
-[data-colour=\"2\"] { --project: var(--project-2); }
-[data-colour=\"3\"] { --project: var(--project-3); }
-[data-colour=\"4\"] { --project: var(--project-4); }
-[data-colour=\"5\"] { --project: var(--project-5); }
-[data-colour=\"6\"] { --project: var(--project-6); }
-[data-colour=\"7\"] { --project: var(--project-7); }
+[data-colour=\"0\"] { --project: var(--project-0); --project-text: var(--project-text-0); }
+[data-colour=\"1\"] { --project: var(--project-1); --project-text: var(--project-text-1); }
+[data-colour=\"2\"] { --project: var(--project-2); --project-text: var(--project-text-2); }
+[data-colour=\"3\"] { --project: var(--project-3); --project-text: var(--project-text-3); }
+[data-colour=\"4\"] { --project: var(--project-4); --project-text: var(--project-text-4); }
+[data-colour=\"5\"] { --project: var(--project-5); --project-text: var(--project-text-5); }
+[data-colour=\"6\"] { --project: var(--project-6); --project-text: var(--project-text-6); }
+[data-colour=\"7\"] { --project: var(--project-7); --project-text: var(--project-text-7); }
 [data-tone=\"warning\"] { color: var(--warning); }
 [data-tone=\"failure\"] { color: var(--failure); }
 [data-tone=\"muted\"] { color: var(--muted); }
@@ -894,7 +932,7 @@ section[aria-label=\"Events\"] li > div > span[data-sentence][data-tone=\"succes
   color: var(--success); }
 section[aria-label=\"Events\"] li > div > span[data-sentence][data-tone=\"neutral\"] {
   color: var(--muted); }
-section[aria-label=\"Events\"] li > div > span[data-project] { color: var(--project); }
+section[aria-label=\"Events\"] li > div > span[data-project] { color: var(--project-text); }
 section[aria-label=\"Events\"] time { color: var(--faint); font-variant-numeric: tabular-nums; }
 section[aria-label=\"Events\"] details { padding: 0 0 0.5rem 4.15rem; color: var(--muted);
   font-size: 0.875rem; }
@@ -1591,7 +1629,13 @@ mod tests {
             .filter_map(|decl| decl.split_once(':'))
             .map(|(token, value)| (token.trim(), value.trim()))
             .collect();
-        let colour = |token: &str| parse_hex(tokens[token]);
+        let colour = |token: &str| {
+            parse_hex(
+                tokens
+                    .get(token)
+                    .unwrap_or_else(|| panic!("{name}: {token} is not defined")),
+            )
+        };
         let mut failures = Vec::new();
         let mut check = |text: &str, ground: &str, ground_rgb: Rgb| {
             let ratio = contrast(colour(text), ground_rgb);
@@ -1614,6 +1658,9 @@ mod tests {
             }
         }
         for n in 0..8 {
+            for ground in ["--bg", "--surface"] {
+                check(&format!("--project-text-{n}"), ground, colour(ground));
+            }
             let card = mix(colour(&format!("--project-{n}")), tint, colour("--surface"));
             for text in ["--text", "--muted"] {
                 check(
@@ -1669,6 +1716,23 @@ mod tests {
         );
         assert!(
             !failures.iter().any(|f| f.contains("--text on")),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn contrast_check_reports_a_project_text_colour_below_contrast() {
+        let (name, block) = palettes().remove(0);
+        let washed = format!("{block}\n--project-text-3: #f4f5f7;");
+        let failures = contrast_failures(&name, &washed, slot_tint_percent());
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.starts_with(&format!("{name}: --project-text-3 on --bg is"))),
+            "{failures:?}"
+        );
+        assert!(
+            !failures.iter().any(|f| f.contains("--project-text-2 on")),
             "{failures:?}"
         );
     }
@@ -1854,7 +1918,7 @@ mod tests {
         assert!(strip.contains("margin-bottom: -1px"), "{strip}");
     }
 
-    const TOKENS: [&str; 20] = [
+    const TOKENS: [&str; 28] = [
         "--bg:",
         "--surface:",
         "--text:",
@@ -1874,6 +1938,14 @@ mod tests {
         "--project-5:",
         "--project-6:",
         "--project-7:",
+        "--project-text-0:",
+        "--project-text-1:",
+        "--project-text-2:",
+        "--project-text-3:",
+        "--project-text-4:",
+        "--project-text-5:",
+        "--project-text-6:",
+        "--project-text-7:",
         "--shadow:",
     ];
 
