@@ -375,8 +375,9 @@ fn card(
         .filter(|asked| is_asked(asked, matched))
         .map_or("", |asked| asked.line.as_str());
     format!(
-        "<li data-colour=\"{}\">{card}{asked}{abort}{logs}</li>\n",
-        palette_slot(project)
+        "<li data-colour=\"{}\"{}>{card}{asked}{abort}{logs}</li>\n",
+        palette_slot(project),
+        key_attr(matched.and_then(|child| child.id.as_deref()))
     )
 }
 
@@ -610,13 +611,14 @@ fn slot_item(
     matched: Option<&events::Child>,
     query: &Query,
 ) -> String {
+    let key = key_attr(Some(&slot.slot.to_string()));
     if slot.state != "busy" {
-        return "<li>free</li>\n".into();
+        return format!("<li{key}>free</li>\n");
     }
     let project = slot.project.as_deref().unwrap_or("");
     let second = escape(&work(status, slot, " · "));
     format!(
-        "<li data-colour=\"{}\">{}</li>\n",
+        "<li data-colour=\"{}\"{key}>{}</li>\n",
         palette_slot(project),
         linked(
             format!("<b>{}</b> <span>{second}</span>", escape(project)),
@@ -629,6 +631,12 @@ fn slot_item(
 /// `text` as a link that opens `matched`, when `open_href` can name it.
 fn linked(text: String, matched: Option<&events::Child>, query: &Query) -> String {
     link_to(text, matched.and_then(|child| open_href(child, query)))
+}
+
+/// The `data-key` attribute the page script matches a card or row by across refreshes; none
+/// without a `key`, since a Child the read model lacks has no durable identity.
+pub(crate) fn key_attr(key: Option<&str>) -> String {
+    key.map_or_else(String::new, |key| format!(" data-key=\"{}\"", escape(key)))
 }
 
 fn link_to(text: String, href: Option<String>) -> String {

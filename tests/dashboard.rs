@@ -1102,7 +1102,7 @@ fn an_occupied_slot_has_its_project_in_bold_and_its_work_on_a_second_line() {
         slots.contains("<b>demo</b> <span>#42 · work</span>"),
         "{slots}"
     );
-    assert!(slots.contains("<li>free</li>"), "{slots}");
+    assert!(slots.contains("<li data-key=\"1\">free</li>"), "{slots}");
 }
 
 #[test]
@@ -8550,6 +8550,43 @@ fn a_busy_slot_card_and_its_running_card_link_to_open_that_child() {
     assert_eq!(hrefs(&page, "Running"), [link], "{page}");
     assert_eq!(pill_texts(&page, "Slots"), ["demo #42 · work"]);
     assert_eq!(pill_texts(&page, "Running"), ["demo #42 work 10m"]);
+}
+
+#[test]
+fn every_slot_card_running_card_and_history_row_carries_its_key() {
+    let started = rfc3339_ago(600);
+    let ended = rfc3339_ago(300);
+    let document = status_document(
+        2,
+        &[("busy", Some("demo"), Some(1)), ("idle", None, None)],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
+        ]),
+        serde_json::json!([]),
+    );
+    let events = [
+        (started.as_str(), child_started("demo", 0, 1, "work")),
+        (started.as_str(), child_started("demo", 1, 2, "work")),
+        (
+            ended.as_str(),
+            child_ended_event("demo", 2, "/logs/demo-2.log", Some("complete"), &[]),
+        ),
+    ];
+    let page = seeded_root_page(&document, &events);
+    let slots = section_html(&page, "Slots");
+    assert!(slots.contains(" data-key=\"0\">"), "{slots}");
+    assert!(slots.contains("<li data-key=\"1\">free</li>"), "{slots}");
+    let running = running_with_nested(&page);
+    assert!(
+        running.contains(&format!(" data-key=\"{}\">", child_id_of(1))),
+        "{running}"
+    );
+    let history = section_html(&page, "History");
+    assert!(
+        history.contains(&format!(" data-key=\"{}\">", child_id_of(2))),
+        "{history}"
+    );
+    assert_eq!(history.matches("data-key=").count(), 1, "{history}");
 }
 
 #[test]
