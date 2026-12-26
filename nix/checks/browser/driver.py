@@ -681,6 +681,60 @@ def test_a_slot_taken_and_freed_updates_only_that_slots_card(harness):
     assert marked == ["0", None, "2"], marked
 
 
+def test_focus_stays_on_a_log_tab_activated_by_keyboard(harness):
+    root = harness.state_root("log-tab")
+    child_log = root.write_log("demo-1.log", "child line\n")
+    pass_log = root.write_log("demo-1-pass-1.log", "pass line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(child_log),
+        pass_logs=json.dumps([str(pass_log)]),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    page.locator('section[data-part="slots"] a[href]').click()
+
+    tabs = 'section[data-part="open-child"] ul[aria-label="Logs"] a'
+    tab = page.locator(tabs, has_text="Pass log 1")
+    expect(tab).to_be_visible()
+    href = tab.get_attribute("href")
+    tab.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(tabs, has_text="Pass log 1")).to_have_attribute("aria-current", "page")
+
+    focused = page.evaluate(
+        "[document.activeElement.localName, document.activeElement.getAttribute('href')]"
+    )
+    assert focused == ["a", href], focused
+
+
+def test_focus_stays_on_a_history_filter_activated_by_keyboard(harness):
+    root = harness.state_root("history-filter")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="ended",
+        started_at="2026-01-02T03:00:00Z", ended_at="2026-01-02T03:10:00Z", outcome="merged",
+    )
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    filters = 'section[data-part="history"] > p a'
+    filter_link = page.locator(filters, has_text="demo")
+    expect(filter_link).to_be_visible()
+    href = filter_link.get_attribute("href")
+    filter_link.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(filters, has_text="demo")).to_have_attribute("aria-current", "true")
+
+    focused = page.evaluate(
+        "[document.activeElement.localName, document.activeElement.getAttribute('href')]"
+    )
+    assert focused == ["a", href], focused
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -695,6 +749,8 @@ TESTS = [
     test_the_open_child_finishing_leaves_the_other_running_cards_in_place,
     test_the_open_childs_card_changing_keeps_its_log_scroll_and_selection,
     test_a_slot_taken_and_freed_updates_only_that_slots_card,
+    test_focus_stays_on_a_log_tab_activated_by_keyboard,
+    test_focus_stays_on_a_history_filter_activated_by_keyboard,
 ]
 
 
