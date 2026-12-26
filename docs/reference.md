@@ -4043,7 +4043,16 @@ instance to read what happened after a crash.
   (so a selection or focus in it survives), a changed one is swapped in
   place, a new key is inserted where the server puts it, and a missing one
   is removed. A part with no keyed children, or whose markup differs
-  outside them, is replaced whole. Any refresh keeps the open log's body
+  outside them, is replaced whole. A new card or row fades in over about
+  150 ms, as does a Slot's card that changes (a Running card whose log peek
+  changes does not), and one a refresh drops fades out where it stands and
+  is removed once the fade ends, so the cards below close up only then. A
+  part swapped whole (Running's last card going, History's first row or a
+  new day) still fades the keyed cards that come or go, swapping once the
+  leaving ones are gone. Unchanged cards and rows do not fade, nor does the
+  first refresh to land: the one made on load, or on first showing a page
+  loaded in a hidden tab. Under `prefers-reduced-motion: reduce` nothing
+  fades and changes show at once. Any refresh keeps the open log's body
   and where it is scrolled, in a Running card, a History row or a
   drill-in's Child section, unless the view changed (a click, or another
   tab or Child). A selection in the open log's body survives too, unless
@@ -4940,7 +4949,12 @@ a Child open, must leave the scroll position alone.
 It checks that opening a Child draws its logs down to the size they have without
 the motion, that Close draws them back up before removing them, and that neither
 happens on a timed refresh, on a page loaded with a Child open, or with reduced
-motion.
+motion. It then checks that a Slot taken, a Child starting and a Child finishing
+fade only their own card or row (the finished Child's Running card fading out
+before it is removed, and the only Running Child finishing still fading), that a
+Running card whose log changes does not fade, that focus moves to the History
+link when a fading Running card goes, that loading the Ledger, or showing a page
+loaded hidden, fades nothing, and that with reduced motion nothing fades.
 
 On narrow screens it checks that History and Events do not scroll sideways at
 320 pixels, that a project-filtered History stacks its rows there, and that
