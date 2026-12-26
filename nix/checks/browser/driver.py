@@ -346,6 +346,84 @@ def test_history_and_events_cells_wrap_instead_of_cutting_text_off(harness):
                 assert len(set(lefts)) > 1, f"{path} at {width}px lost its columns: lefts {lefts}"
 
 
+# The header's controls: nav links, status age, UTC note, the theme control and the Look menu's
+# summary. Entries inside the menu's list are checked separately, once it is open.
+HEADER_CONTROLS = """() => [...document.querySelectorAll(
+    'header a, header p, header summary, header [role=img]')]
+  .filter(el => !el.closest('details ul'))
+  .map(el => {
+    const box = el.getBoundingClientRect();
+    return {name: el.tagName.toLowerCase() + ' ' + el.textContent.trim().slice(0, 20),
+            left: box.left, right: box.right, width: box.width, height: box.height,
+            focusable: el.matches('a, summary')};
+  })"""
+
+FOCUSED_HEADER_CONTROL = """() => {
+  const el = document.activeElement;
+  if (!el.closest('header') || el.closest('details ul')) return null;
+  const box = el.getBoundingClientRect();
+  return el.tagName.toLowerCase() + ' ' + el.textContent.trim().slice(0, 20)
+    + (box.left < 0 || box.right > innerWidth ? ' OFFSCREEN' : '');
+}"""
+
+
+# A cap on Tabs, so a focus trap fails the test rather than looping forever.
+MAX_TABS = 60
+
+
+def test_every_header_control_is_reachable_at_320_pixels(harness):
+    with_status = harness.state_root("header")
+    without_status = harness.state_root("header-without-status")
+    (without_status.path / "status.json").unlink()
+    # Without the status file there is no status age, so one control fewer.
+    for root, least_controls in ((with_status, 6), (without_status, 5)):
+        url = harness.serve(root)
+        for spacing in (False, True):
+            page = harness.page(width=320)
+            for path in ("/", "/events", "/projects"):
+                where = f"{path}{' with text spacing' if spacing else ''}"
+                if root is without_status:
+                    where += " without a status file"
+                page.goto(url + path)
+                if spacing:
+                    page.add_style_tag(content=TEXT_SPACING)
+                controls = page.evaluate(HEADER_CONTROLS)
+                assert len(controls) >= least_controls, f"{where}: {controls}"
+                outside = [c["name"] for c in controls
+                           if c["width"] == 0 or c["height"] == 0 or c["left"] < 0
+                           or c["right"] > 320]
+                assert not outside, f"{where}: outside 0..320 or empty: {outside}"
+                scroll = page.evaluate("document.documentElement.scrollWidth")
+                assert scroll <= 320, f"{where} scrolls sideways: scrollWidth {scroll} > 320"
+                header = page.evaluate(
+                    "[document.querySelector('header').scrollWidth,"
+                    " document.querySelector('header').clientWidth]")
+                assert header[0] <= header[1], \
+                    f"{where}: header scrollWidth {header[0]} > {header[1]}"
+                reached = []
+                for _ in range(MAX_TABS):
+                    page.keyboard.press("Tab")
+                    name = page.evaluate(FOCUSED_HEADER_CONTROL)
+                    if name:
+                        reached.append(name)
+                    elif reached:
+                        break
+                else:
+                    raise AssertionError(
+                        f"{where}: {MAX_TABS} Tabs never left the header; reached {reached}")
+                missing = [c["name"] for c in controls
+                           if c["focusable"] and c["name"] not in reached]
+                assert not missing, f"{where}: Tab never reaches {missing}; reached {reached}"
+                offscreen = [name for name in reached if name.endswith("OFFSCREEN")]
+                assert not offscreen, f"{where}: focused off screen: {offscreen}"
+                page.locator("header summary").click()
+                items = page.locator("header details ul a")
+                for index in range(items.count()):
+                    box = items.nth(index).bounding_box()
+                    assert box and box["x"] >= 0 and box["x"] + box["width"] <= 320, \
+                        f"{where}: Look menu entry {index} at {box}"
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -354,6 +432,7 @@ TESTS = [
     test_history_and_events_do_not_scroll_sideways_at_320_pixels,
     test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels,
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
+    test_every_header_control_is_reachable_at_320_pixels,
 ]
 
 
