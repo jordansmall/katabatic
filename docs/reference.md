@@ -4054,10 +4054,13 @@ instance to read what happened after a crash.
   activated, focus returns to that link if it is still there, unless the
   reader moved focus while it loaded; otherwise it moves to the open
   Child's log view when a Child was opened, or to its card when one was
-  closed. Choosing a Look from the keyboard leaves the Look menu open
-  with focus on the chosen entry; a mouse click shuts the menu and
-  leaves focus on its summary. A text selection outside the open log's
-  body is cleared when its part is replaced.
+  closed. A Slot card instead moves focus to the open Child's log view
+  and scrolls it into view, gliding unless the reader prefers reduced
+  motion; opening a Child from its Running card, or loading the page with
+  a Child open, does not scroll. Choosing a Look from the keyboard
+  leaves the Look menu open with focus on the chosen entry; a mouse
+  click shuts the menu and leaves focus on its summary. A text selection
+  outside the open log's body is cleared when its part is replaced.
   The server writes, beside a Running card's elapsed time and the status
   age, the instant each is measured from (`data-since` and `data-ago`, in
   Unix seconds). While the page is visible the script rewrites both once a
@@ -4924,7 +4927,10 @@ script alike. It also checks that a refresh leaves unchanged cards and rows
 alone while their siblings change, that a Child starting or finishing inserts or
 removes only its own Running card (the open Child finishing too), that a change
 to the open Child's card keeps its log's scroll and selection, and that a Slot
-taken and freed replaces only its own card.
+taken and freed replaces only its own card. Clicking a Slot card must scroll the
+open Child's log view into the viewport and focus it, gliding, or at once with
+reduced motion; opening a Child from its Running card, or loading the page with
+a Child open, must leave the scroll position alone.
 
 On narrow screens it checks that History and Events do not scroll sideways at
 320 pixels, that a project-filtered History stacks its rows there, and that
