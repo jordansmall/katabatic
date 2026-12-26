@@ -4025,11 +4025,18 @@ instance to read what happened after a crash.
   outside them, is replaced whole. Any refresh keeps the open log's body
   and where it is scrolled, in a Running card, a History row or a
   drill-in's Child section, unless the view changed (a click, or another
-  tab or Child), and keyboard focus stays on the same link. A selection
-  in the open log's body survives too, unless the log moves to another
-  part (its Child finishing moves it from Running to History). A text
-  selection outside the open log's body is cleared when its part is
-  replaced.
+  tab or Child). A selection in the open log's body survives too, unless
+  the log moves to another part (its Child finishing moves it from Running
+  to History). Any refresh, including one that replaces the whole page,
+  keeps keyboard focus on the same link, and on a focused disclosure (the
+  Look menu, an event row's details). After a link the script handles is
+  activated, focus returns to that link if it is still there, unless the
+  reader moved focus while it loaded; otherwise it moves to the open
+  Child's log view when a Child was opened, or to its card when one was
+  closed. Choosing a Look from the keyboard leaves the Look menu open
+  with focus on the chosen entry; a mouse click shuts the menu and
+  leaves focus on its summary. A text selection outside the open log's
+  body is cleared when its part is replaced.
   The server writes, beside a Running card's elapsed time and the status
   age, the instant each is measured from (`data-since` and `data-ago`, in
   Unix seconds). While the page is visible the script rewrites both once a
@@ -4878,12 +4885,14 @@ nix eval --json --impure --expr 'import ./nix/eval-other-systems.nix (builtins.g
 roots and drives it in headless Chromium with Playwright, both from nixpkgs. On
 the Ledger it checks that the page loads at 320 pixels wide with reduced motion,
 that a Slot taken between refreshes shows without a reload, that focus survives
-a timed refresh, and that an open Child's log follows appended lines. It also
-checks that a refresh leaves unchanged cards and rows alone while their siblings
-change, that a Child starting or finishing inserts or removes only its own
-Running card (the open Child finishing too), that a change to the open Child's
-card keeps its log's scroll and selection, and that a Slot taken and freed
-replaces only its own card.
+timed and whole-page refreshes and the script's link swaps (log tabs, History
+filters, Look entries, Slot cards, opening and closing a Child), including on a
+focused Look menu or event row, and that an open Child's log follows appended
+lines. It also checks that a refresh leaves unchanged cards and rows alone while
+their siblings change, that a Child starting or finishing inserts or removes
+only its own Running card (the open Child finishing too), that a change to the
+open Child's card keeps its log's scroll and selection, and that a Slot taken
+and freed replaces only its own card.
 
 On narrow screens it checks that History and Events do not scroll sideways at
 320 pixels, that a project-filtered History stacks its rows there, and that
