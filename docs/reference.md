@@ -4061,6 +4061,12 @@ instance to read what happened after a crash.
   leaves the Look menu open with focus on the chosen entry; a mouse
   click shuts the menu and leaves focus on its summary. A text selection
   outside the open log's body is cleared when its part is replaced.
+  When the operator opens a Child, its open logs draw down from the top of
+  the card to their full size over about 200 milliseconds, and Close draws
+  them back up before they are removed. Only the operator's own open and
+  Close do this: not a timed refresh, not another tab or view of the same
+  Child, and not a page loaded with a Child open. With reduced motion
+  preferred, the logs appear and disappear at once.
   The server writes, beside a Running card's elapsed time and the status
   age, the instant each is measured from (`data-since` and `data-ago`, in
   Unix seconds). While the page is visible the script rewrites both once a
@@ -4931,6 +4937,10 @@ taken and freed replaces only its own card. Clicking a Slot card must scroll the
 open Child's log view into the viewport and focus it, gliding, or at once with
 reduced motion; opening a Child from its Running card, or loading the page with
 a Child open, must leave the scroll position alone.
+It checks that opening a Child draws its logs down to the size they have without
+the motion, that Close draws them back up before removing them, and that neither
+happens on a timed refresh, on a page loaded with a Child open, or with reduced
+motion.
 
 On narrow screens it checks that History and Events do not scroll sideways at
 320 pixels, that a project-filtered History stacks its rows there, and that
