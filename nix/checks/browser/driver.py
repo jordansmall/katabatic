@@ -99,6 +99,13 @@ class StateRoot:
             f"UPDATE children SET {assignments} WHERE id = ?", (*columns.values(), id)
         )
 
+    def write_log(self, name, text):
+        """Creates the log file `name` under the State root with `text`; returns its path, to be
+        named by a children row (the Dashboard serves only logs the Events database names)."""
+        path = self.path / name
+        path.write_text(text)
+        return path
+
 
 class Harness:
     def __init__(self, browser, program, scratch):
@@ -210,10 +217,35 @@ def test_focus_stays_on_a_focused_link_through_a_timed_refresh(harness):
     assert focused == ["a", href], focused
 
 
+def test_the_open_childs_log_follows_appended_lines(harness):
+    root = harness.state_root("follow")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    page.locator('section[aria-label="Slots"] a[href]').click()
+
+    # The Child log is never read as rows, so the open log is the raw `pre`.
+    shown = page.locator('section[aria-label="Open Child"] pre[data-log]')
+    expect(shown).to_contain_text("first line")
+
+    with log.open("a") as appended:
+        appended.write("second line\nthird line\n")
+    expect(shown).to_contain_text("third line", timeout=10_000)
+    assert shown.inner_text().startswith("first line\nsecond line"), shown.inner_text()
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
     test_focus_stays_on_a_focused_link_through_a_timed_refresh,
+    test_the_open_childs_log_follows_appended_lines,
 ]
 
 
