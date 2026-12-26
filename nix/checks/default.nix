@@ -5433,6 +5433,11 @@ in
 }
 // builtins.mapAttrs (name: case: evalFails ({ inherit name; } // case)) failures
 // {
+  dashboard-in-a-browser = import ./browser {
+    inherit pkgs;
+    katabatic = self.packages.${system}.katabatic;
+  };
+
   # What CI builds for a program-only change (see .github/ci/program-only).
   # A new check that runs the program or the Dashboard, or reads the crate's
   # sources, belongs in this list.
@@ -5444,6 +5449,7 @@ in
       "result-applies-and-reports-like-the-program"
       "program-refuses-an-unreadable-description"
       "launcher-base-vars-in-step"
+      "dashboard-in-a-browser"
     ] (name: self.checks.${system}.${name})
   );
 }
