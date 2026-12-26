@@ -734,6 +734,7 @@ body { max-width: 62rem; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; background
   color: var(--text); font: 16px/1.5 system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif; }
 a { color: inherit; }
 body[data-page=\"ledger\"] a { text-decoration: none; }
+body[data-page=\"ledger\"] section p a { text-decoration: underline; }
 header { display: flex; justify-content: space-between; align-items: baseline;
   margin-bottom: 3rem; color: var(--muted); font-size: 0.875rem; }
 header nav a { margin-right: 1.25rem; text-decoration: none; }
@@ -817,10 +818,12 @@ section[aria-label=\"History\"] > p a[aria-current] { font-weight: 600; text-dec
 section[aria-label=\"History\"] { display: grid; grid-template-columns: minmax(0, 1fr); }
 section[aria-label=\"History\"]::before { grid-area: 1 / 1; line-height: 1rem; }
 section[aria-label=\"History\"] > p:first-of-type { grid-area: 1 / 1; justify-self: end;
-  align-self: start; margin: 0 0 0 9rem; text-align: right; color: var(--faint);
+  align-self: start; margin: 0 0 0 9rem; display: flex; flex-wrap: wrap; justify-content: flex-end;
+  gap: 0.25rem 0.75rem; text-align: right; color: var(--faint);
   font-size: 0.78rem; line-height: 1rem; }
-section[aria-label=\"History\"] > p:first-of-type a { margin-left: 0.75rem; color: inherit; }
-section[aria-label=\"History\"] > p:first-of-type a[href=\"/events\"] { margin: 0;
+section[aria-label=\"History\"] > p:first-of-type a { color: inherit;
+  text-decoration: none; }
+section[aria-label=\"History\"] > p:first-of-type a[href=\"/events\"] {
   color: var(--muted); }
 section[aria-label=\"History\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
   font-size: 0.75rem; font-weight: 600; }
@@ -853,6 +856,8 @@ section[aria-label=\"History\"] [data-bar] { display: block; height: 4px;
   border-radius: 2px;
   background: color-mix(in srgb, var(--project) 55%, var(--surface)); }
 section[aria-label=\"History\"] li > div > a[data-pr] { position: relative; z-index: 1;
+  display: inline-flex; align-items: center; justify-content: center; min-width: 1.5rem;
+  min-height: 1.5rem;
   color: var(--faint); font-size: 0.75rem; text-decoration: none; }
 section[aria-label=\"History\"] li > div > a[data-pr]:hover { color: var(--text); text-decoration: underline; }
 section[aria-label=\"History\"] [data-tone=\"success\"] [data-outcome] { color: var(--success); }
@@ -1534,6 +1539,47 @@ mod tests {
         assert_eq!(compact_duration(47 * 3600 + 59 * 60 + 59), "47h 59m");
         assert_eq!(compact_duration(48 * 3600), "2d 0h");
         assert_eq!(compact_duration(50 * 3600), "2d 2h");
+    }
+
+    #[test]
+    fn ledger_prose_links_are_underlined() {
+        let rule = rule_at("body[data-page=\"ledger\"] section p a {");
+        assert!(rule.contains("text-decoration: underline"), "{rule}");
+    }
+
+    /// A length in px, reading rem as 16px.
+    fn px(rule: &str, property: &str) -> f32 {
+        let value = rule
+            .split(&format!("{property}:"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no {property} in {rule}"));
+        // A shorthand such as `gap` lists row then column; the first token is the row.
+        let value = value
+            .split(';')
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        match value.strip_suffix("rem") {
+            Some(rem) => rem.parse::<f32>().unwrap() * 16.0,
+            None => value.strip_suffix("px").unwrap().parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn history_pr_link_target_is_at_least_24_by_24_pixels() {
+        let rule = rule_at("section[aria-label=\"History\"] li > div > a[data-pr] {");
+        assert!(px(rule, "min-width") >= 24.0, "{rule}");
+        assert!(px(rule, "min-height") >= 24.0, "{rule}");
+    }
+
+    #[test]
+    fn history_filter_links_have_room_to_wrap_without_overlapping() {
+        let rule = history_rule("> p:first-of-type");
+        assert!(rule.contains("display: flex"), "{rule}");
+        assert!(rule.contains("flex-wrap: wrap"), "{rule}");
+        assert!(px(rule, "gap") >= 4.0, "{rule}");
     }
 
     #[test]
