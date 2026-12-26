@@ -333,7 +333,9 @@ document.addEventListener('click', (event) => {
   if (to.origin !== location.origin || to.pathname !== '/') return;
   event.preventDefault();
   // Choosing the look already shown leaves the body as it was, so nothing would shut the menu.
-  link.closest('details[open]')?.removeAttribute('open');
+  // A keyboard activation (detail 0) keeps it open: focus on an entry in a shut menu is lost, and
+  // carryOpen reopens the menu on the fresh page for refresh() to refocus the chosen entry.
+  if (event.detail !== 0) link.closest('details[open]')?.removeAttribute('open');
   history.replaceState(null, '', to);
   refresh(link).then(follow);
 });
