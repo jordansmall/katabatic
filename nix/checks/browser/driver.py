@@ -241,7 +241,7 @@ def test_the_open_childs_log_follows_appended_lines(harness):
     page.locator('section[data-part="slots"] a[href]').click()
 
     # The Child log is never read as rows, so the open log is the raw `pre`.
-    shown = page.locator('section[aria-label="Open Child"] pre[data-log]')
+    shown = page.locator('section[data-part="open-child"] pre[data-log]')
     expect(shown).to_contain_text("first line")
 
     with log.open("a") as appended:
