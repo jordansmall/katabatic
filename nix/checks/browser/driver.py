@@ -1733,8 +1733,7 @@ def test_a_child_finishing_fades_in_its_new_history_row(harness):
             id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
             state="running", started_at=started.format(number),
         )
-    # A row of the same day, so History already holds a keyed list the new row joins under the same
-    # day heading; a first row, or a new day, would swap the part whole.
+    # A row of the same day, so the new row joins History's keyed list under the same day heading.
     root.insert_child(
         id="demo-9", number=9, project="demo", kind="issue", slot=2, state="ended",
         started_at="2026-01-02T05:00:00Z", ended_at="2026-01-02T08:00:00Z", outcome="complete",
@@ -1753,6 +1752,95 @@ def test_a_child_finishing_fades_in_its_new_history_row(harness):
 
     seen = [f for f in fades(page) if f["part"] in ("running", "history") and f["name"] == "fade-in"]
     assert seen == [{"key": "demo-1", "part": "history", "name": "fade-in"}], seen
+
+
+def test_the_only_running_child_finishing_fades_in_the_first_history_row(harness):
+    root = harness.state_root("history-first-row-fade")
+    entry = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"}
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T01:00:00Z",
+    )
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[entry])
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_fades(page)
+    page.goto(url + "/")
+    expect(page.locator('section[data-part="running"] li[data-key]')).to_have_count(1)
+    expect(page.locator('section[data-part="history"]')).to_contain_text("No Child has finished yet")
+
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.write_status(size=2, busy={}, children=[])
+    history = page.locator('section[data-part="history"] [data-key]')
+    expect(history).to_have_count(1, timeout=10_000)
+
+    seen = [f for f in fades(page) if f["part"] == "history" and f["name"] == "fade-in"]
+    assert seen == [{"key": "demo-1", "part": "history", "name": "fade-in"}], seen
+
+
+def test_the_only_running_child_finishing_fades_out_its_card_before_nothing_is_running_shows(harness):
+    root = harness.state_root("last-running-fade-out")
+    entry = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"}
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T01:00:00Z",
+    )
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[entry])
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_departures(page)
+    page.goto(url + "/")
+    running = page.locator('section[data-part="running"]')
+    expect(running.locator("li[data-key]")).to_have_count(1)
+
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.write_status(size=2, busy={}, children=[])
+    expect(running).to_contain_text("Nothing is running", timeout=10_000)
+
+    seen = departures(page)
+    mine = [d for d in seen if d["key"] == "demo-1" and d["part"] == "running"]
+    assert [(d["event"], d["name"]) for d in mine] == [
+        ("animationstart", "fade-out"),
+        ("removed", None),
+    ], seen
+    assert mine[1]["at"] - mine[0]["at"] >= 100, mine
+
+
+def test_a_failed_refresh_during_a_fade_out_does_not_strand_the_part_without_its_swap(harness):
+    root = harness.state_root("fade-out-then-failed-refresh")
+    entry = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"}
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T01:00:00Z",
+    )
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[entry])
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    running = page.locator('section[data-part="running"]')
+    expect(running.locator("li[data-key]")).to_have_count(1)
+    # The moment the card starts fading, a click-driven refresh starts and its fetch fails: it
+    # is the latest refresh, yet it never swaps anything. Every later fetch fails too, so only
+    # the fading refresh's own swap can show "Nothing is running."
+    page.evaluate(
+        """
+        const observer = new MutationObserver(() => {
+            if (!document.querySelector('[data-fade="out"]')) return;
+            observer.disconnect();
+            window.fetch = () => Promise.reject(new TypeError('offline'));
+            const link = document.createElement('a');
+            link.href = '/';
+            document.body.append(link);
+            link.click();
+            link.remove();
+        });
+        observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-fade'] });
+        """
+    )
+
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.write_status(size=2, busy={}, children=[])
+    expect(running).to_contain_text("Nothing is running", timeout=10_000)
 
 
 def test_a_finished_childs_running_card_fades_out_before_it_is_removed(harness):
@@ -1826,6 +1914,81 @@ def test_focus_moves_to_the_history_link_when_a_fading_running_card_is_removed(h
         1, timeout=10_000
     )
     expect(card).to_have_count(0, timeout=10_000)
+
+    focused = page.evaluate(
+        "[document.activeElement.localName, document.activeElement.getAttribute('href'),"
+        " !!document.activeElement.closest('section[data-part=\"history\"]')]"
+    )
+    assert focused == ["a", href, True], focused
+
+
+def test_focus_stays_on_a_history_link_when_the_history_swaps_whole_after_a_fade(harness):
+    root = harness.state_root("history-swap-focus")
+    # A full page of ended Children from one day: a Child finishing on a later day adds a day
+    # heading, so reconcile gives up, and the oldest row drops off the page, so the swap waits for
+    # that row's fade-out.
+    for number in range(1, 101):
+        root.insert_child(
+            id=f"demo-{number:03}", number=number, project="demo", kind="issue", slot=1,
+            state="ended", started_at="2026-01-02T12:00:00Z", ended_at="2026-01-02T12:30:00Z",
+            outcome="complete",
+        )
+    root.insert_child(
+        id="demo-999", number=999, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-03T12:00:00Z",
+    )
+    entry = {"slot": 0, "project": "demo", "child": 999, "started": "2026-01-03T12:00:00Z"}
+    root.write_status(size=3, busy={0: ("demo", 999)}, children=[entry])
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    history = page.locator('section[data-part="history"]')
+    expect(history.locator("li[data-key]")).to_have_count(100)
+    link = history.locator('li[data-key="demo-050"] a[href]').first
+    href = link.get_attribute("href")
+    link.focus()
+
+    root.end_child("demo-999", state="ended", ended_at="2026-01-03T12:30:00Z", outcome="complete")
+    root.write_status(size=3)
+    expect(history.locator('[data-key="demo-999"]')).to_have_count(1, timeout=10_000)
+    expect(history.locator('[data-key="demo-001"]')).to_have_count(0, timeout=10_000)
+
+    focused = page.evaluate(
+        "[document.activeElement.localName, document.activeElement.getAttribute('href'),"
+        " !!document.activeElement.closest('section[data-part=\"history\"]')]"
+    )
+    assert focused == ["a", href, True], focused
+
+
+def test_focus_moves_to_the_history_link_when_the_history_swaps_whole_after_a_fade(harness):
+    root = harness.state_root("history-swap-running-focus")
+    for number in range(1, 101):
+        root.insert_child(
+            id=f"demo-{number:03}", number=number, project="demo", kind="issue", slot=1,
+            state="ended", started_at="2026-01-02T12:00:00Z", ended_at="2026-01-02T12:30:00Z",
+            outcome="complete",
+        )
+    root.insert_child(
+        id="demo-999", number=999, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-03T12:00:00Z",
+    )
+    entry = {"slot": 0, "project": "demo", "child": 999, "started": "2026-01-03T12:00:00Z"}
+    root.write_status(size=3, busy={0: ("demo", 999)}, children=[entry])
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li[data-key="demo-999"]')
+    expect(card).to_have_count(1)
+    link = card.locator("a[href]").first
+    href = link.get_attribute("href")
+    link.focus()
+
+    root.end_child("demo-999", state="ended", ended_at="2026-01-03T12:30:00Z", outcome="complete")
+    root.write_status(size=3)
+    history = page.locator('section[data-part="history"]')
+    expect(history.locator('[data-key="demo-999"]')).to_have_count(1, timeout=10_000)
+    expect(card).to_have_count(0, timeout=10_000)
+    expect(history.locator('[data-key="demo-001"]')).to_have_count(0, timeout=10_000)
 
     focused = page.evaluate(
         "[document.activeElement.localName, document.activeElement.getAttribute('href'),"
@@ -2015,7 +2178,12 @@ TESTS = [
     test_a_child_starting_fades_in_its_new_running_card,
     test_a_running_cards_changing_log_does_not_fade_it,
     test_a_child_finishing_fades_in_its_new_history_row,
+    test_the_only_running_child_finishing_fades_in_the_first_history_row,
+    test_the_only_running_child_finishing_fades_out_its_card_before_nothing_is_running_shows,
+    test_a_failed_refresh_during_a_fade_out_does_not_strand_the_part_without_its_swap,
     test_a_finished_childs_running_card_fades_out_before_it_is_removed,
+    test_focus_stays_on_a_history_link_when_the_history_swaps_whole_after_a_fade,
+    test_focus_moves_to_the_history_link_when_the_history_swaps_whole_after_a_fade,
     test_reduced_motion_runs_no_fade_and_changes_show_at_once,
     test_loading_the_ledger_runs_no_fade,
     test_a_page_loaded_hidden_runs_no_fade_when_first_shown,
