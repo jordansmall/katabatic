@@ -12928,3 +12928,128 @@ fn every_ledger_link_that_keeps_the_look_keeps_paused_live_updates() {
     }
     assert!(walked > 20, "{walked} links walked: {page}");
 }
+
+#[test]
+fn a_through_past_the_depth_cap_renders_to_the_cap_and_says_so() {
+    let logs = scratch("through-capped");
+    let root = root_with_events(&children_four_to_a_day(1005, &logs));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page =
+        body_of(&dashboard.get(&format!("/?size=20&through={}", child_id_of(0)))).to_string();
+    // Children 1004 down to 5 are the thousand newest.
+    assert_eq!(
+        history_numbers(&page),
+        (1005..2005).rev().collect::<Vec<_>>()
+    );
+    let section = section_html(&page, "History");
+    assert!(
+        section.contains("<p data-capped>History shows at most 1000 Children at once.</p>"),
+        "{section}"
+    );
+    assert_eq!(
+        older_href(&page).unwrap(),
+        format!("/?size=20&before={}", child_id_of(5))
+    );
+}
+
+#[test]
+fn a_through_that_reaches_the_oldest_child_ends_the_history_with_no_older_child() {
+    let logs = scratch("through-end");
+    let root = root_with_events(&children_four_to_a_day(30, &logs));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page =
+        body_of(&dashboard.get(&format!("/?size=10&through={}", child_id_of(0)))).to_string();
+    assert_eq!(history_numbers(&page).len(), 30);
+    let section = section_html(&page, "History");
+    assert!(
+        section
+            .trim_end()
+            .ends_with("</ul>\n<p>No older Child.</p>"),
+        "{section}"
+    );
+    assert_eq!(older_href(&page), None);
+    assert!(!section.contains("data-capped"), "{section}");
+}
+
+#[test]
+fn the_older_link_of_a_through_address_pages_on_past_the_last_row_shown() {
+    let logs = scratch("through-older");
+    let root = root_with_events(&children_four_to_a_day(60, &logs));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page =
+        body_of(&dashboard.get(&format!("/?size=20&through={}", child_id_of(40)))).to_string();
+    assert_eq!(history_numbers(&page).len(), 20);
+    let href = older_href(&page).unwrap();
+    assert_eq!(href, format!("/?size=20&before={}", child_id_of(40)));
+    let older = body_of(&dashboard.get(&href)).to_string();
+    assert_eq!(
+        history_numbers(&older),
+        (1020..1040).rev().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_projects_through_history_keeps_every_request_and_pause_in_the_span_it_shows() {
+    let logs = scratch("through-project-events");
+    let mut events = children_four_to_a_day(60, &logs);
+    // Fifty pauses ending, all within the hour after Child 10 starts, more than the size.
+    for minute in 0..50 {
+        events.push((
+            1_767_225_600 + 10 * 6 * 3600 + 120 + minute * 60,
+            Event::Resumed {
+                project: "demo".into(),
+            },
+        ));
+    }
+    let root = root_with_events(&events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = body_of(&dashboard.get(&format!(
+        "/?project=demo&size=20&through={}",
+        child_id_of(10)
+    )))
+    .to_string();
+    let rows = pill_texts(&page, "History");
+    let resumed = rows
+        .iter()
+        .filter(|row| row.contains("Project resumed"))
+        .count();
+    assert_eq!(resumed, 50, "{rows:#?}");
+}
+
+#[test]
+fn a_through_newer_than_every_ended_child_renders_a_plain_page() {
+    let logs = scratch("through-newer");
+    let root = root_with_events(&children_four_to_a_day(30, &logs));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page =
+        body_of(&dashboard.get(&format!("/?size=10&through={}", child_id_of(99)))).to_string();
+    assert_eq!(
+        history_numbers(&page),
+        (1020..1030).rev().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        older_href(&page).unwrap(),
+        format!("/?size=10&before={}", child_id_of(20))
+    );
+    let section = section_html(&page, "History");
+    assert!(!section.contains("data-capped"), "{section}");
+}
+
+#[test]
+fn a_through_that_is_the_last_child_the_cap_allows_is_not_capped() {
+    let logs = scratch("through-at-cap");
+    let root = root_with_events(&children_four_to_a_day(1005, &logs));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page =
+        body_of(&dashboard.get(&format!("/?size=20&through={}", child_id_of(5)))).to_string();
+    assert_eq!(
+        history_numbers(&page),
+        (1005..2005).rev().collect::<Vec<_>>()
+    );
+    let section = section_html(&page, "History");
+    assert!(!section.contains("data-capped"), "{section}");
+    assert_eq!(
+        older_href(&page).unwrap(),
+        format!("/?size=20&before={}", child_id_of(5))
+    );
+}

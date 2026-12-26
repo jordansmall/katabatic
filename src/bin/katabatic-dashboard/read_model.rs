@@ -463,7 +463,9 @@ impl ReadModel {
     /// identity of its last Child.
     ///
     /// With `through`, the page instead runs down to and including that Child whatever `size` is,
-    /// held to `MAX_HISTORY_DEPTH` Children. One that names no row stops at the first older one.
+    /// held to `MAX_HISTORY_DEPTH` Children. One that names no row stops at the first older one,
+    /// but one newer than every Child the page would show is dropped, for a page of `size` as
+    /// without it.
     ///
     /// `keep` runs here rather than in the query because the failed tone is a rule of the page,
     /// and the page counts the Children kept. Rows are read only as far as that takes, one more
@@ -495,13 +497,14 @@ impl ReadModel {
         }
         .map_err(unreadable)?;
         let mut children = Vec::new();
-        let size = if through.is_some() {
+        let mut through = through;
+        let mut limit = if through.is_some() {
             MAX_HISTORY_DEPTH
         } else {
             size
         };
         let mut past_through = false;
-        while children.len() <= size {
+        while children.len() <= limit {
             let Some(row) = rows.next().map_err(unreadable)? else {
                 break;
             };
@@ -509,9 +512,13 @@ impl ReadModel {
             if !keep(&child) {
                 continue;
             }
-            if through.is_some_and(|through| child.id.as_deref() < Some(through)) {
-                past_through = true;
-                break;
+            if through.is_some_and(|through| child.id.as_deref().is_some_and(|id| id < through)) {
+                if !children.is_empty() {
+                    past_through = true;
+                    break;
+                }
+                through = None;
+                limit = size;
             }
             child.child_log_at = if open.is_some() && child.id.as_deref() == open {
                 self.child_log_at(&child)?
@@ -520,8 +527,9 @@ impl ReadModel {
             };
             children.push(child);
         }
-        let more = past_through || children.len() > size;
-        children.truncate(size);
+        let more = past_through || children.len() > limit;
+        let capped = through.is_some() && children.len() > limit;
+        children.truncate(limit);
         let older = children
             .last()
             .filter(|_| more)
@@ -538,6 +546,7 @@ impl ReadModel {
             cursor_started: cursor.as_ref().and_then(|cursor| cursor.started.clone()),
             older,
             paged: cursor.is_some(),
+            capped,
             projects: projects.into_iter().collect(),
         })
     }

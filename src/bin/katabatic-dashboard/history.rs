@@ -8,7 +8,7 @@ use katabatic::events::parse_rfc3339;
 use crate::events;
 use crate::ledger;
 use crate::pages::escape;
-use crate::query::{Offset, Query, local};
+use crate::query::{MAX_HISTORY_DEPTH, Offset, Query, local};
 use crate::status::{Project, Tracker};
 
 pub(crate) const DAY: u64 = 86_400;
@@ -134,11 +134,18 @@ pub fn render(
     if current.is_some() {
         body.push_str("</ul>\n");
     }
+    if history.capped {
+        body.push_str(&format!(
+            "<p data-capped>History shows at most {MAX_HISTORY_DEPTH} Children at once.</p>\n"
+        ));
+    }
     if let Some(id) = &history.older {
         body.push_str(&format!(
             "<p><a data-older href=\"/{}\">Older</a></p>\n",
-            escape(&query.with("before", Some(id)))
+            escape(&query.without("through").with("before", Some(id)))
         ));
+    } else if query.through().is_some() && !history.children.is_empty() {
+        body.push_str("<p>No older Child.</p>\n");
     }
     format!(
         "<section aria-labelledby=\"history-heading\" data-part=\"history\"><h2 id=\"history-heading\">History</h2>\n{body}</section>"
@@ -578,6 +585,7 @@ mod tests {
             projects: Vec::new(),
             older: None,
             paged: false,
+            capped: false,
         }
     }
 
