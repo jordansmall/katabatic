@@ -837,7 +837,8 @@ section[aria-label=\"Last 24 hours\"] li { position: relative; display: flex; fl
 section[aria-label=\"Last 24 hours\"] li[data-no-data] {
   background: repeating-linear-gradient(135deg, var(--soft) 0 3px, var(--bg) 3px 6px); }
 section[aria-label=\"Last 24 hours\"] i { display: block; flex: none;
-  background: color-mix(in srgb, var(--project) 70%, var(--surface)); }
+  background: color-mix(in srgb, var(--project) 70%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--project-text); }
 /* Rounded by the segments themselves: overflow: hidden on the li would clip the tooltip. */
 section[aria-label=\"Last 24 hours\"] i:first-of-type { border-radius: 0 0 3px 3px; }
 section[aria-label=\"Last 24 hours\"] i:last-of-type { border-radius: 3px 3px 0 0; }
@@ -849,8 +850,10 @@ section[aria-label=\"Last 24 hours\"] li span { display: none; position: absolut
   border: 1px solid var(--hairline); border-radius: 4px; background: var(--bg); color: var(--text);
   font-size: 0.75rem; white-space: nowrap; }
 section[aria-label=\"Last 24 hours\"] li:hover span { display: block; }
+/* The ring carries the 3:1 so the fill can stay the Project's own colour. */
 span[data-colour] { display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem;
-  border-radius: 50%; background: var(--project); }
+  border-radius: 50%; background: var(--project);
+  box-shadow: inset 0 0 0 1px var(--project-text); }
 span[data-tone] { margin-left: 0.5rem; font-size: 0.875rem; }
 section[aria-label=\"History\"] > p a[aria-current] { font-weight: 600; text-decoration: underline; }
 section[aria-label=\"History\"] { display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -890,7 +893,8 @@ section[aria-label=\"History\"] [data-run] > span:last-child { color: var(--mute
   font-variant-numeric: tabular-nums; }
 section[aria-label=\"History\"] [data-bar] { display: block; height: 4px;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--project) 55%, var(--surface)); }
+  background: color-mix(in srgb, var(--project) 55%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--project-text); }
 section[aria-label=\"History\"] li > div > a[data-pr] { position: relative; z-index: 1;
   color: var(--faint); font-size: 0.75rem; text-decoration: none; }
 section[aria-label=\"History\"] li > div > a[data-pr]:hover { color: var(--text); text-decoration: underline; }
@@ -901,7 +905,7 @@ section[aria-label=\"History\"] [data-outcome][data-settle=\"success\"] { color:
 section[aria-label=\"History\"] [data-outcome][data-settle=\"warning\"] { color: var(--warning); }
 .projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 1rem; }
 article.project { padding: 0.75rem 1rem; background: var(--surface);
-  border: 1px solid var(--hairline); border-left: 0.3rem solid var(--project); }
+  border: 1px solid var(--hairline); border-left: 0.3rem solid var(--project-text); }
 article.project h2 { margin: 0 0 0.5rem; font-size: 1rem; }
 article.project .facts { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .settings { margin: 0 0 1rem; color: var(--muted); }
@@ -988,7 +992,8 @@ section[aria-label=\"Running\"] .issue a:hover { text-decoration: underline; }
 section[aria-label=\"Running\"] .run-line { display: flex; gap: 0.6rem; align-items: baseline;
   padding: 0.75rem 1rem 0.5rem; font-size: 0.9rem; }
 section[aria-label=\"Running\"] .dot { display: block; flex: none; width: 8px; height: 8px;
-  border-radius: 50%; background: var(--project); }
+  border-radius: 50%; background: var(--project);
+  box-shadow: inset 0 0 0 1px var(--project-text); }
 section[aria-label=\"Running\"] em { color: var(--muted); font-style: normal; }
 section[aria-label=\"Running\"] .chip { padding: 0 0.55rem; border: 1px solid var(--hairline);
   border-radius: 999px; color: var(--muted); font-size: 0.75rem; }
@@ -1622,7 +1627,8 @@ mod tests {
             .collect()
     }
 
-    /// Text colours must reach 4.5:1 (WCAG 1.4.3) on both grounds and on every tinted Slot card.
+    /// Text colours must reach 4.5:1 (WCAG 1.4.3) on both grounds and on every tinted Slot card;
+    /// each Project's ring shade must reach 3:1 (WCAG 1.4.11) on the chart track and the tinted cards.
     fn contrast_failures(name: &str, block: &str, tint: f64) -> Vec<String> {
         let tokens: std::collections::HashMap<&str, &str> = block
             .split(';')
@@ -1637,11 +1643,11 @@ mod tests {
             )
         };
         let mut failures = Vec::new();
-        let mut check = |text: &str, ground: &str, ground_rgb: Rgb| {
+        let mut check = |text: &str, ground: &str, ground_rgb: Rgb, needs: f64| {
             let ratio = contrast(colour(text), ground_rgb);
-            if ratio < 4.5 {
+            if ratio < needs {
                 failures.push(format!(
-                    "{name}: {text} on {ground} is {ratio:.2}, needs 4.5"
+                    "{name}: {text} on {ground} is {ratio:.2}, needs {needs}"
                 ));
             }
         };
@@ -1654,12 +1660,12 @@ mod tests {
             "--success",
         ] {
             for ground in ["--bg", "--surface"] {
-                check(text, ground, colour(ground));
+                check(text, ground, colour(ground), 4.5);
             }
         }
         for n in 0..8 {
             for ground in ["--bg", "--surface"] {
-                check(&format!("--project-text-{n}"), ground, colour(ground));
+                check(&format!("--project-text-{n}"), ground, colour(ground), 4.5);
             }
             let card = mix(colour(&format!("--project-{n}")), tint, colour("--surface"));
             for text in ["--text", "--muted"] {
@@ -1667,10 +1673,43 @@ mod tests {
                     text,
                     &format!("the Slot card tinted by --project-{n}"),
                     card,
+                    4.5,
                 );
             }
+            // A chart segment's ring sits on the chart track, which is --soft.
+            check(
+                &format!("--project-text-{n}"),
+                "--soft",
+                colour("--soft"),
+                3.0,
+            );
+            // The dot's ring is drawn in this shade, and a dot may sit inside a tinted Slot card.
+            check(
+                &format!("--project-text-{n}"),
+                &format!("the Slot card tinted by --project-{n}"),
+                card,
+                3.0,
+            );
         }
         failures
+    }
+
+    #[test]
+    fn every_project_mark_carries_a_text_shade_ring() {
+        // The busy Slot card is a tinted ground (its text is checked above); its border is decorative.
+        let exempt = "section[aria-label=\"Slots\"] li[data-colour] {";
+        let marks: Vec<&str> = STYLE
+            .split('}')
+            .filter(|rule| rule.contains("var(--project)"))
+            .filter(|rule| !rule.contains(exempt))
+            .collect();
+        assert!(marks.len() >= 4, "{marks:?}");
+        for rule in marks {
+            assert!(
+                rule.contains("box-shadow: inset 0 0 0 1px var(--project-text);"),
+                "{rule}"
+            );
+        }
     }
 
     #[test]
@@ -1733,6 +1772,22 @@ mod tests {
         );
         assert!(
             !failures.iter().any(|f| f.contains("--project-text-2 on")),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn contrast_check_reports_a_washed_project_text_on_a_dark_palette() {
+        let (name, block) = palettes()
+            .into_iter()
+            .find(|(name, _)| name == "nord dark")
+            .unwrap();
+        let washed = format!("{block}\n--project-text-3: #434c5e;");
+        let failures = contrast_failures(&name, &washed, slot_tint_percent());
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.starts_with(&format!("{name}: --project-text-3 on --soft is"))),
             "{failures:?}"
         );
     }
