@@ -3875,19 +3875,26 @@ instance to read what happened after a crash.
   Macchiato or Mocha for Dark, Gruvbox takes Gruvbox Light and Gruvbox Dark,
   both at medium contrast, the three Tokyo Night looks take Day for Light and
   Night, Storm or Moon for Dark, and Dracula takes Alucard for Light and
-  Dracula Classic for Dark. Two looks have one side only: Nord is dark only
-  and Nord Snow Storm is light only. A one-sided look ignores `theme` and the
-  system's setting and always renders its one side, and in place of the
-  switch the header shows a fixed pill with that side's moon or sun, not a
-  link, labelled `Dark only` or `Light only`. The Look menu's links
-  still keep `theme`, so choosing a two-sided look again restores the pin. The
-  header's Look menu, beside the switch, lists every look (Ledger, Solarized,
-  Catppuccin Frappé, Catppuccin Macchiato, Catppuccin Mocha, Gruvbox, Tokyo
-  Night, Tokyo Night Storm, Tokyo Night Moon, Dracula, Nord, then Nord Snow
-  Storm) and marks the current one; each entry is a plain link that keeps the
-  page's other query parameters. The default look's entry links without
-  `look`; every other entry carries its own `look` value, the Ledger's too
-  when it is not the default. The switch's links keep `look`. Every
+  Dracula Classic for Dark. Every look meets WCAG AA contrast on each side
+  it has, so a look's text colours are tuned away from its palette where
+  the palette's own falls short: text reaches 4.5:1 against the page, cards
+  and tinted Slot cards, a Project's name is drawn in a shade of its colour
+  that reaches 4.5:1 too, and a Project's dot keeps its colour inside a ring
+  of that shade. The bars of the Last 24 hours chart and of History's runs
+  carry the same ring, and a Project card's edge stripe is drawn in the
+  shade, all reaching 3:1 against what they sit on. Two looks have one side
+  only: Nord is dark only and Nord Snow Storm is light only. A one-sided look
+  ignores `theme` and the system's setting and always renders its one side,
+  and in place of the switch the header shows a fixed pill with that side's
+  moon or sun, not a link, labelled `Dark only` or `Light only`. The Look
+  menu's links still keep `theme`, so choosing a two-sided look again restores
+  the pin. The header's Look menu, beside the switch, lists every look
+  (Ledger, Solarized, Catppuccin Frappé, Catppuccin Macchiato, Catppuccin
+  Mocha, Gruvbox, Tokyo Night, Tokyo Night Storm, Tokyo Night Moon, Dracula,
+  Nord, then Nord Snow Storm) and marks the current one; each entry is a plain
+  link that keeps the page's other query parameters. The default look's entry
+  links without `look`; every other entry carries its own `look` value, the
+  Ledger's too when it is not the default. The switch's links keep `look`. Every
   page carries this header and reads `look`, `theme` and `tz` as the Ledger
   does: `/projects`, `/events`, a Child's drill-in and the `404` and `405`
   pages show the nav, the status file's age (when it can be shown), the Look
