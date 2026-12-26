@@ -314,11 +314,63 @@ fn the_ledger_script_swaps_only_the_parts_the_page_renders() {
         "History",
     ] {
         assert!(has_section(&page, label), "{label} missing: {page}");
-        let part = format!("section[aria-label=\"{label}\"]");
+        let part = format!("[data-part=\"{}\"]", label.to_lowercase().replace(' ', "-"));
         assert!(script.contains(&part), "script lacks {part}: {script}");
     }
     assert!(page.contains("<p aria-label=\"Status age\""), "{page}");
-    assert!(script.contains("p[aria-label=\"Status age\"]"), "{script}");
+    assert!(script.contains("[data-part=\"status-age\"]"), "{script}");
+}
+
+#[test]
+fn the_ledger_script_finds_its_parts_by_hook_not_by_accessible_name() {
+    let page = root_page_of(&status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    ));
+    let root = scratch("ledger-hooks");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/");
+    let script = response
+        .split_once("<script type=\"module\">")
+        .and_then(|(_, rest)| rest.split_once("</script>"))
+        .map_or("", |(script, _)| script);
+    assert!(!script.is_empty(), "{response}");
+    // A Child's abort disclosure is still keyed by its label, read as an attribute, not selected on.
+    assert!(!script.contains("[aria-label"), "{script}");
+    for part in [
+        "status-age",
+        "headline",
+        "slots",
+        "projects",
+        "last-24-hours",
+        "running",
+        "history",
+        "child",
+        "events",
+        "open-child",
+    ] {
+        assert!(
+            script.contains(&format!("[data-part=\"{part}\"]")),
+            "script lacks {part}: {script}"
+        );
+    }
+    for part in [
+        "status-age",
+        "headline",
+        "slots",
+        "projects",
+        "running",
+        "history",
+        "last-24-hours",
+        "look",
+    ] {
+        assert!(
+            page.contains(&format!(" data-part=\"{part}\"")),
+            "page lacks {part}: {page}"
+        );
+    }
 }
 
 #[test]
@@ -659,8 +711,12 @@ fn root_page_for(status: &std::path::Path) -> String {
     page_for(status, "/")
 }
 
+/// The opening tag of the named `<section>`: its label, then its `data-part` hook (the label in kebab-case).
 fn section_open(label: &str) -> String {
-    format!("<section aria-label=\"{label}\">")
+    format!(
+        "<section aria-label=\"{label}\" data-part=\"{}\">",
+        label.to_lowercase().replace(' ', "-")
+    )
 }
 
 fn has_section(page: &str, label: &str) -> bool {
@@ -876,7 +932,7 @@ fn the_nav_marks_the_current_page() {
 fn the_header_age_carries_the_instant_it_is_measured_from() {
     let page = root_page_written("2026-01-02T03:04:05Z");
     assert!(
-        page.contains("<p aria-label=\"Status age\" data-ago=\"1767323045\">Status written "),
+        page.contains("<p aria-label=\"Status age\" data-part=\"status-age\" data-ago=\"1767323045\">Status written "),
         "{page}"
     );
 }
@@ -884,7 +940,10 @@ fn the_header_age_carries_the_instant_it_is_measured_from() {
 #[test]
 fn an_unreadable_status_time_carries_no_instant() {
     let page = root_page_written("not a time");
-    assert!(page.contains("<p aria-label=\"Status age\">"), "{page}");
+    assert!(
+        page.contains("<p aria-label=\"Status age\" data-part=\"status-age\">"),
+        "{page}"
+    );
     assert!(!page.contains("data-ago=\""), "{page}");
 }
 
@@ -1074,7 +1133,9 @@ fn the_slot_strip_carries_the_width_of_its_widest_card_in_ch() {
     );
     let page = root_page_of(&document);
     assert!(
-        page.contains("<section aria-label=\"Slots\"><ul style=\"--slot-width: 24ch\">"),
+        page.contains(
+            "<section aria-label=\"Slots\" data-part=\"slots\"><ul style=\"--slot-width: 24ch\">"
+        ),
         "{}",
         section_html(&page, "Slots")
     );
@@ -5420,7 +5481,7 @@ fn icon_in(element: &str) -> String {
 
 /// The `(href, text, current)` of each entry in the header's Look menu, in order.
 fn look_menu(page: &str) -> Vec<(String, String, bool)> {
-    let open = "<details aria-label=\"Look\">";
+    let open = "<details aria-label=\"Look\" data-part=\"look\">";
     let start = page
         .find(open)
         .unwrap_or_else(|| panic!("no Look menu in {page}"))
@@ -7815,7 +7876,7 @@ fn the_axis_reads_the_window_start_and_every_six_hours_after_it_ending_in_now() 
 
 /// The text inside the first `<section aria-label="Open Child">`, if the page has one.
 fn open_child_section(page: &str) -> Option<&str> {
-    let start = page.find("<section aria-label=\"Open Child\">")?;
+    let start = page.find("<section aria-label=\"Open Child\" data-part=\"open-child\">")?;
     let rest = &page[start..];
     Some(&rest[..rest.find("</section>")?])
 }
@@ -8725,12 +8786,12 @@ fn an_open_key_opens_a_running_child_inside_its_card_in_place_of_its_peek() {
     );
     // The inlined ledger.js follows the log by this selector, so the markup it names must render.
     assert!(
-        page.contains("section[aria-label=\"Open Child\"] pre[data-log]"),
+        page.contains("[data-part=\"open-child\"] pre[data-log]"),
         "{page}"
     );
     // The readable view is kept across a refresh by this one.
     assert!(
-        page.contains("section[aria-label=\"Open Child\"] ol[data-readable]"),
+        page.contains("[data-part=\"open-child\"] ol[data-readable]"),
         "{page}"
     );
     // The script follows the readable list by asking `/log` for the readable form.
@@ -8772,12 +8833,13 @@ fn no_open_child_section_renders_outside_the_running_card() {
     let running = running_with_nested(&page);
     assert_eq!(
         running
-            .matches("<section aria-label=\"Open Child\">")
+            .matches("<section aria-label=\"Open Child\" data-part=\"open-child\">")
             .count(),
         1
     );
     assert_eq!(
-        page.matches("<section aria-label=\"Open Child\">").count(),
+        page.matches("<section aria-label=\"Open Child\" data-part=\"open-child\">")
+            .count(),
         1
     );
     // A key naming no Running card or History row opens nothing.
@@ -8793,7 +8855,7 @@ fn no_open_child_section_renders_outside_the_running_card() {
         "/?open=01945f2c-0000-7000-8000-000000000001",
     );
     assert!(
-        !page.contains("<section aria-label=\"Open Child\">"),
+        !page.contains("<section aria-label=\"Open Child\" data-part=\"open-child\">"),
         "{page}"
     );
     assert!(!page.contains("<ul aria-label=\"Logs\">"), "{page}");
@@ -8890,7 +8952,7 @@ fn opening_a_finished_child_puts_its_logs_in_history_after_its_row_and_before_th
         1,
         "{page}"
     );
-    let open_child = "<section aria-label=\"Open Child\">";
+    let open_child = "<section aria-label=\"Open Child\" data-part=\"open-child\">";
     assert_eq!(page.matches(open_child).count(), 1, "{page}");
     assert_eq!(history.matches(open_child).count(), 1, "{history}");
 }
@@ -9592,11 +9654,12 @@ fn the_drills_in_log_sits_in_the_child_section_the_script_swaps() {
     let page = dashboard.get(&format!("/child/{}", child_id_of(3)));
     let page = body_of(&page);
     let child = page
-        .find("<section aria-label=\"Child\" data-colour=")
+        .find("<section aria-label=\"Child\" data-part=\"child\" data-colour=")
         .unwrap_or_else(|| panic!("no Child section: {page}"));
     let (facts_end, open) = (
         page.find("</dl>").unwrap(),
-        page.find("<section aria-label=\"Open Child\">").unwrap(),
+        page.find("<section aria-label=\"Open Child\" data-part=\"open-child\">")
+            .unwrap(),
     );
     let log = page.find("<pre data-log=").unwrap();
     assert!(
@@ -9607,10 +9670,7 @@ fn the_drills_in_log_sits_in_the_child_section_the_script_swaps() {
     assert!(page[log..].matches("</section>").count() >= 2, "{page}");
     assert!(page.contains("data-since="), "{page}");
     let script = dashboard.get(&format!("/child/{}", child_id_of(3)));
-    assert!(
-        script.contains("'section[aria-label=\"Child\"]'"),
-        "{script}"
-    );
+    assert!(script.contains("'[data-part=\"child\"]'"), "{script}");
 }
 
 /// A State root whose status file, written at `at`, names one Project, and with one event.
@@ -9644,8 +9704,8 @@ fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
         ("/projects", CARD, "'article.project'"),
         (
             "/events",
-            "<section aria-label=\"Events\">",
-            "'section[aria-label=\"Events\"]'",
+            "<section aria-label=\"Events\" data-part=\"events\">",
+            "'[data-part=\"events\"]'",
         ),
     ] {
         let page = root_page_of_root_at(&root, path);
@@ -9681,7 +9741,7 @@ fn the_list_pages_header_age_carries_the_instant_it_is_measured_from() {
     for path in ["/projects", "/events"] {
         let page = root_page_of_root_at(&root, path);
         assert!(
-            page.contains("<p aria-label=\"Status age\" data-ago=\"1767323045\">Status written "),
+            page.contains("<p aria-label=\"Status age\" data-part=\"status-age\" data-ago=\"1767323045\">Status written "),
             "{path}: {page}"
         );
     }

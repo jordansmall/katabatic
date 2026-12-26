@@ -1100,7 +1100,7 @@ fn nav(query: &Query, current: Option<NavEntry>) -> String {
 /// `age` is already escaped text.
 fn age_paragraph(age: &str, written: Option<u64>) -> String {
     let written = written.map_or_else(String::new, |secs| format!(" data-ago=\"{secs}\""));
-    format!("<p aria-label=\"Status age\"{written}>{age}</p>\n")
+    format!("<p aria-label=\"Status age\" data-part=\"status-age\"{written}>{age}</p>\n")
 }
 
 /// The header's note that clock times are UTC; absent when the query carries a usable `tz`.
@@ -1132,7 +1132,7 @@ fn look_menu(path: &str, query: &Query, current: Look) -> String {
         })
         .collect();
     format!(
-        "<details aria-label=\"Look\"><summary>Look: {}</summary>\n<ul>{entries}</ul></details>\n",
+        "<details aria-label=\"Look\" data-part=\"look\"><summary>Look: {}</summary>\n<ul>{entries}</ul></details>\n",
         current.name()
     )
 }
