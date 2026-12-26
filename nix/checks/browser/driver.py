@@ -180,6 +180,29 @@ def without_tz(href):
     return path + "?" + "&".join(rest) if rest else path
 
 
+def record_fades(page):
+    """Records every animation that starts on a keyed card or row, from before the page's own
+    scripts run. A fade lasts 150 ms, too short to poll for; read the record with `fades`."""
+    page.add_init_script(
+        """
+        window.__fades = [];
+        document.addEventListener('animationstart', (e) => {
+            const el = e.target;
+            if (!el.dataset || el.dataset.key === undefined) return;
+            window.__fades.push({
+                key: el.dataset.key,
+                part: el.closest('section[data-part]')?.dataset.part ?? null,
+                name: e.animationName,
+            });
+        }, true);
+        """
+    )
+
+
+def fades(page):
+    return page.evaluate("window.__fades")
+
+
 def test_the_ledger_loads_at_320_pixels_with_reduced_motion(harness):
     root = harness.state_root("smoke")
     url = harness.serve(root)
@@ -1603,6 +1626,183 @@ def test_with_reduced_motion_emulated_opening_and_closing_run_no_transition(harn
     assert page.evaluate("window.shades") == []
 
 
+def test_a_slot_taken_between_refreshes_fades_in_only_that_slots_card(harness):
+    root = harness.state_root("slots-fade")
+    root.write_status(size=3)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_fades(page)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="slots"] li[data-key]')
+    expect(cards).to_have_count(3)
+
+    root.write_status(size=3, busy={1: ("demo", 2)})
+    expect(cards.nth(1)).not_to_contain_text("free", timeout=10_000)
+
+    seen = fades(page)
+    assert seen == [{"key": "1", "part": "slots", "name": "fade-in"}], seen
+
+
+def test_a_child_starting_fades_in_its_new_running_card(harness):
+    root = harness.state_root("running-fade")
+    started = "2026-01-02T0{}:00:00Z"
+    entries = {
+        n: {"slot": n - 1, "project": "demo", "child": n, "started": started.format(n)}
+        for n in (1, 2, 3)
+    }
+    for number in (1, 3):
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
+            state="running", started_at=started.format(number),
+        )
+    root.write_status(
+        size=3, busy={0: ("demo", 1), 2: ("demo", 3)}, children=[entries[1], entries[3]]
+    )
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_fades(page)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="running"] li[data-key]')
+    expect(cards).to_have_count(2)
+
+    root.insert_child(
+        id="demo-2", number=2, project="demo", kind="issue", slot=1, state="running",
+        started_at=started.format(2),
+    )
+    root.write_status(
+        size=3, busy={0: ("demo", 1), 1: ("demo", 2), 2: ("demo", 3)},
+        children=[entries[1], entries[2], entries[3]],
+    )
+    expect(cards).to_have_count(3, timeout=10_000)
+
+    seen = [f for f in fades(page) if f["part"] == "running"]
+    assert seen == [{"key": "demo-2", "part": "running", "name": "fade-in"}], seen
+
+
+def test_a_child_finishing_fades_in_its_new_history_row(harness):
+    root = harness.state_root("history-fade")
+    started = "2026-01-02T0{}:00:00Z"
+    entries = {
+        n: {"slot": n - 1, "project": "demo", "child": n, "started": started.format(n)}
+        for n in (1, 2)
+    }
+    for number in (1, 2):
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
+            state="running", started_at=started.format(number),
+        )
+    # A row of the same day, so History already holds a keyed list the new row joins under the same
+    # day heading; a first row, or a new day, would swap the part whole.
+    root.insert_child(
+        id="demo-9", number=9, project="demo", kind="issue", slot=2, state="ended",
+        started_at="2026-01-02T05:00:00Z", ended_at="2026-01-02T08:00:00Z", outcome="complete",
+    )
+    root.write_status(size=3, busy={0: ("demo", 1), 1: ("demo", 2)}, children=list(entries.values()))
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_fades(page)
+    page.goto(url + "/")
+    history = page.locator('section[data-part="history"] [data-key]')
+    expect(history).to_have_count(1)
+
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.write_status(size=3, busy={1: ("demo", 2)}, children=[entries[2]])
+    expect(history).to_have_count(2, timeout=10_000)
+
+    seen = [f for f in fades(page) if f["part"] in ("running", "history")]
+    assert seen == [{"key": "demo-1", "part": "history", "name": "fade-in"}], seen
+
+
+def test_loading_the_ledger_runs_no_fade(harness):
+    root = harness.state_root("load-no-fade")
+    root.write_status(size=3)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_fades(page)
+
+    # The refresh made on load is held back until the status has changed, so it finds a card to
+    # swap in: a page that only matched what it rendered would not show a load fade.
+    def change_status(route):
+        if route.request.resource_type == "fetch" and not changed:
+            changed.append(True)
+            root.write_status(size=3, busy={1: ("demo", 2)})
+        route.continue_()
+
+    changed = []
+    page.route("**/*tz=*", change_status)
+    # The page is asked for with its `tz`, as the Ledger's own refresh does: without it the server
+    # adds a UTC note outside the parts, the load refresh swaps the whole body, and no keyed diff
+    # (so no fade) could happen there whatever the gate does.
+    page.goto("about:blank")
+    offset = int(page.evaluate("-new Date().getTimezoneOffset()"))
+    page.goto(f"{url}/?tz={offset}")
+    cards = page.locator('section[data-part="slots"] li[data-key]')
+    expect(cards.nth(1)).not_to_contain_text("free", timeout=10_000)
+    assert changed, "the load refresh never ran"
+
+    # Past the next timed refresh too.
+    page.wait_for_timeout(5_500)
+    seen = fades(page)
+    assert seen == [], seen
+
+
+def test_a_running_cards_changing_log_does_not_fade_it(harness):
+    root = harness.state_root("running-peek")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T01:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_fades(page)
+    page.goto(url + "/")
+    peek = page.locator('section[data-part="running"] pre.peek')
+    expect(peek).to_contain_text("first line")
+
+    with log.open("a") as appended:
+        appended.write("second line\n")
+    expect(peek).to_contain_text("second line", timeout=10_000)
+
+    seen = [f for f in fades(page) if f["part"] == "running"]
+    assert seen == [], seen
+
+
+def test_a_page_loaded_hidden_runs_no_fade_when_first_shown(harness):
+    root = harness.state_root("hidden-load-no-fade")
+    root.write_status(size=3)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_fades(page)
+    # Reads as hidden until the test flips the flag, from before the page's own scripts run.
+    page.add_init_script(
+        """
+        window.__hidden = true;
+        Object.defineProperty(document, 'visibilityState', {
+            get: () => (window.__hidden ? 'hidden' : 'visible'),
+        });
+        """
+    )
+    # Asked for with its `tz`, as in test_loading_the_ledger_runs_no_fade: otherwise the first
+    # refresh swaps the whole body and no keyed diff (so no fade) could happen whatever the gate does.
+    page.goto("about:blank")
+    offset = int(page.evaluate("-new Date().getTimezoneOffset()"))
+    page.goto(f"{url}/?tz={offset}")
+    # Changed while the page sat hidden, so the first refresh once shown finds a card to swap in.
+    root.write_status(size=3, busy={1: ("demo", 2)})
+    page.evaluate(
+        "window.__hidden = false; document.dispatchEvent(new Event('visibilitychange'))"
+    )
+    cards = page.locator('section[data-part="slots"] li[data-key]')
+    expect(cards.nth(1)).not_to_contain_text("free", timeout=10_000)
+
+    page.wait_for_timeout(500)
+    seen = fades(page)
+    assert seen == [], seen
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -1652,6 +1852,12 @@ TESTS = [
     test_a_refresh_with_the_child_still_open_runs_no_transition,
     test_loading_the_ledger_with_a_child_open_runs_no_transition,
     test_with_reduced_motion_emulated_opening_and_closing_run_no_transition,
+    test_a_slot_taken_between_refreshes_fades_in_only_that_slots_card,
+    test_a_child_starting_fades_in_its_new_running_card,
+    test_a_running_cards_changing_log_does_not_fade_it,
+    test_a_child_finishing_fades_in_its_new_history_row,
+    test_loading_the_ledger_runs_no_fade,
+    test_a_page_loaded_hidden_runs_no_fade_when_first_shown,
 ]
 
 
