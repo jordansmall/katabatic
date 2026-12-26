@@ -839,7 +839,8 @@ section[aria-label=\"Last 24 hours\"] li[data-no-data] {
   background: repeating-linear-gradient(135deg, var(--soft) 0 3px, var(--bg) 3px 6px); }
 section[aria-label=\"Last 24 hours\"] i { display: block; flex: none;
   background: color-mix(in srgb, var(--project) 70%, var(--surface));
-  box-shadow: inset 0 0 0 1px var(--project-text); }
+  box-shadow: inset 0 0 0 1px var(--project-text);
+  outline: 1px solid var(--text); outline-offset: -1px; }
 /* Rounded by the segments themselves: overflow: hidden on the li would clip the tooltip. */
 section[aria-label=\"Last 24 hours\"] i:first-of-type { border-radius: 0 0 3px 3px; }
 section[aria-label=\"Last 24 hours\"] i:last-of-type { border-radius: 3px 3px 0 0; }
@@ -2068,29 +2069,30 @@ mod tests {
         "--shadow:",
     ];
 
+    const LOOK_VARIANTS: [(&str, &str); 18] = [
+        ("ledger light", ledger_light!()),
+        ("ledger dark", ledger_dark!()),
+        ("solarized light", solarized_light!()),
+        ("solarized dark", solarized_dark!()),
+        ("catppuccin latte", catppuccin_latte!()),
+        ("catppuccin frappe", catppuccin_frappe!()),
+        ("catppuccin macchiato", catppuccin_macchiato!()),
+        ("catppuccin mocha", catppuccin_mocha!()),
+        ("gruvbox light", gruvbox_light!()),
+        ("gruvbox dark", gruvbox_dark!()),
+        ("tokyo night day", tokyo_night_day!()),
+        ("tokyo night night", tokyo_night_night!()),
+        ("tokyo night storm", tokyo_night_storm!()),
+        ("tokyo night moon", tokyo_night_moon!()),
+        ("alucard", alucard!()),
+        ("dracula", dracula!()),
+        ("nord", nord!()),
+        ("nord snow storm", nord_snow_storm!()),
+    ];
+
     #[test]
     fn every_look_defines_every_colour_in_both_variants() {
-        let variants = [
-            ("ledger light", ledger_light!()),
-            ("ledger dark", ledger_dark!()),
-            ("solarized light", solarized_light!()),
-            ("solarized dark", solarized_dark!()),
-            ("catppuccin latte", catppuccin_latte!()),
-            ("catppuccin frappe", catppuccin_frappe!()),
-            ("catppuccin macchiato", catppuccin_macchiato!()),
-            ("catppuccin mocha", catppuccin_mocha!()),
-            ("gruvbox light", gruvbox_light!()),
-            ("gruvbox dark", gruvbox_dark!()),
-            ("tokyo night day", tokyo_night_day!()),
-            ("tokyo night night", tokyo_night_night!()),
-            ("tokyo night storm", tokyo_night_storm!()),
-            ("tokyo night moon", tokyo_night_moon!()),
-            ("alucard", alucard!()),
-            ("dracula", dracula!()),
-            ("nord", nord!()),
-            ("nord snow storm", nord_snow_storm!()),
-        ];
-        for (name, values) in variants {
+        for (name, values) in LOOK_VARIANTS {
             for token in TOKENS {
                 assert_eq!(values.matches(token).count(), 1, "{name} lacks {token}");
             }
@@ -2367,6 +2369,51 @@ mod tests {
             .expect("Slots ul rule");
         for wrapping in ["var(--slot-width)", "grid-auto-rows: 1fr"] {
             assert!(strip.contains(wrapping), "{wrapping} missing: {strip}");
+        }
+    }
+
+    #[test]
+    fn chart_bars_reach_three_to_one_against_their_track_in_every_look() {
+        fn token_in<'a>(declarations: &'a str, name: &str) -> &'a str {
+            let rest = declarations
+                .split(&format!("{name}:"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{name} missing"));
+            rest.split(';').next().unwrap().trim()
+        }
+        fn var_name(declaration: &str) -> &str {
+            declaration
+                .split("var(")
+                .nth(1)
+                .and_then(|rest| rest.split(')').next())
+                .unwrap_or_else(|| panic!("no var() in {declaration}"))
+        }
+        fn luminance(hex: &str) -> f64 {
+            let channel = |at: usize| {
+                let value = u8::from_str_radix(&hex[at..at + 2], 16).expect(hex) as f64 / 255.0;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+        }
+
+        let segment = rule_at("section[aria-label=\"Last 24 hours\"] i {");
+        assert!(
+            segment.contains("outline: 1px solid var(--text)"),
+            "{segment}"
+        );
+        assert!(segment.contains("outline-offset: -1px"), "{segment}");
+        let outline = var_name(token_in(segment, "outline"));
+        let track = rule_at("section[aria-label=\"Last 24 hours\"] li {");
+        let track = var_name(token_in(track, "background"));
+        for (name, values) in LOOK_VARIANTS {
+            let bar = luminance(token_in(values, outline));
+            let ground = luminance(token_in(values, track));
+            let ratio = (bar.max(ground) + 0.05) / (bar.min(ground) + 0.05);
+            assert!(ratio >= 3.0, "{name}: {outline} on {track} is {ratio:.2}:1");
         }
     }
 
