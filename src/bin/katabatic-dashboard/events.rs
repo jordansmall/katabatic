@@ -196,6 +196,9 @@ pub struct History {
     pub older: Option<String>,
     /// Whether the page follows a `before` cursor that was accepted.
     pub paged: bool,
+    /// Whether reading stopped at `MAX_HISTORY_DEPTH` with Children still to read at or above
+    /// the `through` Child.
+    pub capped: bool,
 }
 
 /// A pull request URL, linked only when it is http or https: the value comes from an Events
