@@ -22,6 +22,10 @@ const PARTS = [
   'article.project',
   'section[aria-label="Events"]',
 ];
+const BARS = 'section[aria-label="Last 24 hours"] li';
+// Escape's data-dismissed is client-only and refresh() carries it across a swap, so it is
+// ignored when comparing a part with the server's.
+const plain = (el) => el.outerHTML.replaceAll(' data-dismissed=""', '');
 
 // The body's HTML with each part replaced by a marker, so a part on one side only still
 // differs. Equal skeletons mean only the parts can differ; otherwise the whole body swaps.
@@ -142,6 +146,14 @@ async function refresh(clicked) {
   const sameHref = (a) => a.getAttribute('href') === href;
   // Which of the links sharing this href had focus (Running and History can both link one `?open=`).
   const nth = href === null ? -1 : [...document.querySelectorAll('a[href]')].filter(sameHref).indexOf(active);
+  // A keyboard-focused bar is found again by its bucket start, as the window moves on between
+  // refreshes. One a mouse click focused shows no figures, so it is not refocused.
+  const bar = active && active.closest && active.matches(':focus-visible') ? active.closest(BARS) : null;
+  const barStart = bar ? bar.dataset.start : null;
+  // A bar dismissed while only hovered is not focused, so every dismissed bar is carried over.
+  const hidden = new Set(
+    [...document.querySelectorAll(BARS)].filter((li) => li.hasAttribute('data-dismissed')).map((li) => li.dataset.start),
+  );
   const keep = !clicked && asked === openFor && old && fresh && old.localName === fresh.localName &&
     old.dataset.log === fresh.dataset.log && old.dataset.readable === fresh.dataset.readable;
   if (!keep) openFor = asked;
@@ -167,7 +179,7 @@ async function refresh(clicked) {
   const typed = lengthsTyped();
   for (const [o, f] of pairs) {
     carryOpen(o, f);
-    if (!whole && o.outerHTML === f.outerHTML) continue;
+    if (!whole && plain(o) === plain(f)) continue;
     // Keep the log follow() has grown, not the server's tail.
     if (keep && o.contains(old) && sameChain(old, fresh, o, f)) {
       graft(old, fresh, o);
@@ -193,6 +205,11 @@ async function refresh(clicked) {
     const same = links[nth] || links[0];
     if (same) same.focus({ preventScroll: true });
   }
+  const swapped = [...document.querySelectorAll(BARS)];
+  // Before focusing below, so the focus does not flash the figures.
+  for (const li of swapped) if (hidden.has(li.dataset.start)) li.setAttribute('data-dismissed', '');
+  const sameBar = barStart === null || active.isConnected ? null : swapped.find((li) => li.dataset.start === barStart);
+  if (sameBar) sameBar.focus({ preventScroll: true, focusVisible: true });
   const theme = next.documentElement.getAttribute('data-theme');
   if (theme) document.documentElement.setAttribute('data-theme', theme);
   else document.documentElement.removeAttribute('data-theme');
@@ -202,6 +219,26 @@ async function refresh(clicked) {
   const scheme = next.querySelector('meta[name="color-scheme"]');
   if (scheme) document.querySelector('meta[name="color-scheme"]').content = scheme.content;
 }
+
+// Escape hides the figures of the bar under the pointer or focus, without hiding them from a
+// screen reader (WCAG 1.4.13). They come back once the bar is left, so the next visit shows them.
+// Only keyboard focus (:focus-visible) shows figures, so a mouse-focused bar is not dismissed.
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  for (const li of document.querySelectorAll(BARS)) {
+    if (li.matches(':hover, :focus-visible')) li.setAttribute('data-dismissed', '');
+  }
+});
+const undismiss = (event) => {
+  const li = event.target.closest && event.target.closest(BARS);
+  if (!li || li.contains(event.relatedTarget)) return;
+  // Browsers differ on whether :hover has updated by the time mouseout fires, so do not read it
+  // there; on focusout the pointer has not moved, so it is reliable.
+  const stays = event.type === 'mouseout' ? li.matches(':focus-visible') : li.matches(':hover');
+  if (!stays) li.removeAttribute('data-dismissed');
+};
+document.addEventListener('focusout', undismiss);
+document.addEventListener('mouseout', undismiss);
 
 document.addEventListener('click', (event) => {
   const link = event.target.closest && event.target.closest('a[href]');

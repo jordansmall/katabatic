@@ -851,11 +851,13 @@ section[aria-label=\"Last 24 hours\"] div { display: flex; justify-content: spac
    spans are what a screen reader reads for the chart. */
 section[aria-label=\"Last 24 hours\"] li span { position: absolute; width: 1px; height: 1px;
   overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-section[aria-label=\"Last 24 hours\"] li:hover span,
-section[aria-label=\"Last 24 hours\"] li:focus-visible span { bottom: 100%; left: 50%; z-index: 1;
-  width: auto; height: auto; overflow: visible; clip-path: none; margin-bottom: 0.25rem;
+section[aria-label=\"Last 24 hours\"] li:hover:not([data-dismissed]) span,
+section[aria-label=\"Last 24 hours\"] li:focus-visible:not([data-dismissed]) span {
+  bottom: 100%; left: 50%; z-index: 1; width: auto; height: auto; overflow: visible;
+  clip-path: none; margin-bottom: 0.25rem;
   padding: 0.25rem 0.5rem; transform: translateX(-50%); border: 1px solid var(--hairline);
   border-radius: 4px; background: var(--bg); color: var(--text); font-size: 0.75rem; }
+section[aria-label=\"Last 24 hours\"] li:hover:not([data-dismissed]) span { z-index: 2; }
 section[aria-label=\"Last 24 hours\"] li:focus-visible { outline: 2px solid var(--text);
   outline-offset: 0; }
 /* The ring carries the 3:1 so the fill can stay the Project's own colour. */
@@ -2449,12 +2451,39 @@ mod tests {
         assert!(!base.contains("display: none"), "{base}");
         assert!(base.contains("clip-path: inset(50%)"), "{base}");
         // One rule for both triggers so a keyboard user never sees fewer figures than a pointer.
-        let reveal = rule_at("section[aria-label=\"Last 24 hours\"] li:hover span");
-        assert!(reveal.contains("li:focus-visible span"), "{reveal}");
+        // Escape sets data-dismissed to hide the figures visually (WCAG 1.4.13) while the
+        // clipped base rule keeps them readable.
+        let reveal =
+            rule_at("section[aria-label=\"Last 24 hours\"] li:hover:not([data-dismissed]) span");
+        assert!(
+            reveal.contains("li:focus-visible:not([data-dismissed]) span"),
+            "{reveal}"
+        );
+        // A mouse click focuses the bar too; plain :focus would pin its figures open.
+        assert!(!reveal.contains("li:focus:not("), "{reveal}");
         assert!(reveal.contains("clip-path: none"), "{reveal}");
         // The bars sit 3px apart; a 2px ring with no offset fits that gap instead of covering a neighbour.
         let ring = rule_at("section[aria-label=\"Last 24 hours\"] li:focus-visible {");
         assert!(ring.contains("outline: 2px solid"), "{ring}");
         assert!(ring.contains("outline-offset: 0;"), "{ring}");
+        // Both reveals use z-index 1, so a hovered bar needs a higher layer than a focused neighbour.
+        let hovered =
+            rule_at("section[aria-label=\"Last 24 hours\"] li:hover:not([data-dismissed]) span {");
+        assert!(hovered.contains("z-index: 2;"), "{hovered}");
+    }
+
+    #[test]
+    fn the_script_dismisses_figures_by_the_attribute_the_stylesheet_excludes() {
+        assert!(STYLE.contains("li:hover:not([data-dismissed]) span"));
+        assert!(LEDGER_SCRIPT.contains("'Escape'"), "no Escape handler");
+        assert!(
+            LEDGER_SCRIPT.contains("setAttribute('data-dismissed'"),
+            "the script never sets data-dismissed"
+        );
+        // A scripted focus only shows the bar's ring where the browser treats it as :focus-visible.
+        assert!(
+            LEDGER_SCRIPT.contains("sameBar.focus({ preventScroll: true, focusVisible: true })"),
+            "refresh does not ask for a visible focus ring"
+        );
     }
 }
