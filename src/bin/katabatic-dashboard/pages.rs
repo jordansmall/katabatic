@@ -845,8 +845,7 @@ section[data-part=\"last-24-hours\"] li[data-no-data] {
   background: repeating-linear-gradient(135deg, var(--soft) 0 3px, var(--bg) 3px 6px); }
 section[data-part=\"last-24-hours\"] i { display: block; flex: none;
   background: color-mix(in srgb, var(--project) 70%, var(--surface));
-  box-shadow: inset 0 0 0 1px var(--project-text);
-  outline: 1px solid var(--text); outline-offset: -1px; }
+  box-shadow: inset 0 0 0 1px var(--project-text); }
 /* Rounded by the segments themselves: overflow: hidden on the li would clip the tooltip. */
 section[data-part=\"last-24-hours\"] i:first-of-type { border-radius: 0 0 3px 3px; }
 section[data-part=\"last-24-hours\"] i:last-of-type { border-radius: 3px 3px 0 0; }
@@ -2396,6 +2395,12 @@ mod tests {
     }
 
     #[test]
+    fn chart_segments_carry_no_outline() {
+        let segment = rule_at("section[data-part=\"last-24-hours\"] i {");
+        assert!(!segment.contains("outline"), "{segment}");
+    }
+
+    #[test]
     fn chart_bars_reach_three_to_one_against_their_track_in_every_look() {
         fn token_in<'a>(declarations: &'a str, name: &str) -> &'a str {
             let rest = declarations
@@ -2424,19 +2429,22 @@ mod tests {
         }
 
         let segment = rule_at("section[data-part=\"last-24-hours\"] i {");
-        assert!(
-            segment.contains("outline: 1px solid var(--text)"),
-            "{segment}"
-        );
-        assert!(segment.contains("outline-offset: -1px"), "{segment}");
-        let outline = var_name(token_in(segment, "outline"));
+        let ring = var_name(token_in(segment, "box-shadow"));
         let track = rule_at("section[data-part=\"last-24-hours\"] li {");
         let track = var_name(token_in(track, "background"));
         for (name, values) in LOOK_VARIANTS {
-            let bar = luminance(token_in(values, outline));
             let ground = luminance(token_in(values, track));
-            let ratio = (bar.max(ground) + 0.05) / (bar.min(ground) + 0.05);
-            assert!(ratio >= 3.0, "{name}: {outline} on {track} is {ratio:.2}:1");
+            // Count the shades from the Look itself, so a ninth colour is checked too.
+            let shades: Vec<String> = (0..)
+                .map(|n| format!("{ring}-{n}"))
+                .take_while(|shade| values.contains(&format!("{shade}:")))
+                .collect();
+            assert!(!shades.is_empty(), "{name}: no {ring}-N shades");
+            for shade in shades {
+                let bar = luminance(token_in(values, &shade));
+                let ratio = (bar.max(ground) + 0.05) / (bar.min(ground) + 0.05);
+                assert!(ratio >= 3.0, "{name}: {shade} on {track} is {ratio:.2}:1");
+            }
         }
     }
 
