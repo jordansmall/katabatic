@@ -9102,17 +9102,22 @@ fn the_history_names_what_became_of_a_pull_request_by_its_settle_reason() {
 /// and the verdict in `why`.
 fn history_verdict(at: u64, project: &str, child: u32, why: &str) -> (u64, Event) {
     let (at, mut event) = history_ended(at, project, child, 100 + child, "complete");
+    settle_as_verdict(&mut event, why);
+    (at, event)
+}
+
+/// Settles a `child-ended` event on a `verdict` reason, with `why` as the verdict text.
+fn settle_as_verdict(event: &mut Event, why: &str) {
     let Event::ChildEnded {
         settle_reason,
         why: why_field,
         ..
-    } = &mut event
+    } = event
     else {
         unreachable!("not a ChildEnded event")
     };
     *settle_reason = Some("verdict".into());
     *why_field = Some(why.into());
-    (at, event)
 }
 
 /// The outcome span of the History row of issue `100 + child`.
@@ -9281,6 +9286,75 @@ fn an_unknown_verdict_word_shows_as_written_in_a_neutral_tone() {
     let muted = at("[data-outcome][data-settle=\"muted\"] { color: var(--muted); }");
     let neutral = at("[data-outcome][data-settle=\"neutral\"] { color: inherit; }");
     assert!(row_tone < muted && row_tone < neutral);
+}
+
+#[test]
+fn a_research_child_that_failed_shows_as_failed_in_the_history() {
+    let mut events = vec![
+        history_started(ago(900), "demo", 1, "research"),
+        history_ended(ago(800), "demo", 1, 101, "failed"),
+        history_started(ago(900), "demo", 2, "research"),
+        history_ended(ago(790), "demo", 2, 102, "failed"),
+    ];
+    // A `verdict` settle reason does not make a failed Child a verdict.
+    settle_as_verdict(&mut events[3].1, "verdict recommend");
+    let page = root_page_of_root(&root_with_events(&events));
+    let history = section_html(&page, "History");
+    for child in [1, 2] {
+        assert_eq!(
+            history_outcome_span(history, child),
+            "<span data-outcome>failed</span>"
+        );
+    }
+    assert_eq!(history.matches("data-tone=\"failure\"").count(), 2);
+    assert_eq!(history.matches("data-tone=\"success\"").count(), 0);
+}
+
+#[test]
+fn failures_only_leaves_out_every_verdict_but_keeps_a_failed_child() {
+    let mut events = Vec::new();
+    for (child, word) in [
+        (1, "recommend"),
+        (2, "reject"),
+        (3, "unclear"),
+        (4, "defer"),
+    ] {
+        events.push(history_started(ago(900), "demo", child, "research"));
+        events.push(history_verdict(
+            ago(800 - u64::from(child)),
+            "demo",
+            child,
+            &format!("verdict {word}"),
+        ));
+    }
+    events.push(history_started(ago(900), "demo", 5, "research"));
+    events.push(history_ended(ago(700), "demo", 5, 105, "failed"));
+    let root = root_with_events(&events);
+    let rows = pill_texts(&root_page_of_root_at(&root, "/?failed=1"), "History");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("#105"), "{rows:?}");
+    let all = root_page_of_root(&root);
+    assert_eq!(pill_texts(&all, "History").len(), 5);
+}
+
+#[test]
+fn a_research_childs_page_names_its_verdict_as_its_outcome() {
+    let mut ended = child_ended_event("demo", 7, "/logs/child-7.log", Some("complete"), &[]);
+    settle_as_verdict(&mut ended, "verdict reject");
+    let events = [
+        (
+            "2026-01-02T03:04:05Z",
+            child_started("demo", 1, 7, "research"),
+        ),
+        ("2026-01-02T03:04:11Z", ended),
+    ];
+    let response = seeded_page(&events, &format!("/child/{}", child_id_of(7)));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let body = body_of(&response);
+    assert!(
+        body.contains("<dt>Outcome</dt><dd data-outcome data-tone=\"success\">reject</dd>"),
+        "{body}"
+    );
 }
 
 #[test]
