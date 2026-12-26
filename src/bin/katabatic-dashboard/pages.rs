@@ -1170,7 +1170,7 @@ fn render_projects(
 /// A card time as `<time>`: the clock time at the offset, naming the day once it is more than a
 /// day away, past or ahead, with the full local time on hover. Echoed from the status file, so a value that is
 /// not a timestamp is escaped rather than trusted.
-fn time_text(at: &str, offset: Option<Offset>, now: SystemTime) -> String {
+pub(crate) fn time_text(at: &str, offset: Option<Offset>, now: SystemTime) -> String {
     let Some(time) = parse_rfc3339(at) else {
         return escape(at);
     };
@@ -1254,6 +1254,12 @@ fn facts(project: &Project, offset: Option<Offset>, now: SystemTime) -> Vec<Stri
         .iter()
         .map(|cause| held_cause(cause, offset, now))
         .collect();
+    if let Some(pause) = &project.pause {
+        facts.push(format!(
+            "Paused until {}",
+            time_text(&pause.ends, offset, now)
+        ));
+    }
     if let Some(backing) = &project.backing_off {
         let next = backing.next_trial.as_deref().map_or_else(
             || "a Trial Child is running".to_string(),

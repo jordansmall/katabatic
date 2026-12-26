@@ -142,6 +142,9 @@ pub struct Project {
     pub last_sweep: Option<LastSweep>,
     #[serde(default)]
     pub backing_off: Option<BackingOff>,
+    /// `None` unless the Project is Paused.
+    #[serde(default)]
+    pub pause: Option<Pause>,
     #[serde(default)]
     pub running: u64,
     #[serde(default)]
@@ -207,6 +210,13 @@ pub struct BackingOff {
     pub failures: u64,
     #[serde(default)]
     pub next_trial: Option<String>,
+}
+
+/// Only when the pause ends is shown; `made` and `origin` are left unread.
+#[derive(Deserialize)]
+pub struct Pause {
+    #[serde(default)]
+    pub ends: String,
 }
 
 #[derive(Deserialize)]
