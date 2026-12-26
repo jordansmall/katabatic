@@ -309,11 +309,15 @@ async function refresh(link) {
   // Restore the scroll only once the log is back on the page: setting it forces layout,
   // which a detached element would skip.
   if (log?.detached && old.isConnected) [old.scrollTop, old.scrollLeft] = [top, left];
-  // The swap drops keyboard focus; put it back on the same link. After a click that is the one
-  // in the same part: Slots and the nav's own `/` share an href with the Running card and Close.
-  // Only if it is gone does focus go to the log view just opened, or the card of the Child
-  // just closed.
-  if (href !== null && !active.isConnected) {
+  // The swap drops keyboard focus. A Slot click always hands it to the log view and scrolls that
+  // into view, since the Slot card sits far above the Running card it opens, even when that Child
+  // was already open. Otherwise focus goes back to the same link (after a click, the one in the
+  // same part: Slots and the nav's own `/` share an href with the Running card and Close), and
+  // only if it is gone to the log view just opened or the card of the Child just closed.
+  const slotted = click && to && part === 'slots'
+    ? document.querySelector(shown) || document.querySelector('[data-part="open-child"] a[href]')
+    : null;
+  if (href !== null && !active.isConnected && !slotted) {
     // A Child with no log file has no log view, only its tabs and Close.
     const opened = click && to && to !== was
       ? document.querySelector(shown) || document.querySelector('[data-part="open-child"] a[href]')
@@ -328,6 +332,12 @@ async function refresh(link) {
     // A mouse click shut the Look menu, and focus() on an entry in a shut menu does nothing.
     const reachable = target && (target.closest('details:not([open])')?.querySelector('summary') || target);
     if (reachable) reachable.focus({ preventScroll: true });
+  }
+  if (slotted) {
+    slotted.focus({ preventScroll: true });
+    // focus() is told not to scroll, so this is the only motion and honours reduced motion.
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    slotted.scrollIntoView({ block: 'start', behavior: reduced ? 'instant' : 'smooth' });
   }
   if (disclosed && !disclosure.isConnected) {
     keyed(document).find(([, key]) => key === disclosed)?.[0].querySelector('summary').focus({ preventScroll: true });

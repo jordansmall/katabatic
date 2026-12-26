@@ -817,7 +817,7 @@ def test_focus_returns_to_the_card_when_an_open_child_is_closed_by_keyboard(harn
     expect(card).to_be_focused()
 
 
-def test_focus_stays_on_a_slot_card_activated_by_keyboard(harness):
+def test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard(harness):
     root = harness.state_root("slot-card")
     log = root.write_log("demo-1.log", "first line\n")
     root.insert_child(
@@ -832,17 +832,89 @@ def test_focus_stays_on_a_slot_card_activated_by_keyboard(harness):
 
     slot = page.locator('[data-part="slots"] a[href*="open=demo-1"]')
     expect(slot).to_be_visible()
-    href = slot.get_attribute("href")
     slot.focus()
     page.keyboard.press("Enter")
     shown = page.locator('[data-part="open-child"] pre[data-log]')
     expect(shown).to_contain_text("first line")
 
-    focused = page.evaluate(
-        "[document.activeElement.getAttribute('href'),"
-        " !!document.activeElement.closest('[data-part=\"slots\"]')]"
-    )
-    assert focused == [href, True], focused
+    expect(shown).to_be_focused()
+
+
+def slot_click_fixture(harness, name, reduced_motion, logless=()):
+    """Six running Children in a short viewport, so the open one's log view starts below the fold;
+    returns the page and the last Child's Slot card. Children in `logless` get no log file."""
+    root = harness.state_root(name)
+    started = "2026-01-02T03:00:00Z"
+    children = []
+    for n in range(1, 7):
+        log = None if n in logless else root.write_log(f"demo-{n}.log", f"line of child {n}\n")
+        root.insert_child(
+            id=f"demo-{n}", number=n, project="demo", kind="issue", slot=n - 1, state="running",
+            started_at=started, **({} if log is None else {"child_log": str(log)}),
+        )
+        children.append({"slot": n - 1, "project": "demo", "child": n, "started": started})
+    root.write_status(size=6, busy={n - 1: ("demo", n) for n in range(1, 7)}, children=children)
+    url = harness.serve(root)
+    page = harness.page(width=320, reduced_motion=reduced_motion)
+    page.set_viewport_size({"width": 320, "height": 300})
+    page.goto(url + "/")
+    expect(page.get_by_text("Times are in UTC.")).to_have_count(0, timeout=10_000)
+    return page, page.locator('[data-part="slots"] a[href*="open=demo-6"]')
+
+
+# Records, every frame, the scroll position and where the open log view sits.
+RECORD_FRAMES = """
+window.__frames = [];
+const record = () => {
+  const log = document.querySelector('[data-part="open-child"] pre[data-log]');
+  window.__frames.push([scrollY, log ? log.getBoundingClientRect().top : null]);
+  requestAnimationFrame(record);
+};
+record();
+"""
+
+
+def test_clicking_a_slot_card_scrolls_the_open_log_view_into_the_viewport_and_focuses_it(harness):
+    page, slot = slot_click_fixture(harness, "slot-scroll", reduced_motion=False)
+    expect(slot).to_be_visible()
+    slot.scroll_into_view_if_needed()  # Playwright's own scroll, so `start` is read after it
+    start = page.evaluate("scrollY")
+    page.evaluate(RECORD_FRAMES)
+    slot.click()
+    shown = page.locator('[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("line of child 6")
+    expect(shown).to_be_focused()
+    expect(shown).to_be_in_viewport()
+    page.wait_for_timeout(500)
+
+    frames = page.evaluate("window.__frames")
+    arrived = [f for f in frames if f[1] is not None]
+    assert arrived[0][1] >= 300, f"the log view began in view: {arrived[0]}"
+    final = frames[-1][0]
+    assert final > start, frames
+    assert any(start < y < final for y, _ in frames), f"the scroll was a single jump: {frames}"
+
+
+def test_with_reduced_motion_emulated_the_slot_card_scroll_is_instant(harness):
+    page, slot = slot_click_fixture(harness, "slot-scroll-instant", reduced_motion=True)
+    expect(slot).to_be_visible()
+    slot.scroll_into_view_if_needed()  # Playwright's own scroll, so `start` is read after it
+    start = page.evaluate("scrollY")
+    page.evaluate(RECORD_FRAMES)
+    slot.click()
+    shown = page.locator('[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("line of child 6")
+    expect(shown).to_be_focused()
+    expect(shown).to_be_in_viewport()
+    page.wait_for_timeout(500)
+
+    frames = page.evaluate("window.__frames")
+    arrived = [f for f in frames if f[1] is not None]
+    # The swap and the scroll land in one frame, so the log view is never painted out of view.
+    assert arrived[0][1] < 300, f"the log view was painted below the fold: {arrived[0]}"
+    final = frames[-1][0]
+    assert final > start, frames
+    assert all(y == final for y, _ in arrived), f"the scroll glided: {arrived}"
 
 
 def test_focus_stays_on_an_event_rows_disclosure_through_a_refresh(harness):
@@ -971,6 +1043,18 @@ def test_focus_moves_into_the_open_child_when_it_has_no_log_view(harness):
 
     inside = page.evaluate("document.activeElement.closest('[data-part=open-child]') !== null")
     assert inside, page.evaluate("document.activeElement.outerHTML")
+
+
+def test_clicking_a_slot_card_of_a_child_with_no_log_view_focuses_the_open_child(harness):
+    page, slot = slot_click_fixture(harness, "slot-scroll-no-log", reduced_motion=True, logless={6})
+    expect(slot).to_be_visible()
+    slot.click()
+    expect(page.locator('[data-part="open-child"]')).to_be_visible()
+    expect(page.locator('[data-part="open-child"] pre[data-log]')).to_have_count(0)
+
+    inside = page.evaluate("document.activeElement.closest('[data-part=open-child]') !== null")
+    assert inside, page.evaluate("document.activeElement.outerHTML")
+    expect(page.locator(":focus")).to_be_in_viewport()
 
 
 def test_focus_goes_to_the_look_summary_when_a_mouse_click_shuts_the_menu(harness):
@@ -1337,8 +1421,11 @@ TESTS = [
     test_focus_stays_on_a_look_entry_activated_by_keyboard,
     test_focus_moves_to_the_log_view_when_a_running_card_is_opened_by_keyboard,
     test_focus_returns_to_the_card_when_an_open_child_is_closed_by_keyboard,
-    test_focus_stays_on_a_slot_card_activated_by_keyboard,
+    test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard,
+    test_clicking_a_slot_card_scrolls_the_open_log_view_into_the_viewport_and_focuses_it,
+    test_with_reduced_motion_emulated_the_slot_card_scroll_is_instant,
     test_focus_moves_into_the_open_child_when_it_has_no_log_view,
+    test_clicking_a_slot_card_of_a_child_with_no_log_view_focuses_the_open_child,
     test_focus_goes_to_the_look_summary_when_a_mouse_click_shuts_the_menu,
     test_focus_stays_on_an_event_rows_disclosure_through_a_refresh,
     test_focus_stays_on_the_look_menu_through_the_first_refresh,
