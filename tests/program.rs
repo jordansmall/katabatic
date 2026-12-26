@@ -2245,6 +2245,85 @@ fn an_abort_posted_to_the_dashboard_makes_the_named_child_stop_as_the_command_do
 }
 
 #[test]
+fn a_pause_posted_to_the_dashboard_holds_the_project_as_the_command_does_with_origin_dashboard() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let held = |until: &str| {
+        json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": format!("@ROOT@/{until}"),
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })
+    };
+    let run = Build {
+        pool: 2,
+        work_demand: 6,
+        dispatch_runs: Some(json!([held("release"), held("release"), held("never")])),
+        second_project: Some("other"),
+        second_work_demand: 6,
+        // Demo fills the Pool before the other Project has any Demand.
+        second_probe_gated: true,
+        second_dispatch: Some(held("other-release")),
+        host_idle_ceiling: Some(PROBE_BASE_INTERVAL_SECS),
+        ..Build::default()
+    }
+    .start("pause-dashboard");
+    let mut description: Value =
+        serde_json::from_slice(&fs::read(run.root.join("description.json")).unwrap()).unwrap();
+    description["host"]["dashboard"]["actions"]["enable"] = json!(true);
+    let description_path = run.root.join("dashboard-description.json");
+    fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
+    let dashboard = DashboardProcess::start(&run.state_root, &description_path);
+    let starts = |log: Vec<String>| {
+        log.iter()
+            .filter(|l| l.starts_with("start dispatch"))
+            .count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while starts(run.log()) < 2 {
+        assert!(Instant::now() < deadline, "{:?}", run.log());
+        thread::sleep(Duration::from_millis(20));
+    }
+    let page = dashboard.request(&format!(
+        "GET /projects HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        dashboard.serving
+    ));
+    let token = page
+        .split_once("name=\"token\" value=\"")
+        .unwrap_or_else(|| panic!("no token field in {page}"))
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    let body = format!("project=demo&length=2h&token={token}");
+
+    let response = dashboard.request(&format!(
+        "POST /pause HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {1}\r\nConnection: close\r\n\r\n{body}",
+        dashboard.serving,
+        body.len()
+    ));
+
+    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
+    let paused = run.wait_for_event("paused");
+    assert_eq!(paused[0]["project"], "demo", "{paused:?}");
+    assert_eq!(
+        paused[0]["origin"],
+        json!({ "via": "dashboard" }),
+        "{paused:?}"
+    );
+    assert!(katabatic::pauses::path(&run.state_root, "demo").exists());
+    // The freed Slots go to the other Project, not back to the paused one.
+    fs::write(run.root.join("other-gate"), "").unwrap();
+    run.release();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while starts(run.log_of("other-log")) < 1 {
+        assert!(Instant::now() < deadline, "{:?}", run.log_of("other-log"));
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(starts(run.log()), 2, "{:?}", run.log());
+}
+
+#[test]
 fn abort_for_a_child_that_has_ended_is_refused_and_exits_non_zero() {
     let (run, child_id) = start_two_children("abort-ended");
     assert_eq!(abort(&run.state_root, &child_id).status.code(), Some(0));
