@@ -156,7 +156,9 @@ fn range(start: i64, offset: Option<Offset>) -> String {
 /// The Last 24 hours section when the read model is unavailable: the explanation in place of the
 /// bars.
 pub fn unavailable(explanation: &str) -> String {
-    format!("<section aria-label=\"Last 24 hours\">\n{explanation}\n</section>")
+    format!(
+        "<section aria-label=\"Last 24 hours\" data-part=\"last-24-hours\">\n{explanation}\n</section>"
+    )
 }
 
 /// The Ledger's Last 24 hours section.
@@ -176,7 +178,7 @@ pub fn render(usage: &Usage, offset: Option<Offset>) -> String {
         .map(|bucket| bar(usage, bucket, offset))
         .collect();
     format!(
-        "<section aria-label=\"Last 24 hours\"><p>{summary}</p>\n<ol>\n{bars}</ol>\n<div>{}</div></section>",
+        "<section aria-label=\"Last 24 hours\" data-part=\"last-24-hours\"><p>{summary}</p>\n<ol>\n{bars}</ol>\n<div>{}</div></section>",
         axis(usage.buckets[0].start, offset)
     )
 }

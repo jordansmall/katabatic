@@ -306,7 +306,7 @@ pub fn render_child(
         false,
     );
     format!(
-        "<h1>Child {} of {}, started {}</h1>\n<section aria-label=\"Child\" data-colour=\"{slot}\">\n\
+        "<h1>Child {} of {}, started {}</h1>\n<section aria-label=\"Child\" data-part=\"child\" data-colour=\"{slot}\">\n\
          <dl>\n<dt>Project</dt><dd><span data-colour=\"{slot}\"></span>{}</dd>\n\
          <dt>Kind</dt><dd>{}</dd>\n<dt>Issue</dt><dd>{}</dd>\n<dt>Slot</dt><dd>{}</dd>\n\
          <dt>Outcome</dt>{outcome}\n<dt>Note</dt><dd>{}</dd>\n<dt>Why</dt><dd>{}</dd>\n\
@@ -1090,7 +1090,7 @@ pub fn render(
         }));
     }
     let mut out = filters(&filter, query, &projects);
-    out.push_str("<section aria-label=\"Events\">\n");
+    out.push_str("<section aria-label=\"Events\" data-part=\"events\">\n");
     let mut group = Group::Start;
     for ((_, row), (wanted, heading)) in rows.into_iter().zip(placed) {
         if group != wanted {

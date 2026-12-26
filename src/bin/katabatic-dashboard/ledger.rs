@@ -35,9 +35,9 @@ pub fn render(
     let asked = asked_abort(query, model, offset);
     let asked_project = asked_project(query, model, offset);
     format!(
-        "<section aria-label=\"Headline\"><p>{}</p></section>\n\
-         <section aria-label=\"Slots\"><ul style=\"--slot-width: {}ch\">\n{}</ul></section>\n\
-         <section aria-label=\"Projects\"><ul>\n{}</ul></section>\n\
+        "<section aria-label=\"Headline\" data-part=\"headline\"><p>{}</p></section>\n\
+         <section aria-label=\"Slots\" data-part=\"slots\"><ul style=\"--slot-width: {}ch\">\n{}</ul></section>\n\
+         <section aria-label=\"Projects\" data-part=\"projects\"><ul>\n{}</ul></section>\n\
          {}\n{}",
         headline(status),
         slot_width(status),
@@ -102,11 +102,13 @@ fn running(
         .map_or("", |asked| asked.line.as_str());
     if cards.is_empty() {
         return format!(
-            "<section aria-label=\"Running\">{unplaced}<p>Nothing is running.</p></section>"
+            "<section aria-label=\"Running\" data-part=\"running\">{unplaced}<p>Nothing is running.</p></section>"
         );
     }
     let explanation = unavailable.unwrap_or_default();
-    format!("<section aria-label=\"Running\">{unplaced}<ul>\n{cards}</ul>{explanation}</section>")
+    format!(
+        "<section aria-label=\"Running\" data-part=\"running\">{unplaced}<ul>\n{cards}</ul>{explanation}</section>"
+    )
 }
 
 /// The read model's Child of each busy Slot, by Slot: for a live status Child, the running row
@@ -887,7 +889,7 @@ pub(crate) fn open_logs(
         String::new()
     };
     format!(
-        "<section aria-label=\"Open Child\">\n<div class=\"tabs\">\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{toggle}{close}</div>\n{body}</section>\n"
+        "<section aria-label=\"Open Child\" data-part=\"open-child\">\n<div class=\"tabs\">\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{toggle}{close}</div>\n{body}</section>\n"
     )
 }
 

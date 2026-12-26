@@ -1,7 +1,7 @@
 // The server renders everything; this only re-fetches the page and swaps in the parts that
 // changed, follows the open Child's log, and ticks the elapsed times between refreshes.
-const LOG = 'section[aria-label="Open Child"] pre[data-log]';
-const READABLE = 'section[aria-label="Open Child"] ol[data-readable]';
+const LOG = '[data-part="open-child"] pre[data-log]';
+const READABLE = '[data-part="open-child"] ol[data-readable]';
 let latest = 0;
 let inflight = null;
 let openFor = location.search; // the query the page on screen was rendered for; a changed one is a new view
@@ -11,18 +11,18 @@ let openFor = location.search; // the query the page on screen was rendered for;
 // marks every match, so unequal counts differ and swap the whole body, and parts are otherwise
 // paired by position.
 const PARTS = [
-  'p[aria-label="Status age"]',
-  'section[aria-label="Headline"]',
-  'section[aria-label="Slots"]',
-  'section[aria-label="Projects"]',
-  'section[aria-label="Last 24 hours"]',
-  'section[aria-label="Running"]',
-  'section[aria-label="History"]',
-  'section[aria-label="Child"]',
+  '[data-part="status-age"]',
+  '[data-part="headline"]',
+  '[data-part="slots"]',
+  '[data-part="projects"]',
+  '[data-part="last-24-hours"]',
+  '[data-part="running"]',
+  '[data-part="history"]',
+  '[data-part="child"]',
   'article.project',
-  'section[aria-label="Events"]',
+  '[data-part="events"]',
 ];
-const BARS = 'section[aria-label="Last 24 hours"] li';
+const BARS = 'section[data-part="last-24-hours"] li';
 // Escape's data-dismissed is client-only and refresh() carries it across a swap, so it is
 // ignored when comparing a part with the server's.
 const plain = (el) => el.outerHTML.replaceAll(' data-dismissed=""', '');
@@ -39,13 +39,15 @@ function skeleton(doc) {
 }
 
 // Open the disclosures under `fresh` that the reader has open under `old`. The Look menu is
-// matched by its label: its parent's text holds the ticking status age. Rows carry no ids, so
-// the others are matched by their parent's text (stable while the row is unchanged) and their
-// place among the ones sharing that text.
+// matched by its `data-part` hook: its parent's text holds the ticking status age. A Child's
+// abort form is matched by its label. Rows carry no ids, so the others are matched by their
+// parent's text (stable while the row is unchanged) and their place among the ones sharing it.
 function carryOpen(old, fresh) {
   const keyed = (root) => {
     const seen = new Map();
     return [...root.querySelectorAll('details')].map((d) => {
+      const part = d.dataset.part;
+      if (part !== undefined) return [d, 'part\0' + part];
       const label = d.getAttribute('aria-label');
       if (label !== null) return [d, 'label\0' + label];
       const text = d.parentElement.textContent;
