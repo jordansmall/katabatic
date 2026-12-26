@@ -11076,17 +11076,9 @@ fn project_actions_projects() -> serde_json::Value {
     ])
 }
 
-/// The forms a Project's place on the Ledger and its card on the Projects page hold, as the
-/// actions they post to, in page order.
-fn project_form_actions(dashboard: &Dashboard, name: &str) -> (Vec<String>, Vec<String>) {
-    let forms = |html: &str| -> Vec<String> {
-        html.split("<form method=\"post\" action=\"")
-            .skip(1)
-            .map(|form| form.split('"').next().unwrap().to_string())
-            .collect()
-    };
-    let ledger = body_of(&dashboard.get("/")).to_string();
-    let place = section_html(&ledger, "Projects")
+/// A Project's `<li>` in the Ledger's Projects section.
+fn place_on_ledger(ledger: &str, name: &str) -> String {
+    section_html(ledger, "Projects")
         .split("<li>")
         .skip(1)
         .find(|item| item.contains(&format!(">{name}</a>")))
@@ -11094,9 +11086,12 @@ fn project_form_actions(dashboard: &Dashboard, name: &str) -> (Vec<String>, Vec<
         .split("</li>")
         .next()
         .unwrap()
-        .to_string();
-    let projects = body_of(&dashboard.get("/projects")).to_string();
-    let card = projects
+        .to_string()
+}
+
+/// A Project's card on the Projects page.
+fn card_on_projects(projects: &str, name: &str) -> String {
+    projects
         .split(CARD)
         .skip(1)
         .find(|card| {
@@ -11107,8 +11102,319 @@ fn project_form_actions(dashboard: &Dashboard, name: &str) -> (Vec<String>, Vec<
         .split("</article>")
         .next()
         .unwrap()
-        .to_string();
+        .to_string()
+}
+
+/// The forms a Project's place on the Ledger and its card on the Projects page hold, as the
+/// actions they post to, in page order.
+fn project_form_actions(dashboard: &Dashboard, name: &str) -> (Vec<String>, Vec<String>) {
+    let forms = |html: &str| -> Vec<String> {
+        html.split("<form method=\"post\" action=\"")
+            .skip(1)
+            .map(|form| form.split('"').next().unwrap().to_string())
+            .collect()
+    };
+    let place = place_on_ledger(body_of(&dashboard.get("/")), name);
+    let card = card_on_projects(body_of(&dashboard.get("/projects")), name);
     (forms(&place), forms(&card))
+}
+
+/// A Project's place on the Ledger and its card on the Projects page at the query
+/// `?request=<id>&<action>=<project>`, with `events` seeded.
+fn project_after_a_request(
+    label: &str,
+    action: &str,
+    project: &str,
+    events: &[(&str, Event)],
+) -> (String, String) {
+    let root = scratch(label);
+    // An empty Events database is only made by a first event, so there is always one.
+    seed_events(
+        &root,
+        &[(
+            "2026-01-02T03:04:05Z",
+            child_started("idle-one", 0, 7, "work"),
+        )],
+    );
+    let dashboard = dashboard_with_projects_at(&root, label, project_actions_projects(), true);
+    seed_events(&root, events);
+    let query = format!("?request={ASKED_REQUEST}&{action}={project}");
+    let ledger = dashboard.get(&format!("/{query}"));
+    let projects = dashboard.get(&format!("/projects{query}"));
+    assert!(ledger.starts_with("HTTP/1.1 200"), "{ledger}");
+    assert!(projects.starts_with("HTTP/1.1 200"), "{projects}");
+    (
+        place_on_ledger(body_of(&ledger), project),
+        card_on_projects(body_of(&projects), project),
+    )
+}
+
+fn answered_project_request(
+    accepted: bool,
+    kind: katabatic::requests::Kind,
+    target: &str,
+) -> Event {
+    if accepted {
+        Event::RequestAccepted {
+            request: ASKED_REQUEST.into(),
+            kind,
+            target: target.into(),
+            origin: katabatic::requests::Origin::Dashboard,
+        }
+    } else {
+        Event::RequestRefused {
+            request: ASKED_REQUEST.into(),
+            kind: Some(kind),
+            target: Some(target.into()),
+            origin: Some(katabatic::requests::Origin::Dashboard),
+            reason: katabatic::requests::Refusal::Paused,
+        }
+    }
+}
+
+#[test]
+fn a_projects_place_shows_a_check_now_request_as_waiting_then_accepted_or_refused() {
+    use katabatic::requests::Kind;
+    let waiting = project_after_a_request("check-now-waiting", "check-now", "failing", &[]);
+    assert!(
+        waiting.0.contains("Check asked: waiting for Katabatic"),
+        "{}",
+        waiting.0
+    );
+    let accepted = project_after_a_request(
+        "check-now-accepted",
+        "check-now",
+        "failing",
+        &[(
+            "2026-01-02T03:06:07Z",
+            answered_project_request(true, Kind::CheckNow, "failing"),
+        )],
+    );
+    assert!(
+        accepted.0.contains("Check accepted at 03:06"),
+        "{}",
+        accepted.0
+    );
+    assert!(
+        !accepted.0.contains("waiting for Katabatic"),
+        "{}",
+        accepted.0
+    );
+    let refused = project_after_a_request(
+        "check-now-refused",
+        "check-now",
+        "failing",
+        &[(
+            "2026-01-02T03:06:07Z",
+            answered_project_request(false, Kind::CheckNow, "failing"),
+        )],
+    );
+    assert!(
+        refused.0.contains("Check refused: Project is Paused"),
+        "{}",
+        refused.0
+    );
+    assert!(
+        !refused.0.contains("waiting for Katabatic"),
+        "{}",
+        refused.0
+    );
+}
+
+#[test]
+fn a_projects_card_shows_a_try_again_request_as_waiting_then_accepted_or_refused() {
+    use katabatic::requests::Kind;
+    let waiting = project_after_a_request("try-again-waiting", "try-again", "failing", &[]);
+    assert!(
+        waiting.1.contains("Try again asked: waiting for Katabatic"),
+        "{}",
+        waiting.1
+    );
+    let accepted = project_after_a_request(
+        "try-again-accepted",
+        "try-again",
+        "failing",
+        &[(
+            "2026-01-02T03:06:07Z",
+            answered_project_request(true, Kind::TryAgain, "failing"),
+        )],
+    );
+    assert!(
+        accepted.1.contains("Try again accepted at 03:06"),
+        "{}",
+        accepted.1
+    );
+    assert!(
+        !accepted.1.contains("waiting for Katabatic"),
+        "{}",
+        accepted.1
+    );
+    let refused = project_after_a_request(
+        "try-again-refused",
+        "try-again",
+        "failing",
+        &[(
+            "2026-01-02T03:06:07Z",
+            answered_project_request(false, Kind::TryAgain, "failing"),
+        )],
+    );
+    assert!(
+        refused.1.contains("Try again refused: Project is Paused"),
+        "{}",
+        refused.1
+    );
+    // The same card answers a check-now the same way.
+    let check = project_after_a_request(
+        "check-now-card",
+        "check-now",
+        "failing",
+        &[(
+            "2026-01-02T03:06:07Z",
+            answered_project_request(true, Kind::CheckNow, "failing"),
+        )],
+    );
+    assert!(check.1.contains("Check accepted at 03:06"), "{}", check.1);
+}
+
+#[test]
+fn a_project_request_shows_only_on_the_named_project_and_only_for_its_own_kind() {
+    use katabatic::requests::Kind;
+    let (place, card) =
+        project_after_a_request("project-request-named", "check-now", "failing", &[]);
+    assert!(place.contains("waiting for Katabatic") && card.contains("waiting for Katabatic"));
+    // Another Project, whose name the query does not carry, shows nothing.
+    let root = scratch("project-request-other");
+    seed_events(
+        &root,
+        &[(
+            "2026-01-02T03:04:05Z",
+            child_started("idle-one", 0, 7, "work"),
+        )],
+    );
+    let dashboard = dashboard_with_projects_at(
+        &root,
+        "project-request-other",
+        project_actions_projects(),
+        true,
+    );
+    let query = format!("?request={ASKED_REQUEST}&check-now=failing");
+    let ledger = dashboard.get(&format!("/{query}"));
+    let projects = dashboard.get(&format!("/projects{query}"));
+    for name in ["idle-one", "napping"] {
+        let place = place_on_ledger(body_of(&ledger), name);
+        let card = card_on_projects(body_of(&projects), name);
+        assert!(!place.contains("Check asked"), "{name}: {place}");
+        assert!(!card.contains("Check asked"), "{name}: {card}");
+    }
+    // An answer to another kind of Request, or of another Project, shows nothing.
+    for answer in [
+        answered_project_request(true, Kind::TryAgain, "failing"),
+        answered_project_request(true, Kind::CheckNow, "idle-one"),
+    ] {
+        let (place, card) = project_after_a_request(
+            "project-request-mismatch",
+            "check-now",
+            "failing",
+            &[("2026-01-02T03:06:07Z", answer)],
+        );
+        for html in [place, card] {
+            for words in ["Check asked", "Check accepted", "Check refused"] {
+                assert!(!html.contains(words), "{html}");
+            }
+            assert!(!html.contains("waiting for Katabatic"), "{html}");
+        }
+    }
+}
+
+#[test]
+fn a_project_post_from_the_projects_page_brings_the_operator_back_to_that_page() {
+    for (path, _) in PROJECT_REQUESTS {
+        let label = format!("project-post-back-to-projects{}", path.replace('/', "-"));
+        let root = scratch(&label);
+        let _lock = katabatic::lock::acquire(&root).unwrap();
+        let dashboard = dashboard_with_projects_at(&root, &label, project_actions_projects(), true);
+        let token = page_token(&dashboard);
+        let response = post_to(
+            &dashboard,
+            path,
+            &same_origin(&dashboard),
+            &format!("{}&page=projects", project_body(&token)),
+        );
+        assert!(response.starts_with("HTTP/1.1 303"), "{path}: {response}");
+        let id = header_of(&response, "X-Katabatic-Request").unwrap();
+        assert_eq!(
+            header_of(&response, "Location"),
+            Some(format!("/projects?request={id}&{}=failing", &path[1..]).as_str()),
+            "{response}"
+        );
+    }
+}
+
+#[test]
+fn a_pause_or_resume_post_from_the_projects_page_brings_the_operator_back_to_that_page() {
+    let (_root, dashboard) = dashboard_with_an_applied_build("pause-post-back-to-projects", true);
+    let token = page_token(&dashboard);
+    for path in ["/pause", "/resume"] {
+        let response = post_to(
+            &dashboard,
+            path,
+            &same_origin(&dashboard),
+            &format!("{}&page=projects", pause_body(&token, "")),
+        );
+        assert!(response.starts_with("HTTP/1.1 303"), "{path}: {response}");
+        assert_eq!(
+            header_of(&response, "Location"),
+            Some("/projects"),
+            "{path}: {response}"
+        );
+    }
+}
+
+#[test]
+fn a_project_post_names_only_the_ledger_or_the_projects_page_to_go_back_to() {
+    let (_root, dashboard) = dashboard_with_an_applied_build("pause-post-page-field", true);
+    let token = page_token(&dashboard);
+    for page in [
+        "",
+        "ledger",
+        "events",
+        "//evil.example",
+        "/projects",
+        "projects%2F..%2F",
+    ] {
+        let response = post_to(
+            &dashboard,
+            "/pause",
+            &same_origin(&dashboard),
+            &format!("{}&page={page}", pause_body(&token, "")),
+        );
+        assert!(response.starts_with("HTTP/1.1 303"), "{page}: {response}");
+        assert_eq!(
+            header_of(&response, "Location"),
+            Some("/"),
+            "{page}: {response}"
+        );
+    }
+}
+
+#[test]
+fn only_the_projects_pages_forms_name_the_page_they_post_from() {
+    let dashboard = dashboard_with_projects(
+        "project-forms-name-their-page",
+        project_actions_projects(),
+        true,
+    );
+    let forms = |html: &str| html.matches("<form method=\"post\"").count();
+    let field = "<input type=\"hidden\" name=\"page\" value=\"projects\">";
+    let ledger = body_of(&dashboard.get("/")).to_string();
+    let projects = body_of(&dashboard.get("/projects")).to_string();
+    assert!(!ledger.contains("name=\"page\""), "{ledger}");
+    assert_eq!(
+        projects.matches(field).count(),
+        forms(&projects),
+        "{projects}"
+    );
+    assert!(forms(&projects) > 0);
 }
 
 #[test]

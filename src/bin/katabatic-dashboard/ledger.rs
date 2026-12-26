@@ -33,6 +33,7 @@ pub fn render(
 ) -> String {
     let (by_slot, unavailable) = children_by_slot(status, model);
     let asked = asked_abort(query, model, offset);
+    let asked_project = asked_project(query, model, offset);
     format!(
         "<section aria-label=\"Headline\"><p>{}</p></section>\n\
          <section aria-label=\"Slots\"><ul style=\"--slot-width: {}ch\">\n{}</ul></section>\n\
@@ -51,7 +52,7 @@ pub fn render(
             .iter()
             .map(|project| format!(
                 "<li>{}</li>\n",
-                project_line(project, query, now, offset, offered)
+                project_line(project, query, now, offset, offered, asked_project.as_ref())
             ))
             .collect::<String>(),
         usage,
@@ -196,34 +197,93 @@ fn asked_abort<'a>(
     offset: Option<Offset>,
 ) -> Option<AbortAsked<'a>> {
     let (request, child) = query.asked_abort()?;
-    let words = match model.ok()?.request_answer(request).ok()? {
-        None => "Abort asked: waiting for Katabatic".to_string(),
+    let words = answer_in_words(
+        model,
+        offset,
+        request,
+        ("abort", child),
+        ("Abort asked", "Aborting since", "Abort refused"),
+    )?;
+    Some(AbortAsked {
+        child,
+        line: note(&words),
+    })
+}
+
+/// A Project's Request the query names, as its place and card show it.
+pub(crate) struct ProjectAsked<'a> {
+    project: &'a str,
+    line: String,
+}
+
+impl ProjectAsked<'_> {
+    /// The answer's line when `project` is the one the Request named, else nothing.
+    pub(crate) fn line_for<'a>(asked: Option<&'a Self>, project: &str) -> &'a str {
+        asked
+            .filter(|asked| asked.project == project)
+            .map_or("", |asked| asked.line.as_str())
+    }
+}
+
+/// The state of the check-now or try-again Request the query names, read as `asked_abort` does.
+pub(crate) fn asked_project<'a>(
+    query: &Query<'a>,
+    model: Result<&ReadModel, &Unavailable>,
+    offset: Option<Offset>,
+) -> Option<ProjectAsked<'a>> {
+    let (request, action, project) = query.asked_project()?;
+    let words = if action == "check-now" {
+        ("Check asked", "Check accepted at", "Check refused")
+    } else {
+        (
+            "Try again asked",
+            "Try again accepted at",
+            "Try again refused",
+        )
+    };
+    let words = answer_in_words(model, offset, request, (action, project), words)?;
+    Some(ProjectAsked {
+        project,
+        line: note(&words),
+    })
+}
+
+fn note(words: &str) -> String {
+    format!("<p class=\"note\">{}</p>\n", escape(words))
+}
+
+/// What Katabatic has answered Request `request`, which must be of `kind` and name `target`:
+/// `asked` while nothing has, then `accepted` and the time, or `refused` and the reason.
+fn answer_in_words(
+    model: Result<&ReadModel, &Unavailable>,
+    offset: Option<Offset>,
+    request: &str,
+    (kind_asked, target_asked): (&str, &str),
+    (asked, accepted, refused): (&str, &str, &str),
+) -> Option<String> {
+    Some(match model.ok()?.request_answer(request).ok()? {
+        None => format!("{asked}: waiting for Katabatic"),
         Some((at, line)) => {
             let fields: events::Fields = serde_json::from_str(&line).unwrap_or_default();
             let text = |name| fields.get(name).and_then(|value| value.as_str());
             // A refusal of an unreadable Request names neither, so only a named mismatch hides it.
-            if text("kind").is_some_and(|kind| kind != "abort")
-                || text("target").is_some_and(|target| target != child)
+            if text("kind").is_some_and(|kind| kind != kind_asked)
+                || text("target").is_some_and(|target| target != target_asked)
             {
                 return None;
             }
-            if fields.get("event").and_then(|kind| kind.as_str()) == Some("request-accepted") {
+            if text("event") == Some("request-accepted") {
                 // Only the exact `…Z` form parses, so its HH:MM sits at a fixed place.
                 let time = if parse_rfc3339(&at).is_some() {
                     local(&at, offset)[11..16].to_string()
                 } else {
                     at
                 };
-                format!("Aborting since {time}")
+                format!("{accepted} {time}")
             } else {
-                let reason = fields.get("reason").and_then(|reason| reason.as_str());
-                format!("Abort refused: {}", events::refusal_in_words(reason))
+                format!("{refused}: {}", events::refusal_in_words(text("reason")))
             }
         }
-    };
-    Some(AbortAsked {
-        child,
-        line: format!("<p class=\"note\">{}</p>\n", escape(&words)),
     })
 }
 
@@ -422,6 +482,7 @@ fn project_line(
     now: SystemTime,
     offset: Option<Offset>,
     offered: Option<&Offered>,
+    asked: Option<&ProjectAsked>,
 ) -> String {
     let (word, tone) = state_word(project);
     let name = escape(&project.name);
@@ -439,9 +500,12 @@ fn project_line(
         }
         _ => String::new(),
     };
-    let actions = offered.map_or_else(String::new, |offered| project_actions(offered, project));
+    let actions = offered.map_or_else(String::new, |offered| {
+        project_actions(offered, project, Page::Ledger)
+    });
+    let asked = ProjectAsked::line_for(asked, &project.name);
     format!(
-        "<span data-colour=\"{}\"></span> {} <span data-tone=\"{}\">{}</span>{until}{actions}",
+        "<span data-colour=\"{}\"></span> {} <span data-tone=\"{}\">{}</span>{until}{actions}{asked}",
         palette_slot(&project.name),
         name,
         tone.name(),
@@ -449,11 +513,23 @@ fn project_line(
     )
 }
 
+/// The page a Project form is on, so its POST can send the operator back to it.
+#[derive(Clone, Copy)]
+pub(crate) enum Page {
+    Ledger,
+    Projects,
+}
+
 /// The forms that act on `project`: each posts the page's token and the Project's name. A refresh
 /// replaces them with the page, so none may carry state the next render would not.
-pub(crate) fn project_actions(offered: &Offered, project: &Project) -> String {
+pub(crate) fn project_actions(offered: &Offered, project: &Project, page: Page) -> String {
     let name = escape(&project.name);
     let token = escape(offered.token);
+    // The Ledger is where a POST returns to unless the form names the Projects page.
+    let page = match page {
+        Page::Ledger => "",
+        Page::Projects => "<input type=\"hidden\" name=\"page\" value=\"projects\">",
+    };
     // Check and Try again hand work to a running Katabatic; Pause and Resume only write the
     // pause file, which the commands do with Katabatic down.
     let (disabled, why) = match &offered.unavailable {
@@ -468,6 +544,7 @@ pub(crate) fn project_actions(offered: &Offered, project: &Project) -> String {
             "<form method=\"post\" action=\"/{action}\">\
              <input type=\"hidden\" name=\"project\" value=\"{name}\">\
              <input type=\"hidden\" name=\"token\" value=\"{token}\">\
+             {page}\
              {extra}<button type=\"submit\"{disabled}>{label}</button>{why}</form>"
         )
     };

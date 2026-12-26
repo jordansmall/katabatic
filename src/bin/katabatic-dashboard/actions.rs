@@ -78,7 +78,8 @@ pub fn request(
         (
             "Location",
             format!(
-                "/?request={}&{shown}={}",
+                "{}?request={}&{shown}={}",
+                back_to(&form),
                 encode(&request.id),
                 encode(target)
             ),
@@ -136,13 +137,22 @@ pub fn pause_or_resume(
     match done {
         Ok(()) => {
             let mut response = Response::text(303, "Done.\n".into());
-            response.headers = vec![("Location", "/".to_string())];
+            response.headers = vec![("Location", back_to(&form).to_string())];
             response
         }
         Err(
             refused @ (pauses::Refused::CannotWrite { .. } | pauses::Refused::CannotRemove { .. }),
         ) => Response::text(500, refused.to_string()),
         Err(refused) => Response::text(400, refused.to_string()),
+    }
+}
+
+/// Where a POST sends the operator back to: the Projects page when its form says so, else the
+/// Ledger. Only these two are ever named, whatever the form carries, so no POST redirects off-site.
+fn back_to(form: &Form) -> &'static str {
+    match form.get("page") {
+        Some("projects") => "/projects",
+        _ => "/",
     }
 }
 
