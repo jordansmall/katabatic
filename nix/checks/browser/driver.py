@@ -1,0 +1,188 @@
+"""Drives the Dashboard in headless Chromium over fixture State roots.
+
+Each test is a function taking a Harness; failures print and exit non-zero.
+Run with KATABATIC_DASHBOARD naming the katabatic-dashboard program.
+"""
+
+import json
+import os
+import select
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+SERVE_TIMEOUT_SECONDS = 30
+
+# The schema of src/events_database.rs as of migration 2, without migration 3's indexes. The read
+# model opens the file read-only and needs only the two views, not the current user_version.
+# Keep in step with MIGRATIONS and VIEWS there.
+EVENTS_SCHEMA = """
+CREATE TABLE events (
+    id TEXT NOT NULL PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, project TEXT,
+    slot INTEGER, child_id TEXT, child INTEGER, event TEXT NOT NULL
+);
+CREATE TABLE children (
+    id TEXT NOT NULL PRIMARY KEY, number INTEGER, project TEXT, kind TEXT, slot INTEGER,
+    model_account TEXT, pin TEXT, spindrift_version TEXT, configuration_revision TEXT,
+    state TEXT NOT NULL, not_started_why TEXT, not_started_error TEXT, started_at TEXT,
+    claimed_at TEXT, ended_at TEXT, issue TEXT, record_id TEXT, exit TEXT, code INTEGER,
+    signal INTEGER, reason TEXT, time_limit_seconds INTEGER, stopped_on_request INTEGER,
+    outcome TEXT, note TEXT, why TEXT, recover TEXT, pr_url TEXT, pr_merged_at TEXT,
+    child_log TEXT, pass_logs TEXT NOT NULL DEFAULT '[]', limit_waits INTEGER NOT NULL DEFAULT 0,
+    adopted INTEGER NOT NULL DEFAULT 0, ended_by TEXT
+);
+CREATE VIEW events_v1 AS
+    SELECT id, at, kind, project, slot, child_id, child, event FROM events;
+CREATE VIEW children_v1 AS
+    SELECT id, number, project, kind, slot, model_account, pin, spindrift_version,
+           configuration_revision, state, not_started_why, not_started_error,
+           started_at, claimed_at, ended_at,
+           CAST(strftime('%s', ended_at) AS INTEGER)
+               - CAST(strftime('%s', started_at) AS INTEGER) AS seconds,
+           issue, record_id, exit, code, signal, reason, time_limit_seconds,
+           stopped_on_request, outcome, note, why, recover, pr_url, pr_merged_at,
+           child_log, pass_logs, limit_waits, adopted, ended_by
+    FROM children;
+PRAGMA user_version = 2;
+"""
+
+
+class StateRoot:
+    """A fixture State root, rewritten between refreshes to take and free Slots."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.write_status(size=2)
+        self.events = sqlite3.connect(self.path / "katabatic.db", isolation_level=None)
+        self.events.executescript(EVENTS_SCHEMA)
+
+    def write_status(self, size, busy=(), children=()):
+        """`busy` maps a Slot number to (project, child number); `children` are status.json
+        Child entries, e.g. {"slot": 0, "project": "demo", "child": 1, "started": "..."}."""
+        slots = [
+            {"slot": n, "state": "busy", "project": busy[n][0], "child": busy[n][1]}
+            if n in busy
+            else {"slot": n, "state": "free", "project": None, "child": None}
+            for n in range(size)
+        ]
+        document = {
+            "schema": 1,
+            "at": "2026-01-02T03:04:05Z",
+            "katabatic": {},
+            "pool": {"size": size, "slots": slots},
+            "children": list(children),
+            "leftovers": [],
+            "projects": [],
+        }
+        # Renamed into place so a refresh never reads half a file.
+        temporary = self.path / "status.json.tmp"
+        temporary.write_text(json.dumps(document))
+        temporary.rename(self.path / "status.json")
+
+    def insert_child(self, **columns):
+        """A row of the Events database's children table; `id` and `state` are required."""
+        names = ", ".join(columns)
+        marks = ", ".join("?" for _ in columns)
+        self.events.execute(
+            f"INSERT INTO children ({names}) VALUES ({marks})", tuple(columns.values())
+        )
+
+    def end_child(self, id, **columns):
+        """Finishes the children row `id`, setting `columns` such as ended_at and outcome."""
+        assignments = ", ".join(f"{name} = ?" for name in columns)
+        self.events.execute(
+            f"UPDATE children SET {assignments} WHERE id = ?", (*columns.values(), id)
+        )
+
+
+class Harness:
+    def __init__(self, browser, program, scratch):
+        self.browser = browser
+        self.program = program
+        self.scratch = Path(scratch)
+        self.processes = []
+
+    def state_root(self, name):
+        path = self.scratch / name
+        path.mkdir()
+        return StateRoot(path)
+
+    def serve(self, state_root):
+        """Starts the Dashboard over `state_root`; returns its base URL."""
+        process = subprocess.Popen(
+            [self.program, "--state-root", state_root.path, "--listen", "127.0.0.1:0"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.processes.append(process)
+        # A bounded wait, so a Dashboard that never serves fails the test rather than hanging it.
+        ready, _, _ = select.select([process.stdout], [], [], SERVE_TIMEOUT_SECONDS)
+        if not ready:
+            raise RuntimeError(
+                f"no serving line from the Dashboard within {SERVE_TIMEOUT_SECONDS} seconds"
+            )
+        line = process.stdout.readline().strip()
+        prefix = "katabatic-dashboard: serving "
+        if not line.startswith(prefix):
+            raise RuntimeError(f"no serving line from the Dashboard, got {line!r}")
+        return "http://" + line[len(prefix):]
+
+    def page(self, width, reduced_motion=True):
+        """A page in a fresh context. It stays visible, as the Ledger pauses refreshes while hidden."""
+        context = self.browser.new_context(
+            viewport={"width": width, "height": 700},
+            reduced_motion="reduce" if reduced_motion else "no-preference",
+        )
+        return context.new_page()
+
+    def close(self):
+        for process in self.processes:
+            process.terminate()
+            process.wait()
+
+
+def test_the_ledger_loads_at_320_pixels_with_reduced_motion(harness):
+    root = harness.state_root("smoke")
+    url = harness.serve(root)
+    page = harness.page(width=320)
+    page.goto(url + "/")
+    headline = page.locator('section[aria-label="Headline"] p').inner_text()
+    assert headline == "All two Slots are free.", headline
+    slots = page.locator('section[aria-label="Slots"] li').count()
+    assert slots == 2, f"{slots} Slots shown"
+    assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
+    assert page.evaluate("innerWidth") == 320
+
+
+TESTS = [test_the_ledger_loads_at_320_pixels_with_reduced_motion]
+
+
+def main():
+    program = os.environ["KATABATIC_DASHBOARD"]
+    failed = 0
+    with sync_playwright() as playwright, tempfile.TemporaryDirectory() as scratch:
+        # The nixpkgs browsers hold the full Chromium, not the separate headless shell Playwright picks by default.
+        browser = playwright.chromium.launch(channel="chromium")
+        for number, test in enumerate(TESTS):
+            harness = Harness(browser, program, Path(scratch) / str(number))
+            harness.scratch.mkdir()
+            try:
+                test(harness)
+                print(f"ok: {test.__name__}")
+            except Exception:
+                failed += 1
+                print(f"FAILED: {test.__name__}", file=sys.stderr)
+                traceback.print_exc()
+            finally:
+                harness.close()
+        browser.close()
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
