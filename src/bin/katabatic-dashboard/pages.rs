@@ -1053,6 +1053,14 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   color: var(--muted); font: var(--log-font);
   white-space: pre-wrap; word-break: break-word;
   -webkit-mask-image: linear-gradient(#0000, #000 55%); mask-image: linear-gradient(#0000, #000 55%); }
+/* Only here: the page script removes a leaving card at once when it has no running
+   animations, so reduced motion must leave none to wait for. */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes fade-in { from { opacity: 0; } }
+  @keyframes fade-out { to { opacity: 0; } }
+  [data-key][data-fade=\"in\"] { animation: fade-in 0.15s ease-out; }
+  [data-key][data-fade=\"out\"] { animation: fade-out 0.15s ease-in forwards; }
+}
 "
 );
 
@@ -1623,6 +1631,62 @@ mod tests {
     fn rule_at(selector: &str) -> &'static str {
         let start = STYLE.find(selector).unwrap_or_else(|| panic!("{selector}"));
         STYLE[start..].split('}').next().unwrap()
+    }
+
+    #[test]
+    fn fades_animate_only_under_no_preference_motion() {
+        let motion = "@media (prefers-reduced-motion: no-preference)";
+        // The rules open at `at`, outermost first.
+        let open_at = |at: usize| {
+            let mut open = Vec::new();
+            let mut start = 0;
+            for (i, c) in STYLE[..at].char_indices() {
+                match c {
+                    '{' => {
+                        open.push(STYLE[start..i].trim());
+                        start = i + 1;
+                    }
+                    '}' => {
+                        open.pop();
+                        start = i + 1;
+                    }
+                    ';' => start = i + 1,
+                    _ => {}
+                }
+            }
+            open
+        };
+        let mut found = Vec::new();
+        for (at, _) in STYLE
+            .match_indices("animation:")
+            .chain(STYLE.match_indices("animation-"))
+        {
+            let open = open_at(at);
+            assert!(
+                open.iter().any(|rule| rule.ends_with(motion)),
+                "animation outside {motion}: {}",
+                STYLE[at..].split(';').next().unwrap()
+            );
+            found.push(open.last().copied().unwrap());
+        }
+        // A fade could be a transition as well: one on opacity (or `all`) needs the same guard.
+        for (at, _) in STYLE.match_indices("transition") {
+            let declaration = STYLE[at..].split([';', '}']).next().unwrap();
+            let fades = declaration
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .any(|word| word == "opacity" || word == "all");
+            assert!(
+                !fades || open_at(at).iter().any(|rule| rule.ends_with(motion)),
+                "transition outside {motion}: {declaration}"
+            );
+        }
+        for fade in ["in", "out"] {
+            let selector = format!("[data-key][data-fade=\"{fade}\"]");
+            assert!(
+                found.contains(&selector.as_str()),
+                "no animation on {selector}"
+            );
+        }
     }
 
     type Rgb = [f64; 3];
