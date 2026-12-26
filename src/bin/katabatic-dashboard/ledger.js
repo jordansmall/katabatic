@@ -3,6 +3,7 @@
 const LOG = '[data-part="open-child"] pre[data-log]';
 const READABLE = '[data-part="open-child"] ol[data-readable]';
 let latest = 0;
+let applied = 0; // the last refresh to begin swapping: a deferred swap lands only if it is still that one
 let inflight = null;
 let openFor = location.search; // the query the page on screen was rendered for; a changed one is a new view
 // Off until the first refresh to land has swapped: a page that has just loaded, or was loaded
@@ -28,7 +29,8 @@ const PARTS = [
 const BARS = 'section[data-part="last-24-hours"] li';
 // Escape's data-dismissed and a fade's data-fade are client-only (refresh() carries the first
 // across a swap), so they are ignored when comparing a part with the server's: a refresh landing
-// mid-fade must not see the card as changed.
+// mid-fade must not see the card as changed. A leaving card's data-fade="out" is kept on purpose:
+// a part holding one differs from the server's, so reconcile and swapPart get to drop it.
 const plain = (el) => el.outerHTML.replaceAll(' data-dismissed=""', '').replaceAll(' data-fade="in"', '');
 
 // The raw `open=` segment of a query, or undefined: the server never percent-decodes, so
@@ -218,16 +220,65 @@ function fadeIn(node) {
 
 // Fade `node`, a card a refresh drops, out, and remove it once the fade ends or is cancelled. It
 // stays in its place meanwhile, so the cards below close up only when it goes. With nothing
-// animating (reduced motion) it is removed at once.
-function fadeOut(node) {
+// animating (reduced motion) it is removed at once. `then` runs after the removal, synchronously
+// when nothing animates.
+function fadeOut(node, then) {
   node.setAttribute('data-fade', 'out');
   const running = node.getAnimations().filter((a) => a.animationName === 'fade-out');
-  const done = () => node.remove();
+  const done = () => {
+    node.remove();
+    refocus();
+    then?.();
+  };
   if (running.length === 0) done();
   else Promise.all(running.map((a) => a.finished)).then(done, done);
 }
 
 const leaving = (node) => node.dataset.fade === 'out';
+
+// The link keyboard focus goes back to once a swap or a leaving card's removal has dropped it.
+// Those can land after refresh() returns, so the target outlives it until it is found or the
+// next refresh starts.
+let refocusTo = null; // { href, nth } or null
+// Parts are swapped in turn, so one landing mid-loop would see focus on a card a later part is
+// still to fade out and call it safe. refresh() refocuses once the loop is done.
+let swapping = false;
+
+// The first refresh adds `tz` to every link, so the one that had focus is matched without it.
+const bare = (h) => {
+  const [path, query = ''] = h.split('?');
+  const rest = query.split('&').filter((s) => s && !s.startsWith('tz='));
+  return rest.length ? path + '?' + rest.join('&') : path;
+};
+
+// A card fading out is as good as gone: its links neither count nor take focus.
+const settled = (href) =>
+  [...document.querySelectorAll('a[href]')]
+    .filter((a) => bare(a.getAttribute('href')) === bare(href) && !a.closest('[data-fade="out"]'));
+
+// Note the focused link. `nth` says which of the links sharing its href had focus (Running and
+// History can both link one `?open=`).
+function hold() {
+  const active = document.activeElement;
+  const href = active && active.getAttribute && active.getAttribute('href');
+  if (href) refocusTo = { href, nth: settled(href).indexOf(active) };
+}
+
+// Put focus back on the held link if a swap or removal dropped it. With no such link yet the
+// target stays pending.
+function refocus() {
+  if (!refocusTo || swapping) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && active.isConnected && !active.closest('[data-fade="out"]')) {
+    refocusTo = null;
+    return;
+  }
+  const links = settled(refocusTo.href);
+  const same = links[refocusTo.nth] || links[0];
+  if (!same) return;
+  refocusTo = null;
+  same.focus({ preventScroll: true });
+}
 
 // Nested lists are picked up too: this holds only while no keyed card itself holds a keyed list.
 const keyedLists = (root) => [...root.querySelectorAll('ul, ol')].filter((l) => l.querySelector(':scope > [data-key]'));
@@ -314,6 +365,32 @@ function reconcile(o, f, log) {
   return true;
 }
 
+// Swap part `f` in for `o` when reconcile could not diff it, as when the last Running card goes
+// ("Nothing is running." has no list) or History gets its first row. The keyed children that come
+// or go still fade: the old ones fade out first, and the swap waits for them. Only new keys fade in
+// (a changed card that stays does not, unlike a changed Slot card in reconcile). A part holding the
+// kept log swaps at once, as the log's move must stay synchronous.
+function swapPart(o, f, log, id) {
+  if (!fading) return swap(o, f, log);
+  const keyed = (root) =>
+    keyedLists(root).flatMap((l) => [...l.children].filter((c) => c.dataset.key !== undefined && !leaving(c)));
+  const [was, will] = [keyed(o), keyed(f)];
+  const [wasKeys, willKeys] = [new Set(was.map((c) => c.dataset.key)), new Set(will.map((c) => c.dataset.key))];
+  const gone = was.filter((c) => !willKeys.has(c.dataset.key));
+  const arrived = will.filter((c) => !wasKeys.has(c.dataset.key));
+  const land = () => {
+    if (id !== applied || !o.isConnected) return; // a newer refresh that swapped deals with the part itself
+    carryOpen(o, f); // a `<details>` the reader opened during the fade
+    if (o.contains(document.activeElement)) hold();
+    swap(o, f, log);
+    for (const node of arrived) if (node.isConnected) fadeIn(node);
+    refocus();
+  };
+  if (gone.length === 0 || (log && o.contains(log.old))) return land();
+  let waiting = gone.length;
+  for (const node of gone) fadeOut(node, () => --waiting === 0 && land());
+}
+
 // The click whose refresh has not reached its swap. A tick that aborts that refresh takes the
 // click over, or its focus targets would never be tried.
 let pending;
@@ -349,6 +426,7 @@ async function refresh(link) {
     if (id !== latest) return;
   }
   pending = undefined;
+  applied = id;
   const shown = LOG + ', ' + READABLE;
   const old = document.querySelector(shown);
   const fresh = next.querySelector(shown);
@@ -357,20 +435,13 @@ async function refresh(link) {
   const click = here === clicked || here === document.body || here === null ? clicked : undefined;
   const active = click || here;
   const href = active ? active.getAttribute('href') : null;
-  // The first refresh adds `tz` to every link, so the one that had focus is matched without it.
-  const bare = (h) => {
-    const [path, query = ''] = h.split('?');
-    const rest = query.split('&').filter((s) => s && !s.startsWith('tz='));
-    return rest.length ? path + '?' + rest.join('&') : path;
-  };
-  // A card fading out is as good as gone: its links neither count nor take focus.
-  const sameHref = (a) => bare(a.getAttribute('href')) === bare(href) && !a.closest('[data-fade="out"]');
   // Which of the links sharing this href had focus (Running and History can both link one `?open=`).
-  const nth = href === null ? -1 : [...document.querySelectorAll('a[href]')].filter(sameHref).indexOf(active);
+  const nth = href === null ? -1 : settled(href).indexOf(active);
   const partOf = (a) => a.closest('[data-part]')?.dataset.part;
   const part = active ? partOf(active) : undefined;
-  const nthInPart = !click || href === null ? -1
-    : [...document.querySelectorAll('a[href]')].filter((a) => sameHref(a) && partOf(a) === part).indexOf(active);
+  const nthInPart = !click || href === null ? -1 : settled(href).filter((a) => partOf(a) === part).indexOf(active);
+  refocusTo = null;
+  if (!click) hold();
   // A keyboard-focused bar is found again by its bucket start, as the window moves on between
   // refreshes. One a mouse click focused shows no figures, so it is not refocused.
   const bar = active && active.closest && active.matches(':focus-visible') ? active.closest(BARS) : null;
@@ -407,10 +478,16 @@ async function refresh(link) {
   const disclosed = disclosure && keyed(document).find(([d]) => d === disclosure)?.[1];
   const typed = lengthsTyped();
   settle();
-  for (const [o, f] of pairs) {
-    carryOpen(o, f);
-    if (!whole && plain(o) === plain(f)) continue;
-    if (whole || !reconcile(o, f, log)) swap(o, f, log);
+  swapping = true;
+  try {
+    for (const [o, f] of pairs) {
+      carryOpen(o, f);
+      if (!whole && plain(o) === plain(f)) continue;
+      if (whole) swap(o, f, log);
+      else if (!reconcile(o, f, log)) swapPart(o, f, log, id);
+    }
+  } finally {
+    swapping = false;
   }
   fading = true;
   carryLengths(typed);
@@ -438,7 +515,7 @@ async function refresh(link) {
       ? [...document.querySelectorAll('[data-part="running"] a[href], [data-part="history"] a[href]')]
           .find((a) => openSegment(new URL(a.href).search) === was && !a.closest('[data-fade="out"]'))
       : null;
-    const links = [...document.querySelectorAll('a[href]')].filter(sameHref);
+    const links = settled(href);
     const same = click && links.filter((a) => partOf(a) === part)[nthInPart];
     const target = same || opened || card || links[nth] || links[0];
     // A mouse click shut the Look menu, and focus() on an entry in a shut menu does nothing.
@@ -454,6 +531,9 @@ async function refresh(link) {
   if (disclosed && !disclosure.isConnected) {
     keyed(document).find(([, key]) => key === disclosed)?.[0].querySelector('summary').focus({ preventScroll: true });
   }
+  // A link not found yet, under a part still to swap or behind a card still leaving, is found
+  // once that lands.
+  refocus();
   const swapped = [...document.querySelectorAll(BARS)];
   // Before focusing below, so the focus does not flash the figures.
   for (const li of swapped) if (hidden.has(li.dataset.start)) li.setAttribute('data-dismissed', '');
