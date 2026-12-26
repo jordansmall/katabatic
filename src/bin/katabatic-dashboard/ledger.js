@@ -387,6 +387,10 @@ document.addEventListener('click', (event) => {
 });
 
 const visible = () => document.visibilityState === 'visible';
+// Read at each firing, not once: a link swap changes the address without a reload. As on the
+// server, the first `live=` segment decides and only `off` pauses: `?live=on&live=off` is live.
+const live = () =>
+  visible() && location.search.slice(1).split('&').find((s) => s.startsWith('live=')) !== 'live=off';
 // Follow the open log: ask `/log` only for the bytes past what is on screen.
 let followed = null; // a `pre`, or the readable `ol`
 let offset = null; // byte length already shown, or null to start again from the end
@@ -396,7 +400,7 @@ let following = false;
 async function follow() {
   const at = document.querySelector(LOG + ', ' + READABLE);
   if (at !== followed) [followed, offset] = [at, null]; // closed, or another tab or Child
-  if (!followed || !visible() || following) return;
+  if (!followed || !live() || following) return;
   following = true;
   const el = followed;
   const readable = el.localName === 'ol';
@@ -484,13 +488,13 @@ function stamp(root, now = Math.floor(Date.now() / 1000)) {
   for (const el of root.querySelectorAll('[data-ago]')) set(el, 'Status written ' + ago(Math.max(0, now - Number(el.dataset.ago))));
 }
 
-const tick = () => visible() && refresh();
+const tick = () => live() && refresh();
 setInterval(tick, 5000);
 setInterval(follow, 2000);
-setInterval(() => visible() && stamp(document), 1000);
+setInterval(() => live() && stamp(document), 1000);
 document.addEventListener('visibilitychange', tick);
 document.addEventListener('visibilitychange', follow);
-if (visible()) refresh();
+tick();
 follow();
 
 // A settings block's Copy button puts its flake text on the clipboard. Delegated, because a
