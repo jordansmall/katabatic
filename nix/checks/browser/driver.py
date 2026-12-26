@@ -205,7 +205,7 @@ def test_focus_stays_on_a_focused_link_through_a_timed_refresh(harness):
     page.goto(url + "/")
 
     # The page also refreshes on load, so a first change seen proves a timed refresh has run; only
-    # then is focus set, and only a later change can replace the link that has it.
+    # then is focus set. Slots are keyed, so the focused one is left alone and keeps focus.
     root.write_status(size=3, busy={0: ("demo", 1), 1: ("other", 1)}, children=[running])
     slots = page.locator('section[data-part="slots"] li')
     expect(slots.filter(has_text="other")).to_have_count(1, timeout=10_000)
@@ -213,12 +213,11 @@ def test_focus_stays_on_a_focused_link_through_a_timed_refresh(harness):
     link = page.locator('section[data-part="slots"] a[href]').first
     href = link.get_attribute("href")
     link.focus()
-    page.evaluate("window.__old = document.activeElement")
 
     root.write_status(
         size=3, busy={0: ("demo", 1), 1: ("other", 1), 2: ("third", 1)}, children=[running]
     )
-    page.wait_for_function("!window.__old.isConnected", timeout=10_000)
+    expect(slots.filter(has_text="third")).to_have_count(1, timeout=10_000)
 
     focused = page.evaluate(
         "[document.activeElement.localName, document.activeElement.getAttribute('href')]"
@@ -424,6 +423,69 @@ def test_every_header_control_is_reachable_at_320_pixels(harness):
                         f"{where}: Look menu entry {index} at {box}"
 
 
+def test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings(harness):
+    root = harness.state_root("keyed")
+    started = "2026-01-02T0{}:00:00Z"
+    for number in (1, 2):
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
+            state="running", started_at=started.format(number),
+        )
+    root.insert_child(
+        id="demo-3", number=3, project="demo", kind="issue", slot=2, state="ended",
+        started_at=started.format(3), ended_at="2026-01-02T08:00:00Z", outcome="complete",
+    )
+    both = [
+        {"slot": n, "project": "demo", "child": n + 1, "started": started.format(n + 1)}
+        for n in (0, 1)
+    ]
+    root.write_status(size=3, busy={0: ("demo", 1), 1: ("demo", 2)}, children=both)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    card = 'section[data-part="running"] [data-key="demo-1"]'
+    row = 'section[data-part="history"] [data-key="demo-3"]'
+    expect(page.locator(card)).to_have_count(1)
+    expect(page.locator(row)).to_have_count(1)
+    # Marks that only these very elements carry, and a selection inside the History row.
+    selected = page.evaluate(
+        """([card, row]) => {
+            document.querySelector(card).mark = 'card';
+            const el = document.querySelector(row);
+            el.mark = 'row';
+            const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+                acceptNode: (n) => (n.data.trim() ? 1 : 3),
+            }).nextNode();
+            getSelection().setBaseAndExtent(text, 0, text, text.data.trim().length);
+            return getSelection().toString();
+        }""",
+        [card, row],
+    )
+    assert selected.strip(), "nothing was selected"
+
+    # demo-2 ends and a new row appears, so Running and History both change around the others.
+    root.end_child("demo-2", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.insert_child(
+        id="demo-4", number=4, project="demo", kind="issue", slot=2, state="ended",
+        started_at=started.format(4), ended_at="2026-01-02T04:30:00Z", outcome="complete",
+    )
+    root.write_status(size=3, busy={0: ("demo", 1)}, children=both[:1])
+    expect(page.locator('section[data-part="running"] [data-key="demo-2"]')).to_have_count(
+        0, timeout=10_000
+    )
+    expect(page.locator('section[data-part="history"] [data-key="demo-4"]')).to_have_count(1)
+
+    kept = page.evaluate(
+        """([card, row]) => [
+            document.querySelector(card).mark, document.querySelector(row).mark,
+            getSelection().toString(),
+        ]""",
+        [card, row],
+    )
+    assert kept == ["card", "row", selected], kept
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -433,6 +495,7 @@ TESTS = [
     test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels,
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
     test_every_header_control_is_reachable_at_320_pixels,
+    test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings,
 ]
 
 
