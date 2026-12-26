@@ -6884,6 +6884,64 @@ fn the_history_older_link_is_a_plain_link_the_refresh_script_leaves_alone() {
     );
 }
 
+/// `count` Children of `demo` numbered from 0, each started six hours after the one before from
+/// the start of 2026-01-01 UTC, so four to a day, and ended a minute later. Child `n` is issue
+/// 1000 + `n` and its Child log is `demo-n.log` under `logs`.
+fn children_four_to_a_day(count: u32, logs: &Path) -> Vec<(u64, Event)> {
+    let mut events = Vec::new();
+    for child in 0..count {
+        let start = 1_767_225_600 + u64::from(child) * 6 * 3600;
+        let log = logs.join(format!("demo-{child}.log"));
+        let (at, started) = history_started(start, "demo", child, "work");
+        events.push((at, with_child_log(started, log.to_str().unwrap())));
+        events.push(history_ended(
+            start + 60,
+            "demo",
+            child,
+            1000 + child,
+            "complete",
+        ));
+    }
+    events
+}
+
+#[test]
+fn through_renders_the_history_down_to_that_child_whatever_the_size_under_one_heading_a_day() {
+    let logs = scratch("through-logs");
+    let root = root_with_events(&children_four_to_a_day(60, &logs));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page =
+        body_of(&dashboard.get(&format!("/?size=20&through={}", child_id_of(10)))).to_string();
+    assert_eq!(
+        history_numbers(&page),
+        (1010..1060).rev().collect::<Vec<_>>()
+    );
+    // Children 10 to 59 start on the third to the fifteenth day, four to a day.
+    let section = section_html(&page, "History");
+    assert_eq!(section.matches("<h3>").count(), 13, "{section}");
+}
+
+#[test]
+fn through_with_an_open_child_deep_in_the_rows_shows_that_childs_log() {
+    let logs = scratch("through-open");
+    fs::write(logs.join("demo-15.log"), "deep log line\n").unwrap();
+    let root = root_with_events(&children_four_to_a_day(60, &logs));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = body_of(&dashboard.get(&format!(
+        "/?size=20&through={}&open={}",
+        child_id_of(10),
+        child_id_of(15)
+    )))
+    .to_string();
+    let section = section_html(&page, "History");
+    assert_eq!(section.matches("<pre data-log=\"").count(), 1, "{section}");
+    let row = section
+        .split("<li ")
+        .find(|row| row.contains(&format!("data-key=\"{}\"", child_id_of(15))))
+        .unwrap_or_else(|| panic!("{section}"));
+    assert!(row.contains("<pre data-log=\""), "{row}");
+}
+
 #[test]
 fn paging_the_history_leaves_the_projects_it_offers_those_of_every_ended_child() {
     let mut events = vec![
