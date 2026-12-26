@@ -1232,11 +1232,11 @@ fn the_slot_strip_and_project_line_show_no_section_label() {
         .filter(|line| line.contains("::before"))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(labelled.contains("\"History\"]::before"), "{labelled}");
-    assert!(labelled.contains("\"Running\"]::before"), "{labelled}");
-    for label in ["Slots", "Projects"] {
+    assert!(labelled.contains("\"history\"]::before"), "{labelled}");
+    assert!(labelled.contains("\"running\"]::before"), "{labelled}");
+    for label in ["slots", "projects"] {
         assert!(
-            !labelled.contains(&format!("aria-label=\"{label}\"]::before")),
+            !labelled.contains(&format!("data-part=\"{label}\"]::before")),
             "{label} still has a label: {labelled}"
         );
     }
@@ -1254,7 +1254,7 @@ fn running_children_are_styled_as_cards_with_a_themed_shadow() {
     let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
     let running = style
         .lines()
-        .filter(|line| line.contains("aria-label=\"Running\"] > ul > li"))
+        .filter(|line| line.contains("data-part=\"running\"] > ul > li"))
         .collect::<Vec<_>>()
         .join("\n");
     assert!(running.contains("border-radius: 10px"), "{running}");
@@ -1285,7 +1285,7 @@ fn a_peek_is_pinned_to_its_newest_line_when_lines_wrap() {
     );
     let page = root_page_of(&document);
     let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
-    let start = style.find("aria-label=\"Running\"] pre.peek {").unwrap();
+    let start = style.find("data-part=\"running\"] pre.peek {").unwrap();
     let rule = &style[start..start + style[start..].find('}').unwrap()];
     assert!(rule.contains("display: flex"), "{rule}");
     assert!(rule.contains("flex-direction: column"), "{rule}");
@@ -1309,7 +1309,7 @@ fn root_style_rule(selector: &str) -> String {
 
 #[test]
 fn running_cards_are_laid_out_so_their_width_does_not_follow_their_content() {
-    let list = root_style_rule("section[aria-label=\"Running\"] > ul {");
+    let list = root_style_rule("section[data-part=\"running\"] > ul {");
     assert!(list.contains("display: grid"), "{list}");
     assert!(
         list.contains("grid-template-columns: minmax(0, 1fr)"),
@@ -1319,10 +1319,9 @@ fn running_cards_are_laid_out_so_their_width_does_not_follow_their_content() {
 
 #[test]
 fn the_open_child_in_history_drops_the_general_section_margin_as_running_does() {
-    let rule =
-        root_style_rule("section[aria-label=\"Running\"] section[aria-label=\"Open Child\"],");
+    let rule = root_style_rule("section[data-part=\"running\"] section[data-part=\"open-child\"],");
     assert!(
-        rule.contains("section[aria-label=\"History\"] section[aria-label=\"Open Child\"] {"),
+        rule.contains("section[data-part=\"history\"] section[data-part=\"open-child\"] {"),
         "{rule}"
     );
     assert!(rule.contains("margin: 0;"), "{rule}");
@@ -1331,9 +1330,9 @@ fn the_open_child_in_history_drops_the_general_section_margin_as_running_does() 
 
 #[test]
 fn a_closed_history_row_and_an_open_one_share_one_side_padding() {
-    let closed_item = root_style_rule("section[aria-label=\"History\"] > ul > li {");
-    let open_item = root_style_rule("section[aria-label=\"History\"] > ul > li.open {");
-    let row = root_style_rule("section[aria-label=\"History\"] li > div {");
+    let closed_item = root_style_rule("section[data-part=\"history\"] > ul > li {");
+    let open_item = root_style_rule("section[data-part=\"history\"] > ul > li.open {");
+    let row = root_style_rule("section[data-part=\"history\"] li > div {");
     assert!(!closed_item.contains("padding"), "{closed_item}");
     assert!(open_item.contains("padding: 0;"), "{open_item}");
     assert!(row.contains("padding: 0.5rem 1rem;"), "{row}");

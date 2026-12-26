@@ -802,127 +802,127 @@ header details a, header details a:hover { display: block; padding: 0.15rem 0.6r
   border-radius: 0.25rem; font-size: 0.8125rem; text-decoration: none; white-space: nowrap; }
 header details a:hover { color: var(--text); }
 header details a[aria-current] { color: var(--text); font-weight: 600; }
-section[aria-label=\"Headline\"] p { margin: 0 0 1.1rem; font-size: 2.75rem; font-weight: 300;
+section[data-part=\"headline\"] p { margin: 0 0 1.1rem; font-size: 2.75rem; font-weight: 300;
   letter-spacing: -0.03em; line-height: 1.1; }
 section { margin-bottom: 2.5rem; }
-section[aria-label=\"Running\"]::before, section[aria-label=\"History\"]::before,
-section[aria-label=\"Events\"]::before,
-section[aria-label=\"Last 24 hours\"]::before {
+section[data-part=\"running\"]::before, section[data-part=\"history\"]::before,
+section[data-part=\"events\"]::before,
+section[data-part=\"last-24-hours\"]::before {
   content: attr(aria-label); display: block; margin-bottom: 1rem; padding-bottom: 0.5rem;
   border-bottom: 1px solid var(--hairline); color: var(--muted); font-size: 0.75rem;
   letter-spacing: 0.1em; text-transform: uppercase; }
 section ul { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
-section[aria-label=\"Slots\"] { margin-bottom: 0; }
+section[data-part=\"slots\"] { margin-bottom: 0; }
 /* font-size sits on the ul so the ch in --slot-width resolves at the card text size. */
-section[aria-label=\"Slots\"] ul { display: grid; gap: 6px; font-size: 0.75rem;
+section[data-part=\"slots\"] ul { display: grid; gap: 6px; font-size: 0.75rem;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--slot-width) + 1.5rem + 2px)), 1fr));
   grid-auto-rows: 1fr; }
-section[aria-label=\"Slots\"] li { display: flex; flex-direction: column; justify-content: center;
+section[data-part=\"slots\"] li { display: flex; flex-direction: column; justify-content: center;
   box-sizing: border-box; min-width: 0; min-height: 46px; padding: 0.4rem 0.75rem;
   border: 1px dashed var(--dash); border-radius: 8px; color: var(--faint);
   line-height: 1.35; overflow-wrap: anywhere; }
-section[aria-label=\"Slots\"] li[data-colour] {
+section[data-part=\"slots\"] li[data-colour] {
   border: 1px solid color-mix(in srgb, var(--project) 40%, var(--surface));
   background: color-mix(in srgb, var(--project) 13%, var(--surface)); color: var(--text); }
-section[aria-label=\"Slots\"] li > a { display: flex; flex: 1; flex-direction: column;
+section[data-part=\"slots\"] li > a { display: flex; flex: 1; flex-direction: column;
   justify-content: center; min-width: 0; margin: -0.4rem -0.75rem; padding: 0.4rem 0.75rem; }
-section[aria-label=\"Slots\"] b { font-size: 0.78rem; font-weight: 600; }
-section[aria-label=\"Slots\"] li span { color: var(--muted); }
-section[aria-label=\"Projects\"] { margin-top: 1rem; }
-section[aria-label=\"Projects\"] ul { gap: 0.25rem 1.5rem; font-size: 0.84rem; }
-section[aria-label=\"Last 24 hours\"] { display: grid; }
-section[aria-label=\"Last 24 hours\"]::before { grid-area: 1 / 1; line-height: 1rem; }
-section[aria-label=\"Last 24 hours\"] p { grid-area: 1 / 1; justify-self: end; align-self: start;
+section[data-part=\"slots\"] b { font-size: 0.78rem; font-weight: 600; }
+section[data-part=\"slots\"] li span { color: var(--muted); }
+section[data-part=\"projects\"] { margin-top: 1rem; }
+section[data-part=\"projects\"] ul { gap: 0.25rem 1.5rem; font-size: 0.84rem; }
+section[data-part=\"last-24-hours\"] { display: grid; }
+section[data-part=\"last-24-hours\"]::before { grid-area: 1 / 1; line-height: 1rem; }
+section[data-part=\"last-24-hours\"] p { grid-area: 1 / 1; justify-self: end; align-self: start;
   margin: 0 0 0 9rem; text-align: right; color: var(--muted); font-size: 0.78rem;
   line-height: 1rem; }
-section[aria-label=\"Last 24 hours\"] ol { display: flex; gap: 3px; height: 60px; margin: 0;
+section[data-part=\"last-24-hours\"] ol { display: flex; gap: 3px; height: 60px; margin: 0;
   padding: 0; list-style: none; }
-section[aria-label=\"Last 24 hours\"] li { position: relative; display: flex; flex: 1 1 0;
+section[data-part=\"last-24-hours\"] li { position: relative; display: flex; flex: 1 1 0;
   flex-direction: column-reverse; min-width: 0; border-radius: 3px; background: var(--soft); }
-section[aria-label=\"Last 24 hours\"] li[data-no-data] {
+section[data-part=\"last-24-hours\"] li[data-no-data] {
   background: repeating-linear-gradient(135deg, var(--soft) 0 3px, var(--bg) 3px 6px); }
-section[aria-label=\"Last 24 hours\"] i { display: block; flex: none;
+section[data-part=\"last-24-hours\"] i { display: block; flex: none;
   background: color-mix(in srgb, var(--project) 70%, var(--surface));
   box-shadow: inset 0 0 0 1px var(--project-text);
   outline: 1px solid var(--text); outline-offset: -1px; }
 /* Rounded by the segments themselves: overflow: hidden on the li would clip the tooltip. */
-section[aria-label=\"Last 24 hours\"] i:first-of-type { border-radius: 0 0 3px 3px; }
-section[aria-label=\"Last 24 hours\"] i:last-of-type { border-radius: 3px 3px 0 0; }
-section[aria-label=\"Last 24 hours\"] i:only-of-type { border-radius: 3px; }
-section[aria-label=\"Last 24 hours\"] div { display: flex; justify-content: space-between;
+section[data-part=\"last-24-hours\"] i:first-of-type { border-radius: 0 0 3px 3px; }
+section[data-part=\"last-24-hours\"] i:last-of-type { border-radius: 3px 3px 0 0; }
+section[data-part=\"last-24-hours\"] i:only-of-type { border-radius: 3px; }
+section[data-part=\"last-24-hours\"] div { display: flex; justify-content: space-between;
   margin-top: 0.4rem; color: var(--faint); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
 /* Clipped rather than display: none, which would hide the figures from assistive tech: these
    spans are what a screen reader reads for the chart. */
-section[aria-label=\"Last 24 hours\"] li span { position: absolute; width: 1px; height: 1px;
+section[data-part=\"last-24-hours\"] li span { position: absolute; width: 1px; height: 1px;
   overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-section[aria-label=\"Last 24 hours\"] li:hover:not([data-dismissed]) span,
-section[aria-label=\"Last 24 hours\"] li:focus-visible:not([data-dismissed]) span {
+section[data-part=\"last-24-hours\"] li:hover:not([data-dismissed]) span,
+section[data-part=\"last-24-hours\"] li:focus-visible:not([data-dismissed]) span {
   bottom: 100%; left: 50%; z-index: 1; width: auto; height: auto; overflow: visible;
   clip-path: none; margin-bottom: 0.25rem;
   padding: 0.25rem 0.5rem; transform: translateX(-50%); border: 1px solid var(--hairline);
   border-radius: 4px; background: var(--bg); color: var(--text); font-size: 0.75rem; }
-section[aria-label=\"Last 24 hours\"] li:hover:not([data-dismissed]) span { z-index: 2; }
-section[aria-label=\"Last 24 hours\"] li:focus-visible { outline: 2px solid var(--text);
+section[data-part=\"last-24-hours\"] li:hover:not([data-dismissed]) span { z-index: 2; }
+section[data-part=\"last-24-hours\"] li:focus-visible { outline: 2px solid var(--text);
   outline-offset: 0; }
 /* The ring carries the 3:1 so the fill can stay the Project's own colour. */
 span[data-colour] { display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem;
   border-radius: 50%; background: var(--project);
   box-shadow: inset 0 0 0 1px var(--project-text); }
 span[data-tone] { margin-left: 0.5rem; font-size: 0.875rem; }
-section[aria-label=\"History\"] > p a[aria-current] { font-weight: 600; text-decoration: underline; }
-section[aria-label=\"History\"] { display: grid; grid-template-columns: minmax(0, 1fr); }
-section[aria-label=\"History\"]::before { grid-area: 1 / 1; line-height: 1rem; }
-section[aria-label=\"History\"] > p:first-of-type { grid-area: 1 / 1; justify-self: end;
+section[data-part=\"history\"] > p a[aria-current] { font-weight: 600; text-decoration: underline; }
+section[data-part=\"history\"] { display: grid; grid-template-columns: minmax(0, 1fr); }
+section[data-part=\"history\"]::before { grid-area: 1 / 1; line-height: 1rem; }
+section[data-part=\"history\"] > p:first-of-type { grid-area: 1 / 1; justify-self: end;
   align-self: start; margin: 0 0 0 9rem; display: flex; flex-wrap: wrap; justify-content: flex-end;
   gap: 0.25rem 0.75rem; text-align: right; color: var(--faint);
   font-size: 0.78rem; line-height: 1rem; }
-section[aria-label=\"History\"] > p:first-of-type a { color: inherit;
+section[data-part=\"history\"] > p:first-of-type a { color: inherit;
   text-decoration: none; }
-section[aria-label=\"History\"] > p:first-of-type a[href=\"/events\"] {
+section[data-part=\"history\"] > p:first-of-type a[href=\"/events\"] {
   color: var(--muted); }
-section[aria-label=\"History\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
+section[data-part=\"history\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
   font-size: 0.75rem; font-weight: 600; }
-section[aria-label=\"History\"] > ul { display: block; }
-section[aria-label=\"History\"] > ul > li { border-bottom: 1px solid var(--hairline); color: var(--text); }
-section[aria-label=\"History\"] > ul > li.open { padding: 0; background: var(--surface);
+section[data-part=\"history\"] > ul { display: block; }
+section[data-part=\"history\"] > ul > li { border-bottom: 1px solid var(--hairline); color: var(--text); }
+section[data-part=\"history\"] > ul > li.open { padding: 0; background: var(--surface);
   box-shadow: 0 0 0 1px var(--hairline); }
-section[aria-label=\"History\"] li > div { position: relative; display: grid; align-items: center;
+section[data-part=\"history\"] li > div { position: relative; display: grid; align-items: center;
   grid-template-columns: 3.4rem 8.5rem 1fr 7.5rem 8.5rem 1.6rem; column-gap: 0.75rem;
   padding: 0.5rem 1rem; font-size: 0.9rem; }
-section[aria-label=\"History\"] > ul > li:not(.open) > div:hover { background: var(--surface); }
-section[aria-label=\"History\"] li[data-event] > div { grid-template-columns: 3.4rem 8.5rem 1fr; }
-section[aria-label=\"History\"] li[data-event] > div > [data-sentence] { white-space: normal; }
-section[aria-label=\"History\"] li > div > * { min-width: 0; overflow: hidden; text-overflow: ellipsis;
+section[data-part=\"history\"] > ul > li:not(.open) > div:hover { background: var(--surface); }
+section[data-part=\"history\"] li[data-event] > div { grid-template-columns: 3.4rem 8.5rem 1fr; }
+section[data-part=\"history\"] li[data-event] > div > [data-sentence] { white-space: normal; }
+section[data-part=\"history\"] li > div > * { min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
-section[aria-label=\"History\"] li > div > a[data-open] { color: inherit; text-decoration: none; }
-section[aria-label=\"History\"] li > div > a[data-open]::after { content: ''; position: absolute; inset: 0; }
-section[aria-label=\"History\"] li > div > span[data-work] > a[data-open] { color: inherit; text-decoration: none; }
-section[aria-label=\"History\"] li > div > span[data-work] > a[data-open]::after { content: ''; position: absolute; inset: 0; }
-section[aria-label=\"History\"] li > div > span[data-work] > a:not([data-open]) { position: relative; z-index: 1;
+section[data-part=\"history\"] li > div > a[data-open] { color: inherit; text-decoration: none; }
+section[data-part=\"history\"] li > div > a[data-open]::after { content: ''; position: absolute; inset: 0; }
+section[data-part=\"history\"] li > div > span[data-work] > a[data-open] { color: inherit; text-decoration: none; }
+section[data-part=\"history\"] li > div > span[data-work] > a[data-open]::after { content: ''; position: absolute; inset: 0; }
+section[data-part=\"history\"] li > div > span[data-work] > a:not([data-open]) { position: relative; z-index: 1;
   color: inherit; text-decoration: none; }
-section[aria-label=\"History\"] li > div > span[data-work] > a:not([data-open]):hover { text-decoration: underline; }
-section[aria-label=\"History\"] time { position: relative; z-index: 1; justify-self: start;
+section[data-part=\"history\"] li > div > span[data-work] > a:not([data-open]):hover { text-decoration: underline; }
+section[data-part=\"history\"] time { position: relative; z-index: 1; justify-self: start;
   color: var(--faint); font-variant-numeric: tabular-nums; }
-section[aria-label=\"History\"] [data-run] { display: flex; align-items: center; gap: 0.5rem; }
-section[aria-label=\"History\"] [data-track] { flex: 1; min-width: 0; }
-section[aria-label=\"History\"] [data-run] > span:last-child { color: var(--muted);
+section[data-part=\"history\"] [data-run] { display: flex; align-items: center; gap: 0.5rem; }
+section[data-part=\"history\"] [data-track] { flex: 1; min-width: 0; }
+section[data-part=\"history\"] [data-run] > span:last-child { color: var(--muted);
   font-variant-numeric: tabular-nums; }
-section[aria-label=\"History\"] [data-bar] { display: block; height: 4px;
+section[data-part=\"history\"] [data-bar] { display: block; height: 4px;
   border-radius: 2px;
   background: color-mix(in srgb, var(--project) 55%, var(--surface));
   box-shadow: inset 0 0 0 1px var(--project-text); }
-section[aria-label=\"History\"] li > div > a[data-pr] { position: relative; z-index: 1;
+section[data-part=\"history\"] li > div > a[data-pr] { position: relative; z-index: 1;
   display: inline-flex; align-items: center; justify-content: center; min-width: 1.5rem;
   min-height: 1.5rem;
   color: var(--faint); font-size: 0.75rem; text-decoration: none; }
-section[aria-label=\"History\"] li > div > a[data-pr]:hover { color: var(--text); text-decoration: underline; }
-section[aria-label=\"History\"] [data-tone=\"success\"] [data-outcome] { color: var(--success); }
-section[aria-label=\"History\"] [data-tone=\"neutral\"] [data-outcome] { color: var(--muted); }
-section[aria-label=\"History\"] [data-tone=\"failure\"] [data-outcome] { color: var(--failure); }
-section[aria-label=\"History\"] [data-outcome][data-settle=\"success\"] { color: var(--success); }
-section[aria-label=\"History\"] [data-outcome][data-settle=\"warning\"] { color: var(--warning); }
-section[aria-label=\"History\"] [data-outcome][data-settle=\"muted\"] { color: var(--muted); }
-section[aria-label=\"History\"] [data-outcome][data-settle=\"neutral\"] { color: inherit; }
+section[data-part=\"history\"] li > div > a[data-pr]:hover { color: var(--text); text-decoration: underline; }
+section[data-part=\"history\"] [data-tone=\"success\"] [data-outcome] { color: var(--success); }
+section[data-part=\"history\"] [data-tone=\"neutral\"] [data-outcome] { color: var(--muted); }
+section[data-part=\"history\"] [data-tone=\"failure\"] [data-outcome] { color: var(--failure); }
+section[data-part=\"history\"] [data-outcome][data-settle=\"success\"] { color: var(--success); }
+section[data-part=\"history\"] [data-outcome][data-settle=\"warning\"] { color: var(--warning); }
+section[data-part=\"history\"] [data-outcome][data-settle=\"muted\"] { color: var(--muted); }
+section[data-part=\"history\"] [data-outcome][data-settle=\"neutral\"] { color: inherit; }
 .projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 1rem; }
 article.project { padding: 0.75rem 1rem; background: var(--surface);
   border: 1px solid var(--hairline); border-left: 0.3rem solid var(--project-text); }
@@ -939,29 +939,29 @@ article.project .settings { margin: 0.75rem 0 0; }
 .settings .copy { padding: 0.1rem 0.5rem; border: 1px solid var(--hairline); background: none;
   color: var(--muted); font: inherit; font-size: 0.75rem; cursor: pointer; }
 .settings .copy:hover { color: var(--text); }
-section[aria-label=\"Child\"] [data-tone=\"success\"] { color: var(--success); }
-section[aria-label=\"Child\"] [data-tone=\"neutral\"] { color: var(--muted); }
-section[aria-label=\"Events\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
+section[data-part=\"child\"] [data-tone=\"success\"] { color: var(--success); }
+section[data-part=\"child\"] [data-tone=\"neutral\"] { color: var(--muted); }
+section[data-part=\"events\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
   font-size: 0.75rem; font-weight: 600; }
-section[aria-label=\"Events\"] > ul { display: block; }
-section[aria-label=\"Events\"] > ul > li { border-bottom: 1px solid var(--hairline);
+section[data-part=\"events\"] > ul { display: block; }
+section[data-part=\"events\"] > ul > li { border-bottom: 1px solid var(--hairline);
   color: var(--text); }
-section[aria-label=\"Events\"] li > div { display: grid; align-items: center; column-gap: 0.75rem;
+section[data-part=\"events\"] li > div { display: grid; align-items: center; column-gap: 0.75rem;
   grid-template-columns: 3.4rem 8.5rem 1fr 4.5rem; padding: 0.5rem 0; }
-section[aria-label=\"Events\"] li > div > * { min-width: 0; overflow: hidden;
+section[data-part=\"events\"] li > div > * { min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
-section[aria-label=\"Events\"] li > div > span[data-sentence] { margin: 0; font-size: inherit;
+section[data-part=\"events\"] li > div > span[data-sentence] { margin: 0; font-size: inherit;
   white-space: normal; overflow-wrap: anywhere; }
-section[aria-label=\"Events\"] li > div > span[data-sentence][data-tone=\"success\"] {
+section[data-part=\"events\"] li > div > span[data-sentence][data-tone=\"success\"] {
   color: var(--success); }
-section[aria-label=\"Events\"] li > div > span[data-sentence][data-tone=\"neutral\"] {
+section[data-part=\"events\"] li > div > span[data-sentence][data-tone=\"neutral\"] {
   color: var(--muted); }
-section[aria-label=\"Events\"] li > div > span[data-project] { color: var(--project-text); }
-section[aria-label=\"Events\"] time { color: var(--faint); font-variant-numeric: tabular-nums; }
-section[aria-label=\"Events\"] details { padding: 0 0 0.5rem 4.15rem; color: var(--muted);
+section[data-part=\"events\"] li > div > span[data-project] { color: var(--project-text); }
+section[data-part=\"events\"] time { color: var(--faint); font-variant-numeric: tabular-nums; }
+section[data-part=\"events\"] details { padding: 0 0 0.5rem 4.15rem; color: var(--muted);
   font-size: 0.875rem; }
-section[aria-label=\"Events\"] details p { margin: 0.25rem 0 0; overflow-wrap: anywhere; }
-section[aria-label=\"Events\"] li.raw { padding: 0.5rem 0; color: var(--muted); }
+section[data-part=\"events\"] details p { margin: 0.25rem 0 0; overflow-wrap: anywhere; }
+section[data-part=\"events\"] li.raw { padding: 0.5rem 0; color: var(--muted); }
 nav[aria-label=\"Filter events\"] { margin: 0 0 1rem; }
 nav[aria-label=\"Filter events\"] a[aria-current] { font-weight: 600; text-decoration: underline; }
 table { border-collapse: collapse; width: 100%; }
@@ -970,65 +970,65 @@ th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--hairline); text
 th { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: 0.08em;
   text-transform: uppercase; }
 pre { overflow-x: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--hairline); }
-section[aria-label=\"Open Child\"] .tabs { display: flex; align-items: baseline; gap: 0.75rem; }
-section[aria-label=\"Open Child\"] .close, section[aria-label=\"Open Child\"] .view {
+section[data-part=\"open-child\"] .tabs { display: flex; align-items: baseline; gap: 0.75rem; }
+section[data-part=\"open-child\"] .close, section[data-part=\"open-child\"] .view {
   font-size: 0.8125rem; }
-section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] { align-items: flex-end; flex: 1;
+section[data-part=\"open-child\"] ul[aria-label=\"Logs\"] { align-items: flex-end; flex: 1;
   margin-bottom: -1px; }
-section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a { display: block; padding: 0.15rem 0.6rem;
+section[data-part=\"open-child\"] ul[aria-label=\"Logs\"] a { display: block; padding: 0.15rem 0.6rem;
   border: 1px solid var(--hairline); border-radius: 6px 6px 0 0; font-size: 0.8125rem;
   background: var(--bg); color: var(--muted); text-decoration: none; }
 /* The strip's -1px margin pulls the panel's top border under the tab; the positioned tab paints
    over it and its surface-coloured bottom border hides that line. */
-section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a[aria-current] { position: relative;
+section[data-part=\"open-child\"] ul[aria-label=\"Logs\"] a[aria-current] { position: relative;
   background: var(--surface); border-bottom-color: var(--surface); color: var(--text);
   font-weight: 600; }
-section[aria-label=\"Open Child\"] ol[data-readable] { max-height: 70vh; overflow-y: auto;
+section[data-part=\"open-child\"] ol[data-readable] { max-height: 70vh; overflow-y: auto;
   font: var(--log-font); white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem;
   background: var(--surface); border: 1px solid var(--hairline); margin: 0; list-style: none; }
-section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"speech\"] { color: var(--text); }
-section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"tool-call\"] { color: var(--success); }
-section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"tool-result\"] { color: var(--muted); }
-section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"system\"] { color: var(--warning); }
-section[aria-label=\"Open Child\"] ol[data-readable] > li[data-kind=\"thinking\"] { color: var(--muted);
+section[data-part=\"open-child\"] ol[data-readable] > li[data-kind=\"speech\"] { color: var(--text); }
+section[data-part=\"open-child\"] ol[data-readable] > li[data-kind=\"tool-call\"] { color: var(--success); }
+section[data-part=\"open-child\"] ol[data-readable] > li[data-kind=\"tool-result\"] { color: var(--muted); }
+section[data-part=\"open-child\"] ol[data-readable] > li[data-kind=\"system\"] { color: var(--warning); }
+section[data-part=\"open-child\"] ol[data-readable] > li[data-kind=\"thinking\"] { color: var(--muted);
   font-style: italic; }
-section[aria-label=\"Open Child\"] pre { margin: 0; max-height: 70vh; overflow-y: auto; font: var(--log-font);
+section[data-part=\"open-child\"] pre { margin: 0; max-height: 70vh; overflow-y: auto; font: var(--log-font);
   white-space: pre-wrap; overflow-wrap: anywhere; }
-section[aria-label=\"Running\"] section[aria-label=\"Open Child\"],
-section[aria-label=\"History\"] section[aria-label=\"Open Child\"] { margin: 0;
+section[data-part=\"running\"] section[data-part=\"open-child\"],
+section[data-part=\"history\"] section[data-part=\"open-child\"] { margin: 0;
   padding: 0 1rem 0.75rem; }
-section[aria-label=\"Running\"] > ul { display: grid; grid-template-columns: minmax(0, 1fr);
+section[data-part=\"running\"] > ul { display: grid; grid-template-columns: minmax(0, 1fr);
   gap: 0.6rem; }
-section[aria-label=\"Running\"] > ul > li { border: 1px solid var(--hairline); border-radius: 10px;
+section[data-part=\"running\"] > ul > li { border: 1px solid var(--hairline); border-radius: 10px;
   background: var(--surface); transition: box-shadow 0.15s; }
-section[aria-label=\"Running\"] > ul > li:has(> a:hover) { box-shadow: 0 1px 8px var(--shadow); }
-section[aria-label=\"Running\"] > ul > li > a { display: block; }
-section[aria-label=\"Running\"] > ul > li > .card { position: relative; }
-section[aria-label=\"Running\"] > ul > li:has(> .card:hover) { box-shadow: 0 1px 8px var(--shadow); }
-section[aria-label=\"Running\"] .card-open { position: absolute; inset: 0; border-radius: 10px 10px 0 0; }
-section[aria-label=\"Running\"] > ul > li > .card:last-child .card-open { border-radius: 10px; }
-section[aria-label=\"Running\"] .issue a { position: relative; z-index: 1; color: inherit;
+section[data-part=\"running\"] > ul > li:has(> a:hover) { box-shadow: 0 1px 8px var(--shadow); }
+section[data-part=\"running\"] > ul > li > a { display: block; }
+section[data-part=\"running\"] > ul > li > .card { position: relative; }
+section[data-part=\"running\"] > ul > li:has(> .card:hover) { box-shadow: 0 1px 8px var(--shadow); }
+section[data-part=\"running\"] .card-open { position: absolute; inset: 0; border-radius: 10px 10px 0 0; }
+section[data-part=\"running\"] > ul > li > .card:last-child .card-open { border-radius: 10px; }
+section[data-part=\"running\"] .issue a { position: relative; z-index: 1; color: inherit;
   text-decoration: none; }
-section[aria-label=\"Running\"] .issue a:hover { text-decoration: underline; }
-section[aria-label=\"Running\"] .run-line { display: flex; gap: 0.6rem; align-items: baseline;
+section[data-part=\"running\"] .issue a:hover { text-decoration: underline; }
+section[data-part=\"running\"] .run-line { display: flex; gap: 0.6rem; align-items: baseline;
   padding: 0.75rem 1rem 0.5rem; font-size: 0.9rem; }
-section[aria-label=\"Running\"] .dot { display: block; flex: none; width: 8px; height: 8px;
+section[data-part=\"running\"] .dot { display: block; flex: none; width: 8px; height: 8px;
   border-radius: 50%; background: var(--project);
   box-shadow: inset 0 0 0 1px var(--project-text); }
-section[aria-label=\"Running\"] em { color: var(--muted); font-style: normal; }
-section[aria-label=\"Running\"] .chip { padding: 0 0.55rem; border: 1px solid var(--hairline);
+section[data-part=\"running\"] em { color: var(--muted); font-style: normal; }
+section[data-part=\"running\"] .chip { padding: 0 0.55rem; border: 1px solid var(--hairline);
   border-radius: 999px; color: var(--muted); font-size: 0.75rem; }
-section[aria-label=\"Running\"] .note { color: var(--warning); font-size: 0.78rem; }
-section[aria-label=\"Running\"] .abort { padding: 0 1rem 0.75rem 2.1rem; color: var(--muted);
+section[data-part=\"running\"] .note { color: var(--warning); font-size: 0.78rem; }
+section[data-part=\"running\"] .abort { padding: 0 1rem 0.75rem 2.1rem; color: var(--muted);
   font-size: 0.8125rem; }
-section[aria-label=\"Running\"] .abort summary { cursor: pointer; }
-section[aria-label=\"Running\"] .abort p { margin: 0.4rem 0; }
-section[aria-label=\"Running\"] .abort button { color: var(--failure); }
-section[aria-label=\"Running\"] .since { margin-left: auto; color: var(--muted);
+section[data-part=\"running\"] .abort summary { cursor: pointer; }
+section[data-part=\"running\"] .abort p { margin: 0.4rem 0; }
+section[data-part=\"running\"] .abort button { color: var(--failure); }
+section[data-part=\"running\"] .since { margin-left: auto; color: var(--muted);
   font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 /* 2.1rem indents the peek to the Project name: card padding, dot and flex gap.
    flex-end clips overflow at the top, so wrapped lines never hide the newest. */
-section[aria-label=\"Running\"] pre.peek { max-height: 4.5em; margin: 0;
+section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   display: flex; flex-direction: column; justify-content: flex-end;
   padding: 0 1rem 0.75rem 2.1rem; overflow: hidden; border: 0; background: none;
   color: var(--muted); font: var(--log-font);
@@ -1616,7 +1616,7 @@ mod tests {
 
     /// The Project share of a busy Slot card's background, read from the rule rather than repeated.
     fn slot_tint_percent() -> f64 {
-        let rule = rule_at("section[aria-label=\"Slots\"] li[data-colour] {");
+        let rule = rule_at("section[data-part=\"slots\"] li[data-colour] {");
         let mix = "background: color-mix(in srgb, var(--project) ";
         let start = rule.find(mix).expect(rule) + mix.len();
         rule[start..]
@@ -1719,7 +1719,7 @@ mod tests {
     #[test]
     fn every_project_mark_carries_a_text_shade_ring() {
         // The busy Slot card is a tinted ground (its text is checked above); its border is decorative.
-        let exempt = "section[aria-label=\"Slots\"] li[data-colour] {";
+        let exempt = "section[data-part=\"slots\"] li[data-colour] {";
         let marks: Vec<&str> = STYLE
             .split('}')
             .filter(|rule| rule.contains("var(--project)"))
@@ -1864,7 +1864,7 @@ mod tests {
 
     #[test]
     fn history_pr_link_target_is_at_least_24_by_24_pixels() {
-        let rule = rule_at("section[aria-label=\"History\"] li > div > a[data-pr] {");
+        let rule = rule_at("section[data-part=\"history\"] li > div > a[data-pr] {");
         assert!(px(rule, "min-width") >= 24.0, "{rule}");
         assert!(px(rule, "min-height") >= 24.0, "{rule}");
     }
@@ -1879,12 +1879,12 @@ mod tests {
 
     #[test]
     fn history_time_is_raised_above_the_stretched_link() {
-        let rule = rule_at("section[aria-label=\"History\"] time {");
+        let rule = rule_at("section[data-part=\"history\"] time {");
         assert!(rule.contains("z-index: 1"), "{rule}");
         assert!(rule.contains("position: relative"), "{rule}");
     }
 
-    const HISTORY: &str = "section[aria-label=\"History\"]";
+    const HISTORY: &str = "section[data-part=\"history\"]";
 
     fn history_rule(selector: &str) -> &'static str {
         let head = format!("{HISTORY} {selector} {{");
@@ -1942,7 +1942,7 @@ mod tests {
 
     #[test]
     fn readable_log_rows_are_coloured_by_kind() {
-        let list = rule_at("section[aria-label=\"Open Child\"] ol[data-readable] {");
+        let list = rule_at("section[data-part=\"open-child\"] ol[data-readable] {");
         assert!(list.contains("font: var(--log-font)"), "{list}");
         assert!(list.contains("white-space: pre-wrap"), "{list}");
         assert!(list.contains("list-style: none"), "{list}");
@@ -1967,9 +1967,9 @@ mod tests {
             .expect("shared --log-font in the neutral :root");
         assert!(decl.contains("12px/1.5 ui-monospace"), "{decl}");
         let font = "font: var(--log-font);";
-        let peek = rule_at("section[aria-label=\"Running\"] pre.peek {");
+        let peek = rule_at("section[data-part=\"running\"] pre.peek {");
         assert!(peek.contains(font), "{peek}");
-        let log = rule_at("section[aria-label=\"Open Child\"] pre {");
+        let log = rule_at("section[data-part=\"open-child\"] pre {");
         assert!(log.contains(font), "{log}");
         assert!(log.contains("white-space: pre-wrap"), "{log}");
         assert!(log.contains("overflow-wrap: anywhere"), "{log}");
@@ -1977,10 +1977,10 @@ mod tests {
 
     #[test]
     fn card_open_overlay_rounds_only_the_top_unless_the_card_ends_the_item() {
-        let rule = rule_at("section[aria-label=\"Running\"] .card-open {");
+        let rule = rule_at("section[data-part=\"running\"] .card-open {");
         assert!(rule.contains("border-radius: 10px 10px 0 0"), "{rule}");
         let last =
-            rule_at("section[aria-label=\"Running\"] > ul > li > .card:last-child .card-open {");
+            rule_at("section[data-part=\"running\"] > ul > li > .card:last-child .card-open {");
         assert!(last.contains("border-radius: 10px;"), "{last}");
     }
 
@@ -1998,7 +1998,7 @@ mod tests {
 
     #[test]
     fn log_tabs_are_small_bordered_tabs() {
-        let tab = rule_at("section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a {");
+        let tab = rule_at("section[data-part=\"open-child\"] ul[aria-label=\"Logs\"] a {");
         assert!(tab.contains("border: 1px solid var(--hairline)"), "{tab}");
         let size = |rule: &str, prefix: &str, suffix: &str| -> f32 {
             let rest = rule
@@ -2014,11 +2014,11 @@ mod tests {
 
     #[test]
     fn close_and_view_toggle_share_the_tab_row_at_tab_size() {
-        let row = rule_at("section[aria-label=\"Open Child\"] .tabs {");
+        let row = rule_at("section[data-part=\"open-child\"] .tabs {");
         assert!(row.contains("display: flex"), "{row}");
         assert!(row.contains("align-items: baseline"), "{row}");
         let action = rule_at(
-            "section[aria-label=\"Open Child\"] .close, section[aria-label=\"Open Child\"] .view {",
+            "section[data-part=\"open-child\"] .close, section[data-part=\"open-child\"] .view {",
         );
         assert!(action.contains("font-size: 0.8125rem"), "{action}");
         assert!(!action.contains("float"), "{action}");
@@ -2027,10 +2027,10 @@ mod tests {
 
     #[test]
     fn selected_log_tab_joins_the_panel() {
-        let tab = rule_at("section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a {");
+        let tab = rule_at("section[data-part=\"open-child\"] ul[aria-label=\"Logs\"] a {");
         assert!(tab.contains("background: var(--bg)"), "{tab}");
         let selected =
-            rule_at("section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] a[aria-current] {");
+            rule_at("section[data-part=\"open-child\"] ul[aria-label=\"Logs\"] a[aria-current] {");
         assert!(
             selected.contains("background: var(--surface)"),
             "{selected}"
@@ -2041,7 +2041,7 @@ mod tests {
         );
         assert!(selected.contains("font-weight: 600"), "{selected}");
         assert!(selected.contains("position: relative"), "{selected}");
-        let strip = rule_at("section[aria-label=\"Open Child\"] ul[aria-label=\"Logs\"] {");
+        let strip = rule_at("section[data-part=\"open-child\"] ul[aria-label=\"Logs\"] {");
         assert!(strip.contains("margin-bottom: -1px"), "{strip}");
     }
 
@@ -2267,10 +2267,12 @@ mod tests {
     }
 
     /// Whether a single selector (no commas) can match something inside a Slot card, whose
-    /// markup is `section[aria-label="Slots"] > ul > li > a > b, span` under `body`.
+    /// markup is `section[data-part="slots"] > ul > li > a > b, span` under `body`.
     fn reaches_slot_cards(selector: &str) -> bool {
         let selector = selector.trim();
-        if selector.contains("aria-label=") && !selector.contains("aria-label=\"Slots\"") {
+        if (selector.contains("aria-label=") || selector.contains("data-part="))
+            && !selector.contains("data-part=\"slots\"")
+        {
             return false;
         }
         let mut outside_brackets = String::new();
@@ -2345,7 +2347,7 @@ mod tests {
             "section li { overflow: hidden; }",
             ":root[data-look=\"x\"] section li { text-overflow: ellipsis; }",
             "a, .x { white-space: nowrap; }",
-            "section[aria-label=\"Slots\"] b { height: 1rem; }",
+            "section[data-part=\"slots\"] b { height: 1rem; }",
             "section li { max-height: 2rem; }",
             "li { overflow:hidden; }",
             "a { overflow-x: clip; }",
@@ -2356,12 +2358,12 @@ mod tests {
         }
         for rule in [
             "header a { white-space: nowrap; }",
-            "section[aria-label=\"History\"] li { overflow: hidden; }",
+            "section[data-part=\"history\"] li { overflow: hidden; }",
             ".peek { overflow: hidden; }",
             "pre { overflow: hidden; }",
             ":root[data-look=\"x\"] { height: 1px; }",
             "span[data-colour] { height: 1px; }",
-            "section[aria-label=\"Slots\"] li { line-height: 1.2; min-height: 0; overflow-wrap: anywhere; }",
+            "section[data-part=\"slots\"] li { line-height: 1.2; min-height: 0; overflow-wrap: anywhere; }",
         ] {
             assert!(slot_card_clippers(rule).is_empty(), "{rule}");
         }
@@ -2372,7 +2374,7 @@ mod tests {
         assert_eq!(slot_card_clippers(STYLE), Vec::<String>::new());
         let strip = STYLE
             .split('}')
-            .find(|rule| rule.contains("section[aria-label=\"Slots\"] ul {"))
+            .find(|rule| rule.contains("section[data-part=\"slots\"] ul {"))
             .expect("Slots ul rule");
         for wrapping in ["var(--slot-width)", "grid-auto-rows: 1fr"] {
             assert!(strip.contains(wrapping), "{wrapping} missing: {strip}");
@@ -2407,14 +2409,14 @@ mod tests {
             0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
         }
 
-        let segment = rule_at("section[aria-label=\"Last 24 hours\"] i {");
+        let segment = rule_at("section[data-part=\"last-24-hours\"] i {");
         assert!(
             segment.contains("outline: 1px solid var(--text)"),
             "{segment}"
         );
         assert!(segment.contains("outline-offset: -1px"), "{segment}");
         let outline = var_name(token_in(segment, "outline"));
-        let track = rule_at("section[aria-label=\"Last 24 hours\"] li {");
+        let track = rule_at("section[data-part=\"last-24-hours\"] li {");
         let track = var_name(token_in(track, "background"));
         for (name, values) in LOOK_VARIANTS {
             let bar = luminance(token_in(values, outline));
@@ -2429,12 +2431,12 @@ mod tests {
         let mix =
             |percent: u32| format!("color-mix(in srgb, var(--project) {percent}%, var(--surface))");
         let marks = [
-            ("section[aria-label=\"Slots\"] li[data-colour] {", mix(13)),
-            ("section[aria-label=\"Slots\"] li[data-colour] {", mix(40)),
-            ("section[aria-label=\"Last 24 hours\"] i {", mix(70)),
-            ("section[aria-label=\"History\"] [data-bar] {", mix(55)),
+            ("section[data-part=\"slots\"] li[data-colour] {", mix(13)),
+            ("section[data-part=\"slots\"] li[data-colour] {", mix(40)),
+            ("section[data-part=\"last-24-hours\"] i {", mix(70)),
+            ("section[data-part=\"history\"] [data-bar] {", mix(55)),
             (
-                "section[aria-label=\"Running\"] .dot {",
+                "section[data-part=\"running\"] .dot {",
                 "background: var(--project);".to_string(),
             ),
         ];
@@ -2452,14 +2454,14 @@ mod tests {
 
     #[test]
     fn the_chart_figures_stay_readable_to_assistive_tech_until_revealed() {
-        let base = rule_at("section[aria-label=\"Last 24 hours\"] li span {");
+        let base = rule_at("section[data-part=\"last-24-hours\"] li span {");
         assert!(!base.contains("display: none"), "{base}");
         assert!(base.contains("clip-path: inset(50%)"), "{base}");
         // One rule for both triggers so a keyboard user never sees fewer figures than a pointer.
         // Escape sets data-dismissed to hide the figures visually (WCAG 1.4.13) while the
         // clipped base rule keeps them readable.
         let reveal =
-            rule_at("section[aria-label=\"Last 24 hours\"] li:hover:not([data-dismissed]) span");
+            rule_at("section[data-part=\"last-24-hours\"] li:hover:not([data-dismissed]) span");
         assert!(
             reveal.contains("li:focus-visible:not([data-dismissed]) span"),
             "{reveal}"
@@ -2468,12 +2470,12 @@ mod tests {
         assert!(!reveal.contains("li:focus:not("), "{reveal}");
         assert!(reveal.contains("clip-path: none"), "{reveal}");
         // The bars sit 3px apart; a 2px ring with no offset fits that gap instead of covering a neighbour.
-        let ring = rule_at("section[aria-label=\"Last 24 hours\"] li:focus-visible {");
+        let ring = rule_at("section[data-part=\"last-24-hours\"] li:focus-visible {");
         assert!(ring.contains("outline: 2px solid"), "{ring}");
         assert!(ring.contains("outline-offset: 0;"), "{ring}");
         // Both reveals use z-index 1, so a hovered bar needs a higher layer than a focused neighbour.
         let hovered =
-            rule_at("section[aria-label=\"Last 24 hours\"] li:hover:not([data-dismissed]) span {");
+            rule_at("section[data-part=\"last-24-hours\"] li:hover:not([data-dismissed]) span {");
         assert!(hovered.contains("z-index: 2;"), "{hovered}");
     }
 
