@@ -917,6 +917,55 @@ def test_with_reduced_motion_emulated_the_slot_card_scroll_is_instant(harness):
     assert all(y == final for y, _ in arrived), f"the scroll glided: {arrived}"
 
 
+def test_opening_a_child_from_its_running_card_leaves_the_scroll_position_alone(harness):
+    page, _ = slot_click_fixture(harness, "running-no-scroll", reduced_motion=False)
+    card = page.locator('[data-part="running"] a[href*="open=demo-6"]')
+    card.scroll_into_view_if_needed()
+    before = page.evaluate("scrollY")
+    assert before > 0, "the Running card was already at the top"
+    page.evaluate(RECORD_FRAMES)
+    card.click()
+    shown = page.locator('[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("line of child 6")
+    expect(shown).to_be_focused()
+    page.wait_for_timeout(500)
+
+    positions = {y for y, _ in page.evaluate("window.__frames")}
+    assert positions == {before}, f"the page scrolled from {before}: {positions}"
+
+
+def test_loading_the_ledger_with_a_child_open_does_not_scroll(harness):
+    page, _ = slot_click_fixture(harness, "load-open-no-scroll", reduced_motion=False)
+    page.goto(page.url.rstrip("/") + "/?open=demo-6")
+    shown = page.locator('[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("line of child 6")
+    assert shown.evaluate("el => el.getBoundingClientRect().top >= innerHeight"), (
+        "the log view is in view: scrolled on load, or the fixture is too short"
+    )
+    page.evaluate(RECORD_FRAMES)
+    # One observed 5 s refresh tick, which is what would scroll if the load path did.
+    with page.expect_response(lambda r: "open=demo-6" in r.url and "tz=" in r.url, timeout=10_000):
+        pass
+    page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    page.wait_for_timeout(200)
+
+    positions = {y for y, _ in page.evaluate("window.__frames")}
+    assert positions == {0}, f"the page scrolled on load: {positions}"
+
+
+def test_clicking_the_slot_card_of_the_child_already_open_scrolls_to_its_log(harness):
+    page, slot = slot_click_fixture(harness, "slot-scroll-already-open", reduced_motion=True)
+    page.goto(page.url.rstrip("/") + "/?open=demo-6")
+    shown = page.locator('[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("line of child 6")
+    assert shown.evaluate("el => el.getBoundingClientRect().top >= innerHeight"), (
+        "the log view is in view: scrolled on load, or the fixture is too short"
+    )
+    slot.click()
+    expect(shown).to_be_focused()
+    expect(shown).to_be_in_viewport()
+
+
 def test_focus_stays_on_an_event_rows_disclosure_through_a_refresh(harness):
     root = harness.state_root("event-row")
     root.insert_note("e1", "2026-01-02T03:00:00Z", detail="first")
@@ -1424,6 +1473,9 @@ TESTS = [
     test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard,
     test_clicking_a_slot_card_scrolls_the_open_log_view_into_the_viewport_and_focuses_it,
     test_with_reduced_motion_emulated_the_slot_card_scroll_is_instant,
+    test_opening_a_child_from_its_running_card_leaves_the_scroll_position_alone,
+    test_loading_the_ledger_with_a_child_open_does_not_scroll,
+    test_clicking_the_slot_card_of_the_child_already_open_scrolls_to_its_log,
     test_focus_moves_into_the_open_child_when_it_has_no_log_view,
     test_clicking_a_slot_card_of_a_child_with_no_log_view_focuses_the_open_child,
     test_focus_goes_to_the_look_summary_when_a_mouse_click_shuts_the_menu,
