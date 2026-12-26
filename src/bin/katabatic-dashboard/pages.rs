@@ -805,12 +805,14 @@ header details a[aria-current] { color: var(--text); font-weight: 600; }
 section[data-part=\"headline\"] p { margin: 0 0 1.1rem; font-size: 2.75rem; font-weight: 300;
   letter-spacing: -0.03em; line-height: 1.1; }
 section { margin-bottom: 2.5rem; }
-section[data-part=\"running\"]::before, section[data-part=\"history\"]::before,
-section[data-part=\"events\"]::before,
-section[data-part=\"last-24-hours\"]::before {
-  content: attr(aria-label); display: block; margin-bottom: 1rem; padding-bottom: 0.5rem;
+section[data-part=\"running\"] > h2, section[data-part=\"history\"] > h2,
+section[data-part=\"events\"] > h2,
+section[data-part=\"last-24-hours\"] > h2 {
+  margin: 0 0 1rem; padding-bottom: 0.5rem;
   border-bottom: 1px solid var(--hairline); color: var(--muted); font-size: 0.75rem;
-  letter-spacing: 0.1em; text-transform: uppercase; }
+  font-weight: 400; letter-spacing: 0.1em; text-transform: uppercase; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 section ul { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
 section[data-part=\"slots\"] { margin-bottom: 0; }
 /* font-size sits on the ul so the ch in --slot-width resolves at the card text size. */
@@ -831,7 +833,7 @@ section[data-part=\"slots\"] li span { color: var(--muted); }
 section[data-part=\"projects\"] { margin-top: 1rem; }
 section[data-part=\"projects\"] ul { gap: 0.25rem 1.5rem; font-size: 0.84rem; }
 section[data-part=\"last-24-hours\"] { display: grid; }
-section[data-part=\"last-24-hours\"]::before { grid-area: 1 / 1; line-height: 1rem; }
+section[data-part=\"last-24-hours\"] > h2 { grid-area: 1 / 1; line-height: 1rem; }
 section[data-part=\"last-24-hours\"] p { grid-area: 1 / 1; justify-self: end; align-self: start;
   margin: 0 0 0 9rem; text-align: right; color: var(--muted); font-size: 0.78rem;
   line-height: 1rem; }
@@ -871,7 +873,7 @@ span[data-colour] { display: inline-block; width: 0.625rem; height: 0.625rem; ma
 span[data-tone] { margin-left: 0.5rem; font-size: 0.875rem; }
 section[data-part=\"history\"] > p a[aria-current] { font-weight: 600; text-decoration: underline; }
 section[data-part=\"history\"] { display: grid; grid-template-columns: minmax(0, 1fr); }
-section[data-part=\"history\"]::before { grid-area: 1 / 1; line-height: 1rem; }
+section[data-part=\"history\"] > h2 { grid-area: 1 / 1; line-height: 1rem; }
 section[data-part=\"history\"] > p:first-of-type { grid-area: 1 / 1; justify-self: end;
   align-self: start; margin: 0 0 0 9rem; display: flex; flex-wrap: wrap; justify-content: flex-end;
   gap: 0.25rem 0.75rem; text-align: right; color: var(--faint);
@@ -1923,7 +1925,7 @@ mod tests {
             .filter(|(_, body)| body.contains("font-size") || body.contains("font:"))
             .flat_map(|(selectors, _)| selectors.split(','))
             .map(str::trim)
-            .filter(|selector| selector.contains(HISTORY) && !selector.contains("::before"))
+            .filter(|selector| selector.contains(HISTORY) && !selector.ends_with("> h2"))
             .filter(|selector| {
                 let selector = selector.strip_prefix(HISTORY).unwrap_or(selector).trim();
                 !matches!(

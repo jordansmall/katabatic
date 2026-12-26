@@ -35,9 +35,9 @@ pub fn render(
     let asked = asked_abort(query, model, offset);
     let asked_project = asked_project(query, model, offset);
     format!(
-        "<section aria-label=\"Headline\" data-part=\"headline\"><p>{}</p></section>\n\
-         <section aria-label=\"Slots\" data-part=\"slots\"><ul style=\"--slot-width: {}ch\">\n{}</ul></section>\n\
-         <section aria-label=\"Projects\" data-part=\"projects\"><ul>\n{}</ul></section>\n\
+        "<section aria-labelledby=\"headline-heading\" data-part=\"headline\"><h2 id=\"headline-heading\" class=\"visually-hidden\">Headline</h2><p>{}</p></section>\n\
+         <section aria-labelledby=\"slots-heading\" data-part=\"slots\"><h2 id=\"slots-heading\" class=\"visually-hidden\">Slots</h2><ul style=\"--slot-width: {}ch\">\n{}</ul></section>\n\
+         <section aria-labelledby=\"projects-heading\" data-part=\"projects\"><h2 id=\"projects-heading\" class=\"visually-hidden\">Projects</h2><ul>\n{}</ul></section>\n\
          {}\n{}",
         headline(status),
         slot_width(status),
@@ -102,12 +102,12 @@ fn running(
         .map_or("", |asked| asked.line.as_str());
     if cards.is_empty() {
         return format!(
-            "<section aria-label=\"Running\" data-part=\"running\">{unplaced}<p>Nothing is running.</p></section>"
+            "<section aria-labelledby=\"running-heading\" data-part=\"running\"><h2 id=\"running-heading\">Running</h2>{unplaced}<p>Nothing is running.</p></section>"
         );
     }
     let explanation = unavailable.unwrap_or_default();
     format!(
-        "<section aria-label=\"Running\" data-part=\"running\">{unplaced}<ul>\n{cards}</ul>{explanation}</section>"
+        "<section aria-labelledby=\"running-heading\" data-part=\"running\"><h2 id=\"running-heading\">Running</h2>{unplaced}<ul>\n{cards}</ul>{explanation}</section>"
     )
 }
 

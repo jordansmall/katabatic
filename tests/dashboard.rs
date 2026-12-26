@@ -711,20 +711,32 @@ fn root_page_for(status: &std::path::Path) -> String {
     page_for(status, "/")
 }
 
-/// The opening tag of the named `<section>`: its label, then its `data-part` hook (the label in kebab-case).
+/// The opening tag of the named `<section>`, with its `data-part` hook (the label in kebab-case).
+/// The top-level Ledger sections are named by their heading; `Open Child` and `Child` carry the label.
 fn section_open(label: &str) -> String {
-    format!(
-        "<section aria-label=\"{label}\" data-part=\"{}\">",
-        label.to_lowercase().replace(' ', "-")
-    )
+    let part = label.to_lowercase().replace(' ', "-");
+    if matches!(label, "Open Child" | "Child") {
+        format!("<section aria-label=\"{label}\" data-part=\"{part}\">")
+    } else {
+        format!("<section aria-labelledby=\"{part}-heading\" data-part=\"{part}\">")
+    }
 }
 
 fn has_section(page: &str, label: &str) -> bool {
     page.contains(&section_open(label))
 }
 
-/// The inner HTML of the named `<section>`.
+/// The inner HTML of the named `<section>` after its title heading, which is not content.
 fn section_html<'a>(page: &'a str, label: &str) -> &'a str {
+    let inner = section_with_heading(page, label);
+    match inner.trim_start().strip_prefix("<h2 ") {
+        Some(heading) => heading.split_once("</h2>").unwrap().1,
+        None => inner,
+    }
+}
+
+/// The inner HTML of the named `<section>`, its title heading included.
+fn section_with_heading<'a>(page: &'a str, label: &str) -> &'a str {
     let open = section_open(label);
     let start = page
         .find(&open)
@@ -1134,7 +1146,7 @@ fn the_slot_strip_carries_the_width_of_its_widest_card_in_ch() {
     let page = root_page_of(&document);
     assert!(
         page.contains(
-            "<section aria-label=\"Slots\" data-part=\"slots\"><ul style=\"--slot-width: 24ch\">"
+            "<section aria-labelledby=\"slots-heading\" data-part=\"slots\"><h2 id=\"slots-heading\" class=\"visually-hidden\">Slots</h2><ul style=\"--slot-width: 24ch\">"
         ),
         "{}",
         section_html(&page, "Slots")
@@ -1218,7 +1230,7 @@ fn an_all_free_pool_still_sets_the_slot_width_to_the_free_card() {
 }
 
 #[test]
-fn the_slot_strip_and_project_line_show_no_section_label() {
+fn the_slot_strip_and_project_line_show_no_section_title() {
     let document = status_document(
         1,
         &[("idle", None, None)],
@@ -1226,18 +1238,18 @@ fn the_slot_strip_and_project_line_show_no_section_label() {
         serde_json::json!([]),
     );
     let page = root_page_of(&document);
-    let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
-    let labelled = style
-        .lines()
-        .filter(|line| line.contains("::before"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(labelled.contains("\"history\"]::before"), "{labelled}");
-    assert!(labelled.contains("\"running\"]::before"), "{labelled}");
-    for label in ["slots", "projects"] {
+    for part in ["headline", "slots", "projects"] {
         assert!(
-            !labelled.contains(&format!("data-part=\"{label}\"]::before")),
-            "{label} still has a label: {labelled}"
+            page.contains(&format!(
+                "<h2 id=\"{part}-heading\" class=\"visually-hidden\">"
+            )),
+            "{part}: {page}"
+        );
+    }
+    for part in ["running", "history", "last-24-hours"] {
+        assert!(
+            page.contains(&format!("<h2 id=\"{part}-heading\">")),
+            "{part}: {page}"
         );
     }
 }
@@ -9703,7 +9715,7 @@ fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
         ("/projects", CARD, "'article.project'"),
         (
             "/events",
-            "<section aria-label=\"Events\" data-part=\"events\">",
+            "<section aria-labelledby=\"events-heading\" data-part=\"events\">",
             "'[data-part=\"events\"]'",
         ),
     ] {
@@ -12492,4 +12504,107 @@ fn a_childs_page_title_names_its_project_and_child() {
         response.contains("<title>Child 3 of &lt;demo&gt;</title>"),
         "{response}"
     );
+}
+
+/// The `<section>` opening tags of `page`, each as its attribute text.
+fn section_tags(page: &str) -> Vec<&str> {
+    page.split("<section ")
+        .skip(1)
+        .map(|rest| rest.split('>').next().unwrap())
+        .collect()
+}
+
+#[test]
+fn each_ledger_section_is_labelled_by_its_own_second_level_heading() {
+    let page = root_page_of(&status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    ));
+    for (title, part) in [
+        ("Headline", "headline"),
+        ("Slots", "slots"),
+        ("Projects", "projects"),
+        ("Last 24 hours", "last-24-hours"),
+        ("Running", "running"),
+        ("History", "history"),
+    ] {
+        assert_section_headed(&page, title, part);
+    }
+    let with_database = usage_page(&[], 1);
+    for (title, part) in [("Last 24 hours", "last-24-hours"), ("History", "history")] {
+        assert_section_headed(&with_database, title, part);
+    }
+    let events = events_page_for(&[(
+        "2026-01-03.jsonl".into(),
+        "{\"schema\":1,\"at\":\"2026-01-03T13:45:09Z\",\"event\":\"one\"}\n".into(),
+    )]);
+    assert_section_headed(&events, "Events", "events");
+}
+
+fn assert_section_headed(page: &str, title: &str, part: &str) {
+    let open = format!("<section aria-labelledby=\"{part}-heading\" data-part=\"{part}\">");
+    let at = page
+        .find(&open)
+        .unwrap_or_else(|| panic!("no {title} section opening {open} in {page}"));
+    let first_child = &page[at + open.len()..];
+    let heading = format!("<h2 id=\"{part}-heading\"");
+    assert!(
+        first_child.starts_with(&heading) || first_child.starts_with(&format!("\n{heading}")),
+        "{title} does not open with its heading: {first_child}"
+    );
+    let text = first_child.split_once('>').unwrap().1;
+    assert!(
+        text.split_once("</h2>").unwrap().0.ends_with(title),
+        "{title}: {first_child}"
+    );
+    for tag in section_tags(page) {
+        if tag.contains(&format!("data-part=\"{part}\"")) {
+            assert!(!tag.contains("aria-label="), "{tag}");
+        }
+    }
+}
+
+#[test]
+fn no_section_title_is_drawn_by_the_stylesheet() {
+    let page = root_page_of(&status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    ));
+    let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
+    assert!(!style.contains("content: attr("), "{style}");
+    assert!(!style.contains("::before"), "{style}");
+}
+
+/// The levels of the headings in `html`, in order.
+fn heading_levels(html: &str) -> Vec<char> {
+    html.split("<h")
+        .skip(1)
+        .filter_map(|rest| rest.chars().next().filter(char::is_ascii_digit))
+        .collect()
+}
+
+#[test]
+fn history_and_events_day_headings_sit_one_level_below_their_sections_heading() {
+    let root = root_with_events(&demo_children(3));
+    let history_page = root_page_of_root(&root);
+    let events_page = events_page_for(&[
+        (
+            "2026-01-02.jsonl".into(),
+            event_line("2026-01-02T00:00:00Z", "new"),
+        ),
+        (
+            "2026-01-01.jsonl".into(),
+            event_line("2026-01-01T00:00:00Z", "old"),
+        ),
+    ]);
+    for (page, title) in [(&history_page, "History"), (&events_page, "Events")] {
+        let levels = heading_levels(section_with_heading(page, title));
+        assert!(levels.len() >= 2, "{title} has no day headings: {page}");
+        assert_eq!(levels[0], '2', "{title}: {levels:?}");
+        assert!(levels[1..].iter().all(|&l| l == '3'), "{title}: {levels:?}");
+    }
 }

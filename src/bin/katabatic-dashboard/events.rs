@@ -1090,7 +1090,7 @@ pub fn render(
         }));
     }
     let mut out = filters(&filter, query, &projects);
-    out.push_str("<section aria-label=\"Events\" data-part=\"events\">\n");
+    out.push_str("<section aria-labelledby=\"events-heading\" data-part=\"events\"><h2 id=\"events-heading\">Events</h2>\n");
     let mut group = Group::Start;
     for ((_, row), (wanted, heading)) in rows.into_iter().zip(placed) {
         if group != wanted {
