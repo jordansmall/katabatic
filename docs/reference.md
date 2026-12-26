@@ -3771,7 +3771,8 @@ instance to read what happened after a crash.
   above zero) and `idle`. With actions on, each Project's place also offers
   that Project's actions, and says what became of one just asked (see below).
   A Project whose name is plain is a link to its card, `/projects#<name>`,
-  keeping `look`, `theme` and `tz`; a name that is not plain is not linked.
+  keeping `look`, `theme`, `tz` and `live`; a name that is not plain is not
+  linked.
   The query parameter
   `open=<id>`, with `<id>` the Child's identity (the drill-in's key, compared
   as received), opens that Child in place, in its Running card or, once
@@ -3904,17 +3905,25 @@ instance to read what happened after a crash.
   link that keeps the page's other query parameters. The default look's entry
   links without `look`; every other entry carries its own `look` value, the
   Ledger's too when it is not the default. The switch's links keep `look`. Every
-  page carries this header and reads `look`, `theme` and `tz` as the Ledger
-  does: `/projects`, `/events`, a Child's drill-in and the `404` and `405`
+  page carries this header and reads `look`, `theme`, `tz` and `live` as the
+  Ledger does: `/projects`, `/events`, a Child's drill-in and the `404` and `405`
   pages show the nav, the status file's age (when it can be shown), the Look
   menu and the switch or fixed pill, and the Look menu and switch link back to
   the page they are on, with its query. The header wraps onto more lines when
   it does not fit, and below 40rem the Look menu opens from the header's left
   edge and spans the header's width, so every control stays reachable. The
-  nav's links keep only `look`, `theme` and `tz`, never another page's
+  nav's links keep only `look`, `theme`, `tz` and `live`, never another page's
   parameters such as `project`, `failed`, `open` or `tab`, and the link to the
-  current page has
-  `aria-current="page"`. Every clock time on the Ledger is UTC, and
+  current page has `aria-current="page"`. The header also holds a live updates
+  control, after the theme control: a `Pause updates` link to the page it is on
+  with `live=off` added or, when the query's first `live` value is `off`,
+  `Updates paused.` with a `Resume updates` link to the page with `live`
+  removed. While paused the page script makes no timed refresh and no refresh on
+  load, follows no open Child's log and does not tick times, so times stay as
+  the server rendered them (UTC without `tz`) until a link is followed; a
+  followed link still loads or swaps, and resuming that way restarts refresh,
+  log following and ticking without a reload. Every clock time on the Ledger is
+  UTC, and
   every page's header says `Times are in UTC.`, unless the query says
   `tz=<minutes east of UTC>`: whole minutes, `-?digits`, from -720 to 840
   (UTC-12 to UTC+14). With it History's day headings and its end and start
@@ -4009,7 +4018,8 @@ instance to read what happened after a crash.
   each in its own place. The Projects page reads only the status file.
   While the page is visible, a small inline script fetches it again every
   five seconds, and once on load and each time the tab becomes visible again,
-  and swaps the result in; it does nothing while the tab is hidden. Each
+  and swaps the result in; it does nothing while the tab is hidden or while
+  updates are paused (see the header, above). Each
   fetch sets `tz` to the browser's offset, in place of any `tz` in the
   query, so times show in the browser's zone. A refresh replaces only the
   parts whose markup differs from what is on screen: the status age, the
@@ -4041,7 +4051,7 @@ instance to read what happened after a crash.
   age, the instant each is measured from (`data-since` and `data-ago`, in
   Unix seconds). While the page is visible the script rewrites both once a
   second from the browser's clock, in the same forms; without the script
-  the server's text stands.
+  the server's text stands, as it does while updates are paused.
   The script also follows the open Child's log. On opening a tab it asks
   `/log` for the log's last 64 KiB (from the first whole line), and every two
   seconds while the page is visible, for only the bytes past what it has; no
@@ -4068,7 +4078,8 @@ instance to read what happened after a crash.
   open disclosure (an event row's fields, the Look menu) and the scroll
   position survive a swap. On these two pages every link stays an ordinary
   page load. Without the script, the page is as served and every link is an
-  ordinary page load. `/projects` shows one card
+  ordinary page load. While updates are paused these two pages neither refresh
+  nor tick. `/projects` shows one card
   per Project, in the status file's order, in its palette colour, headed by
   its name and the same word and tone as the Ledger's Project line; a disabled
   Project's card says only that, besides its settings block (below).
@@ -4097,9 +4108,9 @@ instance to read what happened after a crash.
   secure origin such as loopback; elsewhere the text stays selectable. A card
   whose name is plain, a disabled one too, has it as its anchor
   (`id="<name>"`) and ends with two links, History to `/?project=<name>` and
-  Events to `/events?project=<name>`, each keeping only `look`, `theme` and
-  `tz`; a name that is not plain gets neither the anchor nor the links. With
-  actions on, a card, a disabled one too, also offers the Project's actions
+  Events to `/events?project=<name>`, each keeping only `look`, `theme`, `tz`
+  and `live`; a name that is not plain gets neither the anchor nor the links.
+  With actions on, a card, a disabled one too, also offers the Project's actions
   between its facts and its settings block, and says what became of one just
   asked (see below). The time
   Demand was asked, the sweep ended, the next Trial Child is due and a Foreign
@@ -4162,7 +4173,7 @@ instance to read what happened after a crash.
   parameters (`look`, `theme`, `tz`, `size` and the other filters) and works
   without the script; a filter link drops `before`, so it starts from the
   newest row. When nothing matches, the page says `No events match.` with a link
-  that clears the filters, keeping `look`, `theme` and `tz`.
+  that clears the filters, keeping `look`, `theme`, `tz` and `live`.
 - It reads only the status file, the Events database and the
   log files they name, afresh on every request. It opens the database
   `katabatic.db` read-only: `immutable` when it has no `-wal` file, and
@@ -4887,12 +4898,14 @@ the Ledger it checks that the page loads at 320 pixels wide with reduced motion,
 that a Slot taken between refreshes shows without a reload, that focus survives
 timed and whole-page refreshes and the script's link swaps (log tabs, History
 filters, Look entries, Slot cards, opening and closing a Child), including on a
-focused Look menu or event row, and that an open Child's log follows appended
-lines. It also checks that a refresh leaves unchanged cards and rows alone while
-their siblings change, that a Child starting or finishing inserts or removes
-only its own Running card (the open Child finishing too), that a change to the
-open Child's card keeps its log's scroll and selection, and that a Slot taken
-and freed replaces only its own card.
+focused Look menu or event row, that an open Child's log follows appended
+lines, that a paused page makes no requests and ticks no times until it is
+resumed, and that the first `live` value decides for the header and the page
+script alike. It also checks that a refresh leaves unchanged cards and rows
+alone while their siblings change, that a Child starting or finishing inserts or
+removes only its own Running card (the open Child finishing too), that a change
+to the open Child's card keeps its log's scroll and selection, and that a Slot
+taken and freed replaces only its own card.
 
 On narrow screens it checks that History and Events do not scroll sideways at
 320 pixels, that a project-filtered History stacks its rows there, and that
