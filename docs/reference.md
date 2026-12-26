@@ -3798,9 +3798,11 @@ instance to read what happened after a crash.
   text is escaped. `log=raw` shows the log as written; an unknown value is
   ignored. The bar's link names the other view (`as written` or `readable`)
   and is offered only for such a Pass log, never the Child log; tab links,
-  `Close` and the refresh keep `log`. Each busy Slot's card in
-  the strip, and the whole of its Running card, links to `open` for its Child,
-  keeping the page's other query parameters but `tab`. A live Child's identity
+  `Close` and the refresh keep `log`. The raw and readable views each take
+  keyboard focus, named `Raw log` and `Readable log`, so the keyboard scrolls
+  them. Each busy Slot's card in the strip, and the run line of its Running
+  card (not the log peek after it), links to `open` for its Child, keeping the
+  page's other query parameters but `tab`. A live Child's identity
   is found in `children_v1`, as the newest running row of the card's Project,
   number and Slot, since the status file carries none; a leftover's is found
   there too, as the newest running row of its Project and number that no live
@@ -3810,10 +3812,10 @@ instance to read what happened after a crash.
   without its views, Running says why after its cards. A Slot with no
   identity, or whose identity holds a
   character outside `A-Za-z0-9-._~:`, is not linked. A Slot's card always
-  links to `open`; the open Running card's link, and the open History row's,
-  go to `/` without `open` and `tab` (other parameters kept), so opening it
-  again closes it, and the open logs also carry a `Close` link to the same
-  place.
+  links to `open`; the open History row's link goes to `/` without `open` and
+  `tab` (other parameters kept), so opening it again closes it. The open
+  Running card's run line is no link, and its open logs carry a `Close` link to
+  the same place, which closes it.
   Below that, Last 24 hours, worked out from `children_v1` and `events_v1`,
   shows 48 half-hour bars: the 47 most recent whole
   UTC half hours and the current one, measured over the time so far. Each
@@ -3833,9 +3835,9 @@ instance to read what happened after a crash.
   shows its time range and its average, and each Project's. Each Project
   keeps one of eight colours, chosen from its name alone.
   Under that comes Running: a card for every Child holding a Slot, one an
-  earlier Katabatic left behind included, oldest start first, and the whole
-  card is its link; with actions on, each also offers an abort (see below).
-  Its line names the Project by its coloured dot, the
+  earlier Katabatic left behind included, oldest start first, and its run
+  line is the card's link; with actions on, each also offers an abort (see
+  below). Its line names the Project by its coloured dot, the
   issue and kind (`claiming` and the kind before it has an issue), the phase
   of the current Pass (that of the Child's newest `box-started`, no chip while
   its events name no Box), `waiting out a limit, resets HH:MM` (without the time when none
@@ -3852,7 +3854,9 @@ instance to read what happened after a crash.
   `tracker.scope` is a plain `owner/repo` and the issue is only digits; on any
   other Tracker, or when the status file names none, it stays a plain
   `#<number>`. History's issue links the same way, while the Slots' cards and
-  the Events page keep it plain. When no Slot is
+  the Events page keep it plain. Where the issue is a link, the card's link,
+  named `Open Child log`, is stretched over the run line alone from beside it,
+  under the issue's. When no Slot is
   busy it says `Nothing is running.` The page follows
   the system's light or dark setting unless the query says `theme=light` or
   `theme=dark`, which pins that theme; any other value, or none, follows the
