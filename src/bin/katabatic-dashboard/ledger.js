@@ -27,6 +27,10 @@ const BARS = 'section[data-part="last-24-hours"] li';
 // ignored when comparing a part with the server's.
 const plain = (el) => el.outerHTML.replaceAll(' data-dismissed=""', '');
 
+// The raw `open=` segment of a query, or undefined: the server never percent-decodes, so
+// segments are compared as written.
+const openSegment = (search) => search.slice(1).split('&').find((s) => s.startsWith('open='));
+
 // The body's HTML with each part replaced by a marker, so a part on one side only still
 // differs. Equal skeletons mean only the parts can differ; otherwise the whole body swaps.
 function skeleton(doc) {
@@ -238,6 +242,10 @@ async function refresh(clicked) {
   const sameHref = (a) => a.getAttribute('href') === href;
   // Which of the links sharing this href had focus (Running and History can both link one `?open=`).
   const nth = href === null ? -1 : [...document.querySelectorAll('a[href]')].filter(sameHref).indexOf(active);
+  const partOf = (a) => a.closest('[data-part]')?.dataset.part;
+  const part = active ? partOf(active) : undefined;
+  const nthInPart = !clicked || href === null ? -1
+    : [...document.querySelectorAll('a[href]')].filter((a) => sameHref(a) && partOf(a) === part).indexOf(active);
   // A keyboard-focused bar is found again by its bucket start, as the window moves on between
   // refreshes. One a mouse click focused shows no figures, so it is not refocused.
   const bar = active && active.closest && active.matches(':focus-visible') ? active.closest(BARS) : null;
@@ -248,6 +256,7 @@ async function refresh(clicked) {
   );
   const keep = !clicked && asked === openFor && old && fresh && old.localName === fresh.localName &&
     old.dataset.log === fresh.dataset.log && old.dataset.readable === fresh.dataset.readable;
+  const [was, to] = [openFor, asked].map(openSegment);
   if (!keep) openFor = asked;
   // Render the fresh times as the ones on screen are, and take the log text on screen as
   // current: otherwise Running would differ on every refresh and be swapped each time.
@@ -280,11 +289,20 @@ async function refresh(clicked) {
   // Restore the scroll only once the log is back on the page: setting it forces layout,
   // which a detached element would skip.
   if (log?.detached && old.isConnected) [old.scrollTop, old.scrollLeft] = [top, left];
-  // The swap drops keyboard focus; put it back on the same link.
+  // The swap drops keyboard focus; put it back on the same link. After a click that is the one
+  // in the same part: Slots and the nav's own `/` share an href with the Running card and Close.
+  // Only if it is gone does focus go to the log view just opened, or the card of the Child
+  // just closed.
   if (href !== null && !active.isConnected) {
+    const opened = clicked && to && to !== was ? document.querySelector(shown) : null;
+    const card = clicked && was && !to
+      ? [...document.querySelectorAll('[data-part="running"] a[href], [data-part="history"] a[href]')]
+          .find((a) => openSegment(new URL(a.href).search) === was)
+      : null;
     const links = [...document.querySelectorAll('a[href]')].filter(sameHref);
-    const same = links[nth] || links[0];
-    if (same) same.focus({ preventScroll: true });
+    const same = clicked && links.filter((a) => partOf(a) === part)[nthInPart];
+    const target = same || opened || card || links[nth] || links[0];
+    if (target) target.focus({ preventScroll: true });
   }
   const swapped = [...document.querySelectorAll(BARS)];
   // Before focusing below, so the focus does not flash the figures.
