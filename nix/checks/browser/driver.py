@@ -1024,6 +1024,100 @@ def test_focus_still_moves_to_the_log_view_when_a_tick_supersedes_the_clicks_fet
     expect(shown).to_be_focused()
 
 
+def open_child_with_a_log(harness, name):
+    """Serves one running Child with a log; returns the log and the Dashboard's base URL."""
+    root = harness.state_root(name)
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    return log, harness.serve(root)
+
+
+def open_child_at(harness, name, suffix):
+    """Opens the Child from its Slot link, then loads its address with `suffix` appended.
+
+    The clock is fake, so the intervals pass at once instead of costing the test their length.
+    Returns the log, the page and the open log's `pre`."""
+    log, url = open_child_with_a_log(harness, name)
+    page = harness.page(width=800)
+    page.clock.install()
+    page.goto(url + "/")
+    page.locator('section[aria-label="Slots"] a[href]').click()
+    page.wait_for_url("**open=*")
+    page.goto(page.url + suffix)
+    shown = page.locator('section[aria-label="Open Child"] pre[data-log]')
+    expect(shown).to_contain_text("first line")
+    return log, page, shown
+
+
+def test_paused_updates_make_no_requests_and_do_not_tick_times(harness):
+    log, page, shown = open_child_at(harness, "paused", "&live=off")
+
+    # Only fetches count: the document load and the favicon are the browser's own.
+    fetched = []
+    page.on(
+        "request",
+        lambda request: request.resource_type in ("fetch", "xhr") and fetched.append(request.url),
+    )
+    page.evaluate("document.querySelector('[data-ago]').textContent = 'stale'")
+    with log.open("a") as appended:
+        appended.write("second line\n")
+    page.clock.run_for(11_000)
+    page.wait_for_timeout(500)
+
+    assert fetched == [], fetched
+    assert "second line" not in shown.inner_text()
+    stamped = page.locator("[data-ago]").inner_text()
+    assert stamped == "stale", stamped
+
+
+def test_resuming_updates_restarts_refresh_log_follow_and_ticking_times(harness):
+    log, page, shown = open_child_at(harness, "resumed", "&live=off")
+
+    page.evaluate("window.__loaded = true")
+    # The click follows the log once itself; wait that out so a later `/log/` is the interval's.
+    with page.expect_response(lambda response: "/log/" in response.url):
+        page.get_by_role("link", name="Resume updates").click()
+    # The click is a swap, so the timers must pick the address up without a reload.
+    expect(page.get_by_role("link", name="Pause updates")).to_be_visible()
+    assert page.evaluate("window.__loaded === true"), "the page reloaded"
+
+    fetched = []
+    page.on(
+        "request",
+        lambda request: request.resource_type in ("fetch", "xhr") and fetched.append(request.url),
+    )
+    page.evaluate("document.querySelector('[data-ago]').textContent = 'stale'")
+    with log.open("a") as appended:
+        appended.write("second line\n")
+    page.clock.run_for(11_000)
+
+    expect(shown).to_contain_text("second line")
+    expect(page.locator("[data-ago]")).not_to_have_text("stale")
+    assert any("/log/" in request for request in fetched), fetched
+    assert any("tz=" in request for request in fetched), fetched
+
+
+def test_the_first_live_value_decides_for_the_server_and_the_script_alike(harness):
+    _, page, shown = open_child_at(harness, "first-live", "&live=on&live=off")
+    expect(page.get_by_role("link", name="Pause updates")).to_be_visible()
+
+    fetched = []
+    page.on(
+        "request",
+        lambda request: request.resource_type in ("fetch", "xhr") and fetched.append(request.url),
+    )
+    page.evaluate("document.querySelector('[data-ago]').textContent = 'stale'")
+    page.clock.run_for(11_000)
+
+    expect(page.locator("[data-ago]")).not_to_have_text("stale")
+    assert fetched, "the header says live but the script made no request"
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -1051,6 +1145,9 @@ TESTS = [
     test_focus_stays_on_a_link_through_a_refresh_that_swaps_the_whole_page,
     test_focus_moved_during_a_clicks_fetch_is_left_alone,
     test_focus_still_moves_to_the_log_view_when_a_tick_supersedes_the_clicks_fetch,
+    test_paused_updates_make_no_requests_and_do_not_tick_times,
+    test_resuming_updates_restarts_refresh_log_follow_and_ticking_times,
+    test_the_first_live_value_decides_for_the_server_and_the_script_alike,
 ]
 
 
