@@ -168,7 +168,7 @@ def test_the_ledger_loads_at_320_pixels_with_reduced_motion(harness):
     page = harness.page(width=320)
     page.goto(url + "/")
     headline = page.locator('section[data-part="headline"] p').inner_text()
-    assert headline == "All two Slots are free.", headline
+    assert headline == "All two slots are free.", headline
     slots = page.locator('section[data-part="slots"] li').count()
     assert slots == 2, f"{slots} Slots shown"
     assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
@@ -182,12 +182,12 @@ def test_a_slot_taken_between_refreshes_shows_without_a_reload(harness):
     page.goto(url + "/")
     page.evaluate("window.__loaded = true")
     headline = page.locator('section[data-part="headline"] p')
-    assert headline.inner_text() == "All two Slots are free."
+    assert headline.inner_text() == "All two slots are free."
 
     root.write_status(size=2, busy={0: ("demo", 1)})
 
     # The page refreshes every 5 seconds.
-    expect(headline).to_have_text("One of two Slots in use.", timeout=10_000)
+    expect(headline).to_have_text("One of two slots in use.", timeout=10_000)
     assert page.locator('section[data-part="slots"] li', has_text="free").count() == 1
     assert page.evaluate("window.__loaded === true"), "the page reloaded"
 
