@@ -860,6 +860,8 @@ section[aria-label=\"History\"] [data-tone=\"neutral\"] [data-outcome] { color: 
 section[aria-label=\"History\"] [data-tone=\"failure\"] [data-outcome] { color: var(--failure); }
 section[aria-label=\"History\"] [data-outcome][data-settle=\"success\"] { color: var(--success); }
 section[aria-label=\"History\"] [data-outcome][data-settle=\"warning\"] { color: var(--warning); }
+section[aria-label=\"History\"] [data-outcome][data-settle=\"muted\"] { color: var(--muted); }
+section[aria-label=\"History\"] [data-outcome][data-settle=\"neutral\"] { color: inherit; }
 .projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 1rem; }
 article.project { padding: 0.75rem 1rem; background: var(--surface);
   border: 1px solid var(--hairline); border-left: 0.3rem solid var(--project); }

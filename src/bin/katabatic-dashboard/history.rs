@@ -279,10 +279,23 @@ fn settle_label(child: &events::Child) -> Option<(&'static str, &'static str)> {
     Some((label, colour))
 }
 
-/// The outcome span, for a row with a pull request carrying the settle reason, as written, in
-/// its title. `data-settle` colours the label on its own: the row's tone is still success for a
-/// pull request left open, and it must stay that way for `failures only`.
+/// The outcome span: a research Child's verdict word, titled `verdict`, else for a row with a pull
+/// request the settle reason, as written, in its title. `data-settle` colours the label on its
+/// own: the row's tone is still success for a pull request left open, and it must stay that way
+/// for `failures only`.
 fn outcome_cell(child: &events::Child, has_pull_request: bool) -> String {
+    if let Some(word) = verdict(child) {
+        let colour = match word {
+            "recommend" => "success",
+            "unclear" => "warning",
+            "reject" => "muted",
+            _ => "neutral",
+        };
+        let word = escape(word);
+        return format!(
+            "<span data-outcome data-settle=\"{colour}\" title=\"verdict\">{word}</span>"
+        );
+    }
     if !has_pull_request {
         return format!("<span data-outcome>{}</span>", escape(outcome_text(child)));
     }
@@ -304,13 +317,25 @@ fn outcome_cell(child: &events::Child, has_pull_request: bool) -> String {
     }
 }
 
-/// The event's own word: the outcome, else the reason it gave.
+/// The word a research Child gave as its verdict: a completed Child settled on `verdict`, whose
+/// `why` reads `verdict <word>`.
+fn verdict(child: &events::Child) -> Option<&str> {
+    if !is_complete(child) || child.settle_reason.as_deref() != Some("verdict") {
+        return None;
+    }
+    let word = child.why.as_deref()?.strip_prefix("verdict ")?.trim();
+    (!word.is_empty()).then_some(word)
+}
+
+/// The event's own word: the verdict, else the outcome, else the reason it gave.
 pub(crate) fn outcome_text(child: &events::Child) -> &str {
-    child
-        .outcome
-        .as_deref()
-        .or(child.reason.as_deref())
-        .unwrap_or("none recorded")
+    verdict(child).unwrap_or_else(|| {
+        child
+            .outcome
+            .as_deref()
+            .or(child.reason.as_deref())
+            .unwrap_or("none recorded")
+    })
 }
 
 /// The end time, with the start time in its title. The end carries its day and month when it is
@@ -506,6 +531,38 @@ mod tests {
             ended_at: Some(at.into()),
             ..events::Child::default()
         }
+    }
+
+    fn verdict_child(why: Option<&str>) -> events::Child {
+        events::Child {
+            outcome: Some("complete".into()),
+            settle_reason: Some("verdict".into()),
+            why: why.map(Into::into),
+            ..ended("2026-01-02T03:04:05Z")
+        }
+    }
+
+    #[test]
+    fn a_verdict_span_needs_a_word_after_the_verdict_prefix() {
+        for why in [None, Some("verdict"), Some("verdict   "), Some("recommend")] {
+            assert_eq!(
+                outcome_cell(&verdict_child(why), false),
+                "<span data-outcome>complete</span>",
+                "why {why:?}"
+            );
+        }
+        assert_eq!(
+            outcome_cell(&verdict_child(Some("verdict  recommend ")), false),
+            "<span data-outcome data-settle=\"success\" title=\"verdict\">recommend</span>"
+        );
+    }
+
+    #[test]
+    fn a_verdict_outranks_the_settle_label_of_a_pull_request() {
+        assert_eq!(
+            outcome_cell(&verdict_child(Some("verdict reject")), true),
+            "<span data-outcome data-settle=\"muted\" title=\"verdict\">reject</span>"
+        );
     }
 
     fn history(children: Vec<events::Child>) -> events::History {
