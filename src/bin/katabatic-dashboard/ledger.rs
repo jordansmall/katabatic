@@ -342,32 +342,27 @@ fn card(
         .map_or_else(String::new, |phase| {
             format!(" <span class=\"chip\">{}</span>", escape(phase))
         });
-    let inner = format!(
+    let run_line = format!(
         "<span class=\"run-line\"><i class=\"dot\"></i><b>{}</b> <span class=\"issue\">{issue}</span>{kind}\
-         {chip}{waiting}{since}</span>{peek}",
+         {chip}{waiting}{since}</span>",
         escape(project),
     );
-    // The tabs are links, so the logs sit after the card's own link rather than inside it.
+    // The tabs are links, so the logs sit after the card's link rather than inside it.
     let logs = open.map_or_else(String::new, |open| {
         let removal_days = status.katabatic.removal_days();
         open_logs(open, query, removal_days, "/", true)
     });
-    let card_link = match open {
-        Some(_) => Some(close_href(query)),
-        None => matched.and_then(|child| open_href(child, query)),
-    };
+    // An open card's line is no link: Close in the logs closes it, so its link would be a second one.
+    let card_link = matched
+        .filter(|_| open.is_none())
+        .and_then(|child| open_href(child, query));
     let card = match card_link {
         // An anchor cannot nest in the card's own link, so that link is stretched over the card
         // from beside the line, leaving the issue link above it.
         Some(href) if linked_issue => format!(
-            "<div class=\"card\">{inner}<a class=\"card-open\" href=\"{href}\" aria-label=\"{}\"></a></div>",
-            if open.is_some() {
-                "Close Child log"
-            } else {
-                "Open Child log"
-            }
+            "<div class=\"card\">{run_line}<a class=\"card-open\" href=\"{href}\" aria-label=\"Open Child log\"></a></div>{peek}",
         ),
-        href => link_to(inner, href),
+        href => format!("{}{peek}", link_to(run_line, href)),
     };
     // Beside the card, not in it: a form cannot nest in the card's link. Only the read model
     // knows a Child's durable id, so a Child it lacks cannot be named and gets no button.

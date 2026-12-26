@@ -938,11 +938,12 @@ section[aria-label=\"Running\"] > ul { display: grid; grid-template-columns: min
   gap: 0.6rem; }
 section[aria-label=\"Running\"] > ul > li { border: 1px solid var(--hairline); border-radius: 10px;
   background: var(--surface); transition: box-shadow 0.15s; }
-section[aria-label=\"Running\"] > ul > li:has(> a):hover { box-shadow: 0 1px 8px var(--shadow); }
+section[aria-label=\"Running\"] > ul > li:has(> a:hover) { box-shadow: 0 1px 8px var(--shadow); }
 section[aria-label=\"Running\"] > ul > li > a { display: block; }
 section[aria-label=\"Running\"] > ul > li > .card { position: relative; }
-section[aria-label=\"Running\"] > ul > li:has(> .card):hover { box-shadow: 0 1px 8px var(--shadow); }
-section[aria-label=\"Running\"] .card-open { position: absolute; inset: 0; border-radius: 10px; }
+section[aria-label=\"Running\"] > ul > li:has(> .card:hover) { box-shadow: 0 1px 8px var(--shadow); }
+section[aria-label=\"Running\"] .card-open { position: absolute; inset: 0; border-radius: 10px 10px 0 0; }
+section[aria-label=\"Running\"] > ul > li > .card:last-child .card-open { border-radius: 10px; }
 section[aria-label=\"Running\"] .issue a { position: relative; z-index: 1; color: inherit;
   text-decoration: none; }
 section[aria-label=\"Running\"] .issue a:hover { text-decoration: underline; }
@@ -1631,6 +1632,15 @@ mod tests {
         assert!(log.contains(font), "{log}");
         assert!(log.contains("white-space: pre-wrap"), "{log}");
         assert!(log.contains("overflow-wrap: anywhere"), "{log}");
+    }
+
+    #[test]
+    fn card_open_overlay_rounds_only_the_top_unless_the_card_ends_the_item() {
+        let rule = rule_at("section[aria-label=\"Running\"] .card-open {");
+        assert!(rule.contains("border-radius: 10px 10px 0 0"), "{rule}");
+        let last =
+            rule_at("section[aria-label=\"Running\"] > ul > li > .card:last-child .card-open {");
+        assert!(last.contains("border-radius: 10px;"), "{last}");
     }
 
     #[test]

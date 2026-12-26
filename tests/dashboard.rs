@@ -1202,7 +1202,11 @@ fn running_children_are_styled_as_cards_with_a_themed_shadow() {
         "{running}"
     );
     assert!(
-        running.contains("> ul > li:has(> a):hover { box-shadow: 0 1px 8px var(--shadow)"),
+        running.contains("> ul > li:has(> a:hover) { box-shadow: 0 1px 8px var(--shadow)"),
+        "{running}"
+    );
+    assert!(
+        running.contains("> ul > li:has(> .card:hover) { box-shadow: 0 1px 8px var(--shadow)"),
         "{running}"
     );
     let themes = style.matches("--surface:").count();
@@ -6157,7 +6161,7 @@ fn running_with_child_log(log: Option<&[u8]>) -> String {
 }
 
 #[test]
-fn a_running_card_is_one_link_around_its_line_and_its_peek() {
+fn a_running_cards_link_covers_its_line_and_not_its_peek() {
     let page = page_with_child_log(Some(b"one\ntwo\n"));
     let cards: Vec<_> = section_html(&page, "Running")
         .split("<li")
@@ -6169,7 +6173,7 @@ fn a_running_card_is_one_link_around_its_line_and_its_peek() {
     let line = card.find("<span class=\"run-line\">").unwrap();
     let peek = card.find("<pre class=\"peek\">").unwrap();
     let close = card.find("</a>").unwrap();
-    assert!(at < line && line < peek && peek < close, "{card}");
+    assert!(at < line && line < close && close < peek, "{card}");
     assert_eq!(card.matches("<a ").count(), 1, "{card}");
     assert!(!card.contains("chip"), "{card}");
     let since = card
@@ -6178,6 +6182,43 @@ fn a_running_card_is_one_link_around_its_line_and_its_peek() {
         .unwrap_or_else(|| panic!("{card}"));
     let since = &since[..since.find("</span>").unwrap_or_else(|| panic!("{card}"))];
     assert!(since.ends_with("\">10m"), "{card}");
+}
+
+#[test]
+fn a_linked_running_cards_overlay_covers_its_line_and_not_its_peek() {
+    let mut document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([]),
+    );
+    document["projects"] = serde_json::json!([
+        {"name": "demo", "tracker": {"name": "github", "scope": "owner/repo"}},
+    ]);
+    let path = scratch("linked-peek").join("child.log");
+    fs::write(&path, b"one\ntwo\n").unwrap();
+    let started = (
+        "2026-01-02T03:04:05Z",
+        with_child_log(child_started("demo", 0, 1, "work"), path.to_str().unwrap()),
+    );
+    let page = seeded_root_page(&document, &[started]);
+    let running = section_html(&page, "Running");
+    let open = running
+        .find("<div class=\"card\">")
+        .unwrap_or_else(|| panic!("{running}"));
+    let close = open
+        + running[open..]
+            .find("</div>")
+            .unwrap_or_else(|| panic!("{running}"));
+    let line = running.find("<span class=\"run-line\">").unwrap();
+    let overlay = running.find("<a class=\"card-open\"").unwrap();
+    let overlay_end = running[overlay..].find("</a>").unwrap() + overlay;
+    let peek = running.find("<pre class=\"peek\">").unwrap();
+    assert!(open < line && line < overlay, "{running}");
+    assert!(overlay < overlay_end && overlay_end < close, "{running}");
+    assert!(close < peek, "{running}");
 }
 
 #[test]
@@ -6280,30 +6321,6 @@ fn a_linked_issue_does_not_nest_in_a_running_cards_own_link() {
             depth -= 1;
         }
     }
-}
-
-#[test]
-fn an_open_running_card_with_a_linked_issue_labels_its_overlay_close_child_log() {
-    let mut document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([]),
-    );
-    document["projects"] = serde_json::json!([
-        {"name": "demo", "tracker": {"name": "github", "scope": "owner/repo"}},
-    ]);
-    let started = ("2026-01-02T03:04:05Z", child_started("demo", 0, 1, "work"));
-    let open = format!("/?open={}", child_id_of(1));
-    let page = seeded_status_page(&document, &[started], &open);
-    let running = section_html(&page, "Running");
-    assert!(
-        running.contains("class=\"card-open\" href=\"/\" aria-label=\"Close Child log\""),
-        "{running}"
-    );
-    assert!(!running.contains("Open Child log"), "{running}");
 }
 
 #[test]
@@ -8681,8 +8698,8 @@ fn an_open_key_opens_a_running_child_inside_its_card_in_place_of_its_peek() {
     assert!(card.contains("<pre data-log=\""), "{card}");
     assert!(!card.contains("class=\"peek\""), "{card}");
     assert!(
-        logs > card.find("</a>").unwrap(),
-        "tabs sit outside the card link: {card}"
+        !card[..logs].contains("<a "),
+        "no card link before the tabs: {card}"
     );
     // The inlined ledger.js follows the log by this selector, so the markup it names must render.
     assert!(
@@ -8924,7 +8941,7 @@ fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
 }
 
 #[test]
-fn the_open_running_card_links_to_close_while_its_slot_pill_still_opens() {
+fn the_open_running_cards_close_keeps_the_theme_while_its_slot_pill_still_opens() {
     let at = rfc3339_ago(600);
     let (document, events) = one_busy_demo_child(&at);
     let page = seeded_status_page(
@@ -8936,7 +8953,12 @@ fn the_open_running_card_links_to_close_while_its_slot_pill_still_opens() {
         .split("<li data-colour")
         .nth(1)
         .unwrap();
-    assert!(card.contains("><a href=\"/?theme=dark\">"), "{card}");
+    assert!(
+        card.contains("<a href=\"/?theme=dark\" class=\"close\">Close</a>"),
+        "{card}"
+    );
+    let before_line = card.split("<span class=\"run-line\">").next().unwrap();
+    assert!(!before_line.contains("<a "), "{card}");
     assert_eq!(
         hrefs(&page, "Slots"),
         ["/?theme=dark&amp;open=01945f2c-0000-7000-8000-000000000001".to_string()],
@@ -12043,4 +12065,49 @@ fn the_events_page_filtered_to_a_project_lists_the_requests_aimed_at_it() {
     );
     assert!(!page.contains("Request to check other now"), "{page}");
     assert!(!page.contains("Request to abort"), "{page}");
+}
+
+/// The page's markup from the Running section on, with the one Child (number 1) open.
+fn open_running_card(tracker: Option<&str>) -> String {
+    let mut document = status_document(
+        1,
+        &[("busy", Some("demo"), Some(1))],
+        serde_json::json!([
+            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
+        ]),
+        serde_json::json!([]),
+    );
+    if let Some(scope) = tracker {
+        document["projects"] = serde_json::json!([
+            {"name": "demo", "tracker": {"name": "github", "scope": scope}},
+        ]);
+    }
+    let started = ("2026-01-02T03:04:05Z", child_started("demo", 0, 1, "work"));
+    let open = format!("/?open={}", child_id_of(1));
+    let page = seeded_status_page(&document, &[started], &open);
+    let from = page
+        .find(&section_open("Running"))
+        .unwrap_or_else(|| panic!("{page}"));
+    page[from..].to_string()
+}
+
+#[test]
+fn an_open_running_card_has_no_link_around_its_line_but_keeps_close() {
+    let card = open_running_card(None);
+    let line = card.find("<span class=\"run-line\">").unwrap();
+    assert!(!card[..line].contains("<a "), "{card}");
+    assert!(!card.contains("card-open"), "{card}");
+    assert!(
+        card.contains("<a href=\"/\" class=\"close\">Close</a>"),
+        "{card}"
+    );
+}
+
+#[test]
+fn an_open_running_card_with_a_linked_issue_has_no_overlay_but_keeps_close() {
+    let card = open_running_card(Some("owner/repo"));
+    assert!(card.contains(">#10</a>"), "{card}");
+    assert!(!card.contains("card-open"), "{card}");
+    assert!(!card.contains("Child log\"></a>"), "{card}");
+    assert!(card.contains("class=\"close\">Close</a>"), "{card}");
 }
