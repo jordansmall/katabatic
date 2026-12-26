@@ -6743,6 +6743,10 @@ fn a_known_before_with_nothing_older_says_so_instead_of_that_no_child_finished()
         section.contains("<p>No older Child. <a href=\"/?theme=dark\">Newest</a></p>"),
         "{section}"
     );
+    // The History stylesheet strips link decoration from `> p:first-of-type a`, so "Newest" must
+    // follow the filter paragraph or it would lose its underline.
+    let newest = section.find("<p>No older Child.").unwrap();
+    assert!(section[..newest].contains("<p>"), "{section}");
 }
 
 #[test]
