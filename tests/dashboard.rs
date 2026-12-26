@@ -987,11 +987,14 @@ fn an_unreadable_status_time_is_said_so_and_escaped() {
 #[test]
 fn the_headline_counts_the_busy_slots_in_words() {
     let document = status_document(
-        3,
+        6,
         &[
             ("busy", Some("demo"), Some(1)),
             ("idle", None, None),
             ("busy", Some("demo"), Some(2)),
+            ("busy", Some("demo"), Some(3)),
+            ("idle", None, None),
+            ("idle", None, None),
         ],
         serde_json::json!([]),
         serde_json::json!([]),
@@ -999,24 +1002,20 @@ fn the_headline_counts_the_busy_slots_in_words() {
     let page = root_page_of(&document);
     assert_eq!(
         section_text(&page, "Headline"),
-        "Two of three Slots in use."
+        "Three of six slots in use."
     );
 }
 
 #[test]
 fn the_headline_says_all_when_no_slot_is_busy() {
     let document = status_document(
-        3,
-        &[
-            ("idle", None, None),
-            ("idle", None, None),
-            ("idle", None, None),
-        ],
+        6,
+        &[("idle", None, None); 6],
         serde_json::json!([]),
         serde_json::json!([]),
     );
     let page = root_page_of(&document);
-    assert_eq!(section_text(&page, "Headline"), "All three Slots are free.");
+    assert_eq!(section_text(&page, "Headline"), "All six slots are free.");
 }
 
 #[test]
@@ -1029,7 +1028,7 @@ fn a_pool_above_twelve_is_counted_in_digits() {
         serde_json::json!([]),
         serde_json::json!([]),
     ));
-    assert_eq!(section_text(&page, "Headline"), "13 of 14 Slots in use.");
+    assert_eq!(section_text(&page, "Headline"), "13 of 14 slots in use.");
     let free = vec![("idle", None, None); 13];
     let page = root_page_of(&status_document(
         13,
@@ -1037,7 +1036,7 @@ fn a_pool_above_twelve_is_counted_in_digits() {
         serde_json::json!([]),
         serde_json::json!([]),
     ));
-    assert_eq!(section_text(&page, "Headline"), "All 13 Slots are free.");
+    assert_eq!(section_text(&page, "Headline"), "All 13 slots are free.");
 }
 
 #[test]
@@ -1050,7 +1049,7 @@ fn a_pool_of_one_uses_the_same_sentences() {
     );
     assert_eq!(
         section_text(&root_page_of(&busy), "Headline"),
-        "One of one Slots in use."
+        "One of one slots in use."
     );
     let free = status_document(
         1,
@@ -1060,7 +1059,7 @@ fn a_pool_of_one_uses_the_same_sentences() {
     );
     assert_eq!(
         section_text(&root_page_of(&free), "Headline"),
-        "All one Slots are free."
+        "All one slots are free."
     );
 }
 
@@ -1618,12 +1617,12 @@ fn assert_renders_headline_and_slots(status: &std::path::Path) {
     if busy == 0 {
         assert_eq!(
             headline,
-            format!("All {size_word} Slots are free."),
+            format!("All {size_word} slots are free."),
             "{status:?}"
         );
     } else {
         assert!(
-            headline.ends_with(&format!(" of {size_word} Slots in use.")),
+            headline.ends_with(&format!(" of {size_word} slots in use.")),
             "{status:?}: {headline}"
         );
     }
@@ -5153,7 +5152,7 @@ fn an_unknown_theme_follows_the_system() {
 #[test]
 fn malformed_query_parameters_are_ignored_and_the_ledger_renders() {
     let page = ledger_page_at("/?foo=1&&=x&theme&%zz");
-    assert_eq!(section_text(&page, "Headline"), "All one Slots are free.");
+    assert_eq!(section_text(&page, "Headline"), "All one slots are free.");
     assert!(!page.contains("<html lang=\"en\" data-theme"));
 }
 

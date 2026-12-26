@@ -771,9 +771,9 @@ fn headline(status: &Status) -> String {
         .count() as u64;
     let size = status.pool.size;
     let sentence = if busy == 0 {
-        format!("all {} Slots are free.", number(size))
+        format!("all {} slots are free.", number(size))
     } else {
-        format!("{} of {} Slots in use.", number(busy), number(size))
+        format!("{} of {} slots in use.", number(busy), number(size))
     };
     capitalised(&sentence)
 }
