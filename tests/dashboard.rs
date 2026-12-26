@@ -12301,3 +12301,77 @@ fn the_readable_log_view_is_focusable_and_named() {
     assert!(tag.contains("tabindex=\"0\""), "{section}");
     assert!(tag.contains("aria-label=\"Readable log\""), "{section}");
 }
+
+#[test]
+fn every_bar_of_the_last_24_hours_chart_can_take_keyboard_focus() {
+    let current = current_half_hour();
+    let start = current - 4 * HALF_HOUR;
+    let page = usage_page(
+        &[
+            usage_started(start, "demo", 1),
+            usage_ended(start + HALF_HOUR, "demo", 1),
+        ],
+        2,
+    );
+    // The hatched no-data bars before the oldest event focus too: a keyboard user reads them as
+    // "no data" rather than skipping a gap.
+    for at in [start - HALF_HOUR, start, current - HALF_HOUR] {
+        let item = bar_item(&page, at);
+        assert!(item.starts_with("<li tabindex=\"0\""), "{item}");
+    }
+    let bars = section_html(&page, "Last 24 hours").matches("<li").count();
+    let focusable = section_html(&page, "Last 24 hours")
+        .matches("<li tabindex=\"0\"")
+        .count();
+    assert_eq!((bars, focusable), (48, 48));
+}
+
+#[test]
+fn every_bar_of_the_last_24_hours_chart_names_its_bucket_start() {
+    let current = current_half_hour();
+    let start = current - 4 * HALF_HOUR;
+    let page = usage_page(
+        &[
+            usage_started(start, "demo", 1),
+            usage_ended(start + HALF_HOUR, "demo", 1),
+        ],
+        2,
+    );
+    // The script finds a bar again after a swap by this, not by its place: the window moves on by a
+    // half hour, so the same place is a different bucket. No-data bars carry it too.
+    for at in [start - HALF_HOUR, start, current - HALF_HOUR] {
+        let item = bar_item(&page, at);
+        assert!(item.contains(&format!("data-start=\"{at}\"")), "{item}");
+    }
+    let section = section_html(&page, "Last 24 hours");
+    assert_eq!(
+        section.matches("<li").count(),
+        section.matches("data-start=\"").count()
+    );
+}
+
+#[test]
+fn every_hours_figures_sit_inside_its_own_bar_for_screen_readers() {
+    let current = current_half_hour();
+    let start = current - 4 * HALF_HOUR;
+    let page = usage_page(
+        &[
+            usage_started(start, "demo", 1),
+            usage_ended(start + HALF_HOUR, "demo", 1),
+        ],
+        2,
+    );
+    // No second list: the bars themselves are what a screen reader reads.
+    let section = section_html(&page, "Last 24 hours");
+    assert_eq!(section.matches("<ol").count(), 1, "{section}");
+    for (at, figures) in [
+        (start - HALF_HOUR, "no data"),
+        (start, "1.0 busy Slots (demo 1.0)"),
+        (current - HALF_HOUR, "0.0 busy Slots"),
+    ] {
+        assert_eq!(
+            bar_text(&page, at),
+            format!("{}: {figures}", half_hour_range(at))
+        );
+    }
+}

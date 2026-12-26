@@ -194,7 +194,10 @@ fn axis(start: i64, offset: Option<Offset>) -> String {
 fn bar(usage: &Usage, bucket: &Bucket, offset: Option<Offset>) -> String {
     let range = range(bucket.start, offset);
     let Some(segments) = &bucket.segments else {
-        return format!("<li data-no-data><span>{range}: no data</span></li>\n");
+        return format!(
+            "<li tabindex=\"0\" data-start=\"{}\" data-no-data><span>{range}: no data</span></li>\n",
+            bucket.start
+        );
     };
     let mut tip = format!("{range}: {} busy Slots", format_value(bucket.total()));
     if !segments.is_empty() {
@@ -220,7 +223,10 @@ fn bar(usage: &Usage, bucket: &Bucket, offset: Option<Offset>) -> String {
             )
         })
         .collect();
-    format!("<li><span>{tip}</span>{fills}</li>\n")
+    format!(
+        "<li tabindex=\"0\" data-start=\"{}\"><span>{tip}</span>{fills}</li>\n",
+        bucket.start
+    )
 }
 
 #[cfg(test)]

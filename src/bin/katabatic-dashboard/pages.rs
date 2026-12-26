@@ -846,11 +846,17 @@ section[aria-label=\"Last 24 hours\"] i:last-of-type { border-radius: 3px 3px 0 
 section[aria-label=\"Last 24 hours\"] i:only-of-type { border-radius: 3px; }
 section[aria-label=\"Last 24 hours\"] div { display: flex; justify-content: space-between;
   margin-top: 0.4rem; color: var(--faint); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
-section[aria-label=\"Last 24 hours\"] li span { display: none; position: absolute; bottom: 100%;
-  left: 50%; z-index: 1; margin-bottom: 0.25rem; padding: 0.25rem 0.5rem; transform: translateX(-50%);
-  border: 1px solid var(--hairline); border-radius: 4px; background: var(--bg); color: var(--text);
-  font-size: 0.75rem; white-space: nowrap; }
-section[aria-label=\"Last 24 hours\"] li:hover span { display: block; }
+/* Clipped rather than display: none, which would hide the figures from assistive tech: these
+   spans are what a screen reader reads for the chart. */
+section[aria-label=\"Last 24 hours\"] li span { position: absolute; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+section[aria-label=\"Last 24 hours\"] li:hover span,
+section[aria-label=\"Last 24 hours\"] li:focus-visible span { bottom: 100%; left: 50%; z-index: 1;
+  width: auto; height: auto; overflow: visible; clip-path: none; margin-bottom: 0.25rem;
+  padding: 0.25rem 0.5rem; transform: translateX(-50%); border: 1px solid var(--hairline);
+  border-radius: 4px; background: var(--bg); color: var(--text); font-size: 0.75rem; }
+section[aria-label=\"Last 24 hours\"] li:focus-visible { outline: 2px solid var(--text);
+  outline-offset: 0; }
 /* The ring carries the 3:1 so the fill can stay the Project's own colour. */
 span[data-colour] { display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem;
   border-radius: 50%; background: var(--project);
@@ -2388,5 +2394,20 @@ mod tests {
                 "{selector} lacks {declaration}: {rule}"
             );
         }
+    }
+
+    #[test]
+    fn the_chart_figures_stay_readable_to_assistive_tech_until_revealed() {
+        let base = rule_at("section[aria-label=\"Last 24 hours\"] li span {");
+        assert!(!base.contains("display: none"), "{base}");
+        assert!(base.contains("clip-path: inset(50%)"), "{base}");
+        // One rule for both triggers so a keyboard user never sees fewer figures than a pointer.
+        let reveal = rule_at("section[aria-label=\"Last 24 hours\"] li:hover span");
+        assert!(reveal.contains("li:focus-visible span"), "{reveal}");
+        assert!(reveal.contains("clip-path: none"), "{reveal}");
+        // The bars sit 3px apart; a 2px ring with no offset fits that gap instead of covering a neighbour.
+        let ring = rule_at("section[aria-label=\"Last 24 hours\"] li:focus-visible {");
+        assert!(ring.contains("outline: 2px solid"), "{ring}");
+        assert!(ring.contains("outline-offset: 0;"), "{ring}");
     }
 }
