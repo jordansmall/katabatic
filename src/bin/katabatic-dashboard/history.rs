@@ -248,10 +248,11 @@ fn row(
         ("", String::new())
     };
     format!(
-        "<li{open} data-tone=\"{}\" data-colour=\"{slot}\"><div>{} \
+        "<li{open} data-tone=\"{}\" data-colour=\"{slot}\"{}><div>{} \
          <span><span data-colour=\"{slot}\"></span>{project}</span> {work} \
          {outcome} {} {pull_request}</div>{logs}</li>\n",
         tone(child).name(),
+        ledger::key_attr(child.id.as_deref()),
         time(child, offset),
         run_length(duration(child), longest)
     )
