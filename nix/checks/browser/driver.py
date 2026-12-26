@@ -14,7 +14,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 SERVE_TIMEOUT_SECONDS = 30
 
@@ -159,7 +159,62 @@ def test_the_ledger_loads_at_320_pixels_with_reduced_motion(harness):
     assert page.evaluate("innerWidth") == 320
 
 
-TESTS = [test_the_ledger_loads_at_320_pixels_with_reduced_motion]
+def test_a_slot_taken_between_refreshes_shows_without_a_reload(harness):
+    root = harness.state_root("taken")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    page.evaluate("window.__loaded = true")
+    headline = page.locator('section[aria-label="Headline"] p')
+    assert headline.inner_text() == "All two Slots are free."
+
+    root.write_status(size=2, busy={0: ("demo", 1)})
+
+    # The page refreshes every 5 seconds.
+    expect(headline).to_have_text("One of two Slots in use.", timeout=10_000)
+    assert page.locator('section[aria-label="Slots"] li', has_text="free").count() == 1
+    assert page.evaluate("window.__loaded === true"), "the page reloaded"
+
+
+def test_focus_stays_on_a_focused_link_through_a_timed_refresh(harness):
+    root = harness.state_root("focus")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z",
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=3, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    # The page also refreshes on load, so a first change seen proves a timed refresh has run; only
+    # then is focus set, and only a later change can replace the link that has it.
+    root.write_status(size=3, busy={0: ("demo", 1), 1: ("other", 1)}, children=[running])
+    slots = page.locator('section[aria-label="Slots"] li')
+    expect(slots.filter(has_text="other")).to_have_count(1, timeout=10_000)
+
+    link = page.locator('section[aria-label="Slots"] a[href]').first
+    href = link.get_attribute("href")
+    link.focus()
+    page.evaluate("window.__old = document.activeElement")
+
+    root.write_status(
+        size=3, busy={0: ("demo", 1), 1: ("other", 1), 2: ("third", 1)}, children=[running]
+    )
+    page.wait_for_function("!window.__old.isConnected", timeout=10_000)
+
+    focused = page.evaluate(
+        "[document.activeElement.localName, document.activeElement.getAttribute('href')]"
+    )
+    assert focused == ["a", href], focused
+
+
+TESTS = [
+    test_the_ledger_loads_at_320_pixels_with_reduced_motion,
+    test_a_slot_taken_between_refreshes_shows_without_a_reload,
+    test_focus_stays_on_a_focused_link_through_a_timed_refresh,
+]
 
 
 def main():
