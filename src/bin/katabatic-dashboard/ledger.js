@@ -205,13 +205,29 @@ function swap(o, f, log) {
 }
 
 // Fade `node`, which is on the page, in. The mark is dropped once the fade ends, or at once when
-// nothing animates (reduced motion) or the animation is cancelled by a swap.
+// nothing animates (reduced motion) or the animation is cancelled by a swap. A fade-in cut short
+// by a fade-out leaves that mark alone.
 function fadeIn(node) {
   node.setAttribute('data-fade', 'in');
-  const done = () => node.removeAttribute('data-fade');
+  const done = () => {
+    if (node.dataset.fade === 'in') node.removeAttribute('data-fade');
+  };
   const running = node.getAnimations().filter((a) => a.animationName === 'fade-in');
   Promise.all(running.map((a) => a.finished)).then(done, done);
 }
+
+// Fade `node`, a card a refresh drops, out, and remove it once the fade ends or is cancelled. It
+// stays in its place meanwhile, so the cards below close up only when it goes. With nothing
+// animating (reduced motion) it is removed at once.
+function fadeOut(node) {
+  node.setAttribute('data-fade', 'out');
+  const running = node.getAnimations().filter((a) => a.animationName === 'fade-out');
+  const done = () => node.remove();
+  if (running.length === 0) done();
+  else Promise.all(running.map((a) => a.finished)).then(done, done);
+}
+
+const leaving = (node) => node.dataset.fade === 'out';
 
 // Nested lists are picked up too: this holds only while no keyed card itself holds a keyed list.
 const keyedLists = (root) => [...root.querySelectorAll('ul, ol')].filter((l) => l.querySelector(':scope > [data-key]'));
@@ -219,7 +235,8 @@ const keyedLists = (root) => [...root.querySelectorAll('ul, ol')].filter((l) => 
 // Bring the keyed lists of `o` up to those of `f` child by child: an unchanged child is left
 // alone (keeping its focus and selection), a changed one is swapped in place, a new one is
 // inserted where the server puts it, a missing one is removed. A list may hold unkeyed children
-// (event rows, a card without an id): one is reused only when identical, else replaced.
+// (event rows, a card without an id): one is reused only when identical, else replaced. A missing
+// keyed one fades out first, where it stands (see fadeOut), and is not matched again meanwhile.
 // Returns false, touching nothing, when the part must swap whole: its markup outside the keyed
 // children differs, or the kept log sits in a child the fresh log's child here does not match.
 // A log whose child has left this part (a Running Child that ended) moves out to its new place.
@@ -240,6 +257,7 @@ function reconcile(o, f, log) {
     const byKey = new Map();
     const unkeyed = [];
     for (const child of list.children) {
+      if (leaving(child)) continue;
       const key = child.dataset.key;
       if (key === undefined) unkeyed.push(child);
       else byKey.set(key, [...(byKey.get(key) || []), child]);
@@ -268,7 +286,11 @@ function reconcile(o, f, log) {
     for (const { name } of [...list.attributes]) if (!freshList.hasAttribute(name)) list.removeAttribute(name);
     for (const { name, value } of [...freshList.attributes]) list.setAttribute(name, value);
     const matched = new Set(matches.map(([, current]) => current));
-    for (const child of [...list.children]) if (!matched.has(child)) child.remove();
+    for (const child of [...list.children]) {
+      if (matched.has(child) || leaving(child)) continue;
+      if (fading && child.dataset.key !== undefined) fadeOut(child);
+      else child.remove();
+    }
     const arrived = [];
     // Only a Slot card fades when it changes; a Running card's log peek changes on most refreshes.
     const slots = list.closest('[data-part="slots"]') !== null;
@@ -282,6 +304,8 @@ function reconcile(o, f, log) {
     });
     let at = list.firstElementChild;
     for (const node of targets) {
+      // A leaving card keeps its place: stepping over it leaves it where it stands.
+      while (at && leaving(at)) at = at.nextElementSibling;
       if (node === at) at = at.nextElementSibling;
       else list.insertBefore(node, at);
     }
@@ -339,7 +363,8 @@ async function refresh(link) {
     const rest = query.split('&').filter((s) => s && !s.startsWith('tz='));
     return rest.length ? path + '?' + rest.join('&') : path;
   };
-  const sameHref = (a) => bare(a.getAttribute('href')) === bare(href);
+  // A card fading out is as good as gone: its links neither count nor take focus.
+  const sameHref = (a) => bare(a.getAttribute('href')) === bare(href) && !a.closest('[data-fade="out"]');
   // Which of the links sharing this href had focus (Running and History can both link one `?open=`).
   const nth = href === null ? -1 : [...document.querySelectorAll('a[href]')].filter(sameHref).indexOf(active);
   const partOf = (a) => a.closest('[data-part]')?.dataset.part;
@@ -404,14 +429,14 @@ async function refresh(link) {
   const slotted = click && to && part === 'slots'
     ? document.querySelector(shown) || document.querySelector('[data-part="open-child"] a[href]')
     : null;
-  if (href !== null && !active.isConnected && !slotted) {
+  if (href !== null && (!active.isConnected || active.closest('[data-fade="out"]')) && !slotted) {
     // A Child with no log file has no log view, only its tabs and Close.
     const opened = click && to && to !== was
       ? document.querySelector(shown) || document.querySelector('[data-part="open-child"] a[href]')
       : null;
     const card = click && was && !to
       ? [...document.querySelectorAll('[data-part="running"] a[href], [data-part="history"] a[href]')]
-          .find((a) => openSegment(new URL(a.href).search) === was)
+          .find((a) => openSegment(new URL(a.href).search) === was && !a.closest('[data-fade="out"]'))
       : null;
     const links = [...document.querySelectorAll('a[href]')].filter(sameHref);
     const same = click && links.filter((a) => partOf(a) === part)[nthInPart];
