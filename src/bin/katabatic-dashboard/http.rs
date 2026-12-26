@@ -169,8 +169,12 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions:
             head.readable,
             actions,
         )
-    } else if method == "POST" && actions.token.is_some() && path == "/abort" {
-        actions::abort(state_root, actions, &head, || read_body(&mut stream, &head))
+    } else if let Some(kind) =
+        actions::kind_posted_to(path).filter(|_| method == "POST" && actions.token.is_some())
+    {
+        actions::request(kind, state_root, actions, &head, || {
+            read_body(&mut stream, &head)
+        })
     } else {
         pages::method_not_allowed(state_root, default_look, path, query)
     };

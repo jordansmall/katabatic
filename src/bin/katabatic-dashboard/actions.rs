@@ -1,4 +1,4 @@
-//! What the Dashboard writes: a POST that asks Katabatic to abort a Child.
+//! What the Dashboard writes: a POST that asks Katabatic to abort a Child or to act on a Project.
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -8,29 +8,37 @@ use katabatic::requests;
 
 use crate::http::{Actions, Head, Response};
 
-/// Answers `POST /abort`; `read_body` is called only once the request is known to come from the
-/// Dashboard's own page, so a refused POST costs nothing to read.
-pub fn abort(
+/// The kind of Request a POST to `path` makes, if it makes one.
+pub fn kind_posted_to(path: &str) -> Option<requests::Kind> {
+    match path {
+        "/abort" => Some(requests::Kind::Abort),
+        "/check-now" => Some(requests::Kind::CheckNow),
+        "/try-again" => Some(requests::Kind::TryAgain),
+        _ => None,
+    }
+}
+
+/// Answers a POST that makes a Request of `kind`; `read_body` is called only once the request is
+/// known to come from the Dashboard's own page, so a refused POST costs nothing to read.
+pub fn request(
+    kind: requests::Kind,
     state_root: &Path,
     actions: &Actions,
     head: &Head,
     read_body: impl FnOnce() -> Result<Vec<u8>, Response>,
 ) -> Response {
-    if let Err(refusal) = same_origin(actions, head) {
-        return Response::text(403, refusal.into());
-    }
-    let body = match read_body() {
-        Ok(body) => body,
+    // An abort names a Child by its durable identity; the rest name a Project.
+    let (field, noun, shown) = match kind {
+        requests::Kind::Abort => ("child", "Child", "abort"),
+        requests::Kind::CheckNow => ("project", "Project", "check-now"),
+        requests::Kind::TryAgain => ("project", "Project", "try-again"),
+    };
+    let form = match guarded(actions, head, read_body) {
+        Ok(form) => form,
         Err(refusal) => return refusal,
     };
-    let form = Form::parse(&body);
-    let sent = form.get("token").unwrap_or("");
-    let expected = actions.token.as_deref().unwrap_or("");
-    if expected.is_empty() || !same_bytes(sent.as_bytes(), expected.as_bytes()) {
-        return Response::text(403, "The request carries no valid token.".into());
-    }
-    let Some(child) = form.get("child").filter(|child| !child.is_empty()) else {
-        return Response::text(400, "The form names no Child.".into());
+    let Some(target) = form.get(field).filter(|target| !target.is_empty()) else {
+        return Response::text(400, format!("The form names no {noun}."));
     };
     match katabatic::lock::holder(state_root) {
         Ok(Some(_)) => {}
@@ -50,15 +58,11 @@ pub fn abort(
             );
         }
     }
-    let request = match requests::from_dashboard(
-        &mut Generator::new(),
-        SystemTime::now(),
-        requests::Kind::Abort,
-        child,
-    ) {
-        Ok(request) => request,
-        Err(e) => return Response::text(500, format!("cannot make the Request: {e}")),
-    };
+    let request =
+        match requests::from_dashboard(&mut Generator::new(), SystemTime::now(), kind, target) {
+            Ok(request) => request,
+            Err(e) => return Response::text(500, format!("cannot make the Request: {e}")),
+        };
     if let Err(e) = requests::write(state_root, &request) {
         return Response::text(
             500,
@@ -72,11 +76,38 @@ pub fn abort(
     response.headers = vec![
         (
             "Location",
-            format!("/?request={}&abort={}", encode(&request.id), encode(child)),
+            format!(
+                "/?request={}&{shown}={}",
+                encode(&request.id),
+                encode(target)
+            ),
         ),
         ("X-Katabatic-Request", request.id),
     ];
     response
+}
+
+/// The form of a POST that comes from the Dashboard's own page and carries its token. Every POST
+/// goes through this before anything is written, whether or not Katabatic must be running.
+fn guarded(
+    actions: &Actions,
+    head: &Head,
+    read_body: impl FnOnce() -> Result<Vec<u8>, Response>,
+) -> Result<Form, Response> {
+    if let Err(refusal) = same_origin(actions, head) {
+        return Err(Response::text(403, refusal.into()));
+    }
+    let body = read_body()?;
+    let form = Form::parse(&body);
+    let sent = form.get("token").unwrap_or("");
+    let expected = actions.token.as_deref().unwrap_or("");
+    if expected.is_empty() || !same_bytes(sent.as_bytes(), expected.as_bytes()) {
+        return Err(Response::text(
+            403,
+            "The request carries no valid token.".into(),
+        ));
+    }
+    Ok(form)
 }
 
 /// An `application/x-www-form-urlencoded` body.

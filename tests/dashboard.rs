@@ -10574,8 +10574,12 @@ fn page_token(dashboard: &Dashboard) -> String {
 
 /// A POST to `/abort` with the given extra header lines (each ending in CRLF) and form body.
 fn post_abort(dashboard: &Dashboard, headers: &str, body: &str) -> String {
+    post_to(dashboard, "/abort", headers, body)
+}
+
+fn post_to(dashboard: &Dashboard, path: &str, headers: &str, body: &str) -> String {
     dashboard.request(&format!(
-        "POST /abort HTTP/1.1\r\nHost: {}\r\n{headers}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nHost: {}\r\n{headers}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         dashboard.serving,
         body.len()
     ))
@@ -11038,7 +11042,16 @@ fn a_paused_project_says_paused_until_its_end_on_the_ledger_and_its_card() {
 
 /// A Dashboard over a status document holding `projects`, with the actions setting as given.
 fn dashboard_with_projects(label: &str, projects: serde_json::Value, actions: bool) -> Dashboard {
-    let root = scratch(label);
+    dashboard_with_projects_at(&scratch(label), label, projects, actions)
+}
+
+/// As `dashboard_with_projects`, under a State root the caller already holds.
+fn dashboard_with_projects_at(
+    root: &PathBuf,
+    label: &str,
+    projects: serde_json::Value,
+    actions: bool,
+) -> Dashboard {
     let mut document = status_document(
         1,
         &[("idle", None, None)],
@@ -11052,7 +11065,7 @@ fn dashboard_with_projects(label: &str, projects: serde_json::Value, actions: bo
     )
     .unwrap();
     let description = description_with_actions(label, "127.0.0.1:0", actions, false);
-    Dashboard::start(&root, &["--description", description.to_str().unwrap()])
+    Dashboard::start(root, &["--description", description.to_str().unwrap()])
 }
 
 fn project_actions_projects() -> serde_json::Value {
@@ -11195,5 +11208,167 @@ fn with_actions_off_no_project_has_an_action_on_either_page() {
         ] {
             assert!(!page.contains(action), "{path} has {action}: {page}");
         }
+    }
+}
+
+/// Each Project action the Dashboard answers with a Request, by the path it posts to.
+const PROJECT_REQUESTS: [(&str, katabatic::requests::Kind); 2] = [
+    ("/check-now", katabatic::requests::Kind::CheckNow),
+    ("/try-again", katabatic::requests::Kind::TryAgain),
+];
+
+fn project_body(token: &str) -> String {
+    format!("project=failing&token={token}")
+}
+
+#[test]
+fn an_accepted_project_post_answers_with_the_requests_id_and_writes_it() {
+    for (path, kind) in PROJECT_REQUESTS {
+        let label = format!("project-post-accepted{}", path.replace('/', "-"));
+        let root = scratch(&label);
+        let _lock = katabatic::lock::acquire(&root).unwrap();
+        let dashboard = dashboard_with_projects_at(&root, &label, project_actions_projects(), true);
+        let token = page_token(&dashboard);
+        let response = post_to(
+            &dashboard,
+            path,
+            &same_origin(&dashboard),
+            &project_body(&token),
+        );
+        assert!(response.starts_with("HTTP/1.1 303"), "{path}: {response}");
+        let id = header_of(&response, "X-Katabatic-Request")
+            .unwrap_or_else(|| panic!("{path}: {response}"));
+        assert_eq!(
+            header_of(&response, "Location"),
+            Some(format!("/?request={id}&{}=failing", &path[1..]).as_str()),
+            "{response}"
+        );
+        assert!(body_of(&response).contains(id), "{response}");
+        let taken = katabatic::requests::take_up(&root).unwrap();
+        assert_eq!(taken.requests.len(), 1, "{taken:?}");
+        let request = &taken.requests[0];
+        assert_eq!(request.id, id);
+        assert_eq!(request.kind, kind);
+        assert_eq!(request.target, "failing");
+        assert_eq!(request.origin, katabatic::requests::Origin::Dashboard);
+    }
+}
+
+#[test]
+fn a_forged_project_post_is_refused_and_writes_nothing() {
+    for (path, _) in PROJECT_REQUESTS {
+        let label = format!("project-post-forged{}", path.replace('/', "-"));
+        let root = scratch(&label);
+        let _lock = katabatic::lock::acquire(&root).unwrap();
+        let dashboard = dashboard_with_projects_at(&root, &label, project_actions_projects(), true);
+        let token = page_token(&dashboard);
+        let other = token.replace(&token[..1], if token.starts_with('0') { "1" } else { "0" });
+        let cases = [
+            (
+                "a foreign Origin",
+                "Origin: http://evil.example\r\n".to_string(),
+                project_body(&token),
+            ),
+            (
+                "a null Origin",
+                "Origin: null\r\n".to_string(),
+                project_body(&token),
+            ),
+            (
+                "a foreign Referer",
+                "Referer: http://evil.example/page\r\n".to_string(),
+                project_body(&token),
+            ),
+            ("no Origin or Referer", String::new(), project_body(&token)),
+            (
+                "no token",
+                same_origin(&dashboard),
+                "project=failing".to_string(),
+            ),
+            ("an empty token", same_origin(&dashboard), project_body("")),
+            (
+                "a wrong token",
+                same_origin(&dashboard),
+                project_body(&other),
+            ),
+            (
+                "a short token",
+                same_origin(&dashboard),
+                project_body(&token[..63]),
+            ),
+        ];
+        for (what, headers, body) in cases {
+            let response = post_to(&dashboard, path, &headers, &body);
+            assert!(
+                response.starts_with("HTTP/1.1 403"),
+                "{path} with {what}: {response}"
+            );
+            assert!(header_of(&response, "X-Katabatic-Request").is_none());
+        }
+        nothing_requested(&root);
+    }
+}
+
+#[test]
+fn with_katabatic_not_running_a_project_post_is_refused_as_the_command_would_and_writes_nothing() {
+    for (path, _) in PROJECT_REQUESTS {
+        let label = format!("project-post-stopped{}", path.replace('/', "-"));
+        let root = scratch(&label);
+        let dashboard = dashboard_with_projects_at(&root, &label, project_actions_projects(), true);
+        let token = page_token(&dashboard);
+        let response = post_to(
+            &dashboard,
+            path,
+            &same_origin(&dashboard),
+            &project_body(&token),
+        );
+        assert!(response.starts_with("HTTP/1.1 409"), "{path}: {response}");
+        assert!(
+            body_of(&response).contains(&format!(
+                "Katabatic is not running with the State root {}",
+                root.display()
+            )),
+            "{response}"
+        );
+        nothing_requested(&root);
+    }
+}
+
+#[test]
+fn with_actions_off_a_project_post_is_refused_and_writes_nothing() {
+    for (path, _) in PROJECT_REQUESTS {
+        let label = format!("project-post-off{}", path.replace('/', "-"));
+        let root = scratch(&label);
+        let _lock = katabatic::lock::acquire(&root).unwrap();
+        let dashboard =
+            dashboard_with_projects_at(&root, &label, project_actions_projects(), false);
+        let response = post_to(
+            &dashboard,
+            path,
+            &same_origin(&dashboard),
+            "project=failing&token=",
+        );
+        assert!(response.starts_with("HTTP/1.1 405"), "{path}: {response}");
+        nothing_requested(&root);
+    }
+}
+
+#[test]
+fn a_project_post_naming_no_project_is_refused_and_writes_nothing() {
+    for (path, _) in PROJECT_REQUESTS {
+        let label = format!("project-post-none{}", path.replace('/', "-"));
+        let root = scratch(&label);
+        let _lock = katabatic::lock::acquire(&root).unwrap();
+        let dashboard = dashboard_with_projects_at(&root, &label, project_actions_projects(), true);
+        let token = page_token(&dashboard);
+        for body in [format!("token={token}"), format!("project=&token={token}")] {
+            let response = post_to(&dashboard, path, &same_origin(&dashboard), &body);
+            assert!(response.starts_with("HTTP/1.1 400"), "{path}: {response}");
+            assert!(
+                body_of(&response).contains("names no Project"),
+                "{response}"
+            );
+        }
+        nothing_requested(&root);
     }
 }
