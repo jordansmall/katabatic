@@ -964,6 +964,12 @@ section[data-part=\"events\"] details { padding: 0 0 0.5rem 4.15rem; color: var(
   font-size: 0.875rem; }
 section[data-part=\"events\"] details p { margin: 0.25rem 0 0; overflow-wrap: anywhere; }
 section[data-part=\"events\"] li.raw { padding: 0.5rem 0; color: var(--muted); }
+@media (max-width: 40rem) {
+section[data-part=\"history\"] li > div, section[data-part=\"history\"] li[data-event] > div,
+section[data-part=\"events\"] li > div { grid-template-columns: minmax(0, 1fr); row-gap: 0.125rem; }
+section[data-part=\"history\"] li > div > *, section[data-part=\"events\"] li > div > * {
+  overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+}
 nav[aria-label=\"Filter events\"] { margin: 0 0 1rem; }
 nav[aria-label=\"Filter events\"] a[aria-current] { font-weight: 600; text-decoration: underline; }
 table { border-collapse: collapse; width: 100%; }
