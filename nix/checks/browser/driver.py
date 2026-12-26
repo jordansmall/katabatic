@@ -735,6 +735,29 @@ def test_focus_stays_on_a_history_filter_activated_by_keyboard(harness):
     assert focused == ["a", href], focused
 
 
+def test_focus_stays_on_a_look_entry_activated_by_keyboard(harness):
+    root = harness.state_root("look-entry")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    menu = page.locator('details[data-part="look"]')
+    menu.locator("summary").click()
+    entry = menu.locator("a:not([aria-current])").first
+    expect(entry).to_be_visible()
+    href = entry.get_attribute("href")
+    entry.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(f'details[data-part="look"] a[href="{href}"]')).to_have_attribute(
+        "aria-current", "true"
+    )
+
+    focused = page.evaluate(
+        "[document.activeElement.localName, document.activeElement.getAttribute('href')]"
+    )
+    assert focused == ["a", href], focused
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -751,6 +774,7 @@ TESTS = [
     test_a_slot_taken_and_freed_updates_only_that_slots_card,
     test_focus_stays_on_a_log_tab_activated_by_keyboard,
     test_focus_stays_on_a_history_filter_activated_by_keyboard,
+    test_focus_stays_on_a_look_entry_activated_by_keyboard,
 ]
 
 
