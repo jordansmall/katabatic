@@ -31,6 +31,48 @@ const plain = (el) => el.outerHTML.replaceAll(' data-dismissed=""', '');
 // segments are compared as written.
 const openSegment = (search) => search.slice(1).split('&').find((s) => s.startsWith('open='));
 
+const SECTION = 'section[data-part="open-child"]';
+
+// A shade's inline style is only for its duration: refresh() compares outerHTML, so a leftover
+// one would make the part swap on every tick, and a re-inserted part would keep a stuck height.
+function settle() {
+  for (const el of document.querySelectorAll(SECTION + '[style]')) unstyle(el);
+}
+
+// Observed in Chromium: after a script sets an inline style, a bare removeAttribute leaves `style=""`
+// behind (a markup diff for plain()). Reading the attribute first makes the removal stick.
+function unstyle(el) {
+  el.getAttribute('style');
+  el.removeAttribute('style');
+}
+
+// Draw `el` from one height to another with the stylesheet's height transition, then drop the
+// inline style. Resolves once settled. Reduced motion zeroes the duration there, so nothing runs.
+function draw(el, from, to) {
+  return new Promise((resolve) => {
+    if (parseFloat(getComputedStyle(el).transitionDuration) === 0) return resolve();
+    const done = (event) => {
+      if (event.target !== el || (event.propertyName && event.propertyName !== 'height')) return;
+      el.removeEventListener('transitionend', done);
+      el.removeEventListener('transitioncancel', done);
+      unstyle(el);
+      resolve();
+    };
+    el.addEventListener('transitionend', done);
+    el.addEventListener('transitioncancel', done);
+    el.style.height = from;
+    el.style.overflow = 'hidden';
+    void el.offsetHeight; // the starting height must be rendered, or there is nothing to transition from
+    el.style.height = to;
+  });
+}
+
+// The log view draws down from the top of its card to the size it already has.
+function shadeOpen(el) {
+  const height = getComputedStyle(el).height;
+  if (parseFloat(height) > 0) draw(el, '0px', height);
+}
+
 // The body's HTML with each part replaced by a marker, so a part on one side only still
 // differs. Equal skeletons mean only the parts can differ; otherwise the whole body swaps.
 function skeleton(doc) {
@@ -275,6 +317,8 @@ async function refresh(link) {
   const keep = !clicked && asked === openFor && old && fresh && old.localName === fresh.localName &&
     old.dataset.log === fresh.dataset.log && old.dataset.readable === fresh.dataset.readable;
   const [was, to] = [openFor, asked].map(openSegment);
+  // Tabs and the raw/readable toggle keep the same Child open, so only a changed `open` is a new view to shade.
+  const shade = clicked && next.querySelector(SECTION) && to !== was;
   if (!keep) openFor = asked;
   // Render the fresh times as the ones on screen are, and take the log text on screen as
   // current: otherwise Running would differ on every refresh and be swapped each time.
@@ -298,12 +342,15 @@ async function refresh(link) {
   const disclosure = active?.closest?.('summary')?.parentElement;
   const disclosed = disclosure && keyed(document).find(([d]) => d === disclosure)?.[1];
   const typed = lengthsTyped();
+  settle();
   for (const [o, f] of pairs) {
     carryOpen(o, f);
     if (!whole && plain(o) === plain(f)) continue;
     if (whole || !reconcile(o, f, log)) swap(o, f, log);
   }
   carryLengths(typed);
+  const section = shade && document.querySelector(SECTION);
+  if (section) shadeOpen(section);
   // Replacing the body's children can move the page; part swaps leave it alone.
   if (whole && (window.scrollX !== x || window.scrollY !== y)) window.scrollTo(x, y);
   // Restore the scroll only once the log is back on the page: setting it forces layout,

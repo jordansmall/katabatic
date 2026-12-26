@@ -128,6 +128,7 @@ class Harness:
         self.program = program
         self.scratch = Path(scratch)
         self.processes = []
+        self.contexts = []
 
     def state_root(self, name):
         path = self.scratch / name
@@ -160,9 +161,13 @@ class Harness:
             viewport={"width": width, "height": 700},
             reduced_motion="reduce" if reduced_motion else "no-preference",
         )
+        self.contexts.append(context)
         return context.new_page()
 
     def close(self):
+        # Each context keeps its renderer processes; left open, the run runs out of processes once the suite grows.
+        for context in self.contexts:
+            context.close()
         for process in self.processes:
             process.terminate()
             process.wait()
@@ -1451,6 +1456,65 @@ def test_older_rows_load_once_the_server_is_back(harness):
     assert "through=" in page.url, page.url
 
 
+# Every transition that starts or ends on the open Child's log view, whatever its property.
+RECORD_SHADES = """() => {
+  window.shades = [];
+  for (const type of ['transitionrun', 'transitionend']) {
+    document.addEventListener(type, (event) => {
+      if (event.target.matches('section[data-part="open-child"]')) {
+        window.shades.push({
+          type, property: event.propertyName, connected: event.target.isConnected,
+        });
+      }
+    }, true);
+  }
+}"""
+
+
+def shade_fixture(harness, name):
+    """One running Child with a long log; the root has a free Slot a refresh can take."""
+    root = harness.state_root(name)
+    log = root.write_log("demo-1.log", "".join(f"line {n}\n" for n in range(40)))
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=3, busy={0: ("demo", 1)}, children=[running])
+    return root, running
+
+
+def test_opening_a_child_runs_a_height_transition_that_ends_at_its_full_size(harness):
+    root, _ = shade_fixture(harness, "shade-open")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    expect(page.locator('section[data-part="slots"] a[href]')).to_have_count(1)
+
+    page.evaluate(RECORD_SHADES)
+    page.locator('section[data-part="slots"] a[href]').click()
+    section = page.locator('section[data-part="open-child"]')
+    expect(section).to_have_count(1)
+    page.wait_for_function(
+        "window.shades.some(e => e.type === 'transitionend' && e.property === 'height')",
+        timeout=3_000,
+    )
+
+    events = page.evaluate("window.shades")
+    assert {"type": "transitionrun", "property": "height", "connected": True} in events, events
+    # The page's own listener on the section runs after this capture-phase one.
+    page.wait_for_function(
+        "!document.querySelector('section[data-part=\"open-child\"]').hasAttribute('style')",
+        timeout=3_000,
+    )
+    height = section.evaluate("el => el.getBoundingClientRect().height")
+
+    page.reload()
+    expect(section).to_have_count(1)
+    unshaded = section.evaluate("el => el.getBoundingClientRect().height")
+    assert height == unshaded, f"shaded {height}, as loaded {unshaded}"
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -1495,6 +1559,7 @@ TESTS = [
     test_a_failed_older_fetch_is_not_retried_back_to_back,
     test_failed_refreshes_after_an_older_fetch_are_not_retried_back_to_back,
     test_older_rows_load_once_the_server_is_back,
+    test_opening_a_child_runs_a_height_transition_that_ends_at_its_full_size,
 ]
 
 
