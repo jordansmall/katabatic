@@ -386,9 +386,9 @@ pub fn method_not_allowed(
 macro_rules! ledger_light {
     () => {
         "\
-  --bg: #f6f7f9; --surface: #ffffff; --text: #1d232b; --muted: #6b7684; --hairline: #dde1e7;
-  --faint: #98a1ad; --dash: #c9ced6; --soft: #eef0f3;
-  --warning: #a8620a; --failure: #c0392b; --success: #2a7d4f;
+  --bg: #f6f7f9; --surface: #ffffff; --text: #1d232b; --muted: #5e6978; --hairline: #dde1e7;
+  --faint: #69717c; --dash: #c9ced6; --soft: #eef0f3;
+  --warning: #a6610a; --failure: #c0392b; --success: #2a7d4f;
   --project-0: #60a5fa; --project-1: #34d399; --project-2: #f472b6; --project-3: #fbbf24;
   --project-4: #a78bfa; --project-5: #22d3ee; --project-6: #fb923c; --project-7: #f87171;
   --shadow: #0000000f;
@@ -399,8 +399,8 @@ macro_rules! ledger_light {
 macro_rules! ledger_dark {
     () => {
         "\
-  --bg: #14181d; --surface: #1c2229; --text: #e4e8ee; --muted: #8b96a5; --hairline: #2d3641;
-  --faint: #5f6a79; --dash: #38424e; --soft: #232a32;
+  --bg: #14181d; --surface: #1c2229; --text: #e4e8ee; --muted: #9aa4b1; --hairline: #2d3641;
+  --faint: #808995; --dash: #38424e; --soft: #232a32;
   --warning: #e0a050; --failure: #ef7b6c; --success: #5fc08a;
   --project-0: #60a5fa; --project-1: #34d399; --project-2: #f472b6; --project-3: #fbbf24;
   --project-4: #a78bfa; --project-5: #22d3ee; --project-6: #fb923c; --project-7: #f87171;
@@ -412,12 +412,14 @@ macro_rules! ledger_dark {
 // Solarized's official palette. No official tone sits at the hairline, dash and soft steps,
 // so those mix their neighbours: hairline and soft must differ from --bg, which pills and
 // stripes sit on, and dash from --faint, the text of an idle Slot inside its dashed border.
+// A text colour that fell short of 4.5:1 (see the contrast test) is darkened or lightened in its
+// own hue, and text takes Base02 (light) and Base2 (dark).
 macro_rules! solarized_light {
     () => {
         "\
-  --bg: #eee8d5; --surface: #fdf6e3; --text: #586e75; --muted: #657b83; --hairline: #d3d3c5;
-  --faint: #93a1a1; --dash: #b3bab3; --soft: #e0ddcd;
-  --warning: #b58900; --failure: #dc322f; --success: #859900;
+  --bg: #eee8d5; --surface: #fdf6e3; --text: #073642; --muted: #53676d; --hairline: #d3d3c5;
+  --faint: #616a6a; --dash: #b3bab3; --soft: #e0ddcd;
+  --warning: #846400; --failure: #c52d2a; --success: #616f00;
   --project-0: #268bd2; --project-1: #859900; --project-2: #d33682; --project-3: #b58900;
   --project-4: #6c71c4; --project-5: #2aa198; --project-6: #cb4b16; --project-7: #dc322f;
   --shadow: #0736421a;
@@ -428,9 +430,9 @@ macro_rules! solarized_light {
 macro_rules! solarized_dark {
     () => {
         "\
-  --bg: #002b36; --surface: #073642; --text: #93a1a1; --muted: #839496; --hairline: #274c56;
-  --faint: #586e75; --dash: #3f5d65; --soft: #17414c;
-  --warning: #b58900; --failure: #dc322f; --success: #859900;
+  --bg: #002b36; --surface: #073642; --text: #eee8d5; --muted: #a3afaf; --hairline: #274c56;
+  --faint: #8b9ba0; --dash: #3f5d65; --soft: #17414c;
+  --warning: #bb9315; --failure: #e87674; --success: #8fa114;
   --project-0: #268bd2; --project-1: #859900; --project-2: #d33682; --project-3: #b58900;
   --project-4: #6c71c4; --project-5: #2aa198; --project-6: #cb4b16; --project-7: #dc322f;
   --shadow: #00000066;
@@ -440,14 +442,13 @@ macro_rules! solarized_dark {
 
 // Catppuccin's official palettes; Latte is the light variant of all three flavours. Hairline,
 // dash and soft take the surface0, surface1 and crust steps, none of which is --bg or --faint.
-// Latte's faint takes overlay1, a step darker than the dark flavours' overlay0, to stay readable
-// on a light base.
+// Latte's muted takes subtext1; its faint is darkened from the palette to stay readable on a light base.
 macro_rules! catppuccin_latte {
     () => {
         "\
-  --bg: #e6e9ef; --surface: #eff1f5; --text: #4c4f69; --muted: #6c6f85; --hairline: #ccd0da;
-  --faint: #8c8fa1; --dash: #bcc0cc; --soft: #dce0e8;
-  --warning: #df8e1d; --failure: #d20f39; --success: #40a02b;
+  --bg: #e6e9ef; --surface: #eff1f5; --text: #4c4f69; --muted: #5b5e76; --hairline: #ccd0da;
+  --faint: #666876; --dash: #bcc0cc; --soft: #dce0e8;
+  --warning: #935d13; --failure: #d00f39; --success: #307820;
   --project-0: #1e66f5; --project-1: #40a02b; --project-2: #ea76cb; --project-3: #df8e1d;
   --project-4: #8839ef; --project-5: #179299; --project-6: #fe640b; --project-7: #d20f39;
   --shadow: #4c4f691a;
@@ -458,8 +459,8 @@ macro_rules! catppuccin_latte {
 macro_rules! catppuccin_frappe {
     () => {
         "\
-  --bg: #292c3c; --surface: #303446; --text: #c6d0f5; --muted: #a5adce; --hairline: #414559;
-  --faint: #737994; --dash: #51576d; --soft: #232634;
+  --bg: #292c3c; --surface: #303446; --text: #c6d0f5; --muted: #b5bfe2; --hairline: #414559;
+  --faint: #949cbb; --dash: #51576d; --soft: #232634;
   --warning: #e5c890; --failure: #e78284; --success: #a6d189;
   --project-0: #8caaee; --project-1: #a6d189; --project-2: #f4b8e4; --project-3: #e5c890;
   --project-4: #ca9ee6; --project-5: #81c8be; --project-6: #ef9f76; --project-7: #e78284;
@@ -472,7 +473,7 @@ macro_rules! catppuccin_macchiato {
     () => {
         "\
   --bg: #1e2030; --surface: #24273a; --text: #cad3f5; --muted: #a5adcb; --hairline: #363a4f;
-  --faint: #6e738d; --dash: #494d64; --soft: #181926;
+  --faint: #939ab7; --dash: #494d64; --soft: #181926;
   --warning: #eed49f; --failure: #ed8796; --success: #a6da95;
   --project-0: #8aadf4; --project-1: #a6da95; --project-2: #f5bde6; --project-3: #eed49f;
   --project-4: #c6a0f6; --project-5: #8bd5ca; --project-6: #f5a97f; --project-7: #ed8796;
@@ -485,7 +486,7 @@ macro_rules! catppuccin_mocha {
     () => {
         "\
   --bg: #181825; --surface: #1e1e2e; --text: #cdd6f4; --muted: #a6adc8; --hairline: #313244;
-  --faint: #6c7086; --dash: #45475a; --soft: #11111b;
+  --faint: #9399b2; --dash: #45475a; --soft: #11111b;
   --warning: #f9e2af; --failure: #f38ba8; --success: #a6e3a1;
   --project-0: #89b4fa; --project-1: #a6e3a1; --project-2: #f5c2e7; --project-3: #f9e2af;
   --project-4: #cba6f7; --project-5: #94e2d5; --project-6: #fab387; --project-7: #f38ba8;
@@ -496,14 +497,13 @@ macro_rules! catppuccin_mocha {
 
 // Gruvbox publishes seven accent hues; Project 2 borrows its bright purple (faded in light) for
 // pink and Project 4 takes the neutral purple for violet. Bases step bg1/bg0 (light) and bg0/bg1
-// (dark); soft is bg0_s. Light's muted takes fg2 rather than Dark's fg3, a step more contrast on
-// a light base.
+// (dark); soft is bg0_s. Muted takes fg2 and faint fg3 on both sides, the steps that reach 4.5:1.
 macro_rules! gruvbox_light {
     () => {
         "\
   --bg: #ebdbb2; --surface: #fbf1c7; --text: #3c3836; --muted: #504945; --hairline: #d5c4a1;
-  --faint: #928374; --dash: #bdae93; --soft: #f2e5bc;
-  --warning: #b57614; --failure: #9d0006; --success: #79740e;
+  --faint: #665c54; --dash: #bdae93; --soft: #f2e5bc;
+  --warning: #86570f; --failure: #9d0006; --success: #68630c;
   --project-0: #076678; --project-1: #79740e; --project-2: #8f3f71; --project-3: #b57614;
   --project-4: #b16286; --project-5: #427b58; --project-6: #af3a03; --project-7: #9d0006;
   --shadow: #3c38361a;
@@ -514,9 +514,9 @@ macro_rules! gruvbox_light {
 macro_rules! gruvbox_dark {
     () => {
         "\
-  --bg: #282828; --surface: #3c3836; --text: #ebdbb2; --muted: #bdae93; --hairline: #504945;
-  --faint: #928374; --dash: #665c54; --soft: #32302f;
-  --warning: #fabd2f; --failure: #fb4934; --success: #b8bb26;
+  --bg: #282828; --surface: #3c3836; --text: #ebdbb2; --muted: #d5c4a1; --hairline: #504945;
+  --faint: #bdae93; --dash: #665c54; --soft: #32302f;
+  --warning: #fabd2f; --failure: #fc7b6b; --success: #b8bb26;
   --project-0: #83a598; --project-1: #b8bb26; --project-2: #d3869b; --project-3: #fabd2f;
   --project-4: #b16286; --project-5: #8ec07c; --project-6: #fe8019; --project-7: #fb4934;
   --shadow: #00000066;
@@ -532,9 +532,9 @@ macro_rules! gruvbox_dark {
 macro_rules! tokyo_night_day {
     () => {
         "\
-  --bg: #d0d5e3; --surface: #e1e2e7; --text: #3760bf; --muted: #6172b0; --hairline: #b4b5b9;
-  --faint: #848cb5; --dash: #a8aecb; --soft: #c4c8da;
-  --warning: #8c6c3e; --failure: #f52a65; --success: #587539;
+  --bg: #d0d5e3; --surface: #e1e2e7; --text: #274891; --muted: #485583; --hairline: #b4b5b9;
+  --faint: #565b76; --dash: #a8aecb; --soft: #c4c8da;
+  --warning: #735833; --failure: #b21e49; --success: #4c6431;
   --project-0: #2e7de9; --project-1: #587539; --project-2: #d20065; --project-3: #8c6c3e;
   --project-4: #7847bd; --project-5: #007197; --project-6: #b15c00; --project-7: #f52a65;
   --shadow: #3760bf1a;
@@ -546,7 +546,7 @@ macro_rules! tokyo_night_night {
     () => {
         "\
   --bg: #16161e; --surface: #1a1b26; --text: #c0caf5; --muted: #a9b1d6; --hairline: #3b4261;
-  --faint: #565f89; --dash: #414868; --soft: #292e42;
+  --faint: #7b81a7; --dash: #414868; --soft: #292e42;
   --warning: #e0af68; --failure: #f7768e; --success: #9ece6a;
   --project-0: #7aa2f7; --project-1: #9ece6a; --project-2: #ff007c; --project-3: #e0af68;
   --project-4: #9d7cd8; --project-5: #7dcfff; --project-6: #ff9e64; --project-7: #f7768e;
@@ -559,7 +559,7 @@ macro_rules! tokyo_night_storm {
     () => {
         "\
   --bg: #1f2335; --surface: #24283b; --text: #c0caf5; --muted: #a9b1d6; --hairline: #3b4261;
-  --faint: #565f89; --dash: #414868; --soft: #292e42;
+  --faint: #888eac; --dash: #414868; --soft: #292e42;
   --warning: #e0af68; --failure: #f7768e; --success: #9ece6a;
   --project-0: #7aa2f7; --project-1: #9ece6a; --project-2: #ff007c; --project-3: #e0af68;
   --project-4: #9d7cd8; --project-5: #7dcfff; --project-6: #ff9e64; --project-7: #f7768e;
@@ -571,8 +571,8 @@ macro_rules! tokyo_night_storm {
 macro_rules! tokyo_night_moon {
     () => {
         "\
-  --bg: #1e2030; --surface: #222436; --text: #c8d3f5; --muted: #828bb8; --hairline: #3b4261;
-  --faint: #636da6; --dash: #444a73; --soft: #2f334d;
+  --bg: #1e2030; --surface: #222436; --text: #c8d3f5; --muted: #9ea5c8; --hairline: #3b4261;
+  --faint: #828bb8; --dash: #444a73; --soft: #2f334d;
   --warning: #ffc777; --failure: #ff757f; --success: #c3e88d;
   --project-0: #82aaff; --project-1: #c3e88d; --project-2: #fca7ea; --project-3: #ffc777;
   --project-4: #c099ff; --project-5: #86e1fc; --project-6: #ff966c; --project-7: #ff757f;
@@ -587,13 +587,14 @@ macro_rules! tokyo_night_moon {
 // Dark, Background, Background Light, Selection and Background Lighter; Alucard's are Background
 // Lighter, Background, Floating, Background Light and Background Dark. No published neutral sits
 // between Classic's Foreground and Comment, so its muted shares text's Foreground. Alucard's
-// Comment is the one neutral readable on its Background, so muted and faint share it there.
+// Comment is the one neutral close to readable on its Background, so muted and faint share it there,
+// darkened a step to reach 4.5:1 on a tinted Slot card.
 macro_rules! alucard {
     () => {
         "\
-  --bg: #ece9df; --surface: #fffbeb; --text: #1f1f1f; --muted: #6c664b; --hairline: #dedccf;
-  --faint: #6c664b; --dash: #ceccc0; --soft: #efeddc;
-  --warning: #846e15; --failure: #cb3a2a; --success: #14710a;
+  --bg: #ece9df; --surface: #fffbeb; --text: #1f1f1f; --muted: #6a654a; --hairline: #dedccf;
+  --faint: #6a654a; --dash: #ceccc0; --soft: #efeddc;
+  --warning: #7c6714; --failure: #c03728; --success: #14710a;
   --project-0: #0081d6; --project-1: #14710a; --project-2: #a3144d; --project-3: #846e15;
   --project-4: #644ac9; --project-5: #036a96; --project-6: #a34d14; --project-7: #cb3a2a;
   --shadow: #1f1f1f1a;
@@ -605,7 +606,7 @@ macro_rules! dracula {
     () => {
         "\
   --bg: #21222c; --surface: #282a36; --text: #f8f8f2; --muted: #f8f8f2; --hairline: #44475a;
-  --faint: #6272a4; --dash: #424450; --soft: #343746;
+  --faint: #8390b7; --dash: #424450; --soft: #343746;
   --warning: #f1fa8c; --failure: #ff5555; --success: #50fa7b;
   --project-0: #6272a4; --project-1: #50fa7b; --project-2: #ff79c6; --project-3: #f1fa8c;
   --project-4: #bd93f9; --project-5: #8be9fd; --project-6: #ffb86c; --project-7: #ff5555;
@@ -617,13 +618,13 @@ macro_rules! dracula {
 // Nord's official palette, which has no light theme. Its one purple is a mauve that reads pink,
 // so Project 2 takes it, and Project 4's violet borrows Frost's deepest blue. Polar Night's four
 // shades cover bg, surface, hairline and dash, so soft shares hairline's, which keeps empty hours
-// visible on the surface; faint is Nord's documented brightened comment shade.
+// visible on the surface; faint is a lightened mix of its documented brightened comment shade.
 macro_rules! nord {
     () => {
         "\
   --bg: #2e3440; --surface: #3b4252; --text: #eceff4; --muted: #d8dee9; --hairline: #434c5e;
-  --faint: #616e88; --dash: #4c566a; --soft: #434c5e;
-  --warning: #ebcb8b; --failure: #bf616a; --success: #a3be8c;
+  --faint: #a6aebc; --dash: #4c566a; --soft: #434c5e;
+  --warning: #ebcb8b; --failure: #d89fa4; --success: #a3be8c;
   --project-0: #81a1c1; --project-1: #a3be8c; --project-2: #b48ead; --project-3: #ebcb8b;
   --project-4: #5e81ac; --project-5: #88c0d0; --project-6: #d08770; --project-7: #bf616a;
   --shadow: #00000066;
@@ -640,8 +641,8 @@ macro_rules! nord_snow_storm {
     () => {
         "\
   --bg: #d8dee9; --surface: #eceff4; --text: #2e3440; --muted: #4c566a; --hairline: #c0c8d6;
-  --faint: #7b88a1; --dash: #a3adc0; --soft: #e5e9f0;
-  --warning: #b2811f; --failure: #bf616a; --success: #719454;
+  --faint: #596275; --dash: #a3adc0; --soft: #e5e9f0;
+  --warning: #7f5c16; --failure: #954c53; --success: #50693c;
   --project-0: #668db4; --project-1: #719454; --project-2: #a87ca0; --project-3: #b2811f;
   --project-4: #44648f; --project-5: #4494ab; --project-6: #c87358; --project-7: #bf616a;
   --shadow: #2e34401a;
@@ -1513,6 +1514,165 @@ mod tests {
     fn rule_at(selector: &str) -> &'static str {
         let start = STYLE.find(selector).unwrap_or_else(|| panic!("{selector}"));
         STYLE[start..].split('}').next().unwrap()
+    }
+
+    type Rgb = [f64; 3];
+
+    fn parse_hex(value: &str) -> Rgb {
+        let digits = value
+            .trim()
+            .strip_prefix('#')
+            .unwrap_or_else(|| panic!("{value}"));
+        assert!(digits.len() == 6 || digits.len() == 8, "{value}");
+        let channel = |i: usize| f64::from(u8::from_str_radix(&digits[i..i + 2], 16).unwrap());
+        [channel(0), channel(2), channel(4)]
+    }
+
+    fn luminance(rgb: Rgb) -> f64 {
+        let linear = |c: f64| {
+            let c = c / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+    }
+
+    fn contrast(a: Rgb, b: Rgb) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// `color-mix(in srgb, over percent%, under)`: a straight per-channel blend.
+    fn mix(over: Rgb, percent: f64, under: Rgb) -> Rgb {
+        let p = percent / 100.0;
+        [0, 1, 2].map(|i| over[i] * p + under[i] * (1.0 - p))
+    }
+
+    /// The Project share of a busy Slot card's background, read from the rule rather than repeated.
+    fn slot_tint_percent() -> f64 {
+        let rule = rule_at("section[aria-label=\"Slots\"] li[data-colour] {");
+        let mix = "background: color-mix(in srgb, var(--project) ";
+        let start = rule.find(mix).expect(rule) + mix.len();
+        rule[start..]
+            .split('%')
+            .next()
+            .unwrap()
+            .parse()
+            .expect(rule)
+    }
+
+    /// Every palette block in STYLE, named by its Look and side, with its token text.
+    fn palettes() -> Vec<(String, &'static str)> {
+        STYLE
+            .match_indices("--bg:")
+            .map(|(at, _)| {
+                let head = &STYLE[..at];
+                let header = &head[head.rfind(":root").unwrap()..];
+                let look = header
+                    .split_once("data-look=\"")
+                    .map_or("ledger", |(_, rest)| rest.split('"').next().unwrap());
+                let dark = header.contains("data-theme=\"dark\"")
+                    || header.contains(":not([data-theme=\"light\"])")
+                    || header.contains("color-scheme: dark;");
+                let side = if dark { "dark" } else { "light" };
+                (
+                    format!("{look} {side}"),
+                    STYLE[at..].split('}').next().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// Text colours must reach 4.5:1 (WCAG 1.4.3) on both grounds and on every tinted Slot card.
+    fn contrast_failures(name: &str, block: &str, tint: f64) -> Vec<String> {
+        let tokens: std::collections::HashMap<&str, &str> = block
+            .split(';')
+            .filter_map(|decl| decl.split_once(':'))
+            .map(|(token, value)| (token.trim(), value.trim()))
+            .collect();
+        let colour = |token: &str| parse_hex(tokens[token]);
+        let mut failures = Vec::new();
+        let mut check = |text: &str, ground: &str, ground_rgb: Rgb| {
+            let ratio = contrast(colour(text), ground_rgb);
+            if ratio < 4.5 {
+                failures.push(format!(
+                    "{name}: {text} on {ground} is {ratio:.2}, needs 4.5"
+                ));
+            }
+        };
+        for text in [
+            "--text",
+            "--muted",
+            "--faint",
+            "--warning",
+            "--failure",
+            "--success",
+        ] {
+            for ground in ["--bg", "--surface"] {
+                check(text, ground, colour(ground));
+            }
+        }
+        for n in 0..8 {
+            let card = mix(colour(&format!("--project-{n}")), tint, colour("--surface"));
+            for text in ["--text", "--muted"] {
+                check(
+                    text,
+                    &format!("the Slot card tinted by --project-{n}"),
+                    card,
+                );
+            }
+        }
+        failures
+    }
+
+    #[test]
+    fn every_look_reaches_text_contrast() {
+        let palettes = palettes();
+        // A Look the parser skips would otherwise go unchecked.
+        let mut expected: Vec<String> = Look::ALL
+            .into_iter()
+            .flat_map(|look| {
+                let sides = match look.one_side() {
+                    Some(Side::Light) => vec!["light"],
+                    Some(Side::Dark) => vec!["dark"],
+                    // Dark is written twice: for the system and for a pinned theme.
+                    None => vec!["light", "dark", "dark"],
+                };
+                sides
+                    .into_iter()
+                    .map(move |side| format!("{} {side}", look.query_value()))
+            })
+            .collect();
+        let mut found: Vec<&str> = palettes.iter().map(|(name, _)| name.as_str()).collect();
+        expected.sort();
+        found.sort();
+        assert_eq!(found, expected);
+        let tint = slot_tint_percent();
+        let failures: Vec<String> = palettes
+            .iter()
+            .flat_map(|(name, block)| contrast_failures(name, block, tint))
+            .collect();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn contrast_check_reports_a_colour_set_below_contrast() {
+        let (name, block) = palettes().remove(0);
+        let dimmed = format!("{block}\n--faint: #f4f5f7;");
+        let failures = contrast_failures(&name, &dimmed, slot_tint_percent());
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.starts_with(&format!("{name}: --faint on --bg is"))),
+            "{failures:?}"
+        );
+        assert!(
+            !failures.iter().any(|f| f.contains("--text on")),
+            "{failures:?}"
+        );
     }
 
     #[test]
