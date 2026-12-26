@@ -4009,13 +4009,24 @@ instance to read what happened after a crash.
   that is not a canonical lower-case UUIDv7, or names no Child History would
   list (an event, a running Child, a Child it does not list), is ignored and
   the first page is shown. A known `before` with nothing older shows
-  `No older Child.` and a `Newest` link to the first page. The same `size` and
+  `No older Child.` and a `Newest` link to the first page. The Ledger also
+  takes `through=<id>`: History then renders from the newest Child (or from
+  just past `before`) down to and including that Child, whatever `size` says,
+  with one heading per day and the log of an open Child among those rows. Its
+  depth is held to 1,000 Children: past that History renders the first 1,000
+  and says `History shows at most 1000 Children at once.`, the `Older` link
+  still below. A `through` that is not a canonical lower-case UUIDv7 is
+  ignored; one naming no row stops at the first older Child, but one newer
+  than every Child the page would show is dropped, for a page of `size`.
+  With `through` and nothing older, History ends with `No older Child.`. The
+  `Older` link drops `through`, so a page without the script pages on past
+  the last row shown; without `through` it is as before. The same `size` and
   `before` rules hold on `/events`, where `before` is an event's `id` in
-  `events_v1`. An Events database that is missing, cannot be opened or read,
-  or lacks its views is explained in place of the rows, and the status file's
-  parts still
-  show; Running (after its cards) and Last 24 hours explain it the same way,
-  each in its own place. The Projects page reads only the status file.
+  `events_v1`; `/events` has no `through`. An Events database that is
+  missing, cannot be opened or read, or lacks its views is explained in place
+  of the rows, and the status file's parts still show; Running (after its
+  cards) and Last 24 hours explain it the same way, each in its own place.
+  The Projects page reads only the status file.
   While the page is visible, a small inline script fetches it again every
   five seconds, and once on load and each time the tab becomes visible again,
   and swaps the result in; it does nothing while the tab is hidden or while
@@ -4070,8 +4081,12 @@ instance to read what happened after a crash.
   script asks the link's page which Child it ends on, puts `through=` that
   Child in the address (replacing any `through`, so Back leaves the Ledger),
   refreshes, and moves focus to the first row it added; the five-second
-  refresh keeps `through`. Once History shows the depth cap the link is an
-  ordinary page load. A drill-in carries the same script: it refreshes its
+  refresh keeps `through`. The same load runs, without moving focus, when the
+  `Older` link comes within 400px of the view. A polite live region announces
+  the result: `Loaded N older Children.` (`Loaded 1 older Child.` for one,
+  followed by `No older Child.` when that was the last) or `No older Child.`.
+  Once History shows the depth cap the link is an ordinary page load and the
+  scroll load stops. A drill-in carries the same script: it refreshes its
   own path and query, with `tz` set as above, rewrites a running Child's
   elapsed time and follows the open log; its tab links are ordinary page
   loads. `/projects` and `/events` carry the same
