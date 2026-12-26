@@ -4015,10 +4015,18 @@ instance to read what happened after a crash.
   headline, the Slots, the Projects line, Last 24 hours, Running and
   History (on a drill-in, the Child section); when anything else differs,
   it replaces the whole page. A part left alone keeps a hover, a selection
-  and focus in it. Any refresh keeps the open log's body, a selection in it
+  and focus in it. Within Slots, Running and History, each card or row
+  carries a `data-key` (a Slot's number, a Child's durable identity), and
+  a changed part is swapped by key: an unchanged card or row is left alone
+  (so a selection or focus in it survives), a changed one is swapped in
+  place, a new key is inserted where the server puts it, and a missing one
+  is removed. A part with no keyed children, or whose markup differs
+  outside them, is replaced whole. Any refresh keeps the open log's body
   and where it is scrolled, in a Running card, a History row or a
   drill-in's Child section, unless the view changed (a click, or another
-  tab or Child), and keyboard focus stays on the same link. A text
+  tab or Child), and keyboard focus stays on the same link. A selection
+  in the open log's body survives too, unless the log moves to another
+  part (its Child finishing moves it from Running to History). A text
   selection outside the open log's body is cleared when its part is
   replaced.
   The server writes, beside a Running card's elapsed time and the status
@@ -4869,7 +4877,12 @@ nix eval --json --impure --expr 'import ./nix/eval-other-systems.nix (builtins.g
 roots and drives it in headless Chromium with Playwright, both from nixpkgs. On
 the Ledger it checks that the page loads at 320 pixels wide with reduced motion,
 that a Slot taken between refreshes shows without a reload, that focus survives
-a timed refresh, and that an open Child's log follows appended lines.
+a timed refresh, and that an open Child's log follows appended lines. It also
+checks that a refresh leaves unchanged cards and rows alone while their siblings
+change, that a Child starting or finishing inserts or removes only its own
+Running card (the open Child finishing too), that a change to the open Child's
+card keeps its log's scroll and selection, and that a Slot taken and freed
+replaces only its own card.
 
 On narrow screens it checks that History and Events do not scroll sideways at
 320 pixels, that a project-filtered History stacks its rows there, and that
