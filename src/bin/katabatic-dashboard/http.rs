@@ -175,6 +175,10 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions:
         actions::request(kind, state_root, actions, &head, || {
             read_body(&mut stream, &head)
         })
+    } else if method == "POST" && actions.token.is_some() && actions::is_pause_or_resume(path) {
+        actions::pause_or_resume(path, state_root, actions, &head, || {
+            read_body(&mut stream, &head)
+        })
     } else {
         pages::method_not_allowed(state_root, default_look, path, query)
     };
