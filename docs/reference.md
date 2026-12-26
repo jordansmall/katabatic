@@ -3906,9 +3906,12 @@ instance to read what happened after a crash.
   does: `/projects`, `/events`, a Child's drill-in and the `404` and `405`
   pages show the nav, the status file's age (when it can be shown), the Look
   menu and the switch or fixed pill, and the Look menu and switch link back to
-  the page they are on, with its query. The nav's links keep only `look`, `theme`
-  and `tz`, never another page's parameters such as `project`, `failed`,
-  `open` or `tab`, and the link to the current page has
+  the page they are on, with its query. The header wraps onto more lines when
+  it does not fit, and below 40rem the Look menu opens from the header's left
+  edge and spans the header's width, so every control stays reachable. The
+  nav's links keep only `look`, `theme` and `tz`, never another page's
+  parameters such as `project`, `failed`, `open` or `tab`, and the link to the
+  current page has
   `aria-current="page"`. Every clock time on the Ledger is UTC, and
   every page's header says `Times are in UTC.`, unless the query says
   `tz=<minutes east of UTC>`: whole minutes, `-?digits`, from -720 to 840
@@ -3979,7 +3982,9 @@ instance to read what happened after a crash.
   other query parameters but `tab`, so a finished Child opens in place with
   its tabs as a running one does, its row marked open; a Child
   whose `child-started` carries no `childId`, or whose identity is not plain,
-  is not linked. A row link keeps `before`.
+  is not linked. A row link keeps `before`. A cell wraps its text rather than
+  cutting it off, at every width, and on a page narrower than 40rem each row
+  stacks its cells one to a line.
   History shows 100 Children by default; `size=<n>` asks for more, held to
   1,000, and a `size` that is malformed, zero or absent means 100. When older
   Children follow the page, an `Older` link below the rows goes to
@@ -4094,8 +4099,10 @@ instance to read what happened after a crash.
   `tz` offset, or UTC days without it. Each row shows its clock time, with the
   full `at` on hover, the Project's dot and name in its colour (`host` for an
   event without a Project), one sentence for the event, such as `Child 4 (#212)
-  ended: complete`, and its Slot. The sentence names the Child by its number,
-  linked as below, and the issue as `#N` when the event has one. An event of a
+  ended: complete`, and its Slot. As in History, a cell wraps its text rather
+  than cutting it off, and below 40rem a row stacks its cells one to a line.
+  The sentence names the Child by its number, linked as below, and the issue
+  as `#N` when the event has one. An event of a
   kind this Dashboard does not know, as from a newer Katabatic, reads as its
   kind, then `for` its Child (linked as below) and issue when it has them, then
   its `why` when it has one, such as `sleeping-on-it for Child 7 (#212): why`;
@@ -4858,11 +4865,18 @@ nix eval --json --impure --expr 'import ./nix/eval-other-systems.nix (builtins.g
 ```
 
 `dashboard-in-a-browser`, on Linux only, starts the Dashboard over fixture State
-roots and drives its Ledger in headless Chromium with Playwright, both from
-nixpkgs: the Ledger loads at 320 pixels wide with reduced motion, a Slot taken
-between refreshes shows without a reload, focus survives a timed refresh, and
-an open Child's log follows appended lines. It is not part of `cargo test`. Run
-it on its own with:
+roots and drives it in headless Chromium with Playwright, both from nixpkgs. On
+the Ledger it checks that the page loads at 320 pixels wide with reduced motion,
+that a Slot taken between refreshes shows without a reload, that focus survives
+a timed refresh, and that an open Child's log follows appended lines.
+
+On narrow screens it checks that History and Events do not scroll sideways at
+320 pixels, that a project-filtered History stacks its rows there, and that
+History and Events wrap their cells instead of cutting text off (at 320 and
+1280 pixels, under the text spacing of WCAG 1.4.12). It also checks that every
+header control on the Ledger, Events and Projects pages is reachable at 320
+pixels, with and without a status file.
+It is not part of `cargo test`. Run it on its own with:
 
 ```sh
 nix build .#checks.x86_64-linux.dashboard-in-a-browser -L
