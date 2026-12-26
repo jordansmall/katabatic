@@ -1539,6 +1539,70 @@ def test_closing_a_child_runs_the_height_transition_back_before_its_log_view_is_
     assert ended in events, events
 
 
+def test_a_refresh_with_the_child_still_open_runs_no_transition(harness):
+    root, running = shade_fixture(harness, "shade-refresh")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    page.locator('section[data-part="slots"] a[href]').click()
+    section = page.locator('section[data-part="open-child"]')
+    expect(section).to_have_count(1)
+    page.wait_for_function(
+        "!document.querySelector('section[data-part=\"open-child\"]').hasAttribute('style')",
+        timeout=3_000,
+    )
+
+    page.evaluate(RECORD_SHADES)
+    root.write_status(size=3, busy={0: ("demo", 1), 1: ("other", 1)}, children=[running])
+    slots = page.locator('section[data-part="slots"] li')
+    expect(slots.filter(has_text="other")).to_have_count(1, timeout=10_000)
+    # A shade would start on the frame after the swap.
+    page.wait_for_timeout(500)
+
+    assert page.evaluate("window.shades") == []
+    expect(section).to_have_count(1)
+
+
+def test_loading_the_ledger_with_a_child_open_runs_no_transition(harness):
+    root, running = shade_fixture(harness, "shade-load")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    href = page.locator('section[data-part="slots"] a[href]').get_attribute("href")
+
+    page.add_init_script(f"({RECORD_SHADES})()")
+    page.goto(url + "/" + href.lstrip("/"))
+    section = page.locator('section[data-part="open-child"]')
+    expect(section).to_have_count(1)
+
+    # The page also refreshes on load, so a first change seen proves a timed refresh has run.
+    root.write_status(size=3, busy={0: ("demo", 1), 1: ("other", 1)}, children=[running])
+    slots = page.locator('section[data-part="slots"] li')
+    expect(slots.filter(has_text="other")).to_have_count(1, timeout=10_000)
+    page.wait_for_timeout(500)
+
+    assert page.evaluate("window.shades") == []
+    expect(section).to_have_count(1)
+
+
+def test_with_reduced_motion_emulated_opening_and_closing_run_no_transition(harness):
+    root, _ = shade_fixture(harness, "shade-reduced")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=True)
+    page.goto(url + "/")
+    expect(page.locator('section[data-part="slots"] a[href]')).to_have_count(1)
+
+    page.evaluate(RECORD_SHADES)
+    page.locator('section[data-part="slots"] a[href]').click()
+    section = page.locator('section[data-part="open-child"]')
+    expect(section).to_have_count(1)
+    page.locator('section[data-part="open-child"] a.close').click()
+    expect(section).to_have_count(0)
+    page.wait_for_timeout(500)
+
+    assert page.evaluate("window.shades") == []
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -1585,6 +1649,9 @@ TESTS = [
     test_older_rows_load_once_the_server_is_back,
     test_opening_a_child_runs_a_height_transition_that_ends_at_its_full_size,
     test_closing_a_child_runs_the_height_transition_back_before_its_log_view_is_removed,
+    test_a_refresh_with_the_child_still_open_runs_no_transition,
+    test_loading_the_ledger_with_a_child_open_runs_no_transition,
+    test_with_reduced_motion_emulated_opening_and_closing_run_no_transition,
 ]
 
 
