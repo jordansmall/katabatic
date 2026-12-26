@@ -3835,8 +3835,9 @@ instance to read what happened after a crash.
   keyboard-focusing a bar shows its time range and its average, and each
   Project's; Escape hides them again until the bar is next entered. A
   screen reader reads every bar's figures, shown or not. Each segment is
-  outlined, so the Projects stay apart without their colours. Each
-  Project keeps one of eight colours, chosen from its name alone.
+  ringed in a stronger shade of its Project's colour, so the Projects
+  stay apart by a drawn line, not by colour alone. Each Project keeps one
+  of eight colours, chosen from its name alone.
   Under that comes Running: a card for every Child holding a Slot, one an
   earlier Katabatic left behind included, oldest start first, and its run
   line is the card's link; with actions on, each also offers an abort (see
