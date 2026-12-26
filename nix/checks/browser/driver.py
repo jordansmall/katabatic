@@ -1046,10 +1046,10 @@ def open_child_at(harness, name, suffix):
     page = harness.page(width=800)
     page.clock.install()
     page.goto(url + "/")
-    page.locator('section[aria-label="Slots"] a[href]').click()
+    page.locator('section[data-part="slots"] a[href]').click()
     page.wait_for_url("**open=*")
     page.goto(page.url + suffix)
-    shown = page.locator('section[aria-label="Open Child"] pre[data-log]')
+    shown = page.locator('section[data-part="open-child"] pre[data-log]')
     expect(shown).to_contain_text("first line")
     return log, page, shown
 
