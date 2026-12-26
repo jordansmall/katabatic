@@ -916,6 +916,18 @@ fn the_nav_carries_look_theme_and_tz_and_nothing_else() {
 }
 
 #[test]
+fn the_nav_carries_the_paused_live_updates_setting() {
+    let nav = nav_at("/?live=off&project=x&tz=60");
+    for href in [
+        "href=\"/?live=off&amp;tz=60\"",
+        "href=\"/projects?live=off&amp;tz=60\"",
+        "href=\"/events?live=off&amp;tz=60\"",
+    ] {
+        assert!(nav.contains(href), "{href} in {nav}");
+    }
+}
+
+#[test]
 fn the_nav_keeps_a_tz_of_zero() {
     let nav = nav_at("/?tz=0");
     assert!(nav.contains("href=\"/projects?tz=0\""), "{nav}");
@@ -10123,6 +10135,19 @@ fn each_row_links_its_kind_keeping_the_other_parameters() {
 }
 
 #[test]
+fn the_clear_the_filters_link_keeps_paused_live_updates() {
+    let page = feed_page(
+        &["alpha"],
+        &["beta"],
+        "/events?live=off&project=alpha&kind=x",
+    );
+    assert!(
+        page.contains("<a href=\"/events?live=off\">Clear the filters</a>"),
+        "{page}"
+    );
+}
+
+#[test]
 fn an_empty_filtered_feed_says_so_and_links_to_the_unfiltered_page() {
     let page = feed_page(
         &["alpha"],
@@ -12537,6 +12562,58 @@ fn every_document_declares_its_language_and_keeps_its_content_in_one_main() {
     }
 }
 
+/// The header's live-updates paragraph of `page`, as rendered.
+fn live_paragraph(page: &str) -> &str {
+    let at = page.find("<p data-part=\"live\">").unwrap();
+    &page[at..at + page[at..].find("</p>").unwrap() + "</p>".len()]
+}
+
+#[test]
+fn the_header_offers_to_pause_live_updates_and_when_paused_to_resume() {
+    let root = scratch("live-header");
+    let unpaused = root_page_of_root_at(&root, "/?look=nord&project=x&tz=60");
+    assert_eq!(
+        live_paragraph(&unpaused),
+        "<p data-part=\"live\">\
+         <a href=\"/?look=nord&amp;project=x&amp;tz=60&amp;live=off\">Pause updates</a></p>"
+    );
+    let paused = root_page_of_root_at(&root, "/?look=nord&live=off&project=x&tz=60");
+    assert_eq!(
+        live_paragraph(&paused),
+        "<p data-part=\"live\">Updates paused. \
+         <a href=\"/?look=nord&amp;project=x&amp;tz=60\">Resume updates</a></p>"
+    );
+}
+
+#[test]
+fn only_live_off_pauses_live_updates() {
+    let root = scratch("live-header-other");
+    for query in ["?live=on", "?live=", "?live=offf", "?live=OFF"] {
+        let page = root_page_of_root_at(&root, &format!("/{query}"));
+        assert!(live_paragraph(&page).contains("Pause updates"), "{query}");
+    }
+}
+
+#[test]
+fn every_page_offers_the_live_updates_link_back_to_itself() {
+    for (path, response) in other_pages_with("?tz=60&live=off") {
+        let live = live_paragraph(&response);
+        assert!(
+            live.contains(&format!("<a href=\"{path}?tz=60\">Resume updates</a>")),
+            "{path}: {live}"
+        );
+    }
+    for (path, response) in other_pages_with("?tz=60") {
+        let live = live_paragraph(&response);
+        assert!(
+            live.contains(&format!(
+                "<a href=\"{path}?tz=60&amp;live=off\">Pause updates</a>"
+            )),
+            "{path}: {live}"
+        );
+    }
+}
+
 #[test]
 fn a_childs_page_title_names_its_project_and_child() {
     let events = [("2026-01-02T03:00:00Z", child_started("<demo>", 1, 3, "k"))];
@@ -12552,6 +12629,14 @@ fn section_tags(page: &str) -> Vec<&str> {
     page.split("<section ")
         .skip(1)
         .map(|rest| rest.split('>').next().unwrap())
+        .collect()
+}
+
+/// Every `href` of `page`, as rendered.
+fn hrefs_of(page: &str) -> Vec<&str> {
+    page.split("href=\"")
+        .skip(1)
+        .map(|tail| tail.split('"').next().unwrap())
         .collect()
 }
 
@@ -12697,4 +12782,91 @@ fn no_paragraph_carries_a_label_and_the_fixed_theme_icon_names_the_theme() {
         "{}",
         nord.1
     );
+}
+
+#[test]
+fn every_link_that_keeps_the_look_keeps_paused_live_updates() {
+    for (path, response) in other_pages_with("?live=off&tz=60&look=nord") {
+        let resume = format!("{path}?tz=60&amp;look=nord");
+        for href in hrefs_of(&response) {
+            if href.contains("look=nord") && href != resume {
+                assert!(href.contains("live=off"), "{path}: {href}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_ledger_link_that_keeps_the_look_keeps_paused_live_updates() {
+    const OPEN: u64 = 9000;
+    const CLOSED: u64 = 9001;
+    let dir = scratch("paused-ledger-links");
+    let (child_log, pass_log) = (dir.join("child.log"), dir.join("pass.log"));
+    fs::write(&child_log, "child text\n").unwrap();
+    fs::write(&pass_log, JSON_LOG).unwrap();
+    let mut events = demo_children(30);
+    events.push((
+        ago(60),
+        with_child_log(
+            child_started("demo", 0, OPEN, "work"),
+            child_log.to_str().unwrap(),
+        ),
+    ));
+    events.push((
+        ago(50),
+        box_started_event("demo", OPEN, pass_log.to_str().unwrap()),
+    ));
+    // A card is a stretched `card-open` link only for a linked issue, and the open Child's own card is no link.
+    events.push((
+        ago(40),
+        with_child_log(
+            child_started("demo", 1, CLOSED, "work"),
+            child_log.to_str().unwrap(),
+        ),
+    ));
+    let root = root_with_events(&events);
+    let mut document = status_document(
+        2,
+        &[
+            ("busy", Some("demo"), Some(OPEN)),
+            ("busy", Some("demo"), Some(CLOSED)),
+        ],
+        serde_json::json!([
+            {"child": OPEN, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
+            {"child": CLOSED, "project": "demo", "slot": 1, "kind": "work", "issue": "43"},
+        ]),
+        serde_json::json!([]),
+    );
+    document["projects"] = serde_json::json!([
+        {"name": "demo", "tracker": {"name": "github", "scope": "owner/repo"}},
+    ]);
+    fs::write(root.join("status.json"), document.to_string()).unwrap();
+    let open = child_id_of(OPEN);
+    let page = root_page_of_root_at(
+        &root,
+        &format!("/?live=off&tz=60&look=nord&size=20&open={open}&tab=1"),
+    );
+
+    // Each kind of link the Ledger renders, so the walk below cannot pass with one missing.
+    for marker in [
+        "<a class=\"card-open\" href=\"",
+        "<a data-open href=\"",
+        "<a data-older href=\"",
+        "\" class=\"close\">",
+        "\" class=\"view\">",
+    ] {
+        assert!(page.contains(marker), "{marker}: {page}");
+    }
+    let (text, _) = view_toggle(&page).unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(text, "as written", "{page}");
+
+    let resume = format!("/?tz=60&amp;look=nord&amp;size=20&amp;open={open}&amp;tab=1");
+    let mut walked = 0;
+    for href in hrefs_of(&page) {
+        if href.contains("look=nord") && href != resume {
+            assert!(href.contains("live=off"), "{href}");
+            walked += 1;
+        }
+    }
+    assert!(walked > 20, "{walked} links walked: {page}");
 }

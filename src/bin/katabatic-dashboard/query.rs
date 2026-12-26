@@ -71,9 +71,9 @@ impl<'a> Query<'a> {
         }
     }
 
-    /// The query keeping only the `look`, `theme` and `tz` settings; raw, not yet HTML-escaped.
+    /// The query keeping only the `look`, `theme`, `tz` and `live` settings; raw, not yet HTML-escaped.
     pub fn settings(&self) -> String {
-        self.only(&["look", "theme", "tz"])
+        self.only(&["look", "theme", "tz", "live"])
     }
 
     /// The query for a link that carries only the segments named in `names`, as received and in
@@ -96,7 +96,7 @@ impl<'a> Query<'a> {
         }
     }
 
-    /// The query for a link that keeps only the `look`, `theme` and `tz` settings, then
+    /// The query for a link that keeps only the settings (see `settings`), then
     /// `name=value`. Raw, not yet HTML-escaped; `value` must need no encoding.
     pub fn settings_with(&self, name: &str, value: &str) -> String {
         debug_assert!(
@@ -472,6 +472,13 @@ mod tests {
         );
         assert_eq!(Query::parse("theme=dark").with("theme", None), "");
         assert_eq!(Query::parse("").with("theme", Some("dark")), "?theme=dark");
+    }
+
+    #[test]
+    fn settings_keeps_the_look_theme_tz_and_live_segments_only() {
+        let query = Query::parse("project=x&live=off&tz=0&look=nord&open=y&theme=dark");
+        assert_eq!(query.settings(), "?live=off&tz=0&look=nord&theme=dark");
+        assert_eq!(Query::parse("open=y").settings(), "");
     }
 
     #[test]
