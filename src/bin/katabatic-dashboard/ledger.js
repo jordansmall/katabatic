@@ -121,6 +121,95 @@ function graft(old, fresh, root) {
   }
 }
 
+// Swap `f` in for `o`. `log` holds the open log's old and fresh elements when it is being kept:
+// the log stays attached when it can (graft), else it is detached and put into `f`, which sets
+// `log.detached`. Returns the node now standing where `o` was.
+function swap(o, f, log) {
+  const holds = log && o.contains(log.old);
+  // Keep the log follow() has grown, not the server's tail.
+  if (holds && sameChain(log.old, log.fresh, o, f)) {
+    graft(log.old, log.fresh, o);
+    return o;
+  }
+  replace(o, f);
+  if (holds) {
+    // The log's new place is nested differently, or in another part, so it must be detached.
+    // That resets its scroll and clears a selection in it.
+    log.fresh.replaceWith(log.old);
+    log.detached = true;
+  }
+  return f;
+}
+
+// Nested lists are picked up too: this holds only while no keyed card itself holds a keyed list.
+const keyedLists = (root) => [...root.querySelectorAll('ul, ol')].filter((l) => l.querySelector(':scope > [data-key]'));
+
+// Bring the keyed lists of `o` up to those of `f` child by child: an unchanged child is left
+// alone (keeping its focus and selection), a changed one is swapped in place, a new one is
+// inserted where the server puts it, a missing one is removed. A list may hold unkeyed children
+// (event rows, a card without an id): one is reused only when identical, else replaced.
+// Returns false, touching nothing, when the part must swap whole: its markup outside the keyed
+// children differs, or the kept log sits in a child the fresh log's child here does not match.
+// A log whose child has left this part (a Running Child that ended) moves out to its new place.
+function reconcile(o, f, log) {
+  const ours = keyedLists(o);
+  const theirs = keyedLists(f);
+  if (ours.length === 0 || ours.length !== theirs.length) return false;
+  const bare = (root) => {
+    const clone = root.cloneNode(true);
+    for (const list of keyedLists(clone)) {
+      list.replaceChildren();
+      for (const { name } of [...list.attributes]) list.removeAttribute(name);
+    }
+    return clone.outerHTML;
+  };
+  if (bare(o) !== bare(f)) return false;
+  const plans = ours.map((list, i) => {
+    const byKey = new Map();
+    const unkeyed = [];
+    for (const child of list.children) {
+      const key = child.dataset.key;
+      if (key === undefined) unkeyed.push(child);
+      else byKey.set(key, [...(byKey.get(key) || []), child]);
+    }
+    const matches = [...theirs[i].children].map((child) => {
+      const key = child.dataset.key;
+      if (key !== undefined) return [child, byKey.get(key)?.shift()];
+      const at = unkeyed.findIndex((u) => plain(u) === plain(child));
+      return [child, at < 0 ? undefined : unkeyed.splice(at, 1)[0]];
+    });
+    return { list, fresh: theirs[i], matches };
+  });
+  if (log) {
+    const matches = plans.flatMap((plan) => plan.matches);
+    const oldHolder = plans.flatMap(({ list }) => [...list.children]).find((c) => c.contains(log.old));
+    const freshHolder = matches.find(([c]) => c.contains(log.fresh));
+    if (oldHolder && freshHolder?.[1] !== oldHolder) {
+      if (f.contains(log.fresh)) return false;
+      // `log.fresh` stands in another part, in the live page or not yet, and takes the kept log.
+      log.fresh.replaceWith(log.old);
+      log.detached = true;
+    }
+  }
+  for (const { list, fresh: freshList, matches } of plans) {
+    // The list's own attributes (the Slots' `--slot-width`) follow its cards, so they are synced, not compared.
+    for (const { name } of [...list.attributes]) if (!freshList.hasAttribute(name)) list.removeAttribute(name);
+    for (const { name, value } of [...freshList.attributes]) list.setAttribute(name, value);
+    const matched = new Set(matches.map(([, current]) => current));
+    for (const child of [...list.children]) if (!matched.has(child)) child.remove();
+    const targets = matches.map(([fresh, current]) => {
+      if (!current) return fresh;
+      return plain(current) === plain(fresh) ? current : swap(current, fresh, log);
+    });
+    let at = list.firstElementChild;
+    for (const node of targets) {
+      if (node === at) at = at.nextElementSibling;
+      else list.insertBefore(node, at);
+    }
+  }
+  return true;
+}
+
 async function refresh(clicked) {
   const id = ++latest;
   const asked = location.search;
@@ -169,7 +258,7 @@ async function refresh(clicked) {
     else fresh.textContent = old.textContent;
   }
   const [top, left] = keep ? [old.scrollTop, old.scrollLeft] : [];
-  let detached = false;
+  const log = keep ? { old, fresh, detached: false } : null;
   const whole = skeleton(document) !== skeleton(next);
   const pairs = whole
     ? [[document.body, next.body]]
@@ -182,25 +271,14 @@ async function refresh(clicked) {
   for (const [o, f] of pairs) {
     carryOpen(o, f);
     if (!whole && plain(o) === plain(f)) continue;
-    // Keep the log follow() has grown, not the server's tail.
-    if (keep && o.contains(old) && sameChain(old, fresh, o, f)) {
-      graft(old, fresh, o);
-    } else if (keep && o.contains(old)) {
-      // The log's new place is nested differently, or in another part, so it must be
-      // detached. That resets its scroll and clears a selection in it.
-      replace(o, f);
-      fresh.replaceWith(old);
-      detached = true;
-    } else {
-      replace(o, f);
-    }
+    if (whole || !reconcile(o, f, log)) swap(o, f, log);
   }
   carryLengths(typed);
   // Replacing the body's children can move the page; part swaps leave it alone.
   if (whole && (window.scrollX !== x || window.scrollY !== y)) window.scrollTo(x, y);
   // Restore the scroll only once the log is back on the page: setting it forces layout,
   // which a detached element would skip.
-  if (detached && old.isConnected) [old.scrollTop, old.scrollLeft] = [top, left];
+  if (log?.detached && old.isConnected) [old.scrollTop, old.scrollLeft] = [top, left];
   // The swap drops keyboard focus; put it back on the same link.
   if (href !== null && !active.isConnected) {
     const links = [...document.querySelectorAll('a[href]')].filter(sameHref);
