@@ -3831,9 +3831,12 @@ instance to read what happened after a crash.
   and in normal case: `busiest half hour 21:30–22:00, 3.1 · average 0.5
   Slots`, the busiest half hour's range, then its total and the mean busy
   Slots, each to one decimal. Under the bars an axis gives the window's
-  start, then every six hours after it, ending with `now`. Hovering a bar
-  shows its time range and its average, and each Project's. Each Project
-  keeps one of eight colours, chosen from its name alone.
+  start, then every six hours after it, ending with `now`. Hovering or
+  keyboard-focusing a bar shows its time range and its average, and each
+  Project's; Escape hides them again until the bar is next entered. A
+  screen reader reads every bar's figures, shown or not. Each segment is
+  outlined, so the Projects stay apart without their colours. Each
+  Project keeps one of eight colours, chosen from its name alone.
   Under that comes Running: a card for every Child holding a Slot, one an
   earlier Katabatic left behind included, oldest start first, and its run
   line is the card's link; with actions on, each also offers an abort (see
