@@ -486,6 +486,201 @@ def test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings(
     assert kept == ["card", "row", selected], kept
 
 
+def test_a_child_starting_inserts_one_running_card_and_one_finishing_removes_one(harness):
+    root = harness.state_root("running-keyed")
+    started = "2026-01-02T0{}:00:00Z"
+    entries = {
+        n: {"slot": n - 1, "project": "demo", "child": n, "started": started.format(n)}
+        for n in (1, 2, 3)
+    }
+    for number in (1, 3):
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
+            state="running", started_at=started.format(number),
+        )
+    root.write_status(
+        size=3, busy={0: ("demo", 1), 2: ("demo", 3)}, children=[entries[1], entries[3]]
+    )
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    cards = page.locator('section[data-part="running"] li[data-key]')
+    keys = "els => els.map((el) => el.dataset.key)"
+    marks = "els => els.map((el) => el.mark)"
+    expect(cards).to_have_count(2)
+    page.evaluate(
+        """() => document.querySelectorAll('section[data-part="running"] li[data-key]')
+            .forEach((el) => { el.mark = el.dataset.key; })"""
+    )
+
+    # demo-2 started between the others in time order, so its card lands between them.
+    root.insert_child(
+        id="demo-2", number=2, project="demo", kind="issue", slot=1, state="running",
+        started_at=started.format(2),
+    )
+    root.write_status(
+        size=3, busy={0: ("demo", 1), 1: ("demo", 2), 2: ("demo", 3)},
+        children=[entries[1], entries[2], entries[3]],
+    )
+    expect(cards).to_have_count(3, timeout=10_000)
+    assert cards.evaluate_all(keys) == ["demo-1", "demo-2", "demo-3"]
+    assert cards.evaluate_all(marks) == ["demo-1", None, "demo-3"]
+
+    # demo-1 finishes; the two cards left are the same elements.
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.write_status(
+        size=3, busy={1: ("demo", 2), 2: ("demo", 3)}, children=[entries[2], entries[3]]
+    )
+    expect(cards).to_have_count(2, timeout=10_000)
+    assert cards.evaluate_all(keys) == ["demo-2", "demo-3"]
+    assert cards.evaluate_all(marks) == [None, "demo-3"]
+
+
+def test_the_open_child_finishing_leaves_the_other_running_cards_in_place(harness):
+    root = harness.state_root("open-finishes")
+    started = "2026-01-02T0{}:00:00Z"
+    log = root.write_log("demo-1.log", "first line\n")
+    entries = {
+        n: {"slot": n - 1, "project": "demo", "child": n, "started": started.format(n)}
+        for n in (1, 2)
+    }
+    for number in (1, 2):
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
+            state="running", started_at=started.format(number),
+            child_log=str(log) if number == 1 else None,
+        )
+    root.write_status(
+        size=2, busy={0: ("demo", 1), 1: ("demo", 2)}, children=[entries[1], entries[2]]
+    )
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    page.locator('section[data-part="running"] [data-key="demo-1"] a[href]').click()
+
+    shown = page.locator('section[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("first line")
+    other = 'section[data-part="running"] [data-key="demo-2"]'
+    page.evaluate(
+        """(other) => {
+            document.querySelector(other).mark = 'other';
+            document.querySelector('section[data-part="open-child"] pre[data-log]').mark = 'log';
+        }""",
+        other,
+    )
+
+    # The open Child ends, so its card leaves Running and its row joins History.
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.write_status(size=2, busy={1: ("demo", 2)}, children=[entries[2]])
+    expect(page.locator('section[data-part="running"] [data-key="demo-1"]')).to_have_count(
+        0, timeout=10_000
+    )
+    expect(page.locator('section[data-part="history"] [data-key="demo-1"]')).to_have_count(1)
+
+    assert page.evaluate("(o) => document.querySelector(o).mark", other) == "other"
+    assert shown.evaluate("el => el.mark") == "log"
+    expect(shown).to_contain_text("first line")
+
+
+def test_the_open_childs_card_changing_keeps_its_log_scroll_and_selection(harness):
+    root = harness.state_root("open-card-changes")
+    started = "2026-01-02T0{}:00:00Z"
+    log = root.write_log("demo-1.log", "".join(f"line {n}\n" for n in range(300)))
+    entries = {
+        n: {"slot": n - 1, "project": "demo", "child": n, "started": started.format(n)}
+        for n in (1, 2)
+    }
+    for number in (1, 2):
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
+            state="running", started_at=started.format(number),
+            child_log=str(log) if number == 1 else None,
+        )
+    root.write_status(
+        size=2, busy={0: ("demo", 1), 1: ("demo", 2)}, children=[entries[1], entries[2]]
+    )
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    page.locator('section[data-part="running"] [data-key="demo-1"] a[href]').click()
+
+    shown = page.locator('section[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("line 299")
+    first = 'section[data-part="running"] [data-key="demo-1"]'
+    second = 'section[data-part="running"] [data-key="demo-2"]'
+    # Scrolled off the bottom, as a log pinned to its bottom would not show a lost scroll.
+    state = page.evaluate(
+        """([first, second]) => {
+            const log = document.querySelector('section[data-part="open-child"] pre[data-log]');
+            log.scrollTop = 200;
+            const text = log.firstChild;
+            getSelection().setBaseAndExtent(text, 0, text, 20);
+            log.mark = 'log';
+            document.querySelector(first).mark = 'first';
+            document.querySelector(second).mark = 'second';
+            return [log.scrollTop, getSelection().toString()];
+        }""",
+        [first, second],
+    )
+    scrolled, selected = state
+    assert scrolled > 0 and selected.strip(), state
+
+    # A phase chip joins only the open Child's card, so that card's markup changes around its log.
+    root.events.execute(
+        "INSERT INTO events (id, at, kind, project, child_id, event) VALUES (?, ?, ?, ?, ?, ?)",
+        ("box-1", "2026-01-02T03:30:00Z", "box-started", "demo", "demo-1", '{"phase":"review"}'),
+    )
+    expect(page.locator(first + " .chip")).to_have_text("review", timeout=10_000)
+
+    kept = page.evaluate(
+        """([first, second]) => {
+            const log = document.querySelector('section[data-part="open-child"] pre[data-log]');
+            return [
+                document.querySelector(first).mark, log.mark, log.scrollTop,
+                getSelection().toString(), document.querySelector(second).mark,
+            ];
+        }""",
+        [first, second],
+    )
+    assert kept == ["first", "log", scrolled, selected, "second"], kept
+
+
+def test_a_slot_taken_and_freed_updates_only_that_slots_card(harness):
+    root = harness.state_root("slots-keyed")
+    root.write_status(size=3)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    cards = page.locator('section[data-part="slots"] li[data-key]')
+    marks = "els => els.map((el) => el.mark)"
+    expect(cards).to_have_count(3)
+    assert cards.evaluate_all("els => els.map((el) => el.dataset.key)") == ["0", "1", "2"]
+    mark_all = """() => document.querySelectorAll('section[data-part="slots"] li[data-key]')
+        .forEach((el) => { el.mark = el.dataset.key; })"""
+    page.evaluate(mark_all)
+
+    slots = page.locator('section[data-part="slots"] ul')
+    idle = slots.get_attribute("style")
+
+    # A busy card is wider than "free", so the list's `--slot-width` changes with it; the
+    # headline changes too, but it is not a Slot card.
+    root.write_status(size=3, busy={1: ("demo", 2)})
+    expect(cards.nth(1)).not_to_contain_text("free", timeout=10_000)
+    taken = slots.get_attribute("style")
+    assert taken != idle, (idle, taken)
+    marked = cards.evaluate_all(marks)
+    assert marked == ["0", None, "2"], marked
+    page.evaluate(mark_all)
+
+    root.write_status(size=3)
+    expect(cards.nth(1)).to_contain_text("free", timeout=10_000)
+    assert slots.get_attribute("style") == idle, (idle, slots.get_attribute("style"))
+    marked = cards.evaluate_all(marks)
+    assert marked == ["0", None, "2"], marked
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -496,6 +691,10 @@ TESTS = [
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
     test_every_header_control_is_reachable_at_320_pixels,
     test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings,
+    test_a_child_starting_inserts_one_running_card_and_one_finishing_removes_one,
+    test_the_open_child_finishing_leaves_the_other_running_cards_in_place,
+    test_the_open_childs_card_changing_keeps_its_log_scroll_and_selection,
+    test_a_slot_taken_and_freed_updates_only_that_slots_card,
 ]
 
 
