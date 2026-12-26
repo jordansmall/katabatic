@@ -758,6 +758,80 @@ def test_focus_stays_on_a_look_entry_activated_by_keyboard(harness):
     assert focused == ["a", href], focused
 
 
+def test_focus_moves_to_the_log_view_when_a_running_card_is_opened_by_keyboard(harness):
+    root = harness.state_root("open-card")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    card = page.locator('[data-part="running"] a[href*="open=demo-1"]')
+    expect(card).to_be_visible()
+    card.focus()
+    page.keyboard.press("Enter")
+    shown = page.locator('[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("first line")
+
+    expect(shown).to_be_focused()
+
+
+def test_focus_returns_to_the_card_when_an_open_child_is_closed_by_keyboard(harness):
+    root = harness.state_root("close-card")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?open=demo-1")
+
+    close = page.locator('[data-part="open-child"] a.close')
+    expect(close).to_be_visible()
+    close.focus()
+    page.keyboard.press("Enter")
+    card = page.locator('[data-part="running"] a[href*="open=demo-1"]')
+    expect(card).to_be_visible()
+
+    expect(card).to_be_focused()
+
+
+def test_focus_stays_on_a_slot_card_activated_by_keyboard(harness):
+    root = harness.state_root("slot-card")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    slot = page.locator('[data-part="slots"] a[href*="open=demo-1"]')
+    expect(slot).to_be_visible()
+    href = slot.get_attribute("href")
+    slot.focus()
+    page.keyboard.press("Enter")
+    shown = page.locator('[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("first line")
+
+    focused = page.evaluate(
+        "[document.activeElement.getAttribute('href'),"
+        " !!document.activeElement.closest('[data-part=\"slots\"]')]"
+    )
+    assert focused == [href, True], focused
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -775,6 +849,9 @@ TESTS = [
     test_focus_stays_on_a_log_tab_activated_by_keyboard,
     test_focus_stays_on_a_history_filter_activated_by_keyboard,
     test_focus_stays_on_a_look_entry_activated_by_keyboard,
+    test_focus_moves_to_the_log_view_when_a_running_card_is_opened_by_keyboard,
+    test_focus_returns_to_the_card_when_an_open_child_is_closed_by_keyboard,
+    test_focus_stays_on_a_slot_card_activated_by_keyboard,
 ]
 
 
