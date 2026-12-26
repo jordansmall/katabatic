@@ -4065,9 +4065,13 @@ instance to read what happened after a crash.
   tail. Following any of the Ledger's own links to `/` (the nav's Ledger link,
   `open`, `tab`, the History filters, and the theme switch and Look menu on
   `/`) with a plain click updates the address in place and refreshes by the
-  same per-part swap, except that the open log is not kept. The `Older` link
-  is left alone: it is an ordinary page load, and the five-second refresh
-  keeps its `before`. A drill-in carries the same script: it refreshes its
+  same per-part swap, except that the open log is not kept. Activating the
+  Ledger's `Older` link loads the older rows into History in place: the
+  script asks the link's page which Child it ends on, puts `through=` that
+  Child in the address (replacing any `through`, so Back leaves the Ledger),
+  refreshes, and moves focus to the first row it added; the five-second
+  refresh keeps `through`. Once History shows the depth cap the link is an
+  ordinary page load. A drill-in carries the same script: it refreshes its
   own path and query, with `tz` set as above, rewrites a running Child's
   elapsed time and follows the open log; its tab links are ordinary page
   loads. `/projects` and `/events` carry the same

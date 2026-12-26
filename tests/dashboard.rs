@@ -6849,7 +6849,7 @@ fn a_known_before_with_nothing_older_says_so_instead_of_that_no_child_finished()
 }
 
 #[test]
-fn the_history_older_link_is_a_plain_link_the_refresh_script_leaves_alone() {
+fn the_history_older_link_is_marked_for_the_script_and_serves_the_older_page_plain() {
     let root = root_with_events(&demo_children(150));
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let page = body_of(&dashboard.get("/?theme=dark&size=20")).to_string();
@@ -6865,13 +6865,16 @@ fn the_history_older_link_is_a_plain_link_the_refresh_script_leaves_alone() {
             .ends_with(&format!("</ul>\n<p>{link}</p>")),
         "{section}"
     );
-    // The script's click handler skips it, so the browser loads the older page and keeps its own
-    // history; a refresh of that page keeps `before` with the rest of the query.
+    // The script's click handler loads it in place unless History is capped, when the browser
+    // loads the older page and keeps its own history; a refresh of that page keeps `before`
+    // with the rest of the query.
     let script = dashboard.get("/");
     assert!(
         script.contains("link.hasAttribute('data-older')"),
         "{script}"
     );
+    assert!(script.contains("loadOlder(link)"), "{script}");
+    assert!(script.contains("[data-capped]"), "{script}");
     assert!(
         script.contains("location.search.slice(1).split('&')"),
         "{script}"

@@ -367,12 +367,61 @@ const undismiss = (event) => {
 document.addEventListener('focusout', undismiss);
 document.addEventListener('mouseout', undismiss);
 
+const HISTORY_KEYS = '[data-part="history"] [data-key]';
+let loadingOlder = false;
+
+// Load the rows the Older link leads to into History without leaving the page: ask the plain
+// older page which Child it ends on, put `through=` that Child in the address, and let the
+// keyed refresh insert the rows between. Resolves with the number of rows added, 0 when there
+// is nothing older or a load is already running.
+async function loadOlder(link) {
+  if (loadingOlder) return 0;
+  loadingOlder = true;
+  try {
+    let page;
+    try {
+      const response = await fetch(link.href);
+      if (!response.ok) return 0;
+      page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    } catch (error) {
+      return 0;
+    }
+    const last = [...page.querySelectorAll(HISTORY_KEYS)].pop();
+    if (!last) return 0;
+    const segments = location.search.slice(1).split('&').filter((s) => s && s.split('=')[0] !== 'through');
+    segments.push('through=' + last.dataset.key);
+    // As in-page links do, so Back leaves the Ledger rather than stepping through loads.
+    history.replaceState(null, '', location.pathname + '?' + segments.join('&'));
+    // Only the rows grew: the open log, if any, is still the view on screen.
+    openFor = location.search;
+    const shown = new Set([...document.querySelectorAll(HISTORY_KEYS)].map((el) => el.dataset.key));
+    await refresh(false);
+    const added = [...document.querySelectorAll(HISTORY_KEYS)].filter((el) => !shown.has(el.dataset.key));
+    // The Older link's address changed with the load, so the refresh cannot refocus it.
+    const first = added[0];
+    if (first) {
+      const target = first.querySelector('a[href]') || first;
+      if (target === first) first.tabIndex = -1;
+      target.focus();
+    }
+    return added.length;
+  } finally {
+    loadingOlder = false;
+  }
+}
+
 document.addEventListener('click', (event) => {
   const link = event.target.closest && event.target.closest('a[href]');
   if (!link || event.defaultPrevented || event.button !== 0) return;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  // The Older link is a page load too, so the browser keeps the page it came from for Back.
-  if (link.hasAttribute('data-older')) return;
+  if (link.hasAttribute('data-older')) {
+    // Past the depth cap the Older link is a page load, so the browser keeps the page it came from for Back.
+    if (!link.closest('[data-part="history"]')?.querySelector('[data-capped]')) {
+      event.preventDefault();
+      loadOlder(link);
+    }
+    return;
+  }
   // The list pages' own links are ordinary page loads.
   if (location.pathname === '/projects' || location.pathname === '/events') return;
   const to = new URL(link.getAttribute('href'), location.href);

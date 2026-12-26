@@ -1118,6 +1118,75 @@ def test_the_first_live_value_decides_for_the_server_and_the_script_alike(harnes
     assert fetched, "the header says live but the script made no request"
 
 
+def child_id(number):
+    """An identity of the shape `before` and `through` accept (a version 7 UUID)."""
+    return f"01900000-0000-7000-8000-{number:012x}"
+
+
+def seeded_history(root, count):
+    """`count` ended Children numbered 1 to N, each ending an hour after the one before."""
+    for number in range(1, count + 1):
+        root.insert_child(
+            id=child_id(number), number=number, project="demo", kind="issue", slot=0,
+            state="ended", started_at=f"2026-01-01T{number:02d}:00:00Z",
+            ended_at=f"2026-01-01T{number:02d}:30:00Z", outcome="complete",
+        )
+
+
+HISTORY_KEYS = """() => [...document.querySelectorAll('section[data-part="history"] [data-key]')]
+    .map((el) => el.dataset.key)"""
+
+
+def test_the_older_link_loads_older_rows_in_place_and_keeps_focus_in_history(harness):
+    root = harness.state_root("older")
+    seeded_history(root, 8)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?size=3")
+    page.evaluate("window.__loaded = true")
+    assert page.evaluate(HISTORY_KEYS) == [child_id(n) for n in (8, 7, 6)]
+
+    page.locator("a[data-older]").focus()
+    page.keyboard.press("Enter")
+
+    rows = page.locator('section[data-part="history"] [data-key]')
+    expect(rows).to_have_count(6, timeout=10_000)
+    assert page.evaluate(HISTORY_KEYS) == [child_id(n) for n in range(8, 2, -1)]
+    assert page.evaluate("window.__loaded === true"), "the page reloaded"
+    assert f"through={child_id(3)}" in page.url and "before=" not in page.url, page.url
+    assert page.evaluate(
+        "!!document.activeElement.closest('section[data-part=\"history\"]')"
+    ), "focus left History"
+
+
+def test_loaded_older_rows_survive_a_refresh_and_a_reload(harness):
+    root = harness.state_root("older-kept")
+    seeded_history(root, 8)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?size=3")
+    page.locator("a[data-older]").focus()
+    page.keyboard.press("Enter")
+    rows = page.locator('section[data-part="history"] [data-key]')
+    expect(rows).to_have_count(6, timeout=10_000)
+
+    # A timed refresh keeps the address's `through`, so the loaded rows stay.
+    headline = page.locator('section[data-part="headline"] p')
+    root.write_status(size=2, busy={0: ("demo", 1)})
+    expect(headline).to_have_text("One of two slots in use.", timeout=10_000)
+    assert page.evaluate(HISTORY_KEYS) == [child_id(n) for n in range(8, 2, -1)]
+
+    page.reload()
+    assert page.evaluate(HISTORY_KEYS) == [child_id(n) for n in range(8, 2, -1)]
+    assert page.locator("a[data-older]").get_attribute("href").endswith(f"before={child_id(3)}")
+
+    # Loading again replaces `through` rather than adding a second one.
+    page.locator("a[data-older]").focus()
+    page.keyboard.press("Enter")
+    expect(rows).to_have_count(8, timeout=10_000)
+    assert page.url.count("through=") == 1 and f"through={child_id(1)}" in page.url, page.url
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -1148,6 +1217,8 @@ TESTS = [
     test_paused_updates_make_no_requests_and_do_not_tick_times,
     test_resuming_updates_restarts_refresh_log_follow_and_ticking_times,
     test_the_first_live_value_decides_for_the_server_and_the_script_alike,
+    test_the_older_link_loads_older_rows_in_place_and_keeps_focus_in_history,
+    test_loaded_older_rows_survive_a_refresh_and_a_reload,
 ]
 
 
