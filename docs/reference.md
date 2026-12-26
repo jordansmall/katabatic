@@ -4807,7 +4807,8 @@ The group, defined at the end of `nix/checks/default.nix`, holds
 `configuration-builds`,
 `result-holds-the-program`, `result-holds-the-dashboard`,
 `result-applies-and-reports-like-the-program`,
-`program-refuses-an-unreadable-description` and `launcher-base-vars-in-step`;
+`program-refuses-an-unreadable-description`, `launcher-base-vars-in-step` and
+`dashboard-in-a-browser`;
 building any of them builds the package, which catches a crate that builds
 under cargo but not under Nix. A new check that runs the build's program or
 Dashboard, or reads the crate's sources, belongs in that group.
@@ -4834,6 +4835,21 @@ needs no prior build:
 ```sh
 nix eval --json --impure --expr 'import ./nix/eval-other-systems.nix (builtins.getFlake (toString ./.))' > /dev/null
 ```
+
+`dashboard-in-a-browser`, on Linux only, starts the Dashboard over fixture State
+roots and drives its Ledger in headless Chromium with Playwright, both from
+nixpkgs: the Ledger loads at 320 pixels wide with reduced motion, a Slot taken
+between refreshes shows without a reload, focus survives a timed refresh, and
+an open Child's log follows appended lines. It is not part of `cargo test`. Run
+it on its own with:
+
+```sh
+nix build .#checks.x86_64-linux.dashboard-in-a-browser -L
+```
+
+The page's refresh is fixed at five seconds, so a run takes about twenty
+seconds once the package is built. A new test is a `test_...(harness)` function
+in `nix/checks/browser/driver.py`, added to its `TESTS` list.
 
 The job caches the Nix store, keyed on the runner OS and a hash of
 `flake.lock` and every `.nix` file. When the key misses, the job restores the
