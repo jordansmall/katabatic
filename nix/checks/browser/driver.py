@@ -203,6 +203,48 @@ def fades(page):
     return page.evaluate("window.__fades")
 
 
+def record_departures(page):
+    """Records, in order and with times, when a keyed card's animation starts and ends and when a
+    keyed card is taken out of its list, from before the page's own scripts run. Read it with
+    `departures`."""
+    page.add_init_script(
+        """
+        window.__departures = [];
+        const note = (event, el, name) => window.__departures.push({
+            event, name,
+            key: el.dataset.key,
+            part: el.closest('section[data-part]')?.dataset.part ?? null,
+            index: [...el.parentElement.children].indexOf(el),
+            at: performance.now(),
+        });
+        for (const event of ['animationstart', 'animationend']) {
+            document.addEventListener(event, (e) => {
+                if (e.target.dataset && e.target.dataset.key !== undefined) note(event, e.target, e.animationName);
+            }, true);
+        }
+        document.addEventListener('DOMContentLoaded', () => {
+            new MutationObserver((records) => {
+                for (const record of records) {
+                    for (const el of record.removedNodes) {
+                        if (el.dataset && el.dataset.key !== undefined && !el.isConnected) {
+                            window.__departures.push({
+                                event: 'removed', name: null, key: el.dataset.key,
+                                part: record.target.closest('section[data-part]')?.dataset.part ?? null,
+                                index: null, at: performance.now(),
+                            });
+                        }
+                    }
+                }
+            }).observe(document.body, { childList: true, subtree: true });
+        });
+        """
+    )
+
+
+def departures(page):
+    return page.evaluate("window.__departures")
+
+
 def test_the_ledger_loads_at_320_pixels_with_reduced_motion(harness):
     root = harness.state_root("smoke")
     url = harness.serve(root)
@@ -1709,8 +1751,124 @@ def test_a_child_finishing_fades_in_its_new_history_row(harness):
     root.write_status(size=3, busy={1: ("demo", 2)}, children=[entries[2]])
     expect(history).to_have_count(2, timeout=10_000)
 
-    seen = [f for f in fades(page) if f["part"] in ("running", "history")]
+    seen = [f for f in fades(page) if f["part"] in ("running", "history") and f["name"] == "fade-in"]
     assert seen == [{"key": "demo-1", "part": "history", "name": "fade-in"}], seen
+
+
+def test_a_finished_childs_running_card_fades_out_before_it_is_removed(harness):
+    root = harness.state_root("running-fade-out")
+    started = "2026-01-02T0{}:00:00Z"
+    entries = {
+        n: {"slot": n - 1, "project": "demo", "child": n, "started": started.format(n)}
+        for n in (1, 2)
+    }
+    for number in (1, 2):
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
+            state="running", started_at=started.format(number),
+        )
+    root.insert_child(
+        id="demo-9", number=9, project="demo", kind="issue", slot=2, state="ended",
+        started_at="2026-01-02T05:00:00Z", ended_at="2026-01-02T08:00:00Z", outcome="complete",
+    )
+    root.write_status(size=3, busy={0: ("demo", 1), 1: ("demo", 2)}, children=list(entries.values()))
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_departures(page)
+    page.goto(url + "/")
+    running = page.locator('section[data-part="running"] li[data-key]')
+    expect(running).to_have_count(2)
+
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.write_status(size=3, busy={1: ("demo", 2)}, children=[entries[2]])
+    expect(running).to_have_count(1, timeout=10_000)
+
+    seen = departures(page)
+    mine = [d for d in seen if d["key"] == "demo-1" and d["part"] == "running"]
+    # No animationend is seen: the card is removed as its animation finishes, so the event reaches
+    # a node that is no longer on the page.
+    assert [(d["event"], d["name"]) for d in mine] == [
+        ("animationstart", "fade-out"),
+        ("removed", None),
+    ], seen
+    # The card kept its place at the top while it faded, rather than being moved below the other.
+    assert mine[0]["index"] == 0, mine
+    assert mine[1]["at"] - mine[0]["at"] >= 100, mine
+    arrived = [d for d in seen if d["part"] == "history" and d["event"] == "animationstart"]
+    assert [(d["key"], d["name"]) for d in arrived] == [("demo-1", "fade-in")], seen
+
+
+def test_focus_moves_to_the_history_link_when_a_fading_running_card_is_removed(harness):
+    root = harness.state_root("running-fade-out-focus")
+    started = "2026-01-02T0{}:00:00Z"
+    entries = {
+        n: {"slot": n - 1, "project": "demo", "child": n, "started": started.format(n)}
+        for n in (1, 2)
+    }
+    for number in (1, 2):
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
+            state="running", started_at=started.format(number),
+        )
+    root.write_status(size=3, busy={0: ("demo", 1), 1: ("demo", 2)}, children=list(entries.values()))
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li[data-key="demo-1"]')
+    expect(card).to_have_count(1)
+    link = card.locator("a[href]").first
+    href = link.get_attribute("href")
+    link.focus()
+
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.write_status(size=3, busy={1: ("demo", 2)}, children=[entries[2]])
+    expect(page.locator('section[data-part="history"] [data-key="demo-1"]')).to_have_count(
+        1, timeout=10_000
+    )
+    expect(card).to_have_count(0, timeout=10_000)
+
+    focused = page.evaluate(
+        "[document.activeElement.localName, document.activeElement.getAttribute('href'),"
+        " !!document.activeElement.closest('section[data-part=\"history\"]')]"
+    )
+    assert focused == ["a", href, True], focused
+
+
+def test_reduced_motion_runs_no_fade_and_changes_show_at_once(harness):
+    root = harness.state_root("reduced-no-fade")
+    started = "2026-01-02T0{}:00:00Z"
+    entries = {
+        n: {"slot": n - 1, "project": "demo", "child": n, "started": started.format(n)}
+        for n in (1, 2)
+    }
+    for number in (1, 2):
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
+            state="running", started_at=started.format(number),
+        )
+    root.insert_child(
+        id="demo-9", number=9, project="demo", kind="issue", slot=2, state="ended",
+        started_at="2026-01-02T05:00:00Z", ended_at="2026-01-02T08:00:00Z", outcome="complete",
+    )
+    root.write_status(size=3, busy={0: ("demo", 1), 1: ("demo", 2)}, children=list(entries.values()))
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    record_fades(page)
+    page.goto(url + "/")
+    running = page.locator('section[data-part="running"] li[data-key]')
+    history = page.locator('section[data-part="history"] [data-key]')
+    slots = page.locator('section[data-part="slots"] li[data-key]')
+    expect(running).to_have_count(2)
+    expect(slots.nth(2)).to_contain_text("free")
+
+    # One refresh both takes the third Slot and finishes the first Child.
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.write_status(size=3, busy={1: ("demo", 2), 2: ("demo", 3)}, children=[entries[2]])
+    expect(slots.nth(2)).not_to_contain_text("free", timeout=10_000)
+    # Removed in the same refresh that took the Slot: no card lingers to fade out.
+    assert running.count() == 1 and history.count() == 2, (running.count(), history.count())
+    assert page.locator("[data-fade]").count() == 0
+    assert fades(page) == [], fades(page)
 
 
 def test_loading_the_ledger_runs_no_fade(harness):
@@ -1807,6 +1965,7 @@ TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
     test_focus_stays_on_a_focused_link_through_a_timed_refresh,
+    test_focus_moves_to_the_history_link_when_a_fading_running_card_is_removed,
     test_the_open_childs_log_follows_appended_lines,
     test_history_and_events_do_not_scroll_sideways_at_320_pixels,
     test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels,
@@ -1856,6 +2015,8 @@ TESTS = [
     test_a_child_starting_fades_in_its_new_running_card,
     test_a_running_cards_changing_log_does_not_fade_it,
     test_a_child_finishing_fades_in_its_new_history_row,
+    test_a_finished_childs_running_card_fades_out_before_it_is_removed,
+    test_reduced_motion_runs_no_fade_and_changes_show_at_once,
     test_loading_the_ledger_runs_no_fade,
     test_a_page_loaded_hidden_runs_no_fade_when_first_shown,
 ]
