@@ -864,12 +864,12 @@ pub(crate) fn open_logs(
                         Some(rows) => {
                             let items = readable::items(&rows);
                             format!(
-                                "<ol aria-label=\"Readable log\" data-readable=\"{}\">\n{items}</ol>",
+                                "<ol aria-label=\"Readable log\" data-readable=\"{}\" tabindex=\"0\">\n{items}</ol>",
                                 escape(&logs::url(path))
                             )
                         }
                         None => format!(
-                            "<pre data-log=\"{}\">{}</pre>",
+                            "<pre data-log=\"{}\" aria-label=\"Raw log\" tabindex=\"0\">{}</pre>",
                             escape(&logs::url(path)),
                             escape(&text)
                         ),

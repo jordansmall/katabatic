@@ -4058,7 +4058,9 @@ fn a_named_path_is_served_by_its_encoded_form() {
     assert_eq!(body_of(&response), "odd name\n", "{response}");
     let page = dashboard.get(&format!("/child/{}", child_id_of(1)));
     assert!(
-        body_of(&page).contains(&format!("<pre data-log=\"{encoded}\">")),
+        body_of(&page).contains(&format!(
+            "<pre data-log=\"{encoded}\" aria-label=\"Raw log\" tabindex=\"0\">"
+        )),
         "{page}"
     );
 }
@@ -12265,4 +12267,33 @@ fn an_open_running_card_with_a_linked_issue_has_no_overlay_but_keeps_close() {
     assert!(!card.contains("card-open"), "{card}");
     assert!(!card.contains("Child log\"></a>"), "{card}");
     assert!(card.contains("class=\"close\">Close</a>"), "{card}");
+}
+
+/// A scrollable log view has to take keyboard focus (Firefox and Safari do not focus overflow
+/// containers on their own) and needs a name for the screen reader that lands on it.
+#[test]
+fn the_raw_log_view_is_focusable_and_named() {
+    let section = open_log_section_with("raw-focus", "just text\n", "&tab=1");
+    let pre = section
+        .split("<pre ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{section}"));
+    let tag = pre.split('>').next().unwrap();
+    assert!(tag.contains("tabindex=\"0\""), "{section}");
+    assert!(tag.contains("aria-label=\"Raw log\""), "{section}");
+}
+
+#[test]
+fn the_readable_log_view_is_focusable_and_named() {
+    let section = open_pass_log_section(
+        "readable-focus",
+        &[serde_json::json!({"type":"result","subtype":"success"})],
+    );
+    let ol = section
+        .split("<ol ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{section}"));
+    let tag = ol.split('>').next().unwrap();
+    assert!(tag.contains("tabindex=\"0\""), "{section}");
+    assert!(tag.contains("aria-label=\"Readable log\""), "{section}");
 }
