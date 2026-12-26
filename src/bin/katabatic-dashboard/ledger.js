@@ -5,6 +5,9 @@ const READABLE = '[data-part="open-child"] ol[data-readable]';
 let latest = 0;
 let inflight = null;
 let openFor = location.search; // the query the page on screen was rendered for; a changed one is a new view
+// Off until the first refresh to land has swapped: a page that has just loaded, or was loaded
+// in a hidden tab and is first shown, does not fade in what changed since the server rendered it.
+let fading = false;
 
 // The parts swapped one by one; the Open Child section sits inside Running, History or the
 // drill-in's Child facts. A part may match several times (the Projects page's cards): skeleton()
@@ -23,9 +26,10 @@ const PARTS = [
   '[data-part="events"]',
 ];
 const BARS = 'section[data-part="last-24-hours"] li';
-// Escape's data-dismissed is client-only and refresh() carries it across a swap, so it is
-// ignored when comparing a part with the server's.
-const plain = (el) => el.outerHTML.replaceAll(' data-dismissed=""', '');
+// Escape's data-dismissed and a fade's data-fade are client-only (refresh() carries the first
+// across a swap), so they are ignored when comparing a part with the server's: a refresh landing
+// mid-fade must not see the card as changed.
+const plain = (el) => el.outerHTML.replaceAll(' data-dismissed=""', '').replaceAll(' data-fade="in"', '');
 
 // The raw `open=` segment of a query, or undefined: the server never percent-decodes, so
 // segments are compared as written.
@@ -200,6 +204,15 @@ function swap(o, f, log) {
   return f;
 }
 
+// Fade `node`, which is on the page, in. The mark is dropped once the fade ends, or at once when
+// nothing animates (reduced motion) or the animation is cancelled by a swap.
+function fadeIn(node) {
+  node.setAttribute('data-fade', 'in');
+  const done = () => node.removeAttribute('data-fade');
+  const running = node.getAnimations().filter((a) => a.animationName === 'fade-in');
+  Promise.all(running.map((a) => a.finished)).then(done, done);
+}
+
 // Nested lists are picked up too: this holds only while no keyed card itself holds a keyed list.
 const keyedLists = (root) => [...root.querySelectorAll('ul, ol')].filter((l) => l.querySelector(':scope > [data-key]'));
 
@@ -256,15 +269,23 @@ function reconcile(o, f, log) {
     for (const { name, value } of [...freshList.attributes]) list.setAttribute(name, value);
     const matched = new Set(matches.map(([, current]) => current));
     for (const child of [...list.children]) if (!matched.has(child)) child.remove();
+    const arrived = [];
+    // Only a Slot card fades when it changes; a Running card's log peek changes on most refreshes.
+    const slots = list.closest('[data-part="slots"]') !== null;
     const targets = matches.map(([fresh, current]) => {
-      if (!current) return fresh;
-      return plain(current) === plain(fresh) ? current : swap(current, fresh, log);
+      if (!current) return (arrived.push(fresh), fresh);
+      if (plain(current) === plain(fresh)) return current;
+      // A graft keeps `current`, and with it the reader's open log: it does not fade.
+      const node = swap(current, fresh, log);
+      if (slots && node !== current) arrived.push(node);
+      return node;
     });
     let at = list.firstElementChild;
     for (const node of targets) {
       if (node === at) at = at.nextElementSibling;
       else list.insertBefore(node, at);
     }
+    if (fading) for (const node of arrived) if (node.dataset.key !== undefined) fadeIn(node);
   }
   return true;
 }
@@ -366,6 +387,7 @@ async function refresh(link) {
     if (!whole && plain(o) === plain(f)) continue;
     if (whole || !reconcile(o, f, log)) swap(o, f, log);
   }
+  fading = true;
   carryLengths(typed);
   const section = shade && document.querySelector(SECTION);
   if (section) shadeOpen(section);
