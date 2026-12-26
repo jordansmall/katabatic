@@ -13,9 +13,10 @@ use crate::readable;
 use crate::status::{Child, Project, Slot, Status, Tracker};
 use katabatic::events::parse_rfc3339;
 
-/// What the Running cards need to offer an abort: the page's token, and why the button cannot be
-/// pressed when it cannot.
-pub struct Abort<'a> {
+/// What a page needs to offer actions: its token, and why the buttons that need Katabatic
+/// running cannot be pressed when they cannot. Pause and Resume work with Katabatic down, as the
+/// commands do.
+pub struct Offered<'a> {
     pub token: &'a str,
     pub unavailable: Option<String>,
 }
@@ -28,7 +29,7 @@ pub fn render(
     offset: Option<Offset>,
     usage: &str,
     model: Result<&ReadModel, &Unavailable>,
-    abort: Option<&Abort>,
+    offered: Option<&Offered>,
 ) -> String {
     let (by_slot, unavailable) = children_by_slot(status, model);
     let asked = asked_abort(query, model, offset);
@@ -48,7 +49,10 @@ pub fn render(
         status
             .projects
             .iter()
-            .map(|project| format!("<li>{}</li>\n", project_line(project, query, now, offset)))
+            .map(|project| format!(
+                "<li>{}</li>\n",
+                project_line(project, query, now, offset, offered)
+            ))
             .collect::<String>(),
         usage,
         running(
@@ -58,7 +62,7 @@ pub fn render(
             query,
             now,
             offset,
-            abort,
+            offered,
             asked.as_ref()
         )
     )
@@ -72,7 +76,7 @@ fn running(
     query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
-    abort: Option<&Abort>,
+    offered: Option<&Offered>,
     asked: Option<&AbortAsked>,
 ) -> String {
     let mut busy: Vec<(&Slot, Option<SystemTime>, Option<&events::Child>)> = status
@@ -89,7 +93,7 @@ fn running(
     busy.sort_by_key(|(_, started, _)| (started.is_none(), *started));
     let cards: String = busy
         .iter()
-        .map(|(slot, _, matched)| card(status, slot, *matched, query, now, offset, abort, asked))
+        .map(|(slot, _, matched)| card(status, slot, *matched, query, now, offset, offered, asked))
         .collect();
     // The Child usually ended, which is why the Request was refused: the answer is still owed.
     let unplaced = asked
@@ -231,7 +235,7 @@ fn card(
     query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
-    abort: Option<&Abort>,
+    offered: Option<&Offered>,
     asked: Option<&AbortAsked>,
 ) -> String {
     let started = started(status, slot, matched);
@@ -307,9 +311,9 @@ fn card(
     };
     // Beside the card, not in it: a form cannot nest in the card's link. Only the read model
     // knows a Child's durable id, so a Child it lacks cannot be named and gets no button.
-    let abort = abort
+    let abort = offered
         .zip(matched.and_then(|child| child.id.as_deref()))
-        .map_or_else(String::new, |(abort, id)| abort_form(abort, id));
+        .map_or_else(String::new, |(offered, id)| abort_form(offered, id));
     let asked = asked
         .filter(|asked| is_asked(asked, matched))
         .map_or("", |asked| asked.line.as_str());
@@ -320,8 +324,8 @@ fn card(
 }
 
 /// The inline-confirmed abort of the Child `id`: a plain form, so it needs no script.
-fn abort_form(abort: &Abort, id: &str) -> String {
-    let (disabled, why) = match &abort.unavailable {
+fn abort_form(offered: &Offered, id: &str) -> String {
+    let (disabled, why) = match &offered.unavailable {
         Some(why) => (
             " disabled",
             format!(" <span class=\"note\">{}</span>", escape(why)),
@@ -338,7 +342,7 @@ fn abort_form(abort: &Abort, id: &str) -> String {
          <button type=\"submit\"{disabled}>Abort this Child</button>{why}</form></details>\n",
         escape(id),
         escape(id),
-        escape(abort.token)
+        escape(offered.token)
     )
 }
 
@@ -417,6 +421,7 @@ fn project_line(
     query: &Query,
     now: SystemTime,
     offset: Option<Offset>,
+    offered: Option<&Offered>,
 ) -> String {
     let (word, tone) = state_word(project);
     let name = escape(&project.name);
@@ -434,13 +439,57 @@ fn project_line(
         }
         _ => String::new(),
     };
+    let actions = offered.map_or_else(String::new, |offered| project_actions(offered, project));
     format!(
-        "<span data-colour=\"{}\"></span> {} <span data-tone=\"{}\">{}</span>{until}",
+        "<span data-colour=\"{}\"></span> {} <span data-tone=\"{}\">{}</span>{until}{actions}",
         palette_slot(&project.name),
         name,
         tone.name(),
         word
     )
+}
+
+/// The forms that act on `project`: each posts the page's token and the Project's name. A refresh
+/// replaces them with the page, so none may carry state the next render would not.
+pub(crate) fn project_actions(offered: &Offered, project: &Project) -> String {
+    let name = escape(&project.name);
+    let token = escape(offered.token);
+    // Check and Try again hand work to a running Katabatic; Pause and Resume only write the
+    // pause file, which the commands do with Katabatic down.
+    let (disabled, why) = match &offered.unavailable {
+        Some(why) => (
+            " disabled",
+            format!(" <span class=\"note\">{}</span>", escape(why)),
+        ),
+        None => ("", String::new()),
+    };
+    let form = |action: &str, extra: &str, label: &str, disabled: &str, why: &str| {
+        format!(
+            "<form method=\"post\" action=\"/{action}\">\
+             <input type=\"hidden\" name=\"project\" value=\"{name}\">\
+             <input type=\"hidden\" name=\"token\" value=\"{token}\">\
+             {extra}<button type=\"submit\"{disabled}>{label}</button>{why}</form>"
+        )
+    };
+    let mut forms = vec![form("check-now", "", "Check for work now", disabled, &why)];
+    if project.backing_off.is_some() {
+        forms.push(form("try-again", "", "Try again now", disabled, &why));
+    }
+    if project.enabled == Some(false) {
+        // `pauses::pause` and `resume` refuse a disabled Project, so offering them would only fail.
+    } else if project.pause.is_some() {
+        forms.push(form("resume", "", "Resume", "", ""));
+    } else {
+        forms.push(form(
+            "pause",
+            "<input type=\"text\" name=\"length\" placeholder=\"longest\" \
+             aria-label=\"Pause length, such as 2h or 1d\" size=\"6\"> ",
+            "Pause",
+            "",
+            "",
+        ));
+    }
+    format!("<div class=\"project-actions\">{}</div>", forms.concat())
 }
 
 /// The first condition that holds names the Project's state.

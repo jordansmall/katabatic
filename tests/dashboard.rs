@@ -11035,3 +11035,165 @@ fn a_paused_project_says_paused_until_its_end_on_the_ledger_and_its_card() {
         ["manual".to_string(), format!("Paused until {until}")]
     );
 }
+
+/// A Dashboard over a status document holding `projects`, with the actions setting as given.
+fn dashboard_with_projects(label: &str, projects: serde_json::Value, actions: bool) -> Dashboard {
+    let root = scratch(label);
+    let mut document = status_document(
+        1,
+        &[("idle", None, None)],
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    document["projects"] = projects;
+    fs::write(
+        root.join("status.json"),
+        serde_json::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    let description = description_with_actions(label, "127.0.0.1:0", actions, false);
+    Dashboard::start(&root, &["--description", description.to_str().unwrap()])
+}
+
+fn project_actions_projects() -> serde_json::Value {
+    serde_json::json!([
+        {"name": "idle-one"},
+        {"name": "failing", "backingOff": {"failures": 2}},
+        {"name": "napping", "pause": {"ends": "2026-01-02T03:04:05Z"}},
+    ])
+}
+
+/// The forms a Project's place on the Ledger and its card on the Projects page hold, as the
+/// actions they post to, in page order.
+fn project_form_actions(dashboard: &Dashboard, name: &str) -> (Vec<String>, Vec<String>) {
+    let forms = |html: &str| -> Vec<String> {
+        html.split("<form method=\"post\" action=\"")
+            .skip(1)
+            .map(|form| form.split('"').next().unwrap().to_string())
+            .collect()
+    };
+    let ledger = body_of(&dashboard.get("/")).to_string();
+    let place = section_html(&ledger, "Projects")
+        .split("<li>")
+        .skip(1)
+        .find(|item| item.contains(&format!(">{name}</a>")))
+        .unwrap_or_else(|| panic!("no place for {name}: {ledger}"))
+        .split("</li>")
+        .next()
+        .unwrap()
+        .to_string();
+    let projects = body_of(&dashboard.get("/projects")).to_string();
+    let card = projects
+        .split(CARD)
+        .skip(1)
+        .find(|card| {
+            card.split_once("<h2>")
+                .is_some_and(|(_, rest)| rest.starts_with(&format!("{name} ")))
+        })
+        .unwrap_or_else(|| panic!("no card for {name}: {projects}"))
+        .split("</article>")
+        .next()
+        .unwrap()
+        .to_string();
+    (forms(&place), forms(&card))
+}
+
+#[test]
+fn a_project_offers_the_actions_its_state_allows_on_the_ledger_and_its_card() {
+    let root_lock = scratch("project-actions-lock");
+    let _lock = katabatic::lock::acquire(&root_lock).unwrap();
+    let dashboard = dashboard_with_projects("project-actions", project_actions_projects(), true);
+    for (name, expected) in [
+        ("idle-one", vec!["/check-now", "/pause"]),
+        ("failing", vec!["/check-now", "/try-again", "/pause"]),
+        ("napping", vec!["/check-now", "/resume"]),
+    ] {
+        let (place, card) = project_form_actions(&dashboard, name);
+        assert_eq!(place, expected, "{name} on the Ledger");
+        assert_eq!(card, expected, "{name} on its card");
+    }
+    let page = body_of(&dashboard.get("/projects")).to_string();
+    assert!(
+        page.contains("<input type=\"hidden\" name=\"project\" value=\"failing\">"),
+        "{page}"
+    );
+    assert!(page.contains("name=\"length\""), "{page}");
+    assert!(page.contains("name=\"token\" value=\""), "{page}");
+}
+
+#[test]
+fn a_disabled_project_is_offered_neither_pause_nor_resume() {
+    let root_lock = scratch("project-actions-disabled-lock");
+    let _lock = katabatic::lock::acquire(&root_lock).unwrap();
+    let dashboard = dashboard_with_projects(
+        "project-actions-disabled",
+        serde_json::json!([
+            {"name": "off", "enabled": false},
+            {"name": "off-paused", "enabled": false, "pause": {"ends": "2026-01-02T03:04:05Z"}},
+        ]),
+        true,
+    );
+    for name in ["off", "off-paused"] {
+        let (place, card) = project_form_actions(&dashboard, name);
+        assert_eq!(place, ["/check-now"], "{name} on the Ledger");
+        assert_eq!(card, ["/check-now"], "{name} on its card");
+    }
+}
+
+#[test]
+fn with_katabatic_not_running_check_and_try_again_are_disabled_but_pause_and_resume_are_not() {
+    let dashboard =
+        dashboard_with_projects("project-actions-stopped", project_actions_projects(), true);
+    for path in ["/", "/projects"] {
+        let page = body_of(&dashboard.get(path)).to_string();
+        for (action, label, disabled) in [
+            ("check-now", "Check for work now", true),
+            ("try-again", "Try again now", true),
+            ("pause", "Pause", false),
+            ("resume", "Resume", false),
+        ] {
+            let form = format!("<form method=\"post\" action=\"/{action}\">");
+            let button = if disabled {
+                format!("<button type=\"submit\" disabled>{label}</button>")
+            } else {
+                format!("<button type=\"submit\">{label}</button>")
+            };
+            let forms: Vec<&str> = page
+                .split(&form)
+                .skip(1)
+                .map(|rest| rest.split("</form>").next().unwrap())
+                .collect();
+            assert!(!forms.is_empty(), "{path} has no {action}: {page}");
+            for form in forms {
+                assert!(form.contains(&button), "{path} {action}: {form}");
+                assert_eq!(
+                    form.contains("Katabatic is not running"),
+                    disabled,
+                    "{path} {action}: {form}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn with_actions_off_no_project_has_an_action_on_either_page() {
+    let root_lock = scratch("project-actions-off-lock");
+    let _lock = katabatic::lock::acquire(&root_lock).unwrap();
+    let dashboard =
+        dashboard_with_projects("project-actions-off", project_actions_projects(), false);
+    for path in ["/", "/projects"] {
+        let page = body_of(&dashboard.get(path)).to_string();
+        for action in [
+            "<form",
+            "<button type=\"submit\"",
+            "name=\"token\"",
+            "/check-now",
+            "/try-again",
+            "/pause",
+            "/resume",
+        ] {
+            assert!(!page.contains(action), "{path} has {action}: {page}");
+        }
+    }
+}
