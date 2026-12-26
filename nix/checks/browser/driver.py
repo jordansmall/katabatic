@@ -1515,6 +1515,30 @@ def test_opening_a_child_runs_a_height_transition_that_ends_at_its_full_size(har
     assert height == unshaded, f"shaded {height}, as loaded {unshaded}"
 
 
+def test_closing_a_child_runs_the_height_transition_back_before_its_log_view_is_removed(harness):
+    root, _ = shade_fixture(harness, "shade-close")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    page.locator('section[data-part="slots"] a[href]').click()
+    section = page.locator('section[data-part="open-child"]')
+    expect(section).to_have_count(1)
+    page.wait_for_function(
+        "!document.querySelector('section[data-part=\"open-child\"]').hasAttribute('style')",
+        timeout=3_000,
+    )
+
+    page.evaluate(RECORD_SHADES)
+    page.locator('section[data-part="open-child"] a.close').click()
+    expect(section).to_have_count(0)
+
+    events = page.evaluate("window.shades")
+    ran = {"type": "transitionrun", "property": "height", "connected": True}
+    ended = {"type": "transitionend", "property": "height", "connected": True}
+    assert ran in events, events
+    assert ended in events, events
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -1560,6 +1584,7 @@ TESTS = [
     test_failed_refreshes_after_an_older_fetch_are_not_retried_back_to_back,
     test_older_rows_load_once_the_server_is_back,
     test_opening_a_child_runs_a_height_transition_that_ends_at_its_full_size,
+    test_closing_a_child_runs_the_height_transition_back_before_its_log_view_is_removed,
 ]
 
 
