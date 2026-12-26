@@ -210,6 +210,7 @@ function reconcile(o, f, log) {
   return true;
 }
 
+// `clicked` is the link a click activated: focus follows it, not the page body, across the swap.
 async function refresh(clicked) {
   const id = ++latest;
   const asked = location.search;
@@ -232,8 +233,8 @@ async function refresh(clicked) {
   const shown = LOG + ', ' + READABLE;
   const old = document.querySelector(shown);
   const fresh = next.querySelector(shown);
-  const active = document.activeElement;
-  const href = clicked || !active ? null : active.getAttribute('href');
+  const active = clicked || document.activeElement;
+  const href = active ? active.getAttribute('href') : null;
   const sameHref = (a) => a.getAttribute('href') === href;
   // Which of the links sharing this href had focus (Running and History can both link one `?open=`).
   const nth = href === null ? -1 : [...document.querySelectorAll('a[href]')].filter(sameHref).indexOf(active);
@@ -334,7 +335,7 @@ document.addEventListener('click', (event) => {
   // Choosing the look already shown leaves the body as it was, so nothing would shut the menu.
   link.closest('details[open]')?.removeAttribute('open');
   history.replaceState(null, '', to);
-  refresh(true).then(follow);
+  refresh(link).then(follow);
 });
 
 const visible = () => document.visibilityState === 'visible';
@@ -435,13 +436,13 @@ function stamp(root, now = Math.floor(Date.now() / 1000)) {
   for (const el of root.querySelectorAll('[data-ago]')) set(el, 'Status written ' + ago(Math.max(0, now - Number(el.dataset.ago))));
 }
 
-const tick = () => visible() && refresh(false);
+const tick = () => visible() && refresh();
 setInterval(tick, 5000);
 setInterval(follow, 2000);
 setInterval(() => visible() && stamp(document), 1000);
 document.addEventListener('visibilitychange', tick);
 document.addEventListener('visibilitychange', follow);
-if (visible()) refresh(false);
+if (visible()) refresh();
 follow();
 
 // A settings block's Copy button puts its flake text on the clipboard. Delegated, because a
