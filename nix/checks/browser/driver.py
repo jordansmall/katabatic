@@ -92,6 +92,15 @@ class StateRoot:
             f"INSERT INTO children ({names}) VALUES ({marks})", tuple(columns.values())
         )
 
+    def insert_event(self, **columns):
+        """A row of the Events database's events table; `id`, `at`, `kind` and `event` (the JSON
+        line) are required."""
+        names = ", ".join(columns)
+        marks = ", ".join("?" for _ in columns)
+        self.events.execute(
+            f"INSERT INTO events ({names}) VALUES ({marks})", tuple(columns.values())
+        )
+
     def end_child(self, id, **columns):
         """Finishes the children row `id`, setting `columns` such as ended_at and outcome."""
         assignments = ", ".join(f"{name} = ?" for name in columns)
@@ -158,9 +167,9 @@ def test_the_ledger_loads_at_320_pixels_with_reduced_motion(harness):
     url = harness.serve(root)
     page = harness.page(width=320)
     page.goto(url + "/")
-    headline = page.locator('section[aria-label="Headline"] p').inner_text()
+    headline = page.locator('section[data-part="headline"] p').inner_text()
     assert headline == "All two Slots are free.", headline
-    slots = page.locator('section[aria-label="Slots"] li').count()
+    slots = page.locator('section[data-part="slots"] li').count()
     assert slots == 2, f"{slots} Slots shown"
     assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
     assert page.evaluate("innerWidth") == 320
@@ -172,14 +181,14 @@ def test_a_slot_taken_between_refreshes_shows_without_a_reload(harness):
     page = harness.page(width=800)
     page.goto(url + "/")
     page.evaluate("window.__loaded = true")
-    headline = page.locator('section[aria-label="Headline"] p')
+    headline = page.locator('section[data-part="headline"] p')
     assert headline.inner_text() == "All two Slots are free."
 
     root.write_status(size=2, busy={0: ("demo", 1)})
 
     # The page refreshes every 5 seconds.
     expect(headline).to_have_text("One of two Slots in use.", timeout=10_000)
-    assert page.locator('section[aria-label="Slots"] li', has_text="free").count() == 1
+    assert page.locator('section[data-part="slots"] li', has_text="free").count() == 1
     assert page.evaluate("window.__loaded === true"), "the page reloaded"
 
 
@@ -198,10 +207,10 @@ def test_focus_stays_on_a_focused_link_through_a_timed_refresh(harness):
     # The page also refreshes on load, so a first change seen proves a timed refresh has run; only
     # then is focus set, and only a later change can replace the link that has it.
     root.write_status(size=3, busy={0: ("demo", 1), 1: ("other", 1)}, children=[running])
-    slots = page.locator('section[aria-label="Slots"] li')
+    slots = page.locator('section[data-part="slots"] li')
     expect(slots.filter(has_text="other")).to_have_count(1, timeout=10_000)
 
-    link = page.locator('section[aria-label="Slots"] a[href]').first
+    link = page.locator('section[data-part="slots"] a[href]').first
     href = link.get_attribute("href")
     link.focus()
     page.evaluate("window.__old = document.activeElement")
@@ -229,7 +238,7 @@ def test_the_open_childs_log_follows_appended_lines(harness):
     url = harness.serve(root)
     page = harness.page(width=800)
     page.goto(url + "/")
-    page.locator('section[aria-label="Slots"] a[href]').click()
+    page.locator('section[data-part="slots"] a[href]').click()
 
     # The Child log is never read as rows, so the open log is the raw `pre`.
     shown = page.locator('section[aria-label="Open Child"] pre[data-log]')
@@ -241,11 +250,75 @@ def test_the_open_childs_log_follows_appended_lines(harness):
     assert shown.inner_text().startswith("first line\nsecond line"), shown.inner_text()
 
 
+def test_history_and_events_do_not_scroll_sideways_at_320_pixels(harness):
+    root = harness.state_root("narrow")
+    project = "a-rather-long-project-name"
+    for n in range(1, 4):
+        root.insert_child(
+            id=f"{project}-{n}", number=n, project=project, kind="issue", slot=0,
+            state="ended", started_at=f"2026-01-02T0{n}:00:00Z",
+            ended_at=f"2026-01-02T0{n}:30:00Z", outcome="complete", issue=str(200 + n),
+            pr_url=f"https://example.com/{project}/pull/{n}",
+        )
+        line = json.dumps({
+            "schema": 1, "at": f"2026-01-02T0{n}:00:00Z", "event": "child-started",
+            "project": project, "child": n, "childId": f"{project}-{n}", "issue": str(200 + n),
+            "slot": 0, "kind": "work",
+        })
+        root.insert_event(
+            id=f"event-{n}", at=f"2026-01-02T0{n}:00:00Z", kind="child-started",
+            project=project, slot=0, child_id=f"{project}-{n}", child=n, event=line,
+        )
+    url = harness.serve(root)
+    page = harness.page(width=320)
+    for path, section in (("/", "history"), ("/events", "events")):
+        page.goto(url + path)
+        rows = page.locator(f'section[data-part="{section}"] li')
+        assert rows.count() >= 3, f"{path}: {rows.count()} rows"
+        width = page.evaluate("document.documentElement.scrollWidth")
+        assert width <= 320, f"{path} scrolls sideways: scrollWidth {width} > innerWidth 320"
+
+
+# The left edge of each cell of a row: one shared value means the cells are stacked in one column.
+CELL_LEFTS = """row => [...row.querySelectorAll(':scope > div > *')]
+  .map(cell => Math.round(cell.getBoundingClientRect().left))"""
+
+
+def test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels(harness):
+    root = harness.state_root("narrow-project-events")
+    project = "a-rather-long-project-name"
+    seed_history_and_events(root, project)
+    # Only a project-filtered History renders these rows.
+    at = "2026-01-02T02:15:00Z"
+    line = json.dumps({
+        "schema": 1, "at": at, "event": "paused", "project": project,
+        "ends": "2026-01-02T05:00:00Z",
+    })
+    root.insert_event(id="paused-1", at=at, kind="paused", project=project, event=line)
+    url = harness.serve(root)
+    page = harness.page(width=320)
+    page.goto(f"{url}/?project={project}")
+    section = page.locator('section[data-part="history"]')
+    event_rows = section.locator("li[data-event]")
+    assert event_rows.count() == 1, f"{event_rows.count()} project event rows"
+    lefts = event_rows.first.evaluate(CELL_LEFTS)
+    assert len(lefts) == 3 and len(set(lefts)) == 1, f"event row cells not stacked: lefts {lefts}"
+    child_rows = section.locator("li:not([data-event])")
+    assert child_rows.count() >= 1, "no Child rows rendered to check"
+    for row in child_rows.all():
+        lefts = row.evaluate(CELL_LEFTS)
+        assert len(set(lefts)) == 1, f"Child row cells not stacked: lefts {lefts}"
+    width = page.evaluate("document.documentElement.scrollWidth")
+    assert width <= 320, f"scrolls sideways: scrollWidth {width} > innerWidth 320"
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
     test_focus_stays_on_a_focused_link_through_a_timed_refresh,
     test_the_open_childs_log_follows_appended_lines,
+    test_history_and_events_do_not_scroll_sideways_at_320_pixels,
+    test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels,
 ]
 
 
