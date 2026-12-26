@@ -142,6 +142,12 @@ impl<'a> Query<'a> {
         self.get("before").filter(|id| is_identity(id))
     }
 
+    /// The `through` Child, the oldest one History is loaded through, if it has the shape of an
+    /// identity. That a Child of that name exists is for the read model to say.
+    pub fn through(&self) -> Option<&'a str> {
+        self.get("through").filter(|id| is_identity(id))
+    }
+
     /// The Request and the Child it asked to abort, as the Dashboard's redirect after an abort
     /// names them; none unless both have the shape of an identity.
     pub fn asked_abort(&self) -> Option<(&'a str, &'a str)> {
@@ -166,6 +172,9 @@ impl<'a> Query<'a> {
 pub const PAGE_SIZE: usize = 100;
 /// The most rows a list page shows, whatever the query asks.
 pub const MAX_PAGE_SIZE: usize = 1000;
+/// The most Children History reads in one render, whatever `through` names: `size` caps a page,
+/// not the depth a reader has scrolled to.
+pub const MAX_HISTORY_DEPTH: usize = 1000;
 
 fn is_identity(id: &str) -> bool {
     let shape = b"hhhhhhhh-hhhh-7hhh-Hhhh-hhhhhhhhhhhh";

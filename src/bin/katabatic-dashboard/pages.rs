@@ -8,7 +8,7 @@ use crate::history;
 use crate::http::{Actions, Response};
 use crate::ledger;
 use crate::logs;
-use crate::query::{self, Look, Offset, Query, Side, Theme};
+use crate::query::{self, Look, MAX_HISTORY_DEPTH, Offset, Query, Side, Theme};
 use crate::read_model::{self, ReadModel, Unavailable};
 use crate::settings;
 use crate::status::{self, Project, Reading, Status};
@@ -184,15 +184,25 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
                     |c| filter.keeps(c),
                     query.get("open"),
                     query.before(),
+                    query.through(),
                     query.page_size(),
                 )
                 .map_err(|unavailable| unavailable.explanation())
         });
     // Only one Project's History carries its Requests and pauses, and not with the failures
-    // only, which they are not.
+    // only, which they are not. A `through` page spans up to the depth cap of Children, and the
+    // Older page starts below its last Child, so its events are all read here.
     if let (Ok(data), Ok(model), Some(project), false) =
         (&mut history_data, &model, filter.project, filter.failed)
-        && let Err(unavailable) = model.project_events(data, project, query.page_size())
+        && let Err(unavailable) = model.project_events(
+            data,
+            project,
+            if query.through().is_some() {
+                MAX_HISTORY_DEPTH
+            } else {
+                query.page_size()
+            },
+        )
     {
         history_data = Err(unavailable.explanation());
     }

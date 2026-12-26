@@ -11,6 +11,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::events::{Child, Filter, History, ProjectEvent, Recent, unix_seconds};
 use crate::pages::escape;
+use crate::query::MAX_HISTORY_DEPTH;
 
 /// Why there is no read model to show.
 pub(crate) enum Unavailable {
@@ -461,6 +462,9 @@ impl ReadModel {
     /// identity is a UUIDv7, so it sorts by start. When more follow the page, `older` is the
     /// identity of its last Child.
     ///
+    /// With `through`, the page instead runs down to and including that Child whatever `size` is,
+    /// held to `MAX_HISTORY_DEPTH` Children. One that names no row stops at the first older one.
+    ///
     /// `keep` runs here rather than in the query because the failed tone is a rule of the page,
     /// and the page counts the Children kept. Rows are read only as far as that takes, one more
     /// than the page to learn whether an older one exists. Only the Child `open` names has its
@@ -470,6 +474,7 @@ impl ReadModel {
         keep: impl Fn(&Child) -> bool,
         open: Option<&str>,
         before: Option<&str>,
+        through: Option<&str>,
         size: usize,
     ) -> Result<History, Unavailable> {
         let cursor = match before {
@@ -490,6 +495,12 @@ impl ReadModel {
         }
         .map_err(unreadable)?;
         let mut children = Vec::new();
+        let size = if through.is_some() {
+            MAX_HISTORY_DEPTH
+        } else {
+            size
+        };
+        let mut past_through = false;
         while children.len() <= size {
             let Some(row) = rows.next().map_err(unreadable)? else {
                 break;
@@ -498,6 +509,10 @@ impl ReadModel {
             if !keep(&child) {
                 continue;
             }
+            if through.is_some_and(|through| child.id.as_deref() < Some(through)) {
+                past_through = true;
+                break;
+            }
             child.child_log_at = if open.is_some() && child.id.as_deref() == open {
                 self.child_log_at(&child)?
             } else {
@@ -505,7 +520,7 @@ impl ReadModel {
             };
             children.push(child);
         }
-        let more = children.len() > size;
+        let more = past_through || children.len() > size;
         children.truncate(size);
         let older = children
             .last()
@@ -530,7 +545,8 @@ impl ReadModel {
     /// Fills `history.events` with the Requests and pauses of `project`, newest first, that fall
     /// in the span of the page of Children it holds: from the start of its oldest Child, when
     /// older ones follow, to the start of the Child the page follows, when it follows one. At
-    /// most `size` of them, so a Project with many Requests does not read them all.
+    /// most `size` of them (the caller passes the depth cap for a `through` page), so a Project
+    /// with many Requests does not read them all.
     ///
     /// A Request names its Project as `target`, not `project`. Only check-now and try-again
     /// target a Project: an abort's target is a Child.
@@ -965,7 +981,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .history(|_| true, None, None, None, crate::query::PAGE_SIZE)
             .ok()
             .unwrap();
         assert_eq!(ids(&history), ["id-c-1", "id-b-1", "id-a-1"]);
@@ -990,7 +1006,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .history(|_| true, None, None, None, crate::query::PAGE_SIZE)
             .ok()
             .unwrap();
         assert_eq!(ids(&history), ["id-b-1", "id-a-1"]);
@@ -1010,7 +1026,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .history(|_| true, None, None, None, crate::query::PAGE_SIZE)
             .ok()
             .unwrap();
         assert_eq!(ids(&history), ["id-a-1"]);
@@ -1028,7 +1044,7 @@ mod tests {
         }
         let model = model_of("cap", &lines);
         let history = model
-            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .history(|_| true, None, None, None, crate::query::PAGE_SIZE)
             .ok()
             .unwrap();
         let size = crate::query::PAGE_SIZE;
@@ -1045,6 +1061,7 @@ mod tests {
         let odd = model
             .history(
                 |child| child.child.parse::<u64>().unwrap() % 2 == 1,
+                None,
                 None,
                 None,
                 size,
@@ -1074,7 +1091,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .history(|_| true, None, None, None, crate::query::PAGE_SIZE)
             .ok()
             .unwrap();
         let reasons: Vec<_> = history
@@ -1100,7 +1117,7 @@ mod tests {
             ],
         );
         model
-            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .history(|_| true, None, None, None, crate::query::PAGE_SIZE)
             .ok()
             .unwrap()
             .children[0]
@@ -1150,7 +1167,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, crate::query::PAGE_SIZE)
+            .history(|_| true, None, None, None, crate::query::PAGE_SIZE)
             .ok()
             .unwrap();
         assert_eq!(ids(&history), ["id-b-1"]);
