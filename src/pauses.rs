@@ -204,6 +204,44 @@ pub fn resume(state_root: &Path, description: &Description, name: &str) -> Resul
     })
 }
 
+/// A length of time as `<n>s`, `<n>m`, `<n>h` or `<n>d`, or a bare number of seconds. Nothing in
+/// the codebase parses durations from text, and a pause is hours to days, so the suffix form
+/// keeps `pause demo 2h` readable. Zero is no length at all.
+pub fn parse_length(text: &str) -> Option<Duration> {
+    let (digits, unit) = match text.char_indices().last()? {
+        (at, 's') => (&text[..at], 1),
+        (at, 'm') => (&text[..at], 60),
+        (at, 'h') => (&text[..at], 3_600),
+        (at, 'd') => (&text[..at], 86_400),
+        _ => (text, 1),
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let seconds = digits.parse::<u64>().ok()?.checked_mul(unit)?;
+    (seconds > 0).then(|| Duration::from_secs(seconds))
+}
+
+/// What to say of text `parse_length` could not read; `text` is shown as its `Debug` form.
+pub fn not_a_length(text: &dyn fmt::Debug) -> String {
+    format!("{text:?} is not a length: give a whole number of s, m, h or d, like 90m")
+}
+
+/// The Applied build's description, which a pause takes its longest from whether or not Katabatic
+/// is running.
+pub fn applied_description(state_root: &Path) -> Result<Description, String> {
+    let build = state_root
+        .join(crate::state_root::APPLIED)
+        .canonicalize()
+        .map_err(|e| {
+            format!(
+                "nothing is Applied at {}: a build must be Applied first ({e})",
+                state_root.display()
+            )
+        })?;
+    crate::description::read(&build.join("description.json")).map_err(|e| e.to_string())
+}
+
 /// The Project's pause, if it has one this build can honour. A file that is missing, or has no end
 /// time that can be read, is none: an unreadable pause never idles a Project for good. A file of a
 /// schema this build does not know is still honoured to its end time.
