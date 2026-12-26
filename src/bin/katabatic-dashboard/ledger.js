@@ -67,6 +67,17 @@ function draw(el, from, to) {
   });
 }
 
+// Close draws the log view back up before the swap removes it. The timer is a ceiling, generous over the
+// stylesheet's transition so a loaded box's transitionend still wins, as a section that never fires it
+// must not hang the click; the swap then removes it as it is. A shade still drawing down is not
+// reversed: its own listener would unstyle this one midway.
+function shadeClose(el) {
+  const { height, transitionDuration } = getComputedStyle(el);
+  if (el.hasAttribute('style') || !(parseFloat(height) > 0)) return;
+  const ceiling = 2 * parseFloat(transitionDuration) * 1000 + 100;
+  return Promise.race([draw(el, height, '0px'), new Promise((resolve) => setTimeout(resolve, ceiling))]);
+}
+
 // The log view draws down from the top of its card to the size it already has.
 function shadeOpen(el) {
   const height = getComputedStyle(el).height;
@@ -284,6 +295,14 @@ async function refresh(link) {
   }
   const next = new DOMParser().parseFromString(text, 'text/html');
   if (id !== latest) return; // a newer refresh has started
+  // Read before the close draw sets openFor: focus returns to the card of the Child it was.
+  const [was, to] = [openFor, asked].map(openSegment);
+  const closing = clicked && !next.querySelector(SECTION) && document.querySelector(SECTION);
+  if (closing) {
+    openFor = asked; // set before the await: a reopen during the draw must see this Child as closed
+    await shadeClose(closing);
+    if (id !== latest) return;
+  }
   pending = undefined;
   const shown = LOG + ', ' + READABLE;
   const old = document.querySelector(shown);
@@ -316,7 +335,6 @@ async function refresh(link) {
   );
   const keep = !clicked && asked === openFor && old && fresh && old.localName === fresh.localName &&
     old.dataset.log === fresh.dataset.log && old.dataset.readable === fresh.dataset.readable;
-  const [was, to] = [openFor, asked].map(openSegment);
   // Tabs and the raw/readable toggle keep the same Child open, so only a changed `open` is a new view to shade.
   const shade = clicked && next.querySelector(SECTION) && to !== was;
   if (!keep) openFor = asked;
