@@ -2031,6 +2031,163 @@ fn a_failing_secret_command_holds_with_its_line_and_never_its_output() {
 }
 
 #[test]
+fn a_command_that_runs_to_its_time_limit_holds_up_no_other_project() {
+    let dir = scratch_dir("command-limit");
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("slow-command");
+    let started = dir.join("started");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n/bin/echo > {}\nexec /bin/sleep 60\n",
+            started.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut run = Build {
+        project: "slow",
+        second_project: Some("fast"),
+        // Fast's Demand arrives only once slow's command is running, so its Child starts only then.
+        second_probe_gated: true,
+        work_demand: 1,
+        missing_credential: true,
+        secrets: Some((
+            format!("OTHER=y\nDEMO_TOKEN_CMD={}\n", script.display()),
+            0o600,
+        )),
+        // Fast declares nothing, so no command runs for it.
+        declared: vec![("fast", "credentials", json!([]))],
+        ..Build::default()
+    }
+    .start("command-limit");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "slow's command never began");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let began = Instant::now();
+    fs::write(run.root.join("other-gate"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while count(&run.log_of("fast-log"), "start dispatch") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "no Child of fast while slow's command runs: {:?}",
+            run.log_of("fast-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let probes = count(&run.log_of("fast-log"), "start demand");
+    let output = check_now(&run.state_root, "fast");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while count(&run.log_of("fast-log"), "start demand") <= probes {
+        assert!(
+            Instant::now() < deadline,
+            "no probe of fast while slow's command runs: {:?}",
+            run.log_of("fast-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Both happened before the command's limit, so it was still running.
+    assert!(
+        began.elapsed() < Duration::from_secs(9),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(run.holds("held").is_empty(), "{:?}", run.holds("held"));
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let held = loop {
+        let held = run.holds("held");
+        if !held.is_empty() {
+            break held;
+        }
+        assert!(Instant::now() < deadline, "slow was never held");
+        thread::sleep(Duration::from_millis(50));
+    };
+    let files =
+        json!([{ "path": run.root.join("secrets"), "problem": "command-timed-out", "line": 2 }]);
+    assert_eq!(held[0]["need"], json!([]), "{held:?}");
+    assert_eq!(held[0]["files"], files, "{held:?}");
+    let status = loop {
+        let status = run.status().unwrap_or_default();
+        if !status["projects"].is_null()
+            && !status_project(&status, "slow")["held"]
+                .as_array()
+                .is_some_and(|held| held.iter().all(|c| c["cause"] == "box"))
+        {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "no hold in the status file");
+        thread::sleep(Duration::from_millis(50));
+    };
+    let slow = status_project(&status, "slow");
+    let in_status: Vec<&Value> = slow["held"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["cause"] != "box")
+        .collect();
+    assert_eq!(in_status[0]["files"], files, "{status}");
+    assert_eq!(count(&run.log(), "start demand"), 0, "{:?}", run.log());
+
+    run.signal_program("TERM");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+}
+
+#[test]
+fn a_command_failed_hold_ends_by_itself_once_the_command_succeeds() {
+    let dir = scratch_dir("command-unlocked");
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("vault-command");
+    let unlocked = dir.join("unlocked");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n[ -e {} ] || exit 1\necho vault-value\n",
+            unlocked.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut run = Build {
+        pool: 1,
+        work_demand: 1,
+        missing_credential: true,
+        secrets: Some((format!("DEMO_TOKEN_CMD={}\n", script.display()), 0o600)),
+        dispatch: Some(json!({ "STAND_IN_RECORD": "@ROOT@/dispatch-record.json" })),
+        ..Build::default()
+    }
+    .start("command-unlocked");
+
+    let held = run.wait_for_hold("held");
+    assert_eq!(
+        held[0]["files"],
+        json!([{ "path": run.root.join("secrets"), "problem": "command-failed", "line": 1 }]),
+        "{held:?}"
+    );
+    assert_eq!(started(&run.log()).count(), 0, "{:?}", run.log());
+
+    fs::write(&unlocked, "").unwrap();
+    run.wait_for("a Child once the command succeeds", |log| {
+        count(log, "start dispatch") >= 1
+    });
+    let ended = run.wait_for_hold("hold-ended");
+    assert_eq!(ended[0]["project"], "demo", "{ended:?}");
+    let record = run.root.join("dispatch-record.json");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !record.exists() {
+        assert!(Instant::now() < deadline, "the Child left no record");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let record: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+    assert_eq!(record["env"]["DEMO_TOKEN"], "vault-value", "{record}");
+}
+
+#[test]
 fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts_forever() {
     let mut run = Build {
         work_demand: 1,
