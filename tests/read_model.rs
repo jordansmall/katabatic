@@ -3,11 +3,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{Event, Writer};
 use katabatic::events_database::FILE_NAME;
-use katabatic::read_model::{self, Holder, Unavailable};
+use katabatic::read_model::{self, Holder, Outcome, Reason, RequestAnswer, Unavailable};
+use katabatic::requests::{Kind, Origin, Refusal};
 use rusqlite::Connection;
 
 fn scratch(name: &str) -> PathBuf {
@@ -280,4 +281,113 @@ fn no_library_module_the_program_decides_with_names_the_read_model() {
         .collect();
 
     assert!(naming.is_empty(), "these name the Read model: {naming:?}");
+}
+
+fn accepted(request: &str, target: &str) -> Event {
+    Event::RequestAccepted {
+        request: request.into(),
+        kind: Kind::CheckNow,
+        target: target.into(),
+        origin: Origin::Dashboard,
+    }
+}
+
+fn model_with(name: &str, events: &[Event]) -> (PathBuf, read_model::ReadModel) {
+    let root = scratch(name);
+    let mut writer = Writer::new(&root, Vec::new()).unwrap();
+    for event in events {
+        writer.write(SystemTime::now(), event).unwrap();
+    }
+    drop(writer);
+    let model = read_model::open(&root).unwrap();
+    (root, model)
+}
+
+#[test]
+fn a_request_nothing_has_answered_is_pending() {
+    let (root, model) = model_with("answer-pending", &[accepted("other", "demo")]);
+
+    assert_eq!(model.request_answer("r1"), Ok(RequestAnswer::Pending));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_accepted_request_is_answered_with_what_it_asked() {
+    let (root, model) = model_with("answer-accepted", &[accepted("r1", "demo")]);
+
+    match model.request_answer("r1").unwrap() {
+        RequestAnswer::Answered {
+            at,
+            kind,
+            target,
+            outcome,
+        } => {
+            assert!(at.ends_with('Z'), "the event's time: {at}");
+            assert_eq!(kind, Some(Kind::CheckNow));
+            assert_eq!(target.as_deref(), Some("demo"));
+            assert_eq!(outcome, Outcome::Accepted);
+        }
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_refused_request_is_answered_with_its_typed_reason() {
+    let refused = Event::RequestRefused {
+        request: "r1".into(),
+        kind: Some(Kind::TryAgain),
+        target: Some("demo".into()),
+        origin: Some(Origin::Dashboard),
+        reason: Refusal::NotBackingOff,
+    };
+    let (root, model) = model_with("answer-refused", &[refused]);
+
+    match model.request_answer("r1").unwrap() {
+        RequestAnswer::Answered {
+            kind,
+            target,
+            outcome,
+            ..
+        } => {
+            assert_eq!(kind, Some(Kind::TryAgain));
+            assert_eq!(target.as_deref(), Some("demo"));
+            assert_eq!(
+                outcome,
+                Outcome::Refused(Reason::Known(Refusal::NotBackingOff))
+            );
+        }
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_refusal_of_an_unreadable_request_names_neither_kind_nor_target() {
+    let refused = Event::RequestRefused {
+        request: "r1".into(),
+        kind: None,
+        target: None,
+        origin: None,
+        reason: Refusal::Unreadable,
+    };
+    let (root, model) = model_with("answer-unreadable", &[refused]);
+
+    match model.request_answer("r1").unwrap() {
+        RequestAnswer::Answered { kind, target, .. } => {
+            assert_eq!((kind, target), (None, None));
+        }
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_reason_this_build_does_not_know_keeps_its_text() {
+    assert_eq!(Reason::of(Some("stale")), Reason::Known(Refusal::Stale));
+    assert_eq!(
+        Reason::of(Some("from-the-future")),
+        Reason::Unknown(Some("from-the-future".into()))
+    );
+    assert_eq!(Reason::of(None), Reason::Unknown(None));
 }

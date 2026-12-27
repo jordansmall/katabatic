@@ -8,10 +8,11 @@ use crate::events;
 use crate::logs;
 use crate::pages::{compact_duration, escape, external_link, time_text};
 use crate::query::{Offset, Query, local};
-use crate::read_model::{Explanation, Holder, ReadModel, Unavailable};
+use crate::read_model::{Explanation, Holder, Outcome, ReadModel, RequestAnswer, Unavailable};
 use crate::readable;
 use crate::status::{Child, Project, Slot, Status, Tracker};
 use katabatic::events::parse_rfc3339;
+use katabatic::requests::Kind;
 
 /// What a page needs to offer actions: its token, and why the buttons that need Katabatic
 /// running cannot be pressed when they cannot. Pause and Resume work with Katabatic down, as the
@@ -200,7 +201,7 @@ fn asked_abort<'a>(
         model,
         offset,
         request,
-        ("abort", child),
+        (Kind::Abort, child),
         ("Abort asked", "Aborting since", "Abort refused"),
     )?;
     Some(AbortAsked {
@@ -231,16 +232,22 @@ pub(crate) fn asked_project<'a>(
     offset: Option<Offset>,
 ) -> Option<ProjectAsked<'a>> {
     let (request, action, project) = query.asked_project()?;
-    let words = if action == "check-now" {
-        ("Check asked", "Check accepted at", "Check refused")
+    let (kind, words) = if action == "check-now" {
+        (
+            Kind::CheckNow,
+            ("Check asked", "Check accepted at", "Check refused"),
+        )
     } else {
         (
-            "Try again asked",
-            "Try again accepted at",
-            "Try again refused",
+            Kind::TryAgain,
+            (
+                "Try again asked",
+                "Try again accepted at",
+                "Try again refused",
+            ),
         )
     };
-    let words = answer_in_words(model, offset, request, (action, project), words)?;
+    let words = answer_in_words(model, offset, request, (kind, project), words)?;
     Some(ProjectAsked {
         project,
         line: note(&words),
@@ -257,30 +264,36 @@ fn answer_in_words(
     model: Result<&ReadModel, &Unavailable>,
     offset: Option<Offset>,
     request: &str,
-    (kind_asked, target_asked): (&str, &str),
+    (kind_asked, target_asked): (Kind, &str),
     (asked, accepted, refused): (&str, &str, &str),
 ) -> Option<String> {
     Some(match model.ok()?.request_answer(request).ok()? {
-        None => format!("{asked}: waiting for Katabatic"),
-        Some((at, line)) => {
-            let fields: events::Fields = serde_json::from_str(&line).unwrap_or_default();
-            let text = |name| fields.get(name).and_then(|value| value.as_str());
+        RequestAnswer::Pending => format!("{asked}: waiting for Katabatic"),
+        RequestAnswer::Answered {
+            at,
+            kind,
+            target,
+            outcome,
+        } => {
             // A refusal of an unreadable Request names neither, so only a named mismatch hides it.
-            if text("kind").is_some_and(|kind| kind != kind_asked)
-                || text("target").is_some_and(|target| target != target_asked)
+            if kind.is_some_and(|kind| kind != kind_asked)
+                || target.is_some_and(|target| target != target_asked)
             {
                 return None;
             }
-            if text("event") == Some("request-accepted") {
-                // Only the exact `…Z` form parses, so its HH:MM sits at a fixed place.
-                let time = if parse_rfc3339(&at).is_some() {
-                    local(&at, offset)[11..16].to_string()
-                } else {
-                    at
-                };
-                format!("{accepted} {time}")
-            } else {
-                format!("{refused}: {}", events::refusal_in_words(text("reason")))
+            match outcome {
+                Outcome::Accepted => {
+                    // Only the exact `…Z` form parses, so its HH:MM sits at a fixed place.
+                    let time = if parse_rfc3339(&at).is_some() {
+                        local(&at, offset)[11..16].to_string()
+                    } else {
+                        at
+                    };
+                    format!("{accepted} {time}")
+                }
+                Outcome::Refused(reason) => {
+                    format!("{refused}: {}", events::refusal_in_words(&reason))
+                }
             }
         }
     })

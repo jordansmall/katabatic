@@ -1,7 +1,9 @@
 //! The Dashboard's view of the library's read model: the Dashboard's wording for why there is
 //! none.
 
-pub(crate) use katabatic::read_model::{Holder, ReadModel, Unavailable, open};
+pub(crate) use katabatic::read_model::{
+    Holder, Outcome, ReadModel, Reason, RequestAnswer, Unavailable, open,
+};
 
 use crate::pages::escape;
 

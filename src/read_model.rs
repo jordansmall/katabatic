@@ -7,6 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use crate::events::{parse_rfc3339, rfc3339};
 use crate::events_database::FILE_NAME;
+use crate::requests::{Kind, Refusal};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 /// The most Children History reads in one render, whatever `through` names: `size` caps a page,
@@ -43,6 +44,71 @@ pub struct SlotChildren {
     pub children: Vec<(u64, Child)>,
     /// Why the first lookup that failed could not be answered, if any did.
     pub unavailable: Option<Unavailable>,
+}
+
+/// What Katabatic has answered a Request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestAnswer {
+    /// No answer has been written.
+    Pending,
+    Answered {
+        /// The time of the answering event, as the Events database holds it.
+        at: String,
+        /// The Request's kind and target as the answer names them. A refusal of an unreadable
+        /// Request names neither.
+        kind: Option<Kind>,
+        target: Option<String>,
+        outcome: Outcome,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Accepted,
+    Refused(Reason),
+}
+
+/// Why a Request was refused, as the event gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    Known(Refusal),
+    /// A reason this build does not know, as written; none when the event gives none.
+    Unknown(Option<String>),
+}
+
+impl Reason {
+    /// The reason an event's `reason` field gives, as written.
+    pub fn of(text: Option<&str>) -> Self {
+        let Some(text) = text else {
+            return Reason::Unknown(None);
+        };
+        serde_json::from_value(serde_json::Value::String(text.to_string()))
+            .map_or_else(|_| Reason::Unknown(Some(text.to_string())), Reason::Known)
+    }
+}
+
+/// The answer an event line carries. A line that is not an object is read as a refusal without a
+/// reason, so an answer is never lost to a line this build cannot read.
+fn answered(at: String, line: &str) -> RequestAnswer {
+    #[derive(Default, serde::Deserialize)]
+    struct Line {
+        event: Option<String>,
+        kind: Option<Kind>,
+        target: Option<String>,
+        reason: Option<String>,
+    }
+    let line: Line = serde_json::from_str(line).unwrap_or_default();
+    let outcome = if line.event.as_deref() == Some("request-accepted") {
+        Outcome::Accepted
+    } else {
+        Outcome::Refused(Reason::of(line.reason.as_deref()))
+    };
+    RequestAnswer::Answered {
+        at,
+        kind: line.kind,
+        target: line.target,
+        outcome,
+    }
 }
 
 /// A Child as the read model reads it from the Events database.
@@ -507,10 +573,11 @@ impl ReadModel {
         Ok(())
     }
 
-    /// The first event answering the Request `id`, `request-accepted` or `request-refused`, as its
-    /// time and its line; none until Katabatic writes one.
-    pub fn request_answer(&self, id: &str) -> Result<Option<(String, String)>, Unavailable> {
-        self.db
+    /// The first event answering the Request `id`, `request-accepted` or `request-refused`, as
+    /// typed; pending until Katabatic writes one.
+    pub fn request_answer(&self, id: &str) -> Result<RequestAnswer, Unavailable> {
+        let row: Option<(String, String)> = self
+            .db
             .query_row(
                 "SELECT at, event FROM events_v1
                  WHERE kind IN ('request-accepted', 'request-refused')
@@ -519,7 +586,8 @@ impl ReadModel {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
-            .map_err(unreadable)
+            .map_err(unreadable)?;
+        Ok(row.map_or(RequestAnswer::Pending, |(at, line)| answered(at, &line)))
     }
 
     /// Whether an event row has the identity `id`.

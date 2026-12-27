@@ -8,12 +8,14 @@ use std::io::ErrorKind;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::parse_rfc3339;
+use katabatic::requests::Refusal;
 use serde_json::Value;
 
 use crate::history::{self, day_number, heading};
 use crate::ledger::{self, palette_slot};
 use crate::pages::{compact_duration, escape, external_link};
 use crate::query::{Offset, Query, local};
+use crate::read_model::Reason;
 use crate::read_model::{Explanation, ReadModel, Unavailable};
 pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, unix_seconds};
 
@@ -370,19 +372,19 @@ fn naming(fields: &Fields, child_href: Option<&str>) -> (Option<String>, Option<
 }
 
 /// A Request's refusal `reason` in words; an unknown reason stands as it is.
-pub(crate) fn refusal_in_words(reason: Option<&str>) -> String {
+pub(crate) fn refusal_in_words(reason: &Reason) -> String {
     match reason {
-        Some("no-such-project") => "no such Project".to_string(),
-        Some("disabled") => "Project is disabled".to_string(),
-        Some("asleep") => "Project is outside its Awake window".to_string(),
-        Some("paused") => "Project is Paused".to_string(),
-        Some("rate-limited") => "Project is rate limited".to_string(),
-        Some("stale") => "Request is too old".to_string(),
-        Some("unreadable") => "Request file could not be read".to_string(),
-        Some("not-backing-off") => "Project is not Backing off".to_string(),
-        Some("no-such-child") => "no running Child".to_string(),
-        Some(other) => other.to_string(),
-        None => "unknown".to_string(),
+        Reason::Known(Refusal::NoSuchProject) => "no such Project".to_string(),
+        Reason::Known(Refusal::Disabled) => "Project is disabled".to_string(),
+        Reason::Known(Refusal::Asleep) => "Project is outside its Awake window".to_string(),
+        Reason::Known(Refusal::Paused) => "Project is Paused".to_string(),
+        Reason::Known(Refusal::RateLimited) => "Project is rate limited".to_string(),
+        Reason::Known(Refusal::Stale) => "Request is too old".to_string(),
+        Reason::Known(Refusal::Unreadable) => "Request file could not be read".to_string(),
+        Reason::Known(Refusal::NotBackingOff) => "Project is not Backing off".to_string(),
+        Reason::Known(Refusal::NoSuchChild) => "no running Child".to_string(),
+        Reason::Unknown(Some(other)) => other.clone(),
+        Reason::Unknown(None) => "unknown".to_string(),
     }
 }
 
@@ -666,7 +668,7 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
             if kind == "request-accepted" {
                 format!("{request} accepted{by_whom}")
             } else {
-                let why = refusal_in_words(field("reason").as_deref());
+                let why = refusal_in_words(&Reason::of(field("reason").as_deref()));
                 format!("{request} refused{by_whom}: {why}")
             }
         }
