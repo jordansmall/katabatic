@@ -6371,7 +6371,9 @@ fn two_projects_with_deep_queues_share_a_pool_and_their_starts_alternate() {
     // Which Children end first is only a claim-latency apart for the two Projects, so assert on
     // the event order instead of a fixed demo/other sequence: a freed Slot goes to the Project with
     // fewer running Children (the one whose Child just ended, unless the Pool started out as two
-    // of one Project because the other's Demand was not yet known).
+    // of one Project because the other's Demand was not yet known). The first two Children are
+    // released together, so both can end before the next start: the Projects are then tied and
+    // that start may take either free Slot.
     for start in freed {
         let position = events.iter().position(|e| e == *start).unwrap();
         let before = &events[..position];
@@ -6390,14 +6392,17 @@ fn two_projects_with_deep_queues_share_a_pool_and_their_starts_alternate() {
             (running("other"), running("demo"))
         };
         assert!(
-            own < other,
+            own <= other,
             "not the Project with fewer Children: {events:?}"
         );
-        let ended = before
+        let last_in_slot = before
             .iter()
-            .rfind(|e| e["event"] == "child-ended")
-            .unwrap_or_else(|| panic!("no Child ended before {start:?}"));
-        assert_eq!(start["slot"], ended["slot"], "{events:?}");
+            .rfind(|e| {
+                e["slot"] == start["slot"]
+                    && (e["event"] == "child-started" || e["event"] == "child-ended")
+            })
+            .unwrap_or_else(|| panic!("no Child ran in the Slot before {start:?}"));
+        assert_eq!(last_in_slot["event"], "child-ended", "{events:?}");
     }
     let mut demo_ahead = 0_i32;
     for start in freed {
