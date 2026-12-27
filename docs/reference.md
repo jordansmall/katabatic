@@ -3212,14 +3212,14 @@ build).
   Applied, the line says `already points to` instead of `now points to`.
 - It then looks at the State root lock without taking it. With no Katabatic
   running it exits 0 with
-  `Applied <build> at <root>; nothing is running: the next start runs it` and
+  `Applied <build>; Katabatic is not running with the State root <root>: the next start runs it` and
   does not wait. Otherwise it prints one of two lines, which say only what is
   true now, and waits as below:
-  - `Applied <build> at <root>; Katabatic is running as process <pid>`
-  - `Applied <build> at <root>; Katabatic is running in a process outside this PID namespace`
+  - `Applied <build>; Katabatic is running as process <pid> with the State root <root>`
+  - `Applied <build>; Katabatic is running in a process outside this PID namespace with the State root <root>`
 
   If the lock cannot be asked about, it exits 1 with
-  `katabatic: cannot tell whether a Katabatic is running at <root>: <why>`,
+  `katabatic: cannot tell whether Katabatic is running with the State root <root>: <why>`,
   with the link already moved.
 
 ##### The wait
@@ -4387,7 +4387,7 @@ Project's place on the Ledger and on its card on the Projects page:
   dialog and returns focus to the glyph; focus stays inside while it is open,
   and the refresh leaves an open dialog open. While Katabatic is not running
   (the test `status` uses, read on each render) the button is disabled and
-  `Katabatic is not running` shows as a line under the card.
+  `Katabatic is not running with the State root <root>` shows as a line under the card.
 - A Project's place offers each action as a small glyph button, drawn in the
   text colour: `↻` (a circular arrow) for a check for work now, always, and
   `⏭` (skip forward) for a try again now, only while the Project is Backing
@@ -4406,7 +4406,7 @@ Project's place on the Ledger and on its card on the Projects page:
   Projects page and not the Ledger.
 - `↻` and `⏭` are Requests, written as the abort's is. While Katabatic is not
   running they are disabled in the same way, with a dashed border, and say
-  `Katabatic is not running`. `⏸` and `▶` are not Requests: they write and
+  `Katabatic is not running with the State root <root>`. `⏸` and `▶` are not Requests: they write and
   remove the pause file as `katabatic pause` and `resume` do (see The pause and
   resume commands), with origin `{"via": "dashboard"}`, from the Applied
   build's description. They work whether or not Katabatic runs, so they are

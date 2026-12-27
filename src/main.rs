@@ -453,31 +453,20 @@ fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
     }
 
     // Only asked, never locked: a running Katabatic keeps its lock and is told nothing.
-    let running = lock::holder(&root).map_err(|e| {
-        format!(
-            "cannot tell whether a Katabatic is running at {}: {e}",
-            root.display()
-        )
-    })?;
+    let running = lock::running(&root);
+    let message = running.message(&root);
     match running {
-        None => {
+        lock::Running::CannotTell(_) => return Err(message),
+        lock::Running::Not => {
             println!(
-                "Applied {} at {}; nothing is running: the next start runs it",
-                build.display(),
-                root.display()
+                "Applied {}; {message}: the next start runs it",
+                build.display()
             );
             return Ok(());
         }
-        Some(0) => println!(
-            "Applied {} at {}; Katabatic is running in a process outside this PID namespace",
-            build.display(),
-            root.display()
-        ),
-        Some(pid) => println!(
-            "Applied {} at {}; Katabatic is running as process {pid}",
-            build.display(),
-            root.display()
-        ),
+        lock::Running::Process(_) | lock::Running::OutsideNamespace => {
+            println!("Applied {}; {message}", build.display());
+        }
     }
     wait_for_replacement(&root, &build, moved_since, wait)
 }
@@ -676,7 +665,15 @@ fn compare(old: Option<&Path>, new: &Path, json: bool) -> ExitCode {
 /// Reports the status file; never takes the State root lock, only looks at who holds it.
 fn status(state_root: &Path, json: bool) -> ExitCode {
     let report = status_command::read(state_root).and_then(|document| {
-        let holder = lock::holder(state_root).map_err(status_command::Error::Probe)?;
+        let running = lock::running(state_root);
+        let holder = match running {
+            lock::Running::Not => None,
+            lock::Running::OutsideNamespace => Some(0),
+            lock::Running::Process(pid) => Some(pid),
+            lock::Running::CannotTell(_) => {
+                return Err(status_command::Error::Probe(running.message(state_root)));
+            }
+        };
         let now = SystemTime::now();
         if json {
             status_command::machine(&document, now, holder.is_some())
@@ -735,13 +732,9 @@ fn run_request(
     state_root: &Path,
     accepted: impl FnOnce(&str) -> String,
 ) -> Result<(), String> {
-    let holder = lock::holder(state_root)
-        .map_err(|e| format!("cannot tell whether Katabatic is running: {e}"))?;
-    if holder.is_none() {
-        return Err(format!(
-            "Katabatic is not running with the State root {}",
-            state_root.display()
-        ));
+    let running = lock::running(state_root);
+    if matches!(running, lock::Running::Not | lock::Running::CannotTell(_)) {
+        return Err(running.message(state_root));
     }
     let target = target.to_str().ok_or_else(|| match kind {
         requests::Kind::CheckNow | requests::Kind::TryAgain => {

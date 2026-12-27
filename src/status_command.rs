@@ -20,8 +20,8 @@ pub enum Error {
     /// There is no status file at this path.
     Missing(String),
     Read(String, io::Error),
-    /// The State root lock could not be probed.
-    Probe(io::Error),
+    /// The State root lock could not be probed: the running check's own message.
+    Probe(String),
     /// The file is not a status document this command understands.
     Malformed(String),
 }
@@ -31,7 +31,7 @@ impl fmt::Display for Error {
         match self {
             Error::Missing(path) => write!(f, "no status file at {path}"),
             Error::Read(path, e) => write!(f, "cannot read the status file {path}: {e}"),
-            Error::Probe(e) => write!(f, "cannot tell whether a Katabatic is running: {e}"),
+            Error::Probe(message) => write!(f, "{message}"),
             Error::Malformed(why) => write!(f, "{why}"),
         }
     }
