@@ -391,3 +391,77 @@ fn a_reason_this_build_does_not_know_keeps_its_text() {
     );
     assert_eq!(Reason::of(None), Reason::Unknown(None));
 }
+
+#[test]
+fn an_accepted_answer_whose_kind_this_build_does_not_know_is_still_accepted() {
+    let (root, model) = model_with("answer-future-kind", &[accepted("other", "demo")]);
+    drop(model);
+    // A build from the future wrote a kind this one has no word for; only a raw row can carry it.
+    Connection::open(root.join(FILE_NAME))
+        .unwrap()
+        .execute(
+            "INSERT INTO events (id, at, kind, event) VALUES ('future', '2030-01-01T00:00:00Z',
+             'request-accepted',
+             '{\"event\":\"request-accepted\",\"request\":\"r9\",\"kind\":\"pause-all\",\"target\":\"demo\"}')",
+            [],
+        )
+        .unwrap();
+    let model = read_model::open(&root).unwrap();
+
+    match model.request_answer("r9").unwrap() {
+        RequestAnswer::Answered {
+            kind,
+            target,
+            outcome,
+            ..
+        } => {
+            assert_eq!(kind, None);
+            assert_eq!(target.as_deref(), Some("demo"));
+            assert_eq!(outcome, Outcome::Accepted);
+        }
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_check_now_and_a_try_again_belong_to_their_target_project_and_an_abort_to_none() {
+    assert_eq!(
+        read_model::request_project(Kind::CheckNow, "demo"),
+        Some("demo")
+    );
+    assert_eq!(
+        read_model::request_project(Kind::TryAgain, "demo"),
+        Some("demo")
+    );
+    assert_eq!(read_model::request_project(Kind::Abort, "child-1"), None);
+
+    let request = |id: &str, kind| Event::RequestAccepted {
+        request: id.into(),
+        kind,
+        target: if kind == Kind::Abort {
+            "child-1"
+        } else {
+            "demo"
+        }
+        .into(),
+        origin: Origin::Dashboard,
+    };
+    let (root, model) = model_with(
+        "answer-project",
+        &[
+            request("check", Kind::CheckNow),
+            request("again", Kind::TryAgain),
+            request("abort", Kind::Abort),
+        ],
+    );
+    let project = |id| match model.request_answer(id).unwrap() {
+        answer @ RequestAnswer::Answered { .. } => answer.project().map(str::to_string),
+        other => panic!("expected an answer, got {other:?}"),
+    };
+
+    assert_eq!(project("check").as_deref(), Some("demo"));
+    assert_eq!(project("again").as_deref(), Some("demo"));
+    assert_eq!(project("abort"), None);
+    let _ = fs::remove_dir_all(&root);
+}

@@ -15,8 +15,7 @@ use crate::history::{self, day_number, heading};
 use crate::ledger::{self, palette_slot};
 use crate::pages::{compact_duration, escape, external_link};
 use crate::query::{Offset, Query, local};
-use crate::read_model::Reason;
-use crate::read_model::{Explanation, ReadModel, Unavailable};
+use crate::read_model::{Explanation, ReadModel, Reason, Unavailable, names_project};
 pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, unix_seconds};
 
 /// One feed row: the stored `line` with its `id`, filed under its UTC `day`.
@@ -118,12 +117,13 @@ impl<'a> Filter<'a> {
         let Some(fields) = event else {
             return self.project.is_none() && self.kind.is_none();
         };
-        // A Request aimed at a Project names it as its target, not as its project; an abort's
-        // target is a Child.
+        // A Request aimed at a Project names it as its target, not as its project.
         let aimed = matches!(
             text(fields, "event"),
             Some("request-accepted" | "request-refused")
-        ) && matches!(text(fields, "kind"), Some("check-now" | "try-again"));
+        ) && text(fields, "kind")
+            .and_then(|word| serde_json::from_value(serde_json::Value::from(word)).ok())
+            .is_some_and(names_project);
         let project = fields
             .get("project")
             .or_else(|| fields.get("target").filter(|_| aimed))

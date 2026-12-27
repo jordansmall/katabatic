@@ -62,6 +62,51 @@ pub enum RequestAnswer {
     },
 }
 
+/// Every Request kind: what `project_kinds_sql` chooses the Project-naming ones from.
+const KINDS: [Kind; 3] = [Kind::CheckNow, Kind::TryAgain, Kind::Abort];
+
+/// Whether a Request of `kind` names a Project as its target: a check-now or try-again does, and
+/// an abort's target is a Child. The one place this rule is written; the `match` is exhaustive so
+/// a new kind must decide.
+pub fn names_project(kind: Kind) -> bool {
+    match kind {
+        Kind::CheckNow | Kind::TryAgain => true,
+        Kind::Abort => false,
+    }
+}
+
+/// The Project a Request of `kind` aimed at `target` belongs to, if any.
+pub fn request_project(kind: Kind, target: &str) -> Option<&str> {
+    names_project(kind).then_some(target)
+}
+
+/// The words of the kinds that belong to a Project, as an SQL list, so a query keeps the rows the
+/// rule keeps.
+fn project_kinds_sql() -> String {
+    KINDS
+        .into_iter()
+        .filter(|kind| names_project(*kind))
+        .filter_map(|kind| serde_json::to_value(kind).ok())
+        .filter_map(|word| word.as_str().map(|word| format!("'{word}'")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl RequestAnswer {
+    /// The Project the answered Request belongs to; none when pending, when the answer names no
+    /// kind or target, or for a kind that names no Project.
+    pub fn project(&self) -> Option<&str> {
+        match self {
+            RequestAnswer::Answered {
+                kind: Some(kind),
+                target: Some(target),
+                ..
+            } => request_project(*kind, target),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Accepted,
@@ -88,25 +133,23 @@ impl Reason {
 }
 
 /// The answer an event line carries. A line that is not an object is read as a refusal without a
-/// reason, so an answer is never lost to a line this build cannot read.
+/// reason, so an answer is never lost to a line this build cannot read. A field it cannot read,
+/// such as a `kind` it has no word for, is lost alone.
 fn answered(at: String, line: &str) -> RequestAnswer {
-    #[derive(Default, serde::Deserialize)]
-    struct Line {
-        event: Option<String>,
-        kind: Option<Kind>,
-        target: Option<String>,
-        reason: Option<String>,
-    }
-    let line: Line = serde_json::from_str(line).unwrap_or_default();
-    let outcome = if line.event.as_deref() == Some("request-accepted") {
+    let fields: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(line).unwrap_or_default();
+    let text = |name: &str| fields.get(name).and_then(|value| value.as_str());
+    let outcome = if text("event") == Some("request-accepted") {
         Outcome::Accepted
     } else {
-        Outcome::Refused(Reason::of(line.reason.as_deref()))
+        Outcome::Refused(Reason::of(text("reason")))
     };
     RequestAnswer::Answered {
         at,
-        kind: line.kind,
-        target: line.target,
+        kind: fields
+            .get("kind")
+            .and_then(|kind| serde_json::from_value(kind.clone()).ok()),
+        target: text("target").map(str::to_string),
         outcome,
     }
 }
@@ -783,8 +826,7 @@ impl ReadModel {
     /// most `size` of them (the caller passes the depth cap for a `through` page), so a Project
     /// with many Requests does not read them all.
     ///
-    /// A Request names its Project as `target`, not `project`. Only check-now and try-again
-    /// target a Project: an abort's target is a Child.
+    /// A Request names its Project by the rule of `request_project`.
     ///
     /// At a page break, an event at exactly the finish of the page's oldest Child shows here
     /// (`at >= from`), while other Children that finished at that moment may follow on the next
@@ -804,7 +846,7 @@ impl ReadModel {
         let size = i64::try_from(size).unwrap_or(i64::MAX);
         let mut statement = self
             .db
-            .prepare(
+            .prepare(&format!(
                 "SELECT at, event FROM (
                      SELECT at, event, id FROM events_v1
                      WHERE kind IN ('paused', 'resumed', 'pause-expired') AND project = ?1
@@ -812,11 +854,12 @@ impl ReadModel {
                      SELECT at, event, id FROM events_v1
                      WHERE kind IN ('request-accepted', 'request-refused')
                        AND json_extract(event, '$.target') = ?1
-                       AND json_extract(event, '$.kind') IN ('check-now', 'try-again')
+                       AND json_extract(event, '$.kind') IN ({})
                  )
                  WHERE (?2 IS NULL OR at >= ?2) AND (?3 IS NULL OR at < ?3)
                  ORDER BY at DESC, id DESC LIMIT ?4",
-            )
+                project_kinds_sql()
+            ))
             .map_err(unreadable)?;
         history.events = statement
             .query_map(rusqlite::params![project, from, until, size], |row| {
