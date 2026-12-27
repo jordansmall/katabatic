@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use katabatic::{
     child_record, comparison, description, disk, events, gc_root, identity::Generator, launch,
-    lock, pauses, program, requests, state_root, status, status_command,
+    lock, pauses, program, read_model, requests, state_root, status, status_command,
 };
 
 const USAGE: &str = "usage: katabatic --description <path>\n       \
@@ -781,17 +781,24 @@ fn run_request(
     let deadline = Instant::now() + max_age;
     let mut unreadable = None;
     loop {
-        match requests::answer(state_root, &request.id) {
-            Ok(Some(requests::Answer::Accepted)) => {
+        match read_model::open(state_root).and_then(|model| model.request_answer(&request.id)) {
+            Ok(read_model::RequestAnswer::Answered {
+                outcome: read_model::Outcome::Accepted,
+                ..
+            }) => {
                 println!("{}", accepted(target));
                 return Ok(());
             }
-            Ok(Some(requests::Answer::Refused(reason))) => {
+            Ok(read_model::RequestAnswer::Answered {
+                outcome: read_model::Outcome::Refused(read_model::Reason::Known(reason)),
+                ..
+            }) => {
                 return Err(format!("refused: {}", refusal_in_words(target, reason)));
             }
-            Ok(None) => {}
+            // A refusal whose reason this build cannot name is no answer it can word.
+            Ok(_) => {}
             // The database may not be there yet, or be busy: ask again until the bound.
-            Err(e) => unreadable = Some(e),
+            Err(e) => unreadable = Some(unavailable_in_words(state_root, e)),
         }
         if Instant::now() >= deadline {
             let why = unreadable
@@ -872,6 +879,19 @@ fn run_pause(
     let ends = events::rfc3339(made.ends).unwrap_or_default();
     println!("Paused: {project} until {ends}.");
     Ok(())
+}
+
+fn unavailable_in_words(state_root: &Path, why: read_model::Unavailable) -> String {
+    match why {
+        read_model::Unavailable::Missing => format!(
+            "unable to open database file: {}",
+            state_root
+                .join(katabatic::events_database::FILE_NAME)
+                .display()
+        ),
+        read_model::Unavailable::NoViews => "no such table: events_v1".to_string(),
+        read_model::Unavailable::Unopenable(e) | read_model::Unavailable::Unreadable(e) => e,
+    }
 }
 
 fn refusal_in_words(target: &str, reason: requests::Refusal) -> String {
