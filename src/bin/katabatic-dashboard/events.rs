@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::history::{self, day_number, heading};
 use crate::ledger::{self, palette_slot};
-use crate::pages::{compact_duration, escape};
+use crate::pages::{compact_duration, escape, external_link};
 use crate::query::{Offset, Query, local};
 use crate::read_model::{ReadModel, Unavailable};
 
@@ -205,7 +205,7 @@ pub struct History {
 /// file, and a `javascript:` URL must not become a link.
 pub fn pull_request_link(url: &str) -> String {
     if is_web_url(url) {
-        format!("<a href=\"{0}\">{0}</a>", escape(url))
+        external_link("", url, url)
     } else {
         escape(url)
     }
@@ -1568,7 +1568,7 @@ mod tests {
     fn a_pull_request_is_a_link_only_for_http_and_https() {
         assert_eq!(
             pull_request_link("https://example/pr/1?a=1&b=2"),
-            "<a href=\"https://example/pr/1?a=1&amp;b=2\">https://example/pr/1?a=1&amp;b=2</a>"
+            "<a href=\"https://example/pr/1?a=1&amp;b=2\" target=\"_blank\" rel=\"noopener noreferrer\">https://example/pr/1?a=1&amp;b=2<span class=\"visually-hidden\"> (opens in a new tab)</span></a>"
         );
         assert!(pull_request_link("http://example/pr/1").starts_with("<a href="));
         assert_eq!(

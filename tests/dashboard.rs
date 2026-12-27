@@ -3055,7 +3055,7 @@ fn a_childs_drill_in_shows_its_outcome_issue_pull_request_and_logs() {
     assert!(body.contains("budget-exhausted"), "{body}");
     assert!(body.contains("152"), "{body}");
     assert!(
-        body.contains("<a href=\"https://github.com/example/demo/pull/153\">"),
+        body.contains("<a href=\"https://github.com/example/demo/pull/153\" target=\"_blank\" rel=\"noopener noreferrer\">"),
         "{body}"
     );
     assert!(body.contains(">Child log</a>"), "{body}");
@@ -10037,8 +10037,11 @@ fn a_pull_request_in_a_sentence_is_linked_only_for_http_and_https() {
     let sentence_of = |child: u32| {
         let row = event_row_with(&page, &format!("datetime=\"2026-01-02T03:0{child}:00Z\""));
         let start = row.find("<span data-sentence").unwrap();
-        row[start..].split("</span>").next().unwrap().to_string()
+        // The link's hidden span would end the sentence early at the first `</span>`.
+        let rest = row[start..].replacen(HIDDEN_NEW_TAB, "[new tab]", 1);
+        rest.split("</span>").next().unwrap().to_string()
     };
+    const HIDDEN_NEW_TAB: &str = "<span class=\"visually-hidden\"> (opens in a new tab)</span>";
     for (child, url) in [
         (1, "https://example.test/pull/1"),
         (2, "http://example.test/pull/2"),
@@ -10046,7 +10049,9 @@ fn a_pull_request_in_a_sentence_is_linked_only_for_http_and_https() {
     ] {
         let sentence = sentence_of(child);
         assert!(
-            sentence.contains(&format!("<a href=\"{url}\">{url}</a>")),
+            sentence.contains(&format!(
+                "<a href=\"{url}\" target=\"_blank\" rel=\"noopener noreferrer\">{url}[new tab]</a>"
+            )),
             "{sentence}"
         );
     }

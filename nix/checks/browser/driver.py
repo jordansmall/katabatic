@@ -420,7 +420,8 @@ TEXT_SPACING = """* { line-height: 1.5 !important; letter-spacing: 0.12em !impor
 
 # A cell cuts text off when it clips (overflow other than visible) content wider or taller than its
 # box; scrollWidth and scrollHeight count the clipped part. An ellipsis only appears on such a cell.
-CLIPPED_CELLS = """section => [...section.querySelectorAll('li > div *')].filter(cell => {
+# The visually-hidden wording clips on purpose, so it is not a cell.
+CLIPPED_CELLS = """section => [...section.querySelectorAll('li > div *:not(.visually-hidden)')].filter(cell => {
   const style = getComputedStyle(cell);
   const clips = [style.overflowX, style.overflowY].some(value => value !== 'visible');
   return clips && (cell.scrollWidth > cell.clientWidth || cell.scrollHeight > cell.clientHeight);
