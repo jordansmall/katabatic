@@ -804,6 +804,16 @@ let
       gitConfig = "${gitConfig}";
       inherit nixProgram;
       programLocations = locationsOf [ config.nixProgram ] [ nixProgram ];
+      # A package contributes its whole bin/, not one program: a vault tool
+      # runs its own helpers (rbw's rbw-agent) by bare name. A location is one
+      # program, as everywhere else.
+      secretCommandPrograms = map (
+        entry:
+        if builtins.isString entry then
+          "${programDir (baseNameOf entry) entry}/bin"
+        else
+          "${lib.getBin entry}/bin"
+      ) config.secretCommandPrograms;
       inherit (config)
         runtime
         extraVars
