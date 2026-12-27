@@ -6,10 +6,12 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::events::{parse_rfc3339, rfc3339};
+use crate::events::{Event, SCHEMA, parse_rfc3339, rfc3339};
 use crate::events_database::FILE_NAME;
 use crate::requests::{Kind, Refusal};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde::Deserialize as _;
+use serde_json::Value;
 
 /// The most Children History reads in one render, whatever `through` names: `size` caps a page,
 /// not the depth a reader has scrolled to.
@@ -192,10 +194,54 @@ pub struct Child {
     pub phase: Option<String>,
 }
 
-/// An event of a Project's own, as the read model reads it: its time and its line.
+/// One Events line as the read model read it, once.
+pub enum Reading {
+    /// This build's own event. `fields` are every field the line carries, as written, including
+    /// ones this build does not name.
+    Known {
+        event: Box<Event>,
+        fields: serde_json::Map<String, Value>,
+    },
+    /// This build's schema marker, but a kind this build does not know, or fields or an `at` that
+    /// do not read; the line as written.
+    Unknown {
+        fields: serde_json::Map<String, Value>,
+        line: String,
+    },
+    /// A schema marker other than this build's, or JSON that is not an object.
+    NotBuiltFor { line: String },
+    /// Not JSON; a write may have been cut short.
+    NotJson { line: String },
+}
+
+impl Reading {
+    /// Reads `line`, parsing it once.
+    fn of(line: String) -> Reading {
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            return Reading::NotJson { line };
+        };
+        let Value::Object(fields) = value else {
+            return Reading::NotBuiltFor { line };
+        };
+        if fields.get("schema").and_then(Value::as_u64) != Some(SCHEMA) {
+            return Reading::NotBuiltFor { line };
+        }
+        // The line's own `id` and `at` are not read here: the database row gives the id, and a
+        // row shows `at` as written, so a line is Known by its event alone.
+        match Event::deserialize(&fields) {
+            Ok(event) => Reading::Known {
+                event: Box::new(event),
+                fields,
+            },
+            Err(_) => Reading::Unknown { fields, line },
+        }
+    }
+}
+
+/// An event of a Project's own, as the read model reads it: its time and its reading.
 pub struct ProjectEvent {
     pub at: String,
-    pub line: String,
+    pub reading: Reading,
 }
 
 /// The Children that have ended, newest first, with the Projects of every ended Child; the read
@@ -588,12 +634,12 @@ fn unreadable(error: rusqlite::Error) -> Unavailable {
 }
 
 impl ReadModel {
-    /// The rows older than `before` (all of them, for none) as id, day and line, newest first, read
+    /// The rows older than `before` (all of them, for none) as id, day and reading, newest first, read
     /// lazily: each goes to `take`, and the scan stops once it returns true.
     pub fn recent(
         &self,
         before: Option<&str>,
-        mut take: impl FnMut(String, String, String) -> bool,
+        mut take: impl FnMut(String, String, Reading) -> bool,
     ) -> Result<(), Unavailable> {
         let unreadable = |e: rusqlite::Error| Unavailable::Unreadable(e.to_string());
         // A separate statement, not `?1 IS NULL OR id < ?1`: that form does not seek the key.
@@ -612,8 +658,8 @@ impl ReadModel {
         while let Some(row) = rows.next().map_err(unreadable)? {
             let id = row.get(0).map_err(unreadable)?;
             let day = row.get(1).map_err(unreadable)?;
-            let line = row.get(2).map_err(unreadable)?;
-            if take(id, day, line) {
+            let line: String = row.get(2).map_err(unreadable)?;
+            if take(id, day, Reading::of(line)) {
                 break;
             }
         }
@@ -869,7 +915,7 @@ impl ReadModel {
             .query_map(rusqlite::params![project, from, until, size], |row| {
                 Ok(ProjectEvent {
                     at: row.get(0)?,
-                    line: row.get(1)?,
+                    reading: Reading::of(row.get(1)?),
                 })
             })
             .map_err(unreadable)?
@@ -1070,6 +1116,93 @@ mod tests {
         let model = open(&root).ok().unwrap();
         let _ = std::fs::remove_dir_all(&root);
         model
+    }
+
+    /// A model over a database the real Writer filled with `events`, in order.
+    fn model_written(label: &str, events: &[(&str, crate::events::Event)]) -> ReadModel {
+        let root = std::env::temp_dir().join(format!(
+            "katabatic-read-model-written-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut writer = crate::events::Writer::new(&root, Vec::new()).unwrap();
+        for (at, event) in events {
+            writer.write(parse_rfc3339(at).unwrap(), event).unwrap();
+        }
+        drop(writer);
+        let model = open(&root).ok().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        model
+    }
+
+    /// Every row `recent` hands over, newest first.
+    fn recent_all(model: &ReadModel) -> Vec<(String, Reading)> {
+        let mut rows = Vec::new();
+        model
+            .recent(None, |id, _day, reading| {
+                rows.push((id, reading));
+                false
+            })
+            .unwrap();
+        rows
+    }
+
+    #[test]
+    fn recent_reads_what_the_writer_wrote_as_the_same_events() {
+        use crate::events::Event;
+        let paused = Event::Paused {
+            project: "alpha".into(),
+            made: None,
+            origin: None,
+            ends: "2026-01-01T12:00:00Z".into(),
+        };
+        let resumed = Event::Resumed {
+            project: "alpha".into(),
+        };
+        let model = model_written(
+            "known",
+            &[
+                ("2026-01-01T10:00:00Z", paused.clone()),
+                ("2026-01-01T11:00:00Z", resumed.clone()),
+            ],
+        );
+        let events: Vec<Event> = recent_all(&model)
+            .into_iter()
+            .map(|(_, reading)| match reading {
+                Reading::Known { event, .. } => *event,
+                _ => panic!("a line the Writer made did not read as known"),
+            })
+            .collect();
+        assert_eq!(events, [resumed, paused]);
+    }
+
+    #[test]
+    fn recent_keeps_the_line_of_a_kind_this_build_does_not_know() {
+        let line = r#"{"schema":1,"id":"x","at":"2026-01-01T10:00:00Z","event":"from-the-future","extra":1}"#;
+        let model = model_of("unknown-kind", &[line.to_string()]);
+        let rows = recent_all(&model);
+        let [(_, Reading::Unknown { fields, line: kept })] = &rows[..] else {
+            panic!("expected one unknown row");
+        };
+        assert_eq!(kept, line);
+        assert_eq!(fields["extra"], 1);
+    }
+
+    #[test]
+    fn a_known_kind_reads_as_known_whatever_its_own_id_and_at() {
+        let line = r#"{"schema":1,"at":"not a time","event":"resumed","project":"demo"}"#;
+        let model = model_of("known-without-id", &[line.to_string()]);
+        let rows = recent_all(&model);
+        let [(_, Reading::Known { event, .. })] = &rows[..] else {
+            panic!("expected one known row");
+        };
+        assert_eq!(
+            **event,
+            Event::Resumed {
+                project: "demo".into()
+            }
+        );
     }
 
     fn started(at: &str, project: &str, n: u64) -> String {

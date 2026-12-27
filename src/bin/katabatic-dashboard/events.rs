@@ -16,13 +16,13 @@ use crate::ledger::{self, palette_slot};
 use crate::pages::{compact_duration, escape, external_link};
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, ReadModel, Reason, Unavailable, names_project};
-pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, unix_seconds};
+pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, Reading, unix_seconds};
 
-/// One feed row: the stored `line` with its `id`, filed under its UTC `day`.
+/// One feed row: the stored line as read, with its `id`, filed under its UTC `day`.
 pub(crate) struct Entry {
     id: String,
     day: String,
-    line: String,
+    reading: Reading,
 }
 
 pub(crate) struct Recent {
@@ -56,22 +56,21 @@ impl Recent {
         filter: Filter<'_>,
         id: String,
         day: String,
-        line: String,
+        reading: Reading,
     ) -> bool {
         self.read_any = true;
-        let kept = match read_line(&line) {
-            Reading::Event(fields) => {
+        let kept = match shown_fields(&reading) {
+            Some(fields) => {
                 if let Some(name) = fields.get("project").filter(|v| !v.is_null()) {
                     self.projects.insert(plain(name));
                 }
-                self.kinds
-                    .extend(text(&fields, "event").map(str::to_string));
-                filter.keeps(Some(&fields))
+                self.kinds.extend(text(fields, "event").map(str::to_string));
+                filter.keeps(Some(fields))
             }
-            Reading::Raw(_) => filter.keeps(None),
+            None => filter.keeps(None),
         };
         if kept {
-            self.entries.push(Entry { id, day, line });
+            self.entries.push(Entry { id, day, reading });
         }
         self.entries.len() >= self.limit
     }
@@ -87,7 +86,9 @@ fn recent(
     size: usize,
 ) -> Result<Recent, Unavailable> {
     let mut recent = Recent::new(size + 1);
-    model.recent(before, |id, day, line| recent.take(filter, id, day, line))?;
+    model.recent(before, |id, day, reading| {
+        recent.take(filter, id, day, reading)
+    })?;
     Ok(recent)
 }
 
@@ -290,9 +291,6 @@ fn plain(value: &Value) -> String {
         other => other.to_string(),
     }
 }
-
-/// The marker this Dashboard was built for, carried on every line.
-const SCHEMA: u64 = 1;
 
 /// A line that is not interpreted, shown as written with why.
 fn raw_row(line: &str, why: &str) -> String {
@@ -704,9 +702,7 @@ fn known_sentence(kind: &str, fields: &Fields, child_href: Option<&str>) -> Opti
 /// A Project's own event as a row of its History: the time, the Project and the sentence the
 /// Events page gives it. `None` for a line that is not an interpreted event.
 pub(crate) fn project_event_row(event: &ProjectEvent, offset: Option<Offset>) -> Option<String> {
-    let Reading::Event(fields) = read_line(&event.line) else {
-        return None;
-    };
+    let fields = shown_fields(&event.reading)?;
     let at = escape(&event.at);
     let time = if parse_rfc3339(&event.at).is_some() {
         let shown = local(&event.at, offset)[11..16].to_string();
@@ -716,13 +712,13 @@ pub(crate) fn project_event_row(event: &ProjectEvent, offset: Option<Offset>) ->
     };
     let name = fields.get("project").filter(|v| !v.is_null()).map(plain);
     // A Request names its Project as its target.
-    let name = name.or_else(|| text(&fields, "target").map(str::to_string))?;
+    let name = name.or_else(|| text(fields, "target").map(str::to_string))?;
     let slot = ledger::palette_slot(&name);
     Some(format!(
         "<li data-event data-colour=\"{slot}\"><div>{time} \
          <span><span data-colour=\"{slot}\"></span>{}</span> <span data-sentence>{}</span></div></li>\n",
         escape(&name),
-        sentence(&fields, None)
+        sentence(fields, None)
     ))
 }
 
@@ -798,26 +794,23 @@ fn event_row(fields: &Fields, offset: Option<Offset>, query: &Query) -> String {
     )
 }
 
-/// An Events line as the page reads it: an event to show, or why it is shown raw.
-enum Reading {
-    Event(Fields),
-    Raw(&'static str),
+/// The fields of a line this Dashboard shows as an event, or else its text and why it is shown raw.
+fn shown(reading: &Reading) -> Result<&Fields, (&str, &'static str)> {
+    match reading {
+        Reading::Known { fields, .. } | Reading::Unknown { fields, .. } => Ok(fields),
+        Reading::NotBuiltFor { line } => Err((
+            line,
+            "Shown raw, not interpreted: it carries a marker this Dashboard was not built for.",
+        )),
+        Reading::NotJson { line } => Err((
+            line,
+            "Shown raw, not interpreted: it is not valid JSON (a write may have been cut short).",
+        )),
+    }
 }
 
-fn read_line(line: &str) -> Reading {
-    match serde_json::from_str::<Value>(line) {
-        Ok(Value::Object(fields))
-            if fields.get("schema").and_then(Value::as_u64) == Some(SCHEMA) =>
-        {
-            Reading::Event(fields)
-        }
-        Ok(_) => Reading::Raw(
-            "Shown raw, not interpreted: it carries a marker this Dashboard was not built for.",
-        ),
-        Err(_) => Reading::Raw(
-            "Shown raw, not interpreted: it is not valid JSON (a write may have been cut short).",
-        ),
-    }
+pub(crate) fn shown_fields(reading: &Reading) -> Option<&Fields> {
+    shown(reading).ok()
 }
 
 /// Which heading the rows being written sit under.
@@ -844,20 +837,20 @@ enum Row {
     Raw(String),
 }
 
-fn line_html(line: &str, offset: Option<Offset>, query: &Query, today: u64) -> Row {
-    match read_line(line) {
-        Reading::Event(fields) => {
-            let at = text(&fields, "at");
+fn line_html(reading: &Reading, offset: Option<Offset>, query: &Query, today: u64) -> Row {
+    match shown(reading) {
+        Ok(fields) => {
+            let at = text(fields, "at");
             let day = at
                 .and_then(parse_rfc3339)
                 .map(|time| day_number(time, offset));
             Row::Event {
-                html: event_row(&fields, offset, query),
+                html: event_row(fields, offset, query),
                 day,
                 heading: heading(day, today, at.map(|at| local(at, offset)).as_deref()),
             }
         }
-        Reading::Raw(why) => Row::Raw(raw_row(line, why)),
+        Err((line, why)) => Row::Raw(raw_row(line, why)),
     }
 }
 
@@ -1008,7 +1001,7 @@ pub fn render(
     // neighbour's group, so placing it needs the rows after it: collect them all first.
     let rows: Vec<(String, Row)> = entries
         .into_iter()
-        .map(|Entry { day, line, .. }| (day, line_html(&line, offset, query, today)))
+        .map(|Entry { day, reading, .. }| (day, line_html(&reading, offset, query, today)))
         .collect();
     let mut placed: Vec<(Group, String)> = Vec::with_capacity(rows.len());
     for (at, (stored_date, row)) in rows.iter().enumerate() {
