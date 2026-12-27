@@ -765,12 +765,7 @@ impl ReadModel {
 
     /// The running Child of `project` that is `number`, in `slot`: the newest such row. The start
     /// is not matched, since the status file's can differ from the row's.
-    pub fn running(
-        &self,
-        project: &str,
-        number: u64,
-        slot: u64,
-    ) -> Result<Option<Child>, Unavailable> {
+    fn running(&self, project: &str, number: u64, slot: u64) -> Result<Option<Child>, Unavailable> {
         let (Ok(number), Ok(slot)) = (i64::try_from(number), i64::try_from(slot)) else {
             return Ok(None);
         };
@@ -789,7 +784,7 @@ impl ReadModel {
     /// The newest Child of `project` that is `number` and reads as running but is none of `taken`
     /// (the identities of the live ones): what a status leftover is. Not matched by Slot, which a
     /// restart may have moved it from. Rows are read only as far as the first one not taken.
-    pub fn leftover(
+    fn leftover(
         &self,
         project: &str,
         number: u64,

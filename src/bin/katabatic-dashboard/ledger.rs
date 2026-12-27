@@ -8,7 +8,7 @@ use crate::events;
 use crate::logs;
 use crate::pages::{compact_duration, escape, external_link, time_text};
 use crate::query::{Offset, Query, local};
-use crate::read_model::{Explanation, ReadModel, Unavailable};
+use crate::read_model::{Explanation, Holder, ReadModel, Unavailable};
 use crate::readable;
 use crate::status::{Child, Project, Slot, Status, Tracker};
 use katabatic::events::parse_rfc3339;
@@ -111,55 +111,52 @@ fn running(
     )
 }
 
-/// The read model's Child of each busy Slot, by Slot: for a live status Child, the running row
-/// of its project, number and Slot (the status file carries no identity); for a leftover, the
-/// newest running one of its project and number that no live Child is. Looked up per busy Slot,
-/// so the work follows the Pool and not the history. Also why the read model could not be asked,
-/// when so: the cards then hold only what the status file gives.
+/// The read model's Child of each busy Slot, by Slot: the status file says who holds each (a live
+/// Child, or for a busy Slot with none, its leftover) and the read model pairs them with rows.
+/// Also why the read model could not be asked, when so: the cards then hold only what the status
+/// file gives.
 fn children_by_slot(
     status: &Status,
     model: Result<&ReadModel, &Unavailable>,
 ) -> (Vec<(u64, events::Child)>, Option<String>) {
-    let mut unavailable = model.as_ref().err().map(|why| why.explanation());
-    let Ok(model) = model else {
-        return (Vec::new(), unavailable);
+    let model = match model {
+        Ok(model) => model,
+        Err(why) => return (Vec::new(), Some(why.explanation())),
     };
-    let mut ask = |lookup: Result<Option<events::Child>, Unavailable>| {
-        lookup.unwrap_or_else(|why| {
-            unavailable.get_or_insert_with(|| why.explanation());
-            None
-        })
-    };
-    let mut by_slot = Vec::new();
+    let mut holders = Vec::new();
     for child in &status.children {
         if let (Some(project), Some(number), Some(slot)) =
             (child.project.as_deref(), child.child, child.slot)
-            && let Some(found) = ask(model.running(project, number, slot))
         {
-            by_slot.push((slot, found));
+            holders.push(Holder {
+                slot,
+                project,
+                child: number,
+                leftover: false,
+            });
         }
     }
-    let taken: Vec<String> = by_slot
-        .iter()
-        .filter_map(|(_, child)| child.id.clone())
-        .collect();
-    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-    let mut leftovers = Vec::new();
     for slot in status.pool.slots.iter().filter(|s| s.state == "busy") {
+        // A live Child holds the Slot even when no row matched it, so its leftover stays out.
         if live_child(status, slot).is_some() {
             continue;
         }
-        let Some(leftover) = status.leftovers.iter().find(|l| l.slot == slot.slot) else {
-            continue;
-        };
-        if let (Some(project), Some(number)) = (leftover.project.as_deref(), leftover.child)
-            && let Some(found) = ask(model.leftover(project, number, &taken))
+        if let Some(leftover) = status.leftovers.iter().find(|l| l.slot == slot.slot)
+            && let (Some(project), Some(number)) = (leftover.project.as_deref(), leftover.child)
         {
-            leftovers.push((slot.slot, found));
+            holders.push(Holder {
+                slot: slot.slot,
+                project,
+                child: number,
+                leftover: true,
+            });
         }
     }
-    by_slot.extend(leftovers);
-    (by_slot, unavailable)
+    let found = model.children_of_slots(&holders);
+    (
+        found.children,
+        found.unavailable.map(|why| why.explanation()),
+    )
 }
 
 /// The Child a busy Slot holds, if the read model has it.
