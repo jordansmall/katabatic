@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use katabatic::launch::{Host, Project, state_dir};
+use katabatic::launch::{Host, Project};
 use katabatic::runtime_check::{self, RuntimeChecked};
+use katabatic::state_root::project_dir;
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -124,7 +125,7 @@ fn the_launcher_is_asked_for_the_runtime_only_doctor_in_the_state_dir_with_no_cr
     );
     assert_eq!(
         record["cwd"].as_str().unwrap(),
-        state_dir(&fx.host, "demo").to_str().unwrap()
+        project_dir(&fx.host.state_root, "demo").to_str().unwrap()
     );
     let path: Vec<&str> = record["env"]["PATH"].as_str().unwrap().split(':').collect();
     let root = fx.root.to_str().unwrap();
@@ -205,7 +206,7 @@ fn a_passing_document_is_reported_passed_naming_the_kept_file_despite_stderr_tex
     assert_eq!(checked.result, runtime_check::Outcome::Passed);
     assert_eq!(
         checked.output.parent().unwrap(),
-        state_dir(&fx.host, "demo")
+        project_dir(&fx.host.state_root, "demo")
     );
     assert!(
         checked
@@ -261,7 +262,7 @@ fn each_failing_document_of_spindrifts_fixture_is_reported_failed_with_its_fail_
         assert_eq!(checked.result, runtime_check::Outcome::Failed { rows });
         assert_eq!(
             checked.output.parent().unwrap(),
-            state_dir(&fx.host, "demo")
+            project_dir(&fx.host.state_root, "demo")
         );
         assert!(checked.output.is_file());
     }
@@ -298,7 +299,7 @@ fn a_check_that_hangs_is_ended_at_the_time_limit_and_reported_timed_out_naming_t
     );
     assert_eq!(
         checked.output.parent().unwrap(),
-        state_dir(&fx.host, "demo")
+        project_dir(&fx.host.state_root, "demo")
     );
     assert!(
         checked
@@ -350,7 +351,7 @@ fn a_check_that_exits_with_only_text_is_reported_no_result_naming_the_kept_file(
     assert_eq!(checked.result, runtime_check::Outcome::NoResult);
     assert_eq!(
         checked.output.parent().unwrap(),
-        state_dir(&fx.host, "demo")
+        project_dir(&fx.host.state_root, "demo")
     );
     let text = fs::read_to_string(&checked.output).unwrap();
     assert!(

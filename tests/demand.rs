@@ -7,8 +7,9 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::demand::{BlockerState, Cause, Held, LauncherError, Probe, Prober, Reading};
-use katabatic::launch::{Host, Project, Report, Run, read_credentials, start, state_dir};
+use katabatic::launch::{Host, Project, Report, Run, read_credentials, start};
 use katabatic::schedule::{InProgress, Kind, StateDirectory};
+use katabatic::state_root::project_dir;
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -194,7 +195,7 @@ fn a_probe_that_fails_to_start_still_reports_the_state_directory_it_created() {
     };
     assert_eq!(project, "demo");
     assert!(matches!(directory, StateDirectory::Created { .. }));
-    assert!(state_dir(&fx.host, "demo").is_dir());
+    assert!(project_dir(&fx.host.state_root, "demo").is_dir());
 }
 
 fn ids(ids: &[&str]) -> Vec<String> {
@@ -366,7 +367,10 @@ fn a_failed_ask_is_could_not_ask_and_keeps_the_output() {
             })
         }
     );
-    assert_eq!(output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert_eq!(
+        output.parent().unwrap(),
+        project_dir(&fx.host.state_root, "demo")
+    );
     assert!(
         output
             .file_name()
@@ -407,7 +411,7 @@ fn a_successful_probe_leaves_no_output_file_behind() {
         r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#,
     );
     assert_eq!(fx.probe(), counts(1, 0, 0));
-    let leftovers: Vec<_> = fs::read_dir(state_dir(&fx.host, "demo"))
+    let leftovers: Vec<_> = fs::read_dir(project_dir(&fx.host.state_root, "demo"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.starts_with("katabatic-demand"))
@@ -454,7 +458,7 @@ fn the_launcher_is_asked_to_demand_in_the_state_dir_with_a_childs_environment() 
     );
     assert_eq!(
         probed["cwd"].as_str().unwrap(),
-        state_dir(&fx.host, "demo").to_str().unwrap()
+        project_dir(&fx.host.state_root, "demo").to_str().unwrap()
     );
     assert_eq!(probed["env"], child["env"]);
 }
@@ -481,7 +485,10 @@ fn a_rate_limit_refusal_with_a_reset_carries_the_reset_and_keeps_the_output() {
         reset,
         Some(UNIX_EPOCH + Duration::from_secs(RESET_EPOCH_SECS))
     );
-    assert_eq!(output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert_eq!(
+        output.parent().unwrap(),
+        project_dir(&fx.host.state_root, "demo")
+    );
     assert!(fs::read_to_string(&output).unwrap().contains(message));
 }
 
@@ -799,7 +806,7 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
 }
 
 fn demand_outputs(fx: &Fixture) -> Vec<String> {
-    fs::read_dir(state_dir(&fx.host, "demo"))
+    fs::read_dir(project_dir(&fx.host.state_root, "demo"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.starts_with("katabatic-demand"))

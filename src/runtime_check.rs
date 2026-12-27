@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use crate::launch::{self, Host, Project, Report, Run};
 use crate::schedule::StateDirectory;
+use crate::state_root;
 
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(2 * 60);
 
@@ -71,7 +72,7 @@ pub fn check(
         .map_or(0, |d| d.as_nanos());
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let output = format!("katabatic-runtime-check-{nanos}-{sequence}.log");
-    let path = launch::state_dir(host, &project.name).join(&output);
+    let path = state_root::project_dir(&host.state_root, &project.name).join(&output);
     let mut args = vec!["doctor".to_string(), "--runtime-only".to_string()];
     if require_delegation {
         args.push("--require-cgroup-delegation".into());

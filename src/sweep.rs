@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::launch::{self, Credentials, Host, Project, Report, Run, Signaller};
 use crate::secrets::FileProblem;
+use crate::state_root;
 
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(300);
 
@@ -113,7 +114,7 @@ impl Sweeper {
             .map_or(0, |d| d.as_nanos());
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         let output = format!("katabatic-late-merge-sweep-{nanos}-{sequence}.log");
-        let path = launch::state_dir(host, &project.name).join(&output);
+        let path = state_root::project_dir(&host.state_root, &project.name).join(&output);
         let (tx, rx) = mpsc::channel();
         let signaller = launch::start(
             host,

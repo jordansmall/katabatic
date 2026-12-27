@@ -15,6 +15,7 @@ use crate::launch::{self, Credentials, Host, Project, Report, Run};
 use crate::report::{self, Record};
 pub use crate::report::{Event, NoteClass, Outcome, RecoverOutcome};
 use crate::secrets::FileProblem;
+use crate::state_root;
 
 /// Keeps names unique when the wall clock repeats a stamp (it can step back).
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -264,7 +265,7 @@ pub fn start(
     let output = format!("katabatic-child-{nanos}-{sequence}.log");
     // The launcher runs inside the state directory, so a relative path would mislead its reader.
     // Resolved before anything is sent: a failure after `Started` would leave no `Ended` to follow it.
-    let state_dir = std::path::absolute(launch::state_dir(host, &project.name))?;
+    let state_dir = std::path::absolute(state_root::project_dir(&host.state_root, &project.name))?;
     let child_log = state_dir.join(&output);
     let (read, write) = launch::report_pipe()?;
     let wake = Wake::new()?;

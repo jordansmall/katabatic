@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::child_record;
 use crate::description::Description;
+use crate::state_root;
 
 /// What to remove: an age past which each kind goes, `None` leaving that kind alone.
 pub struct Removal {
@@ -64,7 +65,7 @@ pub fn run(state_root: &Path, now: SystemTime, removal: &Removal) -> Vec<(PathBu
             .filter_map(|(_, record)| Some((record.project, record.log.file_name()?.to_owned())))
             .collect();
         for project in &removal.projects {
-            let dir = state_root.join("projects").join(project);
+            let dir = state_root::project_dir(state_root, project);
             remove_old(&dir, now, age, &mut failed, |name| {
                 name.ends_with(".log")
                     && LOG_PREFIXES.iter().any(|p| name.starts_with(p))

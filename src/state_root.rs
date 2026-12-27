@@ -61,6 +61,16 @@ pub fn from_env(setting: Option<&Path>) -> Result<PathBuf, Error> {
     resolve(setting, |name| std::env::var_os(name))
 }
 
+/// The directory every Project's state directory sits in, under the State root.
+pub fn projects(root: &Path) -> PathBuf {
+    root.join("projects")
+}
+
+/// Where the named Project's state directory lives; nothing is created.
+pub fn project_dir(root: &Path, name: &str) -> PathBuf {
+    projects(root).join(name)
+}
+
 /// The build the State root's link names, or `None` when nothing has been Applied. Does not check
 /// that the build is still there.
 pub fn applied(root: &Path) -> io::Result<Option<PathBuf>> {
@@ -164,6 +174,13 @@ fn passing_spawn_error(e: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_projects_state_directory_is_named_from_the_root_and_the_name_alone() {
+        let root = Path::new("/r");
+        assert_eq!(projects(root), Path::new("/r/projects"));
+        assert_eq!(project_dir(root, "p"), Path::new("/r/projects/p"));
+    }
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + use<> {
         let pairs: Vec<(String, String)> = pairs

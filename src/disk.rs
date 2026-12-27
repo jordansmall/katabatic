@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::description::Description;
 use crate::events_database;
+use crate::state_root;
 use crate::status_command::escape_controls;
 
 /// The machine-readable form's own format marker.
@@ -86,7 +87,7 @@ fn measure(description: &Description, state_root: &Path) -> Result<Report, Error
         .collect();
     names.sort_unstable();
 
-    let projects_dir = state_root.join("projects");
+    let projects_dir = state_root::projects(state_root);
     let mut projects = Vec::new();
     for name in &names {
         let (katabatic_bytes, spindrift_bytes) = split(&projects_dir.join(name))?;

@@ -7,7 +7,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use katabatic::box_build::{self, BoxBuilt};
-use katabatic::launch::{Host, Project, state_dir};
+use katabatic::launch::{Host, Project};
+use katabatic::state_root::project_dir;
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -122,7 +123,7 @@ fn the_launcher_is_asked_to_build_in_the_state_dir_with_the_nix_dir_last_on_path
     assert_eq!(record["args"], serde_json::json!(["build"]));
     assert_eq!(
         record["cwd"].as_str().unwrap(),
-        state_dir(&fx.host, "demo").to_str().unwrap()
+        project_dir(&fx.host.state_root, "demo").to_str().unwrap()
     );
     let path: Vec<&str> = record["env"]["PATH"].as_str().unwrap().split(':').collect();
     let root = fx.root.to_str().unwrap();
@@ -190,7 +191,10 @@ fn a_build_that_exits_zero_passes_and_names_a_kept_file_holding_its_output() {
 
     assert_eq!(built.project, "demo");
     assert_eq!(built.result, box_build::Outcome::Passed);
-    assert_eq!(built.output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert_eq!(
+        built.output.parent().unwrap(),
+        project_dir(&fx.host.state_root, "demo")
+    );
     assert!(
         built
             .output
@@ -221,7 +225,10 @@ fn a_build_that_exits_nonzero_fails_with_its_code_and_names_a_kept_file_holding_
             signal: None
         }
     );
-    assert_eq!(built.output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert_eq!(
+        built.output.parent().unwrap(),
+        project_dir(&fx.host.state_root, "demo")
+    );
     assert!(
         built
             .output
@@ -250,7 +257,10 @@ fn a_build_killed_by_a_signal_fails_with_the_signal_and_names_its_output() {
             signal: Some(libc::SIGKILL)
         }
     );
-    assert_eq!(built.output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert_eq!(
+        built.output.parent().unwrap(),
+        project_dir(&fx.host.state_root, "demo")
+    );
     let text = fs::read_to_string(&built.output).unwrap();
     assert!(text.contains("nix: building"), "{text:?}");
 }
@@ -266,7 +276,10 @@ fn a_build_past_its_time_limit_is_reported_timed_out_and_leaves_no_process_of_it
     let built = fx.build_within(time_limit);
 
     assert_eq!(built.result, box_build::Outcome::TimedOut { time_limit });
-    assert_eq!(built.output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert_eq!(
+        built.output.parent().unwrap(),
+        project_dir(&fx.host.state_root, "demo")
+    );
     let text = fs::read_to_string(&built.output).unwrap();
     assert!(text.contains("nix: still building"), "{text:?}");
 
