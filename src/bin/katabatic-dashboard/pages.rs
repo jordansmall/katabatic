@@ -1311,6 +1311,23 @@ pub fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// The one builder for a link that leaves the Dashboard. `href` and `text` are raw and
+/// escaped here; `attrs` is trusted attribute names placed before `href` (empty, or e.g.
+/// `data-pr`), spaced here. The caller must pass only an http or https `href`.
+pub(crate) fn external_link(attrs: &str, href: &str, text: &str) -> String {
+    debug_assert!(events::is_web_url(href), "not a web URL: {href}");
+    let attrs = if attrs.is_empty() {
+        String::new()
+    } else {
+        format!("{attrs} ")
+    };
+    format!(
+        "<a {attrs}href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}<span class=\"visually-hidden\"> (opens in a new tab)</span></a>",
+        escape(href),
+        escape(text)
+    )
+}
+
 fn render_projects(
     status: &Status,
     query: &Query,
@@ -1639,6 +1656,22 @@ fn held_cause(cause: &serde_json::Value, offset: Option<Offset>, now: SystemTime
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "not a web URL")]
+    fn an_external_link_refuses_a_non_web_href() {
+        external_link("", "javascript:alert(1)", "x");
+    }
+
+    #[test]
+    fn an_external_link_separates_its_attribute_names_itself() {
+        let link = external_link("data-pr", "https://example.com/p", "PR");
+        assert!(
+            link.starts_with("<a data-pr href=\"https://example.com/p\""),
+            "{link}"
+        );
+    }
 
     fn rule_at(selector: &str) -> &'static str {
         let start = STYLE.find(selector).unwrap_or_else(|| panic!("{selector}"));
