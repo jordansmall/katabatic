@@ -431,7 +431,7 @@ fn the_launcher_is_asked_to_demand_in_the_state_dir_with_a_childs_environment() 
 
     assert_eq!(
         probed["args"],
-        serde_json::json!(["demand", "--include-stranded"])
+        serde_json::json!(["demand", "--include-stranded", "--answer-cache"])
     );
     assert_eq!(
         probed["cwd"].as_str().unwrap(),

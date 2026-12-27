@@ -4396,7 +4396,7 @@ fn a_stranded_claim_is_taken_up_by_a_recover_child_that_releases_it() {
     let probe = read("record.json");
     assert_eq!(
         probe["args"],
-        json!(["demand", "--include-stranded"]),
+        json!(["demand", "--include-stranded", "--answer-cache"]),
         "{probe}"
     );
     let recover = read("recover-record.json");
