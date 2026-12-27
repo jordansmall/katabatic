@@ -160,6 +160,28 @@ fn a_secret_in_a_present_secrets_file_never_reaches_the_launcher() {
 }
 
 #[test]
+fn a_secret_command_in_a_present_secrets_file_is_never_run() {
+    let fx = Fixture::new("secret-command");
+    let marker = fx.root.join("ran");
+    let script = fx.root.join("command");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\n/bin/echo > {}\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    for file in ["project-secrets", "host-secrets"] {
+        let path = fx.root.join(file);
+        fs::write(&path, format!("GH_TOKEN_CMD={}\n", script.display())).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let built = fx.build();
+
+    assert_eq!(built.result, box_build::Outcome::Passed);
+    assert!(!marker.exists());
+}
+
+#[test]
 fn a_build_that_exits_zero_passes_and_names_a_kept_file_holding_its_output() {
     let mut fx = Fixture::new("passed");
     fx.set_var("STAND_IN_STDOUT", "built the box\n");

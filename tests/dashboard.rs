@@ -1874,7 +1874,8 @@ fn project_cards_show_the_branches_the_committed_fixtures_do_not_reach() {
                         "need": [["A_KEY", "B_KEY"], ["C_TOKEN"]],
                         "files": [
                             {"path": "/etc/a.env", "problem": "unparsable", "line": 12},
-                            {"path": "/etc/b.env", "problem": "absent"}
+                            {"path": "/etc/b.env", "problem": "absent"},
+                            {"path": "/etc/c.env", "problem": "command-timed-out", "line": 5}
                         ]
                     }
                 ],
@@ -1918,7 +1919,7 @@ fn project_cards_show_the_branches_the_committed_fixtures_do_not_reach() {
             "Held for a Foreign claim on work 7, research 9 (relabelled twice), stamped \
              <time datetime=\"2026-01-02T03:00:00Z\" title=\"2026-01-02 03:00:00 UTC\">Fri 2 Jan 03:00</time>.",
             "Held for credentials: needs A_KEY + B_KEY or C_TOKEN; /etc/a.env unparsable at \
-             line 12; /etc/b.env absent.",
+             line 12; /etc/b.env absent; /etc/c.env command-timed-out at line 5.",
             "Backing off after 1 failure; a Trial Child is running",
             "probe failing, every 30s",
             "sweep ok; last ended <time datetime=\"2026-01-02T03:03:30Z\" title=\"2026-01-02 03:03:30 UTC\">Fri 2 Jan 03:03</time>, failed",
