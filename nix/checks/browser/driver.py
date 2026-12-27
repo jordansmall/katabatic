@@ -2618,6 +2618,37 @@ def test_a_child_finishing_while_its_abort_dialog_is_open_takes_the_dialog_with_
     assert errors == [], errors
 
 
+def test_the_abort_buttons_name_no_html_command_and_the_script_opens_the_dialog(harness):
+    # Safari before 26.2 ignores commandfor, so a button using it would do nothing there: the
+    # script must be what opens the dialog, in Chromium as well.
+    root, log, url, lock = abortable_running_child(harness, "abort-no-command")
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li[data-key]')
+    dialog = card.locator("dialog")
+    glyph = card.locator("button.glyph[data-abort]")
+    expect(glyph).to_have_count(1)
+    assert glyph.get_attribute("data-abort") == dialog.get_attribute("id")
+    assert card.locator("[commandfor], [command]").count() == 0, card.inner_html()
+    glyph.click()
+    expect(dialog).to_be_visible()
+    assert dialog.evaluate("(d) => d.matches(':modal')"), "not modal"
+
+
+def test_the_abort_glyph_is_disabled_while_katabatic_is_not_running(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-disabled")
+    lock.close()
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li[data-key]')
+    glyph = card.locator("button.glyph[data-abort]")
+    expect(glyph).to_be_disabled()
+    glyph.click(force=True)
+    # A click reaching the drawing inside the disabled button still bubbles to the script.
+    glyph.locator("svg").dispatch_event("click")
+    assert not card.locator("dialog").evaluate("(d) => d.open"), "a disabled glyph opened the dialog"
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -2696,6 +2727,8 @@ TESTS = [
     test_a_timed_refresh_that_swaps_the_card_leaves_its_abort_dialog_open_with_focus_inside,
     test_submitting_the_abort_dialog_asks_for_the_abort_and_the_card_shows_the_answer,
     test_a_child_finishing_while_its_abort_dialog_is_open_takes_the_dialog_with_its_card,
+    test_the_abort_buttons_name_no_html_command_and_the_script_opens_the_dialog,
+    test_the_abort_glyph_is_disabled_while_katabatic_is_not_running,
 ]
 
 
