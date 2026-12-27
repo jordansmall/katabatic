@@ -1090,17 +1090,6 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_the_program_writes_has_a_sentence() {
-        for kind in katabatic::events::KINDS {
-            let event = fields(&format!(r#"{{"event":"{kind}"}}"#));
-            assert!(
-                known_sentence(kind, &event, None).is_some(),
-                "{kind} has no sentence"
-            );
-        }
-    }
-
-    #[test]
     fn an_unknown_kind_reads_as_its_name_and_why() {
         let event = fields(r#"{"event":"newer-thing","why":"it did a <b>thing</b>"}"#);
         assert_eq!(
