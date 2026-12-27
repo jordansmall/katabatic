@@ -31,9 +31,12 @@ database is write-only for Katabatic: no decision it makes reads the database,
 and one that cannot be written never stops scheduling. Events wait in a
 bounded queue, and a gap is recorded if any are dropped.
 
-The Dashboard reads the views through one read model, the only code that
-opens the database. That read model is the seam a later API would be served
-from. Katabatic itself never listens.
+Katabatic's own readers read the views through one Read model, the only code
+that opens the database to read it. It is part of Katabatic's library, so the
+Dashboard and the commands that report a Request's answer share it. The
+scheduler never calls it: that no decision reads the database is a rule the
+code keeps, not one the split between programs enforces. The Read model is the
+seam a later API would be served from. Katabatic itself never listens.
 
 ## Considered Options
 
@@ -65,5 +68,5 @@ from. Katabatic itself never listens.
   are removed only in a later release, as a Breaking change.
 - A failed write is reported on stderr and never costs work. Events still
   queued when the program is replaced in a Handoff are lost and counted.
-- A later API is served from the Dashboard's read model, without a change to
-  Katabatic.
+- A later API is served by the Dashboard from the Read model, without a change
+  to the scheduler.
