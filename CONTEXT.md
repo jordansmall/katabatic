@@ -75,10 +75,17 @@ _Avoid_: limit, quota, `MAX_PARALLEL`, reservation.
 
 **Child**:
 The single launcher invocation that fills a Slot, started on behalf of one
-Project. Katabatic supervises it; it never runs a Box itself. The shorter
-launcher invocations Katabatic makes for a Project without filling a Slot,
-such as asking for its Demand, are not Children.
+Project. Katabatic supervises it; it never runs a Box itself. An Errand
+fills no Slot and is not a Child.
 _Avoid_: runner (spindrift's Box isolation seam), job, worker.
+
+**Errand**:
+A short launcher invocation Katabatic makes for a Project that fills no
+Slot: asking for its Demand, running its late-merge sweep, building its Box
+or checking its Runtime. It ends within a time limit. A Katabatic about to
+be replaced leaves no Errand out: some it ends early, the rest it waits for.
+_Avoid_: job, launcher job, task, probe (the one Errand that asks for
+Demand), Child.
 
 **Demand**:
 The number of issues, per kind, that a Child started for a Project now would
@@ -218,6 +225,14 @@ which Katabatic records every event it writes. Readers use its `events_v1` and
 `children_v1` views only; the tables beneath are internal. The old Events files
 are retired: Katabatic neither writes, reads nor removes them.
 _Avoid_: event log, history database.
+
+**Read model**:
+The one part of Katabatic's source that opens the Events database to read
+it. It answers whole questions about Children, events and Requests in
+Katabatic's own terms, so no reader pairs events or parses an event line
+itself. The Dashboard and the commands that report a Request's answer read
+through it; the scheduler never does.
+_Avoid_: query layer, repository, API (what may later be served from it).
 
 **Published surface**:
 Data Katabatic writes for readers outside its own process and promises to
