@@ -10963,9 +10963,10 @@ fn a_running_card_offers_an_abort_form_naming_the_child_and_carrying_a_token() {
         )),
         "{running}"
     );
-    // The button ends the run line, straight after the timer, and opens the dialog without script.
+    // The glyph ends the run line, straight after the timer. It names no command: the Ledger's
+    // script opens the dialog from `data-abort`.
     let button = format!(
-        "<button type=\"button\" commandfor=\"{dialog_id}\" command=\"show-modal\">Abort</button>"
+        "<button type=\"button\" class=\"glyph\" aria-label=\"Abort\" data-abort=\"{dialog_id}\"><svg "
     );
     let (before, after) = running
         .split_once(&button)
@@ -10975,13 +10976,19 @@ fn a_running_card_offers_an_abort_form_naming_the_child_and_carrying_a_token() {
         .unwrap_or_else(|| panic!("no timer before the button in {running}"))
         .1;
     assert_eq!(timer.matches("</span>").count(), 1, "{running}");
+    let (drawing, after) = after
+        .split_once("</svg></button>")
+        .unwrap_or_else(|| panic!("the glyph holds no drawing in {running}"));
+    assert!(drawing.contains("aria-hidden=\"true\""), "{running}");
+    assert!(!drawing.contains("<title"), "{running}");
     assert!(after.starts_with("</span>"), "{running}");
     assert!(
-        running.contains(&format!(
-            "<button type=\"button\" commandfor=\"{dialog_id}\" command=\"close\">Cancel</button>"
-        )),
+        running.contains("<button type=\"button\" data-close>Cancel</button>"),
         "{running}"
     );
+    assert!(!running.contains("commandfor"), "{running}");
+    assert!(!running.contains("command="), "{running}");
+    assert!(!running.contains("title="), "{running}");
     assert!(!running.contains("<details"), "{running}");
     assert!(running.contains("Abort this Child"), "{running}");
     assert!(!running.contains("disabled"), "{running}");
@@ -11017,7 +11024,7 @@ fn with_katabatic_not_running_the_abort_button_is_disabled_and_says_why() {
     let running = section_html(&page, "Running");
     assert!(
         running.contains(&format!(
-            "<button type=\"button\" commandfor=\"abort-{}\" command=\"show-modal\" disabled>Abort</button>",
+            "<button type=\"button\" class=\"glyph\" aria-label=\"Abort\" data-abort=\"abort-{}\" disabled><svg ",
             child_id_of(7)
         )),
         "{running}"

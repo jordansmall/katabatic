@@ -1050,9 +1050,7 @@ section[data-part=\"running\"] em { color: var(--muted); font-style: normal; }
 section[data-part=\"running\"] .chip { padding: 0 0.55rem; border: 1px solid var(--hairline);
   border-radius: 999px; color: var(--muted); font-size: 0.75rem; }
 section[data-part=\"running\"] .note { color: var(--warning); font-size: 0.78rem; }
-section[data-part=\"running\"] .run-line button { position: relative; z-index: 1; flex: none;
-  min-width: 24px; min-height: 24px; padding: 0 0.6rem; color: var(--failure);
-  font-size: 0.8125rem; }
+section[data-part=\"running\"] .run-line button { z-index: 1; flex: none; }
 section[data-part=\"running\"] .run-end { display: flex; flex: none; gap: 0.6rem;
   align-items: baseline; margin-left: auto; }
 section[data-part=\"running\"] .run-end .since { margin-left: 0; }
