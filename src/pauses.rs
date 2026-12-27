@@ -6,7 +6,6 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -19,8 +18,6 @@ use crate::requests::Origin;
 const SCHEMA: u32 = 1;
 
 const FILE: &str = "pause.json";
-
-static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pause {
@@ -85,17 +82,7 @@ pub fn write(state_root: &Path, name: &str, pause: &Pause) -> io::Result<PathBuf
 
     let (directory, _) = ensure_state_dir(state_root, name)?;
     let target = directory.join(FILE);
-    // Unique per writer, so two writers of one Project (the command, the Dashboard) never share a file.
-    let temporary = directory.join(format!(
-        ".{FILE}.{}.{}.tmp",
-        std::process::id(),
-        TEMPORARY.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::write(&temporary, text)
-        .and_then(|()| fs::rename(&temporary, &target))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&temporary);
-        })?;
+    crate::whole_file::replace(&target, text.as_bytes())?;
     Ok(target)
 }
 

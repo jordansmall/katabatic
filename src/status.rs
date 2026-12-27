@@ -321,10 +321,5 @@ pub fn write(state_root: &Path, at: SystemTime, status: &Status) -> io::Result<(
 
     fs::create_dir_all(state_root)?;
     let target = path(state_root);
-    let temporary = state_root.join(format!("{FILE}.tmp"));
-    fs::write(&temporary, text)
-        .and_then(|()| fs::rename(&temporary, &target))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&temporary);
-        })
+    crate::whole_file::replace(&target, text.as_bytes())
 }
