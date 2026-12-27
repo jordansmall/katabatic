@@ -2342,10 +2342,11 @@ def test_a_project_glyph_shows_its_wording_on_hover_and_on_keyboard_focus(harnes
     assert shown and shown["content"] == '"Check for work now"', shown
     assert shown["inside"], shown
 
-    # A Tab from the Pause length's field focuses Pause by keyboard, as :focus-visible needs.
+    # Check is disabled with Katabatic down, so a Tab from the Project's link focuses Pause by
+    # keyboard, as :focus-visible needs.
     page.mouse.move(0, 400)
     assert tip(check) is None, "the tip stayed after the pointer left"
-    place.get_by_label("Pause length").focus()
+    place.get_by_role("link", name="demo", exact=True).focus()
     page.keyboard.press("Tab")
     assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Pause"
     shown = tip(pause)

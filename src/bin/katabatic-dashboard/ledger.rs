@@ -586,7 +586,7 @@ pub(crate) fn project_actions(offered: &Offered, project: &Project, page: Page) 
         ),
         None => ("", String::new()),
     };
-    let form = |action: &str, extra: &str, glyph: &Glyph, disabled: &str, why: &str| {
+    let form = |action: &str, glyph: &Glyph, disabled: &str, why: &str| {
         let label = glyph.label;
         let drawing = glyph.drawing;
         format!(
@@ -594,27 +594,20 @@ pub(crate) fn project_actions(offered: &Offered, project: &Project, page: Page) 
              <input type=\"hidden\" name=\"project\" value=\"{name}\">\
              <input type=\"hidden\" name=\"token\" value=\"{token}\">\
              {page}\
-             {extra}<button type=\"submit\" class=\"glyph\" aria-label=\"{label}\"{disabled}>\
+             <button type=\"submit\" class=\"glyph\" aria-label=\"{label}\"{disabled}>\
              <svg {SVG_FRAME}>{drawing}</svg></button>{why}</form>"
         )
     };
-    let mut forms = vec![form("check-now", "", &CHECK, disabled, &why)];
+    let mut forms = vec![form("check-now", &CHECK, disabled, &why)];
     if project.backing_off.is_some() {
-        forms.push(form("try-again", "", &TRY_AGAIN, disabled, &why));
+        forms.push(form("try-again", &TRY_AGAIN, disabled, &why));
     }
     if project.enabled == Some(false) {
         // `pauses::pause` and `resume` refuse a disabled Project, so offering them would only fail.
     } else if project.pause.is_some() {
-        forms.push(form("resume", "", &RESUME, "", ""));
+        forms.push(form("resume", &RESUME, "", ""));
     } else {
-        forms.push(form(
-            "pause",
-            "<input type=\"text\" name=\"length\" placeholder=\"longest\" \
-             aria-label=\"Pause length, such as 2h or 1d\" size=\"6\"> ",
-            &PAUSE,
-            "",
-            "",
-        ));
+        forms.push(form("pause", &PAUSE, "", ""));
     }
     format!("<div class=\"project-actions\">{}</div>", forms.concat())
 }
