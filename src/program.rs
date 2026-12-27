@@ -23,7 +23,7 @@ use crate::demand::{BlockerState, Cause, Held, Probe, Prober, Reading};
 use crate::description::Description;
 use crate::events::{self, Writer, rfc3339};
 use crate::identity;
-use crate::launch::{Host, Project};
+use crate::launch::{self, Host, Project};
 use crate::lock;
 use crate::old_roots;
 use crate::pauses;
@@ -2647,6 +2647,7 @@ impl Edge {
                 time_limit: Duration::MAX,
                 abort_wait: self.abort_wait,
             },
+            launch::read_credentials(&self.host, launch_project),
             self.messages.clone(),
         );
         match started {
@@ -2756,6 +2757,7 @@ impl Edge {
             &self.host,
             launch_project,
             self.probe_time_limit,
+            launch::read_credentials(&self.host, launch_project),
             self.readings.clone(),
         ) {
             Ok(Probe::Started) => {
@@ -2786,6 +2788,7 @@ impl Edge {
             &self.host,
             launch_project,
             self.sweep_time_limit,
+            launch::read_credentials(&self.host, launch_project),
             self.sweeps.clone(),
         ) {
             Ok(Sweep::Started) => self.sweeps_running += 1,

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::launch::{self, Host, Project, Report, Run, Signaller};
+use crate::launch::{self, Credentials, Host, Project, Report, Run, Signaller};
 use crate::secrets::FileProblem;
 
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(300);
@@ -92,6 +92,7 @@ impl Sweeper {
         host: &Host,
         project: &Project,
         time_limit: Duration,
+        credentials: Credentials,
         reports: Sender<Swept>,
     ) -> io::Result<Sweep> {
         match self
@@ -124,6 +125,7 @@ impl Sweeper {
                 env: BTreeMap::new(),
                 report_pipe: None,
             },
+            credentials,
             tx,
         )?;
         // Absent when the launcher was already reaped and the entry cleared.

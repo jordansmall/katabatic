@@ -6,11 +6,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::launch::{Host, Project, Report, Run, start};
+use katabatic::launch::{self, Host, Project, Report, Run, read_credentials};
 use katabatic::secrets::FileProblem;
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// `launch::start` with the credentials read first, as the core does.
+fn start(
+    host: &Host,
+    project: &Project,
+    run: Run,
+    reports: mpsc::Sender<Report>,
+) -> std::io::Result<launch::Signaller> {
+    launch::start(host, project, run, read_credentials(host, project), reports)
+}
 
 fn unique_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()

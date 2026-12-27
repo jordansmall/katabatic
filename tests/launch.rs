@@ -7,11 +7,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use katabatic::launch::{Host, Project, REPORT_FD, Report, Run, report_pipe, start, state_dir};
+use katabatic::launch::{
+    self, Host, Project, REPORT_FD, Report, Run, read_credentials, report_pipe, state_dir,
+};
 use katabatic::schedule::StateDirectory;
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// `launch::start` with the credentials read first, as the core does.
+fn start(
+    host: &Host,
+    project: &Project,
+    run: Run,
+    reports: mpsc::Sender<Report>,
+) -> std::io::Result<launch::Signaller> {
+    launch::start(host, project, run, read_credentials(host, project), reports)
+}
 
 fn unique_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -1027,4 +1039,34 @@ fn git_in_the_launcher_reads_only_the_declared_configuration() {
     for line in &lines[3..] {
         assert!(line.starts_with(&origin), "setting from elsewhere: {line}");
     }
+}
+
+#[test]
+fn start_runs_on_the_credentials_it_is_given_and_reads_no_secrets_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fx = Fixture::new("credentials-given");
+    let file = fx.root.join("host.secrets");
+    fs::write(&file, "GH_TOKEN=first\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    fx.host.secrets_file = Some(file.clone());
+    fx.project.credentials = vec![vec!["GH_TOKEN".into()]];
+    let credentials = read_credentials(&fx.host, &fx.project);
+    fs::remove_file(&file).unwrap();
+
+    let record = fx.record_path();
+    fx.set_var("STAND_IN_RECORD", record.to_str().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let run = Run {
+        args: vec![],
+        time_limit: Duration::from_secs(30),
+        output: None,
+        env: BTreeMap::new(),
+        report_pipe: None,
+    };
+    launch::start(&fx.host, &fx.project, run, credentials, tx).unwrap();
+
+    assert!(matches!(next_report(&rx), Report::Exited { .. }));
+    let record: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(record["env"]["GH_TOKEN"], "first");
 }

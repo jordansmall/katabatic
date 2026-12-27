@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::demand::{Probe, Prober};
-use katabatic::launch::{Host, Project, Report, Run, start, state_dir};
+use katabatic::launch::{Host, Project, Report, Run, read_credentials, start, state_dir};
 use katabatic::sweep::{Cause, Sweep, Sweeper, Swept};
 use serde_json::Value;
 
@@ -85,7 +85,13 @@ impl Fixture {
     fn sweep_within(&self, time_limit: Duration) -> Swept {
         let (tx, rx) = mpsc::channel();
         Sweeper::new()
-            .sweep(&self.host, &self.project, time_limit, tx)
+            .sweep(
+                &self.host,
+                &self.project,
+                time_limit,
+                read_credentials(&self.host, &self.project),
+                tx,
+            )
             .unwrap();
         rx.recv_timeout(Duration::from_secs(10))
             .expect("no message from the sweep")
@@ -114,6 +120,7 @@ fn the_launcher_is_asked_for_late_merges_in_the_state_dir_with_a_probes_environm
             env: BTreeMap::new(),
             report_pipe: None,
         },
+        read_credentials(&fx.host, &fx.project),
         tx,
     )
     .unwrap();
@@ -417,14 +424,26 @@ fn a_second_sweep_while_one_runs_is_refused_and_the_launcher_starts_once() {
     let limit = Duration::from_secs(20);
     assert_eq!(
         sweeper
-            .sweep(&fx.host, &fx.project, limit, tx.clone())
+            .sweep(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                tx.clone()
+            )
             .unwrap(),
         Sweep::Started
     );
     wait_for_starts(&starts, 1);
     assert_eq!(
         sweeper
-            .sweep(&fx.host, &fx.project, limit, tx.clone())
+            .sweep(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                tx.clone()
+            )
             .unwrap(),
         Sweep::AlreadyRunning
     );
@@ -441,7 +460,15 @@ fn a_second_sweep_while_one_runs_is_refused_and_the_launcher_starts_once() {
     assert_eq!(start_lines(&starts), 1);
 
     assert_eq!(
-        sweeper.sweep(&fx.host, &fx.project, limit, tx).unwrap(),
+        sweeper
+            .sweep(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                tx
+            )
+            .unwrap(),
         Sweep::Started
     );
     rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -458,7 +485,13 @@ fn a_sweep_requested_on_receiving_swept_is_never_refused() {
     for round in 1..=3 {
         assert_eq!(
             sweeper
-                .sweep(&fx.host, &fx.project, limit, tx.clone())
+                .sweep(
+                    &fx.host,
+                    &fx.project,
+                    limit,
+                    read_credentials(&fx.host, &fx.project),
+                    tx.clone()
+                )
                 .unwrap(),
             Sweep::Started,
             "round {round}"
@@ -478,7 +511,13 @@ fn a_sweep_for_another_project_is_not_refused_by_a_running_one() {
     let (tx, rx) = mpsc::channel();
     let limit = Duration::from_secs(20);
     sweeper
-        .sweep(&fx.host, &fx.project, limit, tx.clone())
+        .sweep(
+            &fx.host,
+            &fx.project,
+            limit,
+            read_credentials(&fx.host, &fx.project),
+            tx.clone(),
+        )
         .unwrap();
     wait_for_starts(&starts, 1);
     let other = Project {
@@ -490,7 +529,15 @@ fn a_sweep_for_another_project_is_not_refused_by_a_running_one() {
         secrets_file: None,
     };
     assert_eq!(
-        sweeper.sweep(&fx.host, &other, limit, tx).unwrap(),
+        sweeper
+            .sweep(
+                &fx.host,
+                &other,
+                limit,
+                read_credentials(&fx.host, &other),
+                tx
+            )
+            .unwrap(),
         Sweep::Started
     );
     fs::write(&gate, "").unwrap();
@@ -516,12 +563,26 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
     let limit = Duration::from_secs(5);
     assert!(
         sweeper
-            .sweep(&fx.host, &fx.project, limit, tx.clone())
+            .sweep(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                tx.clone()
+            )
             .is_err()
     );
     fx.project.launcher = launcher;
     assert_eq!(
-        sweeper.sweep(&fx.host, &fx.project, limit, tx).unwrap(),
+        sweeper
+            .sweep(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                tx
+            )
+            .unwrap(),
         Sweep::Started
     );
     assert_eq!(
@@ -548,14 +609,26 @@ fn a_sweep_and_a_probe_for_the_same_project_run_together() {
     let (probe_tx, probe_rx) = mpsc::channel();
     assert_eq!(
         sweeper
-            .sweep(&fx.host, &fx.project, limit, sweep_tx)
+            .sweep(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                sweep_tx
+            )
             .unwrap(),
         Sweep::Started
     );
     wait_for_starts(&starts, 1);
     assert_eq!(
         prober
-            .probe(&fx.host, &fx.project, limit, probe_tx)
+            .probe(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                probe_tx
+            )
             .unwrap(),
         Probe::Started
     );
@@ -577,14 +650,26 @@ fn a_probe_running_does_not_refuse_a_sweep_for_the_same_project() {
     let (probe_tx, probe_rx) = mpsc::channel();
     assert_eq!(
         prober
-            .probe(&fx.host, &fx.project, limit, probe_tx)
+            .probe(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                probe_tx
+            )
             .unwrap(),
         Probe::Started
     );
     wait_for_starts(&starts, 1);
     assert_eq!(
         sweeper
-            .sweep(&fx.host, &fx.project, limit, sweep_tx)
+            .sweep(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                sweep_tx
+            )
             .unwrap(),
         Sweep::Started
     );
