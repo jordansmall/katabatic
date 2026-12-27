@@ -527,7 +527,7 @@ async function refresh(link) {
     if (reachable) reachable.focus({ preventScroll: true, focusVisible: click ? keyboard : undefined });
   }
   if (slotted) {
-    slotted.focus({ preventScroll: true });
+    slotted.focus({ preventScroll: true, focusVisible: keyboard });
     // focus() is told not to scroll, so this is the only motion and honours reduced motion.
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
     slotted.scrollIntoView({ block: 'start', behavior: reduced ? 'instant' : 'smooth' });
