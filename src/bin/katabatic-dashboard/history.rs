@@ -7,7 +7,7 @@ use katabatic::events::parse_rfc3339;
 
 use crate::events;
 use crate::ledger;
-use crate::pages::escape;
+use crate::pages::{escape, external_link};
 use crate::query::{MAX_HISTORY_DEPTH, Offset, Query, local};
 use crate::status::{Project, Tracker};
 
@@ -240,7 +240,7 @@ fn row(
     let outcome = outcome_cell(child, web_pr.is_some());
     let pull_request = web_pr.map_or_else(
         || "<span></span>".into(),
-        |url| format!("<a data-pr href=\"{}\">PR</a>", escape(url)),
+        |url| external_link("data-pr", url, "PR"),
     );
     // The logs sit inside the row's `<li>` so the open marking wraps both.
     let (open, logs) = if is_open {
@@ -769,7 +769,7 @@ mod tests {
                 "<span><span data-colour=\"{slot}\"></span>alpha</span> <a data-open href=\"/?open=01945f2c-0000-7000-8000-0000000000c1\">#12 work</a>"
             ),
             "<span data-outcome>complete</span>",
-            "<a data-pr href=\"https://example.com/pr/9\">PR</a>",
+            "<a data-pr href=\"https://example.com/pr/9\" target=\"_blank\" rel=\"noopener noreferrer\">PR<span class=\"visually-hidden\"> (opens in a new tab)</span></a>",
             "data-tone=\"success\"",
         ] {
             assert!(page.contains(part), "{part} missing from {page}");
@@ -804,7 +804,7 @@ mod tests {
         let github = page(&projects(r#"{"name":"github","scope":"owner/repo"}"#));
         assert!(
             github.contains(
-                "<span data-work><a href=\"https://github.com/owner/repo/issues/12\" rel=\"noreferrer\">#12</a> <a data-open href=\"/?open=01945f2c-0000-7000-8000-0000000000c1\" aria-label=\"Open Child log\">work</a></span>"
+                "<span data-work><a href=\"https://github.com/owner/repo/issues/12\" target=\"_blank\" rel=\"noopener noreferrer\">#12<span class=\"visually-hidden\"> (opens in a new tab)</span></a> <a data-open href=\"/?open=01945f2c-0000-7000-8000-0000000000c1\" aria-label=\"Open Child log\">work</a></span>"
             ),
             "{github}"
         );
@@ -831,7 +831,7 @@ mod tests {
         let page = show(&history(vec![child]), at("2026-12-23T12:00:00Z"), None);
         assert!(
             page.contains(
-                "<a data-pr href=\"http://example.com/p?a=1&amp;b=&quot;2&quot;\">PR</a>"
+                "<a data-pr href=\"http://example.com/p?a=1&amp;b=&quot;2&quot;\" target=\"_blank\" rel=\"noopener noreferrer\">PR<span class=\"visually-hidden\"> (opens in a new tab)</span></a>"
             ),
             "{page}"
         );

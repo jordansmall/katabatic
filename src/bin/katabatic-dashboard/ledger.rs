@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::events;
 use crate::logs;
-use crate::pages::{compact_duration, escape, time_text};
+use crate::pages::{compact_duration, escape, external_link, time_text};
 use crate::query::{Offset, Query, local};
 use crate::read_model::{ReadModel, Unavailable};
 use crate::readable;
@@ -689,9 +689,9 @@ pub(crate) fn tracker_of<'a>(projects: &'a [Project], project: &str) -> Option<&
         .as_ref()
 }
 
-/// The escaped page of `issue` on its Tracker, for the Trackers that have one to link to. Both
+/// The page of `issue` on its Tracker, for the Trackers that have one to link to. Both
 /// the scope and the issue come from files Katabatic does not control, so the link is built
-/// only from a plain `owner/repo` and digits.
+/// only from a plain `owner/repo` and digits, which need no escaping; `external_link` escapes it.
 pub(crate) fn issue_href(tracker: Option<&Tracker>, issue: &str) -> Option<String> {
     let tracker = tracker.filter(|tracker| tracker.name == "github")?;
     let (owner, repo) = tracker.scope.split_once('/')?;
@@ -703,17 +703,15 @@ pub(crate) fn issue_href(tracker: Option<&Tracker>, issue: &str) -> Option<Strin
     {
         return None;
     }
-    Some(escape(&format!(
-        "https://github.com/{owner}/{repo}/issues/{issue}"
-    )))
+    Some(format!("https://github.com/{owner}/{repo}/issues/{issue}"))
 }
 
 /// `issue` as `#number`, linked to its page when `issue_href` names one.
 pub(crate) fn issue_html(tracker: Option<&Tracker>, issue: &str) -> String {
-    let text = format!("#{}", escape(issue));
+    let text = format!("#{issue}");
     match issue_href(tracker, issue) {
-        Some(href) => format!("<a href=\"{href}\" rel=\"noreferrer\">{text}</a>"),
-        None => text,
+        Some(href) => external_link("", &href, &text),
+        None => escape(&text),
     }
 }
 
@@ -950,7 +948,7 @@ mod tests {
     fn a_github_issue_links_to_its_page() {
         assert_eq!(
             issue_html(Some(&tracker("github", "owner/repo")), "42"),
-            "<a href=\"https://github.com/owner/repo/issues/42\" rel=\"noreferrer\">#42</a>"
+            "<a href=\"https://github.com/owner/repo/issues/42\" target=\"_blank\" rel=\"noopener noreferrer\">#42<span class=\"visually-hidden\"> (opens in a new tab)</span></a>"
         );
     }
 

@@ -6378,7 +6378,7 @@ fn a_github_projects_child_links_its_issue_and_another_trackers_does_not() {
     let running = section_html(&page, "Running");
     assert!(
         running.contains(
-            "<a href=\"https://github.com/owner/repo/issues/42\" rel=\"noreferrer\">#42</a>"
+            "<a href=\"https://github.com/owner/repo/issues/42\" target=\"_blank\" rel=\"noopener noreferrer\">#42<span class=\"visually-hidden\"> (opens in a new tab)</span></a>"
         ),
         "{running}"
     );
@@ -6404,7 +6404,7 @@ fn a_linked_issue_does_not_nest_in_a_running_cards_own_link() {
     let running = section_html(&page, "Running");
     assert!(
         running.contains(
-            "<a href=\"https://github.com/owner/repo/issues/10\" rel=\"noreferrer\">#10</a>"
+            "<a href=\"https://github.com/owner/repo/issues/10\" target=\"_blank\" rel=\"noopener noreferrer\">#10<span class=\"visually-hidden\"> (opens in a new tab)</span></a>"
         ),
         "{running}"
     );
@@ -7291,10 +7291,10 @@ fn the_history_links_an_http_pull_request_and_not_a_javascript_one() {
     let page = root_page_of_root(&root);
     let history = section_html(&page, "History");
     assert!(
-        history.contains("<a data-pr href=\"https://example.test/pull/1\">PR</a>"),
+        history.contains("<a data-pr href=\"https://example.test/pull/1\" target=\"_blank\" rel=\"noopener noreferrer\">PR<span class=\"visually-hidden\"> (opens in a new tab)</span></a>"),
         "{history}"
     );
-    assert_eq!(history.matches(">PR</a>").count(), 1, "{history}");
+    assert_eq!(history.matches(">PR<span").count(), 1, "{history}");
     assert!(!history.contains("javascript"), "{history}");
 }
 
@@ -12550,7 +12550,7 @@ fn an_open_running_card_has_no_link_around_its_line_but_keeps_close() {
 #[test]
 fn an_open_running_card_with_a_linked_issue_has_no_overlay_but_keeps_close() {
     let card = open_running_card(Some("owner/repo"));
-    assert!(card.contains(">#10</a>"), "{card}");
+    assert!(card.contains(">#10<span"), "{card}");
     assert!(!card.contains("card-open"), "{card}");
     assert!(!card.contains("Child log\"></a>"), "{card}");
     assert!(card.contains("class=\"close\">Close</a>"), "{card}");
