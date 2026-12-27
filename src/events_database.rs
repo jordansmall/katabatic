@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::events::Event;
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -255,9 +256,49 @@ fn delete_in_batches(db: &mut Connection, sql: &str, before: &str) -> rusqlite::
 /// Records `line`, an event line without its newline, under `id`, and brings the `children` table
 /// up to date with it. An `id` already present is left as it is and changes nothing else: the
 /// `limit_waits + 1` and the `pass_logs` append are not idempotent.
+///
+/// For a caller that has only the line: the line is read back into its [`Event`] and handed to
+/// [`insert_event`]. A line that does not read still gets its `events` row but touches no Child's.
 pub fn insert(tx: &Transaction, id: &str, line: &str) -> rusqlite::Result<()> {
-    let value: serde_json::Value = serde_json::from_str(line)
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+    let value = parse(line)?;
+    let inserted = insert_row(tx, id, line, &value)?;
+    if inserted
+        && let Ok(recorded) = crate::events::read(line)
+        && let Some(at) = value.get("at").and_then(serde_json::Value::as_str)
+    {
+        update_children(tx, at, &recorded.event)?;
+    }
+    Ok(())
+}
+
+/// Records `line` under `id` as [`insert`] does, and brings the `children` table up to date from
+/// `event`, the event `line` was made from, stamped `at` (the line's own `at`). The `events` row is
+/// the line; a Child's row is kept from the typed `event` alone.
+pub fn insert_event(
+    tx: &Transaction,
+    id: &str,
+    at: &str,
+    event: &Event,
+    line: &str,
+) -> rusqlite::Result<()> {
+    let value = parse(line)?;
+    if insert_row(tx, id, line, &value)? {
+        update_children(tx, at, event)?;
+    }
+    Ok(())
+}
+
+fn parse(line: &str) -> rusqlite::Result<serde_json::Value> {
+    serde_json::from_str(line).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
+}
+
+/// Inserts the `events` row; whether it was new.
+fn insert_row(
+    tx: &Transaction,
+    id: &str,
+    line: &str,
+    value: &serde_json::Value,
+) -> rusqlite::Result<bool> {
     let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
     let number = |key: &str| {
         value
@@ -281,53 +322,38 @@ pub fn insert(tx: &Transaction, id: &str, line: &str) -> rusqlite::Result<()> {
             line,
         ],
     )?;
-    if inserted == 1 {
-        update_children(tx, &value)?;
-    }
-    Ok(())
+    Ok(inserted == 1)
+}
+
+/// A count or number as the database holds it; none if it does not fit.
+fn int(n: impl TryInto<i64>) -> Option<i64> {
+    n.try_into().ok()
 }
 
 /// Applies one event to its Child's row, creating the row if this is the first event seen of it
-/// (a leftover event only closes a row that exists).
-/// An event with no `childId` (an older line) touches no row; `recover-outcome` and a late
+/// (a leftover event only closes a row that exists). `at` is the event's own time.
+/// An event with no `child_id` (an older line) touches no row; `recover-outcome` and a late
 /// `pr-merged`, which never have one, are the exceptions.
-fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Result<()> {
-    let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
-    let number = |key: &str| {
-        value
-            .get(key)
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|n| i64::try_from(n).ok())
-    };
-    if text("event") == Some("recover-outcome") {
-        // Names no Child; it follows the recover Child's own `child-ended`, so the latest
-        // ended row for that issue is that Child.
-        tx.execute(
-            "UPDATE children SET recover = ?1
-             WHERE id = (SELECT id FROM children
-                         WHERE project = ?2 AND issue = ?3 AND state = 'ended'
-                         ORDER BY ended_at DESC, id DESC LIMIT 1)",
-            params![text("outcome"), text("project"), text("issue")],
-        )?;
-        return Ok(());
-    }
-    let Some(child_id) = text("childId") else {
-        if text("event") == Some("pr-merged")
-            && value.get("late").and_then(serde_json::Value::as_bool) == Some(true)
-        {
-            // A late one names no Child. A `childId` is a UUIDv7, so `id` is start order.
-            tx.execute(
-                "UPDATE children SET pr_merged_at = COALESCE(pr_merged_at, ?3)
-                 WHERE id = (SELECT id FROM children
-                             WHERE project = ?1 AND issue = ?2 AND pr_url IS NOT NULL
-                             ORDER BY id DESC LIMIT 1)",
-                params![text("project"), text("issue"), text("at")],
-            )?;
-        }
-        return Ok(());
-    };
-    match text("event") {
-        Some("child-started") => {
+///
+/// Every kind is named, and a Child's arm names every field, so a renamed field or a new kind
+/// fails to compile here rather than leaving a column empty.
+fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Result<()> {
+    match event {
+        Event::ChildStarted {
+            project,
+            slot,
+            child,
+            child_id,
+            kind,
+            child_log,
+            pin,
+            spindrift_version,
+            configuration_revision,
+            model_account,
+        } => {
+            let Some(child_id) = child_id else {
+                return Ok(());
+            };
             tx.execute(
                 "INSERT INTO children (id, number, project, kind, slot, pin, spindrift_version,
                                        configuration_revision, state, started_at, child_log,
@@ -342,20 +368,33 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                     model_account = excluded.model_account",
                 params![
                     child_id,
-                    number("child"),
-                    text("project"),
-                    text("kind"),
-                    number("slot"),
-                    text("pin"),
-                    text("spindriftVersion"),
-                    text("configurationRevision"),
-                    text("at"),
-                    text("childLog"),
-                    text("modelAccount"),
+                    int(*child),
+                    project,
+                    kind,
+                    int(*slot),
+                    pin,
+                    spindrift_version,
+                    configuration_revision,
+                    at,
+                    child_log,
+                    model_account,
                 ],
             )?;
         }
-        Some("child-adopted") => {
+        Event::ChildAdopted {
+            project,
+            slot,
+            child,
+            child_id,
+            kind,
+            child_log,
+            pin,
+            spindrift_version,
+            configuration_revision,
+            model_account,
+            issue,
+            started_at,
+        } => {
             // The state is left alone on a conflict: an end that arrived first must stay an end, and a
             // value this record lacks never erases one an earlier event filled.
             tx.execute(
@@ -375,21 +414,31 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                     issue = COALESCE(issue, excluded.issue), adopted = 1",
                 params![
                     child_id,
-                    number("child"),
-                    text("project"),
-                    text("kind"),
-                    number("slot"),
-                    text("pin"),
-                    text("spindriftVersion"),
-                    text("configurationRevision"),
-                    text("startedAt"),
-                    text("childLog"),
-                    text("modelAccount"),
-                    text("issue"),
+                    int(*child),
+                    project,
+                    kind,
+                    int(*slot),
+                    pin,
+                    spindrift_version,
+                    configuration_revision,
+                    started_at,
+                    child_log,
+                    model_account,
+                    issue,
                 ],
             )?;
         }
-        Some("child-claimed") => {
+        Event::ChildClaimed {
+            project,
+            slot,
+            child,
+            child_id,
+            issue,
+            record_id,
+        } => {
+            let Some(child_id) = child_id else {
+                return Ok(());
+            };
             tx.execute(
                 "INSERT INTO children (id, number, project, slot, state, claimed_at, issue, record_id)
                  VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)
@@ -398,17 +447,39 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                     record_id = excluded.record_id",
                 params![
                     child_id,
-                    number("child"),
-                    text("project"),
-                    number("slot"),
-                    text("at"),
-                    text("issue"),
-                    text("recordId"),
+                    int(*child),
+                    project,
+                    int(*slot),
+                    at,
+                    issue,
+                    record_id,
                 ],
             )?;
         }
-        Some("child-ended") => {
-            let signed = |key: &str| value.get(key).and_then(serde_json::Value::as_i64);
+        Event::ChildEnded {
+            project,
+            slot,
+            child,
+            child_id,
+            issue,
+            exit,
+            code,
+            signal,
+            reason,
+            time_limit_seconds,
+            outcome,
+            recover,
+            note,
+            why,
+            settle_reason: _,
+            pr_url,
+            child_log,
+            pass_logs: _,
+            stopped_on_request,
+        } => {
+            let Some(child_id) = child_id else {
+                return Ok(());
+            };
             tx.execute(
                 "INSERT INTO children (id, number, project, slot, state, ended_at, ended_by, issue,
                                        exit, code, signal, reason, time_limit_seconds,
@@ -428,29 +499,38 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                     child_log = COALESCE(child_log, excluded.child_log)",
                 params![
                     child_id,
-                    number("child"),
-                    text("project"),
-                    number("slot"),
-                    text("at"),
-                    text("issue"),
-                    text("exit"),
-                    signed("code"),
-                    signed("signal"),
-                    text("reason"),
-                    number("timeLimitSeconds"),
-                    value
-                        .get("stoppedOnRequest")
-                        .and_then(serde_json::Value::as_bool),
-                    text("outcome"),
-                    text("note"),
-                    text("why"),
-                    text("recover"),
-                    text("prUrl"),
-                    text("childLog"),
+                    int(*child),
+                    project,
+                    int(*slot),
+                    at,
+                    issue,
+                    exit,
+                    code,
+                    signal,
+                    reason,
+                    time_limit_seconds.and_then(int),
+                    stopped_on_request,
+                    outcome,
+                    note,
+                    why,
+                    recover,
+                    pr_url,
+                    child_log,
                 ],
             )?;
         }
-        Some("child-not-started") => {
+        Event::ChildNotStarted {
+            project,
+            slot,
+            child,
+            child_id,
+            kind,
+            why,
+            error,
+        } => {
+            let Some(child_id) = child_id else {
+                return Ok(());
+            };
             tx.execute(
                 "INSERT INTO children (id, number, project, kind, slot, state, not_started_why,
                                        not_started_error)
@@ -460,18 +540,21 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                     kind = excluded.kind, slot = excluded.slot, state = 'not-started',
                     not_started_why = excluded.not_started_why,
                     not_started_error = excluded.not_started_error",
-                params![
-                    child_id,
-                    number("child"),
-                    text("project"),
-                    text("kind"),
-                    number("slot"),
-                    text("why"),
-                    text("error"),
-                ],
+                params![child_id, int(*child), project, kind, int(*slot), why, error],
             )?;
         }
-        Some("box-started") => {
+        Event::BoxStarted {
+            project,
+            slot,
+            child,
+            child_id,
+            issue,
+            phase: _,
+            pass_log,
+        } => {
+            let Some(child_id) = child_id else {
+                return Ok(());
+            };
             // The ended event repeats every pass log, so only this event appends them.
             tx.execute(
                 "INSERT INTO children (id, number, project, slot, state, issue, pass_logs)
@@ -480,54 +563,148 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
                  ON CONFLICT(id) DO UPDATE SET
                     pass_logs = CASE WHEN ?6 IS NULL THEN pass_logs
                                      ELSE json_insert(pass_logs, '$[#]', ?6) END",
-                params![
-                    child_id,
-                    number("child"),
-                    text("project"),
-                    number("slot"),
-                    text("issue"),
-                    text("passLog"),
-                ],
+                params![child_id, int(*child), project, int(*slot), issue, pass_log],
             )?;
         }
-        Some("waiting-out-a-limit") => {
+        Event::WaitingOutALimit {
+            project,
+            slot,
+            child,
+            child_id,
+            issue,
+            reset: _,
+        } => {
+            let Some(child_id) = child_id else {
+                return Ok(());
+            };
             tx.execute(
                 "INSERT INTO children (id, number, project, slot, state, issue, limit_waits)
                  VALUES (?1, ?2, ?3, ?4, 'running', ?5, 1)
                  ON CONFLICT(id) DO UPDATE SET limit_waits = limit_waits + 1",
-                params![
-                    child_id,
-                    number("child"),
-                    text("project"),
-                    number("slot"),
-                    text("issue"),
-                ],
+                params![child_id, int(*child), project, int(*slot), issue],
             )?;
         }
-        Some("pr-merged") => {
-            // A row made here is `running` with no `kind` or `started_at`: that holds only because
-            // a named `pr-merged` is emitted while its Child is live (`Program::pr_merged`).
+        Event::PrMerged {
+            project,
+            slot,
+            child,
+            child_id,
+            issue,
+            pr_url,
+            late,
+        } => match child_id {
+            Some(child_id) => {
+                // A row made here is `running` with no `kind` or `started_at`: that holds only
+                // because a named `pr-merged` is emitted while its Child is live
+                // (`Program::pr_merged`).
+                tx.execute(
+                    "INSERT INTO children (id, number, project, slot, state, issue, pr_url,
+                                           pr_merged_at)
+                     VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)
+                     ON CONFLICT(id) DO UPDATE SET
+                        pr_merged_at = COALESCE(pr_merged_at, excluded.pr_merged_at)",
+                    params![
+                        child_id,
+                        child.and_then(int),
+                        project,
+                        slot.and_then(int),
+                        issue,
+                        pr_url,
+                        at,
+                    ],
+                )?;
+            }
+            None if *late => {
+                // A late one names no Child. A `childId` is a UUIDv7, so `id` is start order.
+                tx.execute(
+                    "UPDATE children SET pr_merged_at = COALESCE(pr_merged_at, ?3)
+                     WHERE id = (SELECT id FROM children
+                                 WHERE project = ?1 AND issue = ?2 AND pr_url IS NOT NULL
+                                 ORDER BY id DESC LIMIT 1)",
+                    params![project, issue, at],
+                )?;
+            }
+            None => {}
+        },
+        Event::RecoverOutcome {
+            project,
+            issue,
+            outcome,
+        } => {
+            // Names no Child; it follows the recover Child's own `child-ended`, so the latest
+            // ended row for that issue is that Child.
             tx.execute(
-                "INSERT INTO children (id, number, project, slot, state, issue, pr_url,
-                                       pr_merged_at)
-                 VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)
-                 ON CONFLICT(id) DO UPDATE SET
-                    pr_merged_at = COALESCE(pr_merged_at, excluded.pr_merged_at)",
-                params![
-                    child_id,
-                    number("child"),
-                    text("project"),
-                    number("slot"),
-                    text("issue"),
-                    text("prUrl"),
-                    text("at"),
-                ],
+                "UPDATE children SET recover = ?1
+                 WHERE id = (SELECT id FROM children
+                             WHERE project = ?2 AND issue = ?3 AND state = 'ended'
+                             ORDER BY ended_at DESC, id DESC LIMIT 1)",
+                params![outcome, project, issue],
             )?;
         }
-        Some("leftover-child-gone" | "leftover-child-asked-to-stop" | "leftover-child-ended") => {
-            close_leftover(tx, child_id, text("at"))?
+        Event::LeftoverChildGone {
+            project: _,
+            slot: _,
+            child: _,
+            child_id,
+            child_log: _,
+            issue: _,
         }
-        _ => {}
+        | Event::LeftoverChildAskedToStop {
+            project: _,
+            slot: _,
+            child: _,
+            child_id,
+            child_log: _,
+            issue: _,
+        }
+        | Event::LeftoverChildEnded {
+            project: _,
+            slot: _,
+            child: _,
+            child_id,
+            child_log: _,
+            issue: _,
+        } => {
+            if let Some(child_id) = child_id {
+                close_leftover(tx, child_id, at)?;
+            }
+        }
+        // Kinds that never change a Child's row. Listed, not wildcarded, so a new kind has to
+        // be placed on one side or the other.
+        Event::WaitingOutALimitEnded { .. }
+        | Event::ReportLineUndecodable { .. }
+        | Event::TurnExpired { .. }
+        | Event::Held { .. }
+        | Event::HoldEnded { .. }
+        | Event::BoxBuilt { .. }
+        | Event::ForeignClaimsChanged { .. }
+        | Event::ExternalBlockersChanged { .. }
+        | Event::PoolResized { .. }
+        | Event::ModelAccountLimited { .. }
+        | Event::ModelAccountReleased { .. }
+        | Event::ProjectAsleep { .. }
+        | Event::ProjectAwake { .. }
+        | Event::BackingOff { .. }
+        | Event::BackingOffEnded { .. }
+        | Event::DemandChanged { .. }
+        | Event::ProbeFailed { .. }
+        | Event::ProbeRateLimited { .. }
+        | Event::ProbeRecovered { .. }
+        | Event::SweepFailed { .. }
+        | Event::SweepRecovered { .. }
+        | Event::LateMergeRecorded { .. }
+        | Event::RequestAccepted { .. }
+        | Event::RequestRefused { .. }
+        | Event::TrialBroughtForward { .. }
+        | Event::Paused { .. }
+        | Event::Resumed { .. }
+        | Event::PauseExpired { .. }
+        | Event::Stopping
+        | Event::BeganWaitingToReplaceItself { .. }
+        | Event::ReplacementCancelled { .. }
+        | Event::ReplacementFailed { .. }
+        | Event::Replaced { .. }
+        | Event::EventsLost { .. } => {}
     }
     Ok(())
 }
@@ -535,7 +712,7 @@ fn update_children(tx: &Transaction, value: &serde_json::Value) -> rusqlite::Res
 /// Closes the row of a Child an earlier Katabatic left running. Only a `running` row closes: one
 /// already `ended` (by its own Katabatic, or by an earlier leftover event) keeps what it has, and
 /// a Child with no row gets none.
-fn close_leftover(tx: &Transaction, child_id: &str, at: Option<&str>) -> rusqlite::Result<()> {
+fn close_leftover(tx: &Transaction, child_id: &str, at: &str) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE children SET state = 'ended', ended_by = 'leftover', ended_at = ?2
          WHERE id = ?1 AND state = 'running'",

@@ -1074,19 +1074,19 @@ mod tests {
 
     fn started(at: &str, project: &str, n: u64) -> String {
         format!(
-            r#"{{"at":"{at}","event":"child-started","project":"{project}","child":{n},"childId":"id-{project}-{n}","slot":1,"kind":"work","childLog":"/l/{n}"}}"#
+            r#"{{"schema":1,"id":"x","at":"{at}","event":"child-started","project":"{project}","child":{n},"childId":"id-{project}-{n}","slot":1,"kind":"work","childLog":"/l/{n}","pin":"p","spindriftVersion":"v"}}"#
         )
     }
 
     fn ended(at: &str, project: &str, n: u64, extra: &str) -> String {
         format!(
-            r#"{{"at":"{at}","event":"child-ended","project":"{project}","child":{n},"childId":"id-{project}-{n}","issue":"5","outcome":"complete"{extra}}}"#
+            r#"{{"schema":1,"id":"x","at":"{at}","event":"child-ended","project":"{project}","child":{n},"childId":"id-{project}-{n}","issue":"5","outcome":"complete","exit":"exited","childLog":"/l/{n}","passLogs":[],"stoppedOnRequest":false,"slot":1{extra}}}"#
         )
     }
 
     fn leftover(at: &str, event: &str, project: &str, n: u64) -> String {
         format!(
-            r#"{{"at":"{at}","event":"{event}","project":"{project}","child":{n},"childId":"id-{project}-{n}"}}"#
+            r#"{{"schema":1,"id":"x","at":"{at}","event":"{event}","project":"{project}","child":{n},"childId":"id-{project}-{n}","slot":1}}"#
         )
     }
 
@@ -1576,7 +1576,9 @@ mod tests {
     }
 
     fn late_merge(at: &str) -> String {
-        format!(r#"{{"at":"{at}","event":"pr-merged","project":"a","issue":"5","late":true}}"#)
+        format!(
+            r#"{{"schema":1,"id":"x","at":"{at}","event":"pr-merged","project":"a","issue":"5","late":true}}"#
+        )
     }
 
     #[test]
@@ -1591,7 +1593,7 @@ mod tests {
             &late_merge("2026-06-01T11:00:00Z").replace("\"5\"", "\"6\"")
         ));
         assert!(!merged_later_of(
-            r#"{"at":"2026-06-01T10:00:30Z","event":"pr-merged","project":"a","issue":"5","child":1,"childId":"id-a-1","prUrl":"https://x/pull/5"}"#
+            r#"{"schema":1,"id":"x","at":"2026-06-01T10:00:30Z","event":"pr-merged","project":"a","issue":"5","child":1,"childId":"id-a-1","prUrl":"https://x/pull/5"}"#
         ));
     }
 
@@ -1632,7 +1634,7 @@ mod tests {
 
     fn box_started(at: &str, project: &str, n: u64, phase: &str) -> String {
         format!(
-            r#"{{"at":"{at}","event":"box-started","project":"{project}","child":{n},"childId":"id-{project}-{n}"{phase}}}"#
+            r#"{{"schema":1,"id":"x","at":"{at}","event":"box-started","project":"{project}","child":{n},"childId":"id-{project}-{n}","slot":1,"issue":"5"{phase}}}"#
         )
     }
 

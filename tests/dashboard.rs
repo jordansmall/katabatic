@@ -151,6 +151,18 @@ fn child_ended_event(
     }
 }
 
+/// A `child-claimed` event of `slot` for `issue`: the row it makes is running with no Child log.
+fn child_claimed_event(project: &str, slot: u32, child: u64, issue: &str) -> Event {
+    Event::ChildClaimed {
+        project: project.into(),
+        slot,
+        child,
+        child_id: Some(child_id_of(child)),
+        issue: issue.into(),
+        record_id: None,
+    }
+}
+
 /// A `box-started` event of slot 1 naming `pass_log`.
 fn box_started_event(project: &str, child: u64, pass_log: &str) -> Event {
     Event::BoxStarted {
@@ -5965,36 +5977,6 @@ fn box_started_in(project: &str, child: u64, phase: Option<&str>) -> Event {
     event
 }
 
-/// The page at `path` for a status document served beside hand-written event `lines`, for the
-/// few tests whose lines the writer cannot make (a `child-started` with no `kind`): they are
-/// recorded in the Events database as the writer would have.
-fn hand_written_events_page(
-    document: &serde_json::Value,
-    events: &[serde_json::Value],
-    path: &str,
-) -> String {
-    let root = scratch("ledger-events");
-    fs::write(root.join("status.json"), document.to_string()).unwrap();
-    insert_events(&root, events);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(path);
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    body_of(&response).to_string()
-}
-
-/// Records hand-written event lines in `root`'s Events database, each as the writer's `insert`
-/// files it, in the order given.
-fn insert_events(root: &Path, events: &[serde_json::Value]) {
-    let mut db =
-        katabatic::events_database::open(&root.join(katabatic::events_database::FILE_NAME))
-            .unwrap();
-    let tx = db.transaction().unwrap();
-    for (n, event) in events.iter().enumerate() {
-        katabatic::events_database::insert(&tx, &format!("{n:08}"), &event.to_string()).unwrap();
-    }
-    tx.commit().unwrap();
-}
-
 #[test]
 fn running_is_ordered_by_start_oldest_first() {
     let document = status_document(
@@ -6483,7 +6465,7 @@ fn a_peek_is_dropped_when_the_last_four_kib_hold_no_line_break() {
     assert_eq!(running, "demo #10 work 10m");
 }
 
-// A child-started with no childLog, which the writer cannot make: recorded in the database as given.
+// A claimed Child that has not started yet has no Child log, so it has nothing to peek at.
 #[test]
 fn a_child_with_no_child_log_has_no_peek() {
     let document = status_document(
@@ -6494,12 +6476,9 @@ fn a_child_with_no_child_log_has_no_peek() {
         ]),
         serde_json::json!([]),
     );
-    let started = serde_json::json!({
-        "schema": 1, "at": rfc3339_ago(600), "event": "child-started", "project": "demo",
-        "child": 1, "childId": child_id_of(1), "slot": 0,
-    });
-    let page = hand_written_events_page(&document, &[started], "/");
-    assert_eq!(section_text(&page, "Running"), "demo #10 work 10m");
+    let claimed = child_claimed_event("demo", 0, 1, "10");
+    let page = seeded_status_page(&document, &[("2026-01-02T03:00:00Z", claimed)], "/");
+    assert_eq!(section_text(&page, "Running"), "demo #10 work");
     assert!(!page.contains("<pre"), "{page}");
 }
 
@@ -8594,16 +8573,13 @@ fn an_absent_log_is_missing_in_place_when_the_event_is_new_and_a_pass_log_is_nev
     );
 }
 
-// A child-started with no childLog, which the writer cannot make: recorded in the database as given.
+// A claimed Child that has not started yet has no Child log.
 #[test]
 fn an_open_child_with_no_child_log_shows_none_in_place() {
-    let at = "2026-01-02T03:00:00Z";
-    let started = serde_json::json!({
-        "schema": 1, "at": at, "event": "child-started", "project": "demo", "child": 1, "childId": child_id_of(1), "slot": 0,
-    });
-    let page = hand_written_events_page(
+    let claimed = child_claimed_event("demo", 0, 1, "42");
+    let page = seeded_status_page(
         &busy_demo_document(),
-        &[started],
+        &[("2026-01-02T03:00:00Z", claimed)],
         "/?open=01945f2c-0000-7000-8000-000000000001",
     );
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
@@ -9015,22 +8991,6 @@ fn no_open_child_section_renders_outside_the_running_card() {
 }
 
 /// Two finished `demo` Children, 1 (issue 7) ending before 2 (issue 8), so 2 is the first row.
-/// Their child-started lines carry no `kind`, which the writer cannot leave out, so a row reads
-/// `#8` with nothing after it.
-fn two_finished_children() -> Vec<serde_json::Value> {
-    let started = |at: &str, child: u64| serde_json::json!({"schema":1,"at":at,"event":"child-started","project":"demo","child":child,"childId":child_id_of(child),"slot":0,"childLog":format!("/logs/demo-{child}.log")});
-    let at = "2026-01-02T03:00:00Z";
-    let events = vec![
-        started(at, 1),
-        serde_json::json!({"schema":1,"at":"2026-01-02T03:05:00Z","event":"child-ended","project":"demo","child":1,"childId":child_id_of(1),"issue":"7","outcome":"complete","childLog":"/logs/demo-1.log","passLogs":[]}),
-        started("2026-01-02T03:10:00Z", 2),
-        serde_json::json!({"schema":1,"at":"2026-01-02T03:15:00Z","event":"child-ended","project":"demo","child":2,"childId":child_id_of(2),"issue":"8","outcome":"complete","childLog":"/logs/demo-2.log","passLogs":[]}),
-    ];
-    events
-}
-
-/// A writer-built counterpart of `two_finished_children`: `work` Children, so each row also shows a
-/// kind. It differs in slot (1), Child log paths and issue type (a string, not a number).
 fn two_finished_work_children() -> Vec<(&'static str, Event)> {
     let ended = |child: u64, issue: &str| {
         let log = format!("/var/lib/katabatic/projects/demo/logs/child-{child}.log");
@@ -9085,11 +9045,10 @@ fn history_with_nested(page: &str) -> &str {
     }
 }
 
-// Hand-written lines: child-started with no kind, which the writer cannot make.
 #[test]
 fn opening_a_finished_child_puts_its_logs_in_history_after_its_row_and_before_the_next() {
-    let events = two_finished_children();
-    let page = hand_written_events_page(
+    let events = two_finished_work_children();
+    let page = seeded_status_page(
         &idle_document(),
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000002",
@@ -9098,8 +9057,8 @@ fn opening_a_finished_child_puts_its_logs_in_history_after_its_row_and_before_th
     let logs = history
         .find("<ul aria-label=\"Logs\">")
         .unwrap_or_else(|| panic!("{page}"));
-    assert!(logs > history.find(">#8<").unwrap(), "{history}");
-    assert!(logs < history.find(">#7<").unwrap(), "{history}");
+    assert!(logs > history.find(">#8 work<").unwrap(), "{history}");
+    assert!(logs < history.find(">#7 work<").unwrap(), "{history}");
     assert_eq!(
         page.matches("<ul aria-label=\"Logs\">").count(),
         1,
@@ -9127,11 +9086,10 @@ fn a_finished_child_recorded_twice_opens_only_its_first_history_row() {
     );
 }
 
-// Hand-written lines: child-started with no kind, which the writer cannot make.
 #[test]
 fn only_the_open_history_row_is_marked_open() {
-    let events = two_finished_children();
-    let page = hand_written_events_page(
+    let events = two_finished_work_children();
+    let page = seeded_status_page(
         &idle_document(),
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000002",
@@ -9139,19 +9097,18 @@ fn only_the_open_history_row_is_marked_open() {
     let history = history_with_nested(&page);
     assert_eq!(history.matches("class=\"open\"").count(), 1, "{history}");
     let marked = history.find("class=\"open\"").unwrap();
-    assert!(marked < history.find(">#8<").unwrap(), "{history}");
+    assert!(marked < history.find(">#8 work<").unwrap(), "{history}");
     assert!(marked < history.find("<ul aria-label=\"Logs\">").unwrap());
-    let page = hand_written_events_page(&idle_document(), &events, "/");
+    let page = seeded_status_page(&idle_document(), &events, "/");
     assert!(!page.contains("class=\"open\""), "{page}");
 }
 
-// Hand-written lines: child-started with no kind, which the writer cannot make.
 #[test]
 fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
-    let events = two_finished_children();
+    let events = two_finished_work_children();
     let root = scratch("open-unreadable-status");
     fs::create_dir(root.join("status.json")).unwrap();
-    insert_events(&root, &events);
+    seed_events(&root, &events);
     let page = root_page_of_root_at(&root, "/?open=01945f2c-0000-7000-8000-000000000002");
     let history = history_with_nested(&page);
     // The explanation renders above History, not inside it.
@@ -9169,8 +9126,8 @@ fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
     let logs = history
         .find("<ul aria-label=\"Logs\">")
         .unwrap_or_else(|| panic!("{page}"));
-    assert!(logs > history.find(">#8<").unwrap(), "{history}");
-    assert!(logs < history.find(">#7<").unwrap(), "{history}");
+    assert!(logs > history.find(">#8 work<").unwrap(), "{history}");
+    assert!(logs < history.find(">#7 work<").unwrap(), "{history}");
     assert!(
         history.contains("<span class=\"missing\">missing</span>"),
         "{history}"
@@ -9206,18 +9163,17 @@ fn the_open_running_cards_line_and_close_keep_the_theme_while_its_slot_pill_stil
     );
 }
 
-// Hand-written lines: child-started with no kind, which the writer cannot make.
 #[test]
 fn the_open_history_row_links_to_close_and_other_rows_to_their_own_open() {
-    let events = two_finished_children();
-    let page = hand_written_events_page(
+    let events = two_finished_work_children();
+    let page = seeded_status_page(
         &idle_document(),
         &events,
         "/?theme=dark&tab=0&open=01945f2c-0000-7000-8000-000000000002",
     );
     let history = history_with_nested(&page);
     let row = |issue: &str| {
-        let label = history.find(&format!(">#{issue}<")).unwrap();
+        let label = history.find(&format!(">#{issue} work<")).unwrap();
         let start = history[..label].rfind("href=\"").unwrap() + "href=\"".len();
         history[start..label].split('"').next().unwrap()
     };
