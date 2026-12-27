@@ -7,7 +7,8 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::demand::{Probe, Prober};
-use katabatic::launch::{Host, Project, Report, Run, read_credentials, start, state_dir};
+use katabatic::launch::{Host, Project, Report, Run, read_credentials, start};
+use katabatic::state_root::project_dir;
 use katabatic::sweep::{Cause, Sweep, Sweeper, Swept};
 use serde_json::Value;
 
@@ -130,7 +131,7 @@ fn the_launcher_is_asked_for_late_merges_in_the_state_dir_with_a_probes_environm
     assert_eq!(swept["args"], serde_json::json!(["late-merges"]));
     assert_eq!(
         swept["cwd"].as_str().unwrap(),
-        state_dir(&fx.host, "demo").to_str().unwrap()
+        project_dir(&fx.host.state_root, "demo").to_str().unwrap()
     );
     assert_eq!(swept["env"], child["env"]);
 }
@@ -147,7 +148,7 @@ fn a_launcher_that_exits_zero_has_swept_the_project_and_leaves_no_output_file() 
             late_merges: vec![],
         }
     );
-    let leftovers: Vec<_> = fs::read_dir(state_dir(&fx.host, "demo"))
+    let leftovers: Vec<_> = fs::read_dir(project_dir(&fx.host.state_root, "demo"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.starts_with("katabatic-late-merge-sweep"))
@@ -177,7 +178,10 @@ fn a_failed_sweep_names_a_file_holding_its_output_and_is_not_a_hold() {
             signal: None
         }
     );
-    assert_eq!(output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert_eq!(
+        output.parent().unwrap(),
+        project_dir(&fx.host.state_root, "demo")
+    );
     assert!(
         fs::read_to_string(&output)
             .unwrap()
@@ -202,7 +206,10 @@ fn a_launcher_that_hangs_is_ended_at_the_time_limit_and_reported_as_a_failed_swe
     };
     assert_eq!(project, "demo");
     assert_eq!(cause, Cause::TimedOut { time_limit: limit });
-    assert_eq!(output.parent().unwrap(), state_dir(&fx.host, "demo"));
+    assert_eq!(
+        output.parent().unwrap(),
+        project_dir(&fx.host.state_root, "demo")
+    );
     assert!(fs::read_to_string(&output).unwrap().contains("sweeping..."));
 }
 

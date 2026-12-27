@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::{demand, description, launch};
+use katabatic::{demand, description, launch, state_root};
 use serde_json::Value;
 
 const FIXTURE: &str = "tests/fixtures/description.json";
@@ -299,7 +299,7 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
     let cwd = fs::canonicalize(record["cwd"].as_str().unwrap()).unwrap();
     assert_eq!(
         cwd,
-        fs::canonicalize(launch::state_dir(&host, "demo")).unwrap()
+        fs::canonicalize(state_root::project_dir(&host.state_root, "demo")).unwrap()
     );
     let path = record["env"]["PATH"].as_str().unwrap();
     assert_eq!(record["env"]["GH_TOKEN"], "own");

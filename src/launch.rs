@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::schedule::StateDirectory;
 use crate::secret_command::{self, CommandProblem};
 use crate::secrets::{self, FileProblem, Secrets, Source};
+use crate::state_root;
 
 /// Katabatic's own state-directory files are named `katabatic-*`, apart from `.spindrift/`.
 const STAMP_FILE: &str = "katabatic-stamp.json";
@@ -268,7 +269,7 @@ pub fn run_attached(host: &Host, project: &Project, args: &[String]) -> io::Resu
     validate(host, project, &run)?;
     let env = launcher_env(host, project, &run, BTreeMap::new(), &[])?;
     // Not created here: the program's first probe must still find it missing and report `Created`.
-    let state_dir = state_dir(host, &project.name);
+    let state_dir = state_root::project_dir(&host.state_root, &project.name);
     if !state_dir.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -812,17 +813,12 @@ struct Stamp {
     created_at_unix: u64,
 }
 
-/// Where the Project's state directory lives; nothing is created.
-pub fn state_dir(host: &Host, name: &str) -> PathBuf {
-    host.state_root.join("projects").join(name)
-}
-
 /// Creates the state directory on first need and stamps it. A directory that
 /// already exists is left alone, stamp or not: an unstamped existing directory
 /// is how lost history stays distinguishable from a fresh start. Returns the
 /// directory and what was found or done.
 pub fn ensure_state_dir(state_root: &Path, name: &str) -> io::Result<(PathBuf, StateDirectory)> {
-    let dir = state_root.join("projects").join(name);
+    let dir = state_root::project_dir(state_root, name);
     fs::create_dir_all(dir.parent().expect("a state directory has a parent"))?;
     let found = match fs::create_dir(&dir) {
         Ok(()) => {

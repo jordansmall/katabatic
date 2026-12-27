@@ -8,9 +8,10 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use katabatic::launch::{
-    self, Host, Project, REPORT_FD, Report, Run, read_credentials, report_pipe, state_dir,
+    self, Host, Project, REPORT_FD, Report, Run, read_credentials, report_pipe,
 };
 use katabatic::schedule::StateDirectory;
+use katabatic::state_root::{project_dir, projects};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -704,7 +705,7 @@ fn an_unrepresentable_time_limit_never_ends_the_run() {
 #[test]
 fn a_directory_under_projects_that_matches_no_project_is_left_untouched() {
     let mut fx = Fixture::new("stray");
-    let projects = fx.host.state_root.join("projects");
+    let projects = projects(&fx.host.state_root);
     fs::create_dir_all(projects.join("stray")).unwrap();
     fs::write(projects.join("stray").join("notes.txt"), "keep me").unwrap();
     fx.set_var("STAND_IN_TREE", projects.to_str().unwrap());
@@ -720,9 +721,9 @@ fn a_directory_under_projects_that_matches_no_project_is_left_untouched() {
 }
 
 #[test]
-fn state_dir_names_the_directory_the_launcher_runs_in_without_creating_it() {
+fn project_dir_names_the_directory_the_launcher_runs_in_without_creating_it() {
     let mut fx = Fixture::new("state-dir-path");
-    let path = state_dir(&fx.host, "demo");
+    let path = project_dir(&fx.host.state_root, "demo");
     assert!(!path.exists());
 
     let (record, _) = fx.run_once();

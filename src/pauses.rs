@@ -14,6 +14,7 @@ use crate::description::Description;
 use crate::events::{parse_rfc3339, rfc3339};
 use crate::launch::ensure_state_dir;
 use crate::requests::Origin;
+use crate::state_root;
 
 const SCHEMA: u32 = 1;
 
@@ -55,7 +56,7 @@ struct Document {
 
 /// Where the Project's pause file is; nothing is created.
 pub fn path(state_root: &Path, name: &str) -> PathBuf {
-    state_root.join("projects").join(name).join(FILE)
+    state_root::project_dir(state_root, name).join(FILE)
 }
 
 /// Write `pause` as the Project's pause, replacing any there. The state directory is made through
@@ -257,7 +258,7 @@ fn known(value: serde_json::Value) -> Option<Pause> {
 /// Project removed by an Apply does not come back Paused if it is ever declared again. Each
 /// failure to remove one comes back with the Project's name.
 pub fn remove_undeclared(state_root: &Path, declared: &[String]) -> Vec<(String, io::Error)> {
-    let Ok(entries) = fs::read_dir(state_root.join("projects")) else {
+    let Ok(entries) = fs::read_dir(state_root::projects(state_root)) else {
         return Vec::new();
     };
     let mut failed = Vec::new();

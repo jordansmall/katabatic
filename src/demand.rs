@@ -16,6 +16,7 @@ use serde::Deserialize;
 use crate::launch::{self, Credentials, Host, Project, Report, Run, Signaller};
 use crate::schedule;
 use crate::secrets::FileProblem;
+use crate::state_root;
 
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(120);
 
@@ -226,7 +227,7 @@ impl Prober {
             .map_or(0, |d| d.as_nanos());
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         let output = format!("katabatic-demand-{nanos}-{sequence}.log");
-        let path = launch::state_dir(host, &project.name).join(&output);
+        let path = state_root::project_dir(&host.state_root, &project.name).join(&output);
         let (tx, rx) = mpsc::channel();
         let signaller = launch::start(
             host,
