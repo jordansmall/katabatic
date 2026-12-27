@@ -13,6 +13,9 @@ pkgs.rustPlatform.buildRustPackage {
   cargoLock.lockFile = "${crate}/Cargo.lock";
   nativeBuildInputs = [ pkgs.pkg-config ];
   buildInputs = [ pkgs.sqlite ];
+  # The shell secret commands run through. Its store path is embedded in the
+  # binary, so it stays in the runtime closure.
+  KATABATIC_SH = "${pkgs.dash}/bin/dash";
   # The tests need the stand-in example; CI's cargo job runs them.
   doCheck = false;
   meta.license = lib.licenses.mit;

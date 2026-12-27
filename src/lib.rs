@@ -20,6 +20,7 @@ mod report;
 pub mod requests;
 pub mod runtime_check;
 pub mod schedule;
+pub mod secret_command;
 pub mod secrets;
 pub mod state_root;
 pub mod status;
