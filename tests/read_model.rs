@@ -2,7 +2,7 @@
 //! about why there is nothing to show.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use katabatic::events_database::FILE_NAME;
 use katabatic::read_model::{self, Unavailable};
@@ -78,4 +78,40 @@ fn a_read_that_fails_after_opening_is_unreadable() {
         "expected Unreadable, got {read:?}"
     );
     let _ = fs::remove_dir_all(&root);
+}
+
+fn rust_sources(path: &Path, found: &mut Vec<PathBuf>) {
+    if path.is_dir() {
+        for entry in fs::read_dir(path).unwrap() {
+            rust_sources(&entry.unwrap().path(), found);
+        }
+    } else if path.extension().is_some_and(|ext| ext == "rs") {
+        found.push(path.to_path_buf());
+    }
+}
+
+/// The Program and the scheduler are library modules, so no library module but the Read model
+/// itself may name it: readers live in the binaries (the Dashboard, and the command entry points
+/// in `main.rs`). That no decision reads the database is a rule the code keeps, and this keeps it.
+#[test]
+fn no_library_module_the_program_decides_with_names_the_read_model() {
+    let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    let not_the_library = ["bin", "main.rs", "read_model.rs", "lib.rs"];
+    let mut sources = Vec::new();
+    for entry in fs::read_dir(src).unwrap() {
+        let path = entry.unwrap().path();
+        if !not_the_library.contains(&path.file_name().unwrap().to_str().unwrap()) {
+            rust_sources(&path, &mut sources);
+        }
+    }
+
+    let naming: Vec<_> = sources
+        .iter()
+        .filter(|path| {
+            let text = fs::read_to_string(path).unwrap();
+            text.contains("read_model") || text.contains("ReadModel")
+        })
+        .collect();
+
+    assert!(naming.is_empty(), "these name the Read model: {naming:?}");
 }
