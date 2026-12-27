@@ -32,8 +32,9 @@ No breaking changes.
   Request accepted or refused shows up in the events.
 - **The same actions on the Dashboard, if you turn them on.** With
   `dashboard.actions.enable`, Running cards get an Abort button and each
-  Project gets Check for work now, Pause or Resume, and Try again while it's
-  backing off, with the answer shown in place. Actions are off by default. On
+  Project gets small glyph buttons for Check for work now, Pause or Resume,
+  and Try again while it's backing off (each named on hover and focus), with
+  the answer shown in place. Actions are off by default. On
   a non-loopback address the Dashboard won't start with them on unless you
   also set `dashboard.actions.behindAuthenticatingProxy`, since the Dashboard
   has no login of its own.
