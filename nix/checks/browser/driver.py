@@ -1002,22 +1002,26 @@ def slot_click_fixture(harness, name, reduced_motion, logless=()):
     page.set_viewport_size({"width": 320, "height": 300})
     page.goto(url + "/")
     expect(page.get_by_text("Times are in UTC.")).to_have_count(0, timeout=10_000)
+    page.state_root = root  # for tests that change the State after the page has loaded
     return page, page.locator('[data-part="slots"] a[href*="open=demo-6"]')
 
 
-# Records, every frame, the scroll position and where the open log view sits.
+# Records, every frame, the scroll position and where the open log view and its Running card sit.
 RECORD_FRAMES = """
 window.__frames = [];
 const record = () => {
   const log = document.querySelector('[data-part="open-child"] pre[data-log]');
-  window.__frames.push([scrollY, log ? log.getBoundingClientRect().top : null]);
+  const card = log && log.closest('[data-part="running"] > ul > li');
+  window.__frames.push([
+    scrollY, log ? log.getBoundingClientRect().top : null, card ? card.getBoundingClientRect().top : null,
+  ]);
   requestAnimationFrame(record);
 };
 record();
 """
 
 
-def test_clicking_a_slot_card_scrolls_the_open_log_view_into_the_viewport_and_focuses_it(harness):
+def test_clicking_a_slot_card_scrolls_the_running_card_to_the_top_and_focuses_the_log_view(harness):
     page, slot = slot_click_fixture(harness, "slot-scroll", reduced_motion=False)
     expect(slot).to_be_visible()
     slot.scroll_into_view_if_needed()  # Playwright's own scroll, so `start` is read after it
@@ -1027,15 +1031,18 @@ def test_clicking_a_slot_card_scrolls_the_open_log_view_into_the_viewport_and_fo
     shown = page.locator('[data-part="open-child"] pre[data-log]')
     expect(shown).to_contain_text("line of child 6")
     expect(shown).to_be_focused()
-    expect(shown).to_be_in_viewport()
-    page.wait_for_timeout(500)
+    page.wait_for_function(
+        "(() => { const f = window.__frames.at(-1); return f[2] !== null && Math.abs(f[2]) <= 1; })()",
+        timeout=10_000,
+    )
 
     frames = page.evaluate("window.__frames")
     arrived = [f for f in frames if f[1] is not None]
     assert arrived[0][1] >= 300, f"the log view began in view: {arrived[0]}"
     final = frames[-1][0]
     assert final > start, frames
-    assert any(start < y < final for y, _ in frames), f"the scroll was a single jump: {frames}"
+    assert any(start < f[0] < final for f in frames), f"the scroll was a single jump: {frames}"
+    assert abs(frames[-1][2]) <= 1, f"the Running card is not at the top: {frames[-1]}"
 
 
 def test_with_reduced_motion_emulated_the_slot_card_scroll_is_instant(harness):
@@ -1048,16 +1055,16 @@ def test_with_reduced_motion_emulated_the_slot_card_scroll_is_instant(harness):
     shown = page.locator('[data-part="open-child"] pre[data-log]')
     expect(shown).to_contain_text("line of child 6")
     expect(shown).to_be_focused()
-    expect(shown).to_be_in_viewport()
     page.wait_for_timeout(500)
 
     frames = page.evaluate("window.__frames")
     arrived = [f for f in frames if f[1] is not None]
-    # The swap and the scroll land in one frame, so the log view is never painted out of view.
-    assert arrived[0][1] < 300, f"the log view was painted below the fold: {arrived[0]}"
+    # The swap and the scroll land in one frame, so the card is never painted away from the top.
+    assert abs(arrived[0][2]) <= 1, f"the Running card was painted off the top: {arrived[0]}"
     final = frames[-1][0]
     assert final > start, frames
-    assert all(y == final for y, _ in arrived), f"the scroll glided: {arrived}"
+    assert all(f[0] == final for f in arrived), f"the scroll glided: {arrived}"
+    assert abs(frames[-1][2]) <= 1, f"the Running card is not at the top: {frames[-1]}"
 
 
 def test_opening_a_child_from_its_running_card_leaves_the_scroll_position_alone(harness):
@@ -1073,7 +1080,7 @@ def test_opening_a_child_from_its_running_card_leaves_the_scroll_position_alone(
     expect(shown).to_be_focused()
     page.wait_for_timeout(500)
 
-    positions = {y for y, _ in page.evaluate("window.__frames")}
+    positions = {f[0] for f in page.evaluate("window.__frames")}
     assert positions == {before}, f"the page scrolled from {before}: {positions}"
 
 
@@ -1092,11 +1099,11 @@ def test_loading_the_ledger_with_a_child_open_does_not_scroll(harness):
     page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
     page.wait_for_timeout(200)
 
-    positions = {y for y, _ in page.evaluate("window.__frames")}
+    positions = {f[0] for f in page.evaluate("window.__frames")}
     assert positions == {0}, f"the page scrolled on load: {positions}"
 
 
-def test_clicking_the_slot_card_of_the_child_already_open_scrolls_to_its_log(harness):
+def test_clicking_the_slot_card_of_the_child_already_open_scrolls_its_running_card_to_the_top(harness):
     page, slot = slot_click_fixture(harness, "slot-scroll-already-open", reduced_motion=True)
     page.goto(page.url.rstrip("/") + "/?open=demo-6")
     shown = page.locator('[data-part="open-child"] pre[data-log]')
@@ -1106,7 +1113,25 @@ def test_clicking_the_slot_card_of_the_child_already_open_scrolls_to_its_log(har
     )
     slot.click()
     expect(shown).to_be_focused()
+    card = page.locator('[data-part="running"] > ul > li').filter(has=shown)
+    assert abs(card.evaluate("el => el.getBoundingClientRect().top")) <= 1
+
+
+def test_clicking_the_slot_card_of_a_child_that_finished_shows_its_log_in_history(harness):
+    page, slot = slot_click_fixture(harness, "slot-click-finished", reduced_motion=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    expect(slot).to_be_visible()
+    # The page still shows the Slot card; the click's response finds the Child in History.
+    root = page.state_root
+    root.end_child("demo-6", state="ended", ended_at="2026-01-02T03:45:00Z", outcome="complete")
+    root.write_status(size=6, busy={n - 1: ("demo", n) for n in range(1, 6)})
+    slot.click()
+    shown = page.locator('[data-part="history"] pre[data-log]')
+    expect(shown).to_contain_text("line of child 6")
+    expect(shown).to_be_focused()
     expect(shown).to_be_in_viewport()
+    assert errors == [], errors
 
 
 def test_focus_stays_on_an_event_rows_disclosure_through_a_refresh(harness):
@@ -2383,11 +2408,12 @@ TESTS = [
     test_focus_on_the_card_shows_no_ring_after_a_mouse_close_of_a_link_reached_by_keyboard,
     test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard,
     test_focus_on_the_log_view_shows_no_ring_after_a_mouse_click_on_a_slot_card_reached_by_keyboard,
-    test_clicking_a_slot_card_scrolls_the_open_log_view_into_the_viewport_and_focuses_it,
+    test_clicking_a_slot_card_scrolls_the_running_card_to_the_top_and_focuses_the_log_view,
     test_with_reduced_motion_emulated_the_slot_card_scroll_is_instant,
     test_opening_a_child_from_its_running_card_leaves_the_scroll_position_alone,
     test_loading_the_ledger_with_a_child_open_does_not_scroll,
-    test_clicking_the_slot_card_of_the_child_already_open_scrolls_to_its_log,
+    test_clicking_the_slot_card_of_the_child_already_open_scrolls_its_running_card_to_the_top,
+    test_clicking_the_slot_card_of_a_child_that_finished_shows_its_log_in_history,
     test_focus_moves_into_the_open_child_when_it_has_no_log_view,
     test_clicking_a_slot_card_of_a_child_with_no_log_view_focuses_the_open_child,
     test_focus_goes_to_the_look_summary_when_a_mouse_click_shuts_the_menu,
