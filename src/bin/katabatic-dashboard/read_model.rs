@@ -32,3 +32,35 @@ impl Explanation for Unavailable {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Explanation, Unavailable};
+
+    #[test]
+    fn each_unavailable_condition_is_explained_in_its_established_words() {
+        let hostile = || "<b>bad</b>".to_string();
+        let cases = [
+            (
+                Unavailable::Missing,
+                "<p>No Events database in this State root; Katabatic may not have run yet.</p>",
+            ),
+            (
+                Unavailable::Unopenable(hostile()),
+                "<p>The Events database cannot be opened: &lt;b&gt;bad&lt;/b&gt;</p>",
+            ),
+            (
+                Unavailable::Unreadable(hostile()),
+                "<p>The Events database cannot be read: &lt;b&gt;bad&lt;/b&gt;</p>",
+            ),
+            (
+                Unavailable::NoViews,
+                "<p>The Events database lacks the <code>events_v1</code> and <code>children_v1</code> views this Dashboard reads.</p>",
+            ),
+        ];
+
+        for (reason, words) in cases {
+            assert_eq!(reason.explanation(), words, "{reason:?}");
+        }
+    }
+}
