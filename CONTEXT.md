@@ -104,11 +104,12 @@ which Katabatic does not do), migration.
 
 **Secrets file**:
 A file outside the Nix store, named in Katabatic's configuration, that holds
-credential values as plain data. One is host-wide and offered to every
-Project; a Project may name its own, whose values win. A Project receives
-only the credentials its Consumer flake needs.
+credential values as plain data or, on a `<NAME>_CMD` line, the command that
+prints one. One is host-wide and offered to every Project; a Project may name
+its own, whose values win. A Project receives only the credentials its
+Consumer flake needs, and a command runs only for one it declares.
 _Avoid_: `harness.env` (spindrift's sourced shell file, which Katabatic never
-reads), env file, credential command.
+reads), env file.
 
 **Held**:
 The state of an enabled Project for which Katabatic starts nothing new,

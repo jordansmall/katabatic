@@ -115,7 +115,7 @@ or a Child on the bwrap Runtime, and who holds it (paths are under
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
 | `bwrap`   | the Runtime check, every Box start (`bwrap.go:697,709`), the Connector sandbox (`bwrap.go:2312`)                                          | the Runtime program, Katabatic's by default |
 | `pasta`   | the Runtime check (`bwrap_validate.go:70,77`), a Box start's network (`bwrap.go:711`)                                                     | a helper program, Katabatic's by default    |
-| `sh`      | `pasta`'s step before `bwrap` (`bwrap.go:702,707`); a `*_CMD` secret command (`internal/secretcmd/secretcmd.go:51`)                       | a helper program, Katabatic's by default    |
+| `sh`      | `pasta`'s step before `bwrap` (`bwrap.go:702,707`)                                                                                        | a helper program, Katabatic's by default    |
 | `git`     | a Child's host-side forge, bundle and ledger work (`internal/gitexec/gitexec.go:23`, `internal/forge/`, `inputdoc.go:42`)                 | spindrift's wrapper                         |
 | `sqlite3` | the Nix store database snapshot (`generation.go:399,541`)                                                                                 | spindrift's wrapper                         |
 | `true`    | the overlay probe of the Runtime check (`bwrap_validate.go:127`)                                                                          | spindrift's wrapper (coreutils)             |
@@ -143,12 +143,12 @@ Runtime program under that name, alone in its directory (see
 | `git`      | as under bwrap (`internal/gitexec/gitexec.go:23`)                                                                                                                                            | spindrift's wrapper                                              |
 | `nix`      | a Box build only (`oci.go:259`, `nix build <drv>^* --no-link`)                                                                                                                               | not held on the search path; a Box build adds the `nixProgram` directory |
 
-`sh` is not held. A `*_CMD` secret command would run it
-(`internal/secretcmd/secretcmd.go:51`), but Katabatic's Secrets come from
-Secrets files, and the `sh` at `oci.go:432` runs inside the builder
-container, which is off (see [What building does](#what-building-does)). A
-probe, sweep or Child start runs no `nix` on these Runtimes either, for the
-reason given above.
+`sh` is not held. A `<NAME>_CMD` secret command runs Katabatic's own shell by
+its absolute path, not one found on this search path (see
+[Credentials](#credentials)), and the `sh` at `oci.go:432` runs inside the
+builder container, which is off (see
+[What building does](#what-building-does)). A probe, sweep or Child start runs
+no `nix` on these Runtimes either, for the reason given above.
 
 The helper programs of these three Runtimes are empty by default. nixpkgs'
 `podman` sets its own `PATH` and hard-codes the helpers it runs
@@ -179,8 +179,9 @@ declared name, the Project's own value wins.
 A declared name outside `[A-Za-z_][A-Za-z0-9_]*`, or one of the base
 variables above, is refused before anything is created.
 
-A Secrets file is `NAME=value` lines read as data. Nothing is sourced as
-shell and there is no command form.
+A Secrets file is `NAME=value` lines read as data, and `NAME_CMD=command`
+lines that supply a value by command (see
+[A secret command](#a-secret-command)). Nothing is sourced as shell.
 
 - The value is everything after the first `=`, taken literally: no quoting,
   trimming or expansion. Lines split on `\n` only, so a CRLF file leaves a
@@ -201,14 +202,56 @@ start, on a thread of that start's own, and the start then runs with what was
 read. A slow read holds up only that start: other Projects' starts, the
 core's timers and its requests carry on.
 
+#### A secret command
+
+A line whose name ends in `_CMD` and whose stem is itself a valid name
+supplies the credential named by the stem: `VAULT_TOKEN_CMD=...` supplies
+`VAULT_TOKEN`. The launcher is given `VAULT_TOKEN`, never `VAULT_TOKEN_CMD`.
+Only the last `_CMD` is cut, so `X_CMD_CMD` supplies `X_CMD`, and a bare `_CMD`
+is a plain name.
+
+- It runs only for a name the Project declares. An undeclared `_CMD` line is
+  never run, nor is one the Project's own file shadows: the Project's own file
+  wins per name over the host-wide one, whichever form either uses.
+- One file that holds both `NAME` and `NAME_CMD` is malformed at the later
+  line.
+- It runs at every start that reads a file (a Demand probe, a sweep or a
+  Child), afresh, with nothing cached. A Box build and the Runtime check read
+  no Secrets file and so run none. It runs on the start's own thread, so a slow
+  command delays only that Project. A probe, a sweep and a Child start for the
+  same Project may each run the command, sometimes at the same time, so a vault
+  that prompts can prompt more than once.
+- Katabatic runs `sh -c <command>` with its own shell: dash, by the absolute
+  path the Nix build bakes in, or `/bin/sh` in a plain cargo build. Standard
+  input is `/dev/null`, standard error is discarded and the working directory
+  is `/`. The command has its own process group, killed at the limit.
+- Its environment is the base variables a launcher gets (`PATH`, `HOME`,
+  `USER`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `GIT_CONFIG_GLOBAL`,
+  `GIT_CONFIG_NOSYSTEM`), not the host's extra variables, and `PATH` holds only
+  Katabatic's own program directory. The command names the vault tool by its
+  absolute path.
+- The limit is fixed at 10 seconds and covers both the command's exit and its
+  standard output closing.
+- The value is its standard output with trailing `\r` and `\n` trimmed, as
+  spindrift trims it, so existing commands carry over.
+- A command that exits non-zero or cannot start gives `command-failed`, one
+  that prints nothing `command-empty` and one out of time `command-timed-out`.
+  Each Holds the Project for that start (see [The Hold](#the-hold)), naming the
+  file and the line, never the output or the value. A name whose command failed
+  is not also reported missing.
+
+`SECRET_CMD` templates and the Connector row `_CMD` forms are not supported.
+
 #### The Hold
 
 After validation, every start but a Box build's checks its credentials. If a configured file
-is absent, unreadable, readable by other or malformed, or a rule has no
-alternative supplied by a usable file, the Project is Held for that start.
+is absent, unreadable, readable by other or malformed, a secret command in it
+failed, printed nothing or ran out of time, or a rule has no alternative
+supplied by a usable file, the Project is Held for that start.
 Katabatic sends `Report::Held { project, missing, files }` on the reports
 channel, where `missing` is each unmet rule, as its alternatives together,
-and `files` is each unusable file's path with its problem. Nothing is
+and `files` is each unusable file's path with its problem, and its line for a
+malformed file or a failed command. Nothing is
 started and no state directory is created, and `start` returns `Ok`.
 
 Every configured file is checked even when the Project declares no names, so
@@ -2154,7 +2197,7 @@ These were looked at and are not refused:
 - The Daemon app settings (`daemonApp`, `daemonSelfApp`) are read only by
   spindrift's own Daemon, which Katabatic does not run.
 - `ghTokenRefreshFile` is a file the launcher reads, never runs. Secret
-  commands (`*_CMD`) are not Consumer flake settings.
+  commands (`<NAME>_CMD` lines) are not Consumer flake settings.
 
 Reading a Consumer flake's exported harness arguments runs nothing on the
 host. The build reads the export in pure evaluation, so there is no
@@ -2594,7 +2637,8 @@ program skips a leading `--description <path>` before these three forms.
 - On `held` for credentials, `need` has one entry per unmet rule, itself the
   list of variable names of which any one meets it. `files` has one entry per
   unusable Secrets file: `path` and `problem` (`absent`, `unreadable`,
-  `readable-by-other`, `malformed`), and `line` for a malformed one.
+  `readable-by-other`, `malformed`, `command-failed`, `command-empty`,
+  `command-timed-out`), and `line` for a malformed file or a command's.
 - On `held` for a Foreign claim, `issues` lists each as `{kind, issue}`.
   `history` is `already-in-progress` or `not-katabatic` (the core's
   `AlreadyInProgress` and `Other`), and `stampedAt` is the state directory's
