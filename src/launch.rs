@@ -48,6 +48,8 @@ const REPORT_FD_VAR: &str = "SPINDRIFT_REPORT_FD";
 pub struct Host {
     pub state_root: PathBuf,
     pub katabatic_bins: Vec<PathBuf>,
+    /// Searched only by a secret command, after katabatic_bins; no launcher sees it.
+    pub secret_command_bins: Vec<PathBuf>,
     pub extra_vars: BTreeMap<String, String>,
     /// The git configuration file every launcher gets as git's global configuration.
     pub git_config: PathBuf,
@@ -729,7 +731,10 @@ fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String
                         continue;
                     }
                     let outcome = command_env
-                        .get_or_insert_with(|| base_env(host, host.katabatic_bins.iter()).ok())
+                        .get_or_insert_with(|| {
+                            let dirs = host.katabatic_bins.iter().chain(&host.secret_command_bins);
+                            base_env(host, dirs).ok()
+                        })
                         .as_ref()
                         .ok_or(CommandProblem::Failed)
                         .and_then(|env| secret_command::run(command, env, SECRET_COMMAND_LIMIT));

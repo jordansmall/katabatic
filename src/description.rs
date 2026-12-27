@@ -624,6 +624,7 @@ impl Description {
         launch::Host {
             state_root,
             katabatic_bins: vec![program_dir(&self.katabatic)],
+            secret_command_bins: vec![],
             extra_vars: self.extra_vars.clone(),
             git_config: self.git_config.clone(),
             secrets_file: self.secrets_file.clone(),
