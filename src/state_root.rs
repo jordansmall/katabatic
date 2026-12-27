@@ -81,6 +81,19 @@ pub fn applied(root: &Path) -> io::Result<Option<PathBuf>> {
     }
 }
 
+/// The Applied build's description, read the one way every command and the Dashboard read it, so
+/// they all fail in the same words. The link is resolved first: a build that is not there is
+/// "nothing Applied", not an unreadable description.
+pub fn applied_description(root: &Path) -> Result<crate::description::Description, String> {
+    let build = root.join(APPLIED).canonicalize().map_err(|e| {
+        format!(
+            "nothing is Applied at {}: a build must be Applied first ({e})",
+            root.display()
+        )
+    })?;
+    crate::description::read(&build.join("description.json")).map_err(|e| e.to_string())
+}
+
 /// How long a build gets to answer [`takes_up_children`] before it counts as unanswered.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -258,6 +271,51 @@ mod tests {
         assert_eq!(applied(&root).unwrap(), None);
         std::os::unix::fs::symlink("/some/build", root.join(APPLIED)).unwrap();
         assert_eq!(applied(&root).unwrap(), Some(PathBuf::from("/some/build")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn nothing_applied_says_so_with_the_cause() {
+        let root = std::env::temp_dir().join(format!("katabatic-noapplied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let why = applied_description(&root).unwrap_err();
+        assert!(
+            why.starts_with(&format!(
+                "nothing is Applied at {}: a build must be Applied first (",
+                root.display()
+            )),
+            "{why}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_description_is_the_description_readers_own_error() {
+        let root = std::env::temp_dir().join(format!("katabatic-baddesc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let build = root.join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::write(build.join("description.json"), "not json").unwrap();
+        std::os::unix::fs::symlink(&build, root.join(APPLIED)).unwrap();
+        let canonical = build.canonicalize().unwrap();
+        let expected = crate::description::read(&canonical.join("description.json"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(applied_description(&root).unwrap_err(), expected);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_applied_builds_description_is_read() {
+        let root = std::env::temp_dir().join(format!("katabatic-gooddesc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let build = root.join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        let text = include_str!("../tests/fixtures/description.json");
+        std::fs::write(build.join("description.json"), text).unwrap();
+        std::os::unix::fs::symlink(&build, root.join(APPLIED)).unwrap();
+        assert!(applied_description(&root).is_ok());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

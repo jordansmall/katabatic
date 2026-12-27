@@ -220,18 +220,14 @@ fn stats(project: &OsString, root: &Path) -> ExitCode {
 }
 
 fn run_stats(project: &OsString, root: &Path) -> Result<std::process::ExitStatus, String> {
-    let build = root.join(state_root::APPLIED).canonicalize().map_err(|e| {
-        format!(
-            "nothing is Applied at {}: a build must be Applied first ({e})",
-            root.display()
-        )
-    })?;
-    let description =
-        description::read(&build.join("description.json")).map_err(|e| e.to_string())?;
+    let description = state_root::applied_description(root)?;
     let found = project
         .to_str()
         .and_then(|name| description.projects.iter().find(|p| p.name == name));
     let Some(project) = found else {
+        // Named by the build it resolved to, which the description does not carry.
+        let applied = root.join(state_root::APPLIED);
+        let build = applied.canonicalize().unwrap_or(applied);
         return Err(format!(
             "no Project named {project:?} in the Applied build {}",
             build.display()
@@ -754,17 +750,7 @@ fn run_request(
         requests::Kind::Abort => format!("{target:?} is not a Child"),
     })?;
     // The bound is the Applied build's own: the running Katabatic answers by it too.
-    let build = state_root
-        .join(state_root::APPLIED)
-        .canonicalize()
-        .map_err(|e| {
-            format!(
-                "nothing is Applied at {}: a build must be Applied first ({e})",
-                state_root.display()
-            )
-        })?;
-    let max_age = description::read(&build.join("description.json"))
-        .map_err(|e| e.to_string())?
+    let max_age = state_root::applied_description(state_root)?
         .host_settings
         .requests_max_age;
 
@@ -840,7 +826,7 @@ fn run_resume(project: &OsString, state_root: &Path) -> Result<(), String> {
     let project = project
         .to_str()
         .ok_or_else(|| format!("{project:?} is not a Project name"))?;
-    let description = pauses::applied_description(state_root)?;
+    let description = state_root::applied_description(state_root)?;
     if pauses::resume(state_root, &description, project).map_err(|e| e.to_string())? {
         println!("Resumed: {project} is no longer Paused.");
     } else {
@@ -864,7 +850,7 @@ fn run_pause(
                 .ok_or_else(|| pauses::not_a_length(text))
         })
         .transpose()?;
-    let description = pauses::applied_description(state_root)?;
+    let description = state_root::applied_description(state_root)?;
     let (_, user) =
         launch::current_account().map_err(|e| format!("cannot tell who you are: {e}"))?;
     let made = pauses::pause(
