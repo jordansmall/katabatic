@@ -337,7 +337,7 @@ fn the_ledger_script_finds_its_parts_by_hook_not_by_accessible_name() {
         .and_then(|(_, rest)| rest.split_once("</script>"))
         .map_or("", |(script, _)| script);
     assert!(!script.is_empty(), "{response}");
-    // A Child's abort disclosure is still keyed by its label, read as an attribute, not selected on.
+    // Disclosures are keyed by `data-part` or their parent's text; nothing in the script reads a label.
     assert!(!script.contains("[aria-label"), "{script}");
     for part in [
         "status-age",

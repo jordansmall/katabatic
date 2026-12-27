@@ -109,16 +109,14 @@ function skeleton(doc) {
 }
 
 // Each disclosure under `root` with the key that finds it again after a swap. The Look menu is
-// matched by its `data-part` hook: its parent's text holds the ticking status age. A Child's
-// abort form is matched by its label. Rows carry no ids, so the others are matched by their
-// parent's text (stable while the row is unchanged) and their place among the ones sharing it.
+// matched by its `data-part` hook: its parent's text holds the ticking status age. Rows carry no
+// ids, so the others are matched by their parent's text (stable while the row is unchanged) and
+// their place among the ones sharing it.
 function keyed(root) {
   const seen = new Map();
   return [...root.querySelectorAll('details')].map((d) => {
     const part = d.dataset.part;
     if (part !== undefined) return [d, 'part\0' + part];
-    const label = d.getAttribute('aria-label');
-    if (label !== null) return [d, 'label\0' + label];
     const text = d.parentElement.textContent;
     const n = seen.get(text) || 0;
     seen.set(text, n + 1);
