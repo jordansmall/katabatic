@@ -685,7 +685,12 @@ fn a_raised_pool_size_starts_children_into_the_new_slots_when_the_configuration_
         starts(&actions),
         vec![("alpha".to_string(), 2), ("alpha".to_string(), 3)]
     );
-    assert!(actions.contains(&Action::WriteEvent(Record::PoolResized { from: 2, to: 4 })));
+    assert!(
+        actions.contains(&Action::Publish(Box::new(events::Event::PoolResized {
+            from: 2,
+            to: 4
+        })))
+    );
 }
 
 #[test]
@@ -3720,29 +3725,32 @@ fn a_recover_child_that_settled_landed_writes_one_outcome_naming_its_project_and
     let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
 
     assert_eq!(
-        records(&actions),
-        vec![Record::RecoverOutcome {
+        published(&actions),
+        vec![events::Event::RecoverOutcome {
             project: "alpha".into(),
             issue: "7".into(),
-            outcome: RecoverOutcome::Landed,
+            outcome: "landed".into(),
         }]
     );
 }
 
 #[test]
 fn a_recover_child_that_settled_released_or_parked_writes_that_outcome() {
-    for outcome in [RecoverOutcome::Released, RecoverOutcome::Parked] {
+    for (outcome, name) in [
+        (RecoverOutcome::Released, "released"),
+        (RecoverOutcome::Parked, "parked"),
+    ] {
         let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
         let child = child_of(&mut core, Kind::Recover);
 
         let actions = core.handle(settled(child, "9", outcome));
 
         assert_eq!(
-            records(&actions),
-            vec![Record::RecoverOutcome {
+            published(&actions),
+            vec![events::Event::RecoverOutcome {
                 project: "alpha".into(),
                 issue: "9".into(),
-                outcome,
+                outcome: name.into(),
             }]
         );
     }
@@ -3759,9 +3767,9 @@ fn a_recover_child_that_exits_without_settling_writes_no_outcome() {
     });
 
     assert!(
-        !records(&actions)
+        !published(&actions)
             .iter()
-            .any(|r| matches!(r, Record::RecoverOutcome { .. }))
+            .any(|e| matches!(e, events::Event::RecoverOutcome { .. }))
     );
 }
 
@@ -3773,7 +3781,7 @@ fn a_research_or_work_child_writes_no_outcome_even_when_a_settle_was_reported() 
 
         let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
 
-        assert_eq!(records(&actions), vec![]);
+        assert_eq!(published(&actions), vec![]);
     }
 }
 
@@ -10325,13 +10333,14 @@ fn a_core_created_with_a_waiting_child_treats_its_account_as_limited_at_once() {
     assert_eq!(starts(&released).len(), 1);
 }
 
-fn acct_records(actions: &[Action]) -> Vec<Record> {
-    records(actions)
+fn acct_records(actions: &[Action]) -> Vec<events::Event> {
+    published(actions)
         .into_iter()
-        .filter(|r| {
+        .filter(|e| {
             matches!(
-                r,
-                Record::ModelAccountLimited { .. } | Record::ModelAccountReleased { .. }
+                e,
+                events::Event::ModelAccountLimited { .. }
+                    | events::Event::ModelAccountReleased { .. }
             )
         })
         .collect()
@@ -10366,13 +10375,13 @@ fn one_event_is_asked_for_when_the_account_is_limited_and_one_when_it_is_release
 
     assert_eq!(
         acct_records(&first_waits),
-        vec![Record::ModelAccountLimited { acct: work_acct() }]
+        vec![events::Event::ModelAccountLimited { acct: work_acct() }]
     );
     assert_eq!(acct_records(&second_waits), vec![]);
     assert_eq!(acct_records(&first_stops), vec![]);
     assert_eq!(
         acct_records(&second_exits),
-        vec![Record::ModelAccountReleased { acct: work_acct() }]
+        vec![events::Event::ModelAccountReleased { acct: work_acct() }]
     );
 }
 
@@ -10391,7 +10400,7 @@ fn a_core_created_with_a_waiting_child_asks_for_the_limited_event_once() {
 
     assert_eq!(
         acct_records(&actions),
-        vec![Record::ModelAccountLimited { acct: work_acct() }]
+        vec![events::Event::ModelAccountLimited { acct: work_acct() }]
     );
 }
 
@@ -10403,7 +10412,9 @@ fn the_released_event_is_asked_for_before_the_children_it_lets_start() {
 
     assert_eq!(
         released[0],
-        Action::WriteEvent(Record::ModelAccountReleased { acct: work_acct() })
+        Action::Publish(Box::new(events::Event::ModelAccountReleased {
+            acct: work_acct()
+        }))
     );
     assert_eq!(starts(&released).len(), 1);
 }
@@ -10466,7 +10477,7 @@ fn a_handed_waiting_child_limits_the_account_it_started_under_not_its_projects_n
 
     assert_eq!(
         acct_records(&actions),
-        vec![Record::ModelAccountLimited {
+        vec![events::Event::ModelAccountLimited {
             acct: Some("team-a".to_string())
         }]
     );
@@ -10606,9 +10617,9 @@ fn a_project_falling_asleep_asks_for_one_event_and_a_timer_for_waking() {
     assert_eq!(
         actions,
         vec![
-            Action::WriteEvent(Record::ProjectAsleep {
+            Action::Publish(Box::new(events::Event::ProjectAsleep {
                 project: "alpha".into()
-            }),
+            })),
             Action::SetTimer {
                 timer: window("alpha"),
                 at: hours(23),
@@ -10621,9 +10632,9 @@ fn a_project_falling_asleep_asks_for_one_event_and_a_timer_for_waking() {
 fn a_project_enabled_while_asleep_asks_for_one_asleep_event() {
     let (_core, actions) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
 
-    let asleep = Action::WriteEvent(Record::ProjectAsleep {
+    let asleep = Action::Publish(Box::new(events::Event::ProjectAsleep {
         project: "alpha".into(),
-    });
+    }));
     assert_eq!(actions.iter().filter(|a| **a == asleep).count(), 1);
 }
 
@@ -10642,10 +10653,13 @@ fn a_waking_project_asks_for_one_event_and_starts_the_demand_it_was_given_asleep
     let woke = core.handle(fired(window("alpha"), hours(9)));
     let actions = passing_builds(&mut core, woke, hours(9));
 
-    let awake = Record::ProjectAwake {
+    let awake = events::Event::ProjectAwake {
         project: "alpha".into(),
     };
-    assert_eq!(records(&actions).iter().filter(|r| **r == awake).count(), 1);
+    assert_eq!(
+        published(&actions).iter().filter(|e| **e == awake).count(),
+        1
+    );
     assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
     assert!(actions.contains(&Action::SetTimer {
         timer: window("alpha"),
@@ -10753,8 +10767,8 @@ fn the_timer_is_set_for_the_earlier_of_the_two_windows_changing() {
     let woke = core.handle(fired(window("alpha"), hours(2)));
     let woke = passing_builds(&mut core, woke, hours(2));
     assert_eq!(
-        records(&woke),
-        vec![Record::ProjectAwake {
+        published(&woke),
+        vec![events::Event::ProjectAwake {
             project: "alpha".into()
         }]
     );
@@ -10856,8 +10870,8 @@ fn resuming_after_the_window_closed_unheard_puts_the_project_to_sleep_before_any
     let actions = core.handle(Event::ResumeStarting { at: hours(8) });
 
     assert_eq!(
-        records(&actions),
-        vec![Record::ProjectAsleep {
+        published(&actions),
+        vec![events::Event::ProjectAsleep {
             project: "alpha".into()
         }]
     );
@@ -10877,9 +10891,9 @@ fn a_new_configuration_that_closes_the_hosts_window_puts_a_project_to_sleep() {
     assert_eq!(
         actions,
         vec![
-            Action::WriteEvent(Record::ProjectAsleep {
+            Action::Publish(Box::new(events::Event::ProjectAsleep {
                 project: "alpha".into()
-            }),
+            })),
             Action::SetTimer {
                 timer: window("alpha"),
                 at: hours(2),
@@ -11053,9 +11067,9 @@ fn a_project_woken_by_a_new_configuration_is_probed_and_swept() {
         at: hours(3),
     });
 
-    let awake = Action::WriteEvent(Record::ProjectAwake {
+    let awake = Action::Publish(Box::new(events::Event::ProjectAwake {
         project: "alpha".into(),
-    });
+    }));
     assert!(actions.contains(&awake), "{actions:?}");
     assert!(actions.contains(&Action::Probe {
         project: "alpha".into()
@@ -11693,6 +11707,40 @@ fn request_made(kind: requests::Kind, target: &str) -> Request {
     }
 }
 
+fn request_accepted(request: Request) -> Action {
+    Action::Publish(Box::new(events::Event::RequestAccepted {
+        request: request.id,
+        kind: request.kind,
+        target: request.target,
+        origin: request.origin,
+    }))
+}
+
+fn request_refused(request: Request, reason: Refusal) -> Action {
+    Action::Publish(Box::new(events::Event::RequestRefused {
+        request: request.id,
+        kind: Some(request.kind),
+        target: Some(request.target),
+        origin: Some(request.origin),
+        reason,
+    }))
+}
+
+fn trial_brought_forward(project: &str, request: &str) -> Action {
+    Action::Publish(Box::new(events::Event::TrialBroughtForward {
+        project: project.to_string(),
+        request: request.to_string(),
+    }))
+}
+
+fn is_refusal(action: &Action, expected: Refusal) -> bool {
+    matches!(action, Action::Publish(e) if matches!(&**e, events::Event::RequestRefused { reason, .. } if *reason == expected))
+}
+
+fn is_trial_brought_forward(action: &Action) -> bool {
+    matches!(action, Action::Publish(e) if matches!(&**e, events::Event::TrialBroughtForward { .. }))
+}
+
 fn request(kind: requests::Kind, target: &str, at: Duration) -> Event {
     Event::Request {
         request: request_made(kind, target),
@@ -11715,9 +11763,7 @@ fn abort(target: &str, child: Option<ChildId>, at: Duration) -> Event {
 }
 
 fn accepted(target: &str) -> Action {
-    Action::WriteEvent(Record::RequestAccepted {
-        request: request_made(requests::Kind::CheckNow, target),
-    })
+    request_accepted(request_made(requests::Kind::CheckNow, target))
 }
 
 #[test]
@@ -11804,13 +11850,11 @@ fn a_check_for_work_now_finding_demand_for_a_project_at_its_cap_starts_no_child(
 }
 
 fn refused(target: &str, reason: Refusal) -> Action {
-    Action::WriteEvent(Record::RequestRefused {
-        request: match check_now(target, Duration::ZERO) {
-            Event::Request { request, .. } => request,
-            _ => unreachable!(),
-        },
-        reason,
-    })
+    let request = match check_now(target, Duration::ZERO) {
+        Event::Request { request, .. } => request,
+        _ => unreachable!(),
+    };
+    request_refused(request, reason)
 }
 
 #[test]
@@ -11930,17 +11974,8 @@ fn trying_again_for_a_backing_off_project_starts_its_trial_child_at_once() {
     let actions = core.handle(try_again("alpha", secs(100)));
 
     assert_eq!(starts(&actions).len(), 1);
-    assert!(
-        actions.contains(&Action::WriteEvent(Record::RequestAccepted {
-            request: try_again_request()
-        }))
-    );
-    assert!(
-        actions.contains(&Action::WriteEvent(Record::TrialBroughtForward {
-            project: "alpha".to_string(),
-            request: "request-1".to_string(),
-        }))
-    );
+    assert!(actions.contains(&request_accepted(try_again_request())));
+    assert!(actions.contains(&trial_brought_forward("alpha", "request-1")));
     assert_eq!(core.status("alpha").unwrap().next_trial, None);
 }
 
@@ -11956,7 +11991,7 @@ fn trying_again_with_the_pool_full_starts_the_trial_when_a_slot_frees_before_the
     assert_eq!(
         actions
             .iter()
-            .filter(|a| matches!(a, Action::WriteEvent(Record::TrialBroughtForward { .. })))
+            .filter(|a| is_trial_brought_forward(a))
             .count(),
         1
     );
@@ -11974,12 +12009,7 @@ fn trying_again_after_the_wait_has_ended_writes_no_trial_brought_forward() {
 
     let actions = core.handle(try_again("alpha", secs(400)));
 
-    assert_eq!(
-        actions,
-        vec![Action::WriteEvent(Record::RequestAccepted {
-            request: try_again_request()
-        })]
-    );
+    assert_eq!(actions, vec![request_accepted(try_again_request())]);
     let freed = ends(&mut core, beta, Ending::Complete, secs(450));
     assert_eq!(starts(&freed), vec![("alpha".to_string(), 0)]);
 }
@@ -11992,12 +12022,7 @@ fn trying_again_at_the_very_moment_the_wait_ends_writes_no_trial_brought_forward
 
     let actions = core.handle(try_again("alpha", secs(330)));
 
-    assert_eq!(
-        actions,
-        vec![Action::WriteEvent(Record::RequestAccepted {
-            request: try_again_request()
-        })]
-    );
+    assert_eq!(actions, vec![request_accepted(try_again_request())]);
 }
 
 #[test]
@@ -12024,7 +12049,7 @@ fn trying_again_inside_the_retry_gap_starts_the_trial_when_the_retry_timer_fires
     assert_eq!(
         actions
             .iter()
-            .filter(|a| matches!(a, Action::WriteEvent(Record::TrialBroughtForward { .. })))
+            .filter(|a| is_trial_brought_forward(a))
             .count(),
         1
     );
@@ -12065,13 +12090,7 @@ fn trying_again_for_a_project_that_is_not_backing_off_is_refused() {
     let actions = core.handle(try_again("alpha", secs(5)));
 
     assert_eq!(actions.len(), 1);
-    assert!(matches!(
-        &actions[0],
-        Action::WriteEvent(Record::RequestRefused {
-            reason: Refusal::NotBackingOff,
-            ..
-        })
-    ));
+    assert!(is_refusal(&actions[0], Refusal::NotBackingOff));
 }
 
 #[test]
@@ -12084,10 +12103,7 @@ fn trying_again_for_a_project_the_build_does_not_declare_or_a_disabled_one_is_re
     ] {
         let actions = core.handle(try_again(target, secs(5)));
         assert_eq!(actions.len(), 1);
-        assert!(matches!(
-            &actions[0],
-            Action::WriteEvent(Record::RequestRefused { reason: got, .. }) if *got == reason
-        ));
+        assert!(is_refusal(&actions[0], reason));
     }
 }
 
@@ -12101,13 +12117,7 @@ fn trying_again_for_an_asleep_project_is_refused_even_while_backing_off() {
     let actions = core.handle(try_again("alpha", hours(8)));
 
     assert_eq!(actions.len(), 1);
-    assert!(matches!(
-        &actions[0],
-        Action::WriteEvent(Record::RequestRefused {
-            reason: Refusal::Asleep,
-            ..
-        })
-    ));
+    assert!(is_refusal(&actions[0], Refusal::Asleep));
 }
 
 #[test]
@@ -12118,12 +12128,7 @@ fn trying_again_while_a_trial_runs_is_accepted_and_starts_nothing() {
 
     let actions = core.handle(try_again("alpha", secs(340)));
 
-    assert_eq!(
-        actions,
-        vec![Action::WriteEvent(Record::RequestAccepted {
-            request: try_again_request()
-        })]
-    );
+    assert_eq!(actions, vec![request_accepted(try_again_request())]);
 }
 
 #[test]
@@ -12147,7 +12152,7 @@ fn an_abort_for_a_running_child_asks_that_child_and_no_other_to_abort() {
     assert_eq!(
         actions,
         vec![
-            Action::WriteEvent(Record::RequestAccepted { request }),
+            request_accepted(request),
             Action::AbortChild { child: alpha },
         ]
     );
@@ -12157,10 +12162,7 @@ fn abort_refused(target: &str) -> Action {
     let Event::Request { request, .. } = abort(target, None, Duration::ZERO) else {
         unreachable!()
     };
-    Action::WriteEvent(Record::RequestRefused {
-        request,
-        reason: Refusal::NoSuchChild,
-    })
+    request_refused(request, Refusal::NoSuchChild)
 }
 
 #[test]
@@ -12332,10 +12334,7 @@ fn trying_again_for_a_paused_backing_off_project_is_refused_as_paused() {
 
     assert_eq!(
         actions,
-        vec![Action::WriteEvent(Record::RequestRefused {
-            request: try_again_request(),
-            reason: Refusal::Paused,
-        })]
+        vec![request_refused(try_again_request(), Refusal::Paused)]
     );
 }
 

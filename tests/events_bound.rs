@@ -89,10 +89,8 @@ fn kind_name(record: &Record) -> &'static str {
     match record {
         Record::ChildStarted { .. } => "ChildStarted",
         Record::TurnExpired { .. } => "TurnExpired",
-        Record::PoolResized { .. } => "PoolResized",
         Record::ForeignClaimHeld { .. } => "ForeignClaimHeld",
         Record::ForeignClaimsChanged { .. } => "ForeignClaimsChanged",
-        Record::RecoverOutcome { .. } => "RecoverOutcome",
         Record::ForeignClaimEnded { .. } => "ForeignClaimEnded",
         Record::BoxBuilt { .. } => "BoxBuilt",
         Record::BoxHeld { .. } => "BoxHeld",
@@ -100,13 +98,6 @@ fn kind_name(record: &Record) -> &'static str {
         Record::RuntimeHeld { .. } => "RuntimeHeld",
         Record::RuntimeHoldEnded { .. } => "RuntimeHoldEnded",
         Record::ClaimsMatched { .. } => "ClaimsMatched",
-        Record::ModelAccountLimited { .. } => "ModelAccountLimited",
-        Record::ModelAccountReleased { .. } => "ModelAccountReleased",
-        Record::ProjectAsleep { .. } => "ProjectAsleep",
-        Record::ProjectAwake { .. } => "ProjectAwake",
-        Record::RequestAccepted { .. } => "RequestAccepted",
-        Record::TrialBroughtForward { .. } => "TrialBroughtForward",
-        Record::RequestRefused { .. } => "RequestRefused",
     }
 }
 
@@ -153,6 +144,15 @@ impl Driver {
                         "BackingOff"
                     }
                     events::Event::BackingOffEnded { .. } => "BackingOffEnded",
+                    events::Event::PoolResized { .. } => "PoolResized",
+                    events::Event::RecoverOutcome { .. } => "RecoverOutcome",
+                    events::Event::ModelAccountLimited { .. } => "ModelAccountLimited",
+                    events::Event::ModelAccountReleased { .. } => "ModelAccountReleased",
+                    events::Event::ProjectAsleep { .. } => "ProjectAsleep",
+                    events::Event::ProjectAwake { .. } => "ProjectAwake",
+                    events::Event::RequestAccepted { .. } => "RequestAccepted",
+                    events::Event::RequestRefused { .. } => "RequestRefused",
+                    events::Event::TrialBroughtForward { .. } => "TrialBroughtForward",
                     _ => "Published",
                 };
                 *self.tally.by_kind.entry(kind).or_default() += 1;

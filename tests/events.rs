@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{Event, Writer};
 use katabatic::removal::Removal;
+use katabatic::requests;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -282,6 +283,68 @@ fn core_published_events() -> Vec<(Event, &'static str)> {
                 project: "demo".into(),
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"backing-off-ended","project":"demo"}"#,
+        ),
+        (
+            Event::PoolResized { from: 2, to: 4 },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"pool-resized","from":2,"to":4}"#,
+        ),
+        (
+            Event::RecoverOutcome {
+                project: "demo".into(),
+                issue: "7".into(),
+                outcome: "landed".into(),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"recover-outcome","project":"demo","issue":"7","outcome":"landed"}"#,
+        ),
+        (
+            Event::ModelAccountLimited {
+                acct: Some("work".into()),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"model-account-limited","account":"work"}"#,
+        ),
+        (
+            Event::ModelAccountReleased { acct: None },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"model-account-released"}"#,
+        ),
+        (
+            Event::ProjectAsleep {
+                project: "demo".into(),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"project-asleep","project":"demo"}"#,
+        ),
+        (
+            Event::ProjectAwake {
+                project: "demo".into(),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"project-awake","project":"demo"}"#,
+        ),
+        (
+            Event::RequestAccepted {
+                request: "r1".into(),
+                kind: requests::Kind::CheckNow,
+                target: "demo".into(),
+                origin: requests::Origin::Cli {
+                    user: "alice".into(),
+                },
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"request-accepted","request":"r1","kind":"check-now","target":"demo","origin":{"via":"cli","user":"alice"}}"#,
+        ),
+        (
+            Event::RequestRefused {
+                request: "r1".into(),
+                kind: Some(requests::Kind::CheckNow),
+                target: Some("demo".into()),
+                origin: Some(requests::Origin::Dashboard),
+                reason: requests::Refusal::NotBackingOff,
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"request-refused","request":"r1","kind":"check-now","target":"demo","origin":{"via":"dashboard"},"reason":"not-backing-off"}"#,
+        ),
+        (
+            Event::TrialBroughtForward {
+                project: "demo".into(),
+                request: "r1".into(),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"trial-brought-forward","project":"demo","request":"r1"}"#,
         ),
     ]
 }

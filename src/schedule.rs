@@ -79,6 +79,17 @@ pub enum RecoverOutcome {
     Parked,
 }
 
+impl RecoverOutcome {
+    /// The name the `recover-outcome` and `child-ended` events carry.
+    pub fn name(self) -> &'static str {
+        match self {
+            RecoverOutcome::Landed => "landed",
+            RecoverOutcome::Released => "released",
+            RecoverOutcome::Parked => "parked",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChildId(pub u64);
 
@@ -463,10 +474,6 @@ pub enum Record {
     TurnExpired {
         child: ChildId,
     },
-    PoolResized {
-        from: usize,
-        to: usize,
-    },
     ForeignClaimHeld {
         project: String,
         claims: Vec<ForeignClaim>,
@@ -475,12 +482,6 @@ pub enum Record {
     ForeignClaimsChanged {
         project: String,
         claims: Vec<ForeignClaim>,
-    },
-    /// A recover Child settled `issue` with `outcome`.
-    RecoverOutcome {
-        project: String,
-        issue: String,
-        outcome: RecoverOutcome,
     },
     /// A Box build with something to say: the Project's first since it started or was enabled,
     /// one that failed or timed out, or the first pass after a failure. `output` is its output
@@ -520,38 +521,6 @@ pub enum Record {
     ClaimsMatched {
         project: String,
         matched: Vec<Matched>,
-    },
-    /// A Child began waiting out a limit of this Model account, which had none waiting before;
-    /// `None` is the host's. Every Project on it is Held.
-    ModelAccountLimited {
-        acct: Option<String>,
-    },
-    /// The last Child waiting out a limit of this Model account stopped waiting or ended.
-    ModelAccountReleased {
-        acct: Option<String>,
-    },
-    /// The Project left its window, or began outside it. It starts nothing and is asked nothing
-    /// until it wakes; its running Children go on.
-    ProjectAsleep {
-        project: String,
-    },
-    /// The Project, asleep, is inside its window and the host's again.
-    ProjectAwake {
-        project: String,
-    },
-    /// The Request was taken up. For a check for work now, the Project's probe answers it.
-    RequestAccepted {
-        request: Request,
-    },
-    /// A try-again Request ended the Project's Backing-off wait now; the Trial Child still
-    /// waits for a Slot, the starting turn and the Cap like any other Child.
-    TrialBroughtForward {
-        project: String,
-        request: String,
-    },
-    RequestRefused {
-        request: Request,
-        reason: Refusal,
     },
 }
 
@@ -729,6 +698,25 @@ struct EmptyRuns {
 /// `u32::MAX`: 0 is the smallest, `u32::MAX` the largest.
 pub trait Source {
     fn draw(&mut self) -> u32;
+}
+
+fn accepted(request: Request) -> Action {
+    Action::Publish(Box::new(events::Event::RequestAccepted {
+        request: request.id,
+        kind: request.kind,
+        target: request.target,
+        origin: request.origin,
+    }))
+}
+
+fn refused(request: Request, reason: Refusal) -> Action {
+    Action::Publish(Box::new(events::Event::RequestRefused {
+        request: request.id,
+        kind: Some(request.kind),
+        target: Some(request.target),
+        origin: Some(request.origin),
+        reason,
+    }))
 }
 
 /// When a repeated wait begun at `at` falls due. Every repeated wait goes
@@ -1166,9 +1154,9 @@ impl Core {
             }
             self.projects.insert(p.name.clone(), state);
             if asleep {
-                actions.push(Action::WriteEvent(Record::ProjectAsleep {
+                actions.push(Action::Publish(Box::new(events::Event::ProjectAsleep {
                     project: p.name.clone(),
-                }));
+                })));
             }
             actions.extend(self.arm_window(&p.name, at));
         }
@@ -1420,10 +1408,10 @@ impl Core {
             Event::Configured { config, at } => {
                 let mut actions = Vec::new();
                 if config.pool_size != self.pool_size {
-                    actions.push(Action::WriteEvent(Record::PoolResized {
-                        from: self.pool_size,
-                        to: config.pool_size,
-                    }));
+                    actions.push(Action::Publish(Box::new(events::Event::PoolResized {
+                        from: u64::try_from(self.pool_size).unwrap_or(u64::MAX),
+                        to: u64::try_from(config.pool_size).unwrap_or(u64::MAX),
+                    })));
                     self.pool_size = config.pool_size;
                 }
                 self.base_interval = config.base_interval;
@@ -1751,11 +1739,11 @@ impl Core {
                 // `kind` alone decides: the edge reads a settle for any Child.
                 match self.children.iter().find(|c| c.id == child) {
                     Some(c) if c.kind == Kind::Recover && c.ended_at.is_none() => {
-                        vec![Action::WriteEvent(Record::RecoverOutcome {
+                        vec![Action::Publish(Box::new(events::Event::RecoverOutcome {
                             project: c.project.clone(),
                             issue,
-                            outcome,
-                        })]
+                            outcome: outcome.name().into(),
+                        }))]
                     }
                     _ => Vec::new(),
                 }
@@ -2402,14 +2390,8 @@ impl Core {
                     .any(|c| c.id == *id && c.ended_at.is_none())
             });
             return match running {
-                Some(child) => vec![
-                    Action::WriteEvent(Record::RequestAccepted { request }),
-                    Action::AbortChild { child },
-                ],
-                None => vec![Action::WriteEvent(Record::RequestRefused {
-                    request,
-                    reason: Refusal::NoSuchChild,
-                })],
+                Some(child) => vec![accepted(request), Action::AbortChild { child }],
+                None => vec![refused(request, Refusal::NoSuchChild)],
             };
         }
         let base = self.base_interval;
@@ -2419,10 +2401,7 @@ impl Core {
             } else {
                 Refusal::NoSuchProject
             };
-            return vec![Action::WriteEvent(Record::RequestRefused {
-                request,
-                reason,
-            })];
+            return vec![refused(request, reason)];
         };
         let try_again = request.kind == RequestKind::TryAgain;
         let reason = if state.paused_until.is_some() {
@@ -2437,10 +2416,7 @@ impl Core {
             None
         };
         if let Some(reason) = reason {
-            return vec![Action::WriteEvent(Record::RequestRefused {
-                request,
-                reason,
-            })];
+            return vec![refused(request, reason)];
         }
         if try_again {
             return self.bring_trial_forward(request, at);
@@ -2453,7 +2429,7 @@ impl Core {
         let probe = state.next_probe.take().map(|_| Action::Probe {
             project: request.target.clone(),
         });
-        let mut actions = vec![Action::WriteEvent(Record::RequestAccepted { request })];
+        let mut actions = vec![accepted(request)];
         actions.extend(probe);
         actions
     }
@@ -2463,9 +2439,7 @@ impl Core {
     /// already ended or a Trial running gets an acceptance only.
     fn bring_trial_forward(&mut self, request: Request, at: Duration) -> Vec<Action> {
         let project = request.target.clone();
-        let mut actions = vec![Action::WriteEvent(Record::RequestAccepted {
-            request: request.clone(),
-        })];
+        let mut actions = vec![accepted(request.clone())];
         let Some(back_off) = self
             .backing_off
             .get_mut(&project)
@@ -2474,10 +2448,12 @@ impl Core {
             return actions;
         };
         back_off.due = at;
-        actions.push(Action::WriteEvent(Record::TrialBroughtForward {
-            project,
-            request: request.id,
-        }));
+        actions.push(Action::Publish(Box::new(
+            events::Event::TrialBroughtForward {
+                project,
+                request: request.id,
+            },
+        )));
         actions.extend(self.fill_all(at));
         actions
     }
@@ -2634,14 +2610,14 @@ impl Core {
         let released = before
             .difference(&after)
             .cloned()
-            .map(|acct| Record::ModelAccountReleased { acct });
+            .map(|acct| events::Event::ModelAccountReleased { acct });
         let limited = after
             .difference(before)
             .cloned()
-            .map(|acct| Record::ModelAccountLimited { acct });
+            .map(|acct| events::Event::ModelAccountLimited { acct });
         released
             .chain(limited)
-            .map(Action::WriteEvent)
+            .map(|event| Action::Publish(Box::new(event)))
             .chain(actions)
             .collect()
     }
@@ -2685,7 +2661,7 @@ impl Core {
         })
     }
 
-    /// Reads the Project's awake state at `at`: one record when it changed, then a timer for its
+    /// Reads the Project's awake state at `at`: one event when it changed, then a timer for its
     /// next change.
     fn sync_window(&mut self, project: &str, at: Duration) -> Vec<Action> {
         let Some(state) = self.projects.get(project) else {
@@ -2697,16 +2673,19 @@ impl Core {
             state.asleep = asleep;
         }
         let project = project.to_string();
-        let record = match (changed, asleep) {
+        let event = match (changed, asleep) {
             (false, _) => None,
-            (true, true) => Some(Record::ProjectAsleep {
+            (true, true) => Some(events::Event::ProjectAsleep {
                 project: project.clone(),
             }),
-            (true, false) => Some(Record::ProjectAwake {
+            (true, false) => Some(events::Event::ProjectAwake {
                 project: project.clone(),
             }),
         };
-        let mut actions: Vec<Action> = record.into_iter().map(Action::WriteEvent).collect();
+        let mut actions: Vec<Action> = event
+            .into_iter()
+            .map(|event| Action::Publish(Box::new(event)))
+            .collect();
         actions.extend(self.arm_window(&project, at));
         if changed && !asleep {
             actions.extend(self.wake_checks(&project, at));
