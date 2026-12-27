@@ -30,8 +30,13 @@ const BARS = 'section[data-part="last-24-hours"] li';
 // Escape's data-dismissed and a fade's data-fade are client-only (refresh() carries the first
 // across a swap), so they are ignored when comparing a part with the server's: a refresh landing
 // mid-fade must not see the card as changed. A leaving card's data-fade="out" is kept on purpose:
-// a part holding one differs from the server's, so reconcile and swapPart get to drop it.
-const plain = (el) => el.outerHTML.replaceAll(' data-dismissed=""', '').replaceAll(' data-fade="in"', '');
+// a part holding one differs from the server's, so reconcile and swapPart get to drop it. A
+// dialog's `open` is the reader's doing, as swap() keeps the one they have open.
+const plain = (el) =>
+  el.outerHTML
+    .replaceAll(' data-dismissed=""', '')
+    .replaceAll(' data-fade="in"', '')
+    .replace(/(<dialog\b[^>]*?) open=""/g, '$1');
 
 // The raw `open=` segment of a query, or undefined: the server never percent-decodes, so
 // segments are compared as written.
@@ -193,6 +198,17 @@ function graft(old, fresh, root) {
 // `log.detached`. Returns the node now standing where `o` was.
 function swap(o, f, log) {
   const holds = log && o.contains(log.old);
+  // An open modal stays attached, as replacing it would shut it and lose the focus inside it.
+  const modal = o.querySelector('dialog:modal');
+  const twin = modal && [...f.querySelectorAll('dialog')].find((d) => d.id === modal.id);
+  if (twin && sameChain(modal, twin, o, f)) {
+    graft(modal, twin, o);
+    if (holds) {
+      log.fresh.replaceWith(log.old);
+      log.detached = true;
+    }
+    return o;
+  }
   // Keep the log follow() has grown, not the server's tail.
   if (holds && sameChain(log.old, log.fresh, o, f)) {
     graft(log.old, log.fresh, o);
@@ -715,6 +731,22 @@ document.addEventListener('click', (event) => {
   history.replaceState(null, '', to);
   refresh(link).then(follow);
 });
+
+// The button that opened a dialog may have been replaced by a refresh while it was open, leaving
+// the browser no element to hand focus back to: it goes to the button now standing there.
+document.addEventListener(
+  'close',
+  (event) => {
+    const dialog = event.target;
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected && !dialog.contains(active)) return;
+    const opener = [...document.querySelectorAll('button[commandfor]')].find(
+      (b) => b.getAttribute('commandfor') === dialog.id && b.getAttribute('command') === 'show-modal',
+    );
+    opener?.focus({ preventScroll: true });
+  },
+  true,
+);
 
 const visible = () => document.visibilityState === 'visible';
 // Read at each firing, not once: a link swap changes the address without a reload. As on the
