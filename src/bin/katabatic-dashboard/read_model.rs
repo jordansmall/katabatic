@@ -608,7 +608,7 @@ impl ReadModel {
         Ok(History {
             children,
             events: Vec::new(),
-            cursor_started: cursor.as_ref().and_then(|cursor| cursor.started.clone()),
+            cursor_ended: cursor.as_ref().and_then(|cursor| cursor.ended_at.clone()),
             older,
             paged: cursor.is_some(),
             capped,
@@ -617,13 +617,17 @@ impl ReadModel {
     }
 
     /// Fills `history.events` with the Requests and pauses of `project`, newest first, that fall
-    /// in the span of the page of Children it holds: from the start of its oldest Child, when
-    /// older ones follow, to the start of the Child the page follows, when it follows one. At
+    /// in the span of the page of Children it holds: from the finish of its oldest Child, when
+    /// older ones follow, to the finish of the Child the page follows, when it follows one. At
     /// most `size` of them (the caller passes the depth cap for a `through` page), so a Project
     /// with many Requests does not read them all.
     ///
     /// A Request names its Project as `target`, not `project`. Only check-now and try-again
     /// target a Project: an abort's target is a Child.
+    ///
+    /// At a page break, an event at exactly the finish of the page's oldest Child shows here
+    /// (`at >= from`), while other Children that finished at that moment may follow on the next
+    /// page (`at < until`): the event is not repeated there, but sits above them.
     pub(crate) fn project_events(
         &self,
         history: &mut History,
@@ -634,8 +638,8 @@ impl ReadModel {
             .older
             .as_ref()
             .and_then(|_| history.children.last())
-            .and_then(|child| child.started.as_deref());
-        let until = history.cursor_started.as_deref();
+            .and_then(|child| child.ended_at.as_deref());
+        let until = history.cursor_ended.as_deref();
         let size = i64::try_from(size).unwrap_or(i64::MAX);
         let mut statement = self
             .db

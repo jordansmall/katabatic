@@ -12525,6 +12525,64 @@ fn a_projects_history_reads_its_own_requests_and_pauses_as_sentences() {
 }
 
 #[test]
+fn a_projects_events_sit_among_its_children_by_finish_time_not_start() {
+    let root = root_with_events(&[
+        history_started(ago(900), "demo", 1, "work"),
+        // The pause came while Child 1 ran, so by start it is newer; by finish it is older.
+        (
+            ago(600),
+            Event::Resumed {
+                project: "demo".into(),
+            },
+        ),
+        history_ended(ago(300), "demo", 1, 11, "complete"),
+        history_started(ago(250), "demo", 2, "work"),
+        history_ended(ago(100), "demo", 2, 12, "complete"),
+    ]);
+    let page = root_page_of_root_at(&root, "/?project=demo");
+    let rows = pill_texts(&page, "History");
+    let expected = ["demo #12 work", "demo #11 work", "Project resumed"];
+    assert_eq!(rows.len(), expected.len(), "{rows:#?}");
+    for (row, sentence) in rows.iter().zip(expected) {
+        assert!(row.contains(sentence), "{sentence}: {row}");
+    }
+}
+
+#[test]
+fn a_projects_older_page_shows_only_the_events_within_its_finish_span() {
+    let resumed = |at| {
+        (
+            at,
+            Event::Resumed {
+                project: "demo".into(),
+            },
+        )
+    };
+    let root = root_with_events(&[
+        history_started(ago(2000), "demo", 1, "work"),
+        history_started(ago(1900), "demo", 2, "work"),
+        history_ended(ago(1500), "demo", 2, 12, "complete"),
+        history_ended(ago(1000), "demo", 1, 11, "complete"),
+        history_started(ago(800), "demo", 3, "work"),
+        // The pause came while Child 3 ran, so it finished before Child 3 did: it belongs on
+        // the page below Child 3, though it is after Child 3's start.
+        resumed(ago(750)),
+        history_ended(ago(700), "demo", 3, 13, "complete"),
+    ]);
+    let first = root_page_of_root_at(&root, "/?project=demo&size=1");
+    let rows = pill_texts(&first, "History");
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert!(rows[0].contains("demo #13 work"), "{rows:#?}");
+    let second = root_page_of_root_at(&root, &older_href(&first).unwrap());
+    let rows = pill_texts(&second, "History");
+    let expected = ["Project resumed", "demo #11 work"];
+    assert_eq!(rows.len(), expected.len(), "{rows:#?}");
+    for (row, sentence) in rows.iter().zip(expected) {
+        assert!(row.contains(sentence), "{sentence}: {row}");
+    }
+}
+
+#[test]
 fn a_projects_history_has_no_day_heading_for_an_event_it_cannot_read() {
     let root = root_with_events(&[
         history_started(ago(900), "demo", 1, "work"),
