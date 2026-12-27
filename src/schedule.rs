@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::awake::{self, Zone};
 use crate::description::Span;
+use crate::events;
 use crate::requests::{Kind as RequestKind, Refusal, Request};
 
 pub struct ProjectConfig {
@@ -481,15 +482,6 @@ pub enum Record {
         issue: String,
         outcome: RecoverOutcome,
     },
-    /// The Project reached its failure threshold and starts no more Children.
-    BackingOff {
-        project: String,
-    },
-    /// The Project stopped Backing off: a non-recover Child completed, or a new
-    /// configuration was taken in.
-    BackingOffEnded {
-        project: String,
-    },
     /// A Box build with something to say: the Project's first since it started or was enabled,
     /// one that failed or timed out, or the first pass after a failure. `output` is its output
     /// file.
@@ -566,6 +558,8 @@ pub enum Record {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     WriteEvent(Record),
+    /// A library event the core describes completely, written as it stands.
+    Publish(Box<events::Event>),
     /// Asks the Child to abort as a whole-host stop would: the program sends whichever of the two
     /// stop signals it has not yet sent.
     AbortChild {
@@ -1510,7 +1504,9 @@ impl Core {
                 actions.extend(
                     std::mem::take(&mut self.backing_off)
                         .into_keys()
-                        .map(|project| Action::WriteEvent(Record::BackingOffEnded { project })),
+                        .map(|project| {
+                            Action::Publish(Box::new(events::Event::BackingOffEnded { project }))
+                        }),
                 );
                 actions.extend(self.fill_all(at));
                 actions
@@ -2532,9 +2528,9 @@ impl Core {
                 self.backing_off
                     .remove(project)
                     .map(|_| {
-                        Action::WriteEvent(Record::BackingOffEnded {
+                        Action::Publish(Box::new(events::Event::BackingOffEnded {
                             project: project.to_string(),
-                        })
+                        }))
                     })
                     .into_iter()
                     .collect()
@@ -2590,9 +2586,9 @@ impl Core {
             },
         );
         vec![
-            Action::WriteEvent(Record::BackingOff {
+            Action::Publish(Box::new(events::Event::BackingOff {
                 project: project.to_string(),
-            }),
+            })),
             Action::SetTimer {
                 timer: Timer::Trial(project.to_string()),
                 at: due,

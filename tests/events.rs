@@ -266,3 +266,48 @@ fn every_line_carries_a_uuid_v7_id_and_the_sink_has_each() {
     assert!(text.starts_with(&format!("{{\"schema\":1,\"id\":\"{}\",\"at\":", ids[0])));
     let _ = fs::remove_dir_all(&root);
 }
+
+/// Events the scheduling core hands over whole, so the line each writes is fixed here, byte for
+/// byte, as the stored and the printed line.
+fn core_published_events() -> Vec<(Event, &'static str)> {
+    vec![
+        (
+            Event::BackingOff {
+                project: "demo".into(),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"backing-off","project":"demo"}"#,
+        ),
+        (
+            Event::BackingOffEnded {
+                project: "demo".into(),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"backing-off-ended","project":"demo"}"#,
+        ),
+    ]
+}
+
+#[test]
+fn each_event_the_core_publishes_prints_and_stores_the_same_line_byte_for_byte() {
+    for (event, golden) in core_published_events() {
+        let root = scratch("golden");
+        let mut sink = Vec::new();
+        let mut writer = Writer::new(&root, &mut sink).unwrap();
+        writer.write_as(AN_ID, jan_2(), &event).unwrap();
+        drop(writer);
+
+        let printed = String::from_utf8(sink).unwrap();
+        assert_eq!(printed, format!("{golden}\n"));
+
+        let stored: String = rusqlite::Connection::open_with_flags(
+            root.join("katabatic.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap()
+        .query_row("SELECT event FROM events_v1 WHERE id = ?1", [AN_ID], |r| {
+            r.get(0)
+        })
+        .unwrap();
+        assert_eq!(format!("{stored}\n"), printed);
+        let _ = fs::remove_dir_all(&root);
+    }
+}

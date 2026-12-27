@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use katabatic::awake::Zone;
 use katabatic::description::{Span, TimeOfDay};
+use katabatic::events;
 use katabatic::requests::{self, Origin, Refusal, Request};
 use katabatic::schedule::{
     Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
@@ -2864,6 +2865,16 @@ fn records(actions: &[Action]) -> Vec<Record> {
         .collect()
 }
 
+fn published(actions: &[Action]) -> Vec<events::Event> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Publish(e) => Some((**e).clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn claim(issue: &str, kind: Kind) -> ForeignClaim {
     ForeignClaim {
         issue: issue.into(),
@@ -5489,7 +5500,7 @@ fn a_project_whose_children_fail_three_times_in_a_row_starts_nothing_more_and_wr
     assert_eq!(started(&third), vec![]);
     assert_eq!(
         backing_off_records(&third),
-        vec![Record::BackingOff {
+        vec![events::Event::BackingOff {
             project: "alpha".into()
         }]
     );
@@ -5557,10 +5568,10 @@ fn a_new_configuration_ends_the_wait_a_failure_left_before_the_next_start() {
     assert_eq!(starts(&configured), vec![("alpha".to_string(), 0)]);
 }
 
-fn backing_off_records(actions: &[Action]) -> Vec<Record> {
-    records(actions)
+fn backing_off_records(actions: &[Action]) -> Vec<events::Event> {
+    published(actions)
         .into_iter()
-        .filter(|r| matches!(r, Record::BackingOff { .. }))
+        .filter(|e| matches!(e, events::Event::BackingOff { .. }))
         .collect()
 }
 
@@ -5586,7 +5597,7 @@ fn failures_of_different_kinds_add_up_to_backing_off() {
     assert_eq!(started(&last), vec![]);
     assert_eq!(
         backing_off_records(&last),
-        vec![Record::BackingOff {
+        vec![events::Event::BackingOff {
             project: "alpha".into()
         }]
     );
@@ -5663,7 +5674,7 @@ fn spent_excused_and_unmarked_ends_between_failures_leave_the_run_unbroken_and_u
 
     assert_eq!(
         backing_off_records(&third),
-        vec![Record::BackingOff {
+        vec![events::Event::BackingOff {
             project: "alpha".into()
         }]
     );
@@ -5689,9 +5700,9 @@ fn a_child_running_as_its_project_starts_backing_off_is_left_alone_and_its_compl
                 timer: Timer::Retry("alpha".into()),
                 at: secs(31)
             },
-            Action::WriteEvent(Record::BackingOff {
+            Action::Publish(Box::new(events::Event::BackingOff {
                 project: "alpha".into()
-            }),
+            })),
             Action::SetTimer {
                 timer: Timer::Trial("alpha".into()),
                 at: secs(330)
@@ -5707,7 +5718,7 @@ fn a_child_running_as_its_project_starts_backing_off_is_left_alone_and_its_compl
     assert_eq!((status.failures, status.backing_off), (0, false));
     assert_eq!(
         backing_off_ended_records(&done),
-        vec![Record::BackingOffEnded {
+        vec![events::Event::BackingOffEnded {
             project: "alpha".into()
         }]
     );
@@ -5845,7 +5856,7 @@ fn a_backing_off_threshold_of_zero_is_taken_as_one() {
     assert_eq!(started(&actions), vec![]);
     assert_eq!(
         backing_off_records(&actions),
-        vec![Record::BackingOff {
+        vec![events::Event::BackingOff {
             project: "alpha".into()
         }]
     );
@@ -5915,7 +5926,7 @@ fn a_child_that_could_not_be_started_counts_as_a_failure() {
     assert_eq!(started(&third), vec![]);
     assert_eq!(
         backing_off_records(&third),
-        vec![Record::BackingOff {
+        vec![events::Event::BackingOff {
             project: "alpha".into()
         }]
     );
@@ -5951,7 +5962,7 @@ fn three_starting_turns_expiring_in_a_row_put_a_project_into_backing_off() {
     assert_eq!(started(&third), vec![]);
     assert_eq!(
         backing_off_records(&third),
-        vec![Record::BackingOff {
+        vec![events::Event::BackingOff {
             project: "alpha".into()
         }]
     );
@@ -6077,7 +6088,7 @@ fn repeated_found_nothing_after_a_failed_child_puts_the_project_into_backing_off
 
     assert_eq!(
         backing_off_records(&actions),
-        vec![Record::BackingOff {
+        vec![events::Event::BackingOff {
             project: "alpha".into()
         }]
     );
@@ -6362,10 +6373,10 @@ fn a_trial_child_that_counts_neither_way_is_followed_by_another_after_the_same_w
     }
 }
 
-fn backing_off_ended_records(actions: &[Action]) -> Vec<Record> {
-    records(actions)
+fn backing_off_ended_records(actions: &[Action]) -> Vec<events::Event> {
+    published(actions)
         .into_iter()
-        .filter(|r| matches!(r, Record::BackingOffEnded { .. }))
+        .filter(|e| matches!(e, events::Event::BackingOffEnded { .. }))
         .collect()
 }
 
@@ -6379,7 +6390,7 @@ fn a_trial_child_that_completes_ends_backing_off_and_the_project_fills_its_slots
 
     assert_eq!(
         backing_off_ended_records(&done),
-        vec![Record::BackingOffEnded {
+        vec![events::Event::BackingOffEnded {
             project: "alpha".into()
         }]
     );
@@ -6531,7 +6542,7 @@ fn a_new_configuration_ends_every_backing_off_and_returns_every_failure_count_to
 
     assert_eq!(
         backing_off_ended_records(&configured),
-        vec![Record::BackingOffEnded {
+        vec![events::Event::BackingOffEnded {
             project: "alpha".into()
         }]
     );
@@ -6658,7 +6669,7 @@ fn a_new_configuration_during_a_trial_child_leaves_it_running_as_an_ordinary_chi
 
     assert_eq!(
         backing_off_ended_records(&configured),
-        vec![Record::BackingOffEnded {
+        vec![events::Event::BackingOffEnded {
             project: "alpha".into()
         }]
     );
@@ -12040,11 +12051,7 @@ fn a_failing_trial_brought_forward_doubles_the_wait_and_the_project_stays_backin
         vec![("alpha".to_string(), secs(750))]
     );
     assert_eq!(started(&failed), vec![]);
-    assert!(
-        !failed
-            .iter()
-            .any(|a| matches!(a, Action::WriteEvent(Record::BackingOffEnded { .. })))
-    );
+    assert_eq!(backing_off_ended_records(&failed), vec![]);
     let status = core.status("alpha").unwrap();
     assert!(status.backing_off);
     assert_eq!(status.next_trial, Some(secs(750)));
