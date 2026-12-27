@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use katabatic::events::{
-    BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, KINDS, NotRead,
-    Recorded, Writer, read,
+    BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, NotRead,
+    Recorded, Writer, kind_named, kinds, read,
 };
 use katabatic::requests::{Kind as RequestKind, Origin, Refusal};
 
@@ -437,18 +437,28 @@ fn every_kind() -> Vec<Event> {
 
 #[test]
 fn every_kind_of_event_the_writer_makes_reads_back_as_the_same_event() {
-    let mut kinds = Vec::new();
+    let mut made = Vec::new();
     for event in every_kind() {
         let line = written(&event);
         let value: serde_json::Value = serde_json::from_str(&line).unwrap();
-        kinds.push(value["event"].as_str().unwrap().to_owned());
+        made.push(value["event"].as_str().unwrap().to_owned());
         assert_eq!(read(&line).map(|r| r.event), Ok(event), "{line}");
     }
-    let missing: Vec<_> = KINDS
+    let missing: Vec<_> = kinds()
         .iter()
-        .filter(|kind| !kinds.iter().any(|written| written == *kind))
+        .filter(|kind| !made.iter().any(|written| written == *kind))
         .collect();
     assert!(missing.is_empty(), "kinds with no case here: {missing:?}");
+}
+
+#[test]
+fn a_variants_name_gives_the_kind_it_is_written_with() {
+    for event in every_kind() {
+        let value: serde_json::Value = serde_json::from_str(&written(&event)).unwrap();
+        let debug = format!("{event:?}");
+        let variant: String = debug.chars().take_while(|c| c.is_alphanumeric()).collect();
+        assert_eq!(kind_named(&variant), value["event"].as_str().unwrap());
+    }
 }
 
 /// `event` as a build from before `field` existed wrote it: the same line with that key gone.

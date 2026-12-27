@@ -4,9 +4,10 @@
 use std::fmt::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::events::{Event, SCHEMA, parse_rfc3339, rfc3339};
+use crate::events::{Event, SCHEMA, kind, parse_rfc3339, rfc3339};
 use crate::events_database::FILE_NAME;
 use crate::requests::{Kind, Refusal};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -376,13 +377,49 @@ fn percent_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// A piece of SQL that names kinds, built once from the `Event` type so it cannot drift from it.
+struct Sql(LazyLock<String>);
+
+impl std::fmt::Display for Sql {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// `e.kind` is one of the two leftover events that end a Child.
+static GONE: Sql = Sql(LazyLock::new(|| {
+    format!(
+        "e.kind IN ('{}', '{}')",
+        kind!(LeftoverChildGone),
+        kind!(LeftoverChildEnded)
+    )
+}));
+
 /// The first `leftover-child-gone` or `leftover-child-ended` of the Child `c`, if any.
-const GONE_AT: &str = "(SELECT min(e.at) FROM events_v1 e WHERE e.child_id = c.id
-                         AND e.kind IN ('leftover-child-gone', 'leftover-child-ended'))";
+static GONE_AT: Sql = Sql(LazyLock::new(|| {
+    format!(
+        "(SELECT min(e.at) FROM events_v1 e WHERE e.child_id = c.id
+                         AND {GONE})"
+    )
+}));
 
 /// Whether the Child `c` was asked to stop by a leftover event.
-const ASKED: &str = "EXISTS (SELECT 1 FROM events_v1 e WHERE e.child_id = c.id
-                              AND e.kind = 'leftover-child-asked-to-stop')";
+static ASKED: Sql = Sql(LazyLock::new(|| {
+    format!(
+        "EXISTS (SELECT 1 FROM events_v1 e WHERE e.child_id = c.id
+                              AND e.kind = '{}')",
+        kind!(LeftoverChildAskedToStop)
+    )
+}));
+
+/// `kind IN` the two events that answer a Request.
+static ANSWERED: Sql = Sql(LazyLock::new(|| {
+    format!(
+        "kind IN ('{}', '{}')",
+        kind!(RequestAccepted),
+        kind!(RequestRefused)
+    )
+}));
 
 /// The state of a Child `c`, reconciled as `reconciled_columns` says.
 fn reconciled_state() -> String {
@@ -414,6 +451,7 @@ fn reconciled_end() -> String {
 /// work follows the rows a query returns and not the events there are.
 fn reconciled_columns() -> String {
     let (state, ended_at) = (reconciled_state(), reconciled_end());
+    let child_ended = kind!(ChildEnded);
     format!(
         "c.id, c.number, c.project, c.kind, c.slot, {state}, c.started_at, {ended_at},
          c.outcome, c.reason, c.note, c.why, c.recover,
@@ -421,13 +459,13 @@ fn reconciled_columns() -> String {
          CASE WHEN c.ended_by = 'leftover' AND c.issue IS NULL AND {GONE_AT} IS NOT NULL
               THEN (SELECT CAST(json_extract(e.event, '$.issue') AS TEXT) FROM events_v1 e
                     WHERE e.child_id = c.id
-                      AND e.kind IN ('leftover-child-gone', 'leftover-child-ended')
+                      AND {GONE}
                       AND json_extract(e.event, '$.issue') IS NOT NULL
                     ORDER BY e.at LIMIT 1)
               ELSE c.issue END,
          c.pr_url, c.child_log, c.pass_logs, c.pr_merged_at,
          (SELECT json_extract(e.event, '$.settleReason') FROM events_v1 e
-          WHERE e.child_id = c.id AND e.kind = 'child-ended' ORDER BY e.at DESC LIMIT 1)"
+          WHERE e.child_id = c.id AND e.kind = '{child_ended}' ORDER BY e.at DESC LIMIT 1)"
     )
 }
 
@@ -622,12 +660,47 @@ fn spans_sql() -> String {
 const OLDEST_SQL: &str = "SELECT min(at) FROM events_v1";
 
 /// The `phase` of a Child's newest `box-started`, if it carried one.
-const PHASE_SQL: &str = "SELECT json_extract(event, '$.phase') FROM events_v1
-                         WHERE child_id = ?1 AND kind = 'box-started'
-                         ORDER BY at DESC, id DESC LIMIT 1";
+static PHASE_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT json_extract(event, '$.phase') FROM events_v1
+         WHERE child_id = ?1 AND kind = '{}'
+         ORDER BY at DESC, id DESC LIMIT 1",
+        kind!(BoxStarted)
+    )
+});
 
 const CHILD_LOG_SQL: &str = "SELECT max(at) FROM events_v1
                              WHERE child_id = ?1 AND json_extract(event, '$.childLog') = ?2";
+
+/// The first `request-accepted` or `request-refused` of the Request `?1`.
+static REQUEST_ANSWER_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT at, event FROM events_v1
+         WHERE {ANSWERED}
+           AND json_extract(event, '$.request') = ?1 ORDER BY id LIMIT 1"
+    )
+});
+
+/// The pause events of a Project and the Requests to it that a Child's history shows.
+static PROJECT_EVENTS_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT at, event FROM (
+             SELECT at, event, id FROM events_v1
+             WHERE kind IN ('{}', '{}', '{}') AND project = ?1
+             UNION ALL
+             SELECT at, event, id FROM events_v1
+             WHERE {ANSWERED}
+               AND json_extract(event, '$.target') = ?1
+               AND json_extract(event, '$.kind') IN ({})
+         )
+         WHERE (?2 IS NULL OR at >= ?2) AND (?3 IS NULL OR at < ?3)
+         ORDER BY at DESC, id DESC LIMIT ?4",
+        kind!(Paused),
+        kind!(Resumed),
+        kind!(PauseExpired),
+        project_kinds_sql()
+    )
+});
 
 fn unreadable(error: rusqlite::Error) -> Unavailable {
     Unavailable::Unreadable(error.to_string())
@@ -671,13 +744,9 @@ impl ReadModel {
     pub fn request_answer(&self, id: &str) -> Result<RequestAnswer, Unavailable> {
         let row: Option<(String, String)> = self
             .db
-            .query_row(
-                "SELECT at, event FROM events_v1
-                 WHERE kind IN ('request-accepted', 'request-refused')
-                   AND json_extract(event, '$.request') = ?1 ORDER BY id LIMIT 1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .query_row(&REQUEST_ANSWER_SQL, [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()
             .map_err(unreadable)?;
         Ok(row.map_or(RequestAnswer::Pending, |(at, line)| answered(at, &line)))
@@ -894,23 +963,7 @@ impl ReadModel {
             .and_then(|child| child.ended_at.as_deref());
         let until = history.cursor_ended.as_deref();
         let size = i64::try_from(size).unwrap_or(i64::MAX);
-        let mut statement = self
-            .db
-            .prepare(&format!(
-                "SELECT at, event FROM (
-                     SELECT at, event, id FROM events_v1
-                     WHERE kind IN ('paused', 'resumed', 'pause-expired') AND project = ?1
-                     UNION ALL
-                     SELECT at, event, id FROM events_v1
-                     WHERE kind IN ('request-accepted', 'request-refused')
-                       AND json_extract(event, '$.target') = ?1
-                       AND json_extract(event, '$.kind') IN ({})
-                 )
-                 WHERE (?2 IS NULL OR at >= ?2) AND (?3 IS NULL OR at < ?3)
-                 ORDER BY at DESC, id DESC LIMIT ?4",
-                project_kinds_sql()
-            ))
-            .map_err(unreadable)?;
+        let mut statement = self.db.prepare(&PROJECT_EVENTS_SQL).map_err(unreadable)?;
         history.events = statement
             .query_map(rusqlite::params![project, from, until, size], |row| {
                 Ok(ProjectEvent {
@@ -1051,7 +1104,9 @@ impl ReadModel {
         child.phase = match &child.id {
             Some(id) => self
                 .db
-                .query_row(PHASE_SQL, [id], |row| row.get::<_, Option<String>>(0))
+                .query_row(PHASE_SQL.as_str(), [id], |row| {
+                    row.get::<_, Option<String>>(0)
+                })
                 .optional()
                 .map_err(unreadable)?
                 .flatten(),

@@ -3,8 +3,10 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::de::value::MapDeserializer;
 use serde::{Deserialize, Serialize};
 
 use crate::events_database;
@@ -107,55 +109,68 @@ fn date(time: SystemTime) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
-/// Every `event` value an `Event` is written with, in the enum's order.
-pub const KINDS: &[&str] = &[
-    "child-started",
-    "child-adopted",
-    "leftover-child-gone",
-    "leftover-child-asked-to-stop",
-    "leftover-child-ended",
-    "child-not-started",
-    "child-claimed",
-    "box-started",
-    "waiting-out-a-limit",
-    "waiting-out-a-limit-ended",
-    "recover-outcome",
-    "child-ended",
-    "report-line-undecodable",
-    "turn-expired",
-    "held",
-    "hold-ended",
-    "box-built",
-    "foreign-claims-changed",
-    "external-blockers-changed",
-    "pool-resized",
-    "model-account-limited",
-    "model-account-released",
-    "project-asleep",
-    "project-awake",
-    "backing-off",
-    "backing-off-ended",
-    "demand-changed",
-    "probe-failed",
-    "probe-rate-limited",
-    "probe-recovered",
-    "sweep-failed",
-    "sweep-recovered",
-    "late-merge-recorded",
-    "pr-merged",
-    "request-accepted",
-    "request-refused",
-    "trial-brought-forward",
-    "paused",
-    "resumed",
-    "pause-expired",
-    "stopping",
-    "began-waiting-to-replace-itself",
-    "replacement-cancelled",
-    "replacement-failed",
-    "replaced",
-    "events-lost",
-];
+/// Every `event` value an `Event` is written with, in the enum's order: the variant names serde
+/// itself derived, learned from the error it raises for a kind no variant has.
+pub fn kinds() -> &'static [&'static str] {
+    static NAMES: OnceLock<&'static [&'static str]> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let tag = [("event", "")].into_iter();
+        match Event::deserialize(MapDeserializer::<_, UnknownVariant>::new(tag)) {
+            Err(UnknownVariant(Some(expected))) => expected,
+            _ => unreachable!("an empty kind names no variant of Event"),
+        }
+    })
+}
+
+/// The deserializer error that keeps the variant names serde reports as expected.
+#[derive(Debug)]
+struct UnknownVariant(Option<&'static [&'static str]>);
+
+impl std::fmt::Display for UnknownVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no such variant")
+    }
+}
+
+impl std::error::Error for UnknownVariant {}
+
+impl serde::de::Error for UnknownVariant {
+    fn custom<T: std::fmt::Display>(_: T) -> Self {
+        Self(None)
+    }
+
+    fn unknown_variant(_: &str, expected: &'static [&'static str]) -> Self {
+        Self(Some(expected))
+    }
+}
+
+/// The `event` value of the variant `Event::$variant`. Naming a variant that is renamed or
+/// removed fails to compile, so a query that names a kind cannot drift from the type.
+macro_rules! kind {
+    ($variant:ident) => {{
+        let _ =
+            |event: &$crate::events::Event| matches!(event, $crate::events::Event::$variant { .. });
+        $crate::events::kind_named(stringify!($variant))
+    }};
+}
+pub(crate) use kind;
+
+/// The `event` value of the variant named `variant`, as serde's `rename_all = "kebab-case"`
+/// writes it; use [`kind!`], which checks the variant exists.
+#[doc(hidden)]
+pub fn kind_named(variant: &str) -> &'static str {
+    let mut kebab = String::new();
+    for (at, c) in variant.chars().enumerate() {
+        if c.is_ascii_uppercase() && at > 0 {
+            kebab.push('-');
+        }
+        kebab.push(c.to_ascii_lowercase());
+    }
+    kinds()
+        .iter()
+        .find(|kind| **kind == kebab)
+        .unwrap_or_else(|| panic!("no kind for {variant}"))
+}
 
 /// One thing the program reports. Value words (`kind`, `why`, `exit`, `reason`, `outcome`, ...)
 /// are the words the text log already uses; paths are absolute and lossily converted to text, and
@@ -717,7 +732,7 @@ pub fn read(line: &str) -> Result<Recorded, NotRead> {
     let Some(kind) = value.get("event").and_then(|kind| kind.as_str()) else {
         return Err(unreadable());
     };
-    if !KINDS.contains(&kind) {
+    if !kinds().contains(&kind) {
         return Err(NotRead::UnknownKind {
             kind: kind.to_owned(),
             line: line.to_owned(),
@@ -1021,37 +1036,32 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// `KINDS` is what a reader of the Events checks its sentences against, so it must
-    /// name exactly the variants of `Event`. Read from this file's own text because a variant
-    /// cannot be listed without building one.
     #[test]
-    fn kinds_names_every_variant_of_event() {
-        let source = include_str!("events.rs");
-        let body = source
-            .split("pub enum Event {\n")
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .expect("the Event enum");
-        let from_enum: Vec<String> = body
-            .lines()
-            .filter_map(|line| line.strip_prefix("    "))
-            .filter(|line| line.starts_with(|c: char| c.is_ascii_uppercase()))
-            .map(|line| {
-                let name = line.chars().take_while(|c| c.is_ascii_alphanumeric());
-                let mut kebab = String::new();
-                for (at, c) in name.enumerate() {
-                    if c.is_ascii_uppercase() && at > 0 {
-                        kebab.push('-');
-                    }
-                    kebab.push(c.to_ascii_lowercase());
-                }
-                kebab
-            })
-            .collect();
-        assert!(!from_enum.is_empty());
-        assert_eq!(KINDS, from_enum.as_slice());
+    fn kinds_come_from_the_type_in_its_order() {
+        let kinds = kinds();
+        assert_eq!(kinds.first(), Some(&"child-started"));
+        assert_eq!(kinds.get(1), Some(&"child-adopted"));
+        assert_eq!(kinds.last(), Some(&"events-lost"));
+        assert!(kinds.contains(&"waiting-out-a-limit-ended"));
+        assert!(!kinds.contains(&"nonsense"));
     }
 
+    #[test]
+    fn a_kind_is_named_by_its_variant() {
+        assert_eq!(kind!(Stopping), "stopping");
+        assert_eq!(kind!(PrMerged), "pr-merged");
+        assert_eq!(kind!(WaitingOutALimitEnded), "waiting-out-a-limit-ended");
+        assert_eq!(
+            kind!(LeftoverChildAskedToStop),
+            "leftover-child-asked-to-stop"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no kind for")]
+    fn a_name_no_variant_has_is_refused() {
+        kind_named("NotAVariant");
+    }
     #[test]
     fn a_time_is_written_as_rfc_3339_in_utc_to_the_whole_second() {
         let at = |secs, nanos| UNIX_EPOCH + Duration::new(secs, nanos);
