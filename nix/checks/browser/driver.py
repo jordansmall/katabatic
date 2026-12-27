@@ -2096,13 +2096,13 @@ def test_focus_moves_to_the_history_link_when_a_fading_running_card_is_removed(h
 def test_focus_stays_on_a_history_link_when_the_history_swaps_whole_after_a_fade(harness):
     root = harness.state_root("history-swap-focus")
     # A full page of ended Children from one day: a Child finishing on a later day adds a day
-    # heading, so reconcile gives up, and the oldest row drops off the page, so the swap waits for
-    # that row's fade-out.
+    # heading, so reconcile gives up, and the row that finished first drops off the page, so the
+    # swap waits for that row's fade-out.
     for number in range(1, 101):
         root.insert_child(
             id=f"demo-{number:03}", number=number, project="demo", kind="issue", slot=1,
-            state="ended", started_at="2026-01-02T12:00:00Z", ended_at="2026-01-02T12:30:00Z",
-            outcome="complete",
+            state="ended", started_at="2026-01-02T10:00:00Z",
+            ended_at=f"2026-01-02T{10 + number // 60:02}:{number % 60:02}:00Z", outcome="complete",
         )
     root.insert_child(
         id="demo-999", number=999, project="demo", kind="issue", slot=0, state="running",
@@ -2136,8 +2136,8 @@ def test_focus_moves_to_the_history_link_when_the_history_swaps_whole_after_a_fa
     for number in range(1, 101):
         root.insert_child(
             id=f"demo-{number:03}", number=number, project="demo", kind="issue", slot=1,
-            state="ended", started_at="2026-01-02T12:00:00Z", ended_at="2026-01-02T12:30:00Z",
-            outcome="complete",
+            state="ended", started_at="2026-01-02T10:00:00Z",
+            ended_at=f"2026-01-02T{10 + number // 60:02}:{number % 60:02}:00Z", outcome="complete",
         )
     root.insert_child(
         id="demo-999", number=999, project="demo", kind="issue", slot=0, state="running",

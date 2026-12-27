@@ -6606,18 +6606,43 @@ fn root_page_of_root_at(root: &PathBuf, path: &str) -> String {
 }
 
 #[test]
-fn the_history_lists_children_in_start_order_latest_first() {
+fn the_history_lists_children_by_when_they_ended_newest_first() {
     let root = root_with_events(&[
+        history_started(ago(700), "eps", 5, "work"),
         history_started(ago(600), "alpha", 1, "work"),
         history_started(ago(300), "beta", 2, "work"),
+        history_started(ago(250), "gamma", 3, "work"),
+        history_started(ago(240), "delta", 4, "work"),
         history_ended(ago(200), "beta", 2, 22, "complete"),
+        history_ended(ago(150), "delta", 4, 44, "complete"),
+        history_ended(ago(150), "gamma", 3, 33, "complete"),
         history_ended(ago(100), "alpha", 1, 11, "complete"),
+        // Closed by a leftover event, so placed by the time it was gone, not by its row's own end.
+        (
+            ago(50),
+            Event::LeftoverChildGone {
+                project: "eps".into(),
+                slot: 1,
+                child: 5,
+                child_id: Some(child_id_of(5)),
+                child_log: "/logs/eps-5.log".into(),
+                issue: Some("55".into()),
+            },
+        ),
     ]);
     let page = root_page_of_root(&root);
     let rows = pill_texts(&page, "History");
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert!(rows[0].contains("beta #22 work"), "{rows:?}");
-    assert!(rows[1].contains("alpha #11 work"), "{rows:?}");
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    // Those that ended together keep start order: gamma started before delta.
+    for (row, wanted) in rows.iter().zip([
+        "eps #55 work",
+        "alpha #11 work",
+        "gamma #33 work",
+        "delta #44 work",
+        "beta #22 work",
+    ]) {
+        assert!(row.contains(wanted), "{wanted}: {rows:?}");
+    }
 }
 
 /// `count` Children of `demo`, numbered from 1000, each ended ten seconds after the one before.
@@ -6685,7 +6710,7 @@ fn paged_history_numbers(dashboard: &Dashboard, first: &str) -> Vec<Vec<u32>> {
 }
 
 #[test]
-fn paging_the_history_neither_repeats_nor_skips_children() {
+fn paging_the_history_neither_repeats_nor_skips_children_that_ended_together() {
     let now = seconds_now();
     let plain = |child: u32, back: u64| {
         [
@@ -6723,8 +6748,8 @@ fn paging_the_history_neither_repeats_nor_skips_children() {
     let everything = paged_history_numbers(&dashboard, "/?size=1000").concat();
     assert_eq!(
         everything,
-        [110, 109, 108, 107, 106, 105, 104, 103, 102, 101],
-        "the latest started first"
+        [101, 102, 103, 106, 107, 110, 108, 104, 105, 109],
+        "the newest ended first, ties by identity"
     );
     for size in 1..=4 {
         let pages = paged_history_numbers(&dashboard, &format!("/?size={size}"));
@@ -13118,22 +13143,38 @@ fn a_projects_through_history_keeps_every_request_and_pause_in_the_span_it_shows
 }
 
 #[test]
-fn a_through_newer_than_every_ended_child_renders_a_plain_page() {
-    let logs = scratch("through-newer");
+fn a_through_naming_no_child_renders_to_the_depth_cap_with_no_older_child() {
+    let logs = scratch("through-unknown");
     let root = root_with_events(&children_four_to_a_day(30, &logs));
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let page =
         body_of(&dashboard.get(&format!("/?size=10&through={}", child_id_of(99)))).to_string();
     assert_eq!(
         history_numbers(&page),
-        (1020..1030).rev().collect::<Vec<_>>()
+        (1000..1030).rev().collect::<Vec<_>>()
     );
-    assert_eq!(
-        older_href(&page).unwrap(),
-        format!("/?size=10&before={}", child_id_of(20))
-    );
+    assert_eq!(older_href(&page), None);
     let section = section_html(&page, "History");
     assert!(!section.contains("data-capped"), "{section}");
+}
+
+#[test]
+fn a_through_naming_no_child_past_the_depth_cap_renders_to_the_cap_and_says_so() {
+    let logs = scratch("through-unknown-capped");
+    let root = root_with_events(&children_four_to_a_day(1005, &logs));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page =
+        body_of(&dashboard.get(&format!("/?size=20&through={}", child_id_of(9999)))).to_string();
+    assert_eq!(
+        history_numbers(&page),
+        (1005..2005).rev().collect::<Vec<_>>()
+    );
+    let section = section_html(&page, "History");
+    assert!(section.contains("<p data-capped>"), "{section}");
+    assert_eq!(
+        older_href(&page).unwrap(),
+        format!("/?size=20&before={}", child_id_of(5))
+    );
 }
 
 #[test]
@@ -13152,5 +13193,39 @@ fn a_through_that_is_the_last_child_the_cap_allows_is_not_capped() {
     assert_eq!(
         older_href(&page).unwrap(),
         format!("/?size=20&before={}", child_id_of(5))
+    );
+}
+
+#[test]
+fn a_through_that_finished_after_every_child_of_a_before_page_is_dropped_for_a_plain_page() {
+    let logs = scratch("through-finish-order");
+    let mut events = children_four_to_a_day(1005, &logs);
+    // Child 0 is the oldest by id but finishes after every other.
+    events.retain(|(_, event)| !matches!(event, Event::ChildEnded { child: 0, .. }));
+    events.push(history_ended(
+        1_767_225_600 + 1005 * 6 * 3600,
+        "demo",
+        0,
+        1000,
+        "complete",
+    ));
+    events.sort_by_key(|(at, _)| *at);
+    let root = root_with_events(&events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = body_of(&dashboard.get(&format!(
+        "/?size=20&before={}&through={}",
+        child_id_of(500),
+        child_id_of(0)
+    )))
+    .to_string();
+    assert_eq!(
+        history_numbers(&page),
+        (1480..1500).rev().collect::<Vec<_>>()
+    );
+    let section = section_html(&page, "History");
+    assert!(!section.contains("data-capped"), "{section}");
+    assert_eq!(
+        older_href(&page).unwrap(),
+        format!("/?size=20&before={}", child_id_of(480))
     );
 }
