@@ -251,7 +251,7 @@ pub struct ExternalBlocker {
 }
 
 pub fn read(state_root: &Path) -> Reading {
-    let text = match fs::read_to_string(state_root.join("status.json")) {
+    let text = match fs::read_to_string(state_root.join(katabatic::status::FILE)) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => return Reading::Absent,
         Err(error) => return Reading::Unreadable(error.to_string()),
