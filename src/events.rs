@@ -635,9 +635,11 @@ pub enum HoldEndedCause {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CredentialFile {
     pub path: String,
-    /// `absent`, `unreadable`, `readable-by-other` or `malformed`.
+    /// `absent`, `unreadable`, `readable-by-other`, `malformed`, `command-failed`,
+    /// `command-empty` or `command-timed-out`.
     pub problem: String,
-    /// Only for `malformed`.
+    /// Only for `malformed` and the `command-*` problems; the line of the `_CMD` entry. The
+    /// command's output is never reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<u64>,
 }

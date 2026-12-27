@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::launch::{self, Host, Project, Report, Run, read_credentials};
-use katabatic::secrets::FileProblem;
+use katabatic::secrets::{FileProblem, Source};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -648,4 +648,295 @@ fn supplying_both_alternatives_of_a_rule_passes_both() {
 
     assert_eq!(record["env"]["CLAUDE_CODE_OAUTH_TOKEN"], "oauth");
     assert_eq!(record["env"]["ANTHROPIC_API_KEY"], "key");
+}
+
+fn parse_file(label: &str, body: &str) -> Result<katabatic::secrets::Secrets, FileProblem> {
+    let fx = Fixture::new(label);
+    katabatic::secrets::read(&fx.secrets("parse.secrets", body))
+}
+
+#[test]
+fn a_cmd_line_is_a_command_for_its_stem_with_its_line() {
+    let secrets = parse_file("parse-cmd", "# note\nTOKEN_CMD=echo hi\nPLAIN=v\n").unwrap();
+
+    assert_eq!(
+        secrets.get("TOKEN"),
+        Some(Source::Command {
+            command: "echo hi",
+            line: 2
+        })
+    );
+    assert_eq!(secrets.get("PLAIN"), Some(Source::Value("v")));
+    assert_eq!(secrets.get("TOKEN_CMD"), None);
+}
+
+#[test]
+fn a_name_and_its_cmd_in_one_file_are_malformed_at_the_later_line() {
+    for (what, body) in [
+        ("value then command", "X=1\nOK=1\nX_CMD=echo\n"),
+        ("command then value", "OK=1\nX_CMD=echo\nX=1\n"),
+    ] {
+        assert_eq!(
+            parse_file("parse-both-forms", body).unwrap_err(),
+            FileProblem::Malformed { line: 3 },
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_repeated_cmd_line_keeps_the_last_and_x_cmd_cmd_is_a_command_for_x_cmd() {
+    let secrets = parse_file("parse-repeat", "X_CMD=a\nX_CMD=b\nY_CMD_CMD=c\n_CMD=d\n").unwrap();
+
+    assert_eq!(
+        secrets.get("X"),
+        Some(Source::Command {
+            command: "b",
+            line: 2
+        })
+    );
+    assert_eq!(
+        secrets.get("Y_CMD"),
+        Some(Source::Command {
+            command: "c",
+            line: 3
+        })
+    );
+    assert_eq!(secrets.get("_CMD"), Some(Source::Value("d")));
+}
+
+impl Fixture {
+    /// An owner-only executable script, so a Secrets line can name it by absolute path.
+    fn script(&self, file: &str, body: &str) -> String {
+        let path = self.root.join(file);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+}
+
+#[test]
+fn a_cmd_line_supplies_the_name_and_the_launcher_never_sees_the_cmd_name() {
+    let mut fx = Fixture::new("cmd-supplies");
+    let script = fx.script("token.sh", "echo tok-from-command");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", &format!("GH_TOKEN_CMD={script}\n")));
+    fx.declare(&["GH_TOKEN"]);
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["GH_TOKEN"], "tok-from-command");
+    assert!(record["env"].get("GH_TOKEN_CMD").is_none());
+}
+
+#[test]
+fn a_cmd_line_for_an_undeclared_name_is_never_run() {
+    let mut fx = Fixture::new("cmd-undeclared");
+    let marker = fx.root.join("ran");
+    let script = fx.script(
+        "other.sh",
+        &format!("echo x > {}\necho v", marker.display()),
+    );
+    fx.host.secrets_file =
+        Some(fx.secrets("host.secrets", &format!("OTHER_CMD={script}\nTOKEN=t\n")));
+    fx.declare(&["TOKEN"]);
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["TOKEN"], "t");
+    assert!(record["env"].get("OTHER").is_none());
+    assert!(!marker.exists());
+}
+
+#[test]
+fn the_projects_own_entry_wins_per_name_whichever_form_either_file_uses() {
+    let mut fx = Fixture::new("cmd-precedence");
+    let marker = fx.root.join("ran");
+    let loud = fx.script(
+        "host.sh",
+        &format!("echo x > {}\necho host-cmd", marker.display()),
+    );
+    let own_cmd = fx.script("own.sh", "echo own-cmd");
+    fx.host.secrets_file = Some(fx.secrets(
+        "host.secrets",
+        &format!("A_CMD={loud}\nB=host-value\nC_CMD={loud}\n"),
+    ));
+    fx.project.secrets_file = Some(fx.secrets(
+        "own.secrets",
+        &format!("A=own-value\nB_CMD={own_cmd}\nC_CMD={own_cmd}\n"),
+    ));
+    fx.declare(&["A", "B", "C"]);
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["A"], "own-value");
+    assert_eq!(record["env"]["B"], "own-cmd");
+    assert_eq!(record["env"]["C"], "own-cmd");
+    assert!(!marker.exists(), "a shadowed host-wide command was run");
+}
+
+#[test]
+fn a_failing_or_empty_command_holds_the_project_with_its_file_and_line() {
+    let cases = [
+        ("exit 1", FileProblem::CommandFailed { line: 2 }),
+        (
+            "echo secret-output; exit 3",
+            FileProblem::CommandFailed { line: 2 },
+        ),
+        ("printf '\\n'", FileProblem::CommandEmpty { line: 2 }),
+        (
+            "exec /nonexistent/never",
+            FileProblem::CommandFailed { line: 2 },
+        ),
+    ];
+    for (body, problem) in cases {
+        let mut fx = Fixture::new("cmd-hold");
+        let script = fx.script("token.sh", body);
+        let file = fx.secrets("host.secrets", &format!("# c\nTOKEN_CMD={script}\n"));
+        fx.host.secrets_file = Some(file.clone());
+        fx.declare(&["TOKEN"]);
+
+        let rx = fx.start_only(Duration::from_secs(30));
+
+        assert_eq!(
+            next_report(&rx),
+            Report::Held {
+                project: "demo".into(),
+                missing: vec![],
+                files: vec![(file, problem)],
+            },
+            "{body}"
+        );
+        assert!(!fx.record_path().exists(), "{body}");
+    }
+}
+
+#[test]
+fn a_command_that_cannot_be_started_holds_the_project() {
+    let mut fx = Fixture::new("cmd-unstartable");
+    let file = fx.secrets("host.secrets", "TOKEN_CMD=/nonexistent/never\n");
+    fx.host.secrets_file = Some(file.clone());
+    fx.declare(&["TOKEN"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec![],
+            files: vec![(file, FileProblem::CommandFailed { line: 1 })],
+        }
+    );
+}
+
+#[test]
+fn a_command_sees_only_the_base_variables_and_katabatics_own_programs() {
+    let mut fx = Fixture::new("cmd-env");
+    let bins = fx.root.join("bins");
+    fx.host.katabatic_bins = vec![bins.clone()];
+    fx.project.helper_bins = vec![fx.root.join("helper-bin")];
+    let seen = fx.root.join("seen");
+    let script = fx.script(
+        "token.sh",
+        // dash and bash quote `export -p` values differently, so PATH is
+        // printed on its own.
+        &format!(
+            "{{ export -p; printf 'PATH=%s\\n' \"$PATH\"; }} > {}\necho t",
+            seen.display()
+        ),
+    );
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", &format!("TOKEN_CMD={script}\n")));
+    fx.declare(&["TOKEN"]);
+
+    fx.run_once();
+
+    let seen = fs::read_to_string(seen).unwrap();
+    assert!(
+        seen.lines()
+            .any(|l| l == format!("PATH={}", bins.display())),
+        "{seen}"
+    );
+    assert!(seen.contains("GIT_CONFIG_NOSYSTEM"), "{seen}");
+    assert!(!seen.contains("STAND_IN_RECORD"), "{seen}");
+    assert!(!seen.contains("SPINDRIFT_REPORT_FD"), "{seen}");
+}
+
+#[test]
+fn a_command_runs_afresh_at_every_start() {
+    let mut fx = Fixture::new("cmd-afresh");
+    let counter = fx.root.join("count");
+    let script = fx.script(
+        "token.sh",
+        &format!("echo x >> {}\necho t", counter.display()),
+    );
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", &format!("TOKEN_CMD={script}\n")));
+    fx.declare(&["TOKEN"]);
+
+    fx.run_once();
+    fx.run_once();
+
+    assert_eq!(fs::read_to_string(counter).unwrap().lines().count(), 2);
+}
+
+#[test]
+fn a_file_readable_by_other_is_refused_even_with_a_cmd_line() {
+    let mut fx = Fixture::new("cmd-readable");
+    let marker = fx.root.join("ran");
+    let script = fx.script(
+        "token.sh",
+        &format!("echo x > {}\necho t", marker.display()),
+    );
+    let file = fx.secrets("host.secrets", &format!("TOKEN_CMD={script}\n"));
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    fx.host.secrets_file = Some(file.clone());
+    fx.declare(&["TOKEN"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec![vec!["TOKEN".into()]],
+            files: vec![(file, FileProblem::ReadableByOther)],
+        }
+    );
+    assert!(!marker.exists());
+}
+
+#[test]
+fn a_file_problem_runs_no_command_even_one_the_bad_file_would_have_shadowed() {
+    let mut fx = Fixture::new("cmd-bad-own-file");
+    let marker = fx.root.join("ran");
+    let script = fx.script(
+        "host.sh",
+        &format!("echo x > {}\necho host-cmd", marker.display()),
+    );
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", &format!("GH_TOKEN_CMD={script}\n")));
+    let own = fx.root.join("own.secrets");
+    fs::write(&own, "GH_TOKEN=x\nJUSTWORDS\n").unwrap();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o600)).unwrap();
+    fx.project.secrets_file = Some(own.clone());
+    fx.declare(&["GH_TOKEN"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec![],
+            files: vec![(own, FileProblem::Malformed { line: 2 })],
+        }
+    );
+    assert!(
+        !marker.exists(),
+        "a command ran although the Hold was certain"
+    );
+}
+
+#[test]
+fn debug_output_of_a_source_never_shows_a_value() {
+    let shown = format!("{:?}", Source::Value("hunter2-secret"));
+    assert!(!shown.contains("hunter2-secret"), "{shown}");
 }

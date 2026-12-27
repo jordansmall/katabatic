@@ -3759,6 +3759,13 @@ fn credentials_cause(
                 FileProblem::Unreadable => ("unreadable", None),
                 FileProblem::ReadableByOther => ("readable-by-other", None),
                 FileProblem::Malformed { line } => ("malformed", u64::try_from(*line).ok()),
+                FileProblem::CommandFailed { line } => {
+                    ("command-failed", u64::try_from(*line).ok())
+                }
+                FileProblem::CommandEmpty { line } => ("command-empty", u64::try_from(*line).ok()),
+                FileProblem::CommandTimedOut { line } => {
+                    ("command-timed-out", u64::try_from(*line).ok())
+                }
             };
             events::CredentialFile {
                 path: absolute_text(path),

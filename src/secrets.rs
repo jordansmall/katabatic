@@ -1,4 +1,6 @@
-//! Secrets files: `NAME=value` lines read as data, never run as shell.
+//! Secrets files: `NAME=value` lines read as data, never run as shell, and
+//! `NAME_CMD=command` lines naming a command that supplies `NAME` (run by the
+//! caller, never here).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,8 +18,21 @@ pub enum FileProblem {
     Unreadable,
     /// Its mode has the "other" read bit set.
     ReadableByOther,
-    /// A line has no `=`, a bad name, a NUL or invalid UTF-8 (1-based).
+    /// A line has no `=`, a bad name, a NUL or invalid UTF-8, or gives a name both a value and a
+    /// `_CMD` command in one file (1-based).
     Malformed {
+        line: usize,
+    },
+    /// The command on this line (1-based) exited non-zero or could not be started.
+    CommandFailed {
+        line: usize,
+    },
+    /// The command on this line printed nothing.
+    CommandEmpty {
+        line: usize,
+    },
+    /// The command on this line did not finish in time.
+    CommandTimedOut {
         line: usize,
     },
 }
@@ -31,6 +46,15 @@ impl fmt::Display for FileProblem {
             FileProblem::Malformed { line } => {
                 write!(f, "secrets file is malformed at line {line}")
             }
+            FileProblem::CommandFailed { line } => {
+                write!(f, "secret command at line {line} failed")
+            }
+            FileProblem::CommandEmpty { line } => {
+                write!(f, "secret command at line {line} printed nothing")
+            }
+            FileProblem::CommandTimedOut { line } => {
+                write!(f, "secret command at line {line} ran out of time")
+            }
         }
     }
 }
@@ -39,11 +63,47 @@ impl std::error::Error for FileProblem {}
 
 /// The parsed contents of one Secrets file.
 #[derive(Default)]
-pub struct Secrets(BTreeMap<String, String>);
+pub struct Secrets(BTreeMap<String, Entry>);
+
+enum Entry {
+    Value(String),
+    Command { command: String, line: usize },
+}
+
+/// Where a credential's value comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Source<'a> {
+    Value(&'a str),
+    /// A `NAME_CMD=` line: the command and its 1-based line.
+    Command {
+        command: &'a str,
+        line: usize,
+    },
+}
+
+/// Redacts a value, so a stray `{:?}` cannot leak it. A command is not a secret.
+impl fmt::Debug for Source<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Source::Value(_) => f.write_str("Value(<redacted>)"),
+            Source::Command { command, line } => f
+                .debug_struct("Command")
+                .field("command", command)
+                .field("line", line)
+                .finish(),
+        }
+    }
+}
 
 impl Secrets {
-    pub fn get(&self, name: &str) -> Option<&str> {
-        self.0.get(name).map(String::as_str)
+    pub fn get(&self, name: &str) -> Option<Source<'_>> {
+        self.0.get(name).map(|entry| match entry {
+            Entry::Value(value) => Source::Value(value),
+            Entry::Command { command, line } => Source::Command {
+                command,
+                line: *line,
+            },
+        })
     }
 }
 
@@ -94,7 +154,27 @@ fn parse(bytes: &[u8]) -> Result<Secrets, FileProblem> {
         if !is_name(name) {
             return Err(malformed);
         }
-        map.insert(name.to_string(), value.to_string());
+        let line = index + 1;
+        let (name, entry) = match name.strip_suffix("_CMD").filter(|stem| is_name(stem)) {
+            Some(stem) => (
+                stem,
+                Entry::Command {
+                    command: value.to_string(),
+                    line,
+                },
+            ),
+            None => (name, Entry::Value(value.to_string())),
+        };
+        // One name, one form per file: which of the two wins would otherwise be a guess.
+        let other_form = matches!(
+            (map.get(name), &entry),
+            (Some(Entry::Value(_)), Entry::Command { .. })
+                | (Some(Entry::Command { .. }), Entry::Value(_))
+        );
+        if other_form {
+            return Err(malformed);
+        }
+        map.insert(name.to_string(), entry);
     }
     Ok(Secrets(map))
 }
