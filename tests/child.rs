@@ -12,7 +12,7 @@ use katabatic::child::{
     Stop,
 };
 use katabatic::child_record;
-use katabatic::launch::{Host, Project};
+use katabatic::launch::{self, Host, Project};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -110,6 +110,7 @@ impl Fixture {
                 time_limit,
                 abort_wait,
             },
+            launch::read_credentials(&self.host, &self.project),
             tx,
         )
         .unwrap();

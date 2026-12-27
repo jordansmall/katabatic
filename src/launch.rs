@@ -1,6 +1,7 @@
 //! Starting a Project's launcher in the Project's state directory.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -226,9 +227,10 @@ pub fn start(
     host: &Host,
     project: &Project,
     run: Run,
+    credentials: Credentials,
     reports: Sender<Report>,
 ) -> io::Result<Signaller> {
-    start_with(host, project, run, true, &[], reports)
+    start_with(host, project, run, Some(credentials), &[], reports)
 }
 
 /// Starts the launcher with no credentials and without reading any Secrets file, host-wide or the
@@ -242,7 +244,7 @@ pub fn start_uncredentialed(
     path_tail: &[PathBuf],
     reports: Sender<Report>,
 ) -> io::Result<Signaller> {
-    start_with(host, project, run, false, path_tail, reports)
+    start_with(host, project, run, None, path_tail, reports)
 }
 
 /// Runs the launcher with `args` and waits for it, with no credentials and no Secrets file read.
@@ -284,13 +286,13 @@ fn start_with(
     host: &Host,
     project: &Project,
     run: Run,
-    with_credentials: bool,
+    credentials: Option<Credentials>,
     path_tail: &[PathBuf],
     reports: Sender<Report>,
 ) -> io::Result<Signaller> {
     validate(host, project, &run)?;
-    let credentials = if with_credentials {
-        match credentials(host, project) {
+    let credentials = if let Some(Credentials(read)) = credentials {
+        match read {
             Ok(credentials) => credentials,
             Err(Hold { missing, files }) => {
                 let _ = reports.send(Report::Held {
@@ -621,6 +623,23 @@ fn launcher_env(
 struct Hold {
     missing: Vec<Vec<String>>,
     files: Vec<(PathBuf, FileProblem)>,
+}
+
+/// What `read_credentials` found: the Project's declared credentials, or why it is held.
+/// Opaque, so no value can leak through it; only `start` opens it.
+pub struct Credentials(Result<BTreeMap<String, String>, Hold>);
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credentials")
+            .field("held", &self.0.is_err())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reads the Project's declared credentials from its Secrets files, afresh on every call.
+pub fn read_credentials(host: &Host, project: &Project) -> Credentials {
+    Credentials(credentials(host, project))
 }
 
 /// The Project's declared credentials, from Secrets files read afresh now.

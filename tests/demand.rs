@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::demand::{BlockerState, Cause, Held, LauncherError, Probe, Prober, Reading};
-use katabatic::launch::{Host, Project, Report, Run, start, state_dir};
+use katabatic::launch::{Host, Project, Report, Run, read_credentials, start, state_dir};
 use katabatic::schedule::{InProgress, Kind, StateDirectory};
 use serde_json::Value;
 
@@ -81,7 +81,13 @@ impl Fixture {
     fn probe(&self) -> Reading {
         let (tx, rx) = mpsc::channel();
         Prober::new()
-            .probe(&self.host, &self.project, Duration::from_secs(5), tx)
+            .probe(
+                &self.host,
+                &self.project,
+                Duration::from_secs(5),
+                read_credentials(&self.host, &self.project),
+                tx,
+            )
             .unwrap();
         answer(&rx)
     }
@@ -151,7 +157,13 @@ fn the_probe_reports_the_state_directory_before_its_reading() {
     fx.set_var("STAND_IN_STDOUT", SPINDRIFT_GOLDEN);
     let (tx, rx) = mpsc::channel();
     Prober::new()
-        .probe(&fx.host, &fx.project, Duration::from_secs(5), tx)
+        .probe(
+            &fx.host,
+            &fx.project,
+            Duration::from_secs(5),
+            read_credentials(&fx.host, &fx.project),
+            tx,
+        )
         .unwrap();
     let wait = Duration::from_secs(10);
     let Reading::StateDirectory { project, directory } = rx.recv_timeout(wait).unwrap() else {
@@ -167,7 +179,13 @@ fn a_probe_that_fails_to_start_still_reports_the_state_directory_it_created() {
     let mut fx = Fixture::new("start-fails");
     fx.project.launcher = fx.root.join("no-such-launcher");
     let (tx, rx) = mpsc::channel();
-    let result = Prober::new().probe(&fx.host, &fx.project, Duration::from_secs(5), tx);
+    let result = Prober::new().probe(
+        &fx.host,
+        &fx.project,
+        Duration::from_secs(5),
+        read_credentials(&fx.host, &fx.project),
+        tx,
+    );
     assert!(result.is_err());
     let Reading::StateDirectory { project, directory } =
         rx.recv_timeout(Duration::from_secs(10)).unwrap()
@@ -423,6 +441,7 @@ fn the_launcher_is_asked_to_demand_in_the_state_dir_with_a_childs_environment() 
             env: BTreeMap::new(),
             report_pipe: None,
         },
+        read_credentials(&fx.host, &fx.project),
         tx,
     )
     .unwrap();
@@ -512,7 +531,13 @@ fn a_probe_that_hangs_is_ended_and_could_not_ask_with_its_output_kept() {
     let limit = Duration::from_millis(300);
     let (tx, rx) = mpsc::channel();
     Prober::new()
-        .probe(&fx.host, &fx.project, limit, tx)
+        .probe(
+            &fx.host,
+            &fx.project,
+            limit,
+            read_credentials(&fx.host, &fx.project),
+            tx,
+        )
         .unwrap();
     let reading = answer(&rx);
     let Reading::CouldNotAsk {
@@ -639,13 +664,27 @@ fn a_second_probe_while_one_runs_is_refused_and_the_one_reading_answers_both() {
     let limit = Duration::from_secs(20);
     assert_eq!(
         prober
-            .probe(&fx.host, &fx.project, limit, tx.clone())
+            .probe(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                tx.clone()
+            )
             .unwrap(),
         Probe::Started
     );
     wait_for_starts(&starts, 1);
     assert_eq!(
-        prober.probe(&fx.host, &fx.project, limit, tx).unwrap(),
+        prober
+            .probe(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                tx
+            )
+            .unwrap(),
         Probe::AlreadyRunning
     );
     fs::write(&gate, "").unwrap();
@@ -664,7 +703,13 @@ fn a_probe_requested_on_receiving_a_reading_is_never_refused() {
     for round in 1..=3 {
         assert_eq!(
             prober
-                .probe(&fx.host, &fx.project, limit, tx.clone())
+                .probe(
+                    &fx.host,
+                    &fx.project,
+                    limit,
+                    read_credentials(&fx.host, &fx.project),
+                    tx.clone()
+                )
                 .unwrap(),
             Probe::Started,
             "round {round}"
@@ -681,7 +726,13 @@ fn a_probe_for_another_project_is_not_refused_by_a_running_one() {
     let (tx, rx) = mpsc::channel();
     let limit = Duration::from_secs(20);
     prober
-        .probe(&fx.host, &fx.project, limit, tx.clone())
+        .probe(
+            &fx.host,
+            &fx.project,
+            limit,
+            read_credentials(&fx.host, &fx.project),
+            tx.clone(),
+        )
         .unwrap();
     wait_for_starts(&starts, 1);
     let other = Project {
@@ -693,7 +744,15 @@ fn a_probe_for_another_project_is_not_refused_by_a_running_one() {
         secrets_file: None,
     };
     assert_eq!(
-        prober.probe(&fx.host, &other, limit, tx).unwrap(),
+        prober
+            .probe(
+                &fx.host,
+                &other,
+                limit,
+                read_credentials(&fx.host, &other),
+                tx
+            )
+            .unwrap(),
         Probe::Started
     );
     fs::write(&gate, "").unwrap();
@@ -714,12 +773,26 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
     let limit = Duration::from_secs(5);
     assert!(
         prober
-            .probe(&fx.host, &fx.project, limit, tx.clone())
+            .probe(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                tx.clone()
+            )
             .is_err()
     );
     fx.project.launcher = launcher;
     assert_eq!(
-        prober.probe(&fx.host, &fx.project, limit, tx).unwrap(),
+        prober
+            .probe(
+                &fx.host,
+                &fx.project,
+                limit,
+                read_credentials(&fx.host, &fx.project),
+                tx
+            )
+            .unwrap(),
         Probe::Started
     );
     assert_eq!(answer(&rx), counts(1, 0, 0));
@@ -740,7 +813,13 @@ fn a_launcher_that_cannot_spawn_leaves_no_output_file() {
     let (tx, _rx) = mpsc::channel();
     assert!(
         Prober::new()
-            .probe(&fx.host, &fx.project, Duration::from_secs(5), tx)
+            .probe(
+                &fx.host,
+                &fx.project,
+                Duration::from_secs(5),
+                read_credentials(&fx.host, &fx.project),
+                tx
+            )
             .is_err()
     );
     let leftovers = demand_outputs(&fx);

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::launch::{self, Host, Project, Report, Run};
+use crate::launch::{self, Credentials, Host, Project, Report, Run};
 use crate::report::{self, Record};
 pub use crate::report::{Event, NoteClass, Outcome, RecoverOutcome};
 use crate::secrets::FileProblem;
@@ -254,6 +254,7 @@ pub fn start(
     host: &Host,
     project: &Project,
     child: Child,
+    credentials: Credentials,
     messages: Sender<Message>,
 ) -> io::Result<Stop> {
     let nanos = SystemTime::now()
@@ -291,6 +292,7 @@ pub fn start(
             env: BTreeMap::from([("SPINDRIFT_SKIP_LATE_MERGE_SWEEP".into(), "1".into())]),
             report_pipe: Some(write),
         },
+        credentials,
         tx.clone(),
     )?;
     // Held and the state directory report are sent before launch::start returns; a very fast

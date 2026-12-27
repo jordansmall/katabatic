@@ -228,12 +228,14 @@ fn a_probe_from_what_the_reader_hands_out_has_no_nix_program_on_its_search_path(
         "STAND_IN_STDOUT".into(),
         r#"{"v":1,"kinds":{"work":{"ready":0},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#.into(),
     );
+    let probed = description.projects[0].launch_project();
     let (tx, rx) = mpsc::channel();
     demand::Prober::new()
         .probe(
             &host,
-            &description.projects[0].launch_project(),
+            &probed,
             Duration::from_secs(30),
+            launch::read_credentials(&host, &probed),
             tx,
         )
         .unwrap();
@@ -274,6 +276,7 @@ fn the_stand_in_launcher_starts_from_what_the_reader_hands_out() {
             env: BTreeMap::from([("STAND_IN_RECORD".to_owned(), record.display().to_string())]),
             report_pipe: None,
         },
+        launch::read_credentials(&host, &project),
         tx,
     )
     .unwrap();

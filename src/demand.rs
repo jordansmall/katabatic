@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::launch::{self, Host, Project, Report, Run, Signaller};
+use crate::launch::{self, Credentials, Host, Project, Report, Run, Signaller};
 use crate::schedule;
 use crate::secrets::FileProblem;
 
@@ -205,6 +205,7 @@ impl Prober {
         host: &Host,
         project: &Project,
         time_limit: Duration,
+        credentials: Credentials,
         readings: Sender<Reading>,
     ) -> io::Result<Probe> {
         match self
@@ -241,6 +242,7 @@ impl Prober {
                 env: BTreeMap::new(),
                 report_pipe: None,
             },
+            credentials,
             tx,
         );
         let signaller = match signaller {
