@@ -66,6 +66,7 @@
     "runtimeCheck": {
       "timeLimit": 120
     },
+    "secretCommandPrograms": [],
     "timeZone": null
   },
   "katabatic": "/nix/store/00000000000000000000000000000000-katabatic-VERSION/bin/katabatic",

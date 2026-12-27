@@ -188,6 +188,11 @@
       "new": 120
     },
     {
+      "setting": "secretCommandPrograms",
+      "old": null,
+      "new": []
+    },
+    {
       "setting": "secretsFile",
       "old": null,
       "new": null

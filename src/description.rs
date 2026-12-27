@@ -40,6 +40,8 @@ pub struct Description {
     pub secrets_file: Option<PathBuf>,
     /// Non-secret variables every launcher starts with, on top of the base.
     pub extra_vars: BTreeMap<String, String>,
+    /// The directories a Secret command searches after Katabatic's own, in order; never a launcher's.
+    pub secret_command_programs: Vec<PathBuf>,
     /// The spans of the week in which Katabatic acts for any Project; empty means always awake.
     pub awake_window: Vec<Span>,
     /// The zone every Awake window is read in; the builder requires it once any window is declared.
@@ -290,6 +292,7 @@ struct RawHost {
     runtime_check: RawRuntimeCheck,
     secrets_file: Option<PathBuf>,
     extra_vars: BTreeMap<String, String>,
+    secret_command_programs: Vec<PathBuf>,
     awake_window: Vec<Span>,
     #[serde(deserialize_with = "present")]
     time_zone: Option<String>,
@@ -466,6 +469,16 @@ pub fn parse(path: &Path, bytes: &[u8]) -> Result<Description, Error> {
     program("nixProgram", &raw.host.nix_program).map_err(|why| fail(Cause::Invalid(why)))?;
     locations(&raw.host.program_locations, [&raw.host.nix_program])
         .map_err(|why| fail(Cause::Invalid(why)))?;
+    if let Some(dir) = raw
+        .host
+        .secret_command_programs
+        .iter()
+        .find(|dir| !dir.is_absolute() || dir.to_str().is_none_or(|dir| dir.contains(':')))
+    {
+        return Err(fail(Cause::Invalid(format!(
+            "secretCommandPrograms entry must be an absolute UTF-8 path without ':', not {dir:?}"
+        ))));
+    }
     if let Some(file) = raw.host.secrets_file.as_ref().filter(|f| !f.is_absolute()) {
         return Err(fail(Cause::Invalid(format!(
             "secretsFile must be an absolute path, not {file:?}"
@@ -521,6 +534,7 @@ pub fn parse(path: &Path, bytes: &[u8]) -> Result<Description, Error> {
         revision: raw.revision,
         secrets_file: raw.host.secrets_file,
         extra_vars: raw.host.extra_vars,
+        secret_command_programs: raw.host.secret_command_programs,
         awake_window: raw.host.awake_window,
         time_zone: raw.host.time_zone,
         time_zone_file: raw.host.time_zone_file,
@@ -624,7 +638,7 @@ impl Description {
         launch::Host {
             state_root,
             katabatic_bins: vec![program_dir(&self.katabatic)],
-            secret_command_bins: vec![],
+            secret_command_bins: self.secret_command_programs.clone(),
             extra_vars: self.extra_vars.clone(),
             git_config: self.git_config.clone(),
             secrets_file: self.secrets_file.clone(),

@@ -37,6 +37,7 @@
       "enable": false
     },
     "extraVars": {},
+    "secretCommandPrograms": [],
     "gitConfig": "/nix/store/00000000000000000000000000000000-katabatic-gitconfig",
     "lateMergeSweep": {
       "interval": 600,
