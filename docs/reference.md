@@ -4329,17 +4329,18 @@ Project's place on the Ledger and on its card on the Projects page:
   text colour: `↻` (a circular arrow) for a check for work now, always, and
   `⏭` (skip forward) for a try again now, only while the Project is Backing
   off (see A check now and A try again). It offers `⏸` (pause bars) while the
-  Project is not Paused and `▶` (play) in its place while it is. `⏸` comes
-  with a text field beside it for the length, in the grammar of `katabatic
-  pause` (`90m`, `2h`, `1d`, or a bare number of seconds); left empty, the
-  pause lasts `pause.longest`, and a longer one is refused. A disabled Project
-  offers neither `⏸` nor `▶`. Each button is named for a screen reader by its
-  wording (`Check for work now`, `Try again now`, `Pause`, `Resume`) and shows
-  that wording as a tooltip on hover and on keyboard focus. Each submits a
-  form to `POST /check-now`, `/try-again`, `/pause` or `/resume` with the
-  fields `project` and `token`, and `length` for `/pause`. A form on the
-  Projects page also carries `page`, so that it comes back to the Projects page
-  and not the Ledger.
+  Project is not Paused and `▶` (play) in its place while it is. `⏸` is a
+  lone button with no field for a length: a Pause from the Dashboard always
+  lasts `pause.longest`, and a shorter one is made with `katabatic pause`. A
+  disabled Project offers neither `⏸` nor `▶`. Each button is named for a
+  screen reader by its wording (`Check for work now`, `Try again now`,
+  `Pause`, `Resume`) and shows that wording as a tooltip on hover and on
+  keyboard focus. Each submits a form to `POST /check-now`, `/try-again`,
+  `/pause` or `/resume` with the fields `project` and `token`. `/pause`
+  ignores a `length` field, as a form from an older page may still carry one:
+  that pause lasts `pause.longest` too, and is neither refused nor shortened. A
+  form on the Projects page also carries `page`, so that it comes back to the
+  Projects page and not the Ledger.
 - `↻` and `⏭` are Requests, written as the abort's is. While Katabatic is not
   running they are disabled in the same way, with a dashed border, and say
   `Katabatic is not running`. `⏸` and `▶` are not Requests: they write and
@@ -4348,8 +4349,7 @@ Project's place on the Ledger and on its card on the Projects page:
   build's description. They work whether or not Katabatic runs, so they are
   never disabled for it. What the commands refuse is refused alike, with `400`
   and the sentence the command prints: a Project that is disabled or not
-  declared, and for a pause a length that is zero, longer than the longest or
-  not one of the forms. `409` with why is for no Applied build to read, and
+  declared. `409` with why is for no Applied build to read, and
   `500` for a file that cannot be written or removed. A `resume` of a Project
   that was not Paused is not an error.
 - With a non-loopback `dashboard.listenAddress`, the Dashboard exits 1 at start
