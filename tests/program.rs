@@ -2295,7 +2295,7 @@ fn a_pause_posted_to_the_dashboard_holds_the_project_as_the_command_does_with_or
         .split_once('"')
         .unwrap()
         .0;
-    let body = format!("project=demo&length=2h&token={token}");
+    let body = format!("project=demo&token={token}");
 
     let response = dashboard.request(&format!(
         "POST /pause HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {1}\r\nConnection: close\r\n\r\n{body}",

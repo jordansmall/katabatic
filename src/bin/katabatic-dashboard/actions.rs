@@ -110,13 +110,6 @@ pub fn pause_or_resume(
     let Some(project) = form.get("project").filter(|project| !project.is_empty()) else {
         return Response::text(400, "The form names no Project.".into());
     };
-    let length = match form.get("length").filter(|length| !length.is_empty()) {
-        Some(text) if path == "/pause" => match pauses::parse_length(text.trim()) {
-            Some(length) => Some(length),
-            None => return Response::text(400, pauses::not_a_length(&text)),
-        },
-        _ => None,
-    };
     let description = match pauses::applied_description(state_root) {
         Ok(description) => description,
         Err(why) => return Response::text(409, why),
@@ -126,7 +119,7 @@ pub fn pause_or_resume(
             state_root,
             &description,
             project,
-            length,
+            None,
             requests::Origin::Dashboard,
             SystemTime::now(),
         )
