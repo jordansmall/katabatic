@@ -26,6 +26,25 @@ pub enum Unavailable {
     NoViews,
 }
 
+/// A busy Slot and the Child the status file says it holds, as plain values.
+#[derive(Debug, Clone, Copy)]
+pub struct Holder<'a> {
+    pub slot: u64,
+    pub project: &'a str,
+    pub child: u64,
+    /// The Child is one an earlier Katabatic left, not one this run started.
+    pub leftover: bool,
+}
+
+/// What `ReadModel::children_of_slots` found.
+#[derive(Default)]
+pub struct SlotChildren {
+    /// Each Slot's Child, those started by this run first and then the leftovers.
+    pub children: Vec<(u64, Child)>,
+    /// Why the first lookup that failed could not be answered, if any did.
+    pub unavailable: Option<Unavailable>,
+}
+
 /// A Child as the read model reads it from the Events database.
 #[derive(Default)]
 pub struct Child {
@@ -790,6 +809,41 @@ impl ReadModel {
             }
         }
         Ok(None)
+    }
+
+    /// The Child each Slot in `holders` holds: a live Holder's is the running row of its Project,
+    /// number and Slot (the status file carries no identity); a leftover's is the newest running
+    /// one of its Project and number that no live Holder's is. Looked up per Holder, so the work
+    /// follows the Pool and not the history. A lookup that fails is noted and the rest go on, so
+    /// the Children found still show beside the first reason.
+    pub fn children_of_slots(&self, holders: &[Holder]) -> SlotChildren {
+        let mut found = SlotChildren::default();
+        let mut ask = |lookup: Result<Option<Child>, Unavailable>| {
+            lookup.unwrap_or_else(|why| {
+                found.unavailable.get_or_insert(why);
+                None
+            })
+        };
+        let mut lives = Vec::new();
+        for holder in holders.iter().filter(|holder| !holder.leftover) {
+            if let Some(child) = ask(self.running(holder.project, holder.child, holder.slot)) {
+                lives.push((holder.slot, child));
+            }
+        }
+        let taken: Vec<String> = lives
+            .iter()
+            .filter_map(|(_, child)| child.id.clone())
+            .collect();
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        let mut leftovers = Vec::new();
+        for holder in holders.iter().filter(|holder| holder.leftover) {
+            if let Some(child) = ask(self.leftover(holder.project, holder.child, &taken)) {
+                leftovers.push((holder.slot, child));
+            }
+        }
+        lives.extend(leftovers);
+        found.children = lives;
+        found
     }
 
     /// The Children Usage counts over the 24 hours that begin at `window_start` (Unix seconds),

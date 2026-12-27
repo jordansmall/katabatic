@@ -3,9 +3,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
+use katabatic::events::{Event, Writer};
 use katabatic::events_database::FILE_NAME;
-use katabatic::read_model::{self, Unavailable};
+use katabatic::read_model::{self, Holder, Unavailable};
 use rusqlite::Connection;
 
 fn scratch(name: &str) -> PathBuf {
@@ -77,6 +79,170 @@ fn a_read_that_fails_after_opening_is_unreadable() {
         matches!(read, Err(Unavailable::Unreadable(_))),
         "expected Unreadable, got {read:?}"
     );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Seeds `events` through the real Writer, a second apart, and opens the Read model over them.
+fn seeded(name: &str, events: &[Event]) -> (PathBuf, read_model::ReadModel) {
+    let root = scratch(name);
+    let mut writer = Writer::new(&root, Vec::new()).unwrap();
+    for (at, event) in events.iter().enumerate() {
+        let at = UNIX_EPOCH + Duration::from_secs(1_782_000_000 + at as u64);
+        writer.write(at, event).unwrap();
+    }
+    let model = read_model::open(&root).expect("the Writer made the Events database");
+    (root, model)
+}
+
+fn child_id(id: u64) -> String {
+    format!("01945f2c-0000-7000-8000-{id:012x}")
+}
+
+/// A `child-started` of `project`'s Child `child` in `slot`, keyed by `id`.
+fn started(project: &str, slot: u32, child: u64, id: u64) -> Event {
+    Event::ChildStarted {
+        project: project.into(),
+        slot,
+        child,
+        child_id: Some(child_id(id)),
+        kind: "work".into(),
+        child_log: format!("/var/lib/katabatic/projects/{project}/logs/child-{child}.log"),
+        pin: "0123456789abcdef".into(),
+        spindrift_version: "1.0.0".into(),
+        configuration_revision: None,
+        model_account: None,
+    }
+}
+
+fn live(slot: u64, project: &str, child: u64) -> Holder<'_> {
+    Holder {
+        slot,
+        project,
+        child,
+        leftover: false,
+    }
+}
+
+fn leftover(slot: u64, project: &str, child: u64) -> Holder<'_> {
+    Holder {
+        leftover: true,
+        ..live(slot, project, child)
+    }
+}
+
+/// The Slot and Child identity of each Child a Slot is paired with.
+fn pairs(model: &read_model::ReadModel, holders: &[Holder]) -> Vec<(u64, String)> {
+    let found = model.children_of_slots(holders);
+    assert_eq!(found.unavailable, None);
+    found
+        .children
+        .into_iter()
+        .map(|(slot, child)| (slot, child.id.expect("the Events database keys it")))
+        .collect()
+}
+
+#[test]
+fn a_live_child_is_paired_with_the_row_of_its_project_number_and_slot() {
+    let (root, model) = seeded(
+        "pairs-live",
+        &[
+            started("demo", 2, 7, 1),
+            started("demo", 3, 7, 2),
+            started("other", 2, 7, 3),
+        ],
+    );
+
+    let paired = pairs(&model, &[live(3, "demo", 7), live(2, "other", 7)]);
+
+    assert_eq!(paired, [(3, child_id(2)), (2, child_id(3))]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_leftover_child_is_paired_with_its_slot_even_when_a_restart_moved_it() {
+    let (root, model) = seeded(
+        "pairs-leftover",
+        &[started("demo", 1, 4, 1), started("other", 2, 9, 2)],
+    );
+
+    let paired = pairs(&model, &[leftover(2, "demo", 4), leftover(3, "other", 9)]);
+
+    assert_eq!(paired, [(2, child_id(1)), (3, child_id(2))]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_leftover_never_takes_the_row_a_live_child_holds() {
+    let (root, model) = seeded(
+        "pairs-taken",
+        &[
+            started("demo", 1, 4, 1),
+            started("demo", 2, 4, 2),
+            started("demo", 3, 5, 3),
+        ],
+    );
+
+    // The live Child of Slot 2 holds the newer row, so the leftover of Slot 3 can only be the older.
+    let paired = pairs(&model, &[leftover(3, "demo", 4), live(2, "demo", 4)]);
+    assert_eq!(paired, [(2, child_id(2)), (3, child_id(1))]);
+
+    // With no older row, the leftover finds nothing.
+    let paired = pairs(&model, &[leftover(1, "demo", 5), live(3, "demo", 5)]);
+    assert_eq!(paired, [(3, child_id(3))]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn slots_the_read_model_cannot_answer_for_give_the_reason() {
+    let root = scratch("pairs-unreadable");
+    Connection::open(root.join(FILE_NAME))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE source (id TEXT);
+             CREATE VIEW events_v1 AS SELECT id FROM source;
+             CREATE VIEW children_v1 AS SELECT id FROM source;
+             DROP TABLE source;",
+        )
+        .unwrap();
+    let model = read_model::open(&root).expect("both views exist, so it opens");
+
+    let found = model.children_of_slots(&[live(1, "demo", 4), leftover(2, "demo", 5)]);
+
+    assert!(found.children.is_empty());
+    assert!(matches!(
+        found.unavailable,
+        Some(Unavailable::Unreadable(_))
+    ));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_lookup_that_fails_leaves_the_children_the_others_found() {
+    let (root, _) = seeded(
+        "pairs-partial",
+        &[started("demo", 2, 7, 1), started("other", 3, 9, 2)],
+    );
+    // A child-ended event that is not JSON fails the lookup of the Child it names, and only that
+    // one: the settle reason is read from it.
+    Connection::open(root.join(FILE_NAME))
+        .unwrap()
+        .execute(
+            "INSERT INTO events (id, at, kind, child_id, event)
+             VALUES ('bad', '2026-06-21T00:00:00Z', 'child-ended', ?1, '{')",
+            [child_id(2)],
+        )
+        .unwrap();
+    let model = read_model::open(&root).expect("the Events database is still there");
+
+    let found = model.children_of_slots(&[live(2, "demo", 7), leftover(3, "other", 9)]);
+
+    let slots: Vec<_> = found.children.iter().map(|(slot, _)| *slot).collect();
+    assert_eq!(slots, [2]);
+    assert_eq!(found.children[0].1.id, Some(child_id(1)));
+    assert!(matches!(
+        found.unavailable,
+        Some(Unavailable::Unreadable(_))
+    ));
     let _ = fs::remove_dir_all(&root);
 }
 
