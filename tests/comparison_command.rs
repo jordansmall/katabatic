@@ -450,7 +450,7 @@ fn the_document_names_each_builds_katabatic_and_that_an_earlier_build_was_given(
     assert_eq!(
         document["katabatic"],
         json!({
-            "spindriftVersion": { "old": "0.40.0", "new": "0.40.1" },
+            "spindriftVersion": { "old": "0.40.1", "new": "0.40.2" },
             "revision": { "old": null, "new": null },
         })
     );
@@ -463,7 +463,7 @@ fn a_project_enabled_in_both_builds_says_so_and_names_its_consumers_spindrift() 
     assert_eq!(demo["enabled"], json!({ "old": true, "new": true }));
     assert_eq!(
         demo["consumerSpindriftVersion"],
-        json!({ "old": "0.40.0", "new": "0.40.0" })
+        json!({ "old": "0.40.1", "new": "0.40.1" })
     );
     assert!(demo.get("ignoredSettings").is_none(), "{demo}");
 }
@@ -492,7 +492,7 @@ fn a_project_only_in_the_new_build_is_added_with_every_setting_and_its_ignored_o
     );
     assert_eq!(
         fresh["consumerSpindriftVersion"],
-        json!({ "old": null, "new": "0.40.0" })
+        json!({ "old": null, "new": "0.40.1" })
     );
     assert_eq!(
         fresh["ignoredSettings"],
@@ -529,7 +529,7 @@ fn a_project_only_in_the_earlier_build_is_removed_and_nothing_of_it_runs() {
     );
     assert_eq!(
         gone["consumerSpindriftVersion"],
-        json!({ "old": "0.40.0", "new": null })
+        json!({ "old": "0.40.1", "new": null })
     );
     assert_eq!(gone["host"], json!([]));
     assert_eq!(gone["box"], json!([]));
@@ -544,7 +544,7 @@ fn a_project_disabled_then_enabled_lists_every_setting_and_its_ignored_ones() {
     assert_eq!(waking["pin"]["old"], Value::Null);
     assert_eq!(
         waking["consumerSpindriftVersion"],
-        json!({ "old": null, "new": "0.40.0" })
+        json!({ "old": null, "new": "0.40.1" })
     );
     assert_eq!(
         waking["ignoredSettings"],
@@ -563,7 +563,7 @@ fn a_project_enabled_then_disabled_is_disabled_and_nothing_of_it_runs() {
     assert_eq!(sleeper["pin"]["new"], Value::Null);
     assert_eq!(
         sleeper["consumerSpindriftVersion"],
-        json!({ "old": "0.40.0", "new": null })
+        json!({ "old": "0.40.1", "new": null })
     );
     assert_eq!(sleeper["host"], json!([]));
     assert_eq!(sleeper["box"], json!([]));
