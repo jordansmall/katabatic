@@ -91,6 +91,15 @@ let
   # A package, or the location on the host of a program that no package gives.
   programOrLocation = lib.types.either program hostLocation;
 
+  # A package whose `bin/` is searched whole, so it needs no `meta.mainProgram`.
+  binPackage = lib.mkOptionType {
+    name = "package";
+    description = "a package";
+    check = lib.isDerivation;
+    merge = lib.mergeOneOption;
+  };
+  binsOrLocation = lib.types.either binPackage hostLocation;
+
   # Names the launcher always sets, so an extra variable may not take one;
   # kept in step with BASE_VARS in src/launch.rs by a check.
   launcherBaseVars = import ./launcher-base-vars.nix;
@@ -414,6 +423,19 @@ in
       default = katabaticPkgs.nix;
       defaultText = lib.literalExpression "pkgs.nix";
       description = "The package whose main program is the `nix` a Box build runs, or the absolute location of a `nix` on the host as a string. A location is not checked when the Configuration is built.";
+    };
+
+    secretCommandPrograms = lib.mkOption {
+      type = lib.types.listOf binsOrLocation;
+      default = [ ];
+      example = lib.literalExpression "[ pkgs.rbw ]";
+      description = ''
+        The packages whose programs a Secrets file's `<NAME>_CMD` command may
+        run by bare name, searched in order after Katabatic's own programs. A
+        launcher never sees them. An entry may instead be the absolute
+        location of a program on the host as a string, reached by its last
+        component. A location is not checked when the Configuration is built.
+      '';
     };
 
     # Required: with the host's own git configuration hidden from launchers,

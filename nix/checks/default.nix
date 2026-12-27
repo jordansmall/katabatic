@@ -69,6 +69,12 @@ let
 
   configuration = configurationOf (mkDemo { });
 
+  # A stand-in for a vault tool: only its store path matters here. It has no
+  # `meta.mainProgram`, as only its `bin/` is used.
+  revisionedVault = (pkgs.writeShellScriptBin "rbw" "exit 0").overrideAttrs (old: {
+    meta = builtins.removeAttrs (old.meta or { }) [ "mainProgram" ];
+  });
+
   revision = "fedcba9876543210fedcba9876543210fedcba98";
   revisioned =
     (fixtures.mkConfigurationFlake {
@@ -100,6 +106,10 @@ let
       pool.size = 2;
       runtime = "bwrap";
       hostSettings = {
+        secretCommandPrograms = [
+          revisionedVault
+          "/opt/vault/bin/bw"
+        ];
         probe = {
           baseInterval = 61;
           idleCeiling = 601;
@@ -1056,6 +1066,13 @@ let
       configuration = ''{ pool.size = 2; runtime = "bwrap"; secretsFile = 7; }'';
       expect = [
         "secretsFile"
+        "is not of type"
+      ];
+    };
+    secret-command-programs-mistyped = {
+      configuration = ''{ pool.size = 2; runtime = "bwrap"; secretCommandPrograms = [ 7 ]; }'';
+      expect = [
+        "secretCommandPrograms"
         "is not of type"
       ];
     };
@@ -2439,6 +2456,10 @@ let
     # A different package behind `bwrap`, so the Runtime program is another store path.
     "runtime-program.json".hostSettings.runtimes.bwrap.program =
       pkgs.writeShellScriptBin "bwrap" ''exec ${pkgs.bubblewrap}/bin/bwrap "$@"'';
+    # A program the host's secret commands may run by bare name.
+    "secret-command-programs.json".hostSettings.secretCommandPrograms = [
+      (pkgs.writeShellScriptBin "jq" "exit 0")
+    ];
     "driver.json" = {
       # opencode takes `<provider>/<model>` ids, so the Consumer flake that declares it names them.
       consumer.agents.drivers.opencode.models = {
@@ -3322,6 +3343,7 @@ in
           eventsRemoval: {enable: false, days: 120},
           childrenRemoval: {enable: false, days: 120},
           extraVars: {},
+          secretCommandPrograms: [],
           awakeWindow: [],
           timeZone: null,
           programLocations: {}
@@ -3492,6 +3514,7 @@ in
           eventsRemoval: {enable: false, days: 120},
           childrenRemoval: {enable: false, days: 120},
           extraVars: {},
+          secretCommandPrograms: [],
           awakeWindow: [],
           timeZone: null,
           programLocations: {}
@@ -3652,6 +3675,34 @@ in
         }
         jq -e '.host.extraVars == {}' $configuration/description.json >/dev/null || {
           echo "description.json: expected .host.extraVars == {} when none are set" >&2
+          jq .host $configuration/description.json >&2
+          exit 1
+        }
+        touch $out
+      '';
+
+  configuration-secret-command-programs =
+    pkgs.runCommand "configuration-secret-command-programs"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit revisioned configuration;
+        vaultBin = "${revisionedVault}/bin";
+      }
+      ''
+        jq -e --arg vault "$vaultBin" '.host.secretCommandPrograms | length == 2 and .[0] == $vault' $revisioned/description.json >/dev/null || {
+          echo "description.json: expected .host.secretCommandPrograms to open with the declared package's bin directory" >&2
+          jq .host.secretCommandPrograms $revisioned/description.json >&2
+          exit 1
+        }
+        # A location puts one program on the path, not its directory.
+        location=$(jq -r '.host.secretCommandPrograms[1]' $revisioned/description.json)
+        [ "$(readlink "$location/bw")" = /opt/vault/bin/bw ] && [ "$(ls "$location")" = bw ] || {
+          echo "description.json: expected the location entry to be a directory holding only bw -> /opt/vault/bin/bw" >&2
+          ls -l "$location" >&2
+          exit 1
+        }
+        jq -e '.host.secretCommandPrograms == []' $configuration/description.json >/dev/null || {
+          echo "description.json: expected .host.secretCommandPrograms == [] when none are set" >&2
           jq .host $configuration/description.json >&2
           exit 1
         }
