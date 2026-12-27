@@ -84,10 +84,12 @@ function shadeClose(el) {
   return Promise.race([draw(el, height, '0px'), new Promise((resolve) => setTimeout(resolve, ceiling))]);
 }
 
-// The log view draws down from the top of its card to the size it already has.
+// The log view draws down from the top of its card to the size it already has, under shadeClose's ceiling.
 function shadeOpen(el) {
-  const height = getComputedStyle(el).height;
-  if (parseFloat(height) > 0) draw(el, '0px', height);
+  const { height, transitionDuration } = getComputedStyle(el);
+  if (!(parseFloat(height) > 0)) return;
+  const ceiling = 2 * parseFloat(transitionDuration) * 1000 + 100;
+  return Promise.race([draw(el, '0px', height), new Promise((resolve) => setTimeout(resolve, ceiling))]);
 }
 
 // The body's HTML with each part replaced by a marker, so a part on one side only still
@@ -494,17 +496,18 @@ async function refresh(link) {
   fading = true;
   carryLengths(typed);
   const section = shade && document.querySelector(SECTION);
-  if (section) shadeOpen(section);
+  const drawn = section ? shadeOpen(section) : undefined;
   // Replacing the body's children can move the page; part swaps leave it alone.
   if (whole && (window.scrollX !== x || window.scrollY !== y)) window.scrollTo(x, y);
   // Restore the scroll only once the log is back on the page: setting it forces layout,
   // which a detached element would skip.
   if (log?.detached && old.isConnected) [old.scrollTop, old.scrollLeft] = [top, left];
-  // The swap drops keyboard focus. A Slot click always hands it to the log view and scrolls that
-  // into view, since the Slot card sits far above the Running card it opens, even when that Child
-  // was already open. Otherwise focus goes back to the same link (after a click, the one in the
-  // same part: Slots and the nav's own `/` share an href with the Running card and Close), and
-  // only if it is gone to the log view just opened or the card of the Child just closed.
+  // The swap drops keyboard focus. A Slot click always hands it to the log view and scrolls the
+  // Child's Running card to the top, since the Slot card sits far above the Running card it opens,
+  // even when that Child was already open. Otherwise focus goes back to the same link (after a
+  // click, the one in the same part: Slots and the nav's own `/` share an href with the Running
+  // card and Close), and only if it is gone to the log view just opened or the card of the Child
+  // just closed.
   const slotted = click && to && part === 'slots'
     ? document.querySelector(shown) || document.querySelector('[data-part="open-child"] a[href]')
     : null;
@@ -528,9 +531,14 @@ async function refresh(link) {
   }
   if (slotted) {
     slotted.focus({ preventScroll: true, focusVisible: keyboard });
-    // focus() is told not to scroll, so this is the only motion and honours reduced motion.
+    // focus() is told not to scroll, so this is the only motion and honours reduced motion. It
+    // waits for the log view to finish drawing: a smooth scroll is clamped to the page as it is
+    // when it starts. The Child may have finished by now, its log view then in History.
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    slotted.scrollIntoView({ block: 'start', behavior: reduced ? 'instant' : 'smooth' });
+    const card = slotted.closest('[data-part="running"] > ul > li') || slotted;
+    Promise.resolve(drawn).then(() => {
+      if (card.isConnected) card.scrollIntoView({ block: 'start', behavior: reduced ? 'instant' : 'smooth' });
+    });
   }
   if (disclosed && !disclosure.isConnected) {
     keyed(document).find(([, key]) => key === disclosed)?.[0].querySelector('summary').focus({ preventScroll: true });
