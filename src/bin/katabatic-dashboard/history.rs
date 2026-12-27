@@ -271,7 +271,7 @@ fn is_complete(child: &events::Child) -> bool {
 
 /// What became of a completed Child's pull request, from the reason its settle gave. An unknown
 /// reason has no label, so the outcome keeps its own word.
-fn settle_label(child: &events::Child) -> Option<(&'static str, &'static str)> {
+pub(crate) fn settle_label(child: &events::Child) -> Option<(&'static str, &'static str)> {
     if !is_complete(child) {
         return None;
     }

@@ -10,6 +10,9 @@ mod http;
 mod ledger;
 mod logs;
 mod pages;
+// PROTOTYPE: a throwaway terminal Dashboard; see the module. Debug builds only.
+#[cfg(debug_assertions)]
+mod prototype_tui;
 mod query;
 mod read_model;
 mod readable;
@@ -59,6 +62,10 @@ fn flags(mut args: impl Iterator<Item = String>) -> Option<Flags> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).as_deref() == Some("--prototype-tui") {
+        return prototype_tui::main(std::env::args().skip(2));
+    }
     let Some(Flags {
         description: description_path,
         state_root,

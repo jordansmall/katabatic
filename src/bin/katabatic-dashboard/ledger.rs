@@ -740,7 +740,7 @@ fn glyph_width(c: char) -> usize {
 
 /// The work in `slot` as unescaped text, `sep` between issue and kind. A Child with no issue has
 /// not claimed one yet.
-fn work(status: &Status, slot: &Slot, sep: &str) -> String {
+pub(crate) fn work(status: &Status, slot: &Slot, sep: &str) -> String {
     match held(status, slot) {
         (Some(issue), Some(kind)) => format!("#{issue}{sep}{kind}"),
         (Some(issue), None) => format!("#{issue}"),
@@ -762,7 +762,7 @@ fn held<'a>(status: &'a Status, slot: &Slot) -> (Option<&'a str>, Option<&'a str
     (leftover.and_then(|l| l.issue.as_deref()), None)
 }
 
-fn headline(status: &Status) -> String {
+pub(crate) fn headline(status: &Status) -> String {
     let busy = status
         .pool
         .slots
