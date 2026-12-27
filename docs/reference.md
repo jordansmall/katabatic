@@ -3817,10 +3817,10 @@ instance to read what happened after a crash.
   without its views, Running says why after its cards. A Slot with no
   identity, or whose identity holds a
   character outside `A-Za-z0-9-._~:`, is not linked. A Slot's card always
-  links to `open`; the open History row's link goes to `/` without `open` and
-  `tab` (other parameters kept), so opening it again closes it. The open
-  Running card's run line is no link, and its open logs carry a `Close` link to
-  the same place, which closes it.
+  links to `open`; the open History row's link and the open Running card's run
+  line go to `/` without `open` and `tab` (other parameters kept), so
+  activating either again closes it. The open Running card's logs also carry
+  a `Close` link to the same place.
   Below that, Last 24 hours, worked out from `children_v1` and `events_v1`,
   shows 48 half-hour bars: the 47 most recent whole
   UTC half hours and the current one, measured over the time so far. Each
@@ -3863,13 +3863,14 @@ instance to read what happened after a crash.
   `tracker.scope` is a plain `owner/repo` and the issue is only digits; on any
   other Tracker, or when the status file names none, it stays a plain
   `#<number>`. History's issue links the same way, while the Slots' cards and
-  the Events page keep it plain. Where the issue is a link, the card's link,
-  named `Open Child log`, is stretched over the run line alone from beside it,
-  under the issue's. When no Slot is
-  busy it says `Nothing is running.` The page follows
-  the system's light or dark setting unless the query says `theme=light` or
-  `theme=dark`, which pins that theme; any other value, or none, follows the
-  system. The header's switch cycles Auto, Light, Dark as plain links that
+  the Events page keep it plain. The card's link is named `Open Child log`
+  (`Close Child log` while the card is open) wherever the card links; only
+  where the issue is a link is it stretched over the run line alone from
+  beside it, under the issue's. When no Slot is busy it says
+  `Nothing is running.` The page follows the system's light or dark setting
+  unless the query says `theme=light` or `theme=dark`, which pins that theme;
+  any other value, or none, follows the system.
+  The header's switch cycles Auto, Light, Dark as plain links that
   keep the page's other query parameters. It is a small pill showing an icon
   of the current setting, an inline line drawing in the text colour: a
   half-filled circle for Auto, a sun for Light and a moon for Dark. Its
@@ -4079,11 +4080,11 @@ instance to read what happened after a crash.
   text selection outside the open log's body is cleared when its part is
   replaced.
   When the operator opens a Child, its open logs draw down from the top of
-  the card to their full size over about 200 milliseconds, and Close draws
-  them back up before they are removed. Only the operator's own open and
-  Close do this: not a timed refresh, not another tab or view of the same
-  Child, and not a page loaded with a Child open. With reduced motion
-  preferred, the logs appear and disappear at once.
+  the card to their full size over about 200 milliseconds, and Close, or the
+  open card's run line, draws them back up before they are removed. Only the
+  operator's own open and close do this: not a timed refresh, not another
+  tab or view of the same Child, and not a page loaded with a Child open.
+  With reduced motion preferred, the logs appear and disappear at once.
   The server writes, beside a Running card's elapsed time and the status
   age, the instant each is measured from (`data-since` and `data-ago`, in
   Unix seconds). While the page is visible the script rewrites both once a
