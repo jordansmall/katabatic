@@ -2871,13 +2871,13 @@ are never removed.
 Its location is fixed and part of the Published surface; the state root is
 made absolute when the program starts, as for the Events database.
 
-- It is replaced whole: written as `status.json.tmp` beside it, then renamed
-  into place, so a reader never sees a partial document. It is written before
-  the loop and after each pass whose content, ignoring `at`, differs from the
-  last write. It also exists after the program exits, showing the final state
-  (no busy Slot, no Child). A failed write is reported on stderr as
-  `katabatic: cannot write the status file: ...`, once until a write next
-  succeeds, and the program goes on.
+- It is replaced whole: written to a dotted temporary name in the same
+  directory, then renamed into place, so a reader never sees a partial
+  document. It is written before the loop and after each pass whose content,
+  ignoring `at`, differs from the last write. It also exists after the program
+  exits, showing the final state (no busy Slot, no Child). A failed write is
+  reported on stderr as `katabatic: cannot write the status file: ...`, once
+  until a write next succeeds, and the program goes on.
 - The document is pretty-printed, with keys in this order: `schema` (the status
   file's own plain integer marker, currently `1`; bumped only when a field is
   renamed or removed, changes type or changes meaning, never for an addition),

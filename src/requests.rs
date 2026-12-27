@@ -115,12 +115,7 @@ pub fn write(state_root: &Path, request: &Request) -> io::Result<PathBuf> {
     let directory = path(state_root);
     fs::create_dir_all(&directory)?;
     let target = directory.join(format!("{}.{EXTENSION}", request.id));
-    let temporary = directory.join(format!(".{}.tmp", request.id));
-    fs::write(&temporary, text)
-        .and_then(|()| fs::rename(&temporary, &target))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&temporary);
-        })?;
+    crate::whole_file::replace(&target, text.as_bytes())?;
     Ok(target)
 }
 

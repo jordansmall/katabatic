@@ -143,12 +143,7 @@ pub fn write(state_root: &Path, record: &Record) -> io::Result<()> {
 fn write_to(target: &Path, record: &Record) -> io::Result<()> {
     let mut text = serde_json::to_string_pretty(record).map_err(io::Error::other)?;
     text.push('\n');
-    let temporary = target.with_extension("json.tmp");
-    fs::write(&temporary, text)
-        .and_then(|()| fs::rename(&temporary, target))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&temporary);
-        })
+    crate::whole_file::replace(target, text.as_bytes())
 }
 
 /// The start time the operating system reports for `pid`, or `None` when no such process exists
