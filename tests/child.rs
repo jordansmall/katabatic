@@ -59,6 +59,7 @@ impl Fixture {
         let host = Host {
             state_root: root.join("state"),
             katabatic_bins: vec![],
+            secret_command_bins: vec![],
             extra_vars,
             git_config: root.join("gitconfig"),
             secrets_file: None,

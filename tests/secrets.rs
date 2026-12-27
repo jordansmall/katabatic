@@ -64,6 +64,7 @@ impl Fixture {
         let host = Host {
             state_root: root.join("state"),
             katabatic_bins: vec![],
+            secret_command_bins: vec![],
             extra_vars: BTreeMap::new(),
             git_config: root.join("gitconfig"),
             secrets_file: None,
@@ -153,6 +154,16 @@ impl Fixture {
         let report = next_report(&rx);
         let record = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
         (record, report)
+    }
+
+    /// A directory holding one executable `name` that prints `output`.
+    fn program_dir(&self, dir: &str, name: &str, output: &str) -> PathBuf {
+        let dir_path = self.root.join(dir);
+        fs::create_dir_all(&dir_path).unwrap();
+        let program = dir_path.join(name);
+        fs::write(&program, format!("#!/bin/sh\necho {output}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        dir_path
     }
 }
 
@@ -939,4 +950,77 @@ fn a_file_problem_runs_no_command_even_one_the_bad_file_would_have_shadowed() {
 fn debug_output_of_a_source_never_shows_a_value() {
     let shown = format!("{:?}", Source::Value("hunter2-secret"));
     assert!(!shown.contains("hunter2-secret"), "{shown}");
+}
+
+#[test]
+fn a_bare_program_name_in_a_secret_command_bin_supplies_the_name() {
+    let mut fx = Fixture::new("cmd-bare-declared");
+    let dir = fx.program_dir("secret-bin", "fetch-token", "tok-from-bin");
+    fx.host.secret_command_bins = vec![dir];
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", "TOKEN_CMD=fetch-token\n"));
+    fx.declare(&["TOKEN"]);
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["TOKEN"], "tok-from-bin");
+}
+
+#[test]
+fn a_bare_program_name_in_no_declared_directory_holds_the_project() {
+    let mut fx = Fixture::new("cmd-bare-undeclared");
+    fx.program_dir("secret-bin", "fetch-token", "tok-from-bin");
+    let file = fx.secrets("host.secrets", "TOKEN_CMD=fetch-token\n");
+    fx.host.secrets_file = Some(file.clone());
+    fx.declare(&["TOKEN"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec![],
+            files: vec![(file, FileProblem::CommandFailed { line: 1 })],
+        }
+    );
+}
+
+#[test]
+fn the_secret_command_path_is_katabatics_bins_then_the_secret_command_bins() {
+    let mut fx = Fixture::new("cmd-path-order");
+    let (kb, sb) = (fx.root.join("kbin"), fx.root.join("sbin"));
+    fx.host.katabatic_bins = vec![kb.clone()];
+    fx.host.secret_command_bins = vec![sb.clone()];
+    let seen = fx.root.join("seen");
+    let script = fx.script(
+        "token.sh",
+        &format!("printf '%s' \"$PATH\" > {}\necho t", seen.display()),
+    );
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", &format!("TOKEN_CMD={script}\n")));
+    fx.declare(&["TOKEN"]);
+
+    fx.run_once();
+
+    assert_eq!(
+        fs::read_to_string(seen).unwrap(),
+        format!("{}:{}", kb.display(), sb.display())
+    );
+}
+
+#[test]
+fn the_launcher_path_never_gains_the_secret_command_bins() {
+    let mut fx = Fixture::new("launcher-path-unchanged");
+    fx.host.katabatic_bins = vec![fx.root.join("kbin")];
+    fx.host.secret_command_bins = vec![fx.root.join("sbin")];
+    fx.project.helper_bins = vec![fx.root.join("helper-bin")];
+
+    let (record, _) = fx.run_once();
+
+    let expected = format!(
+        "{}:{}:{}",
+        fx.project.runtime_bin.display(),
+        fx.root.join("helper-bin").display(),
+        fx.root.join("kbin").display()
+    );
+    assert_eq!(record["env"]["PATH"], expected);
 }
