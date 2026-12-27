@@ -3379,12 +3379,6 @@ impl Edge {
                 };
                 self.emit(&event);
             }
-            Record::PoolResized { from, to } => {
-                self.emit(&events::Event::PoolResized {
-                    from: u64::try_from(*from).unwrap_or(u64::MAX),
-                    to: u64::try_from(*to).unwrap_or(u64::MAX),
-                });
-            }
             // Reported through `hold_event` above.
             Record::ForeignClaimHeld { .. }
             | Record::ForeignClaimsChanged { .. }
@@ -3395,48 +3389,6 @@ impl Edge {
             | Record::RuntimeHeld { .. }
             | Record::RuntimeHoldEnded { .. }
             | Record::ClaimsMatched { .. } => {}
-            Record::ModelAccountLimited { acct } => {
-                self.emit(&events::Event::ModelAccountLimited { acct: acct.clone() });
-            }
-            Record::ProjectAsleep { project } => self.emit(&events::Event::ProjectAsleep {
-                project: project.clone(),
-            }),
-            Record::ProjectAwake { project } => self.emit(&events::Event::ProjectAwake {
-                project: project.clone(),
-            }),
-            Record::RequestAccepted { request } => self.emit(&events::Event::RequestAccepted {
-                request: request.id.clone(),
-                kind: request.kind,
-                target: request.target.clone(),
-                origin: request.origin.clone(),
-            }),
-            Record::TrialBroughtForward { project, request } => {
-                self.emit(&events::Event::TrialBroughtForward {
-                    project: project.clone(),
-                    request: request.clone(),
-                })
-            }
-            Record::RequestRefused { request, reason } => {
-                self.emit(&events::Event::RequestRefused {
-                    request: request.id.clone(),
-                    kind: Some(request.kind),
-                    target: Some(request.target.clone()),
-                    origin: Some(request.origin.clone()),
-                    reason: *reason,
-                });
-            }
-            Record::ModelAccountReleased { acct } => {
-                self.emit(&events::Event::ModelAccountReleased { acct: acct.clone() });
-            }
-            Record::RecoverOutcome {
-                project,
-                issue,
-                outcome,
-            } => self.emit(&events::Event::RecoverOutcome {
-                project: project.clone(),
-                issue: issue.clone(),
-                outcome: core_recover_name(*outcome).into(),
-            }),
         }
     }
 }
@@ -3805,7 +3757,7 @@ fn end_event(child: u64, child_id: Option<String>, end: &child::End) -> events::
             .map(|o| outcome_name(o).into()),
         recover: settle
             .and_then(|s| s.recover)
-            .map(|r| core_recover_name(core_recover(r)).into()),
+            .map(|r| core_recover(r).name().into()),
         note: settle.and_then(|s| s.note).map(|n| note_name(n).into()),
         why: settle.and_then(|s| s.why.as_deref()).map(launcher_text),
         settle_reason: settle
@@ -3881,14 +3833,6 @@ fn core_recover(recover: RecoverOutcome) -> schedule::RecoverOutcome {
         RecoverOutcome::Landed => schedule::RecoverOutcome::Landed,
         RecoverOutcome::Released => schedule::RecoverOutcome::Released,
         RecoverOutcome::Parked => schedule::RecoverOutcome::Parked,
-    }
-}
-
-fn core_recover_name(recover: schedule::RecoverOutcome) -> &'static str {
-    match recover {
-        schedule::RecoverOutcome::Landed => "landed",
-        schedule::RecoverOutcome::Released => "released",
-        schedule::RecoverOutcome::Parked => "parked",
     }
 }
 
