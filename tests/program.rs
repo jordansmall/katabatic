@@ -1657,6 +1657,52 @@ fn check_now_with_no_events_database_times_out_saying_it_could_not_be_read() {
     );
 }
 
+/// Runs `check-now` against a mode 000 Events database that `prepare` has set up beside, and
+/// expects the timeout to name its plain path. Skips, saying so, when the process reads past mode
+/// 000.
+fn check_now_with_a_mode_000_database(label: &str, prepare: fn(&Path)) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (state_root, output) = check_now_unanswered(label, |state_root| {
+        let path = state_root.join(katabatic::events_database::FILE_NAME);
+        drop(katabatic::events_database::open(&path).unwrap());
+        prepare(&path);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    });
+    let database = state_root.join(katabatic::events_database::FILE_NAME);
+    // Root reads past mode 000, so the database opens and there is nothing to pin.
+    let readable = fs::File::open(&database).is_ok();
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    if readable {
+        eprintln!("skipped {label}: the process reads past mode 000 (root)");
+        return;
+    }
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "katabatic: no answer from Katabatic within 1 seconds (the Events database could \
+             not be read: unable to open database file: {})\n",
+            database.display()
+        )
+    );
+}
+
+#[test]
+fn check_now_with_an_unopenable_events_database_times_out_naming_its_path() {
+    check_now_with_a_mode_000_database("check-now-unopenable", |_| {});
+}
+
+#[test]
+fn check_now_with_an_unopenable_events_database_beside_a_wal_names_its_path() {
+    check_now_with_a_mode_000_database("check-now-unopenable-wal", |database| {
+        let mut wal = database.as_os_str().to_owned();
+        wal.push("-wal");
+        fs::write(wal, b"").unwrap();
+    });
+}
+
 #[test]
 fn check_now_with_an_events_database_lacking_the_view_times_out_saying_it_could_not_be_read() {
     let (_, output) = check_now_unanswered("check-now-no-view", |state_root| {

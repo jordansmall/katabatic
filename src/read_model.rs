@@ -2,6 +2,7 @@
 //! database. It reads only `events_v1` and `children_v1`, and writes nothing under the State root.
 
 use std::fmt::Write as _;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -282,9 +283,6 @@ pub fn open(state_root: &Path) -> Result<ReadModel, Unavailable> {
     if !path.exists() {
         return Err(Unavailable::Missing);
     }
-    let text = path
-        .to_str()
-        .ok_or_else(|| Unavailable::Unopenable("the path is not text".into()))?;
     let mut wal = path.clone().into_os_string();
     wal.push("-wal");
     let flags = if Path::new(&wal).exists() {
@@ -292,12 +290,18 @@ pub fn open(state_root: &Path) -> Result<ReadModel, Unavailable> {
     } else {
         "&immutable=1"
     };
-    let uri = format!("file:{}?mode=ro{flags}", percent_encode(text));
+    let uri = format!(
+        "file:{}?mode=ro{flags}",
+        percent_encode(path.as_os_str().as_bytes())
+    );
     let db = Connection::open_with_flags(
-        uri,
+        &uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )
-    .map_err(|e| Unavailable::Unopenable(e.to_string()))?;
+    // rusqlite appends the opened URI to a CannotOpen error; name the file instead.
+    .map_err(|e| {
+        Unavailable::Unopenable(e.to_string().replace(&uri, &path.display().to_string()))
+    })?;
     let views: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_master
@@ -313,10 +317,10 @@ pub fn open(state_root: &Path) -> Result<ReadModel, Unavailable> {
     }
 }
 
-/// `text` as a URI path: everything but unreserved characters and `/` as `%XX`.
-fn percent_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
+/// `bytes` as a URI path: everything but unreserved characters and `/` as `%XX`.
+fn percent_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &byte in bytes {
         if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
             out.push(char::from(byte));
         } else {

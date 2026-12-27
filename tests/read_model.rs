@@ -465,3 +465,42 @@ fn a_check_now_and_a_try_again_belong_to_their_target_project_and_an_abort_to_no
     assert_eq!(project("abort"), None);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn an_answer_whose_event_sorts_before_the_request_id_is_still_found() {
+    // The event id comes from Katabatic's clock and the request id from the CLI's, so the two
+    // cannot be ordered: a cut-off on the event id would lose this answer.
+    let id = "ffffffff-ffff-7fff-bfff-ffffffffffff";
+    let (root, model) = model_with("answer-sorts-lower", &[accepted(id, "alpha")]);
+
+    assert!(matches!(
+        model.request_answer(id),
+        Ok(RequestAnswer::Answered {
+            outcome: Outcome::Accepted,
+            ..
+        })
+    ));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_state_root_whose_path_is_not_text_is_still_read() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = scratch("answer-non-utf8").join(OsStr::from_bytes(b"state-\xff"));
+    fs::create_dir_all(&root).unwrap();
+    let mut writer = Writer::new(&root, Vec::new()).unwrap();
+    writer
+        .write(SystemTime::now(), &accepted("r1", "demo"))
+        .unwrap();
+    drop(writer);
+
+    let model = read_model::open(&root).unwrap();
+
+    assert!(matches!(
+        model.request_answer("r1"),
+        Ok(RequestAnswer::Answered { .. })
+    ));
+    let _ = fs::remove_dir_all(root.parent().unwrap());
+}
