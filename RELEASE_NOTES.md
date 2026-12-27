@@ -8,6 +8,28 @@ commit-level record, see [`CHANGELOG.md`](CHANGELOG.md).
 A bullet tagged **⚠ Breaking** is a change that may need something changed on
 your end, depending on how you use Katabatic. It won't affect everyone.
 
+## Unreleased
+
+Supply a credential from a vault: a Secrets file line may name a command that
+prints it.
+
+No breaking changes.
+
+- **Supply a credential by command.** A Secrets file line
+  `<NAME>_CMD=<command>` supplies the credential `NAME` by running the command
+  at every start, with nothing cached, so a rotated credential reaches the next
+  Child. The launcher is given `NAME`, never `NAME_CMD`. It runs only for a name
+  the Project declares, and a Project's own file wins over the host-wide one.
+  The command runs through `sh -c` with no input, `/` as its working directory,
+  the base variables only (not `extraVars`) and a search path holding only
+  Katabatic's own programs, so name the vault tool by its absolute path. It has
+  10 seconds. A command that fails, prints nothing or runs out of time Holds
+  the Project, with the problem `command-failed`, `command-empty` or
+  `command-timed-out` and the line number, never the output. The Hold ends by
+  itself at a later start once the vault is unlocked. A slow command delays
+  only its own Project. `SECRET_CMD` and a Connector row's `_CMD` are still not
+  supported.
+
 ## 0.4.0 — 2026-12-27
 
 Steer a running Katabatic: pause a Project, abort a Child, check for work or
