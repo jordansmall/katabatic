@@ -10928,13 +10928,34 @@ fn a_running_card_offers_an_abort_form_naming_the_child_and_carrying_a_token() {
     );
     // carryOpen keeps an open confirmation open across refreshes by this label, as the card's
     // text it would otherwise fall back on changes with the elapsed time.
+    let dialog_id = format!("abort-{}", child_id_of(7));
     assert!(
         running.contains(&format!(
-            "<details class=\"abort\" aria-label=\"Abort {}\">",
+            "<dialog id=\"{dialog_id}\" aria-label=\"Abort {}\">",
             child_id_of(7)
         )),
         "{running}"
     );
+    // The button ends the run line, straight after the timer, and opens the dialog without script.
+    let button = format!(
+        "<button type=\"button\" commandfor=\"{dialog_id}\" command=\"show-modal\">Abort</button>"
+    );
+    let (before, after) = running
+        .split_once(&button)
+        .unwrap_or_else(|| panic!("no Abort button in {running}"));
+    let timer = before
+        .rsplit_once("<span class=\"since\"")
+        .unwrap_or_else(|| panic!("no timer before the button in {running}"))
+        .1;
+    assert_eq!(timer.matches("</span>").count(), 1, "{running}");
+    assert!(after.starts_with("</span>"), "{running}");
+    assert!(
+        running.contains(&format!(
+            "<button type=\"button\" commandfor=\"{dialog_id}\" command=\"close\">Cancel</button>"
+        )),
+        "{running}"
+    );
+    assert!(!running.contains("<details"), "{running}");
     assert!(running.contains("Abort this Child"), "{running}");
     assert!(!running.contains("disabled"), "{running}");
 }
@@ -10968,10 +10989,21 @@ fn with_katabatic_not_running_the_abort_button_is_disabled_and_says_why() {
     let page = body_of(&dashboard.get("/")).to_string();
     let running = section_html(&page, "Running");
     assert!(
+        running.contains(&format!(
+            "<button type=\"button\" commandfor=\"abort-{}\" command=\"show-modal\" disabled>Abort</button>",
+            child_id_of(7)
+        )),
+        "{running}"
+    );
+    // The one-line run line has no room for the reason, so it shows under the card.
+    assert!(
+        running.contains("</a></div><p class=\"note\">Katabatic is not running</p><dialog"),
+        "{running}"
+    );
+    assert!(
         running.contains("<button type=\"submit\" disabled>Abort this Child</button>"),
         "{running}"
     );
-    assert!(running.contains("Katabatic is not running"), "{running}");
 }
 
 /// The token a browser would send back: the one in the Running card's form.

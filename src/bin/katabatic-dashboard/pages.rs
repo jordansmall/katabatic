@@ -1042,7 +1042,7 @@ section[data-part=\"running\"] .issue a { position: relative; z-index: 1; color:
   text-decoration: none; }
 section[data-part=\"running\"] .issue a:hover { text-decoration: underline; }
 section[data-part=\"running\"] .run-line { display: flex; gap: 0.6rem; align-items: baseline;
-  padding: 0.75rem 1rem 0.5rem; font-size: 0.9rem; }
+  flex-wrap: wrap; padding: 0.75rem 1rem 0.5rem; font-size: 0.9rem; }
 section[data-part=\"running\"] .dot { display: block; flex: none; width: 8px; height: 8px;
   border-radius: 50%; background: var(--project);
   box-shadow: inset 0 0 0 1px var(--project-text); }
@@ -1050,13 +1050,23 @@ section[data-part=\"running\"] em { color: var(--muted); font-style: normal; }
 section[data-part=\"running\"] .chip { padding: 0 0.55rem; border: 1px solid var(--hairline);
   border-radius: 999px; color: var(--muted); font-size: 0.75rem; }
 section[data-part=\"running\"] .note { color: var(--warning); font-size: 0.78rem; }
-section[data-part=\"running\"] .abort { padding: 0 1rem 0.75rem 2.1rem; color: var(--muted);
+section[data-part=\"running\"] .run-line button { position: relative; z-index: 1; flex: none;
+  min-width: 24px; min-height: 24px; padding: 0 0.6rem; color: var(--failure);
   font-size: 0.8125rem; }
-section[data-part=\"running\"] .abort summary { cursor: pointer; }
-section[data-part=\"running\"] .abort p { margin: 0.4rem 0; }
-section[data-part=\"running\"] .abort button { color: var(--failure); }
+section[data-part=\"running\"] .run-end { display: flex; flex: none; gap: 0.6rem;
+  align-items: baseline; margin-left: auto; }
+section[data-part=\"running\"] .run-end .since { margin-left: 0; }
+section[data-part=\"running\"] > ul > li > .note { margin: 0; padding: 0 1rem 0.75rem 2.1rem; }
+section[data-part=\"running\"] dialog { max-width: min(28rem, calc(100vw - 2rem)); padding: 1rem;
+  border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface);
+  color: inherit; font-size: 0.8125rem; }
+section[data-part=\"running\"] dialog::backdrop { background: var(--shadow); }
+section[data-part=\"running\"] dialog p { margin: 0 0 0.75rem; }
+section[data-part=\"running\"] dialog form { display: flex; gap: 0.6rem; }
+section[data-part=\"running\"] dialog button { min-height: 24px; }
+section[data-part=\"running\"] dialog button[type=\"submit\"] { color: var(--failure); }
 section[data-part=\"running\"] .since { margin-left: auto; color: var(--muted);
-  font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+  font-size: 0.8125rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* 2.1rem indents the peek to the Project name: card padding, dot and flex gap.
    flex-end clips overflow at the top, so wrapped lines never hide the newest. */
 section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;

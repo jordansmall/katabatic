@@ -344,9 +344,22 @@ fn card(
         .map_or_else(String::new, |phase| {
             format!(" <span class=\"chip\">{}</span>", escape(phase))
         });
+    // Only the read model knows a Child's durable id, so a Child it lacks cannot be named and
+    // gets no button.
+    let abort = offered.zip(matched.and_then(|child| child.id.as_deref()));
+    let abort_button = abort.map_or_else(String::new, |(offered, id)| abort_button(offered, id));
+    // Timer and Abort wrap as one, so a wrapped line keeps Abort at its end beside the timer.
+    let run_end = if abort_button.is_empty() {
+        since
+    } else {
+        format!(
+            " <span class=\"run-end\">{}{abort_button}</span>",
+            since.trim_start()
+        )
+    };
     let run_line = format!(
         "<span class=\"run-line\"><i class=\"dot\"></i><b>{}</b> <span class=\"issue\">{issue}</span>{kind}\
-         {chip}{waiting}{since}</span>",
+         {chip}{waiting}{run_end}</span>",
         escape(project),
     );
     // The tabs are links, so the logs sit after the card's link rather than inside it.
@@ -364,8 +377,8 @@ fn card(
     let verb = if open.is_some() { "Close" } else { "Open" };
     let card = match card_link {
         // An anchor cannot nest in the card's own link, so that link is stretched over the card
-        // from beside the line, leaving the issue link above it.
-        Some(href) if linked_issue => format!(
+        // from beside the line, leaving the issue link and the Abort button above it.
+        Some(href) if linked_issue || abort.is_some() => format!(
             "<div class=\"card\">{run_line}<a class=\"card-open\" href=\"{href}\" aria-label=\"{verb} Child log\"></a></div>{peek}",
         ),
         Some(href) => {
@@ -373,11 +386,8 @@ fn card(
         }
         None => format!("{run_line}{peek}"),
     };
-    // Beside the card, not in it: a form cannot nest in the card's link. Only the read model
-    // knows a Child's durable id, so a Child it lacks cannot be named and gets no button.
-    let abort = offered
-        .zip(matched.and_then(|child| child.id.as_deref()))
-        .map_or_else(String::new, |(offered, id)| abort_form(offered, id));
+    // Beside the card, not in it: a form cannot nest in the card's link.
+    let abort = abort.map_or_else(String::new, |(offered, id)| abort_dialog(offered, id));
     let asked = asked
         .filter(|asked| is_asked(asked, matched))
         .map_or("", |asked| asked.line.as_str());
@@ -388,23 +398,55 @@ fn card(
     )
 }
 
-/// The inline-confirmed abort of the Child `id`: a plain form, so it needs no script.
-fn abort_form(offered: &Offered, id: &str) -> String {
+/// The id of the abort dialog of the Child `id`. A Child's id may hold any text, so all but
+/// ASCII letters, digits and `-` become `_` and two hex digits per byte, which keeps it unique.
+fn abort_dialog_id(id: &str) -> String {
+    let mut dialog = String::from("abort-");
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' {
+            dialog.push(char::from(byte));
+        } else {
+            dialog.push_str(&format!("_{byte:02x}"));
+        }
+    }
+    dialog
+}
+
+/// The `Abort` button of the Child `id`, which opens its dialog without script. A stopped
+/// Katabatic leaves it disabled; the reason shows under the card.
+fn abort_button(offered: &Offered, id: &str) -> String {
+    let disabled = if offered.unavailable.is_some() {
+        " disabled"
+    } else {
+        ""
+    };
+    format!(
+        " <button type=\"button\" commandfor=\"{}\" command=\"show-modal\"{disabled}>Abort</button>",
+        abort_dialog_id(id)
+    )
+}
+
+/// The modal confirming the abort of the Child `id`: a plain form, so it needs no script. It is
+/// kept while Katabatic is stopped, its submit disabled, so the page still carries the token.
+fn abort_dialog(offered: &Offered, id: &str) -> String {
     let (disabled, why) = match &offered.unavailable {
         Some(why) => (
             " disabled",
-            format!(" <span class=\"note\">{}</span>", escape(why)),
+            format!("<p class=\"note\">{}</p>", escape(why)),
         ),
         None => ("", String::new()),
     };
+    let dialog = abort_dialog_id(id);
     format!(
-        "<details class=\"abort\" aria-label=\"Abort {}\"><summary>Abort</summary>\n\
+        "{why}<dialog id=\"{dialog}\" aria-label=\"Abort {}\">\n\
          <p>The Child stops mid-work, cleans up its Boxes and hands the issue back for another \
          run. This can't be taken back.</p>\n\
          <form method=\"post\" action=\"/abort\">\
          <input type=\"hidden\" name=\"child\" value=\"{}\">\
          <input type=\"hidden\" name=\"token\" value=\"{}\">\
-         <button type=\"submit\"{disabled}>Abort this Child</button>{why}</form></details>\n",
+         <button type=\"submit\"{disabled}>Abort this Child</button>\
+         <button type=\"button\" commandfor=\"{dialog}\" command=\"close\">Cancel</button>\
+         </form></dialog>\n",
         escape(id),
         escape(id),
         escape(offered.token)
@@ -942,13 +984,19 @@ pub(crate) fn open_logs(
 
 #[cfg(test)]
 mod tests {
-    use super::{Tracker, escape, issue_html, palette_slot};
+    use super::{Tracker, abort_dialog_id, escape, issue_html, palette_slot};
 
     fn tracker(name: &str, scope: &str) -> Tracker {
         Tracker {
             name: name.into(),
             scope: scope.into(),
         }
+    }
+    #[test]
+    fn an_abort_dialog_id_is_a_valid_id_whatever_the_childs_and_never_shared() {
+        assert_eq!(abort_dialog_id("0194-a"), "abort-0194-a");
+        assert_eq!(abort_dialog_id("a b\"c_d"), "abort-a_20b_22c_5fd");
+        assert_ne!(abort_dialog_id("a b"), abort_dialog_id("a_20b"));
     }
 
     #[test]
