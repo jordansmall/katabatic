@@ -1478,6 +1478,129 @@ fn check_now(state_root: &Path, project: &str) -> std::process::Output {
         .unwrap()
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn a_blocked_credential_read_holds_up_only_its_own_project_and_not_the_programs_stop() {
+    let gate = scratch_dir("credential-gate");
+    fs::create_dir_all(&gate).unwrap();
+    fs::write(gate.join("slow"), "").unwrap();
+    let mut run = Build {
+        project: "slow",
+        second_project: Some("fast"),
+        // Fast's Demand arrives only once slow's read is blocked, so its Child can start only then.
+        second_probe_gated: true,
+        env: vec![("KATABATIC_TEST_CREDENTIAL_GATE", gate.clone())],
+        ..Build::default()
+    }
+    .start("credential-gate");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !gate.join("slow.reading").exists() {
+        assert!(Instant::now() < deadline, "slow's read never began");
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(run.root.join("other-gate"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while count(&run.log_of("fast-log"), "start dispatch") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "no Child of fast while slow's read is blocked: {:?}",
+            run.log_of("fast-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Only a core free of slow's read can take this up and run fast's probe for it.
+    let probes = count(&run.log_of("fast-log"), "start demand");
+    let output = check_now(&run.state_root, "fast");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while count(&run.log_of("fast-log"), "start demand") <= probes {
+        assert!(
+            Instant::now() < deadline,
+            "no probe of fast while slow's read is blocked: {:?}",
+            run.log_of("fast-log")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(gate.join("slow").exists());
+    assert_eq!(count(&run.log(), "start demand"), 0, "{:?}", run.log());
+
+    // Stopping does not wait on the read still blocked.
+    run.signal_program("TERM");
+    let status = run.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "{status}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_turn_that_expires_while_the_childs_credentials_are_read_is_recorded_once_it_is_live() {
+    let gate = scratch_dir("credential-gate-turn");
+    fs::create_dir_all(&gate).unwrap();
+    let bound = Duration::from_secs(1);
+    let mut run = Build {
+        work_demand: 2,
+        turn_bound: bound.as_secs(),
+        hang_first_dispatch: true,
+        // The first probe is out while the gate is raised, so only the Child's read is blocked.
+        gate_first_probe: true,
+        env: vec![("KATABATIC_TEST_CREDENTIAL_GATE", gate.clone())],
+        ..Build::default()
+    }
+    .start("credential-gate-turn");
+
+    run.wait_for("the first probe", |log| count(log, "start demand") >= 1);
+    fs::write(gate.join("demo"), "").unwrap();
+    run.release_probe();
+    thread::sleep(bound + Duration::from_millis(1500));
+    assert_eq!(count(&run.log(), "start dispatch"), 0, "{:?}", run.log());
+    fs::remove_file(gate.join("demo")).unwrap();
+
+    // Child 1 starts once child 0's turn expires and its read waits at the same gate, so the
+    // two reads may end in either order.
+    run.wait_for_event_where("turn-expired", |e| e["child"] == 0);
+    run.wait_for_event_where("child-started", |e| e["child"] == 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_replacement_does_not_wait_on_a_child_whose_credential_read_finishes_after_it_began() {
+    let gate = scratch_dir("credential-gate-replace");
+    fs::create_dir_all(&gate).unwrap();
+    let mut run = Build {
+        work_demand: 2,
+        // Long enough that only the give-back, not the bound's expiry, can free the starting turn.
+        turn_bound: 60,
+        gate_first_probe: true,
+        env: vec![("KATABATIC_TEST_CREDENTIAL_GATE", gate.clone())],
+        ..Build::default()
+    }
+    .start("credential-gate-replace");
+
+    run.wait_for("the first probe", |log| count(log, "start demand") >= 1);
+    // The probe's own read already marked the gate; only the Child's read may mark it again.
+    fs::remove_file(gate.join("demo.reading")).unwrap();
+    fs::write(gate.join("demo"), "").unwrap();
+    run.release_probe();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !gate.join("demo.reading").exists() {
+        assert!(Instant::now() < deadline, "the Child's read never began");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let next = Build::default().lay_down("credential-gate-replace-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+
+    fs::remove_file(gate.join("demo")).unwrap();
+    wait_for_replacements(&run, 1);
+
+    assert_eq!(count(&run.log(), "start dispatch"), 0, "{:?}", run.log());
+    assert!(run.events_named("child-started").is_empty());
+    assert!(run.events_named("turn-expired").is_empty());
+    drop(run);
+    remove_build(&next);
+}
+
 #[test]
 fn check_now_with_katabatic_not_running_refuses_at_once_and_leaves_no_request() {
     let state_root = scratch_dir("check-now-not-running").join("state");

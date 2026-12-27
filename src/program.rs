@@ -45,6 +45,12 @@ enum Input {
     Child(Message),
     Reading(Reading),
     Timer(Timer),
+    /// The credentials a start was waiting on have been read, on a thread of their own so a slow
+    /// read holds up only that start.
+    CredentialsRead {
+        start: Pending,
+        credentials: launch::Credentials,
+    },
     /// A probe yielded no reading, so it is asked again.
     Reprobe(String),
     /// `child::start` failed outright, so no message will ever come for the Child.
@@ -84,6 +90,18 @@ enum Input {
         file: PathBuf,
         record: child_record::Record,
     },
+}
+
+/// A start waiting for its Project's credentials to be read.
+enum Pending {
+    Child {
+        child: ChildId,
+        project: String,
+        kind: Kind,
+        slot: usize,
+    },
+    Probe(String),
+    Sweep(String),
 }
 
 /// The core's source of random amounts. `RandomState` carries per-process random
@@ -286,6 +304,14 @@ struct Edge {
     /// The Projects the edge has reported Held for "credentials" and not yet ended, with what
     /// that Hold said.
     held: HashMap<String, events::HeldCause>,
+    /// The Projects whose probe's (sweep's) credentials are being read. Another probe (sweep)
+    /// for one is dropped, as it is while one runs.
+    probe_reads: HashSet<String>,
+    sweep_reads: HashSet<String>,
+    /// The Children whose credentials are being read, each with the records about it (its start,
+    /// a turn that expired) that the core asks for at once but that are written only when the
+    /// Child is live.
+    awaiting_credentials: HashMap<ChildId, Vec<Record>>,
     /// Set by the first request to stop; the core is not called again after it.
     stopping: bool,
     /// Whether the last look at the Requests directory failed, so a lasting failure is told once.
@@ -615,6 +641,9 @@ pub fn run(
         directories,
         live: HashMap::new(),
         held: HashMap::new(),
+        probe_reads: HashSet::new(),
+        sweep_reads: HashSet::new(),
+        awaiting_credentials: HashMap::new(),
         stopping: false,
         requests_unreadable: false,
         wall_origin,
@@ -1140,8 +1169,21 @@ impl Edge {
                 }]
             }
             Input::Reading(other) => self.no_reading(other, at),
+            Input::CredentialsRead {
+                start: Pending::Child { child, .. },
+                ..
+            } if self.replacing.is_some() => {
+                // The Child never ran: its Slot and starting turn go back uncounted, and the records
+                // queued for it are never written.
+                self.awaiting_credentials.remove(&child);
+                vec![Event::ChildNotStarted { child, at }]
+            }
+            Input::CredentialsRead { start, credentials } => {
+                self.credentials_read(start, credentials);
+                Vec::new()
+            }
             Input::Reprobe(project) => {
-                self.probe(&project);
+                self.read_for_probe(project);
                 Vec::new()
             }
             Input::Child(message) => self.child_events(message, at),
@@ -1456,6 +1498,17 @@ impl Edge {
             self.stops_heard += 1;
         }
         let discard = self.replacing.is_some() && Edge::of_the_old_build(&input);
+        if let Input::CredentialsRead { start, .. } = &input {
+            match start {
+                Pending::Probe(project) => {
+                    self.probe_reads.remove(project);
+                }
+                Pending::Sweep(project) => {
+                    self.sweep_reads.remove(project);
+                }
+                Pending::Child { .. } => {}
+            }
+        }
         // The state directory report is not the probe's answer; the probe still runs after it.
         if let Input::Reading(reading) = &input
             && !matches!(reading, Reading::StateDirectory { .. })
@@ -2098,6 +2151,15 @@ impl Edge {
                 event,
             }) => self.reported(&project, slot, event),
             Input::StartFailed(child) => self.forget(child),
+            // Nothing starts once stopping, so a Child waiting on its read is as one that failed to
+            // start.
+            Input::CredentialsRead {
+                start: Pending::Child { child, .. },
+                ..
+            } => {
+                self.awaiting_credentials.remove(&child);
+                self.forget(child);
+            }
             // The core is told so the status file shows the build's end; it asks for no build now.
             Input::BoxBuilt(built) => {
                 told.push(Self::box_built(built, at));
@@ -2594,16 +2656,29 @@ impl Edge {
     fn carry_out(&mut self, actions: Vec<Action>) {
         for action in actions {
             match action {
-                Action::WriteEvent(record) => self.write_record(&record),
+                Action::WriteEvent(record) => {
+                    let (Record::ChildStarted { child, .. } | Record::TurnExpired { child }) =
+                        &record
+                    else {
+                        self.write_record(&record);
+                        continue;
+                    };
+                    // Written once the Child is live, as their events report the Child's log and slot.
+                    if let Some(queue) = self.awaiting_credentials.get_mut(child) {
+                        queue.push(record);
+                    } else {
+                        self.write_record(&record);
+                    }
+                }
                 Action::StartChild {
                     child,
                     project,
                     kind,
                     slot,
-                } => self.start_child(child, &project, kind, slot),
-                Action::Probe { project } => self.probe(&project),
+                } => self.read_for_child(child, project, kind, slot),
+                Action::Probe { project } => self.read_for_probe(project),
                 Action::BuildBox { project } => self.build_box(&project),
-                Action::Sweep { project } => self.sweep(&project),
+                Action::Sweep { project } => self.read_for_sweep(project),
                 Action::CheckRuntime { project } => self.check_runtime(&project),
                 Action::SetTimer { timer, at } => self.set_timer(timer, at),
                 // None when the Child ended between take-up and now.
@@ -2617,7 +2692,92 @@ impl Edge {
         }
     }
 
-    fn start_child(&mut self, child: ChildId, project: &str, kind: Kind, slot: usize) {
+    fn read_for_child(&mut self, child: ChildId, project: String, kind: Kind, slot: usize) {
+        if self.replacing.is_some() {
+            return;
+        }
+        let Some(launch_project) = self.projects.get(&project).cloned() else {
+            let _ = self.inputs.send(Input::StartFailed(child));
+            return;
+        };
+        self.awaiting_credentials.insert(child, Vec::new());
+        self.read_credentials_of(
+            Pending::Child {
+                child,
+                project,
+                kind,
+                slot,
+            },
+            launch_project,
+        );
+    }
+
+    fn read_for_probe(&mut self, project: String) {
+        if self.replacing.is_some() {
+            return;
+        }
+        let Some(launch_project) = self.projects.get(&project).cloned() else {
+            return;
+        };
+        if self.probe_reads.insert(project.clone()) {
+            self.read_credentials_of(Pending::Probe(project), launch_project);
+        }
+    }
+
+    fn read_for_sweep(&mut self, project: String) {
+        if self.replacing.is_some() {
+            return;
+        }
+        let Some(launch_project) = self.projects.get(&project).cloned() else {
+            let _ = self.inputs.send(Input::SweepNotStarted(project));
+            return;
+        };
+        if self.sweep_reads.insert(project.clone()) {
+            self.read_credentials_of(Pending::Sweep(project), launch_project);
+        }
+    }
+
+    /// Reads the Project's credentials on a thread of its own, since the read may be slow, and
+    /// hands them back as `Input::CredentialsRead`.
+    fn read_credentials_of(&self, start: Pending, launch_project: Project) {
+        let host = self.host.clone();
+        let inputs = self.inputs.clone();
+        thread::spawn(move || {
+            let credentials = launch::read_credentials(&host, &launch_project);
+            let _ = inputs.send(Input::CredentialsRead { start, credentials });
+        });
+    }
+
+    /// Starts what waited for its credentials, as it would have started without the wait.
+    fn credentials_read(&mut self, start: Pending, credentials: launch::Credentials) {
+        match start {
+            Pending::Child {
+                child,
+                project,
+                kind,
+                slot,
+            } => {
+                let queued = self.awaiting_credentials.remove(&child).unwrap_or_default();
+                self.start_child(child, &project, kind, slot, credentials);
+                if self.live.values().any(|live| live.child == child) {
+                    for record in &queued {
+                        self.write_record(record);
+                    }
+                }
+            }
+            Pending::Probe(project) => self.probe(&project, credentials),
+            Pending::Sweep(project) => self.sweep(&project, credentials),
+        }
+    }
+
+    fn start_child(
+        &mut self,
+        child: ChildId,
+        project: &str,
+        kind: Kind,
+        slot: usize,
+        credentials: launch::Credentials,
+    ) {
         if self.replacing.is_some() {
             return;
         }
@@ -2647,7 +2807,7 @@ impl Edge {
                 time_limit: Duration::MAX,
                 abort_wait: self.abort_wait,
             },
-            launch::read_credentials(&self.host, launch_project),
+            credentials,
             self.messages.clone(),
         );
         match started {
@@ -2745,7 +2905,7 @@ impl Edge {
         })
     }
 
-    fn probe(&mut self, project: &str) {
+    fn probe(&mut self, project: &str, credentials: launch::Credentials) {
         if self.replacing.is_some() {
             return;
         }
@@ -2757,7 +2917,7 @@ impl Edge {
             &self.host,
             launch_project,
             self.probe_time_limit,
-            launch::read_credentials(&self.host, launch_project),
+            credentials,
             self.readings.clone(),
         ) {
             Ok(Probe::Started) => {
@@ -2774,7 +2934,7 @@ impl Edge {
         }
     }
 
-    fn sweep(&mut self, project: &str) {
+    fn sweep(&mut self, project: &str, credentials: launch::Credentials) {
         if self.replacing.is_some() {
             return;
         }
@@ -2788,7 +2948,7 @@ impl Edge {
             &self.host,
             launch_project,
             self.sweep_time_limit,
-            launch::read_credentials(&self.host, launch_project),
+            credentials,
             self.sweeps.clone(),
         ) {
             Ok(Sweep::Started) => self.sweeps_running += 1,
@@ -3174,7 +3334,7 @@ impl Edge {
                 kind: k,
                 slot,
             } => {
-                // The core records a start right after asking for it, so `live` holds the Child,
+                // `live` holds the Child, as `credentials_read` writes this only once it is live;
                 // unless the launcher could not be started: then nothing started.
                 let Ok(slot) = u32::try_from(*slot) else {
                     return;

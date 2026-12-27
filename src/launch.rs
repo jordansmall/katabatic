@@ -40,6 +40,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 pub const REPORT_FD: i32 = 3;
 const REPORT_FD_VAR: &str = "SPINDRIFT_REPORT_FD";
 
+#[derive(Clone)]
 pub struct Host {
     pub state_root: PathBuf,
     pub katabatic_bins: Vec<PathBuf>,
@@ -50,6 +51,7 @@ pub struct Host {
     pub secrets_file: Option<PathBuf>,
 }
 
+#[derive(Clone)]
 pub struct Project {
     pub name: String,
     pub launcher: PathBuf,
@@ -639,7 +641,28 @@ impl fmt::Debug for Credentials {
 
 /// Reads the Project's declared credentials from its Secrets files, afresh on every call.
 pub fn read_credentials(host: &Host, project: &Project) -> Credentials {
+    #[cfg(debug_assertions)]
+    wait_at_test_gate(&project.name);
     Credentials(credentials(host, project))
+}
+
+/// Debug builds only: stands in for a slow secret command. When `KATABATIC_TEST_CREDENTIAL_GATE`
+/// names a directory, the read touches `<dir>/<project>.reading`, then waits while `<dir>/<project>`
+/// exists.
+#[cfg(debug_assertions)]
+fn wait_at_test_gate(project: &str) {
+    // The name comes from config; keep the gate files inside the gate directory.
+    if Path::new(project).file_name() != Some(std::ffi::OsStr::new(project)) {
+        return;
+    }
+    let Some(dir) = std::env::var_os("KATABATIC_TEST_CREDENTIAL_GATE") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let _ = fs::write(dir.join(format!("{project}.reading")), "");
+    while dir.join(project).exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The Project's declared credentials, from Secrets files read afresh now.
