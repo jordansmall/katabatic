@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::events_database;
 use crate::identity::Generator;
@@ -162,7 +162,7 @@ pub const KINDS: &[&str] = &[
 /// no credential value is ever a field, only names, paths and line numbers.
 ///
 /// A field that is `None` is left out of the line, never written as `null`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "event",
     rename_all = "kebab-case",
@@ -586,7 +586,7 @@ pub enum Event {
 }
 
 /// Why a Project is held, written as the `cause` key followed by that cause's own fields.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "cause",
     rename_all = "kebab-case",
@@ -615,7 +615,7 @@ pub enum HeldCause {
 }
 
 /// What ended a hold, written as the `cause` key followed by that cause's own fields.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cause", rename_all = "kebab-case")]
 pub enum HoldEndedCause {
     Credentials,
@@ -632,7 +632,7 @@ pub enum HoldEndedCause {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialFile {
     pub path: String,
     /// `absent`, `unreadable`, `readable-by-other`, `malformed`, `command-failed`,
@@ -644,13 +644,13 @@ pub struct CredentialFile {
     pub line: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimedIssue {
     pub kind: String,
     pub issue: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockedIssue {
     pub issue: String,
     pub blocker: String,
@@ -662,6 +662,59 @@ pub struct BlockedIssue {
     /// Launcher text, only for `unreadable`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// An event line read back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub id: String,
+    pub at: SystemTime,
+    pub event: Event,
+}
+
+/// Why a line did not read as an [`Event`]; each keeps the line as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotRead {
+    /// Its `event` is a kind this build does not know.
+    UnknownKind { kind: String, line: String },
+    /// Not JSON, not an event object, a schema other than [`SCHEMA`], a bad `at`, or a known
+    /// kind whose fields do not read, including a cause this build does not know.
+    Unreadable { line: String },
+}
+
+#[derive(Deserialize)]
+struct ReadLine {
+    id: String,
+    at: String,
+    #[serde(flatten)]
+    event: Event,
+}
+
+/// Reads one line the Writer made back into the event it was made from.
+pub fn read(line: &str) -> Result<Recorded, NotRead> {
+    let unreadable = || NotRead::Unreadable {
+        line: line.to_owned(),
+    };
+    let value: serde_json::Value = serde_json::from_str(line).map_err(|_| unreadable())?;
+    if value.get("schema").and_then(|schema| schema.as_u64()) != Some(SCHEMA) {
+        return Err(unreadable());
+    }
+    let Some(kind) = value.get("event").and_then(|kind| kind.as_str()) else {
+        return Err(unreadable());
+    };
+    if !KINDS.contains(&kind) {
+        return Err(NotRead::UnknownKind {
+            kind: kind.to_owned(),
+            line: line.to_owned(),
+        });
+    }
+    let read = ReadLine::deserialize(value).map_err(|_| unreadable())?;
+    let at = parse_rfc3339(&read.at).ok_or_else(unreadable)?;
+    Ok(Recorded {
+        id: read.id,
+        at,
+        event: read.event,
+    })
 }
 
 #[derive(Serialize)]
