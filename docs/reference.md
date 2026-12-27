@@ -4314,17 +4314,18 @@ an action or a form and every `POST` is answered `405`. On, there is an abort,
 made on the Ledger, and four actions on a Project, each offered on the
 Project's place on the Ledger and on its card on the Projects page:
 
-- Each Running card ends its run line, after the timer, with an `Abort` button,
-  over the card's link so a click never opens or closes the card. It opens a
-  modal dialog, with no script needed, that warns the Child "stops mid-work,
-  cleans up its Boxes and hands the issue back for another run. This can't be
-  taken back." and offers `Abort this Child` and `Cancel`. `Abort this Child`
-  submits a form to `POST /abort` with the fields `child` (the Child's
-  identity) and `token`. Escape or `Cancel` shuts the dialog and returns focus
-  to `Abort`; focus stays inside while it is open, and the refresh leaves an
-  open dialog open. While Katabatic is not running (the test `status` uses,
-  read on each render) `Abort` is disabled and `Katabatic is not running`
-  shows as a line under the card.
+- Each Running card ends its run line, after the timer, with an abort button, a
+  trash can glyph drawn like the Project actions' below, named `Abort` for a
+  screen reader. It sits over the card's link so pressing it never opens or
+  closes the card. The Ledger's script opens a modal dialog from it that warns
+  the Child "stops mid-work, cleans up its Boxes and hands the issue back for
+  another run. This can't be taken back." and offers `Abort this Child` and
+  `Cancel`. `Abort this Child` submits a form to `POST /abort` with the fields
+  `child` (the Child's identity) and `token`. Escape or `Cancel` shuts the
+  dialog and returns focus to the glyph; focus stays inside while it is open,
+  and the refresh leaves an open dialog open. While Katabatic is not running
+  (the test `status` uses, read on each render) the button is disabled and
+  `Katabatic is not running` shows as a line under the card.
 - A Project's place offers each action as a small glyph button, drawn in the
   text colour: `↻` (a circular arrow) for a check for work now, always, and
   `⏭` (skip forward) for a try again now, only while the Project is Backing
