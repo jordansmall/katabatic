@@ -187,8 +187,8 @@ pub struct History {
     /// A Project's own Requests and pauses, newest first, within the span of the Children shown.
     /// Empty until the read model is asked for one Project's.
     pub(crate) events: Vec<ProjectEvent>,
-    /// The start of the Child `before` named, when History shows it: this page ends there.
-    pub(crate) cursor_started: Option<String>,
+    /// The end of the Child `before` named, when History shows it: this page ends there.
+    pub(crate) cursor_ended: Option<String>,
     /// The Projects of every ended Child, sorted, before the filter narrowed them: the choices a
     /// filter offers must not shrink to the one chosen.
     pub projects: Vec<String>,

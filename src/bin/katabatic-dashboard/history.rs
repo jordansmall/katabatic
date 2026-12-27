@@ -75,7 +75,7 @@ pub fn render(
         .children
         .iter()
         .position(|child| ledger::is_open(child, query));
-    // A Project's own events go among its Children by time, newest first.
+    // A Project's own events go among its Children by finish time, newest first.
     let mut events = history.events.iter().peekable();
     let mut children = history.children.iter().enumerate().peekable();
     loop {
@@ -83,7 +83,7 @@ pub fn render(
             (None, None) => break,
             (None, Some(_)) => true,
             (Some(_), None) => false,
-            (Some((_, child)), Some(event)) => child.started.as_deref() < Some(event.at.as_str()),
+            (Some((_, child)), Some(event)) => child.ended_at.as_deref() < Some(event.at.as_str()),
         };
         let event = if event_first { events.next() } else { None };
         // An unreadable event has no row, so it must not open a day heading either.
@@ -582,7 +582,7 @@ mod tests {
         events::History {
             children,
             events: Vec::new(),
-            cursor_started: None,
+            cursor_ended: None,
             projects: Vec::new(),
             older: None,
             paged: false,
