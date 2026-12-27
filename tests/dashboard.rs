@@ -8900,9 +8900,14 @@ fn an_open_key_opens_a_running_child_inside_its_card_in_place_of_its_peek() {
         .unwrap_or_else(|| panic!("{page}"));
     assert!(card.contains("<pre data-log=\""), "{card}");
     assert!(!card.contains("class=\"peek\""), "{card}");
+    assert_eq!(
+        card[..logs].matches("<a ").count(),
+        1,
+        "only the card's close link before the tabs: {card}"
+    );
     assert!(
-        !card[..logs].contains("<a "),
-        "no card link before the tabs: {card}"
+        card[..logs].contains("<a href=\"/\" aria-label=\"Close Child log\">"),
+        "{card}"
     );
     // The inlined ledger.js follows the log by this selector, so the markup it names must render.
     assert!(
@@ -9145,7 +9150,7 @@ fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
 }
 
 #[test]
-fn the_open_running_cards_close_keeps_the_theme_while_its_slot_pill_still_opens() {
+fn the_open_running_cards_line_and_close_keep_the_theme_while_its_slot_pill_still_opens() {
     let at = rfc3339_ago(600);
     let (document, events) = one_busy_demo_child(&at);
     let page = seeded_status_page(
@@ -9162,7 +9167,10 @@ fn the_open_running_cards_close_keeps_the_theme_while_its_slot_pill_still_opens(
         "{card}"
     );
     let before_line = card.split("<span class=\"run-line\">").next().unwrap();
-    assert!(!before_line.contains("<a "), "{card}");
+    assert!(
+        before_line.ends_with("<a href=\"/?theme=dark\" aria-label=\"Close Child log\">"),
+        "{card}"
+    );
     assert_eq!(
         hrefs(&page, "Slots"),
         ["/?theme=dark&amp;open=01945f2c-0000-7000-8000-000000000001".to_string()],
@@ -12511,8 +12519,13 @@ fn the_events_page_filtered_to_a_project_lists_the_requests_aimed_at_it() {
     assert!(!page.contains("Request to abort"), "{page}");
 }
 
-/// The page's markup from the Running section on, with the one Child (number 1) open.
+/// The Running section's markup with the one Child (number 1) open.
 fn open_running_card(tracker: Option<&str>) -> String {
+    running_card(tracker, &format!("/?open={}", child_id_of(1)))
+}
+
+/// The page's markup from the Running section on, for the one Child (number 1) at `query`.
+fn running_card(tracker: Option<&str>, query: &str) -> String {
     let mut document = status_document(
         1,
         &[("busy", Some("demo"), Some(1))],
@@ -12527,8 +12540,7 @@ fn open_running_card(tracker: Option<&str>) -> String {
         ]);
     }
     let started = ("2026-01-02T03:04:05Z", child_started("demo", 0, 1, "work"));
-    let open = format!("/?open={}", child_id_of(1));
-    let page = seeded_status_page(&document, &[started], &open);
+    let page = seeded_status_page(&document, &[started], query);
     let from = page
         .find(&section_open("Running"))
         .unwrap_or_else(|| panic!("{page}"));
@@ -12536,10 +12548,13 @@ fn open_running_card(tracker: Option<&str>) -> String {
 }
 
 #[test]
-fn an_open_running_card_has_no_link_around_its_line_but_keeps_close() {
+fn an_open_running_card_links_its_line_to_close_and_keeps_close_in_the_logs() {
     let card = open_running_card(None);
     let line = card.find("<span class=\"run-line\">").unwrap();
-    assert!(!card[..line].contains("<a "), "{card}");
+    assert!(
+        card[..line].ends_with("<a href=\"/\" aria-label=\"Close Child log\">"),
+        "{card}"
+    );
     assert!(!card.contains("card-open"), "{card}");
     assert!(
         card.contains("<a href=\"/\" class=\"close\">Close</a>"),
@@ -12548,11 +12563,26 @@ fn an_open_running_card_has_no_link_around_its_line_but_keeps_close() {
 }
 
 #[test]
-fn an_open_running_card_with_a_linked_issue_has_no_overlay_but_keeps_close() {
+fn a_shut_running_card_links_its_line_named_open_child_log() {
+    let card = running_card(None, "/");
+    let line = card.find("<span class=\"run-line\">").unwrap();
+    let link = format!(
+        "<a href=\"/?open={}\" aria-label=\"Open Child log\">",
+        child_id_of(1)
+    );
+    assert!(card[..line].ends_with(&link), "{card}");
+    assert!(!card.contains("card-open"), "{card}");
+}
+
+#[test]
+fn an_open_running_card_with_a_linked_issue_has_a_close_overlay_and_keeps_close() {
     let card = open_running_card(Some("owner/repo"));
     assert!(card.contains(">#10<span"), "{card}");
-    assert!(!card.contains("card-open"), "{card}");
-    assert!(!card.contains("Child log\"></a>"), "{card}");
+    assert!(
+        card.contains("<a class=\"card-open\" href=\"/\" aria-label=\"Close Child log\"></a>"),
+        "{card}"
+    );
+    assert!(!card.contains("Open Child log"), "{card}");
     assert!(card.contains("class=\"close\">Close</a>"), "{card}");
 }
 
