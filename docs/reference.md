@@ -236,8 +236,12 @@ carries the whole limit.
 
 `src/demand.rs` asks a Project's launcher for its Demand. `Prober::probe`
 takes the Host, the Project, a time limit and a `Sender<Reading>`, and runs
-the Project's launcher as `demand --include-stranded` through the launch
-module: in the Project's state directory, with the environment a Child gets.
+the Project's launcher as `demand --include-stranded --answer-cache` through
+the launch module: in the Project's state directory, with the environment a
+Child gets. `--answer-cache` keeps spindrift's conditional-request cache at
+`.spindrift/demand-answer-cache.json` in the state directory, shared by every
+probe of the Project. A lost or damaged cache costs one full read, never a
+failed probe. A Child is never given the flag: it reads fresh before it claims.
 The time limit is passed as a value; `DEFAULT_TIME_LIMIT` is 2 minutes.
 `probe` returns once the launcher has started (`Probe::Started`), and the
 answer arrives later as one `Reading` per probe on the readings channel:
@@ -281,7 +285,7 @@ The launcher's stdout and stderr go to one file in the state directory,
 `katabatic-demand-<nanos>-<seq>.log`, readable by its owner only. The answer
 is decoded from the last line of it that parses as a record, so noise beside
 the record is harmless. Only
-record version 1 is read, as pinned against spindrift `dda6afe9`. The file is
+record version 1 is read, as pinned against spindrift `0702e73d5`. The file is
 removed after a `Counts` reading. Every other reading with a file names it in
 `output` and leaves it in place; a repeated failure or refusal writes no event,
 so its file is named by none. `Held` has no file because nothing started.
@@ -296,7 +300,7 @@ A probe fills no Slot and takes no starting turn.
 
 ### Rate-limit refusals by Issue Tracker
 
-Read from spindrift's code at the pinned rev `dda6afe9`, not run. Paths are
+Read from spindrift's code at rev `dda6afe9`, not run. Paths are
 relative to the spindrift repo. The Demand verb exits 4 with error class
 `rate_limited` when the error its reads return matches `forge.ErrRateLimit`
 under `errors.Is`, and puts the reset in the record's `error.reset` when the
@@ -375,8 +379,8 @@ looks is spindrift's: the module sets no bound.
   Children and probes are unaffected.
 
 `skipped_logs` carries, in order, the message of each
-`    ?? skipping unreadable log: <message>` line the verb wrote, as pinned
-against spindrift `dda6afe9`. The message names the Pass log spindrift could
+`    ?? skipping unreadable log: <message>` line the verb wrote, as read
+at spindrift `dda6afe9`. The message names the Pass log spindrift could
 not read, so the operator knows which record was left behind. It is carried
 on a success and on a failure alike. Control characters in a message are
 replaced with U+FFFD.
@@ -630,7 +634,7 @@ does not leave while a build runs.
   other end) or `TimedOut { time_limit }`. At the time limit the whole process
   group is killed. A caller treats a timed-out build as failed.
 
-Answers read from spindrift's code at the pinned rev `dda6afe9`, not run.
+Answers read from spindrift's code at rev `dda6afe9`, not run.
 Paths are under `cmd/launcher/`; `bwrap.go` and `generation.go` are under
 `internal/runner/bwrap/`.
 
@@ -705,7 +709,7 @@ security profile. What each row proves is spindrift's, and Katabatic passes on
 the rows that failed.
 
 **No credential to read the configuration.** Confirmed from spindrift's
-reference and source at the pinned rev `a1ac341`, not from Katabatic's tests,
+reference and source at rev `a1ac341`, not from Katabatic's tests,
 which run the stand-in. In `cmd/launcher/main.go`, once the launcher's input
 document is resolved, the `--runtime-only` branch returns
 `doctorRuntimeOnlyReport(...)` ahead of the secret fallback and the Connector
@@ -1142,9 +1146,8 @@ the same Slot. The core answers it with `request-accepted` or `request-refused`:
   sweep timer firing then does nothing. On waking, a sweep is asked for at once
   (unless one is still running) and the next is set one interval on.
 - What the sweep on waking finds of a merge made while the Project slept was
-  confirmed by reading spindrift's source at the pinned revision
-  (`cmd/launcher/internal/settle/latemerge.go`, the `dda6afe9` that
-  `flake.lock` names), not by a test. The verb reads Records claimed within
+  confirmed by reading spindrift's source at revision `dda6afe9`
+  (`cmd/launcher/internal/settle/latemerge.go`), not by a test. The verb reads Records claimed within
   14 days (`LateMergeWindow`) before the earlier of now and the last successful
   sweep's stamp, so a Record claimed up to 14 days before the last sweep before
   the sleep is still read, however long the sleep. A merge made while asleep is
