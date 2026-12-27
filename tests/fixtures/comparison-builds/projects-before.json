@@ -73,7 +73,7 @@
     "demo": {
       "awakeWindow": [],
       "cap": null,
-      "consumerSpindriftVersion": "0.40.0",
+      "consumerSpindriftVersion": "0.40.1",
       "credentials": [
         {
           "anyOf": [
@@ -224,13 +224,13 @@
         "TRANSIENT_RETRY_MAX": "3",
         "WORKER_MODEL": "claude-sonnet-5-5"
       },
-      "spindriftVersion": "0.40.0",
+      "spindriftVersion": "0.40.1",
       "weight": 1
     },
     "gone": {
       "awakeWindow": [],
       "cap": null,
-      "consumerSpindriftVersion": "0.40.0",
+      "consumerSpindriftVersion": "0.40.1",
       "credentials": [
         {
           "anyOf": [
@@ -381,13 +381,13 @@
         "TRANSIENT_RETRY_MAX": "3",
         "WORKER_MODEL": "claude-sonnet-5-5"
       },
-      "spindriftVersion": "0.40.0",
+      "spindriftVersion": "0.40.1",
       "weight": 1
     },
     "sleeper": {
       "awakeWindow": [],
       "cap": null,
-      "consumerSpindriftVersion": "0.40.0",
+      "consumerSpindriftVersion": "0.40.1",
       "credentials": [
         {
           "anyOf": [
@@ -538,12 +538,12 @@
         "TRANSIENT_RETRY_MAX": "3",
         "WORKER_MODEL": "claude-sonnet-5-5"
       },
-      "spindriftVersion": "0.40.0",
+      "spindriftVersion": "0.40.1",
       "weight": 1
     },
     "waking": {
       "enabled": false
     }
   },
-  "spindriftVersion": "0.40.0"
+  "spindriftVersion": "0.40.1"
 }

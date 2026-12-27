@@ -3,8 +3,8 @@
   "earlierBuild": true,
   "katabatic": {
     "spindriftVersion": {
-      "old": "0.40.0",
-      "new": "0.40.0"
+      "old": "0.40.1",
+      "new": "0.40.1"
     },
     "revision": {
       "old": null,
@@ -25,8 +25,8 @@
         "new": "0123456789abcdef0123456789abcdef01234567"
       },
       "consumerSpindriftVersion": {
-        "old": "0.40.0",
-        "new": "0.40.0"
+        "old": "0.40.1",
+        "new": "0.40.1"
       },
       "host": [],
       "box": []
