@@ -3752,6 +3752,9 @@ instance to read what happened after a crash.
   with `Allow: GET, HEAD`; `404` is for a path that is not below. It is a plain HTTP server on the
   standard library, one thread per connection and at most 32 at once; a
   connection beyond that is answered `503`.
+- A link that leaves the Dashboard (an event's pull request, a History row's
+  `PR` and a GitHub issue) opens in a new tab and is announced to a screen
+  reader as opening one; every link within the Dashboard opens in place.
 - `/` is the Ledger. Its header says how long ago the status file was
   written (`just now` for a time in the future). It opens with a headline,
   `<busy> of <pool size> slots in use.` or `All <pool size> slots are free.`,
