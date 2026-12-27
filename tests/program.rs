@@ -549,6 +549,8 @@ struct Build {
     sweep_interval: Option<u64>,
     /// The host's `appliedBuild.checkInterval` in seconds, in place of 3.
     check_interval: Option<u64>,
+    /// The host's `requests.maxAge` in seconds, in place of 30.
+    requests_max_age: Option<u64>,
     /// The host's `appliedBuild.applyWait` in seconds, in place of 305.
     apply_wait: Option<u64>,
     /// Enables the host's `logRemoval` with this many days, in place of leaving it disabled.
@@ -656,6 +658,7 @@ impl Default for Build {
             no_setting: false,
             sweep_interval: None,
             check_interval: None,
+            requests_max_age: None,
             apply_wait: None,
             log_removal_days: None,
             sweep: None,
@@ -960,7 +963,7 @@ impl Build {
                 "pool": { "size": self.pool },
                 "programLocations": {},
                 "probe": { "baseInterval": PROBE_BASE_INTERVAL_SECS, "idleCeiling": self.host_idle_ceiling.unwrap_or(601), "timeLimit": self.probe_time_limit.unwrap_or(30) },
-                "requests": { "maxAge": 30 },
+                "requests": { "maxAge": self.requests_max_age.unwrap_or(30) },
                 "runtime": "bwrap",
                 "runtimeCheck": { "timeLimit": 124 },
                 "secretsFile": needs_credential.then_some(&secrets),
@@ -1612,6 +1615,77 @@ fn check_now_with_katabatic_not_running_refuses_at_once_and_leaves_no_request() 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("not running"), "{stderr:?}");
     assert!(!katabatic::requests::path(&state_root).exists());
+}
+
+/// Runs `check-now` against a State root whose lock is held, so the command believes Katabatic is
+/// running, but where nothing answers: `prepare` lays out the Events database, if any. The bound is
+/// the shortest the description allows. Returns the State root and the command's output.
+fn check_now_unanswered(
+    label: &str,
+    prepare: impl FnOnce(&Path),
+) -> (PathBuf, std::process::Output) {
+    let build = Build {
+        requests_max_age: Some(1),
+        ..Build::default()
+    }
+    .lay_down(label);
+    let state_root = scratch_dir(label).join("state");
+    apply(&state_root, &build);
+    prepare(&state_root);
+    let _lock = katabatic::lock::acquire(&state_root).unwrap();
+
+    let output = check_now(&state_root, "demo");
+
+    remove_build(&build);
+    (state_root, output)
+}
+
+#[test]
+fn check_now_with_no_events_database_times_out_saying_it_could_not_be_read() {
+    let (state_root, output) = check_now_unanswered("check-now-no-database", |_| {});
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let database = state_root.join(katabatic::events_database::FILE_NAME);
+    assert!(!database.exists());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "katabatic: no answer from Katabatic within 1 seconds (the Events database could \
+             not be read: unable to open database file: {})\n",
+            database.display()
+        )
+    );
+}
+
+#[test]
+fn check_now_with_an_events_database_lacking_the_view_times_out_saying_it_could_not_be_read() {
+    let (_, output) = check_now_unanswered("check-now-no-view", |state_root| {
+        rusqlite::Connection::open(state_root.join(katabatic::events_database::FILE_NAME))
+            .unwrap()
+            .execute_batch("CREATE TABLE unrelated (x)")
+            .unwrap();
+    });
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "katabatic: no answer from Katabatic within 1 seconds \
+         (the Events database could not be read: no such table: events_v1)\n"
+    );
+}
+
+#[test]
+fn check_now_with_a_readable_events_database_holding_no_answer_times_out_without_a_reason() {
+    let (_, output) = check_now_unanswered("check-now-no-answer", |state_root| {
+        let path = state_root.join(katabatic::events_database::FILE_NAME);
+        drop(katabatic::events_database::open(&path).unwrap());
+    });
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "katabatic: no answer from Katabatic within 1 seconds\n"
+    );
 }
 
 #[test]
