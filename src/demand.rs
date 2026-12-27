@@ -231,7 +231,11 @@ impl Prober {
             host,
             project,
             Run {
-                args: vec!["demand".into(), "--include-stranded".into()],
+                args: vec![
+                    "demand".into(),
+                    "--include-stranded".into(),
+                    "--answer-cache".into(),
+                ],
                 time_limit,
                 output: Some(output),
                 env: BTreeMap::new(),

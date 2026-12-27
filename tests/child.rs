@@ -162,7 +162,11 @@ fn a_child_is_invoked_for_one_issue_with_the_box_build_off_and_a_report_pipe() {
             "--no-build",
         ];
         args.extend(extra);
-        assert_eq!(strings(&record["args"]), args);
+        let received = strings(&record["args"]);
+        assert_eq!(received, args);
+        // Redundant with the exact match above; kept to state that a Child
+        // never gets the probe's cache and always reads fresh (#464).
+        assert!(!received.iter().any(|a| a == "--answer-cache"), "{name}");
         assert_eq!(record["env"]["SPINDRIFT_SKIP_LATE_MERGE_SWEEP"], "1");
         assert_eq!(record["env"]["SPINDRIFT_REPORT_FD"], "3");
         assert_eq!(
