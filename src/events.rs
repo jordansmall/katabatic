@@ -162,6 +162,10 @@ pub const KINDS: &[&str] = &[
 /// no credential value is ever a field, only names, paths and line numbers.
 ///
 /// A field that is `None` is left out of the line, never written as `null`.
+///
+/// A field added to an existing kind needs a default (an `Option`, or `#[serde(default)]`), because
+/// lines written before it existed must still read as their own kind. A field's wire name is never
+/// changed: keep it with `#[serde(rename)]`, as `acct` does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "event",
@@ -216,6 +220,7 @@ pub enum Event {
         child: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         child_id: Option<String>,
+        #[serde(default)]
         child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
@@ -227,6 +232,7 @@ pub enum Event {
         child: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         child_id: Option<String>,
+        #[serde(default)]
         child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
@@ -239,6 +245,7 @@ pub enum Event {
         child: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         child_id: Option<String>,
+        #[serde(default)]
         child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
@@ -378,6 +385,7 @@ pub enum Event {
         /// `passed`, `failed` or `timed-out`.
         result: String,
         output: String,
+        #[serde(default)]
         seconds: u64,
     },
     ForeignClaimsChanged {
@@ -586,6 +594,8 @@ pub enum Event {
 }
 
 /// Why a Project is held, written as the `cause` key followed by that cause's own fields.
+///
+/// A field added here needs a default; see [`Event`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "cause",
@@ -615,6 +625,8 @@ pub enum HeldCause {
 }
 
 /// What ended a hold, written as the `cause` key followed by that cause's own fields.
+///
+/// A field added here needs a default; see [`Event`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cause", rename_all = "kebab-case")]
 pub enum HoldEndedCause {
@@ -632,6 +644,7 @@ pub enum HoldEndedCause {
     },
 }
 
+/// A field added here needs a default; see [`Event`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialFile {
     pub path: String,
@@ -642,12 +655,14 @@ pub struct CredentialFile {
     pub line: Option<u64>,
 }
 
+/// A field added here needs a default; see [`Event`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimedIssue {
     pub kind: String,
     pub issue: String,
 }
 
+/// A field added here needs a default; see [`Event`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockedIssue {
     pub issue: String,

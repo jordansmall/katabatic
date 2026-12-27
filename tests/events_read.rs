@@ -54,7 +54,9 @@ fn written(event: &Event) -> String {
     writer
         .write_as("a", UNIX_EPOCH + Duration::from_secs(1_767_323_045), event)
         .unwrap();
+    drop(writer);
     let bytes = out.0.lock().unwrap().clone();
+    let _ = std::fs::remove_dir_all(&root);
     String::from_utf8(bytes).unwrap().trim_end().to_owned()
 }
 
@@ -106,6 +108,17 @@ fn a_bad_time_or_unreadable_fields_are_unreadable_not_unknown() {
     ] {
         assert_eq!(read(&line), Err(NotRead::Unreadable { line }));
     }
+}
+
+#[test]
+fn a_known_kind_with_a_cause_this_build_does_not_know_is_unreadable_not_unknown() {
+    let line = written(&Event::Held {
+        project: s("alpha"),
+        cause: HeldCause::ModelAccount,
+    })
+    .replace("\"model-account\"", "\"something-new\"");
+    assert!(line.contains("\"cause\":\"something-new\""), "{line}");
+    assert_eq!(read(&line), Err(NotRead::Unreadable { line }));
 }
 
 fn s(text: &str) -> String {
@@ -436,4 +449,101 @@ fn every_kind_of_event_the_writer_makes_reads_back_as_the_same_event() {
         .filter(|kind| !kinds.iter().any(|written| written == *kind))
         .collect();
     assert!(missing.is_empty(), "kinds with no case here: {missing:?}");
+}
+
+/// `event` as a build from before `field` existed wrote it: the same line with that key gone.
+fn without(event: &Event, field: &str) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(&written(event)).unwrap();
+    assert!(
+        value.as_object_mut().unwrap().remove(field).is_some(),
+        "{field} not on the line"
+    );
+    serde_json::to_string(&value).unwrap()
+}
+
+#[test]
+fn a_line_from_before_a_field_was_added_reads_as_its_own_kind_with_the_default() {
+    let p = || s("alpha");
+    let cases = [
+        (
+            "seconds",
+            Event::BoxBuilt {
+                project: p(),
+                result: s("passed"),
+                output: s("/o"),
+                seconds: 12,
+            },
+            Event::BoxBuilt {
+                project: p(),
+                result: s("passed"),
+                output: s("/o"),
+                seconds: 0,
+            },
+        ),
+        (
+            "childLog",
+            Event::LeftoverChildGone {
+                project: p(),
+                slot: 2,
+                child: 41,
+                child_id: Some(s("c-1")),
+                child_log: s("/log"),
+                issue: Some(s("#7")),
+            },
+            Event::LeftoverChildGone {
+                project: p(),
+                slot: 2,
+                child: 41,
+                child_id: Some(s("c-1")),
+                child_log: s(""),
+                issue: Some(s("#7")),
+            },
+        ),
+        (
+            "childLog",
+            Event::LeftoverChildAskedToStop {
+                project: p(),
+                slot: 2,
+                child: 41,
+                child_id: Some(s("c-1")),
+                child_log: s("/log"),
+                issue: Some(s("#7")),
+            },
+            Event::LeftoverChildAskedToStop {
+                project: p(),
+                slot: 2,
+                child: 41,
+                child_id: Some(s("c-1")),
+                child_log: s(""),
+                issue: Some(s("#7")),
+            },
+        ),
+        (
+            "childLog",
+            Event::LeftoverChildEnded {
+                project: p(),
+                slot: 2,
+                child: 41,
+                child_id: Some(s("c-1")),
+                child_log: s("/log"),
+                issue: Some(s("#7")),
+            },
+            Event::LeftoverChildEnded {
+                project: p(),
+                slot: 2,
+                child: 41,
+                child_id: Some(s("c-1")),
+                child_log: s(""),
+                issue: Some(s("#7")),
+            },
+        ),
+    ];
+    for (field, full, expected) in cases {
+        let line = without(&full, field);
+        assert_eq!(
+            read(&line).map(|r| r.event),
+            Ok(expected),
+            "{field} missing: {line}"
+        );
+    }
 }

@@ -54,6 +54,7 @@ pub enum Refusal {
     Paused,
 }
 
+/// A field added here needs a default; see [`crate::events::Event`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "via", rename_all = "kebab-case")]
 pub enum Origin {
