@@ -2254,6 +2254,76 @@ def test_a_project_glyph_shows_its_wording_on_hover_and_on_keyboard_focus(harnes
     assert shown["inside"], shown
 
 
+# The link's box and its row's, then both again with the hidden wording out of the layout, beside
+# the wording's own box and style.
+EXTERNAL_LINK_BOXES = """(el) => {
+    const hidden = el.querySelector('span.visually-hidden');
+    const boxes = () => [el, el.closest('li')].map((e) => {
+        const r = e.getBoundingClientRect();
+        return [r.x, r.y, r.width, r.height];
+    });
+    const own = hidden.getBoundingClientRect();
+    const style = getComputedStyle(hidden);
+    const wording = { width: own.width, height: own.height, position: style.position,
+        text: hidden.textContent };
+    const shown = boxes();
+    hidden.style.display = 'none';
+    return { shown, without: boxes(), wording,
+        sideways: document.documentElement.scrollWidth > innerWidth };
+}"""
+
+
+def test_the_external_links_hidden_wording_changes_no_look_and_only_they_open_a_new_tab(harness):
+    root = harness.state_root("external-links")
+    root.write_status(
+        size=1, projects=[{"name": "demo", "tracker": {"name": "github", "scope": "example/demo"}}]
+    )
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="ended",
+        started_at="2026-01-02T01:00:00Z", ended_at="2026-01-02T01:30:00Z",
+        outcome="complete", issue="201", pr_url="https://example.com/demo/pull/1",
+    )
+    url = harness.serve(root)
+    page = harness.page(width=320)
+    row = page.locator('section[data-part="history"] li')
+    links = {"PR": row.locator("a[data-pr]"), "#201": row.locator('a[href*="/issues/201"]')}
+
+    page.goto(url + "/")
+    looks = page.locator('details[data-part="look"] a').evaluate_all("(as) => as.map((a) => a.href)")
+    assert len(looks) > 1, looks
+
+    for look in looks:
+        for theme in ("light", "dark"):
+            joint = "&" if "?" in look else "?"
+            page.goto(f"{look}{joint}theme={theme}")
+            where = f"{look}, {theme}"
+            for text, link in links.items():
+                assert link.get_attribute("target") == "_blank", (where, text)
+                assert link.get_attribute("rel") == "noopener noreferrer", (where, text)
+                expect(
+                    page.get_by_role("link", name=f"{text} (opens in a new tab)", exact=True)
+                ).to_have_count(1)
+                found = link.evaluate(EXTERNAL_LINK_BOXES)
+                assert found["shown"] == found["without"], (where, text, found)
+                wording = found["wording"]
+                assert wording["text"] == " (opens in a new tab)", (where, wording)
+                assert wording["position"] == "absolute", (where, text, wording)
+                assert wording["width"] <= 1 and wording["height"] <= 1, (where, text, wording)
+                assert not found["sideways"], (where, text)
+
+    # Only the two links to other sites leave the page; the Child's own link opens it in place.
+    page.goto(url + "/")
+    assert page.locator("a[target]").count() == 2
+    opener = page.locator("a[data-open]")
+    assert opener.get_attribute("target") is None
+    page.evaluate("window.__loaded = true")
+    opener.click()
+    expect(page.locator('section[data-part="history"] li.open')).to_have_count(1)
+    assert "open=demo-1" in page.url, page.url
+    assert page.evaluate("window.__loaded === true"), "the page reloaded"
+    assert page.locator("a[target]").count() == 2
+
+
 def test_pressing_pause_pauses_the_project_and_its_place_then_offers_resume(harness):
     root = harness.state_root("glyph-pause")
     description = harness.applied_build(root)
@@ -2357,6 +2427,7 @@ TESTS = [
     test_a_page_loaded_hidden_runs_no_fade_when_first_shown,
     test_a_project_glyph_shows_its_wording_on_hover_and_on_keyboard_focus,
     test_pressing_pause_pauses_the_project_and_its_place_then_offers_resume,
+    test_the_external_links_hidden_wording_changes_no_look_and_only_they_open_a_new_tab,
 ]
 
 
