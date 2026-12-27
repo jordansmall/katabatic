@@ -944,6 +944,18 @@ article.project .settings { margin: 0.75rem 0 0; }
   font-size: 0.8125rem; }
 .project-actions form { display: inline-flex; gap: 0.35rem; align-items: center; }
 .project-actions .note { color: var(--warning); }
+button.glyph { position: relative; display: inline-flex; align-items: center;
+  justify-content: center; min-width: 1.75rem; min-height: 1.75rem; padding: 0;
+  border: 1px solid var(--hairline); border-radius: 4px; background: transparent;
+  color: var(--text); cursor: pointer; }
+/* Repeats the base colour so the per-Look 3:1 test also covers the disabled glyph. */
+button.glyph:disabled { color: var(--text); cursor: not-allowed; border-style: dashed; }
+/* A native title shows on hover only; this tip also shows for keyboard focus (WCAG 1.4.13). */
+button.glyph:hover::after, button.glyph:focus-visible::after { content: attr(aria-label);
+  position: absolute; bottom: 100%; left: 0; z-index: 2; margin-bottom: 0.25rem;
+  padding: 0.25rem 0.5rem; border: 1px solid var(--hairline);
+  border-radius: 4px; background: var(--bg); color: var(--text); font-size: 0.75rem;
+  white-space: nowrap; pointer-events: none; }
 .settings p { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
 .settings pre { margin: 0 0 0.25rem; padding: 0.5rem 0.75rem; font: var(--log-font); color: var(--text); }
 .settings .copy { padding: 0.1rem 0.5rem; border: 1px solid var(--hairline); background: none;
@@ -2566,6 +2578,81 @@ mod tests {
         for wrapping in ["var(--slot-width)", "grid-auto-rows: 1fr"] {
             assert!(strip.contains(wrapping), "{wrapping} missing: {strip}");
         }
+    }
+
+    /// The value a rule gives `property`, matched whole so `color` is not `background-color`.
+    fn declared<'a>(rule: &'a str, property: &str) -> &'a str {
+        rule.split(['{', ';'])
+            .find_map(|decl| decl.trim().strip_prefix(&format!("{property}:")))
+            .unwrap_or_else(|| panic!("{property} missing in {rule}"))
+            .trim()
+    }
+
+    /// A length declared in `px` or `rem` (16px to the rem), in pixels.
+    fn declared_pixels(rule: &str, property: &str) -> f64 {
+        let value = declared(rule, property);
+        if let Some(px) = value.strip_suffix("px") {
+            px.parse().expect(value)
+        } else if let Some(rem) = value.strip_suffix("rem") {
+            rem.parse::<f64>().expect(value) * 16.0
+        } else {
+            panic!("{property}: {value} is not in px or rem")
+        }
+    }
+
+    #[test]
+    fn project_action_glyph_buttons_are_at_least_24_by_24_pixels() {
+        let rule = rule_at("button.glyph {");
+        for property in ["min-width", "min-height"] {
+            let pixels = declared_pixels(rule, property);
+            assert!(pixels >= 24.0, "{property} is {pixels}px: {rule}");
+        }
+    }
+
+    #[test]
+    fn project_action_glyphs_reach_three_to_one_on_each_ground_in_every_look() {
+        let rules = [
+            rule_at("button.glyph {"),
+            rule_at("button.glyph:disabled {"),
+        ];
+        // The button is transparent, so it sits on what its Project is drawn on: the Ledger's
+        // list on the page ground, the Projects page's card on the surface.
+        assert_eq!(declared(rules[0], "background"), "transparent");
+        for (name, values) in LOOK_VARIANTS {
+            for rule in rules {
+                let var = declared(rule, "color");
+                let token = var
+                    .strip_prefix("var(")
+                    .and_then(|rest| rest.strip_suffix(')'))
+                    .unwrap_or_else(|| panic!("{var} is not a var()"));
+                for ground in ["--bg", "--surface"] {
+                    let ratio = contrast(
+                        parse_hex(declared(values, token)),
+                        parse_hex(declared(values, ground)),
+                    );
+                    assert!(ratio >= 3.0, "{name}: {token} on {ground} is {ratio:.2}:1");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn project_action_glyphs_show_their_wording_on_hover_and_keyboard_focus() {
+        let rule = rule_at("button.glyph:hover::after");
+        let selector = rule.split('{').next().unwrap();
+        for trigger in [
+            "button.glyph:hover::after",
+            "button.glyph:focus-visible::after",
+        ] {
+            assert!(selector.contains(trigger), "{trigger} missing: {rule}");
+        }
+        assert_eq!(declared(rule, "content"), "attr(aria-label)");
+        // Pointer events pass through so the tip cannot take the hover from a neighbour.
+        assert_eq!(declared(rule, "pointer-events"), "none");
+        assert_eq!(declared(rule, "white-space"), "nowrap");
+        // The tip reads like the chart's: ink on the page ground, so the Looks' text contrast holds.
+        assert_eq!(declared(rule, "color"), "var(--text)");
+        assert_eq!(declared(rule, "background"), "var(--bg)");
     }
 
     #[test]

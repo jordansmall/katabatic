@@ -12822,6 +12822,9 @@ fn no_section_title_is_drawn_by_the_stylesheet() {
         serde_json::json!([]),
     ));
     let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
+    // The glyph buttons' tooltip is the one rule allowed to draw text from an attribute.
+    let (before, rest) = style.split_once("button.glyph:hover::after").unwrap();
+    let style = format!("{before}{}", rest.split_once('}').unwrap().1);
     assert!(!style.contains("content: attr("), "{style}");
     assert!(!style.contains("::before"), "{style}");
 }
