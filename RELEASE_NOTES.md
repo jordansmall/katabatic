@@ -8,6 +8,52 @@ commit-level record, see [`CHANGELOG.md`](CHANGELOG.md).
 A bullet tagged **⚠ Breaking** is a change that may need something changed on
 your end, depending on how you use Katabatic. It won't affect everyone.
 
+## 0.4.0 — 2026-12-27
+
+Steer a running Katabatic: pause a Project, abort a Child, check for work or
+retry now, from the command line or the Dashboard.
+
+No breaking changes.
+
+- **Pause and resume a Project.** `katabatic pause <project> [<length>]`
+  holds a Project back for a length like `2h` or `1d`, and
+  `katabatic resume <project>` ends it early. With no length the pause runs
+  for the longest allowed, `pause.longest` (24 hours unless you set it), and
+  it ends on its own when time is up. Both work whether or not Katabatic is
+  running. `katabatic status` and the Dashboard show each pause and when it
+  ends, and every pause, resume and expiry is recorded as an event.
+- **Ask the running Katabatic to act.** `katabatic check-now <project>`
+  looks for work right away instead of waiting for the next probe,
+  `katabatic try-again <project>` cuts a Backing-off wait short and lets its
+  Trial start, and `katabatic abort <child>` stops one running Child. Each
+  waits for Katabatic's answer and exits non-zero if it's refused, isn't
+  answered, or Katabatic isn't running. A Request older than
+  `requests.maxAge` (30 seconds by default) is refused as stale, and every
+  Request accepted or refused shows up in the events.
+- **The same actions on the Dashboard, if you turn them on.** With
+  `dashboard.actions.enable`, Running cards get an Abort button and each
+  Project gets Check for work now, Pause or Resume, and Try again while it's
+  backing off, with the answer shown in place. Actions are off by default. On
+  a non-loopback address the Dashboard won't start with them on unless you
+  also set `dashboard.actions.behindAuthenticatingProxy`, since the Dashboard
+  has no login of its own.
+- **Smarter probing while the Pool is full.** When every Slot is busy, a
+  Project that finds Demand waits a full idle ceiling before probing again,
+  since it couldn't start a Child anyway. As soon as a Slot frees up that no
+  one can fill, those slowed Projects are probed at once.
+- **A calmer Dashboard.** Refreshes now update cards and rows in place, so
+  focus and text selection survive and changes fade in and out (only if your
+  system allows motion). A header link pauses live updates and keeps the
+  pause across reloads and bookmarks. History loads older rows as you scroll,
+  research Children show their verdict, GitHub Children link to their issue,
+  and the Projects page spells out each setting with the flake text that sets
+  it, ready to copy. History and Events rows stack and wrap on narrow screens.
+- **Easier to use with a keyboard or screen reader.** Chart bars take focus
+  to show their figures (Escape hides them), an open log scrolls from the
+  keyboard, focus lands where you'd expect after opening or refreshing
+  something, and pages have proper headings and landmarks. Every Look's text
+  now meets AA contrast.
+
 ## 0.3.0 — 2026-12-25
 
 A live web Dashboard, history in a database, Awake windows, shared usage
