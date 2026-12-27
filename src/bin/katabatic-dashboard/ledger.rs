@@ -354,17 +354,24 @@ fn card(
         let removal_days = status.katabatic.removal_days();
         open_logs(open, query, removal_days, "/", true)
     });
-    // An open card's line is no link: Close in the logs closes it, so its link would be a second one.
-    let card_link = matched
-        .filter(|_| open.is_none())
-        .and_then(|child| open_href(child, query));
+    // An open card links because it toggles shut, as History's open row does; that needs no
+    // plain id, so it links even when its Child's id is not plain.
+    let card_link = if open.is_some() {
+        Some(close_href(query))
+    } else {
+        matched.and_then(|child| open_href(child, query))
+    };
+    let verb = if open.is_some() { "Close" } else { "Open" };
     let card = match card_link {
         // An anchor cannot nest in the card's own link, so that link is stretched over the card
         // from beside the line, leaving the issue link above it.
         Some(href) if linked_issue => format!(
-            "<div class=\"card\">{run_line}<a class=\"card-open\" href=\"{href}\" aria-label=\"Open Child log\"></a></div>{peek}",
+            "<div class=\"card\">{run_line}<a class=\"card-open\" href=\"{href}\" aria-label=\"{verb} Child log\"></a></div>{peek}",
         ),
-        href => format!("{}{peek}", link_to(run_line, href)),
+        Some(href) => {
+            format!("<a href=\"{href}\" aria-label=\"{verb} Child log\">{run_line}</a>{peek}")
+        }
+        None => format!("{run_line}{peek}"),
     };
     // Beside the card, not in it: a form cannot nest in the card's link. Only the read model
     // knows a Child's durable id, so a Child it lacks cannot be named and gets no button.
