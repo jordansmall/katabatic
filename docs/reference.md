@@ -3943,12 +3943,15 @@ instance to read what happened after a crash.
   in its History row, where an absent log reads `missing` (`pruned` needs
   the status file's log removal days).
   History, below them, lists the Children that have finished, read from
-  the Events database (`children_v1`): latest start first, a page of 100
-  by default (paged as below), grouped by the day each Child started, under
-  Today, Yesterday and then the weekday with day and month. Each row gives
-  the end time (with its day and month when the Child ended on a different
-  day than it started, or its start is unknown; the start time on hover), the
-  Project, the issue and kind (`no claim` and the kind when it has no issue),
+  the Events database (`children_v1`): newest finished first, ties in start
+  order, a page of 100 by default (paged as below), grouped by the day each
+  Child finished, under Today, Yesterday and then the weekday with day and
+  month. A leftover-closed Child sits at its reconciled end (when it was
+  gone), not when it was first asked to stop. Each row gives the end time
+  (no date, as it is always on the day the row is filed under; the start time
+  on hover, with its day and month when the Child started on an earlier day
+  than it ended), the Project, the issue and kind (`no claim` and the kind
+  when it has no issue),
   the outcome as the event gives it (its `reason` when it has no `outcome`),
   and the duration (`5s`, `23m`, `1h 52m`: seconds drop once minutes show)
   beside a bar against the longest shown. The outcome is green for `complete`
@@ -3978,13 +3981,13 @@ instance to read what happened after a crash.
   both, and the page counts only the Children kept. With `project=` and
   without `failed=1`, History also lists that Project's own Requests and
   pauses among its Children, each as a row of its time, the Project and one
-  sentence, as the Events feed words it, newest first with the Children: its
-  `check-now` and `try-again` Requests with their answers, and its `paused`,
-  `resumed` and `pause-expired` events. An `abort` is not listed, as its target
-  is a Child. They are those from the start of the oldest Child on the page,
-  when older Children follow, up to the start of the Child the page follows,
-  at most the page's size. A Project with only such rows does not read `No
-  finished Child matches.` On History's heading
+  sentence, as the Events feed words it, placed among the Children by finish
+  time: its `check-now` and `try-again` Requests with their answers, and its
+  `paused`, `resumed` and `pause-expired` events. An `abort` is not listed, as
+  its target is a Child. They are those from the finish of the oldest Child on
+  the page, when older Children follow, up to the finish of the Child the page
+  follows, at most the page's size. A Project with only such rows does not
+  read `No finished Child matches.` On History's heading
   line, with the link to `/events`, are the filter links `All`, one per
   Project with a finished Child in the Events (a name with a character
   outside `A-Za-z0-9-._~:` gets none), and `failures only`, which drops
@@ -4005,23 +4008,25 @@ instance to read what happened after a crash.
   Children follow the page, an `Older` link below the rows goes to
   `before=<id>`, the identity of the last Child shown, keeping every other
   query parameter; the last page has none. A page starts at the Children after
-  that one in History's own order (latest start first: identities are
-  UUIDv7, so the greater identity started later), meaning the rows with a
-  lesser identity, leftover-closed Children included, and is read by that
-  key: a page costs the
-  same at any depth, and does not shift as new Children arrive. A `before`
+  that one in History's own order (newest finished first, ties in start
+  order), leftover-closed Children included, and is read by that
+  Child's finish and identity: a page costs the same at any depth, and does
+  not shift as new Children finishing land on top. A `before`
   that is not a canonical lower-case UUIDv7, or names no Child History would
   list (an event, a running Child, a Child it does not list), is ignored and
   the first page is shown. A known `before` with nothing older shows
   `No older Child.` and a `Newest` link to the first page. The Ledger also
-  takes `through=<id>`: History then renders from the newest Child (or from
-  just past `before`) down to and including that Child, whatever `size` says,
-  with one heading per day and the log of an open Child among those rows. Its
-  depth is held to 1,000 Children: past that History renders the first 1,000
-  and says `History shows at most 1000 Children at once.`, the `Older` link
-  still below. A `through` that is not a canonical lower-case UUIDv7 is
-  ignored; one naming no row stops at the first older Child, but one newer
-  than every Child the page would show is dropped, for a page of `size`.
+  takes `through=<id>`: History then renders from the newest finished Child (or
+  from just past `before`) down to and including that Child in finish order,
+  whatever `size` says, with one heading per day and the log of an open Child
+  among those rows. Its depth is held to 1,000 Children: past that History
+  renders the first 1,000 and says `History shows at most 1000 Children at
+  once.`, the `Older` link still below. A `through` that is not a canonical
+  lower-case UUIDv7 is ignored. One naming no Child History shows (an id
+  with no row, or a running Child) runs to that depth of 1,000 with no Child
+  to stop at, as every Child past a pruned one is gone too. One that
+  finished later than every Child the page would show is dropped: the page
+  is one of `size`.
   With `through` and nothing older, History ends with `No older Child.`. The
   `Older` link drops `through`, so a page without the script pages on past
   the last row shown; without `through` it is as before. The same `size` and
