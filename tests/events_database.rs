@@ -1983,3 +1983,429 @@ fn removing_events_deletes_database_rows_and_never_touches_the_events_directory(
     );
     assert_eq!(after, before);
 }
+
+/// A `children_v1` row keyed by column name, so a failure names the column that is wrong.
+fn named_row(root: &Path, id: &str) -> std::collections::BTreeMap<String, rusqlite::types::Value> {
+    let connection = read_only(root);
+    let mut statement = connection
+        .prepare("SELECT * FROM children_v1 WHERE id = ?1")
+        .unwrap();
+    let names: Vec<String> = statement.column_names().map(str::to_owned).collect();
+    statement
+        .query_row([id], |r| {
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| Ok((name.clone(), r.get(i)?)))
+                .collect()
+        })
+        .unwrap()
+}
+
+/// Every column of one Child's row must be named: a column added to `children_v1`, or one left
+/// unfilled, fails here rather than passing unseen.
+fn assert_row(root: &Path, id: &str, expected: &[(&str, rusqlite::types::Value)]) {
+    let expected: std::collections::BTreeMap<_, _> = expected
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect();
+    assert_eq!(named_row(root, id), expected, "row of {id}");
+}
+
+/// One Child-affecting event of every kind, in the order each row's columns depend on, read
+/// back through `children_v1` with every column named.
+///
+/// Arrival order the rows rely on:
+/// - `recover-outcome` names no Child: it follows the recover Child's own `child-ended` (which
+///   writes `recover` itself) and lands on the latest ended row of that issue, so no later-ended
+///   row of the issue may exist yet.
+/// - A late `pr-merged` names no Child: it follows the `child-ended` that carries the `prUrl`.
+/// - `child-not-started` precedes `child-ended`, which clears `not_started_why` and `error`.
+/// - A leftover event follows the Child's start: it closes only a row that is still running.
+/// - A `pr-merged` that names a Child with no row makes a `running` row with no `kind` or
+///   `started_at`; that holds only because it arrives while the Child is live.
+/// - `limit_waits` and `pass_logs` are not idempotent: each event is recorded once, under one id.
+/// - `waiting-out-a-limit-ended` touches no column.
+#[test]
+fn one_event_of_every_kind_that_affects_a_child_fills_every_column_of_its_row() {
+    use rusqlite::types::Value::{Integer, Null};
+    let t = |s: &str| rusqlite::types::Value::Text(s.to_owned());
+    let url = "https://example.test/pr/1";
+    let root = scratch("every-column");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    let mut recorded = 0;
+    let mut record = |seconds: u64, event: Event| {
+        recorded += 1;
+        writer
+            .write_as(&format!("e{recorded:03}"), after(seconds), &event)
+            .unwrap();
+    };
+
+    // child-a: claimed, started, a pass, a limit wait, a merge, ended, then its recover outcome.
+    record(
+        0,
+        Event::ChildClaimed {
+            project: "alpha".into(),
+            slot: 2,
+            child: 7,
+            child_id: Some("child-a".into()),
+            issue: "#12".into(),
+            record_id: Some("rec-1".into()),
+        },
+    );
+    record(1, started_on(Some("child-a"), Some("work-acct")));
+    record(2, box_started(Some("/log/7.1")));
+    record(3, waiting(false));
+    record(4, waiting(true));
+    record(5, pr_merged(Some("child-a"), "alpha", "#12"));
+    let mut end = ended(Some("child-a"));
+    // Both set, though one exit never has both, so each column has a value to lose.
+    if let Event::ChildEnded { signal, .. } = &mut end {
+        *signal = Some(15);
+    }
+    record(90, end);
+    record(
+        91,
+        Event::RecoverOutcome {
+            project: "alpha".into(),
+            issue: "#12".into(),
+            outcome: "landed".into(),
+        },
+    );
+    // child-b: a Child of another Project that ended with a PR, then a late merge naming no Child.
+    record(100, ended_on("beta", "child-b", Some(url)));
+    record(101, pr_merged(None, "beta", "#12"));
+    // child-n: never started.
+    record(102, not_started("held", Some("boom")));
+    // child-c: started, not started after all, then ended.
+    record(103, started(Some("child-c")));
+    record(
+        104,
+        Event::ChildNotStarted {
+            project: "alpha".into(),
+            slot: 2,
+            child: 7,
+            child_id: Some("child-c".into()),
+            kind: "work".into(),
+            why: "held".into(),
+            error: Some("boom".into()),
+        },
+    );
+    record(105, ended_on("alpha", "child-c", None));
+    // child-d: adopted from an earlier Katabatic, then ended.
+    record(106, adopted("child-d"));
+    record(110, ended(Some("child-d")));
+    // child-e: a merge naming a Child that has no row yet.
+    record(111, pr_merged(Some("child-e"), "alpha", "#99"));
+    // child-l-*: started, then closed by each leftover kind.
+    for (i, kind) in ["gone", "asked", "ended"].into_iter().enumerate() {
+        let id = format!("child-l-{kind}");
+        record(120 + i as u64, started(Some(&id)));
+        record(130 + i as u64, leftover(kind, Some(&id)));
+    }
+    drop(record);
+
+    assert_row(
+        &root,
+        "child-a",
+        &[
+            ("id", t("child-a")),
+            ("number", Integer(7)),
+            ("project", t("alpha")),
+            ("kind", t("work")), // child-started
+            ("slot", Integer(2)),
+            ("model_account", t("work-acct")),     // child-started
+            ("pin", t("abc123")),                  // child-started
+            ("spindrift_version", t("1.2.3")),     // child-started
+            ("configuration_revision", t("rev9")), // child-started
+            ("state", t("ended")),                 // child-ended
+            ("not_started_why", Null),             // never not-started
+            ("not_started_error", Null),           // never not-started
+            ("started_at", t("2026-01-02T03:04:06Z")), // child-started
+            ("claimed_at", t("2026-01-02T03:04:05Z")), // child-claimed
+            ("ended_at", t("2026-01-02T03:05:35Z")), // child-ended
+            ("seconds", Integer(89)),              // ended_at - started_at
+            ("issue", t("#12")),
+            ("record_id", t("rec-1")), // child-claimed
+            ("exit", t("exited")),     // child-ended from here
+            ("code", Integer(0)),
+            ("signal", Integer(15)),
+            ("reason", t("done")),
+            ("time_limit_seconds", Integer(600)),
+            ("stopped_on_request", Integer(1)),
+            ("outcome", t("landed")),
+            ("note", t("a note")),
+            ("why", t("because")),
+            ("recover", t("landed")), // recover-outcome, over child-ended's
+            ("pr_url", t(url)),       // child-ended
+            ("pr_merged_at", t("2026-01-02T03:04:10Z")), // pr-merged
+            ("child_log", t("/log/7")),
+            ("pass_logs", t(r#"["/log/7.1"]"#)), // box-started
+            ("limit_waits", Integer(1)),         // waiting-out-a-limit, not its end
+            ("adopted", Integer(0)),
+            ("ended_by", t("katabatic")),
+        ],
+    );
+
+    // Ended with no start: no kind, started_at or seconds; the late merge filled pr_merged_at.
+    assert_row(
+        &root,
+        "child-b",
+        &[
+            ("id", t("child-b")),
+            ("number", Integer(7)),
+            ("project", t("beta")),
+            ("kind", Null),
+            ("slot", Integer(2)),
+            ("model_account", Null),
+            ("pin", Null),
+            ("spindrift_version", Null),
+            ("configuration_revision", Null),
+            ("state", t("ended")),
+            ("not_started_why", Null),
+            ("not_started_error", Null),
+            ("started_at", Null),
+            ("claimed_at", Null),
+            ("ended_at", t("2026-01-02T03:05:45Z")),
+            ("seconds", Null),
+            ("issue", t("#12")),
+            ("record_id", Null),
+            ("exit", t("exited")),
+            ("code", Null),
+            ("signal", Null),
+            ("reason", Null),
+            ("time_limit_seconds", Null),
+            ("stopped_on_request", Integer(0)),
+            ("outcome", Null),
+            ("note", Null),
+            ("why", Null),
+            ("recover", Null),
+            ("pr_url", t(url)),
+            ("pr_merged_at", t("2026-01-02T03:05:46Z")), // late pr-merged
+            ("child_log", t("/log/7")),
+            ("pass_logs", t("[]")),
+            ("limit_waits", Integer(0)),
+            ("adopted", Integer(0)),
+            ("ended_by", t("katabatic")),
+        ],
+    );
+
+    // Not started: only the why and error, and nothing from a start or an end.
+    assert_row(
+        &root,
+        "child-n",
+        &[
+            ("id", t("child-n")),
+            ("number", Integer(8)),
+            ("project", t("alpha")),
+            ("kind", t("work")),
+            ("slot", Integer(2)),
+            ("model_account", Null),
+            ("pin", Null),
+            ("spindrift_version", Null),
+            ("configuration_revision", Null),
+            ("state", t("not-started")),
+            ("not_started_why", t("held")),
+            ("not_started_error", t("boom")),
+            ("started_at", Null),
+            ("claimed_at", Null),
+            ("ended_at", Null),
+            ("seconds", Null),
+            ("issue", Null),
+            ("record_id", Null),
+            ("exit", Null),
+            ("code", Null),
+            ("signal", Null),
+            ("reason", Null),
+            ("time_limit_seconds", Null),
+            ("stopped_on_request", Null),
+            ("outcome", Null),
+            ("note", Null),
+            ("why", Null),
+            ("recover", Null),
+            ("pr_url", Null),
+            ("pr_merged_at", Null),
+            ("child_log", Null),
+            ("pass_logs", t("[]")),
+            ("limit_waits", Integer(0)),
+            ("adopted", Integer(0)),
+            ("ended_by", Null),
+        ],
+    );
+
+    // Not-started, then ended: the end clears the why and error the not-started event set.
+    assert_row(
+        &root,
+        "child-c",
+        &[
+            ("id", t("child-c")),
+            ("number", Integer(7)),
+            ("project", t("alpha")),
+            ("kind", t("work")),
+            ("slot", Integer(2)),
+            ("model_account", Null),
+            ("pin", t("abc123")),
+            ("spindrift_version", t("1.2.3")),
+            ("configuration_revision", t("rev9")),
+            ("state", t("ended")),
+            ("not_started_why", Null),   // cleared by child-ended
+            ("not_started_error", Null), // cleared by child-ended
+            ("started_at", t("2026-01-02T03:05:48Z")),
+            ("claimed_at", Null),
+            ("ended_at", t("2026-01-02T03:05:50Z")),
+            ("seconds", Integer(2)),
+            ("issue", t("#12")),
+            ("record_id", Null),
+            ("exit", t("exited")),
+            ("code", Null),
+            ("signal", Null),
+            ("reason", Null),
+            ("time_limit_seconds", Null),
+            ("stopped_on_request", Integer(0)),
+            ("outcome", Null),
+            ("note", Null),
+            ("why", Null),
+            ("recover", Null),
+            ("pr_url", Null),
+            ("pr_merged_at", Null),
+            ("child_log", t("/log/7")),
+            ("pass_logs", t("[]")),
+            ("limit_waits", Integer(0)),
+            ("adopted", Integer(0)),
+            ("ended_by", t("katabatic")),
+        ],
+    );
+
+    // Adopted: started_at is the earlier Katabatic's, not the adoption's time.
+    assert_row(
+        &root,
+        "child-d",
+        &[
+            ("id", t("child-d")),
+            ("number", Integer(7)),
+            ("project", t("alpha")),
+            ("kind", t("work")),
+            ("slot", Integer(2)),
+            ("model_account", t("work-acct")),
+            ("pin", t("abc123")),
+            ("spindrift_version", t("1.2.3")),
+            ("configuration_revision", t("rev9")),
+            ("state", t("ended")),
+            ("not_started_why", Null),
+            ("not_started_error", Null),
+            ("started_at", t("2026-01-02T03:00:00Z")), // child-adopted's startedAt
+            ("claimed_at", Null),
+            ("ended_at", t("2026-01-02T03:05:55Z")),
+            ("seconds", Integer(355)),
+            ("issue", t("#12")),
+            ("record_id", Null),
+            ("exit", t("exited")),
+            ("code", Integer(0)),
+            ("signal", Null),
+            ("reason", t("done")),
+            ("time_limit_seconds", Integer(600)),
+            ("stopped_on_request", Integer(1)),
+            ("outcome", t("landed")),
+            ("note", t("a note")),
+            ("why", t("because")),
+            ("recover", t("released")),
+            ("pr_url", t(url)),
+            ("pr_merged_at", Null),
+            ("child_log", t("/log/7")),
+            ("pass_logs", t("[]")),
+            ("limit_waits", Integer(0)),
+            ("adopted", Integer(1)), // child-adopted
+            ("ended_by", t("katabatic")),
+        ],
+    );
+
+    // A merge naming a Child with no row: running, with no kind or started_at.
+    assert_row(
+        &root,
+        "child-e",
+        &[
+            ("id", t("child-e")),
+            ("number", Integer(7)),
+            ("project", t("alpha")),
+            ("kind", Null),
+            ("slot", Integer(2)),
+            ("model_account", Null),
+            ("pin", Null),
+            ("spindrift_version", Null),
+            ("configuration_revision", Null),
+            ("state", t("running")),
+            ("not_started_why", Null),
+            ("not_started_error", Null),
+            ("started_at", Null),
+            ("claimed_at", Null),
+            ("ended_at", Null),
+            ("seconds", Null),
+            ("issue", t("#99")),
+            ("record_id", Null),
+            ("exit", Null),
+            ("code", Null),
+            ("signal", Null),
+            ("reason", Null),
+            ("time_limit_seconds", Null),
+            ("stopped_on_request", Null),
+            ("outcome", Null),
+            ("note", Null),
+            ("why", Null),
+            ("recover", Null),
+            ("pr_url", t(url)),
+            ("pr_merged_at", t("2026-01-02T03:05:56Z")),
+            ("child_log", Null),
+            ("pass_logs", t("[]")),
+            ("limit_waits", Integer(0)),
+            ("adopted", Integer(0)),
+            ("ended_by", Null),
+        ],
+    );
+
+    // Each leftover kind closes a running row alike; the issue, which a start never sets, stays NULL.
+    for (i, kind) in ["gone", "asked", "ended"].into_iter().enumerate() {
+        let id = format!("child-l-{kind}");
+        assert_row(
+            &root,
+            &id,
+            &[
+                ("id", t(&id)),
+                ("number", Integer(7)),
+                ("project", t("alpha")),
+                ("kind", t("work")),
+                ("slot", Integer(2)),
+                ("model_account", Null),
+                ("pin", t("abc123")),
+                ("spindrift_version", t("1.2.3")),
+                ("configuration_revision", t("rev9")),
+                ("state", t("ended")),
+                ("not_started_why", Null),
+                ("not_started_error", Null),
+                ("started_at", t(&format!("2026-01-02T03:06:{:02}Z", 5 + i))),
+                ("claimed_at", Null),
+                ("ended_at", t(&format!("2026-01-02T03:06:{:02}Z", 15 + i))),
+                ("seconds", Integer(10)),
+                ("issue", Null),
+                ("record_id", Null),
+                ("exit", Null),
+                ("code", Null),
+                ("signal", Null),
+                ("reason", Null),
+                ("time_limit_seconds", Null),
+                ("stopped_on_request", Null),
+                ("outcome", Null),
+                ("note", Null),
+                ("why", Null),
+                ("recover", Null),
+                ("pr_url", Null),
+                ("pr_merged_at", Null),
+                ("child_log", t("/log/7")),
+                ("pass_logs", t("[]")),
+                ("limit_waits", Integer(0)),
+                ("adopted", Integer(0)),
+                ("ended_by", t("leftover")),
+            ],
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
