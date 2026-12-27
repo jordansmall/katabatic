@@ -7232,11 +7232,11 @@ fn the_history_groups_rows_under_today_and_yesterday() {
 }
 
 #[test]
-fn the_history_headings_follow_the_start_day_so_each_day_appears_once() {
+fn the_history_headings_follow_the_finish_day_so_each_day_appears_once() {
     let day = seconds_now() / 86_400;
     let midnight = day * 86_400;
-    // Child 1 starts first and ends today; child 2 starts later and ends yesterday. The rows are
-    // in start order, so an end-day heading would read Yesterday, Today.
+    // Both start yesterday; child 2 finishes yesterday and child 1 today, so only a finish-day
+    // heading separates them.
     let root = root_with_events(&[
         history_started(midnight - 3_600, "alpha", 1, "work"),
         history_started(midnight - 1_800, "alpha", 2, "work"),
@@ -7248,9 +7248,11 @@ fn the_history_headings_follow_the_start_day_so_each_day_appears_once() {
     if seconds_now() / 86_400 != day {
         return;
     }
+    assert_eq!(text.matches("Today").count(), 1, "{text}");
     assert_eq!(text.matches("Yesterday").count(), 1, "{text}");
-    assert_eq!(text.matches("Today").count(), 0, "{text}");
-    assert!(text.find("alpha #22") < text.find("alpha #11"), "{text}");
+    assert!(text.find("Today") < text.find("alpha #11"), "{text}");
+    assert!(text.find("alpha #11") < text.find("Yesterday"), "{text}");
+    assert!(text.find("Yesterday") < text.find("alpha #22"), "{text}");
 }
 
 #[test]
