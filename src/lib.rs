@@ -15,6 +15,7 @@ pub mod lock;
 pub mod old_roots;
 pub mod pauses;
 pub mod program;
+pub mod read_model;
 pub mod removal;
 mod report;
 pub mod requests;

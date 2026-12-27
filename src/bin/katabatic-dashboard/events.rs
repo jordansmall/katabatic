@@ -14,7 +14,8 @@ use crate::history::{self, day_number, heading};
 use crate::ledger::{self, palette_slot};
 use crate::pages::{compact_duration, escape, external_link};
 use crate::query::{Offset, Query, local};
-use crate::read_model::{ReadModel, Unavailable};
+use crate::read_model::{Explanation, ReadModel, Unavailable};
+pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, unix_seconds};
 
 /// One feed row: the stored `line` with its `id`, filed under its UTC `day`.
 pub(crate) struct Entry {
@@ -73,6 +74,20 @@ impl Recent {
         }
         self.entries.len() >= self.limit
     }
+}
+
+/// The feed `filter` keeps from the rows older than `before` (all of them, for none), newest
+/// first, read lazily so the scan stops once `size` rows and one more are kept: the extra row
+/// says an older page exists.
+fn recent(
+    model: &ReadModel,
+    filter: Filter<'_>,
+    before: Option<&str>,
+    size: usize,
+) -> Result<Recent, Unavailable> {
+    let mut recent = Recent::new(size + 1);
+    model.recent(before, |id, day, line| recent.take(filter, id, day, line))?;
+    Ok(recent)
 }
 
 /// What the query narrows the feed to. Values are compared as received.
@@ -135,70 +150,6 @@ pub type Fields = serde_json::Map<String, Value>;
 
 fn text<'a>(fields: &'a Fields, key: &str) -> Option<&'a str> {
     fields.get(key).and_then(Value::as_str)
-}
-
-/// A Child as the read model reads it from the Events database.
-#[derive(Default)]
-pub(crate) struct Child {
-    /// The identity the Events database keys it by.
-    pub(crate) id: Option<String>,
-    pub(crate) project: String,
-    pub(crate) child: String,
-    /// The `at` of its `child-started`.
-    pub(crate) started: Option<String>,
-    pub(crate) kind: Option<String>,
-    pub(crate) slot: Option<String>,
-    pub(crate) ended: bool,
-    /// The `at` of the first event that ended it. For a `leftover-child-gone` or
-    /// `leftover-child-ended` that is when the next run noticed the Child had gone,
-    /// not when it ended.
-    pub(crate) ended_at: Option<String>,
-    pub(crate) outcome: Option<String>,
-    pub(crate) recover: Option<String>,
-    pub(crate) reason: Option<String>,
-    pub(crate) note: Option<String>,
-    /// The `why` of its `child-ended`: the settled record's note text.
-    pub(crate) why: Option<String>,
-    /// The `settleReason` of its `child-ended`, when it carried one.
-    pub(crate) settle_reason: Option<String>,
-    pub(crate) issue: Option<String>,
-    pub(crate) pr_url: Option<String>,
-    /// A late `pr-merged` for its Project and issue came after it ended. Only the read model sets it.
-    pub(crate) merged_later: bool,
-    pub(crate) child_log: Option<String>,
-    /// The `at` of the newest event of this Child that names the Child log.
-    pub(crate) child_log_at: Option<String>,
-    pub(crate) pass_logs: Vec<String>,
-    /// The `phase` of its newest `box-started`; none when that event carried none. The read model
-    /// sets it for a Running card only.
-    pub(crate) phase: Option<String>,
-}
-
-/// An event of a Project's own, as the read model reads it: its time and its line.
-pub(crate) struct ProjectEvent {
-    pub(crate) at: String,
-    pub(crate) line: String,
-}
-
-/// The Children that have ended, newest first, with the Projects of every ended Child; the read
-/// model builds it.
-pub struct History {
-    pub children: Vec<Child>,
-    /// A Project's own Requests and pauses, newest first, within the span of the Children shown.
-    /// Empty until the read model is asked for one Project's.
-    pub(crate) events: Vec<ProjectEvent>,
-    /// The end of the Child `before` named, when History shows it: this page ends there.
-    pub(crate) cursor_ended: Option<String>,
-    /// The Projects of every ended Child, sorted, before the filter narrowed them: the choices a
-    /// filter offers must not shrink to the one chosen.
-    pub projects: Vec<String>,
-    /// The identity of the last Child shown when older ones follow: where the next page starts.
-    pub older: Option<String>,
-    /// Whether the page follows a `before` cursor that was accepted.
-    pub paged: bool,
-    /// Whether reading stopped at `MAX_HISTORY_DEPTH` with Children still to read at or above
-    /// the `through` Child.
-    pub capped: bool,
 }
 
 /// A pull request URL, linked only when it is http or https: the value comes from an Events
@@ -995,7 +946,7 @@ pub fn render(
         },
         None => None,
     };
-    let mut found = match model.recent(asked, before, size) {
+    let mut found = match recent(model, asked, before, size) {
         Ok(found) => found,
         Err(unavailable) => return unavailable.explanation(),
     };
@@ -1004,7 +955,7 @@ pub fn render(
         Err(unavailable) => return unavailable.explanation(),
     };
     if filter != asked {
-        found = match model.recent(filter, before, size) {
+        found = match recent(model, filter, before, size) {
             Ok(found) => found,
             Err(unavailable) => return unavailable.explanation(),
         };
@@ -1131,41 +1082,6 @@ fn older_than(at: &str, days: u64) -> bool {
     };
     let age = i128::from(now.as_secs()) - i128::from(then);
     age > i128::from(days) * 86_400
-}
-
-pub(crate) fn unix_seconds(at: &str) -> Option<i64> {
-    let bytes = at.as_bytes();
-    let shape = b"dddd-dd-ddTdd:dd:ddZ";
-    if bytes.len() != shape.len()
-        || !bytes.iter().zip(shape).all(|(byte, want)| {
-            if *want == b'd' {
-                byte.is_ascii_digit()
-            } else {
-                byte == want
-            }
-        })
-    {
-        return None;
-    }
-    let number = |from: usize, to: usize| at[from..to].parse::<i64>().ok();
-    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
-    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
-        return None;
-    }
-    // Days from civil, counting March as the first month so the leap day ends the year.
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146_097 + day_of_era - 719_468;
-    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
 #[cfg(test)]

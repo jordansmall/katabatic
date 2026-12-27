@@ -9,7 +9,7 @@ use crate::http::{Actions, Response};
 use crate::ledger;
 use crate::logs;
 use crate::query::{self, Look, MAX_HISTORY_DEPTH, Offset, Query, Side, Theme};
-use crate::read_model::{self, ReadModel, Unavailable};
+use crate::read_model::{self, Explanation, ReadModel, Unavailable};
 use crate::settings;
 use crate::status::{self, Project, Reading, Status};
 use crate::usage;

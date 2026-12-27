@@ -8,7 +8,7 @@ use crate::events;
 use crate::logs;
 use crate::pages::{compact_duration, escape, external_link, time_text};
 use crate::query::{Offset, Query, local};
-use crate::read_model::{ReadModel, Unavailable};
+use crate::read_model::{Explanation, ReadModel, Unavailable};
 use crate::readable;
 use crate::status::{Child, Project, Slot, Status, Tracker};
 use katabatic::events::parse_rfc3339;

@@ -172,9 +172,7 @@ impl<'a> Query<'a> {
 pub const PAGE_SIZE: usize = 100;
 /// The most rows a list page shows, whatever the query asks.
 pub const MAX_PAGE_SIZE: usize = 1000;
-/// The most Children History reads in one render, whatever `through` names: `size` caps a page,
-/// not the depth a reader has scrolled to.
-pub const MAX_HISTORY_DEPTH: usize = 1000;
+pub use katabatic::read_model::MAX_HISTORY_DEPTH;
 
 fn is_identity(id: &str) -> bool {
     let shape = b"hhhhhhhh-hhhh-7hhh-Hhhh-hhhhhhhhhhhh";
