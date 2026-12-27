@@ -4066,10 +4066,13 @@ instance to read what happened after a crash.
   closed. A Slot card instead moves focus to the open Child's log view
   and scrolls it into view, gliding unless the reader prefers reduced
   motion; opening a Child from its Running card, or loading the page with
-  a Child open, does not scroll. Choosing a Look from the keyboard
-  leaves the Look menu open with focus on the chosen entry; a mouse
-  click shuts the menu and leaves focus on its summary. A text selection
-  outside the open log's body is cleared when its part is replaced.
+  a Child open, does not scroll. When a mouse click moves focus to the
+  log view or to the closed Child's card, no focus ring shows where it
+  lands; after the keyboard (Enter on the link) it does. Choosing a Look
+  from the keyboard leaves the Look menu open with focus on the chosen
+  entry; a mouse click shuts the menu and leaves focus on its summary. A
+  text selection outside the open log's body is cleared when its part is
+  replaced.
   When the operator opens a Child, its open logs draw down from the top of
   the card to their full size over about 200 milliseconds, and Close draws
   them back up before they are removed. Only the operator's own open and
