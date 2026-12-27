@@ -394,6 +394,8 @@ function swapPart(o, f, log, id) {
 // The click whose refresh has not reached its swap. A tick that aborts that refresh takes the
 // click over, or its focus targets would never be tried.
 let pending;
+// Whether the last handled click was a keyboard activation (detail 0).
+let keyboard = false;
 
 // `clicked` is the link a click activated: focus follows it, not the page body, across the swap.
 async function refresh(link) {
@@ -520,7 +522,9 @@ async function refresh(link) {
     const target = same || opened || card || links[nth] || links[0];
     // A mouse click shut the Look menu, and focus() on an entry in a shut menu does nothing.
     const reachable = target && (target.closest('details:not([open])')?.querySelector('summary') || target);
-    if (reachable) reachable.focus({ preventScroll: true });
+    // Left to the browser, a script focus keeps the ring of the link that had it, so a mouse click
+    // on a link last reached by keyboard would show one on the new target.
+    if (reachable) reachable.focus({ preventScroll: true, focusVisible: click ? keyboard : undefined });
   }
   if (slotted) {
     slotted.focus({ preventScroll: true });
@@ -699,6 +703,7 @@ document.addEventListener('click', (event) => {
   // A keyboard activation (detail 0) keeps it open: focus on an entry in a shut menu is lost, and
   // carryOpen reopens the menu on the fresh page for refresh() to refocus the chosen entry.
   if (event.detail !== 0) link.closest('details[open]')?.removeAttribute('open');
+  keyboard = event.detail === 0;
   history.replaceState(null, '', to);
   refresh(link).then(follow);
 });
