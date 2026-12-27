@@ -412,8 +412,9 @@ fn abort_dialog_id(id: &str) -> String {
     dialog
 }
 
-/// The `Abort` button of the Child `id`, which opens its dialog without script. A stopped
-/// Katabatic leaves it disabled; the reason shows under the card.
+/// The trash can glyph of the Child `id`, drawn like the Project actions' glyphs. It names no
+/// command: the Ledger's script opens the dialog `data-abort` names, so without script it does
+/// nothing. A stopped Katabatic leaves it disabled; the reason shows under the card.
 fn abort_button(offered: &Offered, id: &str) -> String {
     let disabled = if offered.unavailable.is_some() {
         " disabled"
@@ -421,13 +422,15 @@ fn abort_button(offered: &Offered, id: &str) -> String {
         ""
     };
     format!(
-        " <button type=\"button\" commandfor=\"{}\" command=\"show-modal\"{disabled}>Abort</button>",
+        " <button type=\"button\" class=\"glyph\" aria-label=\"Abort\" data-abort=\"{}\"{disabled}>\
+         <svg {SVG_FRAME}>{TRASH_CAN}</svg></button>",
         abort_dialog_id(id)
     )
 }
 
-/// The modal confirming the abort of the Child `id`: a plain form, so it needs no script. It is
-/// kept while Katabatic is stopped, its submit disabled, so the page still carries the token.
+/// The modal confirming the abort of the Child `id`. Its form posts without script; only opening
+/// and closing the dialog (`data-abort`, `data-close`) need the Ledger's script. It is kept while
+/// Katabatic is stopped, its submit disabled, so the page still carries the token.
 fn abort_dialog(offered: &Offered, id: &str) -> String {
     let (disabled, why) = match &offered.unavailable {
         Some(why) => (
@@ -445,7 +448,7 @@ fn abort_dialog(offered: &Offered, id: &str) -> String {
          <input type=\"hidden\" name=\"child\" value=\"{}\">\
          <input type=\"hidden\" name=\"token\" value=\"{}\">\
          <button type=\"submit\"{disabled}>Abort this Child</button>\
-         <button type=\"button\" commandfor=\"{dialog}\" command=\"close\">Cancel</button>\
+         <button type=\"button\" data-close>Cancel</button>\
          </form></dialog>\n",
         escape(id),
         escape(id),
@@ -622,6 +625,10 @@ struct Glyph {
 const SVG_FRAME: &str = "viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" \
      stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" \
      stroke-linejoin=\"round\" aria-hidden=\"true\"";
+
+/// The Abort glyph on a Running card; it is no Project action, so it is only a drawing.
+const TRASH_CAN: &str = "<path d=\"M2.5 4h11M6 4V2.5h4V4\"/>\
+     <path d=\"M3.75 4l.75 9.5h7l.75-9.5\"/><path d=\"M6.5 7v3.5M9.5 7v3.5\"/>";
 
 const CHECK: Glyph = Glyph {
     label: "Check for work now",

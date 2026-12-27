@@ -676,6 +676,16 @@ function watchOlder(again = false) {
 }
 
 document.addEventListener('click', (event) => {
+  // One script path opens and shuts the abort dialog in every browser: HTML's command attributes
+  // are missing from Safari before 26.2, so no button names the dialog to the browser itself.
+  const control = event.target.closest && event.target.closest('button[data-abort], button[data-close]');
+  if (control) {
+    // A click on the drawing inside a disabled glyph still reaches here.
+    if (control.disabled) return;
+    if (control.hasAttribute('data-close')) control.closest('dialog')?.close();
+    else document.getElementById(control.dataset.abort)?.showModal();
+    return;
+  }
   const link = event.target.closest && event.target.closest('a[href]');
   if (!link || event.defaultPrevented || event.button !== 0) return;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -709,8 +719,8 @@ document.addEventListener(
     const dialog = event.target;
     const active = document.activeElement;
     if (active && active !== document.body && active.isConnected && !dialog.contains(active)) return;
-    const opener = [...document.querySelectorAll('button[commandfor]')].find(
-      (b) => b.getAttribute('commandfor') === dialog.id && b.getAttribute('command') === 'show-modal',
+    const opener = [...document.querySelectorAll('button[data-abort]')].find(
+      (b) => b.dataset.abort === dialog.id,
     );
     opener?.focus({ preventScroll: true });
   },
