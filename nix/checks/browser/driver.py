@@ -936,6 +936,34 @@ def test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard(h
     expect(shown).to_contain_text("first line")
 
     expect(shown).to_be_focused()
+    assert shown.evaluate("e => e.matches(':focus-visible')")
+
+
+def test_focus_on_the_log_view_shows_no_ring_after_a_mouse_click_on_a_slot_card_reached_by_keyboard(harness):
+    root = harness.state_root("slot-card-mouse")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    slot = page.locator('[data-part="slots"] a[href*="open=demo-1"]')
+    expect(slot).to_be_visible()
+    # The ring carries over only from a link already showing one, so the card is first reached by keyboard.
+    slot.focus()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Tab")
+    slot.click()
+    shown = page.locator('[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("first line")
+
+    expect(shown).to_be_focused()
+    assert not shown.evaluate("e => e.matches(':focus-visible')")
 
 
 def slot_click_fixture(harness, name, reduced_motion, logless=()):
@@ -2174,6 +2202,7 @@ TESTS = [
     test_focus_returns_to_the_card_when_an_open_child_is_closed_by_keyboard,
     test_focus_on_the_card_shows_no_ring_after_a_mouse_close_of_a_link_reached_by_keyboard,
     test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard,
+    test_focus_on_the_log_view_shows_no_ring_after_a_mouse_click_on_a_slot_card_reached_by_keyboard,
     test_clicking_a_slot_card_scrolls_the_open_log_view_into_the_viewport_and_focuses_it,
     test_with_reduced_motion_emulated_the_slot_card_scroll_is_instant,
     test_opening_a_child_from_its_running_card_leaves_the_scroll_position_alone,
