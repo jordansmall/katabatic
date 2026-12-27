@@ -110,7 +110,7 @@ pub fn pause_or_resume(
     let Some(project) = form.get("project").filter(|project| !project.is_empty()) else {
         return Response::text(400, "The form names no Project.".into());
     };
-    let description = match pauses::applied_description(state_root) {
+    let description = match katabatic::state_root::applied_description(state_root) {
         Ok(description) => description,
         Err(why) => return Response::text(409, why),
     };

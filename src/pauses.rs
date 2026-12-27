@@ -215,21 +215,6 @@ pub fn not_a_length(text: &dyn fmt::Debug) -> String {
     format!("{text:?} is not a length: give a whole number of s, m, h or d, like 90m")
 }
 
-/// The Applied build's description, which a pause takes its longest from whether or not Katabatic
-/// is running.
-pub fn applied_description(state_root: &Path) -> Result<Description, String> {
-    let build = state_root
-        .join(crate::state_root::APPLIED)
-        .canonicalize()
-        .map_err(|e| {
-            format!(
-                "nothing is Applied at {}: a build must be Applied first ({e})",
-                state_root.display()
-            )
-        })?;
-    crate::description::read(&build.join("description.json")).map_err(|e| e.to_string())
-}
-
 /// The Project's pause, if it has one this build can honour. A file that is missing, or has no end
 /// time that can be read, is none: an unreadable pause never idles a Project for good. A file of a
 /// schema this build does not know is still honoured to its end time.
