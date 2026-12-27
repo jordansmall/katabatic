@@ -4064,9 +4064,11 @@ instance to read what happened after a crash.
   reader moved focus while it loaded; otherwise it moves to the open
   Child's log view when a Child was opened, or to its card when one was
   closed. A Slot card instead moves focus to the open Child's log view
-  and scrolls it into view, gliding unless the reader prefers reduced
-  motion; opening a Child from its Running card, or loading the page with
-  a Child open, does not scroll. When a mouse click moves focus to the
+  and scrolls the Child's Running card, not its log view, to the top
+  of the window, gliding unless the reader prefers reduced motion (a Child
+  that has just finished has only its log view, in History, scrolled into
+  view); opening a Child from its Running card, or loading the page with a
+  Child open, does not scroll. When a mouse click moves focus to the
   log view or to the closed Child's card, no focus ring shows where it
   lands; after the keyboard (Enter on the link) it does. Choosing a Look
   from the keyboard leaves the Look menu open with focus on the chosen
@@ -4946,9 +4948,9 @@ alone while their siblings change, that a Child starting or finishing inserts or
 removes only its own Running card (the open Child finishing too), that a change
 to the open Child's card keeps its log's scroll and selection, and that a Slot
 taken and freed replaces only its own card. Clicking a Slot card must scroll the
-open Child's log view into the viewport and focus it, gliding, or at once with
-reduced motion; opening a Child from its Running card, or loading the page with
-a Child open, must leave the scroll position alone.
+open Child's Running card to the top of the window and focus its log view,
+gliding, or at once with reduced motion; opening a Child from its Running card,
+or loading the page with a Child open, must leave the scroll position alone.
 It checks that opening a Child draws its logs down to the size they have without
 the motion, that Close draws them back up before removing them, and that neither
 happens on a timed refresh, on a page loaded with a Child open, or with reduced
