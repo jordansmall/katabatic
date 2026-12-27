@@ -1,16 +1,19 @@
 """Drives the Dashboard in headless Chromium over fixture State roots.
 
 Each test is a function taking a Harness; failures print and exit non-zero.
-Run with KATABATIC_DASHBOARD naming the katabatic-dashboard program.
+Run with KATABATIC_DASHBOARD naming the katabatic-dashboard program and KATABATIC_DESCRIPTION
+naming the fixture description.
 """
 
 import json
 import os
 import select
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -62,9 +65,10 @@ class StateRoot:
         self.events = sqlite3.connect(self.path / "katabatic.db", isolation_level=None)
         self.events.executescript(EVENTS_SCHEMA)
 
-    def write_status(self, size, busy=(), children=()):
+    def write_status(self, size, busy=(), children=(), projects=()):
         """`busy` maps a Slot number to (project, child number); `children` are status.json
-        Child entries, e.g. {"slot": 0, "project": "demo", "child": 1, "started": "..."}."""
+        Child entries, e.g. {"slot": 0, "project": "demo", "child": 1, "started": "..."};
+        `projects` are its Project entries, e.g. {"name": "demo", "pause": {"ends": "..."}}."""
         slots = [
             {"slot": n, "state": "busy", "project": busy[n][0], "child": busy[n][1]}
             if n in busy
@@ -78,7 +82,7 @@ class StateRoot:
             "pool": {"size": size, "slots": slots},
             "children": list(children),
             "leftovers": [],
-            "projects": [],
+            "projects": list(projects),
         }
         # Renamed into place so a refresh never reads half a file.
         temporary = self.path / "status.json.tmp"
@@ -135,10 +139,22 @@ class Harness:
         path.mkdir()
         return StateRoot(path)
 
-    def serve(self, state_root):
-        """Starts the Dashboard over `state_root`; returns its base URL."""
+    def applied_build(self, state_root):
+        """Gives `state_root` an Applied build holding the fixture description, which names the
+        Project `demo`; returns the description's path, for `serve`. Pausing reads its limits there."""
+        build = state_root.path.parent / (state_root.path.name + "-build")
+        build.mkdir()
+        description = build / "description.json"
+        shutil.copy(os.environ["KATABATIC_DESCRIPTION"], description)
+        (state_root.path / "applied").symlink_to(build)
+        return description
+
+    def serve(self, state_root, description=None):
+        """Starts the Dashboard over `state_root`; returns its base URL. A `description` is what
+        turns the Project actions on."""
+        flags = ["--description", description] if description else []
         process = subprocess.Popen(
-            [self.program, "--state-root", state_root.path, "--listen", "127.0.0.1:0"],
+            [self.program, *flags, "--state-root", state_root.path, "--listen", "127.0.0.1:0"],
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -2180,6 +2196,99 @@ def test_a_page_loaded_hidden_runs_no_fade_when_first_shown(harness):
     assert seen == [], seen
 
 
+def test_a_project_glyph_shows_its_wording_on_hover_and_on_keyboard_focus(harness):
+    root = harness.state_root("glyph-tip")
+    description = harness.applied_build(root)
+    root.write_status(size=1, projects=[{"name": "demo"}])
+    url = harness.serve(root, description)
+    page = harness.page(width=320)
+    page.goto(url + "/")
+    place = page.locator('section[data-part="projects"] li', has_text="demo")
+    check = place.get_by_role("button", name="Check for work now")
+    pause = place.get_by_role("button", name="Pause", exact=True)
+
+    def tip(button):
+        """The wording drawn after the button, and whether its box lies inside the viewport."""
+        return button.evaluate(
+            """(el) => {
+                const after = getComputedStyle(el, '::after');
+                if (after.content === 'none' || after.content === 'normal') return null;
+                // A pseudo-element has no box to ask for; rebuild it from the computed size, as it
+                // sits above the button, its left edges aligned with the button's.
+                const box = el.getBoundingClientRect();
+                const edges = (a, b) => parseFloat(after[a]) + parseFloat(after[b]);
+                const grown = after.boxSizing === 'border-box';
+                const width = parseFloat(after.width)
+                    + (grown ? 0 : edges('paddingLeft', 'paddingRight') + edges('borderLeftWidth', 'borderRightWidth'));
+                const height = parseFloat(after.height)
+                    + (grown ? 0 : edges('paddingTop', 'paddingBottom') + edges('borderTopWidth', 'borderBottomWidth'));
+                const left = box.left;
+                const top = box.top - parseFloat(after.marginBottom) - height;
+                return {
+                    content: after.content,
+                    inside: left >= 0 && top >= 0 && left + width <= innerWidth
+                        && top + height <= innerHeight,
+                    left, top, width, viewport: innerWidth,
+                };
+            }"""
+        )
+
+    for button in (check, pause):
+        box = button.bounding_box()
+        assert box["width"] >= 24 and box["height"] >= 24, box
+    assert tip(check) is None, "a tip shows before the button is hovered or focused"
+    check.hover()
+    shown = tip(check)
+    assert shown and shown["content"] == '"Check for work now"', shown
+    assert shown["inside"], shown
+
+    # A Tab from the Pause length's field focuses Pause by keyboard, as :focus-visible needs.
+    page.mouse.move(0, 400)
+    assert tip(check) is None, "the tip stayed after the pointer left"
+    place.get_by_label("Pause length").focus()
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Pause"
+    shown = tip(pause)
+    assert shown and shown["content"] == '"Pause"', shown
+    assert shown["inside"], shown
+
+
+def test_pressing_pause_pauses_the_project_and_its_place_then_offers_resume(harness):
+    root = harness.state_root("glyph-pause")
+    description = harness.applied_build(root)
+    root.write_status(size=1, projects=[{"name": "demo"}])
+    url = harness.serve(root, description)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    place = page.locator('section[data-part="projects"] li', has_text="demo")
+    pause_file = root.path / "projects" / "demo" / "pause.json"
+
+    def eventually(check, failure):
+        """Waits for `check`, as the form's POST may land after `click()` returns."""
+        deadline = time.monotonic() + 10
+        while not check():
+            assert time.monotonic() < deadline, failure
+            time.sleep(0.05)
+
+    place.get_by_role("button", name="Pause", exact=True).click()
+    eventually(pause_file.exists, "pressing Pause wrote no pause file")
+
+    # The Ledger shows only what Katabatic writes to status.json, and no Katabatic runs here; so
+    # the test writes the status Katabatic would, once it has read the pause.
+    ends = json.loads(pause_file.read_text())["ends"]
+    root.write_status(size=1, projects=[{"name": "demo", "pause": {"ends": ends}}])
+    resume = place.get_by_role("button", name="Resume", exact=True)
+    expect(resume).to_have_count(1, timeout=10_000)
+    assert place.get_by_role("button", name="Pause", exact=True).count() == 0
+    assert "Paused" in place.inner_text(), place.inner_text()
+
+    resume.click()
+    eventually(lambda: not pause_file.exists(), "pressing Resume left the pause file")
+    root.write_status(size=1, projects=[{"name": "demo"}])
+    expect(place.get_by_role("button", name="Pause", exact=True)).to_have_count(1, timeout=10_000)
+    assert place.get_by_role("button", name="Resume", exact=True).count() == 0
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -2245,6 +2354,8 @@ TESTS = [
     test_reduced_motion_runs_no_fade_and_changes_show_at_once,
     test_loading_the_ledger_runs_no_fade,
     test_a_page_loaded_hidden_runs_no_fade_when_first_shown,
+    test_a_project_glyph_shows_its_wording_on_hover_and_on_keyboard_focus,
+    test_pressing_pause_pauses_the_project_and_its_place_then_offers_resume,
 ]
 
 
