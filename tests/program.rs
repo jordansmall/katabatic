@@ -2008,6 +2008,29 @@ fn a_malformed_secrets_file_is_named_with_its_line_number_and_never_the_line() {
 }
 
 #[test]
+fn a_failing_secret_command_holds_with_its_line_and_never_its_output() {
+    let run = Build {
+        work_demand: 1,
+        missing_credential: true,
+        secrets: Some((
+            format!("OTHER=y\nDEMO_TOKEN_CMD=echo {SECRET}; echo out-{SECRET} >&2; exit 1\n"),
+            0o600,
+        )),
+        ..Build::default()
+    }
+    .start("command-failed");
+
+    let held = run.wait_for_hold("held");
+    assert_eq!(held[0]["need"], json!([]), "{held:?}");
+    assert_eq!(
+        held[0]["files"],
+        json!([{ "path": run.root.join("secrets"), "problem": "command-failed", "line": 2 }]),
+        "{held:?}"
+    );
+    run.assert_no_secret(SECRET);
+}
+
+#[test]
 fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts_forever() {
     let mut run = Build {
         work_demand: 1,

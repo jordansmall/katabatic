@@ -17,7 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::schedule::StateDirectory;
-use crate::secrets::{self, FileProblem, Secrets};
+use crate::secret_command::{self, CommandProblem};
+use crate::secrets::{self, FileProblem, Secrets, Source};
 
 /// Katabatic's own state-directory files are named `katabatic-*`, apart from `.spindrift/`.
 const STAMP_FILE: &str = "katabatic-stamp.json";
@@ -35,6 +36,9 @@ const BASE_VARS: [&str; 8] = [
 ];
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// How long one secret command may take; the Project is held at the start it exceeds.
+const SECRET_COMMAND_LIMIT: Duration = Duration::from_secs(10);
 
 /// The descriptor number a report pipe has in the launcher, as spindrift's own Daemon uses.
 pub const REPORT_FD: i32 = 3;
@@ -580,6 +584,23 @@ fn launcher_env(
         .chain(&project.helper_bins)
         .chain(&host.katabatic_bins)
         .chain(path_tail);
+    let mut env = base_env(host, dirs)?;
+    env.extend(host.extra_vars.clone());
+    // Before the per-run values, so a credential's name cannot displace Katabatic's own.
+    env.extend(credentials);
+    env.extend(run.env.clone());
+    if run.report_pipe.is_some() {
+        env.insert(REPORT_FD_VAR.to_string(), REPORT_FD.to_string());
+    }
+    Ok(env)
+}
+
+/// The fixed variables every launcher gets, with `PATH` made of `dirs`. A secret command gets
+/// the same, so it sees nothing a launcher would not.
+fn base_env<'a>(
+    host: &Host,
+    dirs: impl Iterator<Item = &'a PathBuf>,
+) -> io::Result<BTreeMap<String, String>> {
     let mut path = Vec::new();
     for dir in dirs {
         let dir = dir
@@ -600,7 +621,7 @@ fn launcher_env(
     let (home, user) = current_account()?;
     // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
-    let mut env = BTreeMap::from([
+    Ok(BTreeMap::from([
         ("PATH".to_string(), path.join(":")),
         ("HOME".to_string(), home),
         ("USER".to_string(), user),
@@ -609,15 +630,7 @@ fn launcher_env(
         ("LANG".to_string(), "C.UTF-8".to_string()),
         ("GIT_CONFIG_GLOBAL".to_string(), git_config.to_string()),
         ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
-    ]);
-    env.extend(host.extra_vars.clone());
-    // Before the per-run values, so a credential's name cannot displace Katabatic's own.
-    env.extend(credentials);
-    env.extend(run.env.clone());
-    if run.report_pipe.is_some() {
-        env.insert(REPORT_FD_VAR.to_string(), REPORT_FD.to_string());
-    }
-    Ok(env)
+    ]))
 }
 
 /// Why a Project cannot start: what no usable file supplies, and which
@@ -673,26 +686,63 @@ fn wait_at_test_gate(project: &str) {
 /// holds the Project before it ever needs a name from it.
 fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String>, Hold> {
     let mut files = Vec::new();
-    let mut load = |path: &Option<PathBuf>| -> Secrets {
+    let mut load = |path: &Option<PathBuf>| -> (Secrets, PathBuf) {
         let Some(path) = path else {
-            return Secrets::default();
+            return (Secrets::default(), PathBuf::new());
         };
-        secrets::read(path).unwrap_or_else(|problem| {
+        let secrets = secrets::read(path).unwrap_or_else(|problem| {
             files.push((path.clone(), problem));
             Secrets::default()
-        })
+        });
+        (secrets, path.clone())
     };
     let host_wide = load(&host.secrets_file);
     let own = load(&project.secrets_file);
 
+    // A bad file makes the Hold certain, so a command run now would only have its value thrown away.
+    let held_by_file = !files.is_empty();
+    // Filled when the first command is about to run; `None` inside means the base failed.
+    let mut command_env: Option<Option<BTreeMap<String, String>>> = None;
     let mut found = BTreeMap::new();
+    let mut failed = BTreeSet::new();
     let mut missing = BTreeSet::new();
     for rule in &project.credentials {
         let mut met = false;
         for name in rule {
-            if let Some(value) = own.get(name).or_else(|| host_wide.get(name)) {
-                found.insert(name.clone(), value.to_string());
-                met = true;
+            // Per name, the Project's own entry shadows the host-wide one, in either form.
+            let Some((source, path)) = [&own, &host_wide]
+                .into_iter()
+                .find_map(|(secrets, path)| secrets.get(name).map(|source| (source, path)))
+            else {
+                continue;
+            };
+            met = true;
+            if found.contains_key(name) || failed.contains(name) {
+                continue;
+            }
+            match source {
+                Source::Value(value) => {
+                    found.insert(name.clone(), value.to_string());
+                }
+                Source::Command { command, line } => {
+                    if held_by_file {
+                        continue;
+                    }
+                    let outcome = command_env
+                        .get_or_insert_with(|| base_env(host, host.katabatic_bins.iter()).ok())
+                        .as_ref()
+                        .ok_or(CommandProblem::Failed)
+                        .and_then(|env| secret_command::run(command, env, SECRET_COMMAND_LIMIT));
+                    match outcome {
+                        Ok(value) => {
+                            found.insert(name.clone(), value);
+                        }
+                        Err(problem) => {
+                            failed.insert(name.clone());
+                            files.push((path.clone(), command_problem(problem, line)));
+                        }
+                    }
+                }
             }
         }
         if !met {
@@ -706,6 +756,14 @@ fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String
             missing: missing.into_iter().collect(),
             files,
         })
+    }
+}
+
+fn command_problem(problem: CommandProblem, line: usize) -> FileProblem {
+    match problem {
+        CommandProblem::Failed => FileProblem::CommandFailed { line },
+        CommandProblem::Empty => FileProblem::CommandEmpty { line },
+        CommandProblem::TimedOut => FileProblem::CommandTimedOut { line },
     }
 }
 
