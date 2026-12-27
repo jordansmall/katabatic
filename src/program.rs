@@ -2670,6 +2670,7 @@ impl Edge {
                         self.write_record(&record);
                     }
                 }
+                Action::Publish(event) => self.emit(&event),
                 Action::StartChild {
                     child,
                     project,
@@ -3427,12 +3428,6 @@ impl Edge {
             Record::ModelAccountReleased { acct } => {
                 self.emit(&events::Event::ModelAccountReleased { acct: acct.clone() });
             }
-            Record::BackingOff { project } => self.emit(&events::Event::BackingOff {
-                project: project.clone(),
-            }),
-            Record::BackingOffEnded { project } => self.emit(&events::Event::BackingOffEnded {
-                project: project.clone(),
-            }),
             Record::RecoverOutcome {
                 project,
                 issue,

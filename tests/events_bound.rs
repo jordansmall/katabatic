@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use katabatic::awake::Zone;
+use katabatic::events;
 use katabatic::schedule::{
     Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, ProjectConfig, Record,
     RuntimeCheckResult, Source, Timer,
@@ -92,8 +93,6 @@ fn kind_name(record: &Record) -> &'static str {
         Record::ForeignClaimHeld { .. } => "ForeignClaimHeld",
         Record::ForeignClaimsChanged { .. } => "ForeignClaimsChanged",
         Record::RecoverOutcome { .. } => "RecoverOutcome",
-        Record::BackingOff { .. } => "BackingOff",
-        Record::BackingOffEnded { .. } => "BackingOffEnded",
         Record::ForeignClaimEnded { .. } => "ForeignClaimEnded",
         Record::BoxBuilt { .. } => "BoxBuilt",
         Record::BoxHeld { .. } => "BoxHeld",
@@ -144,9 +143,19 @@ impl Driver {
             Action::WriteEvent(record) => {
                 self.tally.events += 1;
                 *self.tally.by_kind.entry(kind_name(&record)).or_default() += 1;
-                if matches!(record, Record::BackingOff { .. }) {
-                    self.tally.backing_off += 1;
-                }
+                Vec::new()
+            }
+            Action::Publish(event) => {
+                self.tally.events += 1;
+                let kind = match *event {
+                    events::Event::BackingOff { .. } => {
+                        self.tally.backing_off += 1;
+                        "BackingOff"
+                    }
+                    events::Event::BackingOffEnded { .. } => "BackingOffEnded",
+                    _ => "Published",
+                };
+                *self.tally.by_kind.entry(kind).or_default() += 1;
                 Vec::new()
             }
             Action::SetTimer { timer, at: due } => {
@@ -524,6 +533,7 @@ impl Edge {
                     }
                 }
                 Action::WriteEvent(_)
+                | Action::Publish(_)
                 | Action::Sweep { .. }
                 | Action::AbortChild { .. }
                 | Action::PauseExpired { .. } => {}

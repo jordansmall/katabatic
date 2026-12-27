@@ -370,6 +370,7 @@ impl Edge {
                 at: self.now,
             }),
             Action::WriteEvent(_)
+            | Action::Publish(_)
             | Action::Sweep { .. }
             | Action::AbortChild { .. }
             | Action::PauseExpired { .. } => {}
