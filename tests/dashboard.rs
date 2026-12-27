@@ -11032,7 +11032,10 @@ fn with_katabatic_not_running_the_abort_button_is_disabled_and_says_why() {
     );
     // The one-line run line has no room for the reason, so it shows under the card.
     assert!(
-        running.contains("</a></div><p class=\"note\">Katabatic is not running</p><dialog"),
+        running.contains(&format!(
+            "</a></div><p class=\"note\">Katabatic is not running with the State root {}</p><dialog",
+            root.display()
+        )),
         "{running}"
     );
     assert!(

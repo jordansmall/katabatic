@@ -170,3 +170,117 @@ pub fn holder(state_root: &Path) -> io::Result<Option<i32>> {
         Err(e) => Err(e),
     }
 }
+
+/// Whether Katabatic is running with a State root, as far as the lock can say.
+#[derive(Debug)]
+pub enum Running {
+    Not,
+    /// Running as this process.
+    Process(i32),
+    /// Running, but in a process the kernel cannot name from this PID namespace.
+    OutsideNamespace,
+    CannotTell(io::Error),
+}
+
+/// Whether Katabatic is running with `state_root`, by who holds its lock. Takes no lock, like
+/// `holder`, so it has the same caveat: it cannot see a lock this process holds itself, and
+/// closing its descriptor would drop that lock: call it only from a process that holds none.
+pub fn running(state_root: &Path) -> Running {
+    Running::from_holder(holder(state_root))
+}
+
+impl Running {
+    fn from_holder(holder: io::Result<Option<i32>>) -> Running {
+        match holder {
+            Ok(None) => Running::Not,
+            Ok(Some(0)) => Running::OutsideNamespace,
+            Ok(Some(pid)) => Running::Process(pid),
+            Err(e) => Running::CannotTell(e),
+        }
+    }
+
+    /// The one wording of the answer, for every command and the Dashboard.
+    pub fn message(&self, state_root: &Path) -> String {
+        let root = state_root.display();
+        match self {
+            Running::Not => format!("Katabatic is not running with the State root {root}"),
+            Running::Process(pid) => {
+                format!("Katabatic is running as process {pid} with the State root {root}")
+            }
+            Running::OutsideNamespace => format!(
+                "Katabatic is running in a process outside this PID namespace with the State root {root}"
+            ),
+            Running::CannotTell(e) => {
+                format!("cannot tell whether Katabatic is running with the State root {root}: {e}")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(label: &str) -> std::path::PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("katabatic-lock-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn nothing_runs_in_an_empty_state_root() {
+        let root = temp_root("empty");
+        let running = running(&root);
+        assert!(matches!(running, Running::Not), "{running:?}");
+        assert_eq!(
+            running.message(&root),
+            format!(
+                "Katabatic is not running with the State root {}",
+                root.display()
+            )
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_state_root_that_cannot_be_read_cannot_tell() {
+        let root = temp_root("unreadable");
+        let file = root.join("not-a-directory");
+        std::fs::write(&file, "").unwrap();
+        let running = running(&file);
+        assert!(matches!(running, Running::CannotTell(_)), "{running:?}");
+        let message = running.message(&file);
+        assert!(
+            message.starts_with(&format!(
+                "cannot tell whether Katabatic is running with the State root {}: ",
+                file.display()
+            )),
+            "{message}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_holder_maps_to_one_answer_and_one_wording() {
+        let root = Path::new("/state");
+        let answer = |holder| Running::from_holder(holder).message(root);
+        assert_eq!(
+            answer(Ok(None)),
+            "Katabatic is not running with the State root /state"
+        );
+        assert_eq!(
+            answer(Ok(Some(42))),
+            "Katabatic is running as process 42 with the State root /state"
+        );
+        assert_eq!(
+            answer(Ok(Some(0))),
+            "Katabatic is running in a process outside this PID namespace with the State root /state"
+        );
+        assert_eq!(
+            answer(Err(io::Error::other("boom"))),
+            "cannot tell whether Katabatic is running with the State root /state: boom"
+        );
+    }
+}

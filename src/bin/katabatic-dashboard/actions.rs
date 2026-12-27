@@ -41,22 +41,14 @@ pub fn request(
     let Some(target) = form.get(field).filter(|target| !target.is_empty()) else {
         return Response::text(400, format!("The form names no {noun}."));
     };
-    match katabatic::lock::holder(state_root) {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            return Response::text(
-                409,
-                format!(
-                    "Katabatic is not running with the State root {}",
-                    state_root.display()
-                ),
-            );
+    let running = katabatic::lock::running(state_root);
+    match running {
+        katabatic::lock::Running::Process(_) | katabatic::lock::Running::OutsideNamespace => {}
+        katabatic::lock::Running::Not => {
+            return Response::text(409, running.message(state_root));
         }
-        Err(e) => {
-            return Response::text(
-                500,
-                format!("cannot tell whether Katabatic is running: {e}"),
-            );
+        katabatic::lock::Running::CannotTell(_) => {
+            return Response::text(500, running.message(state_root));
         }
     }
     let request =

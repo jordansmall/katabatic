@@ -164,7 +164,10 @@ fn with_nothing_applied_the_link_is_made_and_nothing_is_said_to_be_running() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(link(&root), Some(build.canonicalize().unwrap()));
     let stdout = stdout(&output);
-    assert!(stdout.contains("nothing is running"), "{stdout}");
+    assert!(
+        stdout.contains("Katabatic is not running with the State root"),
+        "{stdout}"
+    );
     assert!(stdout.contains(build.to_str().unwrap()), "{stdout}");
     assert!(stdout.contains(root.to_str().unwrap()), "{stdout}");
 }
@@ -180,7 +183,10 @@ fn with_nothing_running_the_link_moves_from_one_build_to_another_and_says_so() {
     assert_eq!(link(&root), Some(build.canonicalize().unwrap()));
     assert_ne!(link(&root), Some(previous));
     let stdout = stdout(&output);
-    assert!(stdout.contains("nothing is running"), "{stdout}");
+    assert!(
+        stdout.contains("Katabatic is not running with the State root"),
+        "{stdout}"
+    );
     assert!(!root.join("applied.new").exists());
 }
 

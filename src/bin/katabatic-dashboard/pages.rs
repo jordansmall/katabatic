@@ -159,10 +159,11 @@ const LEDGER_SCRIPT: &str = include_str!("ledger.js");
 fn offered<'a>(state_root: &Path, actions: &'a Actions) -> Option<ledger::Offered<'a>> {
     actions.token.as_deref().map(|token| ledger::Offered {
         token,
-        unavailable: match katabatic::lock::holder(state_root) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some("Katabatic is not running".to_string()),
-            Err(e) => Some(format!("cannot tell whether Katabatic is running: {e}")),
+        unavailable: match katabatic::lock::running(state_root) {
+            katabatic::lock::Running::Process(_) | katabatic::lock::Running::OutsideNamespace => {
+                None
+            }
+            running => Some(running.message(state_root)),
         },
     })
 }
