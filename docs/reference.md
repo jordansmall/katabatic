@@ -227,9 +227,11 @@ is a plain name.
   is `/`. The command has its own process group, killed at the limit.
 - Its environment is the base variables a launcher gets (`PATH`, `HOME`,
   `USER`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `GIT_CONFIG_GLOBAL`,
-  `GIT_CONFIG_NOSYSTEM`), not the host's extra variables, and `PATH` holds only
-  Katabatic's own program directory. The command names the vault tool by its
-  absolute path.
+  `GIT_CONFIG_NOSYSTEM`), not the host's extra variables, and `PATH` holds
+  Katabatic's own program directory, then the directories of the host's
+  `secretCommandPrograms`. With `secretCommandPrograms = [ pkgs.rbw ];`,
+  `GH_TOKEN_CMD=rbw get gh-token` runs by bare name; without it the command
+  names the vault tool by its absolute path.
 - The limit is fixed at 10 seconds and covers both the command's exit and its
   standard output closing.
 - The value is its standard output with trailing `\r` and `\n` trimmed, as
@@ -1938,16 +1940,17 @@ katabatic.lib.mkConfiguration {
 | `runtimes.rancher.program` | The package whose main program is the `nerdctl` every launcher on the `rancher` Runtime runs, or the absolute location of a `nerdctl` on the host as a string, such as the one Rancher Desktop installs under `~/.rd/bin` (written out in full). Default `null`: a Project that runs on `rancher` fails the build until it is set (see below). |
 | `runtimes.rancher.helperPrograms` | As `runtimes.podman.helperPrograms`, for `nerdctl`. Default: none. |
 | `nixProgram`             | The package whose main program is the `nix` a Box build runs, or the absolute location of a `nix` on the host as a string. Default: Katabatic's nixpkgs `nix`. |
+| `secretCommandPrograms`  | The programs a Secrets file's `<NAME>_CMD` command can run by bare name: a list of packages and absolute locations as strings. A package contributes its whole `bin` directory, so a vault tool runs its own helpers (rbw's `rbw-agent`); a string contributes only that one program, by its last component, and is not checked at build. The directories are searched in order, after Katabatic's own programs, by that command only, never by a launcher. Host-wide, never set in a Consumer flake. Example: `[ pkgs.rbw ]`. Default: `[ ]`; a bare name not found then exits 127 and Holds the Project as `command-failed`. |
 
 The `git`, `probe`, `backingOff`, `lateMergeSweep`, `boxBuild`, `runtimeCheck`,
 `logRemoval`, `eventsRemoval`, `childrenRemoval`, `checkInterval`,
-`appliedBuild`, `requests`, `pause`, `child`, `runtimes.bwrap`, `runtimes.podman`,
-`runtimes.docker`, `runtimes.rancher`, `nixProgram`, `timeZone` and
-`extraVars` options are host-wide: they are set
-once at the top level, and a Project entry has no such option, except that it
-may set its own `probe.idleCeiling` (and `awakeWindow` is set on both). There
-are no per-Project variables: `projects.<name>.extraVars` fails as an unknown
-option, `projects.demo.extraVars ... does not exist`.
+`appliedBuild`, `requests`, `pause`, `child`, `runtimes.bwrap`,
+`runtimes.podman`, `runtimes.docker`, `runtimes.rancher`, `nixProgram`,
+`secretCommandPrograms`, `timeZone` and `extraVars` options are host-wide:
+they are set once at the top level, and a Project entry has no such option,
+except that it may set its own `probe.idleCeiling` (and `awakeWindow` is set on
+both). There are no per-Project variables: `projects.<name>.extraVars` fails as
+an unknown option, `projects.demo.extraVars ... does not exist`.
 
 Each of the program options (a Runtime's `program`, its `helperPrograms` and
 `nixProgram`) holds a package or, for a program already on
@@ -2374,6 +2377,7 @@ the rest of its arguments.
 | `spindriftVersion`                   | the version of Katabatic's pinned spindrift    |
 | `katabatic`                          | the store path of the program itself, not the result's wrapper |
 | `host.secretsFile`                   | the `secretsFile` option; absent when it is `null` |
+| `host.secretCommandPrograms`         | the `secretCommandPrograms` option's directories, in order: each package's `bin` directory, or the directory holding one linked program for a location; always present, `[]` when none |
 | `host.extraVars`                     | the `extraVars` option, a map of name to value; always present, `{}` when none |
 | `revision`                           | the `revision` option; absent when it is `null` |
 | `projects.<name>.enabled`            | `true`, or `false` for a disabled Project, whose entry holds nothing else |
@@ -2450,20 +2454,21 @@ component, a `launcher` that is not an absolute path, a `katabatic`,
 file in a directory without `:`, a `host.nixProgram` that is not an absolute
 path (the same rule as the Runtime program), a credential name that is empty,
 malformed or shadows the base, a `host.extraVars` name that is empty,
-malformed or shadows the base, a `host.extraVars` value containing NUL, and a
-`host.secretsFile`, Project `secretsFile` or `host.gitConfig` that is not an
-absolute path, and a `programLocations` location that is not an absolute
-path or whose key is no search-path entry of its own section. The reader hands
-out the host Secrets file and the Nix program (`nix_program`) as paths, the Nix
-program's location (`nix_program_location`), each Project's
-`program_locations`, the host's extra variables, which every launcher
-start is given, each Project's own Secrets file location, which that Project's
-launcher start is given, each Project's ignored settings (`ignored_settings`, a
-list of `IgnoredSetting { setting, not_run }`), the host timings as plain
-values, the durations as `Duration`s and the Backing off threshold and Box
-build concurrency as counts. It also hands out the host's Awake window
-(`awake_window`, a list of `Span { start, end, days }`) and time zone
-(`time_zone`, an optional string, not checked against any database) and its
+malformed or shadows the base, a `host.extraVars` value containing NUL, a
+`host.secretCommandPrograms` entry that is not an absolute path or is not
+valid UTF-8 or contains `:`, and a `host.secretsFile`, Project `secretsFile`
+or `host.gitConfig` that is not an absolute path, and a `programLocations`
+location that is not an absolute path or whose key is no search-path entry of
+its own section. The reader hands out the host Secrets file and the Nix program
+(`nix_program`) as paths, the Nix program's location (`nix_program_location`),
+each Project's `program_locations`, the host's extra variables, which every
+launcher start is given, each Project's own Secrets file location, which
+that Project's launcher start is given, each Project's ignored settings
+(`ignored_settings`, a list of `IgnoredSetting { setting, not_run }`), the
+host timings as plain values, the durations as `Duration`s and the Backing off
+threshold and Box build concurrency as counts. It also hands out the host's
+Awake window (`awake_window`, a list of `Span { start, end, days }`) and time
+zone (`time_zone`, an optional string, not checked against any database) and its
 `time_zone_file` (an optional path), and each
 Project's `weight`, `cap` (`None` for no Cap), `model_account` (`None` for the
 host's one Model account), `probe_idle_ceiling` (an optional `Duration`) and
@@ -2475,7 +2480,7 @@ has a `time_zone` or that a Project's idle ceiling is no shorter than the
 host's; the builder has done both.
 Running a build, below, uses the Pool size, the probe interval and time limit,
 `child.turnBound`, `child.abortWait`, `appliedBuild.checkInterval`,
-`secretsFile`, `extraVars` and each
+`secretsFile`, `secretCommandPrograms`, `extraVars` and each
 Project's enabled flag and `secretsFile`, and for Box builds `nixProgram`,
 `boxBuild.timeLimit`, `boxBuild.concurrency` and `checkInterval`, and for
 Runtime checks `runtimeCheck.timeLimit` and `checkInterval`; the other timings
@@ -3709,8 +3714,9 @@ Applied.
   host setting that differs.
   A host setting is named by the path of its entry in the description's `host`,
   which is the option path (`pool.size`, `probe.baseInterval`,
-  `dashboard.listenAddress`, `runtime`, `secretsFile`, `nixProgram`, ...), with
-  `extraVars.<NAME>` one entry per variable. `gitConfig` stands for the
+  `dashboard.listenAddress`, `runtime`, `secretsFile`, `nixProgram`,
+  `secretCommandPrograms`, ...), with `extraVars.<NAME>` one entry per
+  variable. `gitConfig` stands for the
   `git.name` and `git.email` options: the description records only the store
   path of the git configuration, so an identity change shows as that path
   moving. `programLocations` is one entry. With no earlier build `host` lists
