@@ -196,7 +196,10 @@ shell and there is no command form.
 
 The files are read afresh at every start and nothing is cached. A launcher
 that is already running keeps the values it started with; a changed file
-reaches only the next start.
+reaches only the next start. The read happens when the core asks for the
+start, on a thread of that start's own, and the start then runs with what was
+read. A slow read holds up only that start: other Projects' starts, the
+core's timers and its requests carry on.
 
 #### The Hold
 
@@ -296,7 +299,9 @@ running probe's one reading answers both requests. The Project is free again
 before that reading is sent, so a caller that probes on receiving a reading
 is never refused. A start refused with an error frees it too.
 
-A probe fills no Slot and takes no starting turn.
+A probe fills no Slot and takes no starting turn. While its credentials are
+still being read, a second `Probe` for the Project is dropped, as it is while
+one runs, and makes no second read.
 
 ### Rate-limit refusals by Issue Tracker
 
@@ -949,6 +954,12 @@ any, holds the starting turn.
 - Disabling the Project of the Child holding the turn leaves the turn held
   until that Child claims, exits or its bound expires.
 - A probe never takes the turn and never waits for it.
+- A Child's credential read (see Credentials) happens inside its turn: the turn
+  and the Slot are taken when the core emits `StartChild`, and the turn timer
+  runs during the read. A read longer than `turn_bound` expires the turn like
+  any expiry, counted as a failure. The Child's `child-started` event, and a
+  `turn-expired` that came while it read, are written once its launcher is
+  started.
 
 ### Probing
 
@@ -2992,7 +3003,11 @@ reports a build other than the running one and no wait is under way, once:
   start nothing new (`StopStarting`; see A Handoff). A Child that holds the
   starting turn keeps it until it claims, exits or its bound expires.
 - The rule for the old build: from then on it starts no launcher of any kind.
-  A probe or late-merge sweep the core still asks for is not run, and so for
+  A probe or late-merge sweep the core still asks for is not run, nor is a
+  start whose credential read finishes now (that Child never ran: its Slot and
+  starting turn go back, not counted as a failure unless its turn had already
+  expired during the read, and neither `child-started` nor `turn-expired` is
+  written for it), and so for
   anything later that starts a launcher (Box builds, Runtime checks). Anything
   of the old build in flight (a probe, a late-merge sweep, and in future a Box
   build or Runtime check) is ended with its process group, as its time limit
@@ -4436,7 +4451,9 @@ Run from a build, the Dashboard follows the Applied build:
 SIGTERM or SIGINT stops the program. The first writes the `stopping` event (after
 `replacement-cancelled`, when it comes during the wait to replace the program, so
 the next start runs the Applied build), starts
-nothing more (the core is no longer consulted) and sends each live Child its
+nothing more (the core is no longer consulted, and a start whose credential
+read finishes then starts nothing; the stop does not wait for the read) and
+sends each live Child its
 first stop request, the drain. Each later signal sends the next request; the
 second is the abort, and only then does `abort_wait` bound the wait: after a single
 SIGTERM a draining Child keeps the program running, unbounded, until it ends. The
