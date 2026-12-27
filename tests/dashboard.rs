@@ -11909,7 +11909,7 @@ fn a_project_offers_the_actions_its_state_allows_on_the_ledger_and_its_card() {
         page.contains("<input type=\"hidden\" name=\"project\" value=\"failing\">"),
         "{page}"
     );
-    assert!(page.contains("name=\"length\""), "{page}");
+    assert!(!page.contains("name=\"length\""), "{page}");
     assert!(page.contains("name=\"token\" value=\""), "{page}");
 }
 
