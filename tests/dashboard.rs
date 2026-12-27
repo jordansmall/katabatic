@@ -11842,6 +11842,58 @@ fn a_project_offers_the_actions_its_state_allows_on_the_ledger_and_its_card() {
 }
 
 #[test]
+fn each_project_action_is_a_glyph_button_named_by_its_wording() {
+    let root_lock = scratch("project-actions-glyphs-lock");
+    let _lock = katabatic::lock::acquire(&root_lock).unwrap();
+    let dashboard =
+        dashboard_with_projects("project-actions-glyphs", project_actions_projects(), true);
+    for path in ["/", "/projects"] {
+        let page = body_of(&dashboard.get(path)).to_string();
+        for (action, wording) in [
+            ("check-now", "Check for work now"),
+            ("try-again", "Try again now"),
+            ("pause", "Pause"),
+            ("resume", "Resume"),
+        ] {
+            let form = format!("<form method=\"post\" action=\"/{action}\">");
+            let buttons: Vec<&str> = page
+                .split(&form)
+                .skip(1)
+                .map(|rest| {
+                    let button = rest.split_once("<button").expect("a button").1;
+                    button.split("</button>").next().unwrap()
+                })
+                .collect();
+            assert!(!buttons.is_empty(), "{path} has no {action}: {page}");
+            for button in buttons {
+                let (attributes, inside) = button.split_once('>').unwrap();
+                assert!(
+                    attributes.contains(&format!("aria-label=\"{wording}\"")),
+                    "{path} {action}: {button}"
+                );
+                assert!(!attributes.contains("title="), "{path} {action}: {button}");
+                assert!(inside.starts_with("<svg"), "{path} {action}: {button}");
+                assert!(inside.ends_with("</svg>"), "{path} {action}: {button}");
+                assert!(inside.contains("currentColor"), "{path} {action}: {button}");
+                assert!(!inside.contains("<title"), "{path} {action}: {button}");
+                // Outside the SVG's tags there is no text for a reader to see.
+                let mut text = String::new();
+                let mut in_tag = false;
+                for c in inside.chars() {
+                    match c {
+                        '<' => in_tag = true,
+                        '>' => in_tag = false,
+                        c if !in_tag => text.push(c),
+                        _ => {}
+                    }
+                }
+                assert_eq!(text.trim(), "", "{path} {action}: {button}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_disabled_project_is_offered_neither_pause_nor_resume() {
     let root_lock = scratch("project-actions-disabled-lock");
     let _lock = katabatic::lock::acquire(&root_lock).unwrap();
@@ -11857,6 +11909,14 @@ fn a_disabled_project_is_offered_neither_pause_nor_resume() {
         let (place, card) = project_form_actions(&dashboard, name);
         assert_eq!(place, ["/check-now"], "{name} on the Ledger");
         assert_eq!(card, ["/check-now"], "{name} on its card");
+        let page = body_of(&dashboard.get("/projects")).to_string();
+        let card = card_on_projects(&page, name);
+        for wording in ["Pause", "Resume"] {
+            assert!(
+                !card.contains(&format!("aria-label=\"{wording}\"")),
+                "{card}"
+            );
+        }
     }
 }
 
@@ -11874,9 +11934,9 @@ fn with_katabatic_not_running_check_and_try_again_are_disabled_but_pause_and_res
         ] {
             let form = format!("<form method=\"post\" action=\"/{action}\">");
             let button = if disabled {
-                format!("<button type=\"submit\" disabled>{label}</button>")
+                format!("aria-label=\"{label}\" disabled><svg ")
             } else {
-                format!("<button type=\"submit\">{label}</button>")
+                format!("aria-label=\"{label}\"><svg ")
             };
             let forms: Vec<&str> = page
                 .split(&form)

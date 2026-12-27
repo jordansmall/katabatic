@@ -537,35 +537,69 @@ pub(crate) fn project_actions(offered: &Offered, project: &Project, page: Page) 
         ),
         None => ("", String::new()),
     };
-    let form = |action: &str, extra: &str, label: &str, disabled: &str, why: &str| {
+    let form = |action: &str, extra: &str, glyph: &Glyph, disabled: &str, why: &str| {
+        let label = glyph.label;
+        let drawing = glyph.drawing;
         format!(
             "<form method=\"post\" action=\"/{action}\">\
              <input type=\"hidden\" name=\"project\" value=\"{name}\">\
              <input type=\"hidden\" name=\"token\" value=\"{token}\">\
              {page}\
-             {extra}<button type=\"submit\"{disabled}>{label}</button>{why}</form>"
+             {extra}<button type=\"submit\" class=\"glyph\" aria-label=\"{label}\"{disabled}>\
+             <svg {SVG_FRAME}>{drawing}</svg></button>{why}</form>"
         )
     };
-    let mut forms = vec![form("check-now", "", "Check for work now", disabled, &why)];
+    let mut forms = vec![form("check-now", "", &CHECK, disabled, &why)];
     if project.backing_off.is_some() {
-        forms.push(form("try-again", "", "Try again now", disabled, &why));
+        forms.push(form("try-again", "", &TRY_AGAIN, disabled, &why));
     }
     if project.enabled == Some(false) {
         // `pauses::pause` and `resume` refuse a disabled Project, so offering them would only fail.
     } else if project.pause.is_some() {
-        forms.push(form("resume", "", "Resume", "", ""));
+        forms.push(form("resume", "", &RESUME, "", ""));
     } else {
         forms.push(form(
             "pause",
             "<input type=\"text\" name=\"length\" placeholder=\"longest\" \
              aria-label=\"Pause length, such as 2h or 1d\" size=\"6\"> ",
-            "Pause",
+            &PAUSE,
             "",
             "",
         ));
     }
     format!("<div class=\"project-actions\">{}</div>", forms.concat())
 }
+
+/// A Project action's button: its accessible name, and the drawing inside its SVG.
+struct Glyph {
+    label: &'static str,
+    drawing: &'static str,
+}
+
+/// Line drawings in the text colour; no `<title>`, which would put words inside the button.
+const SVG_FRAME: &str = "viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" \
+     stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" \
+     stroke-linejoin=\"round\" aria-hidden=\"true\"";
+
+const CHECK: Glyph = Glyph {
+    label: "Check for work now",
+    drawing: "<path d=\"M13 8a5 5 0 1 1-1.8-3.8\"/><path d=\"M12.5 1.5v3h-3\"/>",
+};
+
+const TRY_AGAIN: Glyph = Glyph {
+    label: "Try again now",
+    drawing: "<path d=\"M3 3.5v9l7-4.5z\" fill=\"currentColor\"/><path d=\"M13 3v10\"/>",
+};
+
+const PAUSE: Glyph = Glyph {
+    label: "Pause",
+    drawing: "<path d=\"M5.5 3v10M10.5 3v10\"/>",
+};
+
+const RESUME: Glyph = Glyph {
+    label: "Resume",
+    drawing: "<path d=\"M4.5 3v10l8-5z\" fill=\"currentColor\"/>",
+};
 
 /// The first condition that holds names the Project's state.
 pub(crate) fn state_word(project: &Project) -> (String, Tone) {
