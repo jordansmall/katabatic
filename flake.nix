@@ -122,6 +122,9 @@
             };
 
             agents.drivers.claude = {
+              # A full `nix flake check` runs 8-10 minutes, past claude's own
+              # 10-minute Bash maximum.
+              bashTimeoutMs = 1800000;
               models = {
                 default = "claude-opus-5-5";
                 effort = "high";
