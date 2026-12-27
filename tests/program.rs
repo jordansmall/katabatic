@@ -951,6 +951,7 @@ impl Build {
                 "checkInterval": self.host_check_interval.unwrap_or(303),
                 "appliedBuild": { "applyWait": self.apply_wait.unwrap_or(305), "checkInterval": self.check_interval.unwrap_or(3) },
                 "extraVars": {},
+                "secretCommandPrograms": [],
                 "eventsRemoval": { "enable": false, "days": 120 },
                 "childrenRemoval": { "enable": false, "days": 120 },
                 "logRemoval": { "enable": self.log_removal_days.is_some(), "days": self.log_removal_days.unwrap_or(60) },

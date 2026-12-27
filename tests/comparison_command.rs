@@ -661,6 +661,18 @@ fn host_settings_are_named_by_their_option_path() {
 }
 
 #[test]
+fn a_change_to_the_secret_command_programs_is_listed_as_a_host_setting() {
+    assert_eq!(
+        document("base", "secret-command-programs")["host"],
+        json!([{
+            "setting": "secretCommandPrograms",
+            "old": [],
+            "new": ["/nix/store/00000000000000000000000000000000-jq/bin"],
+        }])
+    );
+}
+
+#[test]
 fn a_configuration_revision_set_in_the_new_build_is_listed_against_null() {
     assert_eq!(
         document("base", "host-settings")["katabatic"]["revision"],

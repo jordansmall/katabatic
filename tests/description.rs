@@ -497,6 +497,28 @@ fn the_launch_host_carries_the_git_configuration_the_description_names() {
 }
 
 #[test]
+fn the_launch_host_carries_the_secret_command_programs_the_description_names() {
+    let text = fixture_with(|d| {
+        d["host"]["secretCommandPrograms"] =
+            serde_json::json!(["/nix/store/aaa-jq/bin", "/nix/store/bbb-pass/bin"]);
+    });
+    let build = unique_dir("secret-command-programs");
+    let path = build.join("description.json");
+    fs::write(&path, text).unwrap();
+    let description = description::read(&path).unwrap();
+
+    assert_eq!(
+        description
+            .launch_host(PathBuf::from("/state"))
+            .secret_command_bins,
+        [
+            Path::new("/nix/store/aaa-jq/bin"),
+            Path::new("/nix/store/bbb-pass/bin")
+        ]
+    );
+}
+
+#[test]
 fn the_launch_host_carries_the_extra_variables_the_description_names() {
     let description = description::read(&fixture()).unwrap();
 
@@ -574,6 +596,48 @@ fn a_relative_secrets_file_is_refused_naming_the_build_and_the_setting() {
     assert!(message.contains(&build.display().to_string()), "{message}");
     assert!(
         message.contains("secretsFile must be an absolute path"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_relative_secret_command_program_is_refused_naming_the_key() {
+    let text = fixture_with(|d| {
+        d["host"]["secretCommandPrograms"] = serde_json::json!(["/nix/store/aaa-jq/bin", "jq/bin"]);
+    });
+    let (build, message) = refused("relative-secret-command-program", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("secretCommandPrograms"), "{message}");
+    assert!(message.contains("\"jq/bin\""), "{message}");
+    assert!(message.contains("absolute"), "{message}");
+}
+
+#[test]
+fn a_secret_command_program_with_a_colon_is_refused_naming_the_key() {
+    let text = fixture_with(|d| {
+        d["host"]["secretCommandPrograms"] = serde_json::json!(["/opt/a:b/bin"]);
+    });
+    let (build, message) = refused("colon-secret-command-program", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(message.contains("secretCommandPrograms"), "{message}");
+    assert!(message.contains("\"/opt/a:b/bin\""), "{message}");
+}
+
+#[test]
+fn a_description_without_secret_command_programs_is_refused_naming_the_field() {
+    let text = fixture_with(|d| {
+        d["host"]
+            .as_object_mut()
+            .unwrap()
+            .remove("secretCommandPrograms");
+    });
+    let (build, message) = refused("no-secret-command-programs", &text);
+
+    assert!(message.contains(&build.display().to_string()), "{message}");
+    assert!(
+        message.contains("missing field `secretCommandPrograms`"),
         "{message}"
     );
 }

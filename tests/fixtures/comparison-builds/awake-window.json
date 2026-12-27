@@ -66,6 +66,7 @@
     "runtimeCheck": {
       "timeLimit": 120
     },
+    "secretCommandPrograms": [],
     "timeZone": "Europe/London",
     "timeZoneFile": "/nix/store/00000000000000000000000000000000-tzdata-VERSION/share/zoneinfo/Europe/London"
   },

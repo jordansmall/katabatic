@@ -69,6 +69,7 @@
     "runtimeCheck": {
       "timeLimit": 120
     },
+    "secretCommandPrograms": [],
     "secretsFile": "/srv/secrets/host.env",
     "timeZone": null
   },

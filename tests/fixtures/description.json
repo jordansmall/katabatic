@@ -44,6 +44,10 @@
       "days": 121,
       "enable": false
     },
+    "secretCommandPrograms": [
+      "/nix/store/00000000000000000000000000000000-rbw/bin",
+      "/nix/store/00000000000000000000000000000000-katabatic-program-bw/bin"
+    ],
     "extraVars": {
       "HTTPS_PROXY": "http://proxy.internal:3128",
       "TZ": "UTC"
