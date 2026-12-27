@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use katabatic::events::{
-    CredentialFile, Event, HeldCause, HoldEndedCause, NotRead, Recorded, Writer, read,
+    BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, KINDS, NotRead,
+    Recorded, Writer, read,
 };
+use katabatic::requests::{Kind as RequestKind, Origin, Refusal};
 
 #[derive(Clone, Default)]
 struct Stdout(Arc<Mutex<Vec<u8>>>);
@@ -106,33 +108,332 @@ fn a_bad_time_or_unreadable_fields_are_unreadable_not_unknown() {
     }
 }
 
-#[test]
-fn events_with_a_flattened_cause_read_back() {
-    for event in [
+fn s(text: &str) -> String {
+    text.to_owned()
+}
+
+fn claimed() -> Vec<ClaimedIssue> {
+    vec![ClaimedIssue {
+        kind: s("issue"),
+        issue: s("#7"),
+    }]
+}
+
+/// One event of every kind, each optional field set and each list non-empty, and one per cause of
+/// the kinds that carry a cause.
+fn every_kind() -> Vec<Event> {
+    let p = || s("alpha");
+    let id = || Some(s("c-1"));
+    vec![
+        child_started(),
+        Event::ChildAdopted {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: s("c-1"),
+            kind: s("work"),
+            child_log: s("/log"),
+            pin: s("abc"),
+            spindrift_version: s("1.2.3"),
+            configuration_revision: Some(s("rev")),
+            model_account: Some(s("acct")),
+            issue: Some(s("#7")),
+            started_at: Some(s("2026-01-02T03:04:05Z")),
+        },
+        Event::LeftoverChildGone {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            child_log: s("/log"),
+            issue: Some(s("#7")),
+        },
+        Event::LeftoverChildAskedToStop {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            child_log: s("/log"),
+            issue: Some(s("#7")),
+        },
+        Event::LeftoverChildEnded {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            child_log: s("/log"),
+            issue: Some(s("#7")),
+        },
+        Event::ChildNotStarted {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            kind: s("work"),
+            why: s("launch-failed"),
+            error: Some(s("no such file")),
+        },
+        Event::ChildClaimed {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            issue: s("#7"),
+            record_id: Some(s("r-1")),
+        },
+        Event::BoxStarted {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            issue: s("#7"),
+            phase: Some(s("build")),
+            pass_log: Some(s("/pass")),
+        },
+        Event::WaitingOutALimit {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            issue: s("#7"),
+            reset: Some(s("tomorrow")),
+        },
+        Event::WaitingOutALimitEnded {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            issue: s("#7"),
+            reset: Some(s("tomorrow")),
+        },
+        Event::RecoverOutcome {
+            project: p(),
+            issue: s("#7"),
+            outcome: s("landed"),
+        },
+        Event::ChildEnded {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            issue: Some(s("#7")),
+            exit: s("exited"),
+            code: Some(1),
+            signal: Some(9),
+            reason: Some(s("why not")),
+            time_limit_seconds: Some(600),
+            outcome: Some(s("parked")),
+            recover: Some(s("released")),
+            note: Some(s("a note")),
+            why: Some(s("because")),
+            settle_reason: Some(s("settled")),
+            pr_url: Some(s("https://example.test/pr/1")),
+            child_log: s("/log"),
+            pass_logs: vec![s("/pass-1"), s("/pass-2")],
+            stopped_on_request: true,
+        },
+        Event::ReportLineUndecodable {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            line: s("{not json"),
+        },
+        Event::TurnExpired {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+        },
         Event::Held {
-            project: "alpha".into(),
+            project: p(),
             cause: HeldCause::Credentials {
-                need: vec![vec!["A".into(), "B".into()]],
+                need: vec![vec![s("A"), s("B")], vec![s("C")]],
                 files: vec![CredentialFile {
-                    path: "/p".into(),
-                    problem: "malformed".into(),
+                    path: s("/p"),
+                    problem: s("malformed"),
                     line: Some(3),
                 }],
             },
         },
         Event::Held {
-            project: "alpha".into(),
-            cause: HeldCause::Box,
-        },
-        Event::HoldEnded {
-            project: "alpha".into(),
-            cause: HoldEndedCause::Box {
-                output: "/o".into(),
+            project: p(),
+            cause: HeldCause::ForeignClaim {
+                issues: claimed(),
+                history: s("not-katabatic"),
+                stamped_at: Some(s("2026-01-02T03:04:05Z")),
             },
         },
+        Event::Held {
+            project: p(),
+            cause: HeldCause::Box,
+        },
+        Event::Held {
+            project: p(),
+            cause: HeldCause::Runtime {
+                reason: s("no nix"),
+            },
+        },
+        Event::Held {
+            project: p(),
+            cause: HeldCause::ModelAccount,
+        },
+        Event::HoldEnded {
+            project: p(),
+            cause: HoldEndedCause::Credentials,
+        },
+        Event::HoldEnded {
+            project: p(),
+            cause: HoldEndedCause::ForeignClaim { issues: claimed() },
+        },
+        Event::HoldEnded {
+            project: p(),
+            cause: HoldEndedCause::Runtime {
+                reason: s("no nix"),
+            },
+        },
+        Event::HoldEnded {
+            project: p(),
+            cause: HoldEndedCause::Box { output: s("/o") },
+        },
+        Event::BoxBuilt {
+            project: p(),
+            result: s("passed"),
+            output: s("/o"),
+            seconds: 12,
+        },
+        Event::ForeignClaimsChanged {
+            project: p(),
+            issues: claimed(),
+        },
+        Event::ExternalBlockersChanged {
+            project: p(),
+            issues: vec![BlockedIssue {
+                issue: s("#7"),
+                blocker: s("other#3"),
+                project: Some(s("beta")),
+                state: s("unreadable"),
+                error: Some(s("launcher said no")),
+            }],
+        },
+        Event::PoolResized { from: 2, to: 4 },
+        Event::ModelAccountLimited {
+            acct: Some(s("acct")),
+        },
+        Event::ModelAccountReleased {
+            acct: Some(s("acct")),
+        },
+        Event::ProjectAsleep { project: p() },
+        Event::ProjectAwake { project: p() },
+        Event::BackingOff { project: p() },
+        Event::BackingOffEnded { project: p() },
+        Event::DemandChanged {
+            project: p(),
+            research: 1,
+            work: 2,
+            recover: 3,
+        },
+        Event::ProbeFailed {
+            project: p(),
+            cause: s("exited"),
+            code: Some(1),
+            signal: Some(9),
+            class: Some(s("auth")),
+            message: Some(s("bad token")),
+            time_limit_seconds: Some(30),
+            output: Some(s("/probe")),
+        },
+        Event::ProbeRateLimited {
+            project: p(),
+            reset: Some(s("2026-01-02T03:04:05Z")),
+            output: s("/probe"),
+        },
+        Event::ProbeRecovered { project: p() },
+        Event::SweepFailed {
+            project: p(),
+            output: Some(s("/sweep")),
+        },
+        Event::SweepRecovered { project: p() },
+        Event::LateMergeRecorded {
+            project: p(),
+            issue: s("#7"),
+        },
+        Event::PrMerged {
+            project: p(),
+            slot: Some(2),
+            child: Some(41),
+            child_id: id(),
+            issue: s("#7"),
+            pr_url: Some(s("https://example.test/pr/1")),
+            late: false,
+        },
+        Event::RequestAccepted {
+            request: s("q-1"),
+            kind: RequestKind::CheckNow,
+            target: s("alpha"),
+            origin: Origin::Cli { user: s("sam") },
+        },
+        Event::RequestRefused {
+            request: s("q-2"),
+            kind: Some(RequestKind::Abort),
+            target: Some(s("c-1")),
+            origin: Some(Origin::Dashboard),
+            reason: Refusal::Stale,
+        },
+        Event::TrialBroughtForward {
+            project: p(),
+            request: s("q-3"),
+        },
+        Event::Paused {
+            project: p(),
+            made: Some(s("2026-01-02T03:04:05Z")),
+            origin: Some(Origin::Cli { user: s("sam") }),
+            ends: s("2026-01-03T03:04:05Z"),
+        },
+        Event::Resumed { project: p() },
+        Event::PauseExpired {
+            project: p(),
+            ends: s("2026-01-03T03:04:05Z"),
+        },
         Event::Stopping,
-    ] {
+        Event::BeganWaitingToReplaceItself {
+            running: s("/nix/store/old"),
+            applied: s("/nix/store/new"),
+        },
+        Event::ReplacementCancelled {
+            running: s("/nix/store/old"),
+            applied: s("/nix/store/new"),
+        },
+        Event::ReplacementFailed {
+            running: s("/nix/store/old"),
+            applied: s("/nix/store/new"),
+            why: s("exec failed"),
+        },
+        Event::Replaced {
+            old: s("/nix/store/old"),
+            new: s("/nix/store/new"),
+            children: 3,
+        },
+        Event::EventsLost {
+            count: 5,
+            from: s("2026-01-02T03:04:05Z"),
+            to: s("2026-01-02T03:04:09Z"),
+        },
+    ]
+}
+
+#[test]
+fn every_kind_of_event_the_writer_makes_reads_back_as_the_same_event() {
+    let mut kinds = Vec::new();
+    for event in every_kind() {
         let line = written(&event);
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        kinds.push(value["event"].as_str().unwrap().to_owned());
         assert_eq!(read(&line).map(|r| r.event), Ok(event), "{line}");
     }
+    let missing: Vec<_> = KINDS
+        .iter()
+        .filter(|kind| !kinds.iter().any(|written| written == *kind))
+        .collect();
+    assert!(missing.is_empty(), "kinds with no case here: {missing:?}");
 }
