@@ -932,6 +932,55 @@ def test_focus_on_the_card_shows_no_ring_after_a_mouse_close_of_a_link_reached_b
     assert not card.evaluate("e => e.matches(':focus-visible')")
 
 
+def test_clicking_an_open_cards_run_line_closes_it_and_clicking_it_again_reopens_it(harness):
+    root = harness.state_root("close-card-run-line")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?open=demo-1")
+
+    section = page.locator('[data-part="open-child"]')
+    expect(section.locator("pre[data-log]")).to_contain_text("first line")
+    page.locator('[data-part="running"] a:has(.run-line)').click()
+    expect(section).to_have_count(0)
+
+    page.locator('[data-part="running"] a:has(.run-line)').click()
+    expect(section.locator("pre[data-log]")).to_contain_text("first line")
+
+
+def test_focus_on_the_card_shows_no_ring_after_a_mouse_close_from_its_run_line_reached_by_keyboard(harness):
+    root = harness.state_root("close-card-run-line-mouse")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?open=demo-1")
+
+    run_line = page.locator('[data-part="running"] a:has(.run-line)')
+    expect(run_line).to_be_visible()
+    # The ring carries over only from a link already showing one, so the run line is first reached by keyboard.
+    run_line.focus()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Tab")
+    run_line.click()
+    card = page.locator('[data-part="running"] a[href*="open=demo-1"]')
+    expect(card).to_be_visible()
+
+    expect(card).to_be_focused()
+    assert not card.evaluate("e => e.matches(':focus-visible')")
+
+
 def test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard(harness):
     root = harness.state_root("slot-card")
     log = root.write_log("demo-1.log", "first line\n")
@@ -1702,6 +1751,30 @@ def test_closing_a_child_runs_the_height_transition_back_before_its_log_view_is_
     assert ended in events, events
 
 
+def test_closing_a_child_from_its_run_line_runs_the_height_transition_back(harness):
+    root, _ = shade_fixture(harness, "shade-close-run-line")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    page.locator('section[data-part="slots"] a[href]').click()
+    section = page.locator('section[data-part="open-child"]')
+    expect(section).to_have_count(1)
+    page.wait_for_function(
+        "!document.querySelector('section[data-part=\"open-child\"]').hasAttribute('style')",
+        timeout=3_000,
+    )
+
+    page.evaluate(RECORD_SHADES)
+    page.locator('[data-part="running"] a:has(.run-line)').click()
+    expect(section).to_have_count(0)
+
+    events = page.evaluate("window.shades")
+    ran = {"type": "transitionrun", "property": "height", "connected": True}
+    ended = {"type": "transitionend", "property": "height", "connected": True}
+    assert ran in events, events
+    assert ended in events, events
+
+
 def test_a_refresh_with_the_child_still_open_runs_no_transition(harness):
     root, running = shade_fixture(harness, "shade-refresh")
     url = harness.serve(root)
@@ -2406,6 +2479,8 @@ TESTS = [
     test_focus_moves_to_the_log_view_when_a_running_card_is_opened_by_keyboard,
     test_focus_returns_to_the_card_when_an_open_child_is_closed_by_keyboard,
     test_focus_on_the_card_shows_no_ring_after_a_mouse_close_of_a_link_reached_by_keyboard,
+    test_clicking_an_open_cards_run_line_closes_it_and_clicking_it_again_reopens_it,
+    test_focus_on_the_card_shows_no_ring_after_a_mouse_close_from_its_run_line_reached_by_keyboard,
     test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard,
     test_focus_on_the_log_view_shows_no_ring_after_a_mouse_click_on_a_slot_card_reached_by_keyboard,
     test_clicking_a_slot_card_scrolls_the_running_card_to_the_top_and_focuses_the_log_view,
@@ -2435,6 +2510,7 @@ TESTS = [
     test_older_rows_load_once_the_server_is_back,
     test_opening_a_child_runs_a_height_transition_that_ends_at_its_full_size,
     test_closing_a_child_runs_the_height_transition_back_before_its_log_view_is_removed,
+    test_closing_a_child_from_its_run_line_runs_the_height_transition_back,
     test_a_refresh_with_the_child_still_open_runs_no_transition,
     test_loading_the_ledger_with_a_child_open_runs_no_transition,
     test_with_reduced_motion_emulated_opening_and_closing_run_no_transition,
