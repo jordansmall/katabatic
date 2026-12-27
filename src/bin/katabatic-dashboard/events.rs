@@ -1469,7 +1469,7 @@ mod tests {
             covered.insert(fields(&line)["event"].as_str().unwrap().to_string());
             typed(&line);
         }
-        let all: BTreeSet<String> = katabatic::events::KINDS
+        let all: BTreeSet<String> = katabatic::events::kinds()
             .iter()
             .map(|kind| kind.to_string())
             .collect();
