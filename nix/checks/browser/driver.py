@@ -885,6 +885,34 @@ def test_focus_returns_to_the_card_when_an_open_child_is_closed_by_keyboard(harn
     expect(card).to_be_visible()
 
     expect(card).to_be_focused()
+    assert card.evaluate("e => e.matches(':focus-visible')")
+
+
+def test_focus_on_the_card_shows_no_ring_after_a_mouse_close_of_a_link_reached_by_keyboard(harness):
+    root = harness.state_root("close-card-mouse")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?open=demo-1")
+
+    close = page.locator('[data-part="open-child"] a.close')
+    expect(close).to_be_visible()
+    # The ring carries over only from a link already showing one, so Close is first reached by keyboard.
+    close.focus()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Tab")
+    close.click()
+    card = page.locator('[data-part="running"] a[href*="open=demo-1"]')
+    expect(card).to_be_visible()
+
+    expect(card).to_be_focused()
+    assert not card.evaluate("e => e.matches(':focus-visible')")
 
 
 def test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard(harness):
@@ -2144,6 +2172,7 @@ TESTS = [
     test_focus_stays_on_a_look_entry_activated_by_keyboard,
     test_focus_moves_to_the_log_view_when_a_running_card_is_opened_by_keyboard,
     test_focus_returns_to_the_card_when_an_open_child_is_closed_by_keyboard,
+    test_focus_on_the_card_shows_no_ring_after_a_mouse_close_of_a_link_reached_by_keyboard,
     test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard,
     test_clicking_a_slot_card_scrolls_the_open_log_view_into_the_viewport_and_focuses_it,
     test_with_reduced_motion_emulated_the_slot_card_scroll_is_instant,
