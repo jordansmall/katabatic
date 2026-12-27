@@ -130,33 +130,6 @@ function carryOpen(old, fresh) {
   for (const [d, key] of keyed(old)) if (d.open) match.get(key)?.setAttribute('open', '');
 }
 
-// A length being typed into a Project's pause form survives the swap, as does its focus. The
-// forms carry no ids, so an input is matched by its Project and its place among that Project's.
-function lengthInputs() {
-  const seen = new Map();
-  return [...document.querySelectorAll('input[name="length"]')].map((input) => {
-    const project = input.form?.querySelector('input[name="project"]')?.value ?? '';
-    const n = seen.get(project) || 0;
-    seen.set(project, n + 1);
-    return { input, project, n };
-  });
-}
-
-function lengthsTyped() {
-  return lengthInputs()
-    .map(({ input, project, n }) => ({ project, n, value: input.value, focused: input === document.activeElement }))
-    .filter((typed) => typed.value !== '' || typed.focused);
-}
-
-function carryLengths(typed) {
-  for (const { input, project, n } of lengthInputs()) {
-    const was = typed.find((t) => t.project === project && t.n === n);
-    if (!was) continue;
-    input.value = was.value;
-    if (was.focused && input !== document.activeElement) input.focus({ preventScroll: true });
-  }
-}
-
 const replace = (o, f) => (o === document.body ? o.replaceChildren(...f.childNodes) : o.replaceWith(f));
 
 // Whether `fresh` sits under `freshRoot` exactly as `old` sits under `oldRoot`.
@@ -494,7 +467,6 @@ async function refresh(link) {
   const [x, y] = [window.scrollX, window.scrollY];
   const disclosure = active?.closest?.('summary')?.parentElement;
   const disclosed = disclosure && keyed(document).find(([d]) => d === disclosure)?.[1];
-  const typed = lengthsTyped();
   settle();
   swapping = true;
   try {
@@ -508,7 +480,6 @@ async function refresh(link) {
     swapping = false;
   }
   fading = true;
-  carryLengths(typed);
   const section = shade && document.querySelector(SECTION);
   const drawn = section ? shadeOpen(section) : undefined;
   // Replacing the body's children can move the page; part swaps leave it alone.
