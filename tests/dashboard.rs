@@ -11832,7 +11832,7 @@ fn a_pause_or_resume_post_from_the_projects_page_brings_the_operator_back_to_tha
             &dashboard,
             path,
             &same_origin(&dashboard),
-            &format!("{}&page=projects", pause_body(&token, "")),
+            &format!("{}&page=projects", pause_body(&token)),
         );
         assert!(response.starts_with("HTTP/1.1 303"), "{path}: {response}");
         assert_eq!(
@@ -11859,7 +11859,7 @@ fn a_project_post_names_only_the_ledger_or_the_projects_page_to_go_back_to() {
             &dashboard,
             "/pause",
             &same_origin(&dashboard),
-            &format!("{}&page={page}", pause_body(&token, "")),
+            &format!("{}&page={page}", pause_body(&token)),
         );
         assert!(response.starts_with("HTTP/1.1 303"), "{page}: {response}");
         assert_eq!(
@@ -12227,8 +12227,9 @@ fn dashboard_with_an_applied_build(label: &str, actions: bool) -> (PathBuf, Dash
     (root, dashboard)
 }
 
-fn pause_body(token: &str, length: &str) -> String {
-    format!("project=demo&length={length}&token={token}")
+/// The form the lone Pause button sends: no `length` field.
+fn pause_body(token: &str) -> String {
+    format!("project=demo&token={token}")
 }
 
 /// The fixture description's `pause.longest`.
@@ -12255,7 +12256,7 @@ fn a_pause_post_with_no_length_pauses_the_project_for_the_longest_pause_without_
         &dashboard,
         "/pause",
         &same_origin(&dashboard),
-        &pause_body(&token, ""),
+        &pause_body(&token),
     );
 
     assert!(response.starts_with("HTTP/1.1 303"), "{response}");
@@ -12269,47 +12270,48 @@ fn a_pause_post_with_no_length_pauses_the_project_for_the_longest_pause_without_
     nothing_requested(&root);
 }
 
-#[test]
-fn a_pause_post_with_a_length_pauses_the_project_that_long() {
-    let (root, dashboard) = dashboard_with_an_applied_build("pause-post-length", true);
+/// Posts a pause carrying `length`, as a tab opened before the upgrade does, and asserts
+/// it is neither refused nor shortened.
+fn assert_an_old_tab_pause_lasts_the_longest_pause(label: &str, length: &str) {
+    let (root, dashboard) = dashboard_with_an_applied_build(label, true);
     let token = page_token(&dashboard);
 
     let response = post_to(
         &dashboard,
         "/pause",
         &same_origin(&dashboard),
-        &pause_body(&token, "90m"),
+        &format!("project=demo&length={length}&token={token}"),
     );
 
-    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
-    let ends = katabatic::pauses::read(&root, "demo").unwrap().ends();
-    assert_ends_in(ends, 90 * 60);
+    assert!(response.starts_with("HTTP/1.1 303"), "{length}: {response}");
+    let Some(katabatic::pauses::Found::Known(pause)) = katabatic::pauses::read(&root, "demo")
+    else {
+        panic!("{length}: no pause: {response}");
+    };
+    assert_eq!(pause.origin, katabatic::requests::Origin::Dashboard);
+    assert_ends_in(pause.ends, LONGEST);
 }
 
 #[test]
-fn a_pause_post_refused_by_the_library_or_the_length_writes_nothing() {
+fn a_pause_post_from_an_old_tab_carrying_a_valid_length_still_pauses_for_the_longest_pause() {
+    assert_an_old_tab_pause_lasts_the_longest_pause("pause-post-length", "1h");
+}
+
+#[test]
+fn a_pause_post_from_an_old_tab_carrying_a_length_over_the_longest_is_not_refused() {
+    assert_an_old_tab_pause_lasts_the_longest_pause("pause-post-long-length", "48h");
+}
+
+#[test]
+fn a_pause_post_from_an_old_tab_carrying_an_invalid_length_is_not_refused() {
+    assert_an_old_tab_pause_lasts_the_longest_pause("pause-post-bad-length", "soon");
+}
+
+#[test]
+fn a_pause_post_refused_by_the_library_writes_nothing() {
     let (root, dashboard) = dashboard_with_an_applied_build("pause-post-refused", true);
     let token = page_token(&dashboard);
-    let too_long = format!("{}s", LONGEST + 1);
     for (body, status, said) in [
-        (
-            pause_body(&token, &too_long),
-            400,
-            format!(
-                "a pause of {} seconds is longer than the longest, {LONGEST} seconds",
-                LONGEST + 1
-            ),
-        ),
-        (
-            pause_body(&token, "soon"),
-            400,
-            "\"soon\" is not a length".to_string(),
-        ),
-        (
-            pause_body(&token, "0"),
-            400,
-            "\"0\" is not a length".to_string(),
-        ),
         (
             format!("project=nobody&token={token}"),
             400,
@@ -12347,7 +12349,7 @@ fn a_pause_post_with_nothing_applied_is_refused_and_writes_nothing() {
         &dashboard,
         "/pause",
         &same_origin(&dashboard),
-        &pause_body(&token, ""),
+        &pause_body(&token),
     );
 
     assert!(response.starts_with("HTTP/1.1 409"), "{response}");
@@ -12366,7 +12368,7 @@ fn a_resume_post_removes_the_pause_without_katabatic() {
         &dashboard,
         "/pause",
         &same_origin(&dashboard),
-        &pause_body(&token, "1h"),
+        &pause_body(&token),
     );
     assert!(paused.starts_with("HTTP/1.1 303"), "{paused}");
     assert!(katabatic::pauses::read(&root, "demo").is_some());
@@ -12403,28 +12405,20 @@ fn a_forged_pause_or_resume_post_is_refused_and_writes_nothing() {
             (
                 "a foreign Origin",
                 "Origin: http://evil.example\r\n".to_string(),
-                pause_body(&token, ""),
+                pause_body(&token),
             ),
             (
                 "a foreign Referer",
                 "Referer: http://evil.example/page\r\n".to_string(),
-                pause_body(&token, ""),
+                pause_body(&token),
             ),
-            (
-                "no Origin or Referer",
-                String::new(),
-                pause_body(&token, ""),
-            ),
+            ("no Origin or Referer", String::new(), pause_body(&token)),
             (
                 "no token",
                 same_origin(&dashboard),
                 "project=demo".to_string(),
             ),
-            (
-                "a wrong token",
-                same_origin(&dashboard),
-                pause_body(&other, ""),
-            ),
+            ("a wrong token", same_origin(&dashboard), pause_body(&other)),
         ];
         for (what, headers, body) in cases {
             let response = post_to(&dashboard, path, &headers, &body);
