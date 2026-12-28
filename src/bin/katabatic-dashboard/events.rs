@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{ClaimedIssue, Event, HeldCause, HoldEndedCause, Open, parse_rfc3339};
-use katabatic::read_model::{FeedEntry, FeedFilter, FeedPage};
+use katabatic::read_model::{ChildResult, FeedEntry, FeedFilter, FeedPage};
 use katabatic::requests::{Kind, Origin, Refusal};
 use serde_json::Value;
 
@@ -102,7 +102,7 @@ pub fn render_child(
     let outcome = if facts.ended {
         format!(
             "<dd data-outcome data-tone=\"{}\">{}</dd>",
-            history::tone(facts).name(),
+            history::Tone::of(facts.result()).name(),
             escape(&history::outcome_text(facts))
         )
     } else {
@@ -813,21 +813,21 @@ fn event_row(reading: &Reading, fields: &Fields, offset: Option<Offset>, query: 
                 recover,
                 reason,
                 ..
-            } => Some(history::tone_of(
+            } => Some(history::Tone::of(ChildResult::of_words(
                 outcome.as_deref(),
                 recover.as_deref(),
                 reason.as_deref(),
-            )),
+            ))),
             _ => None,
         },
         _ if text(fields, "event") == Some("child-ended") => {
             let word = |key: &str| fields.get(key).map(plain);
             let (outcome, recover, reason) = (word("outcome"), word("recover"), word("reason"));
-            Some(history::tone_of(
+            Some(history::Tone::of(ChildResult::of_words(
                 outcome.as_deref(),
                 recover.as_deref(),
                 reason.as_deref(),
-            ))
+            )))
         }
         _ => None,
     }

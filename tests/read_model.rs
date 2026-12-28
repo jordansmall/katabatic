@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use katabatic::child;
 use katabatic::events::{Event, Open, Writer};
 use katabatic::events_database::FILE_NAME;
-use katabatic::read_model::{self, Holder, Outcome, Reason, RequestAnswer, Unavailable};
+use katabatic::read_model::{
+    self, ChildResult, Holder, Outcome, Reason, RequestAnswer, Unavailable,
+};
 use katabatic::requests::{Kind, Origin, Refusal};
 use katabatic::schedule;
 use rusqlite::Connection;
@@ -1009,5 +1011,67 @@ fn a_child_reads_back_with_typed_facts_and_keeps_a_word_this_build_has_no_case_f
     assert_eq!(later.outcome, Some(Open::Unknown(word())));
     assert_eq!(later.reason, Some(Open::Unknown(word())));
     assert_eq!(later.recover, Some(Open::Unknown(word())));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The `(outcome, recover, reason)` words a Child can end with, and the result each comes to.
+type Ending = (
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+    ChildResult,
+);
+
+/// Every ending this build has a case for, and one with words it has none for.
+const ENDINGS: [Ending; 10] = [
+    (Some("complete"), None, None, ChildResult::Succeeded),
+    (None, Some("landed"), None, ChildResult::Succeeded),
+    (None, None, Some("nothing-to-do"), ChildResult::FoundNothing),
+    (
+        None,
+        None,
+        Some("none-dispatchable"),
+        ChildResult::FoundNothing,
+    ),
+    (
+        None,
+        None,
+        Some("nothing-claimed"),
+        ChildResult::FoundNothing,
+    ),
+    (Some("failed"), None, None, ChildResult::Failed),
+    (None, None, Some("box-absent"), ChildResult::Failed),
+    (None, Some("released"), None, ChildResult::Failed),
+    (None, None, None, ChildResult::Failed),
+    (
+        Some("from-later"),
+        Some("from-later"),
+        Some("from-later"),
+        ChildResult::Failed,
+    ),
+];
+
+#[test]
+fn an_ended_child_succeeded_found_nothing_or_failed() {
+    let mut events = Vec::new();
+    for (at, (outcome, recover, reason, _)) in ENDINGS.iter().enumerate() {
+        let n = at as u64 + 1;
+        events.push(started("demo", 1, n, n));
+        events.push(ended("demo", n, n, *outcome, *recover, *reason));
+    }
+    let (root, model) = seeded("child-result", &events);
+    for (at, (outcome, recover, reason, expected)) in ENDINGS.iter().enumerate() {
+        let child = model
+            .child(&child_id(at as u64 + 1))
+            .expect("readable")
+            .expect("the Child is there");
+        let words = (outcome, recover, reason);
+        assert_eq!(child.result(), *expected, "{words:?}");
+        assert_eq!(
+            ChildResult::of_words(*outcome, *recover, *reason),
+            *expected,
+            "{words:?}"
+        );
+    }
     let _ = fs::remove_dir_all(&root);
 }
