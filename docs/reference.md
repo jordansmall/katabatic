@@ -1112,9 +1112,8 @@ any, holds the starting turn.
 ### A check now
 
 A Request of kind `check-now`, made by the command or on the Dashboard, asks for a Project's probe at once (see The
-check-now command). A Request refused as `stale` never reaches the core (see
-Requests). The core answers it with `request-accepted` or
-`request-refused`, by the first of these that holds:
+check-now command). A `stale` Request is refused by the core before anything else (see Requests). The core
+answers it with `request-accepted` or `request-refused`, by the first of these that holds:
 
 - A Project the build does not declare is refused as `no-such-project`, a
   disabled one as `disabled`, a Paused one as `paused` (see Paused Projects),
@@ -3631,7 +3630,7 @@ and no `request-accepted` or `request-refused` answers it.
   and answers each with one event, `request-accepted` or `request-refused`; the
   refusals of unreadable files come first.
 - A Request made longer ago than `requests.maxAge` when it is taken up is
-  refused as `stale` and never reaches the scheduling rule, so nothing is
+  refused as `stale` by the core, before any other reason, so nothing is
   probed for it. One made at a time still to come is not stale. The bound is
   the one the running build declares.
 - A file that cannot be read as a Request, because it is not one or its
