@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::awake::Zone;
-use crate::box_build::{self, BoxBuilt};
+use crate::box_build::{self, BoxBuilt, BuildBox, Building};
 use crate::child::{self, Child, Message, Stop};
 use crate::child_record::{self, Leftover};
 use crate::demand::{AskForDemand, BlockerState, Cause, Held, Reading};
@@ -62,7 +62,7 @@ enum Input {
     SweepNotStarted(String),
     /// A Box build ended.
     BoxBuilt(BoxBuilt),
-    /// `box_build::build` failed outright, so no report will ever come for the build.
+    /// Starting the Box build failed outright, so no report will ever come for the build.
     BoxBuildNotStarted(String),
     /// A Runtime check ended.
     RuntimeChecked(RuntimeChecked),
@@ -295,7 +295,7 @@ struct Edge {
     sweeps: Sender<Swept>,
     nix_dir: PathBuf,
     box_build_time_limit: Duration,
-    box_builds: Sender<BoxBuilt>,
+    box_builds: Sender<Building>,
     runtime_check_time_limit: Duration,
     runtime_checks: Sender<RuntimeChecked>,
     directories: Sender<(String, StateDirectory)>,
@@ -330,7 +330,6 @@ struct Edge {
     stops_heard: u64,
     /// Box builds started and not yet reported. Each ends within its time limit, and the program
     /// does not leave while one runs: its launcher would outlive the program.
-    box_builds_running: usize,
     /// Runtime checks started and not yet reported. Each ends within its time limit, and the
     /// program does not leave while one runs: its launcher would outlive the program.
     runtime_checks_running: usize,
@@ -570,7 +569,12 @@ pub fn run(
     forward(message_rx, &inputs, Input::Child);
     forward(reading_rx, &inputs, Input::Reading);
     forward(sweep_rx, &inputs, Input::Swept);
-    forward(box_build_rx, &inputs, Input::BoxBuilt);
+    forward(box_build_rx, &inputs, |building| match building {
+        Building::StateDirectory { project, directory } => {
+            Input::Reading(Reading::StateDirectory { project, directory })
+        }
+        Building::Built(built) => Input::BoxBuilt(built),
+    });
     forward(runtime_check_rx, &inputs, Input::RuntimeChecked);
     forward(directory_rx, &inputs, |(project, directory)| {
         Input::Reading(Reading::StateDirectory { project, directory })
@@ -649,7 +653,6 @@ pub fn run(
         pauses: HashMap::new(),
         pause_stuck: HashSet::new(),
         stops_heard: 0,
-        box_builds_running: 0,
         runtime_checks_running: 0,
         leftovers: HashMap::new(),
         recorded: HashMap::new(),
@@ -845,7 +848,6 @@ pub fn run(
         if edge.stopping
             && edge.live.is_empty()
             && edge.errands.out() == 0
-            && edge.box_builds_running == 0
             && edge.runtime_checks_running == 0
         {
             break;
@@ -1396,7 +1398,6 @@ impl Edge {
             // A Child with no record has nothing for the new program to take it up from.
             && self.live.values().all(|live| live.record.is_some())
             && self.errands.out() == 0
-            && self.box_builds_running == 0
             && self.runtime_checks_running == 0
             && self.leftovers.is_empty();
         self.replacing.as_deref().filter(|_| ready)
@@ -1502,11 +1503,9 @@ impl Edge {
         {
             self.errands.heard();
         }
-        if matches!(input, Input::Swept(_)) {
+        // Not BoxBuildNotStarted: a refused start never counted as out.
+        if matches!(input, Input::Swept(_) | Input::BoxBuilt(_)) {
             self.errands.heard();
-        }
-        if matches!(input, Input::BoxBuilt(_) | Input::BoxBuildNotStarted(_)) {
-            self.box_builds_running = self.box_builds_running.saturating_sub(1);
         }
         if matches!(
             input,
@@ -2956,29 +2955,27 @@ impl Edge {
         if self.replacing.is_some() {
             return;
         }
-        // Counted either way, so the decrement on the fed-back input balances.
-        self.box_builds_running += 1;
-        let started =
-            self.projects.get(project).is_some_and(|launch_project| {
-                match box_build::build(
-                    &self.host,
-                    launch_project,
-                    &self.nix_dir,
-                    self.box_build_time_limit,
-                    self.box_builds.clone(),
-                    self.directories.clone(),
-                ) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        eprintln!("katabatic: cannot build the Box of {project}: {e}");
-                        false
-                    }
-                }
-            });
-        if !started {
+        let Some(launch_project) = self.projects.get(project) else {
             let _ = self
                 .inputs
                 .send(Input::BoxBuildNotStarted(project.to_string()));
+            return;
+        };
+        match self.errands.start_uncredentialed(
+            BuildBox::new(&self.nix_dir),
+            &self.host,
+            launch_project,
+            self.box_build_time_limit,
+            self.box_builds.clone(),
+        ) {
+            // The build already running reports for itself.
+            Ok(Started::Started | Started::AlreadyOut) => {}
+            Err(e) => {
+                eprintln!("katabatic: cannot build the Box of {project}: {e}");
+                let _ = self
+                    .inputs
+                    .send(Input::BoxBuildNotStarted(project.to_string()));
+            }
         }
     }
 
