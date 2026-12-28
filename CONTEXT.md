@@ -281,3 +281,18 @@ Project and work that holds it, every Project with one word for its
 state, the last 24 hours of Slot usage by Project, and the Children running,
 each a card, itself a link, with a peek at its log.
 _Avoid_: home page, overview, front page.
+
+**Live view**:
+The part of the Dashboard every page shows and keeps current: how old the
+status file is, the Pool's Slots and who holds each, the Children running,
+every Project with its state, and the last 24 hours of Slot usage. It arrives
+inside every page and is then asked for again about once a second while the
+page is visible. Not a Published surface.
+_Avoid_: snapshot, state, dashboard data, status.
+
+**Panel**:
+One named part of a Dashboard page, such as the Slots, the Children running,
+the last 24 hours or the Events feed, drawn from values it is given. A page is
+a list of Panels, so rearranging a page changes the list, not the Panels.
+_Avoid_: widget, component (the code's word), card (one item within a
+Panel), section.
