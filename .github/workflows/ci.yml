@@ -35,6 +35,21 @@ jobs:
       - name: Test
         run: nix develop .#ci --command cargo test --locked
 
+  # macos-latest is aarch64, so this is the only place aarch64-darwin is built.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v32
+
+      - name: Build
+        run: nix build --print-build-logs .#katabatic
+
+      - name: Lint
+        run: nix develop .#ci --command cargo clippy --locked --all-targets -- -D warnings
+
   # Builds spindrift's Go launcher and evaluates several harnesses, so it gets
   # its own timeout and runs beside `check` rather than lengthening it.
   flake-check:
@@ -111,8 +126,9 @@ jobs:
         if: steps.scope.outputs.program-only == 'true'
         run: nix build --no-link --print-build-logs .#checks.x86_64-linux.program-checks
 
-      # Runners can only build x86_64-linux, so the other declared systems are
-      # evaluated, not built. Only aarch64-linux has checks; they are left out
+      # This job only builds x86_64-linux, so the other declared systems are
+      # evaluated, not built (the `macos` job builds katabatic on aarch64-darwin,
+      # without the checks). Only aarch64-linux has checks; they are left out
       # since they repeat the x86_64-linux checks built above, so a check broken
       # only on aarch64-linux does not fail here.
       - name: Evaluate the other declared systems
