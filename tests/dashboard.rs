@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use katabatic::events::{BlockedIssue, Event, HeldCause, Writer, parse_rfc3339};
 use katabatic::status::{
     self, Applied, AwakeSpan, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
-    LeftoverState, LeftoverStatus, Pool, ProjectStatus, Slot, SlotState, Status,
+    LeftoverState, LeftoverStatus, LogRemoval, Pool, ProjectStatus, Slot, SlotState, Status,
 };
 
 #[path = "support/events_history.rs"]
@@ -4165,11 +4165,7 @@ fn a_named_log_that_log_removal_deleted_is_pruned_with_only_the_database() {
         )],
     );
     fs::remove_file(&log).unwrap();
-    fs::write(
-        root.join("status.json"),
-        status_with_removal(r#"{"days":1}"#),
-    )
-    .unwrap();
+    status::write(&root, fixed_status_time(), &status_with_removal(Some(1))).unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let page = dashboard.get(&format!("/child/{}?tab=0", child_id_of(1)));
     let body = body_of(&page);
@@ -4315,8 +4311,8 @@ fn a_named_path_is_served_by_its_encoded_form() {
 }
 
 /// The drill-in page of Child 1, whose events at `at` name an absent Child log and an absent
-/// Pass log, with the tab `tab` open. `status` is the status file's text, or none for no file.
-fn absent_logs_page(at: &str, status: Option<&str>, tab: usize) -> String {
+/// Pass log, with the tab `tab` open. `status` is what the writer writes, or none for no file.
+fn absent_logs_page(at: &str, status: Option<&Status>, tab: usize) -> String {
     let root = scratch("absent-logs");
     seed_events(
         &root,
@@ -4326,7 +4322,7 @@ fn absent_logs_page(at: &str, status: Option<&str>, tab: usize) -> String {
         ],
     );
     if let Some(status) = status {
-        fs::write(root.join("status.json"), status).unwrap();
+        status::write(&root, fixed_status_time(), status).unwrap();
     }
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(&format!("/child/{}?tab={tab}", child_id_of(1)));
@@ -4334,14 +4330,17 @@ fn absent_logs_page(at: &str, status: Option<&str>, tab: usize) -> String {
     body_of(&response).to_string()
 }
 
-fn status_with_removal(removal: &str) -> String {
-    format!(r#"{{"schema":1,"katabatic":{{"logRemoval":{removal}}},"pool":{{"size":1}}}}"#)
+/// A Status whose Katabatic removes logs after `days`, or never when `None`.
+fn status_with_removal(days: Option<u64>) -> Status {
+    let mut status = status_with(1, idle_slots(1));
+    status.katabatic.log_removal = days.map(|days| LogRemoval { days });
+    status
 }
 
 #[test]
 fn an_absent_child_log_is_pruned_when_removal_is_enabled_and_the_event_is_old() {
     let at = "2000-01-01T00:00:00Z";
-    let body = absent_logs_page(at, Some(&status_with_removal(r#"{"days":1}"#)), 0);
+    let body = absent_logs_page(at, Some(&status_with_removal(Some(1))), 0);
     assert!(
         body.contains("<p><span class=\"pruned\">pruned</span></p>"),
         "{body}"
@@ -4351,11 +4350,7 @@ fn an_absent_child_log_is_pruned_when_removal_is_enabled_and_the_event_is_old() 
 
 #[test]
 fn an_absent_log_is_missing_when_removal_is_disabled() {
-    let body = absent_logs_page(
-        "2000-01-01T00:00:00Z",
-        Some(&status_with_removal("null")),
-        0,
-    );
+    let body = absent_logs_page("2000-01-01T00:00:00Z", Some(&status_with_removal(None)), 0);
     assert!(
         body.contains("<p><span class=\"missing\">missing</span></p>"),
         "{body}"
@@ -4368,7 +4363,7 @@ fn an_absent_log_is_missing_when_removal_is_disabled() {
 fn an_absent_log_is_missing_when_the_event_is_not_old_enough() {
     let body = absent_logs_page(
         "2999-01-01T00:00:00Z",
-        Some(&status_with_removal(r#"{"days":1}"#)),
+        Some(&status_with_removal(Some(1))),
         0,
     );
     assert!(
@@ -4382,7 +4377,7 @@ fn an_absent_log_is_missing_when_the_event_is_not_old_enough() {
 fn an_absent_pass_log_is_missing_even_when_removal_is_enabled_and_the_event_is_old() {
     let body = absent_logs_page(
         "2000-01-01T00:00:00Z",
-        Some(&status_with_removal(r#"{"days":1}"#)),
+        Some(&status_with_removal(Some(1))),
         1,
     );
     assert!(
@@ -4436,7 +4431,7 @@ fn an_absent_log_is_pruned_only_once_the_event_is_older_than_the_removal_days() 
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let status = status_with_removal(r#"{"days":1}"#);
+    let status = status_with_removal(Some(1));
     let just_inside = absent_logs_page(&rfc3339_utc(now - 86_400 + 120), Some(&status), 0);
     assert!(
         just_inside.contains("<p><span class=\"missing\">missing</span></p>"),
@@ -4479,11 +4474,7 @@ fn an_asked_to_stop_event_of_a_restarted_number_keeps_the_log_missing_not_pruned
             ),
         ],
     );
-    fs::write(
-        root.join("status.json"),
-        status_with_removal(r#"{"days":1}"#),
-    )
-    .unwrap();
+    status::write(&root, fixed_status_time(), &status_with_removal(Some(1))).unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(&format!("/child/{}", child_id_of(1)));
     let body = body_of(&response);
@@ -4524,11 +4515,7 @@ fn an_asked_to_stop_freshens_the_log_time_of_a_child_started_long_ago() {
             ),
         ],
     );
-    fs::write(
-        root.join("status.json"),
-        status_with_removal(r#"{"days":1}"#),
-    )
-    .unwrap();
+    status::write(&root, fixed_status_time(), &status_with_removal(Some(1))).unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(&format!("/child/{}", child_id_of(1)));
     let body = body_of(&response);
