@@ -11,8 +11,8 @@ use crate::logs;
 use crate::query::{self, Look, Offset, Query, Side, Theme};
 use crate::read_model::{self, Explanation, ReadModel, Unavailable};
 use crate::settings;
-use crate::status::{self, Project, Reading, Status};
 use crate::usage;
+use katabatic::status_reader::{self, Project, Reading, Status};
 
 /// `query` is the raw text after `?`.
 pub fn route(
@@ -31,7 +31,7 @@ pub fn route(
             let offset = Offset::from_query(&query);
             let now = SystemTime::now();
             // One read, so the header's age and the cards describe the same file.
-            let reading = shown(status::read(state_root));
+            let reading = shown(status_reader::read(state_root));
             let model = read_model::open(state_root);
             let (status, body) = match &reading {
                 Ok(status) => (
@@ -61,7 +61,7 @@ pub fn route(
             )
         }
         "/events" => {
-            let projects: Vec<String> = shown(status::read(state_root))
+            let projects: Vec<String> = shown(status_reader::read(state_root))
                 .map(|status| status.projects.iter().map(|p| p.name.clone()).collect())
                 .unwrap_or_default();
             let body = match read_model::open(state_root) {
@@ -127,7 +127,7 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
     if !events::is_plain(id) {
         return None;
     }
-    let status = shown(status::read(state_root)).ok();
+    let status = shown(status_reader::read(state_root)).ok();
     let removal_days = status
         .as_deref()
         .and_then(|status| status.katabatic.removal_days());
@@ -190,12 +190,12 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
                 )
                 .map_err(|unavailable| unavailable.explanation())
         });
-    let history = |removal_days, projects: &[status::Project]| match &history_data {
+    let history = |removal_days, projects: &[Project]| match &history_data {
         Ok(data) => history::render(data, &filter, query, now, offset, removal_days, projects),
         Err(explanation) => history::unavailable(explanation),
     };
     let offered = offered(state_root, actions);
-    let html = match shown(status::read(state_root)) {
+    let html = match shown(status_reader::read(state_root)) {
         Ok(status) => {
             let history = history(status.katabatic.removal_days(), &status.projects);
             layout(
@@ -1078,7 +1078,7 @@ fn page(
     script: &str,
     body: &str,
 ) -> String {
-    let status = shown(status::read(state_root)).ok();
+    let status = shown(status_reader::read(state_root)).ok();
     page_with(status.as_deref(), path, query, title, current, script, body)
 }
 
