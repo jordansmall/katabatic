@@ -12728,6 +12728,141 @@ fn an_abort_for_an_ended_child_or_one_the_program_does_not_hold_is_refused() {
     assert_eq!(unheld, vec![abort_refused("child-alpha")]);
 }
 
+/// `event`, a Request, made `age` ago.
+fn aged(event: Event, age: Option<Duration>) -> Event {
+    let Event::Request {
+        request, child, at, ..
+    } = event
+    else {
+        unreachable!("aged takes a Request")
+    };
+    Event::Request {
+        request,
+        child,
+        age,
+        at,
+    }
+}
+
+fn stale_refusal(request: Request) -> Action {
+    request_refused(request, Refusal::Stale)
+}
+
+#[test]
+fn a_request_older_than_the_max_age_is_refused_as_stale_and_nothing_is_probed() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+
+    let actions = core.handle(aged(check_now("alpha", secs(2)), Some(secs(31))));
+
+    assert_eq!(
+        actions,
+        vec![stale_refusal(request_made(
+            requests::Kind::CheckNow,
+            "alpha"
+        ))]
+    );
+}
+
+#[test]
+fn a_request_exactly_the_max_age_old_is_not_stale() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+
+    let actions = core.handle(aged(check_now("alpha", secs(2)), Some(secs(30))));
+
+    assert!(actions.contains(&accepted("alpha")));
+    assert!(!actions.iter().any(|a| is_refusal(a, Refusal::Stale)));
+}
+
+#[test]
+fn a_request_made_in_the_future_is_not_stale() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+
+    let actions = core.handle(aged(check_now("alpha", secs(2)), None));
+
+    assert!(actions.contains(&accepted("alpha")));
+    assert!(!actions.iter().any(|a| is_refusal(a, Refusal::Stale)));
+}
+
+#[test]
+fn the_longest_age_is_the_cores_setting() {
+    let short = Config {
+        requests_max_age: secs(5),
+        ..config(2, vec![project("alpha")])
+    };
+    let (mut core, _) = core_at(short, secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+
+    let over = core.handle(aged(check_now("alpha", secs(2)), Some(secs(6))));
+    let at_the_limit = core.handle(aged(check_now("alpha", secs(3)), Some(secs(5))));
+
+    assert_eq!(
+        over,
+        vec![stale_refusal(request_made(
+            requests::Kind::CheckNow,
+            "alpha"
+        ))]
+    );
+    assert!(at_the_limit.contains(&accepted("alpha")));
+}
+
+#[test]
+fn a_stale_abort_is_refused_as_stale_not_as_no_such_child_and_aborts_nothing() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let child = started(&core.handle(reading("alpha", secs(1), 1)))[0];
+
+    let held = core.handle(aged(
+        abort("child-alpha", Some(child), secs(2)),
+        Some(secs(31)),
+    ));
+    let unheld = core.handle(aged(abort("child-alpha", None, secs(3)), Some(secs(31))));
+
+    let expected = vec![stale_refusal(request_made(
+        requests::Kind::Abort,
+        "child-alpha",
+    ))];
+    assert_eq!(held, expected);
+    assert_eq!(unheld, expected);
+}
+
+#[test]
+fn a_stale_check_now_for_an_unknown_project_is_refused_as_stale_not_as_no_such_project() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(aged(check_now("nowhere", secs(1)), Some(secs(31))));
+
+    assert_eq!(
+        actions,
+        vec![stale_refusal(request_made(
+            requests::Kind::CheckNow,
+            "nowhere"
+        ))]
+    );
+}
+
+#[test]
+fn a_request_file_that_could_not_be_read_is_refused_as_unreadable() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(Event::RequestUnreadable {
+        request: "garbage-1".to_string(),
+        at: secs(1),
+    });
+
+    assert_eq!(
+        actions,
+        vec![Action::Publish(Box::new(events::Event::RequestRefused {
+            request: "garbage-1".to_string(),
+            kind: None,
+            target: None,
+            origin: None,
+            reason: Refusal::Unreadable.into(),
+        }))]
+    );
+}
+
 #[test]
 fn an_aborted_childs_end_is_excused_and_leaves_its_projects_failure_count_alone() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
