@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -42,8 +42,13 @@ pub trait Errand {
     const LOG: &'static str;
     const REPLACEMENT: Replacement;
     fn args(&self) -> Vec<String>;
-    /// Reads one launcher Report; `output` is the kept log's path.
-    fn read(report: Report, output: &Path) -> Read<Self::Message>;
+    /// Directories appended to the launcher's `PATH`, after its own.
+    fn path_tail(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// Reads one launcher Report; `output` is the kept log's path. `&self` lets an answer depend on
+    /// what the Errand itself knows, such as when it started.
+    fn read(&self, report: Report, output: &Path) -> Read<Self::Message>;
 }
 
 /// The in-flight Errands by kind and Project, so a Project's kinds run alongside one another.
@@ -75,13 +80,45 @@ pub struct Errands {
 }
 
 impl Errands {
-    pub fn start<E: Errand>(
+    pub fn start<E: Errand + Send + 'static>(
         &mut self,
         errand: E,
         host: &Host,
         project: &Project,
         time_limit: Duration,
         credentials: Credentials,
+        messages: Sender<E::Message>,
+    ) -> io::Result<Started> {
+        self.start_with(
+            errand,
+            host,
+            project,
+            time_limit,
+            Some(credentials),
+            messages,
+        )
+    }
+
+    /// Starts with no credentials and no Secrets file read, so a Project missing credentials is
+    /// never Held; see `launch::start_with`.
+    pub fn start_uncredentialed<E: Errand + Send + 'static>(
+        &mut self,
+        errand: E,
+        host: &Host,
+        project: &Project,
+        time_limit: Duration,
+        messages: Sender<E::Message>,
+    ) -> io::Result<Started> {
+        self.start_with(errand, host, project, time_limit, None, messages)
+    }
+
+    fn start_with<E: Errand + Send + 'static>(
+        &mut self,
+        errand: E,
+        host: &Host,
+        project: &Project,
+        time_limit: Duration,
+        credentials: Option<Credentials>,
         messages: Sender<E::Message>,
     ) -> io::Result<Started> {
         let key = (E::LOG, project.name.clone());
@@ -106,7 +143,7 @@ impl Errands {
         let output = format!("katabatic-{}-{nanos}-{sequence}.log", E::LOG);
         let path = state_root::project_dir(&host.state_root, &project.name).join(&output);
         let (tx, rx) = mpsc::channel();
-        let started = launch::start(
+        let started = launch::start_with(
             host,
             project,
             Run {
@@ -117,6 +154,7 @@ impl Errands {
                 report_pipe: None,
             },
             credentials,
+            &errand.path_tail(),
             tx,
         );
         let signaller = match started {
@@ -124,7 +162,7 @@ impl Errands {
             Err(error) => {
                 // The directory may already be created and stamped; the core must still hear it.
                 for report in rx.try_iter() {
-                    if let Read::Before(message) = E::read(report, &path) {
+                    if let Read::Before(message) = errand.read(report, &path) {
                         let _ = messages.send(message);
                     }
                 }
@@ -142,7 +180,7 @@ impl Errands {
         }
         thread::spawn(move || {
             for report in rx {
-                match E::read(report, &path) {
+                match errand.read(report, &path) {
                     Read::Before(message) => {
                         let _ = messages.send(message);
                     }

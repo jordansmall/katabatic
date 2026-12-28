@@ -33,7 +33,7 @@ impl Errand for AskForDemand {
         ]
     }
 
-    fn read(report: Report, output: &Path) -> Read<Reading> {
+    fn read(&self, report: Report, output: &Path) -> Read<Reading> {
         let reading = match report {
             Report::StateDirectory { project, directory } => {
                 Reading::StateDirectory { project, directory }

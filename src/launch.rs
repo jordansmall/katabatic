@@ -291,7 +291,10 @@ pub fn run_attached(host: &Host, project: &Project, args: &[String]) -> io::Resu
         .status()
 }
 
-fn start_with(
+/// With `credentials` `None`, no Secrets file is read, host-wide or the Project's own, so a missing
+/// or unusable one never holds the run (no `Report::Held` is sent). `path_tail` is appended to the
+/// launcher's `PATH` after its runtime, helper and Katabatic directories.
+pub(crate) fn start_with(
     host: &Host,
     project: &Project,
     run: Run,

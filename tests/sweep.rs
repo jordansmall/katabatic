@@ -350,7 +350,7 @@ fn the_sweep_asks_for_late_merges_and_a_replacement_ends_it_early() {
 #[test]
 fn reading_an_exit_zero_answers_swept_with_what_the_log_carried_and_removes_the_log() {
     let path = kept_log("read-swept");
-    let read = LateMergeSweep::read(
+    let read = LateMergeSweep.read(
         Report::Exited {
             project: "demo".into(),
             code: Some(0),
@@ -373,7 +373,7 @@ fn reading_an_exit_zero_answers_swept_with_what_the_log_carried_and_removes_the_
 fn reading_any_other_exit_answers_a_failed_sweep_naming_the_kept_log() {
     for (code, signal) in [(Some(1), None), (None, Some(9))] {
         let path = kept_log("read-exited");
-        let read = LateMergeSweep::read(
+        let read = LateMergeSweep.read(
             Report::Exited {
                 project: "demo".into(),
                 code,
@@ -399,7 +399,7 @@ fn reading_any_other_exit_answers_a_failed_sweep_naming_the_kept_log() {
 fn reading_a_time_out_answers_a_failed_sweep_naming_the_kept_log() {
     let path = kept_log("read-timed-out");
     let time_limit = Duration::from_secs(7);
-    let read = LateMergeSweep::read(
+    let read = LateMergeSweep.read(
         Report::TimedOut {
             project: "demo".into(),
             time_limit,
@@ -422,7 +422,7 @@ fn reading_a_time_out_answers_a_failed_sweep_naming_the_kept_log() {
 #[test]
 fn reading_a_hold_answers_a_failed_sweep_with_no_output_and_nothing_carried() {
     let path = kept_log("read-held");
-    let read = LateMergeSweep::read(
+    let read = LateMergeSweep.read(
         Report::Held {
             project: "demo".into(),
             missing: vec![vec!["GH_TOKEN".into()]],
@@ -447,7 +447,7 @@ fn reading_a_hold_answers_a_failed_sweep_with_no_output_and_nothing_carried() {
 
 #[test]
 fn the_state_directory_is_not_a_sweeps_answer() {
-    let read = LateMergeSweep::read(
+    let read = LateMergeSweep.read(
         Report::StateDirectory {
             project: "demo".into(),
             directory: StateDirectory::Unstamped,
