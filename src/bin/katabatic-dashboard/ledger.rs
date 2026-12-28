@@ -142,11 +142,11 @@ fn children_by_slot(
         if live_child(status, slot).is_some() {
             continue;
         }
-        if let Some(leftover) = status.leftovers.iter().find(|l| l.slot == slot.slot)
+        if let Some(leftover) = status.leftovers.iter().find(|l| Some(l.slot) == slot.slot)
             && let (Some(project), Some(number)) = (leftover.project.as_deref(), leftover.child)
         {
             holders.push(Holder {
-                slot: slot.slot,
+                slot: slot.slot.unwrap_or_default(),
                 project,
                 child: number,
                 leftover: true,
@@ -164,7 +164,7 @@ fn children_by_slot(
 fn matched<'a>(by_slot: &'a [(u64, events::Child)], slot: &Slot) -> Option<&'a events::Child> {
     by_slot
         .iter()
-        .find(|(slot_of, _)| *slot_of == slot.slot)
+        .find(|(slot_of, _)| Some(*slot_of) == slot.slot)
         .map(|(_, child)| child)
 }
 
@@ -513,10 +513,7 @@ fn waiting_note(reset: Option<&str>, offset: Option<Offset>) -> String {
 }
 
 fn live_child<'a>(status: &'a Status, slot: &Slot) -> Option<&'a Child> {
-    status
-        .children
-        .iter()
-        .find(|child| child.slot == Some(slot.slot))
+    status.children.iter().find(|child| child.slot == slot.slot)
 }
 
 #[derive(Clone, Copy)]
@@ -662,6 +659,7 @@ const RESUME: Glyph = Glyph {
 
 /// The first condition that holds names the Project's state.
 pub(crate) fn state_word(project: &Project) -> (String, Tone) {
+    let running = project.running.unwrap_or_default();
     let has_demand = project
         .demand
         .values()
@@ -678,8 +676,8 @@ pub(crate) fn state_word(project: &Project) -> (String, Tone) {
         ("Backing off".into(), Tone::Failure)
     } else if project.probe_failed {
         ("probe failing".into(), Tone::Failure)
-    } else if project.running > 0 {
-        (format!("running {}", project.running), Tone::Muted)
+    } else if running > 0 {
+        (format!("running {running}"), Tone::Muted)
     } else if has_demand {
         ("has Demand".into(), Tone::Muted)
     } else {
@@ -704,7 +702,7 @@ fn slot_item(
     matched: Option<&events::Child>,
     query: &Query,
 ) -> String {
-    let key = key_attr(Some(&slot.slot.to_string()));
+    let key = key_attr(Some(&slot.slot.unwrap_or_default().to_string()));
     if slot.state != "busy" {
         return format!("<li{key}>free</li>\n");
     }
@@ -849,7 +847,7 @@ fn held<'a>(status: &'a Status, slot: &Slot) -> (Option<&'a str>, Option<&'a str
     let leftover = status
         .leftovers
         .iter()
-        .find(|leftover| leftover.slot == slot.slot);
+        .find(|leftover| Some(leftover.slot) == slot.slot);
     (leftover.and_then(|l| l.issue.as_deref()), None)
 }
 
@@ -860,7 +858,7 @@ fn headline(status: &Status) -> String {
         .iter()
         .filter(|slot| slot.state == "busy")
         .count() as u64;
-    let size = status.pool.size;
+    let size = status.pool.size.unwrap_or_default();
     let sentence = if busy == 0 {
         format!("all {} slots are free.", number(size))
     } else {

@@ -212,7 +212,7 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
                         query,
                         now,
                         offset,
-                        &usage_section(model.as_ref(), Some(status.pool.size), offset),
+                        &usage_section(model.as_ref(), status.pool.size, offset),
                         model.as_ref(),
                         offered.as_ref(),
                     )
@@ -1329,7 +1329,7 @@ fn render_projects(
     offered: Option<&ledger::Offered>,
 ) -> String {
     let asked = ledger::asked_project(query, model, offset);
-    let mut out = settings::pool_block(status.pool.size);
+    let mut out = settings::pool_block(status.pool.size.unwrap_or_default());
     out.push_str("<div class=\"projects\">\n");
     for project in &status.projects {
         out.push_str(&project_card(
@@ -1501,16 +1501,15 @@ fn facts(project: &Project, offset: Option<Offset>, now: SystemTime) -> Vec<Stri
             time_text(&demand.asked, offset, now)
         ));
     }
+    let running = project.running.unwrap_or_default();
     match (project.weight, project.cap) {
         (Some(weight), Some(cap)) => facts.push(format!(
-            "running {} of Cap {cap} \u{b7} Weight {weight}",
-            project.running
+            "running {running} of Cap {cap} \u{b7} Weight {weight}"
         )),
-        (Some(weight), None) => facts.push(format!(
-            "running {}, no Cap \u{b7} Weight {weight}",
-            project.running
-        )),
-        (None, _) if project.running > 0 => facts.push(format!("running {}", project.running)),
+        (Some(weight), None) => {
+            facts.push(format!("running {running}, no Cap \u{b7} Weight {weight}"))
+        }
+        (None, _) if running > 0 => facts.push(format!("running {running}")),
         (None, _) => {}
     }
     for blocker in &project.external_blockers {
@@ -1534,7 +1533,7 @@ fn facts(project: &Project, offset: Option<Offset>, now: SystemTime) -> Vec<Stri
     for child in &project.older_build_children {
         facts.push(format!(
             "Child {} runs an older build: {}",
-            child.child,
+            child.child.unwrap_or_default(),
             escape(&child.build)
         ));
     }
@@ -1617,7 +1616,7 @@ fn held_cause(cause: &HoldCause, offset: Option<Offset>, now: SystemTime) -> Str
             None => "Held for its Runtime.".to_string(),
         },
         HoldCause::ModelAccount => "Held while its Model account waits out a limit.".to_string(),
-        HoldCause::Unknown(name) => escape(name.as_deref().unwrap_or("unknown cause")),
+        HoldCause::Unknown { name, .. } => escape(name.as_deref().unwrap_or("unknown cause")),
     }
 }
 
