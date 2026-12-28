@@ -569,3 +569,358 @@ fn a_feed_cursor_naming_no_event_answers_the_newest_page() {
     assert_eq!(named.before, Some(known.as_str()));
     let _ = fs::remove_dir_all(&root);
 }
+
+fn box_built(project: &str, result: &str) -> Event {
+    Event::BoxBuilt {
+        project: project.into(),
+        result: result.into(),
+        output: String::new(),
+        seconds: 1,
+    }
+}
+
+fn demand_changed(project: &str) -> Event {
+    Event::DemandChanged {
+        project: project.into(),
+        research: 0,
+        work: 1,
+        recover: 0,
+    }
+}
+
+fn box_started(project: &str) -> Event {
+    Event::BoxStarted {
+        project: project.into(),
+        slot: 1,
+        child: 1,
+        child_id: None,
+        issue: "1".into(),
+        phase: None,
+        pass_log: None,
+    }
+}
+
+fn child_claimed(project: &str) -> Event {
+    Event::ChildClaimed {
+        project: project.into(),
+        slot: 1,
+        child: 1,
+        child_id: None,
+        issue: "1".into(),
+        record_id: None,
+    }
+}
+
+fn paused(project: &str) -> Event {
+    Event::Paused {
+        project: project.into(),
+        made: None,
+        origin: None,
+        ends: "2026-01-01T12:00:00Z".into(),
+    }
+}
+
+/// The `event` tag of each entry on a feed page, in page order.
+fn page_kinds(page: &read_model::FeedPage) -> Vec<String> {
+    page.entries
+        .iter()
+        .map(|entry| match &entry.reading {
+            read_model::Reading::Known { fields, .. }
+            | read_model::Reading::Unknown { fields, .. } => {
+                fields["event"].as_str().unwrap().to_string()
+            }
+            _ => "raw".to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn routine_events_are_hidden_from_the_feed_unless_asked_for() {
+    let (root, model) = seeded(
+        "feed-routine",
+        &[
+            box_built("alpha", "passed"),
+            demand_changed("alpha"),
+            box_started("alpha"),
+            child_claimed("alpha"),
+            box_built("alpha", "failed"),
+            paused("alpha"),
+            // Only a passed build is routine; a timeout is worth reading.
+            box_built("alpha", "timed-out"),
+            started("alpha", 1, 1, 1),
+        ],
+    );
+    let hidden = read_model::FeedFilter::default();
+    let shown = read_model::FeedFilter {
+        routine: true,
+        ..hidden
+    };
+    let box_built_only = read_model::FeedFilter {
+        kind: Some("box-built"),
+        ..hidden
+    };
+
+    let by_default = model.feed(hidden, None, 10, &[]).unwrap();
+    let asked_for = model.feed(shown, None, 10, &[]).unwrap();
+    let of_a_kind = model.feed(box_built_only, None, 10, &[]).unwrap();
+
+    assert_eq!(
+        page_kinds(&by_default),
+        ["child-started", "box-built", "paused", "box-built"]
+    );
+    assert_eq!(asked_for.entries.len(), 8);
+    assert_eq!(page_kinds(&of_a_kind), ["box-built"; 3]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn project_and_kind_narrow_the_feed_alone_and_together() {
+    let abort_of_a_child = Event::RequestAccepted {
+        request: "r2".into(),
+        kind: Kind::Abort.into(),
+        target: "alpha".into(),
+        origin: Origin::Dashboard.into(),
+    };
+    let (root, model) = seeded(
+        "feed-narrow",
+        &[
+            // A Child's own `kind` field is not the event's kind.
+            started("beta", 1, 1, 1),
+            box_started("alpha"),
+            box_built("alpha", "passed"),
+            box_built("beta", "failed"),
+            paused("alpha"),
+            paused("beta"),
+            // Aimed at the Project alpha, which it names as its target.
+            accepted("r1", "alpha"),
+            // Aimed at a Child, so it belongs to no Project, though the target reads "alpha".
+            abort_of_a_child,
+            Event::Resumed {
+                project: "alpha".into(),
+            },
+        ],
+    );
+    let ask = |project, kind| {
+        let filter = read_model::FeedFilter {
+            project,
+            kind,
+            routine: false,
+        };
+        page_kinds(&model.feed(filter, None, 10, &[]).unwrap())
+    };
+
+    assert_eq!(
+        ask(Some("alpha"), None),
+        ["resumed", "request-accepted", "paused"]
+    );
+    assert_eq!(ask(None, Some("paused")), ["paused", "paused"]);
+    assert_eq!(ask(Some("beta"), Some("paused")), ["paused"]);
+    assert_eq!(ask(Some("alpha"), Some("request-accepted")).len(), 1);
+    assert_eq!(ask(None, None).len(), 7);
+    // The Project's routine events stay hidden, but a routine kind asked for shows.
+    assert_eq!(
+        ask(Some("beta"), None),
+        ["paused", "box-built", "child-started"]
+    );
+    assert_eq!(ask(Some("alpha"), Some("box-built")), ["box-built"]);
+    assert_eq!(ask(Some("alpha"), Some("box-started")), ["box-started"]);
+    assert_eq!(ask(Some("beta"), Some("box-started")), Vec::<String>::new());
+    // `work` names no event, so it is ignored rather than matched against the Child's field.
+    assert_eq!(ask(None, Some("work")), ask(None, None));
+    let with_routine = read_model::FeedFilter {
+        project: Some("alpha"),
+        kind: None,
+        routine: true,
+    };
+    assert_eq!(
+        page_kinds(&model.feed(with_routine, None, 10, &[]).unwrap()),
+        [
+            "resumed",
+            "request-accepted",
+            "paused",
+            "box-built",
+            "box-started"
+        ]
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_size_cap_counts_only_the_rows_the_filter_kept() {
+    let mut events = vec![paused("alpha"), paused("alpha"), paused("alpha")];
+    events.extend((0..5).map(|_| paused("beta")));
+    let (root, model) = seeded("feed-cap", &events);
+    let alpha = read_model::FeedFilter {
+        project: Some("alpha"),
+        ..Default::default()
+    };
+
+    let first = model.feed(alpha, None, 2, &[]).unwrap();
+    let second = model.feed(alpha, first.older.as_deref(), 2, &[]).unwrap();
+
+    assert_eq!(first.entries.len(), 2);
+    assert!(first.older.is_some());
+    assert_eq!(second.entries.len(), 1);
+    assert_eq!(second.older, None);
+    let ids: Vec<_> = first
+        .entries
+        .iter()
+        .chain(&second.entries)
+        .map(|e| &e.id)
+        .collect();
+    let mut newest_first = ids.clone();
+    newest_first.sort_by(|a, b| b.cmp(a));
+    assert_eq!(ids, newest_first);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_project_or_kind_nothing_names_is_ignored_as_if_not_asked() {
+    let (root, model) = seeded("feed-ignored", &[paused("alpha"), paused("beta")]);
+    let nothing_names = read_model::FeedFilter {
+        project: Some("nowhere"),
+        kind: Some("from-the-future"),
+        routine: true,
+    };
+
+    let page = model.feed(nothing_names, None, 10, &[]).unwrap();
+
+    assert_eq!(
+        page.filter,
+        read_model::FeedFilter {
+            routine: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(page_kinds(&page), ["paused", "paused"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_project_only_the_status_file_names_is_known() {
+    let (root, model) = seeded("feed-status-project", &[paused("alpha")]);
+    let gamma = read_model::FeedFilter {
+        project: Some("gamma"),
+        ..Default::default()
+    };
+
+    let page = model.feed(gamma, None, 10, &["gamma".to_string()]).unwrap();
+
+    assert_eq!(page.filter, gamma);
+    assert!(page.entries.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_project_and_kind_in_the_table_but_newer_than_the_page_are_still_known() {
+    let (root, model) = seeded(
+        "feed-beyond-the-page",
+        &[
+            paused("beta"),
+            Event::Resumed {
+                project: "alpha".into(),
+            },
+        ],
+    );
+    let newest = model
+        .feed(read_model::FeedFilter::default(), None, 1, &[])
+        .unwrap();
+    let ask = read_model::FeedFilter {
+        project: Some("alpha"),
+        kind: Some("resumed"),
+        routine: false,
+    };
+
+    // The only older row is beta's `paused`: alpha and `resumed` are in the table, not on the page.
+    let page = model
+        .feed(ask, Some(newest.entries[0].id.as_str()), 10, &[])
+        .unwrap();
+
+    assert_eq!(page.filter, ask);
+    assert!(page.entries.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_raw_row_stays_in_the_feed_unless_a_project_or_kind_is_asked_for() {
+    let root = scratch("feed-raw");
+    let mut writer = Writer::new(&root, Vec::new()).unwrap();
+    writer.write(SystemTime::now(), &paused("alpha")).unwrap();
+    drop(writer);
+    // The Writer only writes this build's events, so the other lines go in as a foreign writer
+    // would leave them; their ids sort after the Writer's, so they are the newest.
+    let mut db = katabatic::events_database::open(&root.join(FILE_NAME)).unwrap();
+    let tx = db.transaction().unwrap();
+    katabatic::events_database::insert(
+        &tx,
+        "zzz-1",
+        r#"{"schema":99,"at":"2026-01-01T00:00:00Z","event":"paused"}"#,
+    )
+    .unwrap();
+    katabatic::events_database::insert(
+        &tx,
+        "zzz-2",
+        r#"{"schema":99,"at":"2026-01-01T00:00:00Z","event":"paused","project":"alpha"}"#,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    let model = read_model::open(&root).unwrap();
+    let ask = |project, kind| {
+        let filter = read_model::FeedFilter {
+            project,
+            kind,
+            routine: false,
+        };
+        page_kinds(&model.feed(filter, None, 10, &[]).unwrap())
+    };
+
+    assert_eq!(ask(None, None), ["raw", "raw", "paused"]);
+    let routine = read_model::FeedFilter {
+        routine: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        page_kinds(&model.feed(routine, None, 10, &[]).unwrap()),
+        ["raw", "raw", "paused"]
+    );
+    assert_eq!(ask(Some("alpha"), None), ["paused"]);
+    assert_eq!(ask(None, Some("paused")), ["paused"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_projects_of_a_feed_are_the_status_files_and_every_one_read() {
+    let (root, model) = seeded(
+        "feed-projects",
+        &[
+            paused("alpha"),
+            paused("beta"),
+            box_built("gamma", "passed"),
+        ],
+    );
+    let beta = read_model::FeedFilter {
+        project: Some("beta"),
+        ..Default::default()
+    };
+
+    let page = model.feed(beta, None, 10, &["delta".to_string()]).unwrap();
+
+    // gamma's only row is routine, so it is read but not kept; it is still a choice to offer.
+    let names: Vec<_> = page.projects.iter().map(String::as_str).collect();
+    assert_eq!(names, ["alpha", "beta", "delta", "gamma"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_root_whose_events_are_all_routine_has_read_rows_though_none_is_kept() {
+    let (root, model) = seeded("feed-all-routine", &[box_built("alpha", "passed")]);
+
+    let page = model
+        .feed(read_model::FeedFilter::default(), None, 10, &[])
+        .unwrap();
+
+    assert!(page.entries.is_empty());
+    assert!(page.read_any);
+    let _ = fs::remove_dir_all(&root);
+}
