@@ -15,8 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use katabatic::events::{BlockedIssue, Event, HeldCause, Writer, parse_rfc3339};
 use katabatic::status::{
     self, Applied, AwakeSpan, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
-    LeftoverState, LeftoverStatus, LogRemoval, Pool, ProjectStatus, Slot, SlotState, Status,
-    TrackerStatus, WaitingStatus,
+    LeftoverState, LeftoverStatus, LogRemoval, PauseStatus, Pool, ProjectStatus, Slot, SlotState,
+    Status, TrackerStatus, WaitingStatus,
 };
 
 #[path = "support/events_history.rs"]
@@ -315,12 +315,7 @@ fn the_ledger_script_ticks_the_times_the_server_stamps() {
 
 #[test]
 fn the_ledger_script_swaps_only_the_parts_the_page_renders() {
-    let page = root_page_of(&status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    ));
+    let page = root_page_of_status(&idle_status());
     let root = scratch("ledger-parts");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let script = dashboard.get("/");
@@ -342,12 +337,7 @@ fn the_ledger_script_swaps_only_the_parts_the_page_renders() {
 
 #[test]
 fn the_ledger_script_finds_its_parts_by_hook_not_by_accessible_name() {
-    let page = root_page_of(&status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    ));
+    let page = root_page_of_status(&idle_status());
     let root = scratch("ledger-hooks");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get("/");
@@ -653,6 +643,8 @@ fn touched(
 #[test]
 fn serving_writes_nothing_under_the_state_root() {
     let root = scratch("readonly");
+    // The committed fixture, already checked against the writer, carries Children, leftovers
+    // and blockers for every page to render.
     fs::copy(
         concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1531,18 +1523,6 @@ fn the_ledger_escapes_what_the_status_file_says() {
     for raw in ["<b>demo", "<script>", "<i>work"] {
         assert!(!page.contains(raw), "{raw}: {page}");
     }
-}
-
-/// The root page for a status document with these Projects and one free Slot.
-fn projects_page_of(projects: serde_json::Value) -> String {
-    let mut document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    document["projects"] = projects;
-    root_page_of(&document)
 }
 
 #[test]
@@ -6046,25 +6026,6 @@ fn a_waiting_childs_unparseable_reset_is_shown_as_reported_and_escaped() {
         ["demo #42 work waiting out a limit, resets <b>soon"]
     );
     assert!(!page.contains("<b>soon"), "{page}");
-}
-
-/// The page at `path` for a status document served beside `events`, seeded through the writer.
-fn seeded_status_page(
-    document: &serde_json::Value,
-    events: &[(&str, Event)],
-    path: &str,
-) -> String {
-    let root = scratch("ledger-events");
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(document).unwrap(),
-    )
-    .unwrap();
-    seed_events(&root, events);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(path);
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    body_of(&response).to_string()
 }
 
 /// The page at `path` for `status` as the real writer wrote it, served beside `events`.
@@ -11344,16 +11305,41 @@ fn an_answer_for_a_child_with_no_running_card_tops_the_running_section() {
 fn a_paused_project_says_paused_until_its_end_on_the_ledger_and_its_card() {
     let ends = "2026-01-02T03:04:05Z";
     let until = timed(ends, "2026-01-02 03:04:05 UTC", "Fri 2 Jan 03:04");
-    let projects = serde_json::json!([
-        {"name": "napping", "pause": {"made": "2026-01-01T00:00:00Z", "origin": "operator", "ends": ends}},
-        {"name": "partial", "pause": {"ends": ends}},
-        {"name": "off", "enabled": false, "pause": {"ends": ends}},
-        {"name": "sleepy", "asleep": true, "pause": {"ends": ends}},
-        {"name": "stuck", "held": [{"cause": "manual"}], "pause": {"ends": ends}},
-        {"name": "backoff", "backingOff": {"failures": 2}, "pause": {"ends": ends}},
-        {"name": "older"}
-    ]);
-    let ledger = projects_page_of(projects.clone());
+    let paused = |name: &str| ProjectStatus {
+        pause: Some(PauseStatus {
+            made: Some("2026-01-01T00:00:00Z".to_string()),
+            origin: Some(katabatic::requests::Origin::Cli {
+                user: "operator".to_string(),
+            }),
+            ends: ends.to_string(),
+        }),
+        ..project_status(name)
+    };
+    let projects = vec![
+        paused("napping"),
+        paused_project("partial"),
+        ProjectStatus {
+            enabled: false,
+            ..paused_project("off")
+        },
+        ProjectStatus {
+            asleep: true,
+            ..paused_project("sleepy")
+        },
+        ProjectStatus {
+            held: vec![HeldCause::Box],
+            ..paused_project("stuck")
+        },
+        ProjectStatus {
+            backing_off: Some(BackingOffStatus {
+                failures: 2,
+                next_trial: None,
+            }),
+            ..paused_project("backoff")
+        },
+        project_status("unset"),
+    ];
+    let ledger = root_page_of_projects(projects.clone());
     assert_eq!(
         pill_texts(&ledger, "Projects"),
         [
@@ -11363,22 +11349,25 @@ fn a_paused_project_says_paused_until_its_end_on_the_ledger_and_its_card() {
             "sleepy asleep",
             "stuck Paused until Fri 2 Jan 03:04",
             "backoff Paused until Fri 2 Jan 03:04",
-            "older idle"
+            "unset idle"
         ]
     );
-    let page = page_of_projects("paused-card", projects);
+    let page = cards_page_of(projects);
     assert_eq!(
         facts_of(&page, "napping"),
         [format!("Paused until {until}")]
     );
     assert_eq!(
         facts_of(&page, "stuck"),
-        ["manual".to_string(), format!("Paused until {until}")]
+        [
+            "Held until its Box is built.".to_string(),
+            format!("Paused until {until}")
+        ]
     );
 }
 
-/// A Dashboard over a status document holding `projects`, with the actions setting as given.
-fn dashboard_with_projects(label: &str, projects: serde_json::Value, actions: bool) -> Dashboard {
+/// A Dashboard over a status file holding `projects`, with the actions setting as given.
+fn dashboard_with_projects(label: &str, projects: Vec<ProjectStatus>, actions: bool) -> Dashboard {
     dashboard_with_projects_at(&scratch(label), label, projects, actions)
 }
 
@@ -11386,31 +11375,38 @@ fn dashboard_with_projects(label: &str, projects: serde_json::Value, actions: bo
 fn dashboard_with_projects_at(
     root: &PathBuf,
     label: &str,
-    projects: serde_json::Value,
+    projects: Vec<ProjectStatus>,
     actions: bool,
 ) -> Dashboard {
-    let mut document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    document["projects"] = projects;
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&document).unwrap(),
-    )
-    .unwrap();
+    status::write(root, fixed_status_time(), &status_of_projects(projects)).unwrap();
     let description = description_with_actions(label, "127.0.0.1:0", actions, false);
     Dashboard::start(root, &["--description", description.to_str().unwrap()])
 }
 
-fn project_actions_projects() -> serde_json::Value {
-    serde_json::json!([
-        {"name": "idle-one"},
-        {"name": "failing", "backingOff": {"failures": 2}},
-        {"name": "napping", "pause": {"ends": "2026-01-02T03:04:05Z"}},
-    ])
+fn project_actions_projects() -> Vec<ProjectStatus> {
+    vec![
+        project_status("idle-one"),
+        ProjectStatus {
+            backing_off: Some(BackingOffStatus {
+                failures: 2,
+                next_trial: None,
+            }),
+            ..project_status("failing")
+        },
+        paused_project("napping"),
+    ]
+}
+
+/// A Project paused until 2026-01-02T03:04:05Z, by a pause file this build could not fully read.
+fn paused_project(name: &str) -> ProjectStatus {
+    ProjectStatus {
+        pause: Some(PauseStatus {
+            made: None,
+            origin: None,
+            ends: "2026-01-02T03:04:05Z".to_string(),
+        }),
+        ..project_status(name)
+    }
 }
 
 /// A Project's `<li>` in the Ledger's Projects section.
@@ -11835,10 +11831,16 @@ fn a_disabled_project_is_offered_neither_pause_nor_resume() {
     let _lock = katabatic::lock::acquire(&root_lock).unwrap();
     let dashboard = dashboard_with_projects(
         "project-actions-disabled",
-        serde_json::json!([
-            {"name": "off", "enabled": false},
-            {"name": "off-paused", "enabled": false, "pause": {"ends": "2026-01-02T03:04:05Z"}},
-        ]),
+        vec![
+            ProjectStatus {
+                enabled: false,
+                ..project_status("off")
+            },
+            ProjectStatus {
+                enabled: false,
+                ..paused_project("off-paused")
+            },
+        ],
         true,
     );
     for name in ["off", "off-paused"] {
@@ -12501,21 +12503,22 @@ fn open_running_card(tracker: Option<&str>) -> String {
 
 /// The page's markup from the Running section on, for the one Child (number 1) at `query`.
 fn running_card(tracker: Option<&str>, query: &str) -> String {
-    let mut document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([]),
-    );
-    if let Some(scope) = tracker {
-        document["projects"] = serde_json::json!([
-            {"name": "demo", "tracker": {"name": "github", "scope": scope}},
-        ]);
-    }
+    let status = Status {
+        children: vec![unstarted(child_status(1, "demo", 0, "work", Some("10")))],
+        projects: tracker
+            .map(|scope| ProjectStatus {
+                tracker: Some(TrackerStatus {
+                    name: "github".to_string(),
+                    scope: scope.to_string(),
+                }),
+                ..project_status("demo")
+            })
+            .into_iter()
+            .collect(),
+        ..status_with(1, vec![busy_slot(0, "demo", 1)])
+    };
     let started = ("2026-01-02T03:04:05Z", child_started("demo", 0, 1, "work"));
-    let page = seeded_status_page(&document, &[started], query);
+    let page = seeded_page_of_status(&status, &[started], query);
     let from = page
         .find(&section_open("Running"))
         .unwrap_or_else(|| panic!("{page}"));
@@ -12773,12 +12776,7 @@ fn hrefs_of(page: &str) -> Vec<&str> {
 
 #[test]
 fn each_ledger_section_is_labelled_by_its_own_second_level_heading() {
-    let page = root_page_of(&status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    ));
+    let page = root_page_of_status(&idle_status());
     for (title, part) in [
         ("Headline", "headline"),
         ("Slots", "slots"),
@@ -12825,12 +12823,7 @@ fn assert_section_headed(page: &str, title: &str, part: &str) {
 
 #[test]
 fn no_section_title_is_drawn_by_the_stylesheet() {
-    let page = root_page_of(&status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    ));
+    let page = root_page_of_status(&idle_status());
     let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
     // The glyph buttons' tooltip is the one rule allowed to draw text from an attribute.
     let (before, rest) = style.split_once("button.glyph:hover::after").unwrap();
@@ -12959,22 +12952,18 @@ fn every_ledger_link_that_keeps_the_look_keeps_paused_live_updates() {
         ),
     ));
     let root = root_with_events(&events);
-    let mut document = status_document(
-        2,
-        &[
-            ("busy", Some("demo"), Some(OPEN)),
-            ("busy", Some("demo"), Some(CLOSED)),
+    let status = Status {
+        children: vec![
+            unstarted(child_status(OPEN, "demo", 0, "work", Some("42"))),
+            unstarted(child_status(CLOSED, "demo", 1, "work", Some("43"))),
         ],
-        serde_json::json!([
-            {"child": OPEN, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
-            {"child": CLOSED, "project": "demo", "slot": 1, "kind": "work", "issue": "43"},
-        ]),
-        serde_json::json!([]),
-    );
-    document["projects"] = serde_json::json!([
-        {"name": "demo", "tracker": {"name": "github", "scope": "owner/repo"}},
-    ]);
-    fs::write(root.join("status.json"), document.to_string()).unwrap();
+        projects: vec![tracked_project("demo", "github")],
+        ..status_with(
+            2,
+            vec![busy_slot(0, "demo", OPEN), busy_slot(1, "demo", CLOSED)],
+        )
+    };
+    status::write(&root, fixed_status_time(), &status).unwrap();
     let open = child_id_of(OPEN);
     let page = root_page_of_root_at(
         &root,
