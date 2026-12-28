@@ -6067,11 +6067,6 @@ fn seeded_status_page(
     body_of(&response).to_string()
 }
 
-/// Like `seeded_status_page`, for the root page.
-fn seeded_root_page(document: &serde_json::Value, events: &[(&str, Event)]) -> String {
-    seeded_status_page(document, events, "/")
-}
-
 /// The page at `path` for `status` as the real writer wrote it, served beside `events`.
 fn seeded_page_of_status(status: &Status, events: &[(&str, Event)], path: &str) -> String {
     let root = scratch("ledger-events");
@@ -9559,20 +9554,16 @@ fn a_research_childs_page_names_its_verdict_as_its_outcome() {
 
 #[test]
 fn a_projects_palette_position_is_the_same_under_every_look() {
-    let mut document = status_document(
-        2,
-        &[("busy", Some("demo"), Some(1)), ("idle", None, None)],
-        serde_json::json!([{"child": 1, "project": "demo", "slot": 0, "kind": "work"}]),
-        serde_json::json!([]),
-    );
-    document["projects"] = ["demo", "other", "extra", "more", "again", "tenth"]
-        .iter()
-        .map(|n| serde_json::json!({"name": n}))
-        .collect();
-    let file = scratch("looks").join("status.json");
-    fs::write(&file, serde_json::to_string(&document).unwrap()).unwrap();
+    let status = Status {
+        children: vec![child_status(1, "demo", 0, "work", Some("10"))],
+        projects: ["demo", "other", "extra", "more", "again", "tenth"]
+            .map(project_status)
+            .to_vec(),
+        ..status_with(2, vec![busy_slot(0, "demo", 1), idle_slot(1)])
+    };
+    let dashboard = dashboard_of_status_at(fixed_status_time(), &status);
 
-    let neutral = page_for(&file, "/");
+    let neutral = page_of(&dashboard, "/");
     for look in [
         "solarized",
         "catppuccin-frappe",
@@ -9586,7 +9577,7 @@ fn a_projects_palette_position_is_the_same_under_every_look() {
         "nord",
         "nord-snow-storm",
     ] {
-        let page = page_for(&file, &format!("/?look={look}"));
+        let page = page_of(&dashboard, &format!("/?look={look}"));
         for label in ["Projects", "Slots"] {
             let colours = colours_of(&neutral, label);
             assert!(colours.iter().any(Option::is_some), "{label}: {neutral}");
@@ -9680,17 +9671,7 @@ fn ledger_page_defaulting_to(look: &str, target: &str) -> String {
 /// The Ledger at `target` from a Dashboard started with `--description description`.
 fn ledger_page_described_by(description: &Path, target: &str) -> String {
     let root = scratch("default-look-root");
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&document).unwrap(),
-    )
-    .unwrap();
+    status::write(&root, fixed_status_time(), &status_with(1, idle_slots(1))).unwrap();
     let dashboard = Dashboard::start(
         &root,
         &[
@@ -9767,22 +9748,14 @@ fn the_drills_in_log_sits_in_the_child_section_the_script_swaps() {
     assert!(script.contains("'[data-part=\"child\"]'"), "{script}");
 }
 
-/// A State root whose status file, written at `at`, names one Project, and with one event.
-fn root_with_a_project_and_an_event(at: &str) -> PathBuf {
-    let mut document = status_document(
-        1,
-        &[("free", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    document["at"] = at.into();
-    document["projects"] = serde_json::json!([{"name": "demo"}]);
+/// A State root whose status file names one Project, and with one event.
+fn root_with_a_project_and_an_event() -> PathBuf {
     let root = scratch("list-pages");
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&document).unwrap(),
-    )
-    .unwrap();
+    let status = Status {
+        projects: vec![project_status("demo")],
+        ..status_with(1, idle_slots(1))
+    };
+    status::write(&root, fixed_status_time(), &status).unwrap();
     let sweep_failed = Event::SweepFailed {
         project: "demo".into(),
         output: None,
@@ -9793,7 +9766,7 @@ fn root_with_a_project_and_an_event(at: &str) -> PathBuf {
 
 #[test]
 fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
-    let root = root_with_a_project_and_an_event("2026-01-02T03:04:05Z");
+    let root = root_with_a_project_and_an_event();
     for (path, part, selector) in [
         ("/projects", CARD, "'article.project'"),
         (
@@ -9831,7 +9804,7 @@ fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
 
 #[test]
 fn the_list_pages_header_age_carries_the_instant_it_is_measured_from() {
-    let root = root_with_a_project_and_an_event("2026-01-02T03:04:05Z");
+    let root = root_with_a_project_and_an_event();
     for path in ["/projects", "/events"] {
         let page = root_page_of_root_at(&root, path);
         assert!(
@@ -9848,7 +9821,7 @@ fn without_script(page: &str) -> &str {
 
 #[test]
 fn the_list_pages_script_leaves_their_links_to_the_browser() {
-    let root = root_with_a_project_and_an_event("2026-01-02T03:04:05Z");
+    let root = root_with_a_project_and_an_event();
     let page = root_page_of_root_at(&root, "/projects");
     let script = page.split_once("<script type=\"module\">").unwrap().1;
     let click = script.split("addEventListener('click'").nth(1).unwrap();
@@ -10051,12 +10024,11 @@ fn a_pull_request_in_a_sentence_is_linked_only_for_http_and_https() {
 /// `started_in`, served; returns the page at `path`.
 fn feed_page(projects: &[&str], started_in: &[&str], path: &str) -> String {
     let root = scratch("feed");
-    let mut document = status_document(1, &[], serde_json::json!([]), serde_json::json!([]));
-    document["projects"] = projects
-        .iter()
-        .map(|name| serde_json::json!({"name": name}))
-        .collect();
-    fs::write(root.join("status.json"), document.to_string()).unwrap();
+    let status = Status {
+        projects: projects.iter().map(|name| project_status(name)).collect(),
+        ..status_with(1, Vec::new())
+    };
+    status::write(&root, fixed_status_time(), &status).unwrap();
     let events: Vec<(&str, Event)> = (1..)
         .zip(started_in)
         .map(|(child, project)| {
@@ -10232,26 +10204,11 @@ fn a_project_name_that_is_not_plain_gets_no_link() {
     assert!(!filters.contains("<i>"), "{filters}");
 }
 
-/// A page of `path` for a status file holding these Projects.
-fn projects_page_at(name: &str, path: &str, projects: serde_json::Value) -> String {
-    let mut document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    document["projects"] = projects;
-    let file = scratch(name).join("status.json");
-    fs::write(&file, document.to_string()).unwrap();
-    page_for(&file, path)
-}
-
 #[test]
 fn a_plain_projects_card_has_an_anchor_and_history_and_events_links_keeping_only_the_settings() {
-    let page = projects_page_at(
-        "card-links",
+    let page = page_of_status(
+        &status_of_projects(vec![project_status("demo")]),
         "/projects?look=nord&theme=dark&tz=60&open=x&tab=y&project=z&failed=1&kind=k&routine=r",
-        serde_json::json!([{"name": "demo"}]),
     );
     let card = page
         .split(CARD)
@@ -10280,10 +10237,9 @@ fn a_plain_projects_card_has_an_anchor_and_history_and_events_links_keeping_only
 
 #[test]
 fn a_plain_projects_card_links_without_settings_to_a_bare_project_filter() {
-    let page = projects_page_at(
-        "card-links-bare",
+    let page = page_of_status(
+        &status_of_projects(vec![project_status("demo")]),
         "/projects",
-        serde_json::json!([{"name": "demo"}]),
     );
     assert!(
         page.contains("<a href=\"/?project=demo\">History</a>"),
@@ -10297,10 +10253,9 @@ fn a_plain_projects_card_links_without_settings_to_a_bare_project_filter() {
 
 #[test]
 fn a_non_plain_projects_card_has_no_anchor_or_links_and_is_escaped() {
-    let page = projects_page_at(
-        "card-links-escaped",
+    let page = page_of_status(
+        &status_of_projects(vec![project_status("<b>demo&")]),
         "/projects?look=nord",
-        serde_json::json!([{"name": "<b>demo&"}]),
     );
     let card = page
         .split(CARD)
@@ -10633,27 +10588,11 @@ fn links_open_the_child_they_were_made_for_when_two_share_a_number() {
     }
 }
 
-/// A busy `demo` Slot holding Child 1.
-fn running_demo_document() -> serde_json::Value {
-    status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([]),
-    )
-}
-
 #[test]
 fn a_running_card_with_no_events_database_explains_the_missing_link_and_keeps_the_status_files_facts()
  {
     let root = scratch("running-no-database");
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&running_demo_document()).unwrap(),
-    )
-    .unwrap();
+    status::write(&root, fixed_status_time(), &demo_running_status()).unwrap();
     let at = rfc3339_ago(600);
     seed_events(&root, &[(at.as_str(), child_started("demo", 0, 1, "work"))]);
     for suffix in ["", "-wal", "-shm"] {
@@ -10675,11 +10614,7 @@ fn a_running_card_with_no_events_database_explains_the_missing_link_and_keeps_th
 #[test]
 fn the_running_cards_read_no_events_file() {
     let root = scratch("running-no-events-files");
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&running_demo_document()).unwrap(),
-    )
-    .unwrap();
+    status::write(&root, fixed_status_time(), &demo_running_status()).unwrap();
     let log = root.join("child.log");
     fs::write(&log, "one\ntwo\n").unwrap();
     let at = rfc3339_ago(600);
@@ -10711,25 +10646,13 @@ fn the_running_cards_read_no_events_file() {
 /// same number in Slot 1, each with a `child-started` line; returns the root and the leftover's
 /// identity.
 fn live_and_leftover_of_one_number(label: &str) -> (PathBuf, String) {
-    let document = status_document(
-        2,
-        &[
-            ("busy", Some("demo"), Some(1)),
-            ("busy", Some("demo"), Some(1)),
-        ],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 1, "issue": "5", "state": "asked-to-stop"},
-        ]),
-    );
+    let status = Status {
+        children: vec![child_status(1, "demo", 0, "work", Some("10"))],
+        leftovers: vec![leftover_status(1, "demo", 1, Some("5"))],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), busy_slot(1, "demo", 1)])
+    };
     let root = scratch(label);
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&document).unwrap(),
-    )
-    .unwrap();
+    status::write(&root, fixed_status_time(), &status).unwrap();
     let leftover_id = child_id_of(0x51);
     let (old, recent) = (rfc3339_ago(5 * 3_600), rfc3339_ago(600));
     seed_events(
@@ -10803,13 +10726,13 @@ fn a_running_card_opens_the_running_child_not_an_ended_one_of_its_number() {
         ),
     ];
     let link = format!("/?open={running_id}");
-    let page = seeded_root_page(&running_demo_document(), &events);
+    let page = seeded_root_page_of_status(&demo_running_status(), &events);
     assert_eq!(
         hrefs(&page, "Running"),
         std::slice::from_ref(&link),
         "{page}"
     );
-    let opened = seeded_status_page(&running_demo_document(), &events, &link);
+    let opened = seeded_page_of_status(&demo_running_status(), &events, &link);
     let running = section_html(&opened, "Running");
     assert!(running.contains("from the running child"), "{running}");
     assert!(!running.contains("from the ended child"), "{running}");
@@ -10837,19 +10760,11 @@ fn dashboard_with_a_running_child(root: &PathBuf, actions: bool) -> Dashboard {
 }
 
 fn dashboard_with_a_running_child_behind(root: &PathBuf, actions: bool, proxy: bool) -> Dashboard {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(7))],
-        serde_json::json!([
-            {"child": 7, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
-        ]),
-        serde_json::json!([]),
-    );
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&document).unwrap(),
-    )
-    .unwrap();
+    let status = Status {
+        children: vec![child_status(7, "demo", 0, "work", Some("42"))],
+        ..status_with(1, vec![busy_slot(0, "demo", 7)])
+    };
+    status::write(root, fixed_status_time(), &status).unwrap();
     seed_events(
         root,
         &[("2026-01-02T03:04:05Z", child_started("demo", 0, 7, "work"))],
