@@ -19,7 +19,7 @@ use crate::awake::Zone;
 use crate::box_build::{self, BoxBuilt};
 use crate::child::{self, Child, Message, Stop};
 use crate::child_record::{self, Leftover};
-use crate::demand::{BlockerState, Cause, Held, Probe, Prober, Reading};
+use crate::demand::{AskForDemand, BlockerState, Cause, Held, Reading};
 use crate::description::Description;
 use crate::errand::{Errands, Started};
 use crate::events::{self, Writer, rfc3339};
@@ -276,7 +276,6 @@ struct Edge {
     writer: EventWriter,
     /// Mints each Child's identity before it is spawned, apart from the Events database.
     child_ids: identity::Generator,
-    prober: Prober,
     abort_wait: Duration,
     base_interval: Duration,
     probe_time_limit: Duration,
@@ -329,9 +328,6 @@ struct Edge {
     pause_stuck: HashSet<String>,
     /// The stops `step` has heard; `stop_unheard` compares it with what the signal handler took.
     stops_heard: u64,
-    /// Probes started and not yet read. Each ends within its time limit, and the program
-    /// does not leave while one runs.
-    probes: usize,
     /// Box builds started and not yet reported. Each ends within its time limit, and the program
     /// does not leave while one runs: its launcher would outlive the program.
     box_builds_running: usize,
@@ -614,7 +610,6 @@ pub fn run(
         revision: description.revision.clone(),
         writer,
         child_ids: identity::Generator::new(),
-        prober: Prober::new(),
         abort_wait: settings.child_abort_wait,
         base_interval: settings.probe_base_interval,
         probe_time_limit: settings.probe_time_limit,
@@ -654,7 +649,6 @@ pub fn run(
         pauses: HashMap::new(),
         pause_stuck: HashSet::new(),
         stops_heard: 0,
-        probes: 0,
         box_builds_running: 0,
         runtime_checks_running: 0,
         leftovers: HashMap::new(),
@@ -844,13 +838,12 @@ pub fn run(
         {
             return Err(failure);
         }
-        if edge.resuming && !edge.stopping && edge.probes == 0 && edge.errands.out() == 0 {
+        if edge.resuming && !edge.stopping && edge.errands.out() == 0 {
             edge.resume(&mut core);
             edge.write_status(&core);
         }
         if edge.stopping
             && edge.live.is_empty()
-            && edge.probes == 0
             && edge.errands.out() == 0
             && edge.box_builds_running == 0
             && edge.runtime_checks_running == 0
@@ -1385,7 +1378,6 @@ impl Edge {
     /// The link names `applied`: written, and from then on no launcher of the running build starts
     /// and every probe and sweep still out is ended; each is reaped and its message is discarded.
     fn begin_replacing(&mut self, applied: PathBuf) {
-        self.prober.end_all();
         self.errands.end_early();
         self.emit(&events::Event::BeganWaitingToReplaceItself {
             running: self.build.to_string_lossy().into_owned(),
@@ -1403,7 +1395,6 @@ impl Edge {
             && core.starting_turn().is_none()
             // A Child with no record has nothing for the new program to take it up from.
             && self.live.values().all(|live| live.record.is_some())
-            && self.probes == 0
             && self.errands.out() == 0
             && self.box_builds_running == 0
             && self.runtime_checks_running == 0
@@ -1506,11 +1497,10 @@ impl Edge {
                 Pending::Child { .. } => {}
             }
         }
-        // The state directory report is not the probe's answer; the probe still runs after it.
         if let Input::Reading(reading) = &input
-            && !matches!(reading, Reading::StateDirectory { .. })
+            && reading.is_answer()
         {
-            self.probes = self.probes.saturating_sub(1);
+            self.errands.heard();
         }
         if matches!(input, Input::Swept(_)) {
             self.errands.heard();
@@ -2911,20 +2901,20 @@ impl Edge {
             return;
         };
         let began = self.origin.elapsed();
-        match self.prober.probe(
+        match self.errands.start(
+            AskForDemand,
             &self.host,
             launch_project,
             self.probe_time_limit,
             credentials,
             self.readings.clone(),
         ) {
-            Ok(Probe::Started) => {
-                self.probes += 1;
+            Ok(Started::Started) => {
                 self.probe_began.insert(project.to_string(), began);
                 self.asks
                     .insert(project.to_string(), (SystemTime::now(), false));
             }
-            Ok(Probe::AlreadyRunning) => {}
+            Ok(Started::AlreadyOut) => {}
             Err(e) => {
                 eprintln!("katabatic: cannot probe {project}: {e}");
                 self.reprobe_later(project);

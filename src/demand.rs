@@ -1,59 +1,54 @@
 //! Asking a Project's launcher how much Demand it has.
 
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::fs;
-use std::io;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::launch::{self, Credentials, Host, Project, Report, Run, Signaller};
+use crate::errand::{Errand, Read, Replacement};
+use crate::launch::Report;
 use crate::schedule;
 use crate::secrets::FileProblem;
-use crate::state_root;
 
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(120);
 
 /// spindrift's `DemandRateLimited` exit code.
 const RATE_LIMITED_EXIT: i32 = 4;
 
-/// At most one probe runs per Project; the in-flight set is keyed by Project name.
-#[derive(Default)]
-pub struct Prober {
-    running: Running,
-    /// Keeps names unique when the wall clock repeats a stamp (it can step back) onto a kept file.
-    sequence: AtomicU64,
-}
+/// The probe as an Errand: at most one per Project, and a replacement ends it early.
+pub struct AskForDemand;
 
-/// The in-flight launchers by Project; the handle is there once the launcher has started.
-type Running = Arc<Mutex<BTreeMap<String, Option<Signaller>>>>;
+impl Errand for AskForDemand {
+    type Message = Reading;
+    const LOG: &'static str = "demand";
+    const REPLACEMENT: Replacement = Replacement::EndsEarly;
 
-/// Clears a Project's in-flight entry when dropped, so no path (an `Err` from
-/// `launch::start`, a panicking forwarder) can leave it stuck.
-struct InFlight {
-    running: Running,
-    project: String,
-}
-
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        self.running
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.project);
+    fn args(&self) -> Vec<String> {
+        vec![
+            "demand".into(),
+            "--include-stranded".into(),
+            "--answer-cache".into(),
+        ]
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Probe {
-    Started,
-    AlreadyRunning,
+    fn read(report: Report, output: &Path) -> Read<Reading> {
+        let reading = match report {
+            Report::StateDirectory { project, directory } => {
+                Reading::StateDirectory { project, directory }
+            }
+            other => match reading_for(other, output) {
+                Some(reading) => reading,
+                None => return Read::Nothing,
+            },
+        };
+        if reading.is_answer() {
+            Read::Answer(reading)
+        } else {
+            Read::Before(reading)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +83,13 @@ pub enum Reading {
         project: String,
         directory: schedule::StateDirectory,
     },
+}
+
+impl Reading {
+    /// Whether this reading ends the probe. A state directory report comes before the answer.
+    pub fn is_answer(&self) -> bool {
+        !matches!(self, Reading::StateDirectory { .. })
+    }
 }
 
 /// An issue waiting on an External blocker.
@@ -196,120 +198,8 @@ impl From<Groups> for schedule::InProgress {
     }
 }
 
-impl Prober {
-    pub fn new() -> Prober {
-        Prober::default()
-    }
-
-    pub fn probe(
-        &self,
-        host: &Host,
-        project: &Project,
-        time_limit: Duration,
-        credentials: Credentials,
-        readings: Sender<Reading>,
-    ) -> io::Result<Probe> {
-        match self
-            .running
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(project.name.clone())
-        {
-            Entry::Occupied(_) => return Ok(Probe::AlreadyRunning),
-            Entry::Vacant(slot) => slot.insert(None),
-        };
-        let in_flight = InFlight {
-            running: Arc::clone(&self.running),
-            project: project.name.clone(),
-        };
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
-        let output = format!("katabatic-demand-{nanos}-{sequence}.log");
-        let path = state_root::project_dir(&host.state_root, &project.name).join(&output);
-        let (tx, rx) = mpsc::channel();
-        let signaller = launch::start(
-            host,
-            project,
-            Run {
-                args: vec![
-                    "demand".into(),
-                    "--include-stranded".into(),
-                    "--answer-cache".into(),
-                ],
-                time_limit,
-                output: Some(output),
-                env: BTreeMap::new(),
-                report_pipe: None,
-            },
-            credentials,
-            tx,
-        );
-        let signaller = match signaller {
-            Ok(signaller) => signaller,
-            Err(error) => {
-                // The directory may already be created and stamped; the core must still hear it.
-                for report in rx.try_iter() {
-                    forward_state_directory(report, &readings);
-                }
-                return Err(error);
-            }
-        };
-        // Absent when the launcher was already reaped and the entry cleared.
-        if let Some(slot) = self
-            .running
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_mut(&project.name)
-        {
-            *slot = Some(signaller);
-        }
-        thread::spawn(move || {
-            for report in rx {
-                let Some(report) = forward_state_directory(report, &readings) else {
-                    continue;
-                };
-                if let Some(reading) = reading_for(report, path.clone()) {
-                    // Before the send, so a core that re-probes on a reading is never refused.
-                    drop(in_flight);
-                    let _ = readings.send(reading);
-                    return;
-                }
-            }
-        });
-        Ok(Probe::Started)
-    }
-
-    /// Ends every probe still running, launcher and process group, as its time limit would. Each
-    /// is still reaped and still reports, so a caller that stops listening to readings counts them
-    /// out by the report.
-    pub fn end_all(&self) {
-        for signaller in self
-            .running
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .values()
-            .flatten()
-        {
-            signaller.end_group();
-        }
-    }
-}
-
-/// Hands a state directory report to the core; any other report is given back.
-fn forward_state_directory(report: Report, readings: &Sender<Reading>) -> Option<Report> {
-    match report {
-        Report::StateDirectory { project, directory } => {
-            let _ = readings.send(Reading::StateDirectory { project, directory });
-            None
-        }
-        other => Some(other),
-    }
-}
-
 /// `None` for a report that is not the probe's answer.
-fn reading_for(report: Report, path: PathBuf) -> Option<Reading> {
+fn reading_for(report: Report, path: &Path) -> Option<Reading> {
     let (project, code, signal) = match report {
         Report::Exited {
             project,
@@ -323,7 +213,7 @@ fn reading_for(report: Report, path: PathBuf) -> Option<Reading> {
             return Some(Reading::CouldNotAsk {
                 project,
                 cause: Cause::TimedOut { time_limit },
-                output: Some(path),
+                output: Some(path.to_path_buf()),
             });
         }
         Report::Held {
@@ -339,16 +229,14 @@ fn reading_for(report: Report, path: PathBuf) -> Option<Reading> {
         }
         Report::StateDirectory { .. } => return None,
     };
-    let record = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| decode(&text));
+    let record = fs::read_to_string(path).ok().and_then(|text| decode(&text));
     Some(match record {
         Some(Record {
             v: 1,
             kinds: Some(kinds),
             error: None,
         }) if code == Some(0) => {
-            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(path);
             Reading::Counts {
                 project,
                 work: kinds.work.ready,
@@ -370,14 +258,14 @@ fn reading_for(report: Report, path: PathBuf) -> Option<Reading> {
             Reading::RateLimited {
                 project,
                 reset: error.reset.as_deref().and_then(parse_reset),
-                output: path,
+                output: path.to_path_buf(),
             }
         }
         // Exit 0 promised an answer; one we cannot read is not an empty queue.
         _ if code == Some(0) => Reading::CouldNotAsk {
             project,
             cause: Cause::Undecodable,
-            output: Some(path),
+            output: Some(path.to_path_buf()),
         },
         record => Reading::CouldNotAsk {
             project,
@@ -392,7 +280,7 @@ fn reading_for(report: Report, path: PathBuf) -> Option<Reading> {
                         message: error.message,
                     }),
             },
-            output: Some(path),
+            output: Some(path.to_path_buf()),
         },
     })
 }

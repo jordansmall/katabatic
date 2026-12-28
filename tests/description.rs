@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::{demand, description, launch, state_root};
+use katabatic::{demand, description, errand, launch, state_root};
 use serde_json::Value;
 
 const FIXTURE: &str = "tests/fixtures/description.json";
@@ -230,8 +230,9 @@ fn a_probe_from_what_the_reader_hands_out_has_no_nix_program_on_its_search_path(
     );
     let probed = description.projects[0].launch_project();
     let (tx, rx) = mpsc::channel();
-    demand::Prober::new()
-        .probe(
+    errand::Errands::default()
+        .start(
+            demand::AskForDemand,
             &host,
             &probed,
             Duration::from_secs(30),
