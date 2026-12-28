@@ -3,8 +3,8 @@
 //! or an event kind does not break it.
 
 use std::collections::BTreeSet;
+#[cfg(test)]
 use std::fs;
-use std::io::ErrorKind;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{ClaimedIssue, Event, HeldCause, HoldEndedCause, Open, parse_rfc3339};
@@ -13,13 +13,13 @@ use katabatic::requests::{Kind, Origin, Refusal};
 use serde_json::Value;
 
 use crate::history;
-use crate::ledger;
+use crate::logs;
 use crate::markup::{escape, external_link, is_plain, is_web_url, palette_slot};
 use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, ReadModel, Reason};
 use crate::wording::{clock_time_text, compact_duration, date_time_text, day_number, heading};
-pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, Reading, unix_seconds};
+pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, Reading};
 
 /// What the query narrows the feed to. Values are compared as received.
 pub(crate) type Filter<'a> = FeedFilter<'a>;
@@ -55,35 +55,6 @@ pub fn pull_request_link(url: &str) -> String {
         external_link("", url, url)
     } else {
         escape(url)
-    }
-}
-
-/// Whether a log an event names is still on disk.
-pub(crate) enum LogState {
-    Present,
-    Pruned,
-    Missing,
-}
-
-/// A log absent from disk is `Pruned` when removal is on and `removable_at`, the time of the
-/// newest event that names it, is older than the removal days; otherwise `Missing`. Only a
-/// path that is not there at all counts as absent: one that cannot be read is `Present`.
-pub(crate) fn log_state(
-    path: &str,
-    removable_at: Option<&str>,
-    removal_days: Option<u64>,
-    now: SystemTime,
-) -> LogState {
-    if !matches!(fs::metadata(path), Err(error) if error.kind() == ErrorKind::NotFound) {
-        return LogState::Present;
-    }
-    let pruned = removal_days
-        .zip(removable_at)
-        .is_some_and(|(days, at)| older_than(at, days, now));
-    if pruned {
-        LogState::Pruned
-    } else {
-        LogState::Missing
     }
 }
 
@@ -135,7 +106,7 @@ pub fn render_child(
         .as_deref()
         .map_or("none".into(), pull_request_link);
     let shown = |value: &Option<String>| value.as_deref().map_or("none".into(), escape);
-    let logs = ledger::open_logs(
+    let logs = logs::open_logs(
         facts,
         query,
         removal_days,
@@ -1061,19 +1032,6 @@ pub fn render(
     }
     out.push_str("</section>");
     out
-}
-
-/// Whether `at`, in the writer's `YYYY-MM-DDTHH:MM:SSZ` form, is more than `days` days before
-/// `now`. A time that does not parse, or lies in the future, is not old.
-fn older_than(at: &str, days: u64, now: SystemTime) -> bool {
-    let Some(then) = unix_seconds(at) else {
-        return false;
-    };
-    let Ok(now) = now.duration_since(UNIX_EPOCH) else {
-        return false;
-    };
-    let age = i128::from(now.as_secs()) - i128::from(then);
-    age > i128::from(days) * 86_400
 }
 
 #[cfg(test)]

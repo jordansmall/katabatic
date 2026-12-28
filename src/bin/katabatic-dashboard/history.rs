@@ -8,7 +8,7 @@ use katabatic::events::{Open, parse_rfc3339};
 use katabatic::read_model::{ChildResult, HistoryFilter};
 
 use crate::events;
-use crate::ledger;
+use crate::logs;
 use crate::markup::{
     escape, external_link, is_plain, is_web_url, issue_href, issue_html, key_attr, palette_slot,
     tracker_of,
@@ -60,7 +60,7 @@ pub fn render(
     let open_at = history
         .children
         .iter()
-        .position(|child| ledger::is_open(child, query));
+        .position(|child| logs::is_open(child, query));
     // A Project's own events go among its Children by finish time, newest first.
     let mut events = history.events.iter().peekable();
     let mut children = history.children.iter().enumerate().peekable();
@@ -187,9 +187,9 @@ fn row(
     let project = escape(&child.project);
     let slot = palette_slot(&child.project);
     let href = if is_open {
-        Some(ledger::close_href(query))
+        Some(logs::close_href(query))
     } else {
-        ledger::open_href(child, query)
+        logs::open_href(child, query)
     };
     let issue_href = child
         .issue
@@ -235,7 +235,7 @@ fn row(
             " class=\"open\"",
             format!(
                 "\n{}",
-                ledger::open_logs(child, query, removal_days, now, "/", true)
+                logs::open_logs(child, query, removal_days, now, "/", true)
             ),
         )
     } else {
