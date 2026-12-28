@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.4.1](https://github.com/jordansmall/katabatic/compare/v0.4.0...v0.4.1) (2026-12-28)
+
+
+### Features
+
+* **configuration:** declare secretCommandPrograms ([ac8f689](https://github.com/jordansmall/katabatic/commit/ac8f6894a5f79198c96a46d94a3e73e714519707))
+* **dashboard:** choose each sentence by event type ([975a70a](https://github.com/jordansmall/katabatic/commit/975a70a006fbf5e44fa7f8c96563d629562cd91b))
+* **dashboard:** refresh the Projects cards as a part ([fab20e9](https://github.com/jordansmall/katabatic/commit/fab20e92a53680b5ef675746a8b9907bbf86e0cd))
+* **description:** read secretCommandPrograms ([c7c21c7](https://github.com/jordansmall/katabatic/commit/c7c21c7a3bb76045a0e9b33d83479766fd128697))
+* **errand:** start an Errand without credentials ([b4e4656](https://github.com/jordansmall/katabatic/commit/b4e4656602131451a84c8fd27cd25945df6f9f71))
+* **errand:** start, count and end Errands in one place ([694d42f](https://github.com/jordansmall/katabatic/commit/694d42f10946041ef25ee3fbcf43ebf3ed21267f))
+* **events:** keep a newer build's values as written ([1b806d9](https://github.com/jordansmall/katabatic/commit/1b806d9b517f533d725b6898201dbcd3ced3bf30))
+* **events:** read an event line back into Event ([f46f983](https://github.com/jordansmall/katabatic/commit/f46f983e0b5a4f33593064d4925d15d66695b557))
+* **events:** read lines from before a field was added ([0098313](https://github.com/jordansmall/katabatic/commit/00983133bfe93b822736a6c298500d9f2f7f7794))
+* **launch:** search declared bins for a command ([6cd9845](https://github.com/jordansmall/katabatic/commit/6cd9845c775a12c7b9ee8ee753c2e67466d60b4c))
+* **launch:** supply a credential from a _CMD line ([694314d](https://github.com/jordansmall/katabatic/commit/694314d5e4ef62403a7865a8e07410f370ec682f))
+* **program:** read credentials off the core's thread ([49e6f80](https://github.com/jordansmall/katabatic/commit/49e6f809877abd4fafa7a336269c2d2518f636bf))
+* **read_model:** answer a page of the Events feed ([14f3726](https://github.com/jordansmall/katabatic/commit/14f3726cef4183828233c90bb15eea5281599835))
+* **read_model:** answer a Request with a typed value ([247b977](https://github.com/jordansmall/katabatic/commit/247b977949d1ddc790b3277cdf8f17d2cebce54f))
+* **read_model:** answer History with its Project's events ([cb9f9c7](https://github.com/jordansmall/katabatic/commit/cb9f9c7e801fdd8bd0df2bbc65d6088a54edd823))
+* **read_model:** filter the Events feed by Project, kind and routine ([af73961](https://github.com/jordansmall/katabatic/commit/af73961da85d860304f3e9e7749fa7b20a444007))
+* **read_model:** give a Child typed facts ([9d40257](https://github.com/jordansmall/katabatic/commit/9d402575fe3836ca7da642e20b9d17e198005b7c))
+* **read_model:** hold failures only as a filter value ([21f9c2b](https://github.com/jordansmall/katabatic/commit/21f9c2bf8ac2b8dc54e65775a7fcbd77bc8cc68f))
+* **read_model:** read each event line once, typed ([41bdf49](https://github.com/jordansmall/katabatic/commit/41bdf494e98a7aaa9d34df3206dad97ad20fe7f5))
+* **read_model:** say how an ended Child went ([5105844](https://github.com/jordansmall/katabatic/commit/5105844492199c7961bae6519b79acc4fe9d2daf))
+* **schedule:** pass a reading's blockers to the core ([daf7990](https://github.com/jordansmall/katabatic/commit/daf7990bd8d073b0d6851edb6ad53da61cff266d))
+* **schedule:** pass a Request's age to the core ([0ba54ea](https://github.com/jordansmall/katabatic/commit/0ba54eaaecb8f43f4cc0b998c42793bf63bf5b63))
+* **schedule:** pass each pause file to the core ([f3cb333](https://github.com/jordansmall/katabatic/commit/f3cb3337f901b61675e69e25a95a97e1916f50c4))
+* **schedule:** publish Backing off as the library event ([a1a7c82](https://github.com/jordansmall/katabatic/commit/a1a7c822e92d7cc9bbf83c1ef0593e1284736378)), refs [#567](https://github.com/jordansmall/katabatic/issues/567)
+* **schedule:** publish Holds as the library's event ([44e76c8](https://github.com/jordansmall/katabatic/commit/44e76c8cff7f0a2c0cd1de86297d654abcffc761)), refs [#567](https://github.com/jordansmall/katabatic/issues/567)
+* **schedule:** publish settled events as the library's ([6277371](https://github.com/jordansmall/katabatic/commit/627737187a721832ad5748da143262ddab73b291)), refs [#567](https://github.com/jordansmall/katabatic/issues/567)
+* **schedule:** take the facts of a Child's end ([312d1a7](https://github.com/jordansmall/katabatic/commit/312d1a7741e0929c61bb7cf8050cc9e441328284))
+* **schedule:** tell the core how a probe or sweep failed ([c47b014](https://github.com/jordansmall/katabatic/commit/c47b014e3f61773f9e7b30019269f450142f937d))
+* **schedule:** tell the core which credentials are missing ([1bb7745](https://github.com/jordansmall/katabatic/commit/1bb77458125aae798580028734fc76b22a775525))
+* **secret-command:** run a secret command for its value ([f52b12d](https://github.com/jordansmall/katabatic/commit/f52b12d9dc3acf30b13bf1d4e2e5c3a14421b229))
+* **status_reader:** read a Hold's cause as a typed value ([aa60339](https://github.com/jordansmall/katabatic/commit/aa6033975d715aad2c58a8a6b58c76c8803df4b0))
+* **status_reader:** read what status and Apply show ([6aac035](https://github.com/jordansmall/katabatic/commit/6aac03532d1a3c19a2ae3c78ef8c1c690c5acc7a))
+* **whole_file:** add one helper to replace a file ([e0a157c](https://github.com/jordansmall/katabatic/commit/e0a157cca6a879e5f477889ce10985092476935c))
+
 ## [0.4.0](https://github.com/jordansmall/katabatic/compare/v0.3.0...v0.4.0) (2026-12-27)
 
 
