@@ -3,7 +3,7 @@
 //! writes. The status file is untrusted, so the sentences and snippets are built as plain text
 //! and escaped once, when they become HTML.
 
-use crate::pages::escape;
+use crate::markup::escape;
 use katabatic::status_reader::{Project, Span};
 
 const SET_IN_FLAKE: &str = "set in your Configuration flake, so change";

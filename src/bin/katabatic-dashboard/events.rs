@@ -13,8 +13,8 @@ use katabatic::requests::{Kind, Origin, Refusal};
 use serde_json::Value;
 
 use crate::history;
-use crate::ledger::{self, palette_slot};
-use crate::pages::{escape, external_link};
+use crate::ledger;
+use crate::markup::{escape, external_link, is_plain, is_web_url, palette_slot};
 use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, ReadModel, Reason};
@@ -56,10 +56,6 @@ pub fn pull_request_link(url: &str) -> String {
     } else {
         escape(url)
     }
-}
-
-pub(crate) fn is_web_url(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://")
 }
 
 /// Whether a log an event names is still on disk.
@@ -203,14 +199,6 @@ fn child_href(fields: &Fields) -> Option<String> {
     }
     let id = text(fields, "childId").filter(|id| is_plain(id))?;
     Some(format!("/child/{id}"))
-}
-
-/// Non-empty and made only of characters that are the same raw and percent-encoded.
-pub(crate) fn is_plain(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~:".contains(&byte))
 }
 
 /// The sentence for one Events line shown as an event, `link_child` saying whether the Child's
@@ -758,7 +746,7 @@ pub(crate) fn project_event_row(event: &ProjectEvent, offset: Option<Offset>) ->
     let name = fields.get("project").filter(|v| !v.is_null()).map(plain);
     // A Request names its Project as its target.
     let name = name.or_else(|| text(fields, "target").map(str::to_string))?;
-    let slot = ledger::palette_slot(&name);
+    let slot = palette_slot(&name);
     Some(format!(
         "<li data-event data-colour=\"{slot}\"><div>{time} \
          <span><span data-colour=\"{slot}\"></span>{}</span> <span data-sentence>{}</span></div></li>\n",
@@ -773,7 +761,7 @@ fn event_row(reading: &Reading, fields: &Fields, offset: Option<Offset>, query: 
     let time = clock_time_text(at, offset);
     let (colour, project) = match fields.get("project").filter(|v| !v.is_null()).map(plain) {
         Some(name) => {
-            let slot = ledger::palette_slot(&name);
+            let slot = palette_slot(&name);
             (
                 format!(" data-colour=\"{slot}\""),
                 format!(

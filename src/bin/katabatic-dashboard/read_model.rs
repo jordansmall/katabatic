@@ -5,7 +5,7 @@ pub(crate) use katabatic::read_model::{
     Holder, Outcome, ReadModel, Reason, RequestAnswer, Unavailable, open,
 };
 
-use crate::pages::escape;
+use crate::markup::escape;
 
 /// The page body that says why there is no read model, in place of what it would have shown.
 pub(crate) trait Explanation {

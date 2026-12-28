@@ -8,6 +8,10 @@ use crate::history;
 use crate::http::{Actions, Response};
 use crate::ledger;
 use crate::logs;
+// Only for the untouched `use super::…` imports in `tests`, so they still resolve.
+#[cfg(test)]
+use crate::markup::external_link;
+use crate::markup::{escape, is_plain, palette_slot};
 use crate::parts;
 use crate::query::{Look, Offset, Query, Side, Theme};
 use crate::read_model::{self, Explanation, ReadModel, Unavailable};
@@ -127,7 +131,7 @@ pub fn route(
 /// `/child/<identity>`, the identity `children_v1` keys the Child by.
 fn child_page(state_root: &Path, query: &Query, path: &str, now: SystemTime) -> Option<Response> {
     let id = path.strip_prefix("/child/")?;
-    if !events::is_plain(id) {
+    if !is_plain(id) {
         return None;
     }
     let status = shown(status_reader::read(state_root)).ok();
@@ -1277,32 +1281,6 @@ fn layout(
     )
 }
 
-/// Everything that reaches a page from a file or a request goes through here.
-pub fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
-/// The one builder for a link that leaves the Dashboard. `href` and `text` are raw and
-/// escaped here; `attrs` is trusted attribute names placed before `href` (empty, or e.g.
-/// `data-pr`), spaced here. The caller must pass only an http or https `href`.
-pub(crate) fn external_link(attrs: &str, href: &str, text: &str) -> String {
-    debug_assert!(events::is_web_url(href), "not a web URL: {href}");
-    let attrs = if attrs.is_empty() {
-        String::new()
-    } else {
-        format!("{attrs} ")
-    };
-    format!(
-        "<a {attrs}href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}<span class=\"visually-hidden\"> (opens in a new tab)</span></a>",
-        escape(href),
-        escape(text)
-    )
-}
-
 fn render_projects(
     status: &Status,
     query: &Query,
@@ -1337,7 +1315,7 @@ fn project_card(
     asked: Option<&ledger::ProjectAsked>,
 ) -> String {
     let (word, tone) = ledger::state_word(project);
-    let plain = events::is_plain(&project.name);
+    let plain = is_plain(&project.name);
     let id = if plain {
         format!(" id=\"{}\"", escape(&project.name))
     } else {
@@ -1346,7 +1324,7 @@ fn project_card(
     let mut card = format!(
         "<article class=\"project\"{id} data-part=\"{}\" data-colour=\"{}\"><h2>{} <span data-tone=\"{}\">{}</span></h2>",
         parts::PROJECT.name(),
-        ledger::palette_slot(&project.name),
+        palette_slot(&project.name),
         escape(&project.name),
         tone.name(),
         word

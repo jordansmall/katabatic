@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::pages::escape;
+use crate::markup::escape;
 
 pub(crate) struct Row {
     pub(crate) kind: &'static str,

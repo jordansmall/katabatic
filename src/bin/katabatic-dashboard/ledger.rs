@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::events;
 use crate::logs;
-use crate::pages::{escape, external_link};
+// Re-exported only so the untouched `crate::ledger::palette_slot` in History's test still resolves.
+pub(crate) use crate::markup::palette_slot;
+use crate::markup::{escape, is_plain, issue_href, issue_html, key_attr, tracker_of};
 use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, Holder, Outcome, ReadModel, RequestAnswer, Unavailable};
@@ -14,7 +16,10 @@ use crate::readable;
 use crate::wording::{compact_duration, hour_minute, time_text};
 use katabatic::events::parse_rfc3339;
 use katabatic::requests::Kind;
-use katabatic::status_reader::{Child, Project, Slot, Status, Tracker};
+// Only for the untouched `use super::…` imports in `tests`, so they still resolve.
+#[cfg(test)]
+use katabatic::status_reader::Tracker;
+use katabatic::status_reader::{Child, Project, Slot, Status};
 
 /// What a page needs to offer actions: its token, and why the buttons that need Katabatic
 /// running cannot be pressed when they cannot. Pause and Resume work with Katabatic down, as the
@@ -550,7 +555,7 @@ fn project_line(
 ) -> String {
     let (word, tone) = state_word(project);
     let name = escape(&project.name);
-    let name = if events::is_plain(&project.name) {
+    let name = if is_plain(&project.name) {
         let settings = query.settings();
         let href = escape(&format!("/projects{settings}#{}", project.name));
         format!("<a href=\"{href}\">{name}</a>")
@@ -692,17 +697,6 @@ pub(crate) fn state_word(project: &Project) -> (String, Tone) {
     }
 }
 
-const PALETTE: u64 = 8;
-
-/// FNV-1a rather than `DefaultHasher`, whose output differs between runs.
-/// Depends on the name alone, so adding a Project never recolours another.
-pub(crate) fn palette_slot(name: &str) -> u64 {
-    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    });
-    hash % PALETTE
-}
-
 fn slot_item(
     status: &Status,
     slot: &Slot,
@@ -731,12 +725,6 @@ fn linked(text: String, matched: Option<&events::Child>, query: &Query) -> Strin
     link_to(text, matched.and_then(|child| open_href(child, query)))
 }
 
-/// The `data-key` attribute the page script matches a card or row by across refreshes; none
-/// without a `key`, since a Child the read model lacks has no durable identity.
-pub(crate) fn key_attr(key: Option<&str>) -> String {
-    key.map_or_else(String::new, |key| format!(" data-key=\"{}\"", escape(key)))
-}
-
 fn link_to(text: String, href: Option<String>) -> String {
     match href {
         Some(href) => format!("<a href=\"{href}\">{text}</a>"),
@@ -744,46 +732,11 @@ fn link_to(text: String, href: Option<String>) -> String {
     }
 }
 
-/// The Tracker of the Project named `project`, when the status file gives it one.
-pub(crate) fn tracker_of<'a>(projects: &'a [Project], project: &str) -> Option<&'a Tracker> {
-    projects
-        .iter()
-        .find(|candidate| candidate.name == project)?
-        .tracker
-        .as_ref()
-}
-
-/// The page of `issue` on its Tracker, for the Trackers that have one to link to. Both
-/// the scope and the issue come from files Katabatic does not control, so the link is built
-/// only from a plain `owner/repo` and digits, which need no escaping; `external_link` escapes it.
-pub(crate) fn issue_href(tracker: Option<&Tracker>, issue: &str) -> Option<String> {
-    let tracker = tracker.filter(|tracker| tracker.name == "github")?;
-    let (owner, repo) = tracker.scope.split_once('/')?;
-    let plain = |segment: &str| events::is_plain(segment) && !matches!(segment, "." | "..");
-    if !plain(owner)
-        || !plain(repo)
-        || issue.is_empty()
-        || !issue.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    Some(format!("https://github.com/{owner}/{repo}/issues/{issue}"))
-}
-
-/// `issue` as `#number`, linked to its page when `issue_href` names one.
-pub(crate) fn issue_html(tracker: Option<&Tracker>, issue: &str) -> String {
-    let text = format!("#{issue}");
-    match issue_href(tracker, issue) {
-        Some(href) => external_link("", &href, &text),
-        None => escape(&text),
-    }
-}
-
 /// The escaped link that opens `child`, when it has a plain identity to name it by. The id is
 /// raw, as `open` is compared as received. A newly opened Child starts on its Child log, so
 /// `tab` is dropped.
 pub(crate) fn open_href(child: &events::Child, query: &Query) -> Option<String> {
-    let id = child.id.as_deref().filter(|id| events::is_plain(id))?;
+    let id = child.id.as_deref().filter(|id| is_plain(id))?;
     let href = format!("/{}", query.without("tab").with("open", Some(id)));
     Some(escape(&href))
 }

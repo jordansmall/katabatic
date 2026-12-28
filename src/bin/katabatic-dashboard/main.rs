@@ -9,6 +9,7 @@ mod history;
 mod http;
 mod ledger;
 mod logs;
+mod markup;
 mod pages;
 mod parts;
 mod query;

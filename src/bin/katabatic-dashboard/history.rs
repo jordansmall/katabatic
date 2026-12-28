@@ -9,7 +9,10 @@ use katabatic::read_model::{ChildResult, HistoryFilter};
 
 use crate::events;
 use crate::ledger;
-use crate::pages::{escape, external_link};
+use crate::markup::{
+    escape, external_link, is_plain, is_web_url, issue_href, issue_html, key_attr, palette_slot,
+    tracker_of,
+};
 use crate::parts;
 use crate::query::{MAX_HISTORY_DEPTH, Offset, Query, local};
 use crate::wording::{day_number, duration_text, heading, hour_minute, started_text};
@@ -112,7 +115,7 @@ pub fn render(
             query,
             removal_days,
             now,
-            ledger::tracker_of(projects, &child.project),
+            tracker_of(projects, &child.project),
         ));
     }
     if current.is_some() {
@@ -159,7 +162,7 @@ fn filters(history: &events::History, filter: &Filter, query: &Query) -> String 
         history
             .projects
             .iter()
-            .filter(|project| events::is_plain(project))
+            .filter(|project| is_plain(project))
             .map(|project| {
                 let active = filter.project == Some(project.as_str());
                 link(project, "project", Some(project), active)
@@ -182,7 +185,7 @@ fn row(
     tracker: Option<&Tracker>,
 ) -> String {
     let project = escape(&child.project);
-    let slot = ledger::palette_slot(&child.project);
+    let slot = palette_slot(&child.project);
     let href = if is_open {
         Some(ledger::close_href(query))
     } else {
@@ -191,11 +194,11 @@ fn row(
     let issue_href = child
         .issue
         .as_deref()
-        .and_then(|issue| ledger::issue_href(tracker, issue));
-    let issue = child.issue.as_deref().map_or_else(
-        || "no claim".into(),
-        |issue| ledger::issue_html(tracker, issue),
-    );
+        .and_then(|issue| issue_href(tracker, issue));
+    let issue = child
+        .issue
+        .as_deref()
+        .map_or_else(|| "no claim".into(), |issue| issue_html(tracker, issue));
     let kind = child.kind.as_ref().map(|kind| escape(&kind.text()));
     // The anchor's `::after` is stretched over the row, so the PR link cannot nest inside it,
     // nor can the issue link: that one sits beside the anchor, which then holds only the kind.
@@ -220,10 +223,7 @@ fn row(
             }
         }
     };
-    let web_pr = child
-        .pr_url
-        .as_deref()
-        .filter(|url| events::is_web_url(url));
+    let web_pr = child.pr_url.as_deref().filter(|url| is_web_url(url));
     let outcome = outcome_cell(child, web_pr.is_some());
     let pull_request = web_pr.map_or_else(
         || "<span></span>".into(),
@@ -246,7 +246,7 @@ fn row(
          <span><span data-colour=\"{slot}\"></span>{project}</span> {work} \
          {outcome} {} {pull_request}</div>{logs}</li>\n",
         Tone::of(child.result()).name(),
-        ledger::key_attr(child.id.as_deref()),
+        key_attr(child.id.as_deref()),
         time(child, offset),
         run_length(duration(child), longest)
     )
