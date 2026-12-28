@@ -132,6 +132,61 @@ pub enum Ending {
     Excused,
 }
 
+/// The plain facts of how a Child ended, as the Program saw them; the core decides how they
+/// count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildEnd {
+    /// `None` when no settled record for its claim arrived.
+    pub settled: Option<Settled>,
+    /// The launcher ended after the abort reached it still running.
+    pub stopped_on_request: bool,
+    pub exit: ChildExit,
+    pub claimed: bool,
+}
+
+/// What the settled record for a Child's claim said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settled {
+    pub complete: bool,
+    pub note: Option<SettleNote>,
+}
+
+/// Why a settled record says the issue was given up on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettleNote {
+    BudgetExhausted,
+    LimitGiveUp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildExit {
+    /// Exited with a code; `unclaimed` is what the code says of a Child that claimed nothing.
+    Exited {
+        code: i32,
+        unclaimed: Option<Unclaimed>,
+    },
+    /// Ended by a signal.
+    Killed,
+    /// Ran past its time limit and was stopped.
+    TimedOut,
+    /// Could not be started.
+    NotStarted,
+    /// Left over from before a restart: it ended while unwatched, so how is not known.
+    Unwatched,
+}
+
+/// What a Child that claimed nothing said by its exit code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unclaimed {
+    NothingClaimed,
+    NothingToDo,
+    NoneDispatchable,
+    ConfigInvalid,
+    StoppedOnRequest,
+    BoxAbsent,
+    Failed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Demand {
     pub recover: usize,
@@ -485,6 +540,13 @@ pub enum Event {
     ChildEnding {
         child: ChildId,
         ending: Ending,
+        at: Duration,
+    },
+    /// The plain facts of how a Child ended. Nothing sends it yet; `ChildEnding` still carries
+    /// the verdict.
+    ChildEndReported {
+        child: ChildId,
+        end: ChildEnd,
         at: Duration,
     },
     ChildEnded {
@@ -2207,6 +2269,7 @@ impl Core {
                 actions.extend(self.start_due_builds(at));
                 actions
             }
+            Event::ChildEndReported { .. } => Vec::new(),
             Event::ChildEnding { child, ending, .. } => {
                 if let Some(c) = self.children.iter_mut().find(|c| c.id == child) {
                     c.ending = Some(ending);
