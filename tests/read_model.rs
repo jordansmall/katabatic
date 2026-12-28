@@ -1089,7 +1089,7 @@ fn a_history_filter_keeps_the_failed_children_of_its_project() {
     let (root, model) = seeded("history-filter", &events);
     let numbers = |filter: HistoryFilter| -> Vec<u64> {
         model
-            .history(|c| filter.keeps(c), None, None, None, 100)
+            .history(filter, None, None, None, 100)
             .expect("readable")
             .children
             .iter()
