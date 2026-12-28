@@ -5360,10 +5360,13 @@ fn a_failed_probe_leaves_a_running_child_alone() {
 
     assert_eq!(
         actions,
-        vec![Action::SetTimer {
-            timer: Timer::Probe("alpha".to_string()),
-            at: secs(121),
-        }]
+        vec![
+            Action::Publish(Box::new(probe_failed_published("undecodable"))),
+            Action::SetTimer {
+                timer: Timer::Probe("alpha".to_string()),
+                at: secs(121),
+            }
+        ]
     );
     assert_eq!(core.status("alpha").unwrap().running, 1);
 }
@@ -7972,7 +7975,7 @@ fn a_new_sweep_interval_does_not_move_a_sweep_already_set_and_applies_from_the_n
 }
 
 #[test]
-fn the_result_of_a_sweep_of_a_project_disabled_meanwhile_is_dropped() {
+fn the_result_of_a_sweep_of_a_project_disabled_meanwhile_is_published_but_leaves_no_state() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     sweep_fires(&mut core, "alpha", 600);
     let disabled = ProjectConfig {
@@ -7984,7 +7987,10 @@ fn the_result_of_a_sweep_of_a_project_disabled_meanwhile_is_dropped() {
         at: secs(700),
     });
 
-    assert_eq!(core.handle(sweep_failed("alpha", 710)), vec![]);
+    assert_eq!(
+        core.handle(sweep_failed("alpha", 710)),
+        vec![Action::Publish(Box::new(sweep_failed_published(None)))]
+    );
 
     assert!(core.status("alpha").is_none());
     core.handle(Event::Configured {
@@ -8011,7 +8017,13 @@ fn a_failed_sweep_leaves_the_projects_starts_and_failure_count_unchanged_and_sho
 
     let actions = core.handle(sweep_failed("alpha", 610));
 
-    assert_eq!(actions, vec![]);
+    assert_eq!(
+        actions,
+        vec![Action::Publish(Box::new(events::Event::SweepFailed {
+            project: "alpha".to_string(),
+            output: None,
+        }))]
+    );
     let status = core.status("alpha").unwrap();
     assert!(status.sweep_failing);
     assert_eq!(status.held, Vec::<String>::new());

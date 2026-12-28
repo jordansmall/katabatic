@@ -353,15 +353,8 @@ struct Edge {
     /// When each running probe began. A reading's `at` is the time the edge handles it; this goes
     /// only into `seen`, because a claim made while the probe ran is not in what it saw.
     probe_began: HashMap<String, Duration>,
-    /// Projects whose probe failed with no answer since. Only an answer clears this, so a refusal
-    /// in the middle of a failing period neither ends it nor starts another.
-    failing: HashSet<String>,
-    /// Projects whose latest sweep failed, so only a change in how sweeps go is reported.
-    sweep_failing: HashSet<String>,
     /// Stamped when the result arrives, so a status pass never recomputes it.
     last_sweeps: HashMap<String, status::LastSweep>,
-    /// Projects whose latest probe was refused for the rate limit.
-    refused: HashSet<String>,
     /// Each Project's latest counts as (research, work, recover), absent before the first reading.
     /// Demand changed is written only when a reading differs from these.
     demand: HashMap<String, (u64, u64, u64)>,
@@ -659,10 +652,7 @@ pub fn run(
         roots_retry: settings.applied_build_check_interval,
         takes_up: HashMap::new(),
         probe_began: HashMap::new(),
-        failing: HashSet::new(),
-        sweep_failing: HashSet::new(),
         last_sweeps: HashMap::new(),
-        refused: HashSet::new(),
         demand: HashMap::new(),
         blockers: HashMap::new(),
         owners: description
@@ -1110,12 +1100,6 @@ impl Edge {
                 if let Some(ask) = self.asks.get_mut(&project) {
                     ask.1 = false;
                 }
-                self.refused.remove(&project);
-                if self.failing.remove(&project) {
-                    self.emit(&events::Event::ProbeRecovered {
-                        project: project.clone(),
-                    });
-                }
                 let mut events = Vec::new();
                 // Before the reading, so the refill it triggers sees no Hold.
                 if self.held.remove(&project).is_some() {
@@ -1210,11 +1194,6 @@ impl Edge {
             }) => {
                 self.record_sweep(&project, true, skipped_logs);
                 self.emit_late_merges(&project, late_merges);
-                if self.sweep_failing.remove(&project) {
-                    self.emit(&events::Event::SweepRecovered {
-                        project: project.clone(),
-                    });
-                }
                 vec![Event::Swept { project, at }]
             }
             Input::Swept(Swept::Failed {
@@ -1226,9 +1205,6 @@ impl Edge {
             }) => {
                 self.record_sweep(&project, false, skipped_logs);
                 self.emit_late_merges(&project, late_merges);
-                if self.sweep_failing.insert(project.clone()) {
-                    self.emit(&sweep_failed_event(&project, output.as_deref()));
-                }
                 vec![Event::SweepFailed {
                     project,
                     at,
@@ -1237,9 +1213,6 @@ impl Edge {
             }
             Input::SweepNotStarted(project) => {
                 self.record_sweep(&project, false, Vec::new());
-                if self.sweep_failing.insert(project.clone()) {
-                    self.emit(&sweep_failed_event(&project, None));
-                }
                 vec![Event::SweepFailed {
                     project,
                     at,
@@ -2353,8 +2326,8 @@ impl Edge {
         self.emit(&event);
     }
 
-    /// A probe that yielded no counts: a Hold, a failure or a rate limit is printed. A failure or
-    /// a rate limit goes to the core, which times the next probe; a Hold is asked again at the base.
+    /// A probe that yielded no counts: a Hold is printed here. A failure or a rate limit goes to the
+    /// core, which prints it and times the next probe; a Hold is asked again at the base.
     fn no_reading(&mut self, reading: Reading, at: Duration) -> Vec<Event> {
         let (Reading::Counts { project, .. }
         | Reading::CouldNotAsk { project, .. }
@@ -2381,10 +2354,6 @@ impl Edge {
                     .collect()
             }
             Reading::CouldNotAsk { cause, output, .. } => {
-                self.refused.remove(&project);
-                if self.failing.insert(project.clone()) {
-                    self.emit(&probe_failed_event(&project, &cause, output.as_deref()));
-                }
                 let failure = ProbeFailure::Failed {
                     cause: probe_cause(&cause),
                     output: output.as_deref().map(absolute_text),
@@ -2397,9 +2366,6 @@ impl Edge {
                 }]
             }
             Reading::RateLimited { reset, output, .. } => {
-                if self.refused.insert(project.clone()) {
-                    self.emit(&probe_rate_limited_event(&project, reset, &output));
-                }
                 let failure = ProbeFailure::RateLimited {
                     reset: reset.and_then(|reset| on_core_clock(reset, at, SystemTime::now())),
                     said: reset.and_then(rfc3339),
@@ -3190,7 +3156,7 @@ impl Edge {
                         weight: scheduled.as_ref().and_then(|s| s.weight).map(|w| w as u64),
                         cap: scheduled.as_ref().and_then(|s| s.cap).map(|c| c as u64),
                         held: self.held_causes(core, name),
-                        probe_failed: self.failing.contains(name),
+                        probe_failed: core.probe_failed(name),
                         probe_interval_seconds: scheduled
                             .as_ref()
                             .and_then(|s| s.probe_interval.map(|i| i.as_secs())),
@@ -3580,43 +3546,20 @@ fn probe_cause(cause: &Cause) -> ProbeCause {
     }
 }
 
+// Kept only so the Program's translator tests pass unchanged through the move of the
+// decision into the core; the next commit deletes them.
+#[cfg(test)]
 fn probe_failed_event(project: &str, cause: &Cause, output: Option<&Path>) -> events::Event {
-    let (cause, code, signal, class, message, time_limit_seconds) = match cause {
-        Cause::Exited {
-            code,
-            signal,
-            error,
-        } => (
-            "exited",
-            *code,
-            *signal,
-            error.as_ref().map(|e| launcher_text(&e.class)),
-            error.as_ref().map(|e| launcher_text(&e.message)),
-            None,
-        ),
-        Cause::TimedOut { time_limit } => (
-            "timed-out",
-            None,
-            None,
-            None,
-            None,
-            Some(time_limit.as_secs()),
-        ),
-        Cause::Undecodable => ("undecodable", None, None, None, None, None),
-        Cause::Held { .. } => unreachable!("a Hold is taken before a failed probe is reported"),
-    };
-    events::Event::ProbeFailed {
-        project: project.into(),
-        cause: cause.into(),
-        code,
-        signal,
-        class,
-        message,
-        time_limit_seconds,
-        output: output.map(absolute_text),
-    }
+    schedule::probe_failure_event(
+        project,
+        &ProbeFailure::Failed {
+            cause: probe_cause(cause),
+            output: output.map(absolute_text),
+        },
+    )
 }
 
+#[cfg(test)]
 fn sweep_failed_event(project: &str, output: Option<&Path>) -> events::Event {
     events::Event::SweepFailed {
         project: project.into(),
@@ -3624,16 +3567,20 @@ fn sweep_failed_event(project: &str, output: Option<&Path>) -> events::Event {
     }
 }
 
+#[cfg(test)]
 fn probe_rate_limited_event(
     project: &str,
     reset: Option<SystemTime>,
     output: &Path,
 ) -> events::Event {
-    events::Event::ProbeRateLimited {
-        project: project.into(),
-        reset: reset.and_then(rfc3339),
-        output: absolute_text(output),
-    }
+    schedule::probe_failure_event(
+        project,
+        &ProbeFailure::RateLimited {
+            reset: None,
+            said: reset.and_then(rfc3339),
+            output: absolute_text(output),
+        },
+    )
 }
 
 /// Names, paths and line numbers only; a credential value never reaches it.

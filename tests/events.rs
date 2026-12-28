@@ -431,6 +431,87 @@ fn core_published_events() -> Vec<(Event, &'static str)> {
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"hold-ended","project":"demo","cause":"runtime","reason":"no docker"}"#,
         ),
+        (
+            Event::ProbeFailed {
+                project: "demo".into(),
+                cause: "timed-out".into(),
+                code: None,
+                signal: None,
+                class: None,
+                message: None,
+                time_limit_seconds: Some(90),
+                output: None,
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"probe-failed","project":"demo","cause":"timed-out","timeLimitSeconds":90}"#,
+        ),
+        (
+            Event::ProbeFailed {
+                project: "demo".into(),
+                cause: "undecodable".into(),
+                code: None,
+                signal: None,
+                class: None,
+                message: None,
+                time_limit_seconds: None,
+                output: None,
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"probe-failed","project":"demo","cause":"undecodable"}"#,
+        ),
+        (
+            Event::ProbeFailed {
+                project: "demo".into(),
+                cause: "exited".into(),
+                code: None,
+                signal: Some(9),
+                class: None,
+                message: None,
+                time_limit_seconds: None,
+                output: Some("/state/demo/probe.log".into()),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"probe-failed","project":"demo","cause":"exited","signal":9,"output":"/state/demo/probe.log"}"#,
+        ),
+        (
+            Event::ProbeRateLimited {
+                project: "demo".into(),
+                reset: None,
+                output: "/state/demo/probe.log".into(),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"probe-rate-limited","project":"demo","output":"/state/demo/probe.log"}"#,
+        ),
+        (
+            Event::ProbeRateLimited {
+                project: "demo".into(),
+                reset: Some("2026-06-21T10:00:00Z".into()),
+                output: "/state/demo/probe.log".into(),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"probe-rate-limited","project":"demo","reset":"2026-06-21T10:00:00Z","output":"/state/demo/probe.log"}"#,
+        ),
+        (
+            Event::ProbeRecovered {
+                project: "demo".into(),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"probe-recovered","project":"demo"}"#,
+        ),
+        (
+            Event::SweepFailed {
+                project: "demo".into(),
+                output: Some("/state/demo/katabatic-late-merge-sweep-1-0.log".into()),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"sweep-failed","project":"demo","output":"/state/demo/katabatic-late-merge-sweep-1-0.log"}"#,
+        ),
+        (
+            Event::SweepFailed {
+                project: "demo".into(),
+                output: None,
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"sweep-failed","project":"demo"}"#,
+        ),
+        (
+            Event::SweepRecovered {
+                project: "demo".into(),
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"sweep-recovered","project":"demo"}"#,
+        ),
     ]
 }
 
