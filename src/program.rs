@@ -3734,6 +3734,29 @@ mod tests {
     }
 
     #[test]
+    fn the_words_written_for_a_reason_and_a_kind_are_the_words_serde_reads() {
+        // Readers of the Events parse these words through serde, so the two spellings must not drift.
+        use child::Reason::*;
+        for reason in [
+            NothingToDo,
+            NoneDispatchable,
+            BoxAbsent,
+            ConfigInvalid,
+            StoppedOnRequest,
+            NothingClaimed,
+            Failed,
+        ] {
+            assert_eq!(
+                serde_json::json!(reason_name(reason)),
+                serde_json::json!(reason)
+            );
+        }
+        for kind in [Kind::Recover, Kind::Research, Kind::Work] {
+            assert_eq!(serde_json::json!(kind.name()), serde_json::json!(kind));
+        }
+    }
+
+    #[test]
     fn an_abort_target_names_the_live_child_holding_that_durable_id() {
         let children = HashMap::from([
             (("api".to_string(), 0), live(1, Some("aaa"))),

@@ -136,7 +136,7 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
     let body = match read_model::open(state_root) {
         Ok(model) => match model.child(id) {
             Ok(Some(facts)) => {
-                title = format!("Child {} of {}", facts.child, facts.project);
+                title = format!("Child {} of {}", facts.number, facts.project);
                 events::render_child(&facts, removal_days, query, now)
             }
             Ok(None) => return None,

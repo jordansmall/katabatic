@@ -3,7 +3,8 @@
 
 use std::time::SystemTime;
 
-use katabatic::events::parse_rfc3339;
+use katabatic::child::Outcome;
+use katabatic::events::{Open, parse_rfc3339};
 
 use crate::events;
 use crate::ledger;
@@ -212,7 +213,7 @@ fn row(
         || "no claim".into(),
         |issue| ledger::issue_html(tracker, issue),
     );
-    let kind = child.kind.as_deref().map(escape);
+    let kind = child.kind.as_ref().map(|kind| escape(&kind.text()));
     // The anchor's `::after` is stretched over the row, so the PR link cannot nest inside it,
     // nor can the issue link: that one sits beside the anchor, which then holds only the kind.
     let work = match (href, issue_href) {
@@ -269,7 +270,7 @@ fn row(
 }
 
 fn is_complete(child: &events::Child) -> bool {
-    child.outcome.as_deref() == Some("complete")
+    child.outcome == Some(Open::Known(Outcome::Complete))
 }
 
 /// What became of a completed Child's pull request, from the reason its settle gave. An unknown
@@ -312,7 +313,7 @@ fn outcome_cell(child: &events::Child, has_pull_request: bool) -> String {
         );
     }
     if !has_pull_request {
-        return format!("<span data-outcome>{}</span>", escape(outcome_text(child)));
+        return format!("<span data-outcome>{}</span>", escape(&outcome_text(child)));
     }
     let title = child
         .settle_reason
@@ -327,7 +328,7 @@ fn outcome_cell(child: &events::Child, has_pull_request: bool) -> String {
         }
         None => format!(
             "<span data-outcome{title}>{}</span>",
-            escape(outcome_text(child))
+            escape(&outcome_text(child))
         ),
     }
 }
@@ -343,14 +344,18 @@ fn verdict(child: &events::Child) -> Option<&str> {
 }
 
 /// The event's own word: the verdict, else the outcome, else the reason it gave.
-pub(crate) fn outcome_text(child: &events::Child) -> &str {
-    verdict(child).unwrap_or_else(|| {
-        child
-            .outcome
-            .as_deref()
-            .or(child.reason.as_deref())
-            .unwrap_or("none recorded")
-    })
+pub(crate) fn outcome_text(child: &events::Child) -> String {
+    verdict(child).map_or_else(
+        || {
+            child
+                .outcome
+                .as_ref()
+                .map(Open::text)
+                .or_else(|| child.reason.as_ref().map(Open::text))
+                .unwrap_or_else(|| "none recorded".into())
+        },
+        str::to_string,
+    )
 }
 
 /// The end time, with the start in its title. The end is always on the day the row is filed
@@ -489,11 +494,10 @@ impl<'a> Filter<'a> {
 /// Success is a completed Child or a landed recovery. The reasons the program gives when it
 /// found nothing to run are neutral; anything else, including no word at all, is a failure.
 pub(crate) fn tone(child: &events::Child) -> Tone {
-    tone_of(
-        child.outcome.as_deref(),
-        child.recover.as_deref(),
-        child.reason.as_deref(),
-    )
+    let outcome = child.outcome.as_ref().map(Open::text);
+    let recover = child.recover.as_ref().map(Open::text);
+    let reason = child.reason.as_ref().map(Open::text);
+    tone_of(outcome.as_deref(), recover.as_deref(), reason.as_deref())
 }
 
 /// The same rule over the three words of one `child-ended`, for a row that is not a whole Child.
@@ -527,6 +531,11 @@ mod tests {
         parse_rfc3339(text).unwrap()
     }
 
+    /// A word as the Read model reads it: a case when this build has one, else as written.
+    fn open<T: serde::de::DeserializeOwned>(word: &str) -> Open<T> {
+        serde_json::from_value(serde_json::Value::String(word.into())).unwrap()
+    }
+
     fn show(history: &events::History, now: SystemTime, offset: Option<Offset>) -> String {
         render(
             history,
@@ -542,7 +551,7 @@ mod tests {
     fn ended(at: &str) -> events::Child {
         events::Child {
             project: "alpha".into(),
-            child: "c1".into(),
+            number: 1,
             ended: true,
             ended_at: Some(at.into()),
             ..events::Child::default()
@@ -551,7 +560,7 @@ mod tests {
 
     fn verdict_child(why: Option<&str>) -> events::Child {
         events::Child {
-            outcome: Some("complete".into()),
+            outcome: Some(open("complete")),
             settle_reason: Some("verdict".into()),
             why: why.map(Into::into),
             ..ended("2026-01-02T03:04:05Z")
@@ -634,9 +643,9 @@ mod tests {
 
     fn with(outcome: Option<&str>, recover: Option<&str>, reason: Option<&str>) -> events::Child {
         events::Child {
-            outcome: outcome.map(Into::into),
-            recover: recover.map(Into::into),
-            reason: reason.map(Into::into),
+            outcome: outcome.map(open),
+            recover: recover.map(open),
+            reason: reason.map(open),
             ..ended("2026-12-23T10:00:00Z")
         }
     }
@@ -760,8 +769,8 @@ mod tests {
         let child = events::Child {
             id: Some("01945f2c-0000-7000-8000-0000000000c1".into()),
             issue: Some("12".into()),
-            kind: Some("work".into()),
-            outcome: Some("complete".into()),
+            kind: Some(open("work")),
+            outcome: Some(open("complete")),
             pr_url: Some("https://example.com/pr/9".into()),
             ..run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z")
         };
@@ -785,7 +794,7 @@ mod tests {
         let child = || events::Child {
             id: Some("01945f2c-0000-7000-8000-0000000000c1".into()),
             issue: Some("12".into()),
-            kind: Some("work".into()),
+            kind: Some(open("work")),
             ..run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z")
         };
         let projects = |tracker: &str| -> Vec<Project> {
@@ -844,14 +853,14 @@ mod tests {
     #[test]
     fn a_child_with_no_issue_reads_no_claim() {
         let child = events::Child {
-            kind: Some("work".into()),
+            kind: Some(open("work")),
             ..run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z")
         };
         let page = show(&history(vec![child]), at("2026-12-23T12:00:00Z"), None);
         assert!(page.contains(">no claim work</"), "{page}");
         let claimed = events::Child {
             issue: Some("7".into()),
-            kind: Some("work".into()),
+            kind: Some(open("work")),
             ..run("2026-12-23T10:00:00Z", "2026-12-23T10:10:00Z")
         };
         let page = show(&history(vec![claimed]), at("2026-12-23T12:00:00Z"), None);
@@ -884,8 +893,8 @@ mod tests {
         let child = events::Child {
             project: "<script>p</script>".into(),
             issue: Some("<i>".into()),
-            kind: Some("<k>".into()),
-            outcome: Some("<script>o</script>".into()),
+            kind: Some(open("<k>")),
+            outcome: Some(open("<script>o</script>")),
             pr_url: Some("javascript:alert(1)".into()),
             started: Some("<s>".into()),
             ..ended("2026-12-23T10:10:00Z")
@@ -919,7 +928,7 @@ mod tests {
     fn a_filter_keeps_the_children_of_its_project_that_failed() {
         let child = |project: &str, outcome: &str| events::Child {
             project: project.into(),
-            outcome: Some(outcome.into()),
+            outcome: Some(open(outcome)),
             ..events::Child::default()
         };
         let filter = Filter {
@@ -935,7 +944,7 @@ mod tests {
     #[test]
     fn failures_only_drops_a_child_that_claimed_nothing() {
         let child = events::Child {
-            reason: Some("nothing-claimed".into()),
+            reason: Some(open("nothing-claimed")),
             ..events::Child::default()
         };
         let failed = Filter {

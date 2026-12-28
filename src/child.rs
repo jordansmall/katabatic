@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
 use crate::launch::{self, Credentials, Host, Project, Report, Run};
 use crate::report::{self, Record};
 pub use crate::report::{Event, NoteClass, Outcome, RecoverOutcome};
@@ -977,7 +979,8 @@ pub struct Settle {
 }
 
 /// Why a Child ended without a claim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Reason {
     NothingToDo,
     NoneDispatchable,
