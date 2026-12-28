@@ -152,7 +152,7 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
 }
 
 /// Re-fetches the Ledger every few seconds and swaps the result in; the file says what it keeps.
-const LEDGER_SCRIPT: &str = include_str!("ledger.js");
+pub(super) const LEDGER_SCRIPT: &str = include_str!("ledger.js");
 
 /// What the actions' forms need, or `None` with actions off. Read per render, so the buttons
 /// follow Katabatic starting and stopping.
@@ -728,7 +728,7 @@ macro_rules! one_sided_look {
 
 /// Every colour is a custom property, so a look and a variant differ only in these values.
 /// A pin on `<html>` outranks the system setting, so the media query yields to a light pin.
-const STYLE: &str = concat!(
+pub(super) const STYLE: &str = concat!(
     ":root {\n  color-scheme: light dark;\n  --log-font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;\n",
     ledger_light!(),
     "}

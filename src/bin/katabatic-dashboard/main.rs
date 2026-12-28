@@ -10,6 +10,7 @@ mod http;
 mod ledger;
 mod logs;
 mod pages;
+mod parts;
 mod query;
 mod read_model;
 mod readable;
