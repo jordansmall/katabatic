@@ -383,13 +383,20 @@ mod tests {
 
     /// A build directory whose `bin/katabatic` is the given shell script.
     fn build_with(name: &str, script: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let build = std::env::temp_dir().join(format!("katabatic-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&build);
         std::fs::create_dir_all(build.join("bin")).unwrap();
-        let program = build.join("bin").join("katabatic");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // `install` writes the executable in its own process: a concurrent test's fork would
+        // otherwise inherit our write fd, and exec of a file open for writing fails ETXTBSY.
+        let source = build.join("katabatic.src");
+        std::fs::write(&source, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let installed = std::process::Command::new("install")
+            .args(["-m", "755"])
+            .arg(&source)
+            .arg(build.join("bin").join("katabatic"))
+            .status()
+            .unwrap();
+        assert!(installed.success());
         build
     }
 
