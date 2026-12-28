@@ -2,11 +2,12 @@
 //! reads a clock; time is a `Duration` since an origin the edge chooses.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::awake::{self, Zone};
 use crate::description::Span;
-use crate::events;
+use crate::events::{self, rfc3339};
+use crate::report::launcher_text;
 use crate::requests::{Kind as RequestKind, Refusal, Request};
 
 pub struct ProjectConfig {
@@ -69,6 +70,17 @@ pub enum Kind {
     Recover,
     Research,
     Work,
+}
+
+impl Kind {
+    /// The name the Events and the Program give the kind.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Recover => "recover",
+            Kind::Research => "research",
+            Kind::Work => "work",
+        }
+    }
 }
 
 /// How a recover Child settled the issue it recovered.
@@ -191,6 +203,17 @@ pub enum BoxResult {
     Passed,
     Failed,
     TimedOut,
+}
+
+impl BoxResult {
+    /// The name the `box-built` event carries.
+    pub fn name(self) -> &'static str {
+        match self {
+            BoxResult::Passed => "passed",
+            BoxResult::Failed => "failed",
+            BoxResult::TimedOut => "timed-out",
+        }
+    }
 }
 
 /// The groups of the Box build queue, in the order they are served.
@@ -463,61 +486,24 @@ pub enum Event {
     },
 }
 
+/// An event the Program finishes because it adds facts the core does not hold, plus
+/// `ClaimsMatched`, which names no library event. The core describes every other event
+/// completely and publishes it as `Action::Publish`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
+    /// The Program adds the Child's id, its log, the Pin, the Spindrift version, the
+    /// configuration revision and the Model account from the build, and the Slot it holds the
+    /// Child in.
     ChildStarted {
         child: ChildId,
         project: String,
         kind: Kind,
         slot: usize,
     },
-    TurnExpired {
-        child: ChildId,
-    },
-    ForeignClaimHeld {
-        project: String,
-        claims: Vec<ForeignClaim>,
-        history: ForeignClaimHistory,
-    },
-    ForeignClaimsChanged {
-        project: String,
-        claims: Vec<ForeignClaim>,
-    },
-    /// A Box build with something to say: the Project's first since it started or was enabled,
-    /// one that failed or timed out, or the first pass after a failure. `output` is its output
-    /// file.
-    BoxBuilt {
-        project: String,
-        result: BoxResult,
-        output: String,
-        seconds: u64,
-    },
-    /// The Project is Held for its Box.
-    BoxHeld {
-        project: String,
-    },
-    /// The Box Hold ended on a build that passed; `output` is that build's output file.
-    BoxHoldEnded {
-        project: String,
-        output: String,
-    },
-    /// The Project is Held for its Runtime; `reason` is the failing check's, opaque to the core.
-    RuntimeHeld {
-        project: String,
-        reason: String,
-    },
-    /// The Runtime Hold ended on a check that passed; `reason` is that of the Hold that ended.
-    RuntimeHoldEnded {
-        project: String,
-        reason: String,
-    },
-    /// `claims` are the issues the Hold was naming when it ended.
-    ForeignClaimEnded {
-        project: String,
-        claims: Vec<ForeignClaim>,
-    },
-    /// A clean reading of `project` found these issues matched with a sibling for the
-    /// first time; neither Project is Held.
+    /// The Program adds the Child's Project, Slot and id.
+    TurnExpired { child: ChildId },
+    /// A clean reading of `project` found these issues matched with a sibling for the first
+    /// time; neither Project is Held. The Program writes nothing for it.
     ClaimsMatched {
         project: String,
         matched: Vec<Matched>,
@@ -698,6 +684,47 @@ struct EmptyRuns {
 /// `u32::MAX`: 0 is the smallest, `u32::MAX` the largest.
 pub trait Source {
     fn draw(&mut self) -> u32;
+}
+
+/// The Hold cause of the Foreign claims in `claims`: the Hold's history, and when another
+/// holder stamped the directory, that time as the Events write it.
+pub fn foreign_claim_cause<'a>(
+    claims: impl IntoIterator<Item = &'a ForeignClaim>,
+    history: ForeignClaimHistory,
+) -> events::HeldCause {
+    let (history, stamped_at) = match history {
+        ForeignClaimHistory::AlreadyInProgress => ("already-in-progress", None),
+        ForeignClaimHistory::Other { stamped_at_unix } => (
+            "not-katabatic",
+            stamped_at_unix
+                .and_then(|at| UNIX_EPOCH.checked_add(Duration::from_secs(at)))
+                .and_then(rfc3339),
+        ),
+    };
+    events::HeldCause::ForeignClaim {
+        issues: claimed_issues(claims),
+        history: history.into(),
+        stamped_at,
+    }
+}
+
+fn claimed_issues<'a>(
+    claims: impl IntoIterator<Item = &'a ForeignClaim>,
+) -> Vec<events::ClaimedIssue> {
+    claims
+        .into_iter()
+        .map(|c| events::ClaimedIssue {
+            kind: c.kind.name().into(),
+            issue: c.issue.clone(),
+        })
+        .collect()
+}
+
+fn box_held(project: String) -> Action {
+    Action::Publish(Box::new(events::Event::Held {
+        project,
+        cause: events::HeldCause::Box,
+    }))
 }
 
 fn accepted(request: Request) -> Action {
@@ -1148,9 +1175,7 @@ impl Core {
             self.last_box_build.remove(&p.name);
             // A Hold kept through a disable has already been recorded as begun.
             if self.box_held.insert(p.name.clone()) {
-                actions.push(Action::WriteEvent(Record::BoxHeld {
-                    project: p.name.clone(),
-                }));
+                actions.push(box_held(p.name.clone()));
             }
             self.projects.insert(p.name.clone(), state);
             if asleep {
@@ -1327,13 +1352,16 @@ impl Core {
         if result != BoxResult::Passed {
             // A rebuild of a ready Box was no Hold until it failed.
             if self.box_held.insert(project.clone()) {
-                actions.push(Action::WriteEvent(Record::BoxHeld { project }));
+                actions.push(box_held(project));
             }
             actions.extend(self.start_due_builds(at));
             return actions;
         }
         if self.box_held.remove(&project) {
-            actions.push(Action::WriteEvent(Record::BoxHoldEnded { project, output }));
+            actions.push(Action::Publish(Box::new(events::Event::HoldEnded {
+                project,
+                cause: events::HoldEndedCause::Box { output },
+            })));
         }
         actions.extend(self.start_due_builds(at));
         actions.extend(self.fill_all(at));
@@ -1611,20 +1639,21 @@ impl Core {
                         stamped_at_unix: self.stamps.get(&project).copied().flatten(),
                     }
                 };
-                let record = match self.foreign.get(&project) {
+                let published = match self.foreign.get(&project) {
                     _ if overlapped => None,
-                    None if !claims.is_empty() => Some(Record::ForeignClaimHeld {
+                    None if !claims.is_empty() => Some(events::Event::Held {
                         project: project.clone(),
-                        claims: claims.iter().cloned().collect(),
-                        history: began,
+                        cause: foreign_claim_cause(&claims, began),
                     }),
-                    Some(old) if claims.is_empty() => Some(Record::ForeignClaimEnded {
+                    Some(old) if claims.is_empty() => Some(events::Event::HoldEnded {
                         project: project.clone(),
-                        claims: old.iter().cloned().collect(),
+                        cause: events::HoldEndedCause::ForeignClaim {
+                            issues: claimed_issues(old),
+                        },
                     }),
-                    Some(old) if *old != claims => Some(Record::ForeignClaimsChanged {
+                    Some(old) if *old != claims => Some(events::Event::ForeignClaimsChanged {
                         project: project.clone(),
-                        claims: claims.iter().cloned().collect(),
+                        issues: claimed_issues(&claims),
                     }),
                     _ => None,
                 };
@@ -1642,7 +1671,7 @@ impl Core {
                         self.foreign.insert(project.clone(), claims);
                     }
                 }
-                actions.extend(record.map(Action::WriteEvent));
+                actions.extend(published.map(|event| Action::Publish(Box::new(event))));
                 if !overlapped {
                     let newly_matched = self.rematch(&project, &sibling_traced);
                     if !newly_matched.is_empty() {
@@ -1768,7 +1797,7 @@ impl Core {
                 self.box_absent.insert(project.clone());
                 self.box_due.insert(project.clone(), at);
                 if self.box_held.insert(project.clone()) {
-                    actions.push(Action::WriteEvent(Record::BoxHeld { project }));
+                    actions.push(box_held(project));
                 }
                 actions.extend(self.start_due_builds(at));
                 actions
@@ -2038,7 +2067,14 @@ impl Core {
                         .insert(project.clone(), reason.clone())
                         .is_none();
                     return began
-                        .then_some(Action::WriteEvent(Record::RuntimeHeld { project, reason }))
+                        .then(|| {
+                            Action::Publish(Box::new(events::Event::Held {
+                                project,
+                                cause: events::HeldCause::Runtime {
+                                    reason: launcher_text(&reason),
+                                },
+                            }))
+                        })
                         .into_iter()
                         .collect();
                 }
@@ -2049,10 +2085,12 @@ impl Core {
                 let mut ended = false;
                 if let Some(reason) = self.runtime_held.remove(&project) {
                     ended = true;
-                    actions.push(Action::WriteEvent(Record::RuntimeHoldEnded {
+                    actions.push(Action::Publish(Box::new(events::Event::HoldEnded {
                         project: project.clone(),
-                        reason,
-                    }));
+                        cause: events::HoldEndedCause::Runtime {
+                            reason: launcher_text(&reason),
+                        },
+                    })));
                 }
                 let released = ended && !self.is_held(&project);
                 self.box_due.insert(project, at);
@@ -2076,12 +2114,12 @@ impl Core {
                 if recorded {
                     actions.insert(
                         0,
-                        Action::WriteEvent(Record::BoxBuilt {
+                        Action::Publish(Box::new(events::Event::BoxBuilt {
                             project,
-                            result,
+                            result: result.name().into(),
                             output,
                             seconds,
-                        }),
+                        })),
                     );
                 }
                 actions

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::events::{Event, Writer};
+use katabatic::events::{ClaimedIssue, Event, HeldCause, HoldEndedCause, Writer};
 use katabatic::removal::Removal;
 use katabatic::requests;
 
@@ -345,6 +345,85 @@ fn core_published_events() -> Vec<(Event, &'static str)> {
                 request: "r1".into(),
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"trial-brought-forward","project":"demo","request":"r1"}"#,
+        ),
+        (
+            Event::Held {
+                project: "demo".into(),
+                cause: HeldCause::ForeignClaim {
+                    issues: vec![ClaimedIssue {
+                        kind: "work".into(),
+                        issue: "8".into(),
+                    }],
+                    history: "not-katabatic".into(),
+                    stamped_at: Some("2023-11-14T22:13:20Z".into()),
+                },
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"not-katabatic","stampedAt":"2023-11-14T22:13:20Z"}"#,
+        ),
+        (
+            Event::ForeignClaimsChanged {
+                project: "demo".into(),
+                issues: vec![ClaimedIssue {
+                    kind: "research".into(),
+                    issue: "7".into(),
+                }],
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"foreign-claims-changed","project":"demo","issues":[{"kind":"research","issue":"7"}]}"#,
+        ),
+        (
+            Event::HoldEnded {
+                project: "demo".into(),
+                cause: HoldEndedCause::ForeignClaim {
+                    issues: vec![ClaimedIssue {
+                        kind: "work".into(),
+                        issue: "8".into(),
+                    }],
+                },
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"hold-ended","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}]}"#,
+        ),
+        (
+            Event::BoxBuilt {
+                project: "demo".into(),
+                result: "timed-out".into(),
+                output: "demo-build.log".into(),
+                seconds: 7,
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"box-built","project":"demo","result":"timed-out","output":"demo-build.log","seconds":7}"#,
+        ),
+        (
+            Event::Held {
+                project: "demo".into(),
+                cause: HeldCause::Box,
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"held","project":"demo","cause":"box"}"#,
+        ),
+        (
+            Event::HoldEnded {
+                project: "demo".into(),
+                cause: HoldEndedCause::Box {
+                    output: "demo-build.log".into(),
+                },
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"hold-ended","project":"demo","cause":"box","output":"demo-build.log"}"#,
+        ),
+        (
+            Event::Held {
+                project: "demo".into(),
+                cause: HeldCause::Runtime {
+                    reason: r"no docker\n\u{1b}[31m".into(),
+                },
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"held","project":"demo","cause":"runtime","reason":"no docker\\n\\u{1b}[31m"}"#,
+        ),
+        (
+            Event::HoldEnded {
+                project: "demo".into(),
+                cause: HoldEndedCause::Runtime {
+                    reason: "no docker".into(),
+                },
+            },
+            r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"hold-ended","project":"demo","cause":"runtime","reason":"no docker"}"#,
         ),
     ]
 }
