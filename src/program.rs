@@ -895,17 +895,27 @@ fn take_claim(record: &mut child_record::Record, child: &child::Released) {
 fn stop_unheard(heard: u64) -> bool {
     STOPS_SIGNALLED.load(Ordering::Acquire) > heard
 }
+/// The calling thread's errno slot. macOS names the accessor `__error`; both are async-signal-safe.
+fn errno_location() -> *mut libc::c_int {
+    #[cfg(not(target_os = "macos"))]
+    use libc::__errno_location as accessor;
+    #[cfg(target_os = "macos")]
+    use libc::__error as accessor;
+    // SAFETY: takes no arguments and returns the thread's errno slot.
+    unsafe { accessor() }
+}
+
 
 extern "C" fn on_stop_signal(_: libc::c_int) {
     // SAFETY: only async-signal-safe calls. errno is put back so the interrupted code never
     // sees a failure that was the handler's.
     unsafe {
-        let errno = *libc::__errno_location();
+        let errno = *errno_location();
         STOPS_SIGNALLED.fetch_add(1, Ordering::Release);
         let fd = STOP_PIPE.load(Ordering::Relaxed);
         // A full pipe already holds a request that has not been read, so the failure is dropped.
         libc::write(fd, [0_u8].as_ptr().cast(), 1);
-        *libc::__errno_location() = errno;
+        *errno_location() = errno;
     }
 }
 
