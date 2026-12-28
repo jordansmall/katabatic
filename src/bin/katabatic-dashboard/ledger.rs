@@ -6,11 +6,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::events;
 use crate::logs;
-use crate::pages::{compact_duration, escape, external_link, time_text};
+use crate::pages::{escape, external_link};
 use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, Holder, Outcome, ReadModel, RequestAnswer, Unavailable};
 use crate::readable;
+use crate::wording::{compact_duration, hour_minute, time_text};
 use katabatic::events::parse_rfc3339;
 use katabatic::requests::Kind;
 use katabatic::status_reader::{Child, Project, Slot, Status, Tracker};
@@ -291,7 +292,7 @@ fn answer_in_words(
                 Outcome::Accepted => {
                     // Only the exact `…Z` form parses, so its HH:MM sits at a fixed place.
                     let time = if parse_rfc3339(&at).is_some() {
-                        local(&at, offset)[11..16].to_string()
+                        hour_minute(&local(&at, offset)).to_string()
                     } else {
                         at
                     };
@@ -511,7 +512,7 @@ fn waiting_note(reset: Option<&str>, offset: Option<Offset>) -> String {
         Some(text) if parse_rfc3339(text).is_some() => {
             format!(
                 "waiting out a limit, resets {}",
-                &local(text, offset)[11..16]
+                hour_minute(&local(text, offset))
             )
         }
         Some(text) => format!("waiting out a limit, resets {}", escape(text)),

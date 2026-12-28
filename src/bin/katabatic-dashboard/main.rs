@@ -16,6 +16,7 @@ mod read_model;
 mod readable;
 mod settings;
 mod usage;
+mod wording;
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};

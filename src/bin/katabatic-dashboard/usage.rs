@@ -6,6 +6,7 @@ use crate::ledger::palette_slot;
 use crate::pages::escape;
 use crate::parts;
 use crate::query::Offset;
+use crate::wording::{clock, clock_range};
 
 pub const BUCKETS: usize = 48;
 pub const BUCKET_SECS: i64 = 1800;
@@ -141,19 +142,6 @@ pub fn build(
     }
 }
 
-/// `HH:MM` of a Unix time on the clock at the offset.
-fn clock(secs: i64, offset: Option<Offset>) -> String {
-    let of_day = (secs + offset.map_or(0, Offset::seconds)).rem_euclid(86_400);
-    format!("{:02}:{:02}", of_day / 3_600, of_day % 3_600 / 60)
-}
-
-/// A bucket's time range; without an offset the clock is UTC and says so.
-fn range(start: i64, offset: Option<Offset>) -> String {
-    let suffix = if offset.is_some() { "" } else { " UTC" };
-    let (from, to) = (clock(start, offset), clock(start + BUCKET_SECS, offset));
-    format!("{from}–{to}{suffix}")
-}
-
 /// The Last 24 hours section when the read model is unavailable: the explanation in place of the
 /// bars.
 pub fn unavailable(explanation: &str) -> String {
@@ -161,6 +149,11 @@ pub fn unavailable(explanation: &str) -> String {
         "<section aria-labelledby=\"last-24-hours-heading\" data-part=\"{part}\"><h2 id=\"last-24-hours-heading\">Last 24 hours</h2>\n{explanation}\n</section>",
         part = parts::LAST_24_HOURS.name()
     )
+}
+
+/// A bucket's time range; without an offset the clock is UTC and says so.
+fn range(start: i64, offset: Option<Offset>) -> String {
+    clock_range(start, start + BUCKET_SECS, offset)
 }
 
 /// The Ledger's Last 24 hours section.

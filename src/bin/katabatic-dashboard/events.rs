@@ -12,12 +12,13 @@ use katabatic::read_model::{ChildResult, FeedEntry, FeedFilter, FeedPage};
 use katabatic::requests::{Kind, Origin, Refusal};
 use serde_json::Value;
 
-use crate::history::{self, day_number, heading};
+use crate::history;
 use crate::ledger::{self, palette_slot};
-use crate::pages::{compact_duration, escape, external_link};
+use crate::pages::{escape, external_link};
 use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, ReadModel, Reason};
+use crate::wording::{clock_time_text, compact_duration, date_time_text, day_number, heading};
 pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, Reading, unix_seconds};
 
 /// What the query narrows the feed to. Values are compared as received.
@@ -110,17 +111,7 @@ pub fn render_child(
         "<dd data-outcome>none yet: this Child is still running</dd>".into()
     };
     let instant = |at: &Option<String>| match at.as_deref() {
-        Some(at) if parse_rfc3339(at).is_some() => {
-            // Slicing out date and HH:MM drops the `Z`, which shifted text would falsely carry.
-            let shown = local(at, offset);
-            format!(
-                "<time datetime=\"{}\">{} {}</time>",
-                escape(at),
-                &shown[..10],
-                &shown[11..16]
-            )
-        }
-        Some(at) => escape(at),
+        Some(at) => date_time_text(at, offset),
         None => "unknown".into(),
     };
     let duration = if facts.ended {
@@ -761,13 +752,7 @@ fn known_sentence(event: &Event, child_href: Option<&str>) -> String {
 /// Events page gives it. `None` for a line that is not an interpreted event.
 pub(crate) fn project_event_row(event: &ProjectEvent, offset: Option<Offset>) -> Option<String> {
     let fields = shown_fields(&event.reading)?;
-    let at = escape(&event.at);
-    let time = if parse_rfc3339(&event.at).is_some() {
-        let shown = local(&event.at, offset)[11..16].to_string();
-        format!("<time datetime=\"{at}\" title=\"{at}\">{shown}</time>")
-    } else {
-        format!("<time title=\"{at}\">{at}</time>")
-    };
+    let time = clock_time_text(&event.at, offset);
     let name = fields.get("project").filter(|v| !v.is_null()).map(plain);
     // A Request names its Project as its target.
     let name = name.or_else(|| text(fields, "target").map(str::to_string))?;
@@ -783,13 +768,7 @@ pub(crate) fn project_event_row(event: &ProjectEvent, offset: Option<Offset>) ->
 fn event_row(reading: &Reading, fields: &Fields, offset: Option<Offset>, query: &Query) -> String {
     let cell = |key: &str| escape(&fields.get(key).map(plain).unwrap_or_default());
     let at = text(fields, "at").unwrap_or_default();
-    let time = if parse_rfc3339(at).is_some() {
-        let shown = local(at, offset)[11..16].to_string();
-        let at = escape(at);
-        format!("<time datetime=\"{at}\" title=\"{at}\">{shown}</time>")
-    } else {
-        format!("<time title=\"{0}\">{0}</time>", escape(at))
-    };
+    let time = clock_time_text(at, offset);
     let (colour, project) = match fields.get("project").filter(|v| !v.is_null()).map(plain) {
         Some(name) => {
             let slot = ledger::palette_slot(&name);

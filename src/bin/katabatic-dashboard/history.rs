@@ -12,35 +12,11 @@ use crate::ledger;
 use crate::pages::{escape, external_link};
 use crate::parts;
 use crate::query::{MAX_HISTORY_DEPTH, Offset, Query, local};
+use crate::wording::{day_number, duration_text, heading, hour_minute, started_text};
 // Here rather than in `tests`, so that module's imports read as they did before the move.
 #[cfg(test)]
 use crate::read_model::Explanation;
 use katabatic::status_reader::{Project, Tracker};
-
-pub(crate) const DAY: u64 = 86_400;
-pub(crate) const WEEKDAYS: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-pub(crate) const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 
 /// History's section when the read model is unavailable: the explanation in place of the rows.
 pub fn unavailable(explanation: &str) -> String {
@@ -378,17 +354,7 @@ fn time(child: &events::Child, offset: Option<Offset>) -> String {
                 let same_day = ended_at.is_some_and(|at| {
                     parse_rfc3339(at).is_some() && local(at, offset)[..10] == started[..10]
                 });
-                if same_day {
-                    started[11..16].to_string()
-                } else {
-                    let month = started[5..7].parse::<usize>().unwrap_or(1);
-                    format!(
-                        "{} {} {}",
-                        started[8..10].trim_start_matches('0'),
-                        &MONTHS[month.saturating_sub(1) % 12][..3],
-                        &started[11..16]
-                    )
-                }
+                started_text(&started, same_day)
             } else {
                 escape(started)
             };
@@ -398,7 +364,7 @@ fn time(child: &events::Child, offset: Option<Offset>) -> String {
         Some(at) if parse_rfc3339(at).is_some() => {
             format!(
                 "<time datetime=\"{at}\"{title}>{}</time>",
-                &local(at, offset)[11..16]
+                hour_minute(&local(at, offset))
             )
         }
         Some(at) => format!("<time{title}>{}</time>", escape(at)),
@@ -424,34 +390,6 @@ fn run_length(seconds: Option<u64>, longest: Option<u64>) -> String {
         "<span data-run><span data-track><span data-bar style=\"width: {percent}%\"></span></span>\
          <span>{}</span></span>",
         duration_text(seconds)
-    )
-}
-
-/// Whole days since 1970-01-01, which was a Thursday, at the offset.
-pub(crate) fn day_number(time: SystemTime, offset: Option<Offset>) -> u64 {
-    time.duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
-        .saturating_add_signed(offset.map_or(0, Offset::seconds))
-        / DAY
-}
-
-pub(crate) fn heading(day: Option<u64>, today: u64, at: Option<&str>) -> String {
-    let (Some(day), Some(at)) = (day, at) else {
-        return "Unknown day".into();
-    };
-    if day == today {
-        return "Today".into();
-    }
-    if day + 1 == today {
-        return "Yesterday".into();
-    }
-    // `at` parsed, so it is the fixed-width form and these slices are in range.
-    let month = at[5..7].parse::<usize>().unwrap_or(1);
-    format!(
-        "{} {} {}",
-        WEEKDAYS[((day + 4) % 7) as usize],
-        at[8..10].trim_start_matches('0'),
-        MONTHS[month.saturating_sub(1) % 12]
     )
 }
 
@@ -502,14 +440,6 @@ impl<'a> Filter<'a> {
             project: self.project,
             failures_only: self.failed,
         }
-    }
-}
-
-fn duration_text(seconds: u64) -> String {
-    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
-        (0, 0, seconds) => format!("{seconds}s"),
-        (0, minutes, _) => format!("{minutes}m"),
-        (hours, minutes, _) => format!("{hours}h {minutes:02}m"),
     }
 }
 
@@ -696,16 +626,6 @@ mod tests {
                 "{tone} in {page}"
             );
         }
-    }
-
-    #[test]
-    fn a_duration_reads_in_compact_form() {
-        assert_eq!(duration_text(5), "5s");
-        assert_eq!(duration_text(45), "45s");
-        assert_eq!(duration_text(725), "12m");
-        assert_eq!(duration_text(1380), "23m");
-        assert_eq!(duration_text(6720), "1h 52m");
-        assert_eq!(duration_text(3780), "1h 03m");
     }
 
     fn run(started: &str, ended_at: &str) -> events::Child {
