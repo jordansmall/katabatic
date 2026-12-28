@@ -288,14 +288,20 @@ a replacement treats it (`REPLACEMENT`: `EndsEarly` or `WaitsFor`), and
 `read`, which turns each launcher report into `Read::Answer` (the result,
 which ends it), `Read::Before` (sent while it still runs) or `Read::Nothing`.
 Asking for Demand (`demand::AskForDemand`) and the late-merge sweep
-(`sweep::LateMergeSweep`) are Errands; both declare `EndsEarly`.
+(`sweep::LateMergeSweep`) are Errands that declare `EndsEarly`; the Box build
+(`box_build::BuildBox`) and the Runtime check (`runtime_check::CheckRuntime`)
+are Errands that declare `WaitsFor`.
 
 `Errands::start` takes the Errand, the Host, the Project, a time limit, the
 Project's credentials and a `Sender` for its messages. It runs the launcher
 through the launch module in the Project's state directory, with the
 environment a Child gets, under that time limit, and keeps its stdout and
-stderr in `katabatic-<LOG>-<nanos>-<seq>.log` there. It returns once the
-launcher has started (`Started::Started`). At most one Errand of each kind
+stderr in `katabatic-<LOG>-<nanos>-<seq>.log` there (the name
+`state_root::log_name` gives every kept log, a Child's too).
+It returns once the launcher has started (`Started::Started`).
+`Errands::start_uncredentialed` is the same with no credentials: no Secrets
+file is read and none is sent, so a missing one never Holds the Errand; the
+Box build and the Runtime check start this way. At most one Errand of each kind
 runs per Project: while one runs, `start` returns `Started::AlreadyOut`,
 starts no launcher and sends nothing, and an Errand of another kind for the
 same Project still runs beside it. The Project is free again before the
@@ -306,9 +312,10 @@ refused. A start refused with an error frees it too, and still sends each
 An Errand is out from `Started::Started` until its caller says it has heard
 the Answer (`Errands::heard`); `Errands::out` counts them. The program does
 not replace itself, resume or exit while any Errand is out, so no launcher
-outlives the program that started it. `Errands::end_early` ends every running
-Errand that declares `EndsEarly`, launcher and process group, as its time
-limit would; each is still reaped and still answers.
+outlives the program that started it; it asks only that count, not one per
+kind. A replacement waits for the `WaitsFor` Errands. `Errands::end_early`
+ends every running Errand that declares `EndsEarly`, launcher and process
+group, as its time limit would; each is still reaped and still answers.
 
 ## The Demand probe
 
@@ -668,11 +675,11 @@ Not built yet (later tickets): when Katabatic decides to stop a Child.
 ## A Box build
 
 `src/box_build.rs` makes a Project's Box ready by running its launcher's
-`build` verb, outside any Slot. `box_build::build` takes the Host, the
-Project, the directory of the Nix program, a time limit, a
-`Sender<BoxBuilt>` and a `Sender` for what the launch found or made of the
-state directory (the build may be the start that creates it), and returns once
-the launcher has started. It is not a
+`build` verb, outside any Slot, as the Errand `BuildBox` (see
+[Errands](#errands)). `BuildBox::new` takes the directory of the Nix program.
+The program starts it with a time limit and a `Sender<Building>`, which
+carries what the launch found or made of the state directory (the build may be
+the start that creates it) and then the `BoxBuilt`. It is not a
 Child and takes no Slot. When to build is the scheduling core's decision (see
 The Box Hold); the module builds once when asked. `DEFAULT_TIME_LIMIT` is 2
 hours, passed in as a value.
@@ -694,7 +701,7 @@ does not leave while a build runs.
 - The launcher is run, through the launch module, as `build` alone, in the
   Project's state directory. No image attribute name and no freshness check
   are passed, so spindrift's defaults apply.
-- The start is uncredentialed (`launch::start_uncredentialed`): no Secrets
+- The start is uncredentialed (`Errands::start_uncredentialed`): no Secrets
   file is read, host-wide or the Project's own, and no credential is sent, so
   a missing or unusable Secrets file never Holds a Box build. Validation and
   the base environment are those of any start.
@@ -745,11 +752,11 @@ Paths are under `cmd/launcher/`; `bwrap.go` and `generation.go` are under
 ## A Runtime check
 
 `src/runtime_check.rs` asks a Project's launcher whether the host can run its
-Boxes, by running `doctor --runtime-only`, outside any Slot.
-`runtime_check::check` takes the Host, the Project, whether the Project
-requires cgroup v2 delegation, a time limit, a `Sender<RuntimeChecked>` and a
-`Sender` for what the launch found or made of the state directory, and returns
-once the launcher has started. It is not a Child and takes no Slot.
+Boxes, by running `doctor --runtime-only`, outside any Slot, as
+the Errand `CheckRuntime` (see [Errands](#errands)). `CheckRuntime` takes
+whether the Project requires cgroup v2 delegation. The program starts it with a time limit and a
+`Sender<Checking>`, which carries what the launch found or made of the state
+directory and then the `RuntimeChecked`. It is not a Child and takes no Slot.
 `DEFAULT_TIME_LIMIT` is 2 minutes, passed in as a value; the program passes
 `runtimeCheck.timeLimit`. When to ask is the scheduling core's decision (see
 The Runtime Hold); the module checks once when asked.
@@ -757,7 +764,7 @@ The Runtime Hold); the module checks once when asked.
 - The launcher is run, through the launch module, as `doctor --runtime-only`,
   with `--require-cgroup-delegation` added only when the Project requires
   cgroup v2 delegation, in the Project's state directory.
-- The start is uncredentialed (`launch::start_uncredentialed`), as a Box
+- The start is uncredentialed (`Errands::start_uncredentialed`), as a Box
   build's is: the base environment, no credential, no Secrets file read, so a
   missing or unusable Secrets file never Holds a check. Unlike a Box build,
   no Nix program's directory is added to `PATH`.
@@ -1481,7 +1488,7 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   it ends (`RuntimeHoldEnded`, carrying the reason of the Hold that ended),
   none for a check that changes no Hold. The Hold is kept while the Project is
   disabled, as any Hold is.
-- The program carries out `CheckRuntime` with `runtime_check::check` and
+- The program carries out `CheckRuntime` as an Errand with
   `runtimeCheck.timeLimit`, and tells the core how it ended. Delegation of
   cgroup v2 is required of a Project whose description says
   `requiresCgroupDelegation`. A Project that does not require it never has
@@ -2859,10 +2866,9 @@ the Events database is pruned by the Writer in `src/events.rs`. Events files
 are never removed.
 
 - Log removal looks only in `<state root>/projects/<name>` of each Project in
-  the description, enabled or not. It removes regular files named
-  `katabatic-child-*.log`, `katabatic-demand-*.log`,
-  `katabatic-late-merge-sweep-*.log`, `katabatic-box-build-*.log` or
-  `katabatic-runtime-check-*.log` whose modification time is more than
+  the description, enabled or not. It removes regular files named as a kept log
+  is, `katabatic-<kind>-<nanos>-<seq>.log` (`state_root::is_log_name`; a
+  Child's or any Errand's), whose modification time is more than
   `logRemoval.days` old, and never the Child log of a Child that has a record
   under `<state root>/children/`. While any record there cannot be read, no log
   is removed.
