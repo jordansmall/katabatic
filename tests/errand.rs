@@ -116,7 +116,7 @@ impl Errand for Quick {
     fn args(&self) -> Vec<String> {
         vec!["quick".into(), "--flag".into()]
     }
-    fn read(report: Report, output: &Path) -> Read<Heard> {
+    fn read(&self, report: Report, output: &Path) -> Read<Heard> {
         heard(report, output)
     }
 }
@@ -130,12 +130,12 @@ impl Errand for Patient {
     fn args(&self) -> Vec<String> {
         vec!["patient".into()]
     }
-    fn read(report: Report, output: &Path) -> Read<Heard> {
+    fn read(&self, report: Report, output: &Path) -> Read<Heard> {
         heard(report, output)
     }
 }
 
-fn start<E: Errand<Message = Heard>>(
+fn start<E: Errand<Message = Heard> + Send + 'static>(
     errands: &mut Errands,
     errand: E,
     fx: &Fixture,
@@ -382,7 +382,7 @@ impl Errand for Watcher {
     fn args(&self) -> Vec<String> {
         vec![]
     }
-    fn read(report: Report, output: &Path) -> Read<Heard> {
+    fn read(&self, report: Report, output: &Path) -> Read<Heard> {
         match report {
             Report::StateDirectory { .. } => Read::Before(Heard::Directory),
             other => heard(other, output),
@@ -478,4 +478,122 @@ fn each_errand_kind_has_its_own_log_name() {
     for (i, log) in logs.iter().enumerate() {
         assert!(!logs[i + 1..].contains(log), "{log} names two Errand kinds");
     }
+}
+
+/// Starts uncredentialed, with its own directory last on the launcher's PATH.
+struct Tailed(PathBuf);
+
+impl Errand for Tailed {
+    type Message = Heard;
+    const LOG: &'static str = "tailed";
+    const REPLACEMENT: Replacement = Replacement::EndsEarly;
+    fn args(&self) -> Vec<String> {
+        vec![]
+    }
+    fn path_tail(&self) -> Vec<PathBuf> {
+        vec![self.0.clone()]
+    }
+    fn read(&self, report: Report, output: &Path) -> Read<Heard> {
+        heard(report, output)
+    }
+}
+
+fn start_uncredentialed(fx: &Fixture) -> Heard {
+    let (tx, rx) = mpsc::channel();
+    let mut errands = Errands::default();
+    let tail = fx.root.join("tail-bin");
+    assert_eq!(
+        errands
+            .start_uncredentialed(
+                Tailed(tail),
+                &fx.host,
+                &fx.project,
+                Duration::from_secs(5),
+                tx,
+            )
+            .unwrap(),
+        Started::Started
+    );
+    rx.recv_timeout(WAIT).expect("no answer")
+}
+
+fn secrets_file(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+fn an_uncredentialed_errand_has_no_credentials_and_its_path_tail_last_on_path() {
+    let mut fx = Fixture::new("uncredentialed");
+    fx.project.credentials = vec![vec!["GH_TOKEN".into()]];
+    let heard = start_uncredentialed(&fx);
+    let record = read_record(&fx);
+
+    assert!(matches!(heard, Heard::Exited { code: Some(0), .. }));
+    let path: Vec<&str> = record["env"]["PATH"].as_str().unwrap().split(':').collect();
+    let root = fx.root.to_str().unwrap();
+    assert_eq!(
+        path,
+        [format!("{root}/runtime-bin"), format!("{root}/tail-bin")]
+    );
+    assert!(record["env"].get("GH_TOKEN").is_none());
+}
+
+#[test]
+fn a_secret_in_a_present_secrets_file_never_reaches_an_uncredentialed_errand() {
+    let mut fx = Fixture::new("uncredentialed-secret");
+    fx.host.secrets_file = Some(fx.root.join("host-secrets"));
+    fx.project.secrets_file = Some(fx.root.join("project-secrets"));
+    for file in ["project-secrets", "host-secrets"] {
+        secrets_file(&fx.root.join(file), "GH_TOKEN=s3cret-token\n");
+    }
+    start_uncredentialed(&fx);
+    let record = read_record(&fx);
+
+    let env = record["env"].as_object().unwrap();
+    assert!(!env.contains_key("GH_TOKEN"));
+    assert!(
+        env.values()
+            .all(|v| !v.as_str().unwrap_or_default().contains("s3cret-token")),
+        "{env:?}"
+    );
+}
+
+#[test]
+fn a_secret_command_in_a_present_secrets_file_is_never_run_for_an_uncredentialed_errand() {
+    let mut fx = Fixture::new("uncredentialed-command");
+    let marker = fx.root.join("ran");
+    let script = fx.root.join("command");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\n/bin/echo > {}\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    fx.host.secrets_file = Some(fx.root.join("host-secrets"));
+    fx.project.secrets_file = Some(fx.root.join("project-secrets"));
+    for file in ["project-secrets", "host-secrets"] {
+        secrets_file(
+            &fx.root.join(file),
+            &format!("GH_TOKEN_CMD={}\n", script.display()),
+        );
+    }
+    start_uncredentialed(&fx);
+
+    assert!(!marker.exists());
+}
+
+#[test]
+fn an_uncredentialed_errand_for_a_project_missing_credentials_is_not_held() {
+    let mut fx = Fixture::new("uncredentialed-not-held");
+    let secrets = fx.root.join("host.secrets");
+    secrets_file(&secrets, "OTHER=1\n");
+    fx.host.secrets_file = Some(secrets);
+    fx.project.credentials = vec![vec!["GH_TOKEN".into()]];
+
+    assert!(matches!(
+        start_uncredentialed(&fx),
+        Heard::Exited { code: Some(0), .. }
+    ));
+    assert!(fx.root.join("record.json").exists());
 }

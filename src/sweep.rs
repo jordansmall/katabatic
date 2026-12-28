@@ -23,7 +23,7 @@ impl Errand for LateMergeSweep {
         vec!["late-merges".into()]
     }
 
-    fn read(report: Report, output: &Path) -> Read<Swept> {
+    fn read(&self, report: Report, output: &Path) -> Read<Swept> {
         match swept_for(report, output) {
             Some(swept) => Read::Answer(swept),
             None => Read::Nothing,

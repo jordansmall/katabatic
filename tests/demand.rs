@@ -556,7 +556,7 @@ fn the_probe_asks_for_demand_and_a_replacement_ends_it_early() {
 #[test]
 fn reading_an_exit_zero_with_a_record_answers_its_counts_and_removes_the_log() {
     let path = kept_log("read-counts", COUNTS_ANSWER);
-    let read = AskForDemand::read(
+    let read = AskForDemand.read(
         Report::Exited {
             project: "demo".into(),
             code: Some(0),
@@ -572,7 +572,7 @@ fn reading_an_exit_zero_with_a_record_answers_its_counts_and_removes_the_log() {
 fn reading_a_failed_exit_answers_could_not_ask_naming_the_kept_log() {
     let message = r#"{"v":1,"error":{"class":"tracker","message":"boom"}}"#;
     let path = kept_log("read-failed", message);
-    let read = AskForDemand::read(
+    let read = AskForDemand.read(
         Report::Exited {
             project: "demo".into(),
             code: Some(3),
@@ -602,7 +602,7 @@ fn reading_a_failed_exit_answers_could_not_ask_naming_the_kept_log() {
 fn reading_a_time_out_answers_could_not_ask_naming_the_kept_log() {
     let path = kept_log("read-timed-out", "asking...\n");
     let time_limit = Duration::from_secs(7);
-    let read = AskForDemand::read(
+    let read = AskForDemand.read(
         Report::TimedOut {
             project: "demo".into(),
             time_limit,
@@ -622,7 +622,7 @@ fn reading_a_time_out_answers_could_not_ask_naming_the_kept_log() {
 
 #[test]
 fn reading_a_hold_answers_could_not_ask_with_no_output() {
-    let read = AskForDemand::read(
+    let read = AskForDemand.read(
         Report::Held {
             project: "demo".into(),
             missing: vec![vec!["GH_TOKEN".into()]],
