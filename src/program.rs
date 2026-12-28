@@ -33,8 +33,8 @@ use crate::requests;
 use crate::runtime_check::{self, RuntimeChecked};
 use crate::schedule::{
     self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
-    ForeignClaim, ForeignClaimHistory, Handed, Kind, MODEL_ACCOUNT_CAUSE, ProjectConfig,
-    RUNTIME_CAUSE, Record, RuntimeCheckResult, StateDirectory, Timer,
+    Handed, Kind, MODEL_ACCOUNT_CAUSE, ProjectConfig, RUNTIME_CAUSE, Record, RuntimeCheckResult,
+    StateDirectory, Timer,
 };
 use crate::secrets::FileProblem;
 use crate::status;
@@ -2522,7 +2522,7 @@ impl Edge {
                     slot,
                     child: child.0,
                     child_id,
-                    kind: kind_name(&kind).into(),
+                    kind: kind.name().into(),
                     why: "held".into(),
                     error: None,
                 });
@@ -2843,7 +2843,7 @@ impl Edge {
                     slot,
                     child: child.0,
                     child_id: Some(child_id),
-                    kind: kind_name(&kind).into(),
+                    kind: kind.name().into(),
                     why: "launch-failed".into(),
                     error: Some(launcher_text(&e.to_string())),
                 });
@@ -2871,7 +2871,7 @@ impl Edge {
             id: child.0,
             child_id: Some(child_id.to_string()),
             project: project.to_string(),
-            kind: kind_name(&kind).into(),
+            kind: kind.name().into(),
             slot,
             build: self.build.clone(),
             launcher_pid: pid,
@@ -3120,7 +3120,7 @@ impl Edge {
                         child: live.child.0,
                         project: project.clone(),
                         slot: u64::from(*slot),
-                        kind: kind_name(&live.kind).into(),
+                        kind: live.kind.name().into(),
                         issue: live.issue.clone(),
                         started: rfc(live.started),
                         claimed: live.claimed.map(rfc),
@@ -3264,7 +3264,7 @@ impl Edge {
                         files: Vec::new(),
                     }
                 })),
-                FOREIGN_CLAIM_CAUSE => Some(foreign_claim_cause(
+                FOREIGN_CLAIM_CAUSE => Some(schedule::foreign_claim_cause(
                     &status.foreign_claims,
                     status.foreign_claim_hold?,
                 )),
@@ -3324,10 +3324,6 @@ impl Edge {
     }
 
     fn write_record(&mut self, record: &Record) {
-        if let Some(event) = hold_event(record) {
-            self.emit(&event);
-            return;
-        }
         match record {
             Record::ChildStarted {
                 child,
@@ -3356,7 +3352,7 @@ impl Edge {
                     slot,
                     child: child.0,
                     child_id,
-                    kind: kind_name(k).into(),
+                    kind: k.name().into(),
                     child_log,
                     pin: build.pin.clone(),
                     spindrift_version: build.spindrift_version.clone(),
@@ -3379,16 +3375,8 @@ impl Edge {
                 };
                 self.emit(&event);
             }
-            // Reported through `hold_event` above.
-            Record::ForeignClaimHeld { .. }
-            | Record::ForeignClaimsChanged { .. }
-            | Record::ForeignClaimEnded { .. }
-            | Record::BoxBuilt { .. }
-            | Record::BoxHeld { .. }
-            | Record::BoxHoldEnded { .. }
-            | Record::RuntimeHeld { .. }
-            | Record::RuntimeHoldEnded { .. }
-            | Record::ClaimsMatched { .. } => {}
+            // No library event: nothing to write.
+            Record::ClaimsMatched { .. } => {}
         }
     }
 }
@@ -3488,14 +3476,6 @@ fn watch_a_leftover(
     });
 }
 
-fn kind_name(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::Recover => "recover",
-        Kind::Research => "research",
-        Kind::Work => "work",
-    }
-}
-
 fn launch_kind(kind: Kind) -> child::Kind {
     match kind {
         Kind::Recover => child::Kind::Recover,
@@ -3511,94 +3491,6 @@ fn kind_from_name(name: &str) -> Kind {
         "research" => Kind::Research,
         _ => Kind::Work,
     }
-}
-
-fn claimed_issues(claims: &[ForeignClaim]) -> Vec<events::ClaimedIssue> {
-    claims
-        .iter()
-        .map(|c| events::ClaimedIssue {
-            kind: kind_name(&c.kind).into(),
-            issue: c.issue.clone(),
-        })
-        .collect()
-}
-
-fn foreign_claim_cause(claims: &[ForeignClaim], history: ForeignClaimHistory) -> events::HeldCause {
-    let (history, stamped_at) = match history {
-        ForeignClaimHistory::AlreadyInProgress => ("already-in-progress", None),
-        ForeignClaimHistory::Other { stamped_at_unix } => (
-            "not-katabatic",
-            stamped_at_unix.and_then(|at| rfc3339(UNIX_EPOCH + Duration::from_secs(at))),
-        ),
-    };
-    events::HeldCause::ForeignClaim {
-        issues: claimed_issues(claims),
-        history: history.into(),
-        stamped_at,
-    }
-}
-
-/// The event a Hold record, foreign claim, Box or Runtime, is reported as; `None` for any other.
-fn hold_event(record: &Record) -> Option<events::Event> {
-    Some(match record {
-        Record::ForeignClaimHeld {
-            project,
-            claims,
-            history,
-        } => events::Event::Held {
-            project: project.clone(),
-            cause: foreign_claim_cause(claims, *history),
-        },
-        Record::ForeignClaimsChanged { project, claims } => events::Event::ForeignClaimsChanged {
-            project: project.clone(),
-            issues: claimed_issues(claims),
-        },
-        Record::ForeignClaimEnded { project, claims } => events::Event::HoldEnded {
-            project: project.clone(),
-            cause: events::HoldEndedCause::ForeignClaim {
-                issues: claimed_issues(claims),
-            },
-        },
-        Record::BoxBuilt {
-            project,
-            result,
-            output,
-            seconds,
-        } => events::Event::BoxBuilt {
-            project: project.clone(),
-            result: match result {
-                BoxResult::Passed => "passed",
-                BoxResult::Failed => "failed",
-                BoxResult::TimedOut => "timed-out",
-            }
-            .into(),
-            output: output.clone(),
-            seconds: *seconds,
-        },
-        Record::BoxHeld { project } => events::Event::Held {
-            project: project.clone(),
-            cause: events::HeldCause::Box,
-        },
-        Record::RuntimeHeld { project, reason } => events::Event::Held {
-            project: project.clone(),
-            cause: events::HeldCause::Runtime {
-                reason: launcher_text(reason),
-            },
-        },
-        Record::RuntimeHoldEnded { project, reason } => events::Event::HoldEnded {
-            project: project.clone(),
-            cause: events::HoldEndedCause::Runtime {
-                reason: launcher_text(reason),
-            },
-        },
-        Record::BoxHoldEnded { project, output } => events::Event::HoldEnded {
-            project: project.clone(),
-            cause: events::HoldEndedCause::Box {
-                output: output.clone(),
-            },
-        },
-        _ => return None,
-    })
 }
 
 /// A path as the Events name it: absolute, so it still leads somewhere from any directory.
@@ -4196,82 +4088,6 @@ mod tests {
 
     fn json_of(event: &events::Event) -> String {
         serde_json::to_string(event).unwrap()
-    }
-
-    fn held_with(history: ForeignClaimHistory) -> Option<events::Event> {
-        hold_event(&Record::ForeignClaimHeld {
-            project: "demo".into(),
-            claims: vec![ForeignClaim {
-                issue: "8".into(),
-                kind: Kind::Work,
-            }],
-            history,
-        })
-    }
-
-    #[test]
-    fn a_hold_with_another_history_and_no_stamp_has_no_stamp_time() {
-        assert_eq!(
-            json_of(
-                &held_with(ForeignClaimHistory::Other {
-                    stamped_at_unix: None
-                })
-                .unwrap()
-            ),
-            r#"{"event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"not-katabatic"}"#
-        );
-    }
-
-    #[test]
-    fn a_hold_with_another_history_gives_the_stamp_time_when_there_is_one() {
-        assert_eq!(
-            json_of(
-                &held_with(ForeignClaimHistory::Other {
-                    stamped_at_unix: Some(1_700_000_000)
-                })
-                .unwrap()
-            ),
-            r#"{"event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"not-katabatic","stampedAt":"2023-11-14T22:13:20Z"}"#
-        );
-    }
-
-    #[test]
-    fn a_hold_begun_in_a_fresh_state_directory_says_it_was_already_in_progress() {
-        assert_eq!(
-            json_of(&held_with(ForeignClaimHistory::AlreadyInProgress).unwrap()),
-            r#"{"event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"already-in-progress"}"#
-        );
-    }
-
-    #[test]
-    fn a_foreign_claim_change_and_end_name_every_issue_with_its_kind() {
-        let claims = vec![
-            ForeignClaim {
-                issue: "7".into(),
-                kind: Kind::Research,
-            },
-            ForeignClaim {
-                issue: "9".into(),
-                kind: Kind::Work,
-            },
-        ];
-        let changed = Record::ForeignClaimsChanged {
-            project: "demo".into(),
-            claims: claims.clone(),
-        };
-        let ended = Record::ForeignClaimEnded {
-            project: "demo".into(),
-            claims,
-        };
-        assert_eq!(
-            json_of(&hold_event(&changed).unwrap()),
-            r#"{"event":"foreign-claims-changed","project":"demo","issues":[{"kind":"research","issue":"7"},{"kind":"work","issue":"9"}]}"#
-        );
-        assert_eq!(
-            json_of(&hold_event(&ended).unwrap()),
-            r#"{"event":"hold-ended","project":"demo","cause":"foreign-claim","issues":[{"kind":"research","issue":"7"},{"kind":"work","issue":"9"}]}"#
-        );
-        assert_eq!(hold_event(&Record::TurnExpired { child: ChildId(1) }), None);
     }
 
     #[test]

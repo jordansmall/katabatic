@@ -89,14 +89,6 @@ fn kind_name(record: &Record) -> &'static str {
     match record {
         Record::ChildStarted { .. } => "ChildStarted",
         Record::TurnExpired { .. } => "TurnExpired",
-        Record::ForeignClaimHeld { .. } => "ForeignClaimHeld",
-        Record::ForeignClaimsChanged { .. } => "ForeignClaimsChanged",
-        Record::ForeignClaimEnded { .. } => "ForeignClaimEnded",
-        Record::BoxBuilt { .. } => "BoxBuilt",
-        Record::BoxHeld { .. } => "BoxHeld",
-        Record::BoxHoldEnded { .. } => "BoxHoldEnded",
-        Record::RuntimeHeld { .. } => "RuntimeHeld",
-        Record::RuntimeHoldEnded { .. } => "RuntimeHoldEnded",
         Record::ClaimsMatched { .. } => "ClaimsMatched",
     }
 }
@@ -153,6 +145,20 @@ impl Driver {
                     events::Event::RequestAccepted { .. } => "RequestAccepted",
                     events::Event::RequestRefused { .. } => "RequestRefused",
                     events::Event::TrialBroughtForward { .. } => "TrialBroughtForward",
+                    events::Event::ForeignClaimsChanged { .. } => "ForeignClaimsChanged",
+                    events::Event::BoxBuilt { .. } => "BoxBuilt",
+                    events::Event::Held { cause, .. } => match cause {
+                        events::HeldCause::ForeignClaim { .. } => "ForeignClaimHeld",
+                        events::HeldCause::Box => "BoxHeld",
+                        events::HeldCause::Runtime { .. } => "RuntimeHeld",
+                        _ => "Published",
+                    },
+                    events::Event::HoldEnded { cause, .. } => match cause {
+                        events::HoldEndedCause::ForeignClaim { .. } => "ForeignClaimEnded",
+                        events::HoldEndedCause::Box { .. } => "BoxHoldEnded",
+                        events::HoldEndedCause::Runtime { .. } => "RuntimeHoldEnded",
+                        _ => "Published",
+                    },
                     _ => "Published",
                 };
                 *self.tally.by_kind.entry(kind).or_default() += 1;

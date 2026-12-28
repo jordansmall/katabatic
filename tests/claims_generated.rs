@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use katabatic::awake::Zone;
+use katabatic::events;
 use katabatic::schedule::{
     Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, FOREIGN_CLAIM_CAUSE,
     ForeignClaim, InProgress, Kind, ProjectConfig, Record, RuntimeCheckResult, Source, Timer,
@@ -275,16 +276,20 @@ impl Edge {
             if expected != before.foreign_claims {
                 self.coverage.overlapped_that_would_change += 1;
             }
-            let wrote = actions.iter().find(|a| {
-                matches!(
-                    a,
-                    Action::WriteEvent(
-                        Record::ForeignClaimHeld { .. }
-                            | Record::ForeignClaimsChanged { .. }
-                            | Record::ForeignClaimEnded { .. }
-                            | Record::ClaimsMatched { .. }
-                    )
-                )
+            let wrote = actions.iter().find(|a| match a {
+                Action::Publish(event) => matches!(
+                    **event,
+                    events::Event::Held {
+                        cause: events::HeldCause::ForeignClaim { .. },
+                        ..
+                    } | events::Event::ForeignClaimsChanged { .. }
+                        | events::Event::HoldEnded {
+                            cause: events::HoldEndedCause::ForeignClaim { .. },
+                            ..
+                        }
+                ),
+                Action::WriteEvent(record) => matches!(record, Record::ClaimsMatched { .. }),
+                _ => false,
             });
             if let Some(record) = wrote {
                 self.fail(format!("overlapped reading of {project} wrote {record:?}"));

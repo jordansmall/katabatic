@@ -75,17 +75,17 @@ fn passing_builds(core: &mut Core, first: Vec<Action>, at: Duration) -> Vec<Acti
 }
 
 fn is_box_action(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::BuildBox { .. }
-            | Action::WriteEvent(
-                Record::BoxBuilt { .. } | Record::BoxHeld { .. } | Record::BoxHoldEnded { .. }
-            )
-            | Action::SetTimer {
-                timer: Timer::BoxBuild(_),
-                ..
-            }
-    )
+    is_box_built(action)
+        || is_box_held(action)
+        || is_box_hold_ended(action)
+        || matches!(
+            action,
+            Action::BuildBox { .. }
+                | Action::SetTimer {
+                    timer: Timer::BoxBuild(_),
+                    ..
+                }
+        )
 }
 
 /// A configuration taken in with every newly enabled Project's build passing at once.
@@ -250,7 +250,7 @@ fn a_stale_reading_leaves_the_named_stranded_claims_unchanged() {
     let stale = core.handle(reading_seen_naming(secs(12), secs(3), "6"));
 
     assert_eq!(stranded_issues(&core), vec!["5".to_string()]);
-    assert_eq!(records(&stale), vec![]);
+    assert_eq!(written(&stale), vec![]);
 }
 
 #[test]
@@ -2634,7 +2634,7 @@ fn a_stranded_issue_is_named_in_status_with_its_kind_without_holding_or_recordin
         .collect();
     assert_eq!(named, vec![("5", Kind::Research)]);
     assert_eq!(status.held, Vec::<String>::new());
-    assert_eq!(records(&actions), vec![]);
+    assert_eq!(written(&actions), vec![]);
 }
 
 #[test]
@@ -2736,8 +2736,8 @@ fn a_later_clean_reading_removes_a_stranded_issue_from_status_and_neither_readin
     let second = core.handle(reading("alpha", secs(2), 0));
 
     assert_eq!(stranded_issues(&core), Vec::<String>::new());
-    assert_eq!(records(&first), vec![]);
-    assert_eq!(records(&second), vec![]);
+    assert_eq!(written(&first), vec![]);
+    assert_eq!(written(&second), vec![]);
 }
 
 #[test]
@@ -2769,7 +2769,7 @@ fn a_reading_whose_lists_were_discarded_leaves_the_named_stranded_claims_unchang
     });
 
     assert_eq!(stranded_issues(&core), vec!["5".to_string()]);
-    assert_eq!(records(&discarded), vec![]);
+    assert_eq!(written(&discarded), vec![]);
 }
 
 #[test]
@@ -2870,6 +2870,154 @@ fn records(actions: &[Action]) -> Vec<Record> {
         .collect()
 }
 
+/// Every event the actions write, in order: the core's own records and the library events it
+/// publishes.
+fn written(actions: &[Action]) -> Vec<Action> {
+    actions
+        .iter()
+        .filter(|a| matches!(a, Action::WriteEvent(_) | Action::Publish(_)))
+        .cloned()
+        .collect()
+}
+
+fn publish(event: events::Event) -> Action {
+    Action::Publish(Box::new(event))
+}
+
+/// The Hold events the core published: a foreign claim, Box or Runtime Hold, its change and its
+/// end, and a Box build.
+fn holds(actions: &[Action]) -> Vec<events::Event> {
+    published(actions)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                events::Event::Held { .. }
+                    | events::Event::HoldEnded { .. }
+                    | events::Event::ForeignClaimsChanged { .. }
+                    | events::Event::BoxBuilt { .. }
+            )
+        })
+        .collect()
+}
+
+fn claimed(issues: &[(&str, &str)]) -> Vec<events::ClaimedIssue> {
+    issues
+        .iter()
+        .map(|(kind, issue)| events::ClaimedIssue {
+            kind: (*kind).into(),
+            issue: (*issue).into(),
+        })
+        .collect()
+}
+
+fn foreign_held(
+    project: &str,
+    issues: &[(&str, &str)],
+    history: &str,
+    stamped_at: Option<&str>,
+) -> events::Event {
+    events::Event::Held {
+        project: project.into(),
+        cause: events::HeldCause::ForeignClaim {
+            issues: claimed(issues),
+            history: history.into(),
+            stamped_at: stamped_at.map(Into::into),
+        },
+    }
+}
+
+fn foreign_changed(project: &str, issues: &[(&str, &str)]) -> events::Event {
+    events::Event::ForeignClaimsChanged {
+        project: project.into(),
+        issues: claimed(issues),
+    }
+}
+
+fn foreign_ended(project: &str, issues: &[(&str, &str)]) -> events::Event {
+    events::Event::HoldEnded {
+        project: project.into(),
+        cause: events::HoldEndedCause::ForeignClaim {
+            issues: claimed(issues),
+        },
+    }
+}
+
+fn box_held(project: &str) -> Action {
+    Action::Publish(Box::new(events::Event::Held {
+        project: project.into(),
+        cause: events::HeldCause::Box,
+    }))
+}
+
+fn box_hold_ended(project: &str) -> Action {
+    Action::Publish(Box::new(events::Event::HoldEnded {
+        project: project.into(),
+        cause: events::HoldEndedCause::Box {
+            output: format!("{project}-build.log"),
+        },
+    }))
+}
+
+fn publishes(action: &Action, wanted: impl Fn(&events::Event) -> bool) -> bool {
+    matches!(action, Action::Publish(e) if wanted(e))
+}
+
+fn is_box_held(action: &Action) -> bool {
+    publishes(action, |e| {
+        matches!(
+            e,
+            events::Event::Held {
+                cause: events::HeldCause::Box,
+                ..
+            }
+        )
+    })
+}
+
+fn is_box_hold_ended(action: &Action) -> bool {
+    publishes(action, |e| {
+        matches!(
+            e,
+            events::Event::HoldEnded {
+                cause: events::HoldEndedCause::Box { .. },
+                ..
+            }
+        )
+    })
+}
+
+fn is_box_built(action: &Action) -> bool {
+    publishes(action, |e| matches!(e, events::Event::BoxBuilt { .. }))
+}
+
+fn is_runtime_held(action: &Action) -> bool {
+    publishes(action, |e| {
+        matches!(
+            e,
+            events::Event::Held {
+                cause: events::HeldCause::Runtime { .. },
+                ..
+            }
+        )
+    })
+}
+
+fn is_runtime_hold_ended(action: &Action) -> bool {
+    publishes(action, |e| {
+        matches!(
+            e,
+            events::Event::HoldEnded {
+                cause: events::HoldEndedCause::Runtime { .. },
+                ..
+            }
+        )
+    })
+}
+
+/// `STAMPED_AT` as the Events write it.
+const STAMPED_AT_TEXT: &str = "2025-12-17T19:33:20Z";
+
 fn published(actions: &[Action]) -> Vec<events::Event> {
     actions
         .iter()
@@ -2905,16 +3053,15 @@ fn an_untraced_issue_writes_one_held_record_naming_it_and_the_same_set_again_wri
     ));
 
     assert_eq!(
-        records(&first),
-        vec![Record::ForeignClaimHeld {
-            project: "alpha".into(),
-            claims: vec![claim("7", Kind::Work)],
-            history: ForeignClaimHistory::Other {
-                stamped_at_unix: None
-            },
-        }]
+        written(&first),
+        vec![publish(foreign_held(
+            "alpha",
+            &[("work", "7")],
+            "not-katabatic",
+            None
+        ))],
     );
-    assert_eq!(records(&second), vec![]);
+    assert_eq!(written(&second), vec![]);
 }
 
 const STAMPED_AT: u64 = 1_766_000_000;
@@ -2947,12 +3094,13 @@ fn a_claim_on_the_first_clean_reading_after_the_directory_was_created_is_already
 
     assert_eq!(told, vec![]);
     assert_eq!(
-        records(&actions),
-        vec![Record::ForeignClaimHeld {
-            project: "alpha".into(),
-            claims: vec![claim("7", Kind::Work)],
-            history: ForeignClaimHistory::AlreadyInProgress,
-        }]
+        written(&actions),
+        vec![publish(foreign_held(
+            "alpha",
+            &[("work", "7")],
+            "already-in-progress",
+            None
+        ))],
     );
     assert_eq!(
         core.status("alpha").unwrap().foreign_claim_hold,
@@ -3012,11 +3160,11 @@ fn a_different_untraced_set_while_held_writes_a_changed_record_and_stays_held() 
     ));
 
     assert_eq!(
-        records(&actions),
-        vec![Record::ForeignClaimsChanged {
-            project: "alpha".into(),
-            claims: vec![claim("3", Kind::Research), claim("8", Kind::Work)],
-        }]
+        written(&actions),
+        vec![publish(foreign_changed(
+            "alpha",
+            &[("research", "3"), ("work", "8")]
+        ))],
     );
     assert_eq!(started(&actions), vec![]);
     assert_eq!(
@@ -3041,15 +3189,12 @@ fn a_reading_with_none_writes_an_ended_record_naming_the_old_issues_and_starts_t
     let actions = core.handle(reading_with("alpha", secs(2), 1, vec![]));
 
     assert_eq!(
-        records(&actions)[0],
-        Record::ForeignClaimEnded {
-            project: "alpha".into(),
-            claims: vec![claim("3", Kind::Research), claim("7", Kind::Work)],
-        }
+        written(&actions)[0],
+        publish(foreign_ended("alpha", &[("research", "3"), ("work", "7")]))
     );
     assert_eq!(started(&actions).len(), 1);
     let none = core.handle(reading_with("alpha", secs(3), 0, vec![]));
-    assert_eq!(records(&none), vec![]);
+    assert_eq!(written(&none), vec![]);
 }
 
 #[test]
@@ -3179,7 +3324,7 @@ fn a_reading_taken_while_a_child_was_started_and_unclaimed_keeps_its_counts_but_
 
     let actions = core.handle(untraced_reading("alpha", secs(5), secs(3), 2, &["7"]));
 
-    assert_eq!(records(&actions), vec![]);
+    assert_eq!(written(&actions), vec![]);
     let status = core.status("alpha").unwrap();
     assert_eq!(status.held, Vec::<String>::new());
     assert_eq!(status.foreign_claims, vec![]);
@@ -3209,7 +3354,7 @@ fn with_child_started_at_ten() -> (Core, ChildId) {
 }
 
 fn assert_not_held_and_untouched(core: &Core, actions: &[Action]) {
-    assert_eq!(records(actions), vec![]);
+    assert_eq!(written(actions), vec![]);
     let status = core.status("alpha").unwrap();
     assert_eq!(status.held, Vec::<String>::new());
     assert_eq!(status.foreign_claims, vec![]);
@@ -3267,7 +3412,7 @@ fn a_child_whose_turn_expired_unclaimed_keeps_discarding_lists_until_it_claims()
         at: secs(210),
     });
     let after = core.handle(untraced_reading("alpha", secs(230), secs(220), 1, &["7"]));
-    assert_eq!(records(&after).len(), 1);
+    assert_eq!(written(&after).len(), 1);
     assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
 }
 
@@ -3278,7 +3423,7 @@ fn a_reading_wholly_before_a_child_started_is_used_in_full() {
     // The Child its own fill starts does not discard it.
     let actions = core.handle(untraced_reading("alpha", secs(2), secs(1), 1, &["7"]));
 
-    assert_eq!(records(&actions).len(), 1);
+    assert_eq!(written(&actions).len(), 1);
     assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
 }
 
@@ -3288,7 +3433,7 @@ fn a_reading_delivered_late_that_was_answered_before_a_child_started_is_used_in_
 
     let actions = core.handle(untraced_reading("alpha", secs(9), secs(5), 1, &["7"]));
 
-    assert_eq!(records(&actions).len(), 1);
+    assert_eq!(written(&actions).len(), 1);
     assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
 }
 
@@ -3303,7 +3448,7 @@ fn a_reading_wholly_after_a_child_claimed_or_exited_is_used_in_full() {
 
     let actions = core.handle(untraced_reading("alpha", secs(13), secs(12), 0, &["7"]));
 
-    assert_eq!(records(&actions).len(), 1);
+    assert_eq!(written(&actions).len(), 1);
     assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
 
     let (mut core, child) = with_child_started_at_ten();
@@ -3314,7 +3459,7 @@ fn a_reading_wholly_after_a_child_claimed_or_exited_is_used_in_full() {
 
     let actions = core.handle(untraced_reading("alpha", secs(13), secs(12), 0, &["7"]));
 
-    assert_eq!(records(&actions).len(), 1);
+    assert_eq!(written(&actions).len(), 1);
     let status = core.status("alpha").unwrap();
     assert_eq!(status.held, vec!["foreign-claim"]);
     assert_eq!(status.foreign_claims, vec![claim("7", Kind::Work)]);
@@ -3364,7 +3509,7 @@ fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_release
     // Delivered late: answered at 9s, before B started, and seen after A claimed.
     // A Hold blocks every start, so only a late reading Holds beside a mid-claim Child.
     let held = core.handle(untraced_reading("alpha", secs(9), secs(5), 1, &["7"]));
-    assert_eq!(records(&held).len(), 1);
+    assert_eq!(written(&held).len(), 1);
     assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
 
     let discarded = core.handle(reading_seen(
@@ -3378,7 +3523,7 @@ fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_release
         },
     ));
 
-    assert_eq!(records(&discarded), vec![]);
+    assert_eq!(written(&discarded), vec![]);
     let status = core.status("alpha").unwrap();
     assert_eq!(status.held, vec!["foreign-claim"]);
     assert_eq!(status.foreign_claims, vec![claim("7", Kind::Work)]);
@@ -3400,11 +3545,8 @@ fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_release
     ));
 
     assert_eq!(
-        records(&released),
-        vec![Record::ForeignClaimEnded {
-            project: "alpha".into(),
-            claims: vec![claim("7", Kind::Work)],
-        }]
+        written(&released),
+        vec![publish(foreign_ended("alpha", &[("work", "7")]))],
     );
     let status = core.status("alpha").unwrap();
     assert_eq!(status.held, Vec::<String>::new());
@@ -3431,7 +3573,7 @@ fn a_discarded_reading_naming_another_issue_leaves_the_held_names_unchanged() {
     // B has not claimed, so "8" is not trusted.
     let discarded = core.handle(untraced_reading("alpha", secs(12), secs(11), 1, &["8"]));
 
-    assert_eq!(records(&discarded), vec![]);
+    assert_eq!(written(&discarded), vec![]);
     let status = core.status("alpha").unwrap();
     assert_eq!(status.held, vec!["foreign-claim"]);
     assert_eq!(status.foreign_claims, vec![claim("7", Kind::Work)]);
@@ -3457,14 +3599,13 @@ fn a_claim_after_a_clean_reading_following_creation_carries_the_created_stamp_ti
     ));
 
     assert_eq!(
-        records(&actions),
-        vec![Record::ForeignClaimHeld {
-            project: "alpha".into(),
-            claims: vec![claim("7", Kind::Work)],
-            history: ForeignClaimHistory::Other {
-                stamped_at_unix: Some(STAMPED_AT)
-            },
-        }]
+        written(&actions),
+        vec![publish(foreign_held(
+            "alpha",
+            &[("work", "7")],
+            "not-katabatic",
+            Some(STAMPED_AT_TEXT)
+        ))],
     );
 }
 
@@ -3487,14 +3628,13 @@ fn a_claim_in_a_directory_that_was_already_stamped_carries_that_stamp_time() {
     ));
 
     assert_eq!(
-        records(&actions),
-        vec![Record::ForeignClaimHeld {
-            project: "alpha".into(),
-            claims: vec![claim("7", Kind::Work)],
-            history: ForeignClaimHistory::Other {
-                stamped_at_unix: Some(STAMPED_AT)
-            },
-        }]
+        written(&actions),
+        vec![publish(foreign_held(
+            "alpha",
+            &[("work", "7")],
+            "not-katabatic",
+            Some(STAMPED_AT_TEXT)
+        ))],
     );
 }
 
@@ -3511,14 +3651,13 @@ fn a_claim_in_a_directory_without_a_stamp_has_no_stamp_time() {
     ));
 
     assert_eq!(
-        records(&actions),
-        vec![Record::ForeignClaimHeld {
-            project: "alpha".into(),
-            claims: vec![claim("7", Kind::Work)],
-            history: ForeignClaimHistory::Other {
-                stamped_at_unix: None
-            },
-        }]
+        written(&actions),
+        vec![publish(foreign_held(
+            "alpha",
+            &[("work", "7")],
+            "not-katabatic",
+            None
+        ))],
     );
 }
 
@@ -3725,12 +3864,12 @@ fn a_recover_child_that_settled_landed_writes_one_outcome_naming_its_project_and
     let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
 
     assert_eq!(
-        published(&actions),
-        vec![events::Event::RecoverOutcome {
+        written(&actions),
+        vec![publish(events::Event::RecoverOutcome {
             project: "alpha".into(),
             issue: "7".into(),
             outcome: "landed".into(),
-        }]
+        })]
     );
 }
 
@@ -3746,12 +3885,12 @@ fn a_recover_child_that_settled_released_or_parked_writes_that_outcome() {
         let actions = core.handle(settled(child, "9", outcome));
 
         assert_eq!(
-            published(&actions),
-            vec![events::Event::RecoverOutcome {
+            written(&actions),
+            vec![publish(events::Event::RecoverOutcome {
                 project: "alpha".into(),
                 issue: "9".into(),
                 outcome: name.into(),
-            }]
+            })]
         );
     }
 }
@@ -3781,7 +3920,7 @@ fn a_research_or_work_child_writes_no_outcome_even_when_a_settle_was_reported() 
 
         let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
 
-        assert_eq!(published(&actions), vec![]);
+        assert_eq!(written(&actions), vec![]);
     }
 }
 
@@ -3824,7 +3963,7 @@ fn a_settle_arriving_after_the_recover_child_ended_writes_no_outcome() {
 
     let actions = core.handle(settled(child, "7", RecoverOutcome::Landed));
 
-    assert_eq!(records(&actions), vec![]);
+    assert_eq!(written(&actions), vec![]);
 }
 
 fn next_probes_after_idle_readings(core: &mut Core, count: usize) -> Vec<Duration> {
@@ -7638,9 +7777,7 @@ fn checked((mut core, first): (Core, Vec<Action>), at: Duration) -> (Core, Vec<A
 fn a_project_is_held_for_its_box_from_the_start_and_its_build_is_asked() {
     let (core, actions) = unbuilt(config(2, vec![project("alpha")]), secs(0));
 
-    assert!(actions.contains(&Action::WriteEvent(Record::BoxHeld {
-        project: "alpha".to_string()
-    })));
+    assert!(actions.contains(&box_held("alpha")));
     assert!(actions.contains(&build_box("alpha")));
     assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
 }
@@ -7654,10 +7791,7 @@ fn a_passing_build_releases_the_project_and_its_waiting_demand_is_acted_on() {
     let actions = core.handle(box_built("alpha", BoxResult::Passed, secs(2)));
 
     assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
-    assert!(actions.contains(&Action::WriteEvent(Record::BoxHoldEnded {
-        project: "alpha".to_string(),
-        output: "alpha-build.log".to_string()
-    })));
+    assert!(actions.contains(&box_hold_ended("alpha")));
     assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
 }
 
@@ -7850,9 +7984,7 @@ fn a_new_configuration_keeps_a_failing_builds_sooner_due() {
 #[test]
 fn successive_failed_builds_keep_the_project_held_until_one_passes() {
     let (mut core, _) = unbuilt(roomy_ceiling(), secs(0));
-    let held = Action::WriteEvent(Record::BoxHeld {
-        project: "alpha".to_string(),
-    });
+    let held = box_held("alpha");
     let mut at = secs(0);
     let mut records = Vec::new();
 
@@ -7871,7 +8003,7 @@ fn successive_failed_builds_keep_the_project_held_until_one_passes() {
         records.extend(
             actions
                 .into_iter()
-                .filter(|a| matches!(a, Action::WriteEvent(_))),
+                .filter(|a| matches!(a, Action::Publish(_))),
         );
         run_a_build_again(&mut core, at);
     }
@@ -7883,10 +8015,7 @@ fn successive_failed_builds_keep_the_project_held_until_one_passes() {
             box_built_record("alpha", BoxResult::Failed, 0),
             box_built_record("alpha", BoxResult::Failed, 0),
             box_built_record("alpha", BoxResult::Passed, 0),
-            Action::WriteEvent(Record::BoxHoldEnded {
-                project: "alpha".to_string(),
-                output: "alpha-build.log".to_string()
-            })
+            box_hold_ended("alpha")
         ]
     );
 }
@@ -8126,12 +8255,17 @@ fn box_built_in(project: &str, result: BoxResult, seconds: u64, at: Duration) ->
 }
 
 fn box_built_record(project: &str, result: BoxResult, seconds: u64) -> Action {
-    Action::WriteEvent(Record::BoxBuilt {
+    Action::Publish(Box::new(events::Event::BoxBuilt {
         project: project.to_string(),
-        result,
+        result: match result {
+            BoxResult::Passed => "passed",
+            BoxResult::Failed => "failed",
+            BoxResult::TimedOut => "timed-out",
+        }
+        .into(),
         output: format!("{project}-build.log"),
         seconds,
-    })
+    }))
 }
 
 #[test]
@@ -8146,14 +8280,11 @@ fn the_first_build_since_start_is_recorded_with_its_seconds_and_a_rebuild_that_p
         at: secs(902),
     });
     let second = core.handle(box_built_in("alpha", BoxResult::Passed, 9, secs(910)));
-    assert!(!second.iter().any(|a| matches!(a, Action::WriteEvent(_))));
+    assert!(!second.iter().any(|a| matches!(a, Action::Publish(_))));
 }
 
 fn recorded_builds(actions: &[Action]) -> Vec<&Action> {
-    actions
-        .iter()
-        .filter(|a| matches!(a, Action::WriteEvent(Record::BoxBuilt { .. })))
-        .collect()
+    actions.iter().filter(|a| is_box_built(a)).collect()
 }
 
 fn rebuild_fires(core: &mut Core, project: &str, at: u64) {
@@ -8248,12 +8379,7 @@ fn a_recorded_build_comes_before_the_hold_records_of_the_same_build() {
 
     let at = |wanted: &Action| passed.iter().position(|a| a == wanted).unwrap();
     assert_eq!(at(&box_built_record("alpha", BoxResult::Passed, 0)), 0);
-    assert!(
-        at(&Action::WriteEvent(Record::BoxHoldEnded {
-            project: "alpha".to_string(),
-            output: "alpha-build.log".to_string()
-        })) > 0
-    );
+    assert!(at(&box_hold_ended("alpha")) > 0);
 }
 
 /// A core whose Box is ready and whose routine rebuild has just been asked.
@@ -8287,13 +8413,11 @@ fn a_routine_rebuild_that_fails_holds_the_project_and_writes_its_build_then_one_
     assert_eq!(
         failed
             .iter()
-            .filter(|a| matches!(a, Action::WriteEvent(_)))
+            .filter(|a| matches!(a, Action::Publish(_)))
             .collect::<Vec<_>>(),
         vec![
             &box_built_record("alpha", BoxResult::Failed, 0),
-            &Action::WriteEvent(Record::BoxHeld {
-                project: "alpha".to_string()
-            })
+            &box_held("alpha")
         ]
     );
     assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
@@ -8314,7 +8438,7 @@ fn a_routine_rebuild_that_keeps_failing_writes_no_second_hold_and_a_pass_ends_it
     assert_eq!(
         again
             .iter()
-            .filter(|a| matches!(a, Action::WriteEvent(_)))
+            .filter(|a| matches!(a, Action::Publish(_)))
             .collect::<Vec<_>>(),
         vec![&box_built_record("alpha", BoxResult::TimedOut, 0)]
     );
@@ -8324,10 +8448,7 @@ fn a_routine_rebuild_that_keeps_failing_writes_no_second_hold_and_a_pass_ends_it
         at: secs(2720),
     });
     let passed = core.handle(box_built("alpha", BoxResult::Passed, secs(2730)));
-    assert!(passed.contains(&Action::WriteEvent(Record::BoxHoldEnded {
-        project: "alpha".to_string(),
-        output: "alpha-build.log".to_string()
-    })));
+    assert!(passed.contains(&box_hold_ended("alpha")));
     assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
 }
 
@@ -8446,29 +8567,16 @@ fn a_build_from_before_a_disable_ends_without_releasing_the_project_enabled_agai
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
     reconfigured(&mut core, config(2, vec![disabled("alpha")]), secs(2));
     let again = reconfigured(&mut core, config(2, vec![project("alpha")]), secs(3));
-    assert!(
-        again
-            .iter()
-            .all(|a| !matches!(a, Action::WriteEvent(Record::BoxHeld { .. })))
-    );
+    assert!(again.iter().all(|a| !is_box_held(a)));
     assert!(!again.contains(&build_box("alpha")));
 
     let stale = core.handle(box_built("alpha", BoxResult::Passed, secs(4)));
-    assert_eq!(
-        stale
-            .iter()
-            .filter(|a| matches!(a, Action::WriteEvent(Record::BoxHoldEnded { .. })))
-            .count(),
-        0
-    );
+    assert_eq!(stale.iter().filter(|a| is_box_hold_ended(a)).count(), 0);
     assert!(stale.contains(&build_box("alpha")));
     assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
 
     let fresh = core.handle(box_built("alpha", BoxResult::Passed, secs(5)));
-    assert!(fresh.contains(&Action::WriteEvent(Record::BoxHoldEnded {
-        project: "alpha".to_string(),
-        output: "alpha-build.log".to_string()
-    })));
+    assert!(fresh.contains(&box_hold_ended("alpha")));
     assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
 }
 
@@ -8506,7 +8614,7 @@ fn a_project_disabled_while_its_build_waits_is_never_asked_and_records_nothing()
     assert!(
         disabling
             .iter()
-            .all(|a| !matches!(a, Action::WriteEvent(_) | Action::BuildBox { .. }))
+            .all(|a| !matches!(a, Action::Publish(_) | Action::BuildBox { .. }))
     );
 
     let ended = core.handle(box_built("alpha", BoxResult::Failed, secs(2)));
@@ -8533,11 +8641,7 @@ fn a_project_disabled_and_enabled_again_while_held_records_one_hold() {
         config(2, vec![project("alpha"), project("beta")]),
         secs(2),
     );
-    assert!(
-        again
-            .iter()
-            .all(|a| !matches!(a, Action::WriteEvent(Record::BoxHeld { .. })))
-    );
+    assert!(again.iter().all(|a| !is_box_held(a)));
 
     let ended = core.handle(box_built("alpha", BoxResult::Passed, secs(3)));
     assert!(ended.contains(&build_box("beta")));
@@ -8550,10 +8654,7 @@ fn a_project_disabled_and_enabled_again_while_held_records_one_hold() {
                 timer: Timer::BoxBuild("beta".to_string()),
                 at: secs(904)
             },
-            Action::WriteEvent(Record::BoxHoldEnded {
-                project: "beta".to_string(),
-                output: "beta-build.log".to_string()
-            })
+            box_hold_ended("beta")
         ]
     );
 }
@@ -8788,9 +8889,7 @@ fn a_child_ending_with_its_box_absent_holds_its_project_and_its_build_goes_befor
     });
     let freed = core.handle(box_built("blocker", BoxResult::Passed, secs(904)));
 
-    assert!(absent.contains(&Action::WriteEvent(Record::BoxHeld {
-        project: "alpha".to_string()
-    })));
+    assert!(absent.contains(&box_held("alpha")));
     assert_eq!(asked_builds(&freed), vec![build_box("alpha")]);
     assert_eq!(core.status("alpha").unwrap().held, vec![BOX_CAUSE]);
 }
@@ -9391,14 +9490,13 @@ fn projects_on_different_scopes_hold_each_other_for_the_issues_they_trace() {
     ));
 
     assert_eq!(
-        records(&actions),
-        vec![Record::ForeignClaimHeld {
-            project: "alpha".into(),
-            claims: vec![claim("7", Kind::Work)],
-            history: ForeignClaimHistory::Other {
-                stamped_at_unix: None
-            },
-        }]
+        written(&actions),
+        vec![publish(foreign_held(
+            "alpha",
+            &[("work", "7")],
+            "not-katabatic",
+            None
+        ))],
     );
     assert_eq!(
         core.status("alpha").unwrap().foreign_claims,
@@ -9440,14 +9538,13 @@ fn projects_on_one_scope_of_different_trackers_hold_each_other_for_the_issues_th
     ));
 
     assert_eq!(
-        records(&actions),
-        vec![Record::ForeignClaimHeld {
-            project: "alpha".into(),
-            claims: vec![claim("7", Kind::Work)],
-            history: ForeignClaimHistory::Other {
-                stamped_at_unix: None
-            },
-        }]
+        written(&actions),
+        vec![publish(foreign_held(
+            "alpha",
+            &[("work", "7")],
+            "not-katabatic",
+            None
+        ))],
     );
     assert_eq!(
         core.status("alpha").unwrap().foreign_claims,
@@ -9904,7 +10001,7 @@ fn a_reading_that_overlapped_a_siblings_unclaimed_child_loses_its_lists_but_keep
 
     let actions = core.handle(untraced_reading("alpha", secs(4), secs(2), 1, &["7"]));
 
-    assert_eq!(records(&actions), vec![]);
+    assert_eq!(written(&actions), vec![]);
     let status = core.status("alpha").unwrap();
     assert_eq!(status.held, Vec::<String>::new());
     assert_eq!(status.foreign_claims, vec![]);
@@ -9928,12 +10025,12 @@ fn a_reading_that_ended_after_a_siblings_child_claimed_loses_its_lists() {
 
     let actions = core.handle(untraced_reading("alpha", secs(6), secs(4), 0, &["7"]));
 
-    assert_eq!(records(&actions), vec![]);
+    assert_eq!(written(&actions), vec![]);
     assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
 
     let judged = core.handle(untraced_reading("alpha", secs(8), secs(6), 0, &["7"]));
 
-    assert_eq!(records(&judged).len(), 1);
+    assert_eq!(written(&judged).len(), 1);
     assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
 }
 
@@ -9953,7 +10050,7 @@ fn a_childs_mid_claim_on_another_scope_does_not_discard_a_reading() {
 
     let actions = core.handle(untraced_reading("alpha", secs(4), secs(2), 0, &["7"]));
 
-    assert_eq!(records(&actions).len(), 1);
+    assert_eq!(written(&actions).len(), 1);
     assert_eq!(core.status("alpha").unwrap().held, vec!["foreign-claim"]);
 }
 
@@ -9981,7 +10078,7 @@ fn a_siblings_ended_child_still_discards_a_reading_that_arrives_after_the_siblin
     // Alpha's reading was asked before the claim and answered after it.
     let actions = core.handle(untraced_reading("alpha", secs(11), secs(4), 0, &["7"]));
 
-    assert_eq!(records(&actions), vec![]);
+    assert_eq!(written(&actions), vec![]);
     assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
 }
 
@@ -10642,7 +10739,7 @@ fn a_project_enabled_while_asleep_asks_for_one_asleep_event() {
 fn a_project_enabled_while_awake_asks_for_no_event() {
     let (_core, actions) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
 
-    assert_eq!(records(&actions), vec![]);
+    assert_eq!(written(&actions), vec![]);
 }
 
 #[test]
@@ -10767,10 +10864,10 @@ fn the_timer_is_set_for_the_earlier_of_the_two_windows_changing() {
     let woke = core.handle(fired(window("alpha"), hours(2)));
     let woke = passing_builds(&mut core, woke, hours(2));
     assert_eq!(
-        published(&woke),
-        vec![events::Event::ProjectAwake {
+        written(&woke),
+        vec![publish(events::Event::ProjectAwake {
             project: "alpha".into()
-        }]
+        })]
     );
     assert!(woke.contains(&Action::SetTimer {
         timer: window("alpha"),
@@ -10870,10 +10967,10 @@ fn resuming_after_the_window_closed_unheard_puts_the_project_to_sleep_before_any
     let actions = core.handle(Event::ResumeStarting { at: hours(8) });
 
     assert_eq!(
-        published(&actions),
-        vec![events::Event::ProjectAsleep {
+        written(&actions),
+        vec![publish(events::Event::ProjectAsleep {
             project: "alpha".into()
-        }]
+        })]
     );
     assert_eq!(starts(&actions), vec![]);
 }
@@ -11461,17 +11558,21 @@ fn a_later_passing_check_releases_the_project_and_asks_for_its_build_at_once() {
 }
 
 fn runtime_held(project: &str, reason: &str) -> Action {
-    Action::WriteEvent(Record::RuntimeHeld {
+    Action::Publish(Box::new(events::Event::Held {
         project: project.to_string(),
-        reason: reason.to_string(),
-    })
+        cause: events::HeldCause::Runtime {
+            reason: reason.to_string(),
+        },
+    }))
 }
 
 fn runtime_hold_ended(project: &str, reason: &str) -> Action {
-    Action::WriteEvent(Record::RuntimeHoldEnded {
+    Action::Publish(Box::new(events::Event::HoldEnded {
         project: project.to_string(),
-        reason: reason.to_string(),
-    })
+        cause: events::HoldEndedCause::Runtime {
+            reason: reason.to_string(),
+        },
+    }))
 }
 
 #[test]
@@ -11524,10 +11625,7 @@ fn the_passing_check_that_ends_the_hold_writes_one_event_with_the_reason_of_the_
 
     assert!(passed.contains(&runtime_hold_ended("alpha", "daemon down")));
     assert_eq!(
-        passed
-            .iter()
-            .filter(|a| matches!(a, Action::WriteEvent(Record::RuntimeHoldEnded { .. })))
-            .count(),
+        passed.iter().filter(|a| is_runtime_hold_ended(a)).count(),
         1
     );
     assert_eq!(again, vec![]);
@@ -11655,11 +11753,7 @@ fn a_runtime_hold_kept_through_a_disable_is_not_begun_again_and_a_pass_after_it_
     ));
 
     assert!(enabled.contains(&check_runtime("alpha")));
-    assert!(
-        !enabled
-            .iter()
-            .any(|a| matches!(a, Action::WriteEvent(Record::RuntimeHeld { .. })))
-    );
+    assert!(!enabled.iter().any(is_runtime_held));
     assert_eq!(failed, vec![]);
     assert!(passed.contains(&runtime_hold_ended("alpha", "no docker")));
 }
@@ -12576,4 +12670,124 @@ fn a_project_paused_at_the_start_with_an_end_already_past_is_not_held_back() {
 
     assert_eq!(probes(&first), ["alpha"]);
     assert!(first.contains(&pause_expired("alpha")));
+}
+
+fn json_of(event: &events::Event) -> String {
+    serde_json::to_string(event).unwrap()
+}
+
+/// The one Hold event published when `demo` first reads an untraced issue "8" as of `directory`.
+fn demo_held_json(directory: StateDirectory) -> String {
+    let (mut core, _) = core_at(config(2, vec![project("demo")]), secs(0));
+    core.handle(state_directory("demo", directory, secs(0)));
+    let actions = core.handle(reading_with(
+        "demo",
+        secs(1),
+        1,
+        vec![(Kind::Work, untraced(&["8"]))],
+    ));
+    let held = holds(&actions);
+    assert_eq!(held.len(), 1);
+    json_of(&held[0])
+}
+
+#[test]
+fn a_hold_with_another_history_and_no_stamp_has_no_stamp_time() {
+    assert_eq!(
+        demo_held_json(StateDirectory::Unstamped),
+        r#"{"event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"not-katabatic"}"#
+    );
+}
+
+#[test]
+fn a_hold_with_another_history_gives_the_stamp_time_when_there_is_one() {
+    assert_eq!(
+        demo_held_json(StateDirectory::Stamped {
+            at_unix: 1_700_000_000
+        }),
+        r#"{"event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"not-katabatic","stampedAt":"2023-11-14T22:13:20Z"}"#
+    );
+}
+
+#[test]
+fn a_stamp_too_large_to_be_a_time_gives_no_stamp_time() {
+    let cause = katabatic::schedule::foreign_claim_cause(
+        [],
+        ForeignClaimHistory::Other {
+            stamped_at_unix: Some(u64::MAX),
+        },
+    );
+    let events::HeldCause::ForeignClaim { stamped_at, .. } = cause else {
+        panic!("not a foreign-claim cause");
+    };
+    assert_eq!(stamped_at, None);
+}
+
+#[test]
+fn a_hold_begun_in_a_fresh_state_directory_says_it_was_already_in_progress() {
+    assert_eq!(
+        demo_held_json(StateDirectory::Created {
+            stamped_at_unix: 1_700_000_000
+        }),
+        r#"{"event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"already-in-progress"}"#
+    );
+}
+
+#[test]
+fn a_foreign_claim_change_and_end_name_every_issue_with_its_kind() {
+    let (mut core, _) = core_at(config(2, vec![project("demo")]), secs(0));
+    core.handle(reading_with(
+        "demo",
+        secs(1),
+        1,
+        vec![(Kind::Work, untraced(&["9"]))],
+    ));
+
+    let changed = core.handle(reading_with(
+        "demo",
+        secs(2),
+        1,
+        vec![
+            (Kind::Research, untraced(&["7"])),
+            (Kind::Work, untraced(&["9"])),
+        ],
+    ));
+    let ended = core.handle(reading_with("demo", secs(3), 1, vec![]));
+
+    assert_eq!(
+        holds(&changed).iter().map(json_of).collect::<Vec<_>>(),
+        [
+            r#"{"event":"foreign-claims-changed","project":"demo","issues":[{"kind":"research","issue":"7"},{"kind":"work","issue":"9"}]}"#
+        ]
+    );
+    assert_eq!(
+        holds(&ended).iter().map(json_of).collect::<Vec<_>>(),
+        [
+            r#"{"event":"hold-ended","project":"demo","cause":"foreign-claim","issues":[{"kind":"research","issue":"7"},{"kind":"work","issue":"9"}]}"#
+        ]
+    );
+}
+
+#[test]
+fn a_runtime_hold_and_its_end_publish_the_reason_escaped_for_one_line() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(0));
+
+    let failed = core.handle(runtime_checked(
+        "alpha",
+        failed_check("no docker\n\u{1b}[31m"),
+        secs(1),
+    ));
+    let passed = core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(2),
+    ));
+
+    assert_eq!(
+        published(&failed).iter().map(json_of).collect::<Vec<_>>(),
+        [
+            r#"{"event":"held","project":"alpha","cause":"runtime","reason":"no docker\\n\\u{1b}[31m"}"#
+        ]
+    );
+    assert!(passed.contains(&runtime_hold_ended("alpha", r"no docker\n\u{1b}[31m")));
 }
