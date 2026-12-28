@@ -50,6 +50,10 @@ const MAX_BODY: usize = 4096;
 /// Bounds the whole head, not each read: a per-read timeout lets a client sending one byte
 /// every few seconds hold its thread indefinitely.
 const HEAD_DEADLINE: Duration = Duration::from_secs(5);
+/// How long a kept connection may wait for its next request to begin. Longer than the front
+/// end's polling interval, so a polling page keeps one connection; once the first byte
+/// arrives `HEAD_DEADLINE` bounds the rest of the head.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bounds the whole drain of a refused POST body, not each read, for the same reason as
 /// `HEAD_DEADLINE`.
 const DRAIN_DEADLINE: Duration = Duration::from_millis(500);
@@ -151,9 +155,31 @@ fn refuse(mut stream: TcpStream) {
 
 fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions: &Actions) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    let Some(head) = request_head(&mut stream) else {
-        return;
-    };
+    // Bytes read past one request's head: the start of the next, pipelined behind it.
+    let mut carry = Vec::new();
+    let mut idle = None;
+    loop {
+        let Some(head) = request_head(&mut stream, &mut carry, idle) else {
+            return;
+        };
+        // The first request gets only `HEAD_DEADLINE`: a client that never speaks is not idle.
+        idle = Some(IDLE_TIMEOUT);
+        carry.clone_from(&head.early_body);
+        if !answer(&mut stream, head, state_root, default_look, actions) {
+            return;
+        }
+    }
+}
+
+/// Answers one request; whether the connection stays open for another.
+fn answer(
+    stream: &mut TcpStream,
+    head: Head,
+    state_root: &Path,
+    default_look: Look,
+    actions: &Actions,
+) -> bool {
+    let keep = head.keep_alive;
     let mut parts = head.line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let head_only = method == "HEAD";
@@ -177,11 +203,11 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions:
         actions::kind_posted_to(path).filter(|_| method == "POST" && actions.token.is_some())
     {
         actions::request(kind, state_root, actions, &head, now, || {
-            read_body(&mut stream, &head)
+            read_body(stream, &head)
         })
     } else if method == "POST" && actions.token.is_some() && actions::is_pause_or_resume(path) {
         actions::pause_or_resume(path, state_root, actions, &head, now, || {
-            read_body(&mut stream, &head)
+            read_body(stream, &head)
         })
     } else {
         pages::method_not_allowed(state_root, default_look, path, query, now)
@@ -218,16 +244,20 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions:
         .map(|(name, value)| format!("{name}: {value}\r\n"))
         .collect();
     let mut out = format!(
-        "HTTP/1.1 {} {reason}\r\n{allow}{content_range}{extra}Content-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\n{allow}{content_range}{extra}Content-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n",
         response.status,
         response.content_type,
-        response.body.len()
+        response.body.len(),
+        if keep { "keep-alive" } else { "close" }
     )
     .into_bytes();
     if !head_only {
         out.extend_from_slice(&response.body);
     }
-    let _ = stream.write_all(&out);
+    let written = stream.write_all(&out).is_ok();
+    if keep {
+        return written;
+    }
     if method == "POST" {
         // Closing with a refused body unread would reset the connection and could discard the
         // answer before the client reads it.
@@ -246,6 +276,7 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions:
             }
         }
     }
+    false
 }
 
 /// What `handle` needs of a request head.
@@ -258,15 +289,24 @@ pub struct Head {
     pub origin: Option<String>,
     pub referer: Option<String>,
     pub content_length: Option<usize>,
+    /// Whether the connection stays open after the answer. Only a GET or HEAD without a body
+    /// does: any other request's unread body would be parsed as the next request.
+    keep_alive: bool,
     /// Body bytes the last read of the head carried past the blank line.
     early_body: Vec<u8>,
 }
 
-/// The head, once it has all arrived; `None` for a head that is too large, never finishes, or
-/// has a request line that is not text.
-fn request_head(stream: &mut TcpStream) -> Option<Head> {
-    let deadline = Instant::now() + HEAD_DEADLINE;
-    let mut head = Vec::new();
+/// The head, once it has all arrived, starting from the bytes `carry` holds; `None` for a head
+/// that is too large, never finishes, or has a request line that is not text. With `idle`, an
+/// empty `carry` may wait that long for the head's first byte before `HEAD_DEADLINE` starts.
+fn request_head(
+    stream: &mut TcpStream,
+    carry: &mut Vec<u8>,
+    idle: Option<Duration>,
+) -> Option<Head> {
+    let mut head = std::mem::take(carry);
+    let waiting = idle.filter(|_| head.is_empty());
+    let mut deadline = Instant::now() + waiting.unwrap_or(HEAD_DEADLINE);
     let mut chunk = [0u8; 1024];
     while !head_complete(&head) {
         if head.len() > MAX_HEAD {
@@ -278,7 +318,12 @@ fn request_head(stream: &mut TcpStream) -> Option<Head> {
         stream.set_read_timeout(Some(remaining)).ok()?;
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => return None,
-            Ok(n) => head.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                if waiting.is_some() && head.is_empty() {
+                    deadline = Instant::now() + HEAD_DEADLINE;
+                }
+                head.extend_from_slice(&chunk[..n]);
+            }
         }
     }
     let end = head
@@ -295,8 +340,20 @@ fn request_head(stream: &mut TcpStream) -> Option<Head> {
     } else {
         2
     };
+    let bodiless = header_value(headers, "transfer-encoding").is_none()
+        && header_value(headers, "content-length").is_none_or(|v| v == "0");
+    let mut words = line.split_whitespace();
+    let method = words.next();
+    let persistent = if words.nth(1) == Some("HTTP/1.1") {
+        !connection_has(headers, "close")
+    } else {
+        // Before HTTP/1.1 a connection persists only by the client's explicit say-so.
+        connection_has(headers, "keep-alive") && !connection_has(headers, "close")
+    };
+    let keep_alive = matches!(method, Some("GET" | "HEAD")) && bodiless && persistent;
     Some(Head {
         line,
+        keep_alive,
         range: header_value(headers, "range"),
         readable: log_view_readable(headers),
         host: header_value(headers, "host"),
@@ -367,4 +424,17 @@ fn log_view_readable(headers: &[u8]) -> bool {
 fn head_complete(head: &[u8]) -> bool {
     head.windows(4).any(|window| window == b"\r\n\r\n")
         || head.windows(2).any(|window| window == b"\n\n")
+}
+
+/// Whether any `Connection` header lists the token; the value is a comma-separated list,
+/// compared without regard to case.
+fn connection_has(headers: &[u8], token: &str) -> bool {
+    String::from_utf8_lossy(headers).split('\n').any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("connection")
+                && value
+                    .split(',')
+                    .any(|listed| listed.trim().eq_ignore_ascii_case(token))
+        })
+    })
 }
