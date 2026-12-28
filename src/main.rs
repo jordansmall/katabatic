@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use katabatic::{
     child_record, comparison, description, disk, events, gc_root, identity::Generator, launch,
-    lock, pauses, program, read_model, requests, state_root, status, status_command,
+    lock, pauses, program, read_model, requests, state_root, status_command, status_reader,
 };
 
 const USAGE: &str = "usage: katabatic --description <path>\n       \
@@ -508,36 +508,38 @@ fn wait_for_replacement(
     let deadline = Instant::now() + bound;
     let mut said_waiting = false;
     loop {
-        let status = std::fs::read_to_string(root.join(status::FILE))
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-        // A file that is missing or does not parse is only not there yet.
-        if let Some(status) = status
-            .as_ref()
-            .filter(|status| about_this_move(&status["katabatic"], build, moved_since))
+        // A file that is missing, unreadable or not JSON is only not there yet. Anything else is
+        // read as far as it goes, whatever its schema: the build being applied may be a newer one.
+        if let Some(status) = status_reader::read_tolerant(root)
+            && about_this_move(&status.katabatic, build, moved_since)
         {
-            let katabatic = &status["katabatic"];
-            if katabatic["build"].as_str().map(Path::new) == Some(build) {
+            let katabatic = &status.katabatic;
+            if katabatic.build.as_deref().map(Path::new) == Some(build) {
                 println!(
                     "Katabatic is now running {}: the replacement is confirmed",
                     build.display()
                 );
                 return Ok(());
             }
-            if katabatic["replacement"]["state"] == "failed" {
+            let replacement = katabatic.replacement.as_ref();
+            let state = replacement.map(|replacement| replacement.state.as_str());
+            if state == Some("failed") {
                 return Err(format!(
                     "the replacement failed ({}); the Applied link has moved and {} stays the \
                      Applied build",
-                    katabatic["replacement"]["why"]
-                        .as_str()
+                    replacement
+                        .and_then(|replacement| replacement.why.as_deref())
                         .unwrap_or("no reason given"),
                     build.display()
                 ));
             }
-            if !said_waiting && katabatic["replacement"]["state"] == "waiting-for-turn" {
+            if !said_waiting && state == Some("waiting-for-turn") {
                 said_waiting = true;
-                let holder = status["pool"]["startingTurn"]["child"]
-                    .as_u64()
+                let holder = status
+                    .pool
+                    .starting_turn
+                    .as_ref()
+                    .and_then(|turn| turn.child)
                     .map(|child| format!(" held by Child {child}"))
                     .unwrap_or_default();
                 println!(
@@ -557,13 +559,19 @@ fn wait_for_replacement(
     }
 }
 
-fn about_this_move(katabatic: &serde_json::Value, build: &Path, moved_since: SystemTime) -> bool {
-    let applied = &katabatic["applied"];
-    applied["build"].as_str().map(Path::new) == Some(build)
-        && applied["at"]
-            .as_str()
-            .and_then(events::parse_rfc3339)
-            .is_some_and(|at| at >= moved_since)
+fn about_this_move(
+    katabatic: &status_reader::Katabatic,
+    build: &Path,
+    moved_since: SystemTime,
+) -> bool {
+    katabatic.applied.as_ref().is_some_and(|applied| {
+        applied.build.as_deref().map(Path::new) == Some(build)
+            && applied
+                .at
+                .as_deref()
+                .and_then(events::parse_rfc3339)
+                .is_some_and(|at| at >= moved_since)
+    })
 }
 
 /// Points the State root's link at `build`. The new link is made beside the old one and renamed
@@ -903,5 +911,127 @@ mod tests {
             refusal_in_words("alpha", requests::Refusal::Unreadable),
             "the request for alpha could not be read"
         );
+    }
+
+    fn katabatic(json: serde_json::Value) -> status_reader::Katabatic {
+        serde_json::from_value(json).unwrap()
+    }
+
+    /// Waits on a State root whose status file holds `text` (none when `None`), moved at the epoch.
+    fn wait_on(label: &str, text: Option<&str>) -> Result<(), String> {
+        let root =
+            std::env::temp_dir().join(format!("katabatic-apply-{label}-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        if let Some(text) = text {
+            std::fs::write(root.join(katabatic::status::FILE), text).unwrap();
+        }
+        let waited = wait_for_replacement(
+            &root,
+            Path::new("/builds/new"),
+            SystemTime::UNIX_EPOCH,
+            Duration::ZERO,
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        waited
+    }
+
+    fn status_text(running: &str, replacement: serde_json::Value) -> String {
+        serde_json::json!({
+            "schema": 1,
+            "pool": {},
+            "katabatic": {
+                "build": running,
+                "applied": {"build": "/builds/new", "at": "2026-01-01T00:00:10Z"},
+                "replacement": replacement,
+            },
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_status_naming_the_build_running_confirms_the_replacement() {
+        let text = status_text("/builds/new", serde_json::Value::Null);
+        assert_eq!(wait_on("confirmed", Some(&text)), Ok(()));
+    }
+
+    #[test]
+    fn a_failed_replacement_is_reported_with_its_reason() {
+        let failed = serde_json::json!({"state": "failed", "why": "no room"});
+        let text = status_text("/builds/old", failed);
+        assert_eq!(
+            wait_on("failed", Some(&text)),
+            Err(
+                "the replacement failed (no room); the Applied link has moved and /builds/new \
+                 stays the Applied build"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_status_that_is_missing_or_not_json_is_only_not_there_yet() {
+        let not_yet = "the Applied link has moved and /builds/new stays the Applied build, but \
+                       the replacement is not yet confirmed after 0 seconds";
+        for (label, text) in [("missing", None), ("garbled", Some("{"))] {
+            assert_eq!(wait_on(label, text), Err(not_yet.to_string()), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_status_the_reader_would_not_decode_still_confirms_or_fails_the_replacement() {
+        let confirmed = status_text("/builds/new", serde_json::Value::Null);
+        let failed = serde_json::json!({"state": "failed", "why": "no room"});
+        let failed_text = status_text("/builds/old", failed);
+        let failure = "the replacement failed (no room); the Applied link has moved and \
+                       /builds/new stays the Applied build";
+        let no_pool = |text: &str| {
+            let mut document: serde_json::Value = serde_json::from_str(text).unwrap();
+            document.as_object_mut().unwrap().remove("pool");
+            document.to_string()
+        };
+        let schema_2 = |text: &str| text.replace("\"schema\":1", "\"schema\":2");
+        let schema_absent = |text: &str| text.replace("\"schema\":1,", "");
+        for (label, text, expected) in [
+            ("schema-2", schema_2(&confirmed), Ok(())),
+            ("schema-absent", schema_absent(&confirmed), Ok(())),
+            ("no-pool", no_pool(&confirmed), Ok(())),
+            ("failed-schema-2", schema_2(&failed_text), Err(failure)),
+            ("failed-no-pool", no_pool(&failed_text), Err(failure)),
+        ] {
+            assert_eq!(
+                wait_on(label, Some(&text)),
+                expected.map_err(str::to_string),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_move_is_only_about_the_build_applied_since_it_was_made() {
+        let build = Path::new("/builds/new");
+        let moved_since = events::parse_rfc3339("2026-01-01T00:00:10Z").unwrap();
+        let applied = |build: &str, at: &str| {
+            katabatic(serde_json::json!({"applied": {"build": build, "at": at}}))
+        };
+        assert!(about_this_move(
+            &applied("/builds/new", "2026-01-01T00:00:10Z"),
+            build,
+            moved_since
+        ));
+        assert!(!about_this_move(
+            &applied("/builds/new", "2026-01-01T00:00:09Z"),
+            build,
+            moved_since
+        ));
+        assert!(!about_this_move(
+            &applied("/builds/old", "2026-01-01T00:00:20Z"),
+            build,
+            moved_since
+        ));
+        assert!(!about_this_move(
+            &katabatic(serde_json::json!({})),
+            build,
+            moved_since
+        ));
     }
 }
