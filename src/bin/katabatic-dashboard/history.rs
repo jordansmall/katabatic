@@ -14,7 +14,7 @@ use crate::query::{MAX_HISTORY_DEPTH, Offset, Query, local};
 // Here rather than in `tests`, so that module's imports read as they did before the move.
 #[cfg(test)]
 use crate::read_model::Explanation;
-use crate::status::{Project, Tracker};
+use katabatic::status_reader::{Project, Tracker};
 
 pub(crate) const DAY: u64 = 86_400;
 pub(crate) const WEEKDAYS: [&str; 7] = [

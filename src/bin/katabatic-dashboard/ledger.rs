@@ -10,9 +10,9 @@ use crate::pages::{compact_duration, escape, external_link, time_text};
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, Holder, Outcome, ReadModel, RequestAnswer, Unavailable};
 use crate::readable;
-use crate::status::{Child, Project, Slot, Status, Tracker};
 use katabatic::events::parse_rfc3339;
 use katabatic::requests::Kind;
+use katabatic::status_reader::{Child, Project, Slot, Status, Tracker};
 
 /// What a page needs to offer actions: its token, and why the buttons that need Katabatic
 /// running cannot be pressed when they cannot. Pause and Resume work with Katabatic down, as the

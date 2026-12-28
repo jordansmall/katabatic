@@ -14,7 +14,6 @@ mod query;
 mod read_model;
 mod readable;
 mod settings;
-mod status;
 mod usage;
 
 use std::io::Write;
