@@ -711,6 +711,72 @@ pub struct FeedFilter<'a> {
     pub routine: bool,
 }
 
+type Fields = serde_json::Map<String, Value>;
+
+impl FeedFilter<'_> {
+    /// Whether the feed shows a row: `fields` are those of the interpreted event, none for a row
+    /// shown raw. A raw row has no project or kind to match, so it stays only while neither is
+    /// asked for, and it is never routine.
+    fn keeps(&self, fields: Option<&Fields>) -> bool {
+        let Some(fields) = fields else {
+            return self.project.is_none() && self.kind.is_none();
+        };
+        // A Request aimed at a Project names it as its target, not as its project.
+        let aimed = matches!(
+            text(fields, "event"),
+            Some("request-accepted" | "request-refused")
+        ) && text(fields, "kind")
+            .and_then(|word| serde_json::from_value(Value::from(word)).ok())
+            .is_some_and(names_project);
+        let project = fields
+            .get("project")
+            .or_else(|| fields.get("target").filter(|_| aimed))
+            .filter(|value| !value.is_null());
+        self.project
+            .is_none_or(|wanted| project.map(plain).as_deref() == Some(wanted))
+            && self
+                .kind
+                .is_none_or(|wanted| text(fields, "event") == Some(wanted))
+            && (self.routine || self.kind.is_some() || !is_routine(fields))
+    }
+}
+
+fn text<'a>(fields: &'a Fields, key: &str) -> Option<&'a str> {
+    fields.get(key).and_then(Value::as_str)
+}
+
+/// A string as itself, anything else as compact JSON.
+fn plain(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// An event that is the feed's background noise: a box that built and passed, a change of
+/// demand, a box starting, a Child claimed. A box that failed or timed out is never routine.
+fn is_routine(fields: &Fields) -> bool {
+    match text(fields, "event") {
+        Some("box-built") => text(fields, "result") == Some("passed"),
+        Some("demand-changed" | "box-started" | "child-claimed") => true,
+        _ => false,
+    }
+}
+
+/// What one pass over the feed read.
+#[derive(Default)]
+struct Scan {
+    /// The rows the filter kept, newest first, at most one past the page.
+    entries: Vec<FeedEntry>,
+    /// The Project of every interpreted event read, whether or not the filter kept it.
+    projects: BTreeSet<String>,
+    /// The kind (`event`) of every interpreted event read, likewise.
+    kinds: BTreeSet<String>,
+    /// A row was read, kept or not: tells a root with no events from one whose events the
+    /// filter hides.
+    read_any: bool,
+}
+
 /// One feed row: the stored line as read, with its `id`, filed under its UTC `day`.
 pub struct FeedEntry {
     pub id: String,
@@ -724,10 +790,11 @@ pub struct FeedPage<'a> {
     pub entries: Vec<FeedEntry>,
     /// The id to page from for the next older page; set only when an older row exists.
     pub older: Option<String>,
-    /// The filter answered.
+    /// The filter answered: the one asked, less a Project or kind nothing names.
     pub filter: FeedFilter<'a>,
     /// The cursor answered: the one asked when it names an event, else none.
     pub before: Option<&'a str>,
+    /// The Projects the caller knew, and those of every row read, kept or not.
     pub projects: BTreeSet<String>,
     /// Whether any row was read, kept or not.
     pub read_any: bool,
@@ -770,8 +837,9 @@ impl ReadModel {
         Ok(())
     }
 
-    /// One page of the Events feed: up to `size` rows older than `before`, newest first, and
-    /// whether an older page exists.
+    /// One page of the Events feed: up to `size` rows `asked` keeps, older than `before`, newest
+    /// first, and whether an older page exists. `size` must be at least one: a page of no rows has
+    /// no last row to page on from, so it never names an older page.
     pub fn feed<'a>(
         &self,
         asked: FeedFilter<'a>,
@@ -784,14 +852,18 @@ impl ReadModel {
             Some(id) => self.has_event(id)?.then_some(id),
             None => None,
         };
-        let mut entries = Vec::new();
-        let mut read_any = false;
+        let mut scan = self.scan(asked, before, size)?;
+        let filter = self.known_filter(asked, &scan, known_projects)?;
+        if filter != asked {
+            scan = self.scan(filter, before, size)?;
+        }
+        let Scan {
+            mut entries,
+            projects,
+            read_any,
+            ..
+        } = scan;
         // One row past the page: its presence is what says an older page exists.
-        self.recent(before, |id, day, reading| {
-            read_any = true;
-            entries.push(FeedEntry { id, day, reading });
-            entries.len() > size
-        })?;
         let has_older = entries.len() > size;
         entries.truncate(size);
         let older = entries
@@ -801,10 +873,69 @@ impl ReadModel {
         Ok(FeedPage {
             entries,
             older,
-            filter: asked,
+            filter,
             before,
-            projects: known_projects.iter().cloned().collect(),
+            projects: known_projects.iter().cloned().chain(projects).collect(),
             read_any,
+        })
+    }
+
+    /// One pass over the rows older than `before`, newest first, keeping those `filter` keeps. It
+    /// stops once `size` rows and one more are kept: the extra row says an older page exists.
+    fn scan(
+        &self,
+        filter: FeedFilter<'_>,
+        before: Option<&str>,
+        size: usize,
+    ) -> Result<Scan, Unavailable> {
+        let mut scan = Scan::default();
+        self.recent(before, |id, day, reading| {
+            scan.read_any = true;
+            let fields = match &reading {
+                Reading::Known { fields, .. } | Reading::Unknown { fields, .. } => Some(fields),
+                Reading::NotBuiltFor { .. } | Reading::NotJson { .. } => None,
+            };
+            if let Some(fields) = fields {
+                if let Some(name) = fields.get("project").filter(|v| !v.is_null()) {
+                    scan.projects.insert(plain(name));
+                }
+                scan.kinds.extend(text(fields, "event").map(str::to_string));
+            }
+            if filter.keeps(fields) {
+                scan.entries.push(FeedEntry { id, day, reading });
+            }
+            scan.entries.len() > size
+        })?;
+        Ok(scan)
+    }
+
+    /// `asked` without a Project or kind no Project or event has, which is ignored as if absent.
+    /// The rows `scan` read are only a page of the table, so a value they lack is looked up in
+    /// all of it; a Project the status file names is known too.
+    fn known_filter<'a>(
+        &self,
+        asked: FeedFilter<'a>,
+        scan: &Scan,
+        known_projects: &[String],
+    ) -> Result<FeedFilter<'a>, Unavailable> {
+        let project = match asked.project {
+            Some(name)
+                if known_projects.iter().any(|known| known == name)
+                    || scan.projects.contains(name)
+                    || self.has_project(name)? =>
+            {
+                Some(name)
+            }
+            _ => None,
+        };
+        let kind = match asked.kind {
+            Some(kind) if scan.kinds.contains(kind) || self.has_kind(kind)? => Some(kind),
+            _ => None,
+        };
+        Ok(FeedFilter {
+            project,
+            kind,
+            ..asked
         })
     }
 
