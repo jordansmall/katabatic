@@ -10807,6 +10807,88 @@ fn a_pause_reaching_its_end_while_katabatic_runs_is_removed_recorded_and_the_pro
     run.release();
 }
 
+/// Makes `build`'s wrapper copy `pause` to `to` when it is started to take over from another
+/// program, so the file is there for the incoming program's first read and no running program has
+/// seen it before.
+fn plant_a_pause_on_handoff(build: &Path, pause: &Path, to: &Path) {
+    let cp = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("cp"))
+        .find(|cp| cp.is_file())
+        .unwrap();
+    let wrapper = build.join("bin").join("katabatic");
+    let script = fs::read_to_string(&wrapper).unwrap();
+    let plant = format!(
+        "case \"$*\" in *--handoff*) '{}' '{}' '{}';; esac\n",
+        cp.display(),
+        pause.display(),
+        to.display()
+    );
+    let (shebang, rest) = script.split_once('\n').unwrap();
+    assert!(
+        shebang.starts_with("#!"),
+        "{} does not start with a shebang: {shebang:?}",
+        wrapper.display()
+    );
+    fs::write(&wrapper, format!("{shebang}\n{plant}{rest}")).unwrap();
+}
+
+#[test]
+fn a_pause_that_ended_before_a_program_that_replaces_itself_at_start_is_still_recorded_as_expired()
+{
+    let state_root = scratch_dir("pause-expired-at-start").join("state");
+    let run = Build {
+        check_interval: Some(1),
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("pause-expired-at-start");
+    run.wait_for_event("demand-changed");
+    let ended = UNIX_EPOCH
+        + Duration::from_secs(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                - 60,
+        );
+    let source = scratch_dir("pause-expired-at-start-source").join("state");
+    pause_until(&source, "demo", ended);
+    // Its link watcher looks only once an hour, so only the link read on start can move it on.
+    let newer = Build {
+        check_interval: Some(3600),
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .lay_down("pause-expired-at-start-newer");
+    let older = Build {
+        takes_up_no_children: true,
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .lay_down("pause-expired-at-start-older");
+    repoint_the_link_on_handoff(&newer, &state_root, &older);
+    plant_a_pause_on_handoff(
+        &newer,
+        &katabatic::pauses::path(&source, "demo"),
+        &katabatic::pauses::path(&state_root, "demo"),
+    );
+    apply(&state_root, &newer);
+
+    // Two replacements: this program to the newer build, which replaces itself at once.
+    wait_for_replacements(&run, 2);
+    let expired = run.events_named("pause-expired");
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(
+        expired[0]["ends"],
+        katabatic::events::rfc3339(ended).unwrap(),
+        "{expired:?}"
+    );
+    assert!(!katabatic::pauses::path(&state_root, "demo").exists());
+    drop(run);
+    remove_build(&newer);
+    remove_build(&older);
+}
+
 #[test]
 fn an_apply_removing_a_project_removes_its_pause() {
     let state_root = scratch_dir("pause-removed").join("state");
