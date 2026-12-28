@@ -280,10 +280,40 @@ took it, and then the report is sent. `resume` counts the time limit from the
 instant the launcher began, not from the call; a `TimedOut` report still
 carries the whole limit.
 
+## Errands
+
+`src/errand.rs` runs a Project's Errands: short launcher invocations that
+fill no Slot. An Errand implements `Errand`: its `args`, its `LOG` name, how
+a replacement treats it (`REPLACEMENT`: `EndsEarly` or `WaitsFor`), and
+`read`, which turns each launcher report into `Read::Answer` (the result,
+which ends it), `Read::Before` (sent while it still runs) or `Read::Nothing`.
+Asking for Demand (`demand::AskForDemand`) and the late-merge sweep
+(`sweep::LateMergeSweep`) are Errands; both declare `EndsEarly`.
+
+`Errands::start` takes the Errand, the Host, the Project, a time limit, the
+Project's credentials and a `Sender` for its messages. It runs the launcher
+through the launch module in the Project's state directory, with the
+environment a Child gets, under that time limit, and keeps its stdout and
+stderr in `katabatic-<LOG>-<nanos>-<seq>.log` there. It returns once the
+launcher has started (`Started::Started`). At most one Errand of each kind
+runs per Project: while one runs, `start` returns `Started::AlreadyOut`,
+starts no launcher and sends nothing, and an Errand of another kind for the
+same Project still runs beside it. The Project is free again before the
+Answer is sent, so a caller that starts again on receiving it is never
+refused. A start refused with an error frees it too, and still sends each
+`Read::Before` the launch module had already reported.
+
+An Errand is out from `Started::Started` until its caller says it has heard
+the Answer (`Errands::heard`); `Errands::out` counts them. The program does
+not replace itself, resume or exit while any Errand is out, so no launcher
+outlives the program that started it. `Errands::end_early` ends every running
+Errand that declares `EndsEarly`, launcher and process group, as its time
+limit would; each is still reaped and still answers.
+
 ## The Demand probe
 
-`src/demand.rs` asks a Project's launcher for its Demand. `Prober::probe`
-takes the Host, the Project, a time limit and a `Sender<Reading>`, and runs
+`src/demand.rs` asks a Project's launcher for its Demand, as the Errand
+`AskForDemand` (see Errands), with a `Sender<Reading>`. It runs
 the Project's launcher as `demand --include-stranded --answer-cache` through
 the launch module: in the Project's state directory, with the environment a
 Child gets. `--answer-cache` keeps spindrift's conditional-request cache at
@@ -291,7 +321,7 @@ Child gets. `--answer-cache` keeps spindrift's conditional-request cache at
 probe of the Project. A lost or damaged cache costs one full read, never a
 failed probe. A Child is never given the flag: it reads fresh before it claims.
 The time limit is passed as a value; `DEFAULT_TIME_LIMIT` is 2 minutes.
-`probe` returns once the launcher has started (`Probe::Started`), and the
+Once the launcher has started (`Started::Started`), the
 answer arrives later as one `Reading` per probe on the readings channel:
 
 - `Counts { work, research, recover, in_progress, held, held_on_route }`
@@ -338,11 +368,9 @@ removed after a `Counts` reading. Every other reading with a file names it in
 `output` and leaves it in place; a repeated failure or refusal writes no event,
 so its file is named by none. `Held` has no file because nothing started.
 
-A probe is single-flight per Project: while one runs, `probe` returns
-`Probe::AlreadyRunning`, starts no launcher and sends no reading, and the
-running probe's one reading answers both requests. The Project is free again
-before that reading is sent, so a caller that probes on receiving a reading
-is never refused. A start refused with an error frees it too.
+A probe is single-flight per Project, as every Errand is (see
+[Errands](#errands)): a request refused for a running probe is answered by
+that probe's one reading.
 
 A probe fills no Slot and takes no starting turn. While its credentials are
 still being read, a second `Probe` for the Project is dropped, as it is while
@@ -404,8 +432,8 @@ starts nothing, but each loses the refusal or its reset:
 ## The late-merge sweep
 
 `src/sweep.rs` asks a Project's launcher to record the pull requests that
-merged after their Child exited. `Sweeper::sweep` takes the Host, the
-Project, a time limit and a `Sender<Swept>`, and runs the Project's launcher
+merged after their Child exited, as the Errand `LateMergeSweep` (see
+Errands), with a `Sender<Swept>`. It runs the Project's launcher
 as `late-merges` through the launch module: in the Project's state directory,
 with the environment a probe gets (a Child also gets
 `SPINDRIFT_SKIP_LATE_MERGE_SWEEP=1`, which the verb never reads). The time
@@ -414,7 +442,7 @@ is the scheduling core's decision (see Sweeping under The scheduling core); the
 module runs one sweep when asked. How far back the sweep
 looks is spindrift's: the module sets no bound.
 
-`sweep` returns once the launcher has started (`Sweep::Started`), and one
+Once the launcher has started (`Started::Started`), one
 `Swept` per sweep arrives later on the channel:
 
 - `Swept { project, skipped_logs, late_merges }` is a launcher that exited 0. spindrift
@@ -448,10 +476,8 @@ The file is removed after a `Swept`. A `Failed` with a file names it in
 `MissingCredentials` has no file. Only the first failed sweep of a failing run
 is named by an event (`sweep-failed`).
 
-A sweep is single-flight per Project, in a set of its own: while one runs,
-`sweep` returns `Sweep::AlreadyRunning` and starts no launcher, but a probe
-for the same Project still runs beside it. The Project is free again before
-the `Swept` is sent. A sweep fills no Slot and takes no starting turn.
+A sweep fills no Slot and takes no starting turn. It is single-flight per
+Project, as every Errand is (see [Errands](#errands)).
 
 A Child does not run spindrift's end-of-run sweep. Its launcher is started
 with `SPINDRIFT_SKIP_LATE_MERGE_SWEEP=1`, which spindrift honours from
@@ -462,8 +488,8 @@ Katabatic asks for within that window does nothing. Such a launcher also has
 no `late-merges` verb, so its sweeps are reported as failed.
 
 The program asks for a sweep when the scheduling core does and turns each result
-the module sends into the core's `Swept` (a success) or `SweepFailed` event; a `sweep` that returns an error
-is a failed sweep at once, and `Sweep::AlreadyRunning` asks nothing more. The
+the module sends into the core's `Swept` (a success) or `SweepFailed` event; a start that returns an error
+is a failed sweep at once, and `Started::AlreadyOut` asks nothing more. The
 program does not exit while a sweep it started still runs (at most the sweep time
 limit), so the launcher is never left behind. It writes the sweep events and the
 status's `lastSweep` from each result (see the Events database and The status
