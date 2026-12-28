@@ -2,8 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ledger::palette_slot;
-use crate::pages::escape;
+use crate::markup::{escape, palette_slot};
 use crate::parts;
 use crate::query::Offset;
 use crate::wording::{clock, clock_range};

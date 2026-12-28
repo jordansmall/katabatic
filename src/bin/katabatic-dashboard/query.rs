@@ -100,7 +100,7 @@ impl<'a> Query<'a> {
     /// `name=value`. Raw, not yet HTML-escaped; `value` must need no encoding.
     pub fn settings_with(&self, name: &str, value: &str) -> String {
         debug_assert!(
-            crate::events::is_plain(value),
+            crate::markup::is_plain(value),
             "settings_with value needs encoding: {value:?}"
         );
         let settings = self.settings();

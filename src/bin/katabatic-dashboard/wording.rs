@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use katabatic::events::parse_rfc3339;
 
-use crate::pages::escape;
+use crate::markup::escape;
 use crate::query::{self, Offset};
 
 const DAY: u64 = 86_400;
