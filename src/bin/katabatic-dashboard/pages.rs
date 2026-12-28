@@ -12,7 +12,7 @@ use crate::query::{self, Look, Offset, Query, Side, Theme};
 use crate::read_model::{self, Explanation, ReadModel, Unavailable};
 use crate::settings;
 use crate::usage;
-use katabatic::status_reader::{self, Project, Reading, Status};
+use katabatic::status_reader::{self, HoldCause, Project, Reading, Status};
 
 /// `query` is the raw text after `?`.
 pub fn route(
@@ -1565,83 +1565,59 @@ fn facts(project: &Project, offset: Option<Offset>, now: SystemTime) -> Vec<Stri
 
 /// One Held cause as a sentence. Only the causes this Dashboard knows are spelled out; any other
 /// cause, including one added later, shows by its `cause` name alone.
-fn held_cause(cause: &serde_json::Value, offset: Option<Offset>, now: SystemTime) -> String {
-    let name = cause
-        .get("cause")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("unknown cause");
-    let strings = |value: &serde_json::Value| -> Vec<String> {
-        value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| item.as_str().map(escape))
-            .collect()
-    };
-    match name {
-        "credentials" => {
-            let need: Vec<String> = cause
-                .get("need")
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|alternative| strings(alternative).join(" + "))
+fn held_cause(cause: &HoldCause, offset: Option<Offset>, now: SystemTime) -> String {
+    match cause {
+        HoldCause::Credentials { need, files } => {
+            let need: Vec<String> = need
+                .iter()
+                .map(|alternative| {
+                    let names: Vec<String> = alternative.iter().map(|name| escape(name)).collect();
+                    names.join(" + ")
+                })
                 .collect();
             let mut text = format!("Held for credentials: needs {}", need.join(" or "));
-            for file in cause
-                .get("files")
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let field = |key: &str| file.get(key).and_then(serde_json::Value::as_str);
+            for file in files {
                 text.push_str(&format!(
                     "; {} {}",
-                    escape(field("path").unwrap_or("")),
-                    escape(field("problem").unwrap_or(""))
+                    escape(&file.path),
+                    escape(&file.problem)
                 ));
-                if let Some(line) = file.get("line").and_then(serde_json::Value::as_u64) {
+                if let Some(line) = file.line {
                     text.push_str(&format!(" at line {line}"));
                 }
             }
             text.push('.');
             text
         }
-        "foreign-claim" => {
-            let issues: Vec<String> = cause
-                .get("issues")
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|claimed| {
-                    let field = |key: &str| claimed.get(key).and_then(serde_json::Value::as_str);
-                    format!(
-                        "{} {}",
-                        escape(field("kind").unwrap_or("")),
-                        escape(field("issue").unwrap_or(""))
-                    )
-                })
+        HoldCause::ForeignClaim {
+            issues,
+            history,
+            stamped_at,
+        } => {
+            let issues: Vec<String> = issues
+                .iter()
+                .map(|claimed| format!("{} {}", escape(&claimed.kind), escape(&claimed.issue)))
                 .collect();
             let mut text = format!("Held for a Foreign claim on {}", issues.join(", "));
-            if let Some(history) = cause.get("history").and_then(serde_json::Value::as_str) {
+            if let Some(history) = history {
                 text.push_str(&format!(" ({})", escape(history)));
             }
-            if let Some(at) = cause.get("stampedAt").and_then(serde_json::Value::as_str) {
+            if let Some(at) = stamped_at {
                 text.push_str(&format!(", stamped {}", time_text(at, offset, now)));
             }
             text.push('.');
             text
         }
-        "box" => "Held until its Box is built.".to_string(),
-        "runtime" => match cause.get("reason").and_then(serde_json::Value::as_str) {
+        HoldCause::Box => "Held until its Box is built.".to_string(),
+        HoldCause::Runtime { reason } => match reason {
             Some(reason) => format!(
                 "Held for its Runtime: {}.",
                 escape(reason.strip_suffix('.').unwrap_or(reason))
             ),
             None => "Held for its Runtime.".to_string(),
         },
-        "model-account" => "Held while its Model account waits out a limit.".to_string(),
-        _ => escape(name),
+        HoldCause::ModelAccount => "Held while its Model account waits out a limit.".to_string(),
+        HoldCause::Unknown(name) => escape(name.as_deref().unwrap_or("unknown cause")),
     }
 }
 

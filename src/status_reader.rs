@@ -9,6 +9,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 /// The status file marker this reader was built for, kept apart from the writer's so a bump
 /// there cannot pass as understood here.
@@ -131,9 +132,9 @@ pub struct Project {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub asleep: bool,
-    /// Kept as written: a cause added later is shown by its name, not refused.
+    /// A cause this reader does not know reads as `HoldCause::Unknown`, not an error.
     #[serde(default)]
-    pub held: Vec<serde_json::Value>,
+    pub held: Vec<HoldCause>,
     #[serde(default)]
     pub probe_failed: bool,
     #[serde(default)]
@@ -174,6 +175,103 @@ pub struct Project {
     /// Project has no window of its own.
     #[serde(default)]
     pub awake_window: Option<Vec<Span>>,
+}
+
+/// Why a Project is Held, read from the status file by its own wire names. A cause this reader
+/// does not know, or an entry that does not fit one, is `Unknown` rather than an error, so one
+/// odd entry never turns the whole file into a raw view.
+#[derive(Debug, PartialEq)]
+pub enum HoldCause {
+    Credentials {
+        need: Vec<Vec<String>>,
+        files: Vec<CredentialFile>,
+    },
+    ForeignClaim {
+        issues: Vec<ClaimedIssue>,
+        history: Option<String>,
+        stamped_at: Option<String>,
+    },
+    Box,
+    Runtime {
+        reason: Option<String>,
+    },
+    ModelAccount,
+    /// Carries the `cause` name when it is a string, so a cause added later shows by name.
+    Unknown(Option<String>),
+}
+
+#[derive(Debug, PartialEq, Default)]
+pub struct CredentialFile {
+    pub path: String,
+    pub problem: String,
+    pub line: Option<u64>,
+}
+
+#[derive(Debug, PartialEq, Default)]
+pub struct ClaimedIssue {
+    pub kind: String,
+    pub issue: String,
+}
+
+impl<'de> Deserialize<'de> for HoldCause {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+        let items = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        };
+        let name = text("cause");
+        Ok(match name.as_deref() {
+            Some("credentials") => HoldCause::Credentials {
+                need: items("need")
+                    .map(|alternative| {
+                        alternative
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .collect(),
+                files: items("files")
+                    .map(|file| CredentialFile {
+                        path: string_in(file, "path"),
+                        problem: string_in(file, "problem"),
+                        line: file.get("line").and_then(Value::as_u64),
+                    })
+                    .collect(),
+            },
+            Some("foreign-claim") => HoldCause::ForeignClaim {
+                issues: items("issues")
+                    .map(|claimed| ClaimedIssue {
+                        kind: string_in(claimed, "kind"),
+                        issue: string_in(claimed, "issue"),
+                    })
+                    .collect(),
+                history: text("history"),
+                stamped_at: text("stampedAt"),
+            },
+            Some("box") => HoldCause::Box,
+            Some("runtime") => HoldCause::Runtime {
+                reason: text("reason"),
+            },
+            Some("model-account") => HoldCause::ModelAccount,
+            _ => HoldCause::Unknown(name),
+        })
+    }
+}
+
+/// The string at `key`, or empty: a field that is missing or the wrong type is shown blank.
+fn string_in(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// One span of a Project's Awake window, as the Configuration flake wrote it.
@@ -279,36 +377,6 @@ pub fn read(state_root: &Path) -> Reading {
 
 #[cfg(test)]
 mod tests {
-    use super::Project;
-
-    #[test]
-    fn a_projects_weight_and_cap_decode_and_default_to_absent() {
-        let both: Project = serde_json::from_str(r#"{"name":"a","weight":2,"cap":3}"#).unwrap();
-        assert_eq!((both.weight, both.cap), (Some(2), Some(3)));
-        let neither: Project = serde_json::from_str(r#"{"name":"a"}"#).unwrap();
-        assert_eq!((neither.weight, neither.cap), (None, None));
-    }
-
-    #[test]
-    fn a_projects_tracker_decodes_and_defaults_to_absent() {
-        let github: Project = serde_json::from_str(
-            r#"{"name":"a","tracker":{"name":"github","scope":"owner/repo"}}"#,
-        )
-        .unwrap();
-        let tracker = github.tracker.unwrap();
-        assert_eq!(
-            (tracker.name.as_str(), tracker.scope.as_str()),
-            ("github", "owner/repo")
-        );
-        let disabled: Project = serde_json::from_str(r#"{"name":"a","tracker":null}"#).unwrap();
-        assert!(disabled.tracker.is_none());
-        let missing: Project = serde_json::from_str(r#"{"name":"a"}"#).unwrap();
-        assert!(missing.tracker.is_none());
-    }
-}
-
-#[cfg(test)]
-mod reading_tests {
     use super::*;
 
     /// Writes `text` as the status file of a fresh State root and reads it back through `read`.
@@ -336,6 +404,31 @@ mod reading_tests {
             Reading::Raw { text, why } => (text, why),
             _ => panic!("expected the file to be shown raw"),
         }
+    }
+
+    #[test]
+    fn a_projects_weight_and_cap_decode_and_default_to_absent() {
+        let both: Project = serde_json::from_str(r#"{"name":"a","weight":2,"cap":3}"#).unwrap();
+        assert_eq!((both.weight, both.cap), (Some(2), Some(3)));
+        let neither: Project = serde_json::from_str(r#"{"name":"a"}"#).unwrap();
+        assert_eq!((neither.weight, neither.cap), (None, None));
+    }
+
+    #[test]
+    fn a_projects_tracker_decodes_and_defaults_to_absent() {
+        let github: Project = serde_json::from_str(
+            r#"{"name":"a","tracker":{"name":"github","scope":"owner/repo"}}"#,
+        )
+        .unwrap();
+        let tracker = github.tracker.unwrap();
+        assert_eq!(
+            (tracker.name.as_str(), tracker.scope.as_str()),
+            ("github", "owner/repo")
+        );
+        let disabled: Project = serde_json::from_str(r#"{"name":"a","tracker":null}"#).unwrap();
+        assert!(disabled.tracker.is_none());
+        let missing: Project = serde_json::from_str(r#"{"name":"a"}"#).unwrap();
+        assert!(missing.tracker.is_none());
     }
 
     const FIXTURE: &str = include_str!("../tests/fixtures/status/status.json");
@@ -500,8 +593,20 @@ mod reading_tests {
         );
         assert_eq!(demo.spindrift_version.as_deref(), Some("1.4.2"));
 
-        assert_eq!(locked.held.len(), 1);
-        assert_eq!(locked.held[0]["cause"], "credentials");
+        assert_eq!(
+            locked.held,
+            [HoldCause::Credentials {
+                need: vec![
+                    vec!["ANTHROPIC_API_KEY".to_string()],
+                    vec!["CLAUDE_CODE_OAUTH_TOKEN".to_string()]
+                ],
+                files: vec![CredentialFile {
+                    path: "/etc/katabatic/locked.env".into(),
+                    problem: "absent".into(),
+                    line: None
+                }]
+            }]
+        );
         assert!(locked.probe_failed);
         assert_eq!(locked.probe_interval_seconds, Some(60));
         assert!(locked.sweep_failing);
@@ -512,7 +617,7 @@ mod reading_tests {
         assert!(locked.demand["work"].failed);
         assert_eq!(locked.demand["work"].count, None);
 
-        assert_eq!(limited.held[0]["cause"], "model-account");
+        assert_eq!(limited.held, [HoldCause::ModelAccount]);
         assert_eq!(limited.pause.as_ref().unwrap().ends, "2026-01-02T05:00:00Z");
         assert_eq!(limited.awake_window.as_ref().unwrap().len(), 0);
         assert!(limited.demand.is_empty());
@@ -580,6 +685,203 @@ mod reading_tests {
             r#"{"schema":1,"pool":{"size":1},"projects":[{}]}"#,
         );
         assert!(why.contains("name"), "{why}");
+    }
+
+    fn held(json: &str) -> Vec<HoldCause> {
+        let project: Project =
+            serde_json::from_str(&format!(r#"{{"name":"a","held":[{json}]}}"#)).unwrap();
+        project.held
+    }
+
+    /// Every writer cause, serialized as the writer does, reads back as its own variant with
+    /// each field intact: a wire name the writer renames falls to a default here.
+    #[test]
+    fn every_cause_the_writer_serializes_reads_back_with_its_fields() {
+        use crate::events::{
+            ClaimedIssue as WrittenIssue, CredentialFile as WrittenFile, HeldCause,
+        };
+        let read = |cause: &HeldCause| {
+            let json = serde_json::to_string(cause).unwrap();
+            let mut entries = held(&json);
+            assert_eq!(entries.len(), 1, "{json}");
+            entries.remove(0)
+        };
+
+        assert_eq!(
+            read(&HeldCause::Credentials {
+                need: vec![vec!["A".into(), "B".into()], vec!["C".into()]],
+                files: vec![WrittenFile {
+                    path: "/etc/key".into(),
+                    problem: "malformed".into(),
+                    line: Some(4),
+                }],
+            }),
+            HoldCause::Credentials {
+                need: vec![vec!["A".into(), "B".into()], vec!["C".into()]],
+                files: vec![CredentialFile {
+                    path: "/etc/key".into(),
+                    problem: "malformed".into(),
+                    line: Some(4),
+                }],
+            }
+        );
+        assert_eq!(
+            read(&HeldCause::ForeignClaim {
+                issues: vec![WrittenIssue {
+                    kind: "github".into(),
+                    issue: "42".into(),
+                }],
+                history: "not-katabatic".into(),
+                stamped_at: Some("2026-01-02T03:04:05Z".into()),
+            }),
+            HoldCause::ForeignClaim {
+                issues: vec![ClaimedIssue {
+                    kind: "github".into(),
+                    issue: "42".into(),
+                }],
+                history: Some("not-katabatic".into()),
+                stamped_at: Some("2026-01-02T03:04:05Z".into()),
+            }
+        );
+        assert_eq!(read(&HeldCause::Box), HoldCause::Box);
+        assert_eq!(
+            read(&HeldCause::Runtime {
+                reason: "docker is not running".into()
+            }),
+            HoldCause::Runtime {
+                reason: Some("docker is not running".into())
+            }
+        );
+        assert_eq!(read(&HeldCause::ModelAccount), HoldCause::ModelAccount);
+    }
+
+    #[test]
+    fn credentials_read_with_their_need_and_files() {
+        let [HoldCause::Credentials { need, files }] = &held(
+            r#"{"cause":"credentials","need":[["a","b"],["c"]],
+                "files":[{"path":"/p","problem":"is empty"},
+                         {"path":"/q","problem":"bad","line":3}],"later":1}"#,
+        )[..] else {
+            panic!("one Credentials cause")
+        };
+        assert_eq!(need, &[vec!["a", "b"], vec!["c"]]);
+        let files: Vec<_> = files
+            .iter()
+            .map(|f| (f.path.as_str(), f.problem.as_str(), f.line))
+            .collect();
+        assert_eq!(files, [("/p", "is empty", None), ("/q", "bad", Some(3))]);
+    }
+
+    #[test]
+    fn box_reads_as_box() {
+        assert_eq!(held(r#"{"cause":"box"}"#), [HoldCause::Box]);
+    }
+
+    #[test]
+    fn runtime_reads_with_its_reason_or_none() {
+        assert_eq!(
+            held(r#"{"cause":"runtime","reason":"no docker."}"#),
+            [HoldCause::Runtime {
+                reason: Some("no docker.".into())
+            }]
+        );
+        assert_eq!(
+            held(r#"{"cause":"runtime"}"#),
+            [HoldCause::Runtime { reason: None }]
+        );
+    }
+
+    #[test]
+    fn foreign_claim_reads_with_its_issues_history_and_stamp() {
+        let [
+            HoldCause::ForeignClaim {
+                issues,
+                history,
+                stamped_at,
+            },
+        ] = &held(
+            r#"{"cause":"foreign-claim","issues":[{"kind":"issue","issue":"7","x":1},{"kind":"pr","issue":"8"}],
+                "history":"edited","stampedAt":"2026-01-02T03:04:05Z"}"#,
+        )[..]
+        else {
+            panic!("one ForeignClaim cause")
+        };
+        let issues: Vec<_> = issues
+            .iter()
+            .map(|c| (c.kind.as_str(), c.issue.as_str()))
+            .collect();
+        assert_eq!(issues, [("issue", "7"), ("pr", "8")]);
+        assert_eq!(history.as_deref(), Some("edited"));
+        assert_eq!(stamped_at.as_deref(), Some("2026-01-02T03:04:05Z"));
+    }
+
+    #[test]
+    fn a_known_cause_missing_its_fields_reads_with_defaults() {
+        assert_eq!(
+            held(r#"{"cause":"credentials"}"#),
+            [HoldCause::Credentials {
+                need: vec![],
+                files: vec![]
+            }]
+        );
+        assert_eq!(
+            held(r#"{"cause":"credentials","files":[{}],"need":[7]}"#),
+            [HoldCause::Credentials {
+                need: vec![vec![]],
+                files: vec![CredentialFile::default()]
+            }]
+        );
+        assert_eq!(
+            held(r#"{"cause":"foreign-claim","issues":[{}]}"#),
+            [HoldCause::ForeignClaim {
+                issues: vec![ClaimedIssue::default()],
+                history: None,
+                stamped_at: None
+            }]
+        );
+    }
+
+    #[test]
+    fn an_unknown_string_cause_keeps_its_name() {
+        assert_eq!(
+            held(r#"{"cause":"sleeping-on-it","why":1}"#),
+            [HoldCause::Unknown(Some("sleeping-on-it".into()))]
+        );
+    }
+
+    #[test]
+    fn an_entry_without_a_string_cause_is_unknown_without_a_name() {
+        for entry in [
+            "{}",
+            r#"{"cause":7}"#,
+            r#"{"cause":null}"#,
+            "null",
+            "7",
+            r#""box""#,
+            "[]",
+        ] {
+            assert_eq!(held(entry), [HoldCause::Unknown(None)], "{entry}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_held_entry_does_not_make_the_file_raw() {
+        let status = decoded(
+            "malformed-held",
+            r#"{"schema":1,"pool":{"size":1},"projects":[{"name":"a",
+                "held":[7,{"cause":"credentials","need":"x","files":3},{"cause":"box"}]}]}"#,
+        );
+        assert_eq!(
+            status.projects[0].held,
+            [
+                HoldCause::Unknown(None),
+                HoldCause::Credentials {
+                    need: vec![],
+                    files: vec![]
+                },
+                HoldCause::Box
+            ]
+        );
     }
 
     #[test]
