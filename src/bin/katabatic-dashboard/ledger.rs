@@ -1,7 +1,5 @@
 //! The Ledger: the Dashboard's front page, read at a glance.
 
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::events;
@@ -12,7 +10,6 @@ use crate::markup::{escape, is_plain, issue_href, issue_html, key_attr, tracker_
 use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, Holder, Outcome, ReadModel, RequestAnswer, Unavailable};
-use crate::readable;
 use crate::wording::{compact_duration, hour_minute, time_text};
 use katabatic::events::parse_rfc3339;
 use katabatic::requests::Kind;
@@ -352,7 +349,7 @@ fn card(
             compact_duration(age.as_secs())
         )
     });
-    let open = matched.filter(|child| is_open(child, query));
+    let open = matched.filter(|child| logs::is_open(child, query));
     // The logs replace the peek: they show far more of the same Child log.
     let peek = matched
         .filter(|_| open.is_none())
@@ -387,14 +384,14 @@ fn card(
     // The tabs are links, so the logs sit after the card's link rather than inside it.
     let logs = open.map_or_else(String::new, |open| {
         let removal_days = status.katabatic.removal_days();
-        open_logs(open, query, removal_days, now, "/", true)
+        logs::open_logs(open, query, removal_days, now, "/", true)
     });
     // An open card links because it toggles shut, as History's open row does; that needs no
     // plain id, so it links even when its Child's id is not plain.
     let card_link = if open.is_some() {
-        Some(close_href(query))
+        Some(logs::close_href(query))
     } else {
-        matched.and_then(|child| open_href(child, query))
+        matched.and_then(|child| logs::open_href(child, query))
     };
     let verb = if open.is_some() { "Close" } else { "Open" };
     let card = match card_link {
@@ -478,31 +475,9 @@ fn abort_dialog(offered: &Offered, id: &str) -> String {
     )
 }
 
-/// The last `window` bytes of the file at `path`, as text, from the first whole line in them.
-/// A cut window with no line break holds only part of one line: `keep_unbroken` keeps it, else
-/// the text is empty.
-fn tail(path: &str, window: u64, keep_unbroken: bool) -> Option<String> {
-    let (mut file, length) = logs::open_regular(Path::new(path))?;
-    let start = length.saturating_sub(window);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(window).read_to_end(&mut bytes).ok()?;
-    if start > 0 {
-        // A window cut mid-file starts inside a line.
-        match bytes.iter().position(|&b| b == b'\n') {
-            Some(i) => {
-                bytes.drain(..=i);
-            }
-            None if !keep_unbroken => bytes.clear(),
-            None => {}
-        }
-    }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
 /// The last three lines of the Child log at `path`, from at most its last 4 KiB.
 fn peek(path: &str) -> Option<String> {
-    let text = tail(path, 4096, false)?;
+    let text = logs::tail(path, 4096, false)?;
     if text.trim().is_empty() {
         return None;
     }
@@ -722,7 +697,10 @@ fn slot_item(
 
 /// `text` as a link that opens `matched`, when `open_href` can name it.
 fn linked(text: String, matched: Option<&events::Child>, query: &Query) -> String {
-    link_to(text, matched.and_then(|child| open_href(child, query)))
+    link_to(
+        text,
+        matched.and_then(|child| logs::open_href(child, query)),
+    )
 }
 
 fn link_to(text: String, href: Option<String>) -> String {
@@ -730,22 +708,6 @@ fn link_to(text: String, href: Option<String>) -> String {
         Some(href) => format!("<a href=\"{href}\">{text}</a>"),
         None => text,
     }
-}
-
-/// The escaped link that opens `child`, when it has a plain identity to name it by. The id is
-/// raw, as `open` is compared as received. A newly opened Child starts on its Child log, so
-/// `tab` is dropped.
-pub(crate) fn open_href(child: &events::Child, query: &Query) -> Option<String> {
-    let id = child.id.as_deref().filter(|id| is_plain(id))?;
-    let href = format!("/{}", query.without("tab").with("open", Some(id)));
-    Some(escape(&href))
-}
-
-/// The escaped link back to the page with no Child open: `open` and `tab` dropped, everything
-/// else kept.
-pub(crate) fn close_href(query: &Query) -> String {
-    let href = format!("/{}", query.without("tab").with("open", None));
-    escape(&href)
 }
 
 /// The width in `ch` of the widest Slot card's text, for the CSS to size every card from: CSS
@@ -844,112 +806,6 @@ fn capitalised(sentence: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
-}
-
-/// Whether `open` is the identity of `child`, compared as received.
-pub(crate) fn is_open(child: &events::Child, query: &Query) -> bool {
-    query
-        .get("open")
-        .is_some_and(|open| child.id.as_deref() == Some(open))
-}
-
-/// The open Child's logs: a tab for its Child log and one per Pass log, then the selected log.
-/// The tabs and view toggle link to `page` (a path, as received) with the query kept; `close`
-/// adds a link that closes the Child, which only the Ledger's and History's open Child have.
-pub(crate) fn open_logs(
-    found: &events::Child,
-    query: &Query,
-    removal_days: Option<u64>,
-    now: SystemTime,
-    page: &str,
-    close: bool,
-) -> String {
-    let child_log = if found.child_log.is_some() {
-        "Child log"
-    } else {
-        "Child log (none)"
-    };
-    // A tab that is not plain digits, or names no tab of this Child, is the Child log.
-    let selected = query
-        .get("tab")
-        .filter(|tab| tab.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|tab| tab.parse::<usize>().ok())
-        .filter(|&tab| tab <= found.pass_logs.len())
-        .unwrap_or(0);
-    let labels = std::iter::once(child_log.to_string())
-        .chain((1..=found.pass_logs.len()).map(|n| format!("Pass log {n}")));
-    let tabs: String = labels
-        .enumerate()
-        .map(|(n, label)| {
-            let href = format!("{page}{}", query.with("tab", Some(&n.to_string())));
-            let current = if n == selected {
-                " aria-current=\"page\""
-            } else {
-                ""
-            };
-            format!(
-                "<li><a href=\"{}\"{current}>{label}</a></li>\n",
-                escape(&href)
-            )
-        })
-        .collect();
-    let (path, removable_at) = match selected {
-        0 => (found.child_log.as_deref(), found.child_log_at.as_deref()),
-        n => (Some(found.pass_logs[n - 1].as_str()), None),
-    };
-    let raw = query.get("log") == Some("raw");
-    // Offered when any shown line is a JSON object, even if every such line is dropped.
-    let mut toggle = String::new();
-    let body = match path {
-        None => "<p>none</p>".to_string(),
-        Some(path) => match events::log_state(path, removable_at, removal_days, now) {
-            events::LogState::Pruned => "<p><span class=\"pruned\">pruned</span></p>".into(),
-            events::LogState::Missing => "<p><span class=\"missing\">missing</span></p>".into(),
-            events::LogState::Present => tail(path, 64 * 1024, true)
-                .map(|text| {
-                    // The Child log is never read as rows: it is not stream-json.
-                    let rows = readable::read(&text).filter(|_| selected > 0);
-                    if rows.is_some() {
-                        let (label, href) = if raw {
-                            ("readable", query.with("log", None))
-                        } else {
-                            ("as written", query.with("log", Some("raw")))
-                        };
-                        toggle = format!(
-                            "<a href=\"{}\" class=\"view\">{label}</a>\n",
-                            escape(&format!("{page}{href}"))
-                        );
-                    }
-                    match rows.filter(|_| !raw) {
-                        Some(rows) => {
-                            let items = readable::items(&rows);
-                            format!(
-                                "<ol aria-label=\"Readable log\" data-readable=\"{}\" tabindex=\"0\">\n{items}</ol>",
-                                escape(&logs::url(path))
-                            )
-                        }
-                        None => format!(
-                            "<pre data-log=\"{}\" aria-label=\"Raw log\" tabindex=\"0\">{}</pre>",
-                            escape(&logs::url(path)),
-                            escape(&text)
-                        ),
-                    }
-                })
-                .unwrap_or_else(|| "<p><span class=\"unreadable\">unreadable</span></p>".into()),
-        },
-    };
-    let close = if close {
-        format!(
-            "<a href=\"{}\" class=\"close\">Close</a>\n",
-            close_href(query)
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        "<section aria-label=\"Open Child\" data-part=\"{part}\">\n<div class=\"tabs\">\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{toggle}{close}</div>\n{body}</section>\n",
-        part = parts::OPEN_CHILD.name()
-    )
 }
 
 #[cfg(test)]
