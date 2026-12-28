@@ -172,6 +172,20 @@ pub fn kind_named(variant: &str) -> &'static str {
         .unwrap_or_else(|| panic!("no kind for {variant}"))
 }
 
+/// A value a newer build may write that this one has no case for: `Unknown` keeps it as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Open<T> {
+    Known(T),
+    Unknown(serde_json::Value),
+}
+
+impl<T> From<T> for Open<T> {
+    fn from(known: T) -> Self {
+        Open::Known(known)
+    }
+}
+
 /// One thing the program reports. Value words (`kind`, `why`, `exit`, `reason`, `outcome`, ...)
 /// are the words the text log already uses; paths are absolute and lossily converted to text, and
 /// no credential value is ever a field, only names, paths and line numbers.
@@ -197,7 +211,10 @@ pub enum Event {
         /// `research`, `work` or `recover`.
         kind: String,
         child_log: String,
+        // Defaulted, not required: the Dashboard's sentence never reads `pin` or `spindriftVersion`.
+        #[serde(default)]
         pin: String,
+        #[serde(default)]
         spindrift_version: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         configuration_revision: Option<String>,
@@ -231,6 +248,8 @@ pub enum Event {
     /// A Child an earlier Katabatic left a record of had already gone when this one started.
     LeftoverChildGone {
         project: String,
+        // Defaulted, not required: the Dashboard's sentence never reads `slot`.
+        #[serde(default)]
         slot: u32,
         child: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -387,12 +406,12 @@ pub enum Event {
     Held {
         project: String,
         #[serde(flatten)]
-        cause: HeldCause,
+        cause: Open<HeldCause>,
     },
     HoldEnded {
         project: String,
         #[serde(flatten)]
-        cause: HoldEndedCause,
+        cause: Open<HoldEndedCause>,
     },
     /// A Box build ended. Internal until the Published surfaces spec shapes it.
     BoxBuilt {
@@ -511,10 +530,10 @@ pub enum Event {
     /// names the event.
     RequestAccepted {
         request: String,
-        kind: crate::requests::Kind,
+        kind: Open<crate::requests::Kind>,
         /// The Project's name.
         target: String,
-        origin: crate::requests::Origin,
+        origin: Open<crate::requests::Origin>,
     },
     /// A Request was turned away; the other fields are the same as `RequestAccepted`'s. `kind`,
     /// `target` and `origin` are absent only for an unreadable Request: its file gave none of them.
@@ -522,12 +541,12 @@ pub enum Event {
     RequestRefused {
         request: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        kind: Option<crate::requests::Kind>,
+        kind: Option<Open<crate::requests::Kind>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         target: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        origin: Option<crate::requests::Origin>,
-        reason: crate::requests::Refusal,
+        origin: Option<Open<crate::requests::Origin>>,
+        reason: Open<crate::requests::Refusal>,
     },
     /// A Request brought the Project's Backing-off wait to an end now, so its Trial Child starts by
     /// the ordinary rules rather than when the wait would have ended; tells a Trial started by hand
@@ -545,7 +564,7 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         made: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        origin: Option<crate::requests::Origin>,
+        origin: Option<Open<crate::requests::Origin>>,
         ends: String,
     },
     /// The pause file went away before its end. Katabatic only sees the file vanish, so it cannot
@@ -708,7 +727,7 @@ pub enum NotRead {
     /// Its `event` is a kind this build does not know.
     UnknownKind { kind: String, line: String },
     /// Not JSON, not an event object, a schema other than [`SCHEMA`], a bad `at`, or a known
-    /// kind whose fields do not read, including a cause this build does not know.
+    /// kind whose fields do not read.
     Unreadable { line: String },
 }
 
@@ -1085,15 +1104,18 @@ mod tests {
     #[test]
     fn a_refused_request_names_its_reason_beside_the_request() {
         use crate::requests::Refusal;
-        let line = |reason| {
+        let line = |reason: Refusal| {
             serde_json::to_string(&Event::RequestRefused {
                 request: "r1".into(),
-                kind: Some(crate::requests::Kind::CheckNow),
+                kind: Some(crate::requests::Kind::CheckNow.into()),
                 target: Some("demo".into()),
-                origin: Some(crate::requests::Origin::Cli {
-                    user: "alice".into(),
-                }),
-                reason,
+                origin: Some(
+                    crate::requests::Origin::Cli {
+                        user: "alice".into(),
+                    }
+                    .into(),
+                ),
+                reason: reason.into(),
             })
             .unwrap()
         };
@@ -1121,7 +1143,7 @@ mod tests {
             kind: None,
             target: None,
             origin: None,
-            reason: crate::requests::Refusal::Unreadable,
+            reason: crate::requests::Refusal::Unreadable.into(),
         })
         .unwrap();
         assert_eq!(
@@ -1134,11 +1156,12 @@ mod tests {
     fn an_accepted_request_names_its_id_kind_target_and_origin() {
         let event = Event::RequestAccepted {
             request: "01945f2c-0000-7000-8000-00000000000a".into(),
-            kind: crate::requests::Kind::CheckNow,
+            kind: crate::requests::Kind::CheckNow.into(),
             target: "demo".into(),
             origin: crate::requests::Origin::Cli {
                 user: "alice".into(),
-            },
+            }
+            .into(),
         };
         assert_eq!(
             serde_json::to_string(&event).unwrap(),
@@ -1163,9 +1186,12 @@ mod tests {
         let paused = Event::Paused {
             project: "demo".into(),
             made: Some("2026-01-02T03:00:00Z".into()),
-            origin: Some(crate::requests::Origin::Cli {
-                user: "alice".into(),
-            }),
+            origin: Some(
+                crate::requests::Origin::Cli {
+                    user: "alice".into(),
+                }
+                .into(),
+            ),
             ends: "2026-01-02T05:00:00Z".into(),
         };
         assert_eq!(

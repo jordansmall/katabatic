@@ -280,11 +280,11 @@ impl Edge {
                 Action::Publish(event) => matches!(
                     **event,
                     events::Event::Held {
-                        cause: events::HeldCause::ForeignClaim { .. },
+                        cause: events::Open::Known(events::HeldCause::ForeignClaim { .. }),
                         ..
                     } | events::Event::ForeignClaimsChanged { .. }
                         | events::Event::HoldEnded {
-                            cause: events::HoldEndedCause::ForeignClaim { .. },
+                            cause: events::Open::Known(events::HoldEndedCause::ForeignClaim { .. }),
                             ..
                         }
                 ),

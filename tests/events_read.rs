@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use katabatic::events::{
-    BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, NotRead,
+    BlockedIssue, ClaimedIssue, CredentialFile, Event, HeldCause, HoldEndedCause, NotRead, Open,
     Recorded, Writer, kind_named, kinds, read,
 };
 use katabatic::requests::{Kind as RequestKind, Origin, Refusal};
@@ -111,14 +111,24 @@ fn a_bad_time_or_unreadable_fields_are_unreadable_not_unknown() {
 }
 
 #[test]
-fn a_known_kind_with_a_cause_this_build_does_not_know_is_unreadable_not_unknown() {
+fn a_known_kind_with_a_cause_this_build_does_not_know_keeps_the_cause_as_written() {
     let line = written(&Event::Held {
         project: s("alpha"),
-        cause: HeldCause::ModelAccount,
+        cause: HeldCause::ModelAccount.into(),
     })
     .replace("\"model-account\"", "\"something-new\"");
     assert!(line.contains("\"cause\":\"something-new\""), "{line}");
-    assert_eq!(read(&line), Err(NotRead::Unreadable { line }));
+    let Ok(Recorded {
+        event: Event::Held { cause, .. },
+        ..
+    }) = read(&line)
+    else {
+        panic!("the held line did not read: {line}");
+    };
+    let Open::Unknown(kept) = cause else {
+        panic!("the cause was taken for a known one");
+    };
+    assert_eq!(kept["cause"], "something-new");
 }
 
 fn s(text: &str) -> String {
@@ -267,7 +277,8 @@ fn every_kind() -> Vec<Event> {
                     problem: s("malformed"),
                     line: Some(3),
                 }],
-            },
+            }
+            .into(),
         },
         Event::Held {
             project: p(),
@@ -275,39 +286,42 @@ fn every_kind() -> Vec<Event> {
                 issues: claimed(),
                 history: s("not-katabatic"),
                 stamped_at: Some(s("2026-01-02T03:04:05Z")),
-            },
+            }
+            .into(),
         },
         Event::Held {
             project: p(),
-            cause: HeldCause::Box,
+            cause: HeldCause::Box.into(),
         },
         Event::Held {
             project: p(),
             cause: HeldCause::Runtime {
                 reason: s("no nix"),
-            },
+            }
+            .into(),
         },
         Event::Held {
             project: p(),
-            cause: HeldCause::ModelAccount,
+            cause: HeldCause::ModelAccount.into(),
         },
         Event::HoldEnded {
             project: p(),
-            cause: HoldEndedCause::Credentials,
+            cause: HoldEndedCause::Credentials.into(),
         },
         Event::HoldEnded {
             project: p(),
-            cause: HoldEndedCause::ForeignClaim { issues: claimed() },
+            cause: HoldEndedCause::ForeignClaim { issues: claimed() }.into(),
         },
         Event::HoldEnded {
             project: p(),
             cause: HoldEndedCause::Runtime {
                 reason: s("no nix"),
-            },
+            }
+            .into(),
         },
         Event::HoldEnded {
             project: p(),
-            cause: HoldEndedCause::Box { output: s("/o") },
+            cause: HoldEndedCause::Box { output: s("/o") }.into(),
         },
         Event::BoxBuilt {
             project: p(),
@@ -382,16 +396,16 @@ fn every_kind() -> Vec<Event> {
         },
         Event::RequestAccepted {
             request: s("q-1"),
-            kind: RequestKind::CheckNow,
+            kind: RequestKind::CheckNow.into(),
             target: s("alpha"),
-            origin: Origin::Cli { user: s("sam") },
+            origin: Origin::Cli { user: s("sam") }.into(),
         },
         Event::RequestRefused {
             request: s("q-2"),
-            kind: Some(RequestKind::Abort),
+            kind: Some(RequestKind::Abort.into()),
             target: Some(s("c-1")),
-            origin: Some(Origin::Dashboard),
-            reason: Refusal::Stale,
+            origin: Some(Origin::Dashboard.into()),
+            reason: Refusal::Stale.into(),
         },
         Event::TrialBroughtForward {
             project: p(),
@@ -400,7 +414,7 @@ fn every_kind() -> Vec<Event> {
         Event::Paused {
             project: p(),
             made: Some(s("2026-01-02T03:04:05Z")),
-            origin: Some(Origin::Cli { user: s("sam") }),
+            origin: Some(Origin::Cli { user: s("sam") }.into()),
             ends: s("2026-01-03T03:04:05Z"),
         },
         Event::Resumed { project: p() },

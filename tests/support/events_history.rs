@@ -217,7 +217,8 @@ pub fn write_fixture_history(root: &Path) {
                         line: Some(3),
                     },
                 ],
-            },
+            }
+            .into(),
         },
         Event::Held {
             project: s(project),
@@ -225,17 +226,19 @@ pub fn write_fixture_history(root: &Path) {
                 issues: vec![issue("work", "152"), issue("research", "153")],
                 history: s("not-katabatic"),
                 stamped_at: some("2026-01-01T00:00:00Z"),
-            },
+            }
+            .into(),
         },
         Event::HoldEnded {
             project: s(project),
-            cause: HoldEndedCause::Credentials,
+            cause: HoldEndedCause::Credentials.into(),
         },
         Event::HoldEnded {
             project: s(project),
             cause: HoldEndedCause::ForeignClaim {
                 issues: vec![issue("work", "152")],
-            },
+            }
+            .into(),
         },
         Event::ForeignClaimsChanged {
             project: s(project),
@@ -348,36 +351,36 @@ pub fn write_fixture_history(root: &Path) {
         },
         Event::RequestAccepted {
             request: s("01945f2c-0000-7000-8000-00000000000a"),
-            kind: Kind::CheckNow,
+            kind: Kind::CheckNow.into(),
             target: s(project),
-            origin: Origin::Cli { user: s("alice") },
+            origin: Origin::Cli { user: s("alice") }.into(),
         },
         Event::RequestRefused {
             request: s("01945f2c-0000-7000-8000-00000000000b"),
-            kind: Some(Kind::CheckNow),
+            kind: Some(Kind::CheckNow.into()),
             target: Some(s("gone")),
-            origin: Some(Origin::Cli { user: s("alice") }),
-            reason: Refusal::NoSuchProject,
+            origin: Some(Origin::Cli { user: s("alice") }.into()),
+            reason: Refusal::NoSuchProject.into(),
         },
         Event::RequestRefused {
             request: s("01945f2c-0000-7000-8000-00000000000c"),
-            kind: Some(Kind::CheckNow),
+            kind: Some(Kind::CheckNow.into()),
             target: Some(s(project)),
-            origin: Some(Origin::Cli { user: s("alice") }),
-            reason: Refusal::Stale,
+            origin: Some(Origin::Cli { user: s("alice") }.into()),
+            reason: Refusal::Stale.into(),
         },
         Event::RequestRefused {
             request: s("01945f2c-0000-7000-8000-00000000000d"),
             kind: None,
             target: None,
             origin: None,
-            reason: Refusal::Unreadable,
+            reason: Refusal::Unreadable.into(),
         },
         Event::RequestAccepted {
             request: s("01945f2c-0000-7000-8000-00000000000e"),
-            kind: Kind::TryAgain,
+            kind: Kind::TryAgain.into(),
             target: s(project),
-            origin: Origin::Cli { user: s("alice") },
+            origin: Origin::Cli { user: s("alice") }.into(),
         },
         Event::TrialBroughtForward {
             project: s(project),
@@ -385,22 +388,22 @@ pub fn write_fixture_history(root: &Path) {
         },
         Event::RequestRefused {
             request: s("01945f2c-0000-7000-8000-00000000000f"),
-            kind: Some(Kind::TryAgain),
+            kind: Some(Kind::TryAgain.into()),
             target: Some(s(project)),
-            origin: Some(Origin::Cli { user: s("alice") }),
-            reason: Refusal::NotBackingOff,
+            origin: Some(Origin::Cli { user: s("alice") }.into()),
+            reason: Refusal::NotBackingOff.into(),
         },
         Event::RequestRefused {
             request: s("01945f2c-0000-7000-8000-0000000000f0"),
-            kind: Some(Kind::Abort),
+            kind: Some(Kind::Abort.into()),
             target: Some(s("01945f2c-0000-7000-8000-0000000000c1")),
-            origin: Some(Origin::Cli { user: s("alice") }),
-            reason: Refusal::NoSuchChild,
+            origin: Some(Origin::Cli { user: s("alice") }.into()),
+            reason: Refusal::NoSuchChild.into(),
         },
         Event::Paused {
             project: s(project),
             made: some("2026-01-02T03:00:00Z"),
-            origin: Some(Origin::Cli { user: s("alice") }),
+            origin: Some(Origin::Cli { user: s("alice") }.into()),
             ends: s("2026-01-02T05:00:00Z"),
         },
         Event::Resumed {

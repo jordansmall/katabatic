@@ -723,26 +723,26 @@ fn claimed_issues<'a>(
 fn box_held(project: String) -> Action {
     Action::Publish(Box::new(events::Event::Held {
         project,
-        cause: events::HeldCause::Box,
+        cause: events::HeldCause::Box.into(),
     }))
 }
 
 fn accepted(request: Request) -> Action {
     Action::Publish(Box::new(events::Event::RequestAccepted {
         request: request.id,
-        kind: request.kind,
+        kind: request.kind.into(),
         target: request.target,
-        origin: request.origin,
+        origin: request.origin.into(),
     }))
 }
 
 fn refused(request: Request, reason: Refusal) -> Action {
     Action::Publish(Box::new(events::Event::RequestRefused {
         request: request.id,
-        kind: Some(request.kind),
+        kind: Some(request.kind.into()),
         target: Some(request.target),
-        origin: Some(request.origin),
-        reason,
+        origin: Some(request.origin.into()),
+        reason: reason.into(),
     }))
 }
 
@@ -1360,7 +1360,7 @@ impl Core {
         if self.box_held.remove(&project) {
             actions.push(Action::Publish(Box::new(events::Event::HoldEnded {
                 project,
-                cause: events::HoldEndedCause::Box { output },
+                cause: events::HoldEndedCause::Box { output }.into(),
             })));
         }
         actions.extend(self.start_due_builds(at));
@@ -1643,13 +1643,14 @@ impl Core {
                     _ if overlapped => None,
                     None if !claims.is_empty() => Some(events::Event::Held {
                         project: project.clone(),
-                        cause: foreign_claim_cause(&claims, began),
+                        cause: foreign_claim_cause(&claims, began).into(),
                     }),
                     Some(old) if claims.is_empty() => Some(events::Event::HoldEnded {
                         project: project.clone(),
                         cause: events::HoldEndedCause::ForeignClaim {
                             issues: claimed_issues(old),
-                        },
+                        }
+                        .into(),
                     }),
                     Some(old) if *old != claims => Some(events::Event::ForeignClaimsChanged {
                         project: project.clone(),
@@ -2072,7 +2073,8 @@ impl Core {
                                 project,
                                 cause: events::HeldCause::Runtime {
                                     reason: launcher_text(&reason),
-                                },
+                                }
+                                .into(),
                             }))
                         })
                         .into_iter()
@@ -2089,7 +2091,8 @@ impl Core {
                         project: project.clone(),
                         cause: events::HoldEndedCause::Runtime {
                             reason: launcher_text(&reason),
-                        },
+                        }
+                        .into(),
                     })));
                 }
                 let released = ended && !self.is_held(&project);

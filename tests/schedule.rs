@@ -2923,7 +2923,8 @@ fn foreign_held(
             issues: claimed(issues),
             history: history.into(),
             stamped_at: stamped_at.map(Into::into),
-        },
+        }
+        .into(),
     }
 }
 
@@ -2939,14 +2940,15 @@ fn foreign_ended(project: &str, issues: &[(&str, &str)]) -> events::Event {
         project: project.into(),
         cause: events::HoldEndedCause::ForeignClaim {
             issues: claimed(issues),
-        },
+        }
+        .into(),
     }
 }
 
 fn box_held(project: &str) -> Action {
     Action::Publish(Box::new(events::Event::Held {
         project: project.into(),
-        cause: events::HeldCause::Box,
+        cause: events::HeldCause::Box.into(),
     }))
 }
 
@@ -2955,7 +2957,8 @@ fn box_hold_ended(project: &str) -> Action {
         project: project.into(),
         cause: events::HoldEndedCause::Box {
             output: format!("{project}-build.log"),
-        },
+        }
+        .into(),
     }))
 }
 
@@ -2968,7 +2971,7 @@ fn is_box_held(action: &Action) -> bool {
         matches!(
             e,
             events::Event::Held {
-                cause: events::HeldCause::Box,
+                cause: events::Open::Known(events::HeldCause::Box),
                 ..
             }
         )
@@ -2980,7 +2983,7 @@ fn is_box_hold_ended(action: &Action) -> bool {
         matches!(
             e,
             events::Event::HoldEnded {
-                cause: events::HoldEndedCause::Box { .. },
+                cause: events::Open::Known(events::HoldEndedCause::Box { .. }),
                 ..
             }
         )
@@ -2996,7 +2999,7 @@ fn is_runtime_held(action: &Action) -> bool {
         matches!(
             e,
             events::Event::Held {
-                cause: events::HeldCause::Runtime { .. },
+                cause: events::Open::Known(events::HeldCause::Runtime { .. }),
                 ..
             }
         )
@@ -3008,7 +3011,7 @@ fn is_runtime_hold_ended(action: &Action) -> bool {
         matches!(
             e,
             events::Event::HoldEnded {
-                cause: events::HoldEndedCause::Runtime { .. },
+                cause: events::Open::Known(events::HoldEndedCause::Runtime { .. }),
                 ..
             }
         )
@@ -11562,7 +11565,8 @@ fn runtime_held(project: &str, reason: &str) -> Action {
         project: project.to_string(),
         cause: events::HeldCause::Runtime {
             reason: reason.to_string(),
-        },
+        }
+        .into(),
     }))
 }
 
@@ -11571,7 +11575,8 @@ fn runtime_hold_ended(project: &str, reason: &str) -> Action {
         project: project.to_string(),
         cause: events::HoldEndedCause::Runtime {
             reason: reason.to_string(),
-        },
+        }
+        .into(),
     }))
 }
 
@@ -11804,19 +11809,19 @@ fn request_made(kind: requests::Kind, target: &str) -> Request {
 fn request_accepted(request: Request) -> Action {
     Action::Publish(Box::new(events::Event::RequestAccepted {
         request: request.id,
-        kind: request.kind,
+        kind: request.kind.into(),
         target: request.target,
-        origin: request.origin,
+        origin: request.origin.into(),
     }))
 }
 
 fn request_refused(request: Request, reason: Refusal) -> Action {
     Action::Publish(Box::new(events::Event::RequestRefused {
         request: request.id,
-        kind: Some(request.kind),
+        kind: Some(request.kind.into()),
         target: Some(request.target),
-        origin: Some(request.origin),
-        reason,
+        origin: Some(request.origin.into()),
+        reason: reason.into(),
     }))
 }
 
@@ -11828,7 +11833,7 @@ fn trial_brought_forward(project: &str, request: &str) -> Action {
 }
 
 fn is_refusal(action: &Action, expected: Refusal) -> bool {
-    matches!(action, Action::Publish(e) if matches!(&**e, events::Event::RequestRefused { reason, .. } if *reason == expected))
+    matches!(action, Action::Publish(e) if matches!(&**e, events::Event::RequestRefused { reason, .. } if *reason == expected.into()))
 }
 
 fn is_trial_brought_forward(action: &Action) -> bool {

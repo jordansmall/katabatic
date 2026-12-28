@@ -7,7 +7,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::events::{ClaimedIssue, Event, HeldCause, HoldEndedCause, parse_rfc3339};
+use katabatic::events::{ClaimedIssue, Event, HeldCause, HoldEndedCause, Open, parse_rfc3339};
 use katabatic::requests::{Kind, Origin, Refusal};
 use serde_json::Value;
 
@@ -400,14 +400,44 @@ pub(crate) fn refusal_in_words(reason: &Reason) -> String {
     }
 }
 
-/// Who made a Request or a pause, as the tail of a sentence.
-fn made_by(origin: &Origin) -> String {
+/// A member of a value a newer build wrote, as text as written; `None` when it has none. A newer
+/// build's value is read only this way, so how it reads is in one place.
+fn written(value: &Value, key: &str) -> Option<String> {
+    value.get(key).filter(|value| !value.is_null()).map(plain)
+}
+
+/// The name of a Hold's cause a newer build wrote, which is the whole line's `cause` member.
+fn unknown_cause(value: &Value) -> String {
+    value
+        .get("cause")
+        .and_then(Value::as_str)
+        .map_or_else(|| "unknown cause".to_string(), escape)
+}
+
+const UNKNOWN_ORIGIN: &str = ", made by an unknown origin";
+
+/// Who made a Request or a pause, as the tail of a sentence. `unnamed` is the tail for an origin a
+/// newer build wrote that names no one.
+fn made_by(origin: &Open<Origin>, unnamed: &str) -> String {
     match origin {
-        Origin::Cli { user } if !user.is_empty() => {
+        Open::Known(Origin::Cli { user }) if !user.is_empty() => {
             format!(", made by {} at the command line", escape(user))
         }
-        Origin::Cli { .. } => ", made by the command line".to_string(),
-        Origin::Dashboard => ", made on the Dashboard".to_string(),
+        Open::Known(Origin::Cli { .. }) => ", made by the command line".to_string(),
+        Open::Known(Origin::Dashboard) => ", made on the Dashboard".to_string(),
+        Open::Unknown(value) => {
+            let via = written(value, "via").unwrap_or_default();
+            let user = written(value, "user").unwrap_or_default();
+            match via.as_str() {
+                "cli" if !user.is_empty() => {
+                    format!(", made by {} at the command line", escape(&user))
+                }
+                "cli" => ", made by the command line".to_string(),
+                "dashboard" => ", made on the Dashboard".to_string(),
+                "" => unnamed.to_string(),
+                via => format!(", made by {}", escape(via)),
+            }
+        }
     }
 }
 
@@ -468,12 +498,21 @@ fn event_child_href(event: &Event) -> Option<String> {
 
 /// Names the first Request of a pair as a sentence's subject; an unreadable Request's file gave
 /// no kind or target, so it is named by its id.
-fn request_words(kind: Option<Kind>, target: Option<&str>, request: &str) -> String {
+fn request_words(kind: Option<&Open<Kind>>, target: Option<&str>, request: &str) -> String {
     let target_or_unknown = target.map_or_else(|| "unknown".to_string(), escape);
     match (kind, target) {
-        (Some(Kind::CheckNow), _) => format!("Request to check {target_or_unknown} now"),
-        (Some(Kind::TryAgain), _) => format!("Request to try {target_or_unknown} again"),
-        (Some(Kind::Abort), _) => format!("Request to abort Child {target_or_unknown}"),
+        (Some(Open::Known(Kind::CheckNow)), _) => {
+            format!("Request to check {target_or_unknown} now")
+        }
+        (Some(Open::Known(Kind::TryAgain)), _) => {
+            format!("Request to try {target_or_unknown} again")
+        }
+        (Some(Open::Known(Kind::Abort)), _) => {
+            format!("Request to abort Child {target_or_unknown}")
+        }
+        (Some(Open::Unknown(other)), _) => {
+            format!("Request {} for {target_or_unknown}", escape(&plain(other)))
+        }
         (None, Some(target)) => format!("Request for {}", escape(target)),
         (None, None) => format!("Request {}", escape(request)),
     }
@@ -632,6 +671,12 @@ fn known_sentence(event: &Event, child_href: Option<&str>) -> String {
         }
         Event::TurnExpired { child, .. } => format!("{}'s turn expired", named(*child)),
         Event::Held { cause: held, .. } => {
+            let held = match held {
+                Open::Known(held) => held,
+                Open::Unknown(value) => {
+                    return format!("Project Held: {}", unknown_cause(value));
+                }
+            };
             let (name, detail) = match held {
                 HeldCause::Credentials { need, .. } => {
                     let alternatives = need
@@ -657,6 +702,12 @@ fn known_sentence(event: &Event, child_href: Option<&str>) -> String {
             format!("Project Held: {}", cause(name, detail))
         }
         Event::HoldEnded { cause: ended, .. } => {
+            let ended = match ended {
+                Open::Known(ended) => ended,
+                Open::Unknown(value) => {
+                    return format!("Project hold ended: {}", unknown_cause(value));
+                }
+            };
             let (name, detail) = match ended {
                 HoldEndedCause::Credentials => ("credentials", String::new()),
                 HoldEndedCause::ForeignClaim { issues } => {
@@ -706,7 +757,10 @@ fn known_sentence(event: &Event, child_href: Option<&str>) -> String {
         Event::Paused { origin, ends, .. } => format!(
             "Project paused until {}{}",
             escape(ends),
-            origin.as_ref().map(made_by).unwrap_or_default()
+            origin
+                .as_ref()
+                .map(|origin| made_by(origin, ""))
+                .unwrap_or_default()
         ),
         Event::Resumed { .. } => "Project resumed before its pause ended".to_string(),
         Event::PauseExpired { ends, .. } => format!("Project's pause ended at {}", escape(ends)),
@@ -759,8 +813,8 @@ fn known_sentence(event: &Event, child_href: Option<&str>) -> String {
             ..
         } => format!(
             "{} accepted{}",
-            request_words(Some(*kind), Some(target), ""),
-            made_by(origin)
+            request_words(Some(kind), Some(target), ""),
+            made_by(origin, UNKNOWN_ORIGIN)
         ),
         Event::RequestRefused {
             request,
@@ -770,10 +824,16 @@ fn known_sentence(event: &Event, child_href: Option<&str>) -> String {
             reason,
         } => format!(
             "{} refused{}: {}",
-            request_words(*kind, target.as_deref(), request),
+            request_words(kind.as_ref(), target.as_deref(), request),
             // Only an unreadable Request has no origin to name.
-            origin.as_ref().map(made_by).unwrap_or_default(),
-            refusal_in_words(&Reason::Known(*reason))
+            origin
+                .as_ref()
+                .map(|origin| made_by(origin, UNKNOWN_ORIGIN))
+                .unwrap_or_default(),
+            escape(&refusal_in_words(&match reason {
+                Open::Known(reason) => Reason::Known(*reason),
+                Open::Unknown(value) => Reason::Unknown(Some(plain(value))),
+            }))
         ),
         Event::Stopping => "Katabatic is stopping".to_string(),
         Event::BeganWaitingToReplaceItself { applied, .. } => format!(
@@ -1300,6 +1360,7 @@ mod tests {
             ("unreadable", "Request file could not be read"),
             ("not-backing-off", "Project is not Backing off"),
             ("no-such-child", "no running Child"),
+            ("from-later", "from-later"),
         ] {
             let refused = typed(&format!(
                 r#"{{"event":"request-refused","request":"r1","kind":"check-now","target":"demo","origin":{{"via":"cli","user":"alice"}},"reason":"{reason}"}}"#
@@ -1314,6 +1375,76 @@ mod tests {
         assert_eq!(
             said(r#"{"event":"request-refused","request":"r1","reason":"unreadable"}"#),
             "Request r1 refused: Request file could not be read"
+        );
+    }
+
+    #[test]
+    fn a_hold_and_its_end_with_a_cause_from_a_newer_build_read_as_that_cause() {
+        assert_eq!(
+            said(r#"{"event":"held","project":"demo","cause":"later","detail":1}"#),
+            "Project Held: later"
+        );
+        assert_eq!(
+            said(r#"{"event":"hold-ended","project":"demo","cause":"later"}"#),
+            "Project hold ended: later"
+        );
+        assert_eq!(
+            said(r#"{"event":"held","project":"demo","cause":"<i>"}"#),
+            "Project Held: &lt;i&gt;"
+        );
+    }
+
+    #[test]
+    fn an_origin_from_a_newer_build_reads_as_who_it_names() {
+        assert_eq!(
+            said(
+                r#"{"event":"paused","project":"demo","made":"2026-01-02T03:00:00Z","origin":{"via":"pigeon"},"ends":"2026-01-02T05:00:00Z"}"#
+            ),
+            "Project paused until 2026-01-02T05:00:00Z, made by pigeon"
+        );
+        assert_eq!(
+            said(
+                r#"{"event":"request-accepted","request":"r1","kind":"check-now","target":"demo","origin":{"via":"pigeon"}}"#
+            ),
+            "Request to check demo now accepted, made by pigeon"
+        );
+        assert_eq!(
+            said(
+                r#"{"event":"request-accepted","request":"r1","kind":"check-now","target":"demo","origin":{"via":"smoke","user":"alice"}}"#
+            ),
+            "Request to check demo now accepted, made by smoke"
+        );
+    }
+
+    #[test]
+    fn an_origin_from_a_newer_build_that_names_no_one_reads_as_unknown_on_a_request_only() {
+        assert_eq!(
+            said(
+                r#"{"event":"request-accepted","request":"r1","kind":"check-now","target":"demo","origin":{"by":"x"}}"#
+            ),
+            "Request to check demo now accepted, made by an unknown origin"
+        );
+        assert_eq!(
+            said(
+                r#"{"event":"paused","project":"demo","made":"2026-01-02T03:00:00Z","origin":{"by":"x"},"ends":"2026-01-02T05:00:00Z"}"#
+            ),
+            "Project paused until 2026-01-02T05:00:00Z"
+        );
+    }
+
+    #[test]
+    fn a_request_kind_from_a_newer_build_reads_as_its_word() {
+        assert_eq!(
+            said(
+                r#"{"event":"request-accepted","request":"r1","kind":"a-kind-from-later","target":"demo","origin":{"via":"dashboard"}}"#
+            ),
+            "Request a-kind-from-later for demo accepted, made on the Dashboard"
+        );
+        assert_eq!(
+            said(
+                r#"{"event":"request-refused","request":"r1","kind":"<i>","origin":{"via":"dashboard"},"reason":"stale"}"#
+            ),
+            "Request &lt;i&gt; for unknown refused, made on the Dashboard: Request is too old"
         );
     }
 
@@ -1461,6 +1592,16 @@ mod tests {
         r#"{"event":"events-lost","count":1,"from":"@","to":"@"}"#,
     ];
 
+    /// Lines in the words a newer build writes where this one has a closed list, with `@` standing
+    /// for a string that a sentence must escape.
+    const FROM_LATER: &[&str] = &[
+        r#"{"event":"held","project":"@","cause":"@"}"#,
+        r#"{"event":"hold-ended","project":"@","cause":"@"}"#,
+        r#"{"event":"paused","project":"@","made":"@","origin":{"via":"@","user":"@"},"ends":"@"}"#,
+        r#"{"event":"request-accepted","request":"@","kind":"@","target":"@","origin":{"via":"@","user":"@"}}"#,
+        r#"{"event":"request-refused","request":"@","kind":"@","target":"@","origin":{"via":"@"},"reason":"@"}"#,
+    ];
+
     #[test]
     fn every_event_written_above_reads_as_its_own_kind_and_every_kind_is_covered() {
         let mut covered = BTreeSet::new();
@@ -1479,7 +1620,7 @@ mod tests {
     #[test]
     fn values_in_sentences_are_escaped() {
         let hostile = r#"<i>\"&'"#;
-        for json in EVERY_KIND {
+        for json in EVERY_KIND.iter().chain(FROM_LATER) {
             let event = typed(&json.replace('@', hostile));
             let shown = known_sentence(&event, Some("/child/<i>"));
             assert!(!shown.contains("<i>"), "{json}: {shown}");
@@ -1508,6 +1649,33 @@ mod tests {
     }
 
     #[test]
+    fn values_in_an_unknown_kinds_sentence_are_escaped() {
+        let hostile = r#"<i>\"&'"#;
+        let json = serde_json::json!({
+            "schema": 1,
+            "event": hostile,
+            "child": hostile,
+            "issue": hostile,
+            "childId": hostile,
+            "why": hostile,
+        })
+        .to_string();
+        let linked = sentence(
+            &Reading::Unknown {
+                fields: fields(&json),
+                line: json.clone(),
+            },
+            &fields("{}"),
+            true,
+        );
+        assert!(!linked.contains("<i>"), "{linked}");
+        let shown = unknown_sentence(&fields(&json), Some("/child/<i>"));
+        assert!(!shown.contains("<i>"), "{shown}");
+        let unlinked = shown.replace("href=\"/child/&lt;i&gt;\"", "");
+        assert!(!unlinked.contains('"'), "{shown}");
+    }
+
+    #[test]
     fn a_sentence_names_the_child_by_number_and_the_issue() {
         let event = |kind: &str| {
             typed(&match kind {
@@ -1520,6 +1688,7 @@ mod tests {
                 "child-ended" => r#"{"event":"child-ended","project":"p","slot":2,"child":4,"issue":"212","exit":"exited","outcome":"complete","childLog":"l","passLogs":[],"stoppedOnRequest":false}"#.to_string(),
                 "report-line-undecodable" => r#"{"event":"report-line-undecodable","project":"p","slot":2,"child":4,"line":"x"}"#.to_string(),
                 "turn-expired" => r#"{"event":"turn-expired","project":"p","slot":2,"child":4}"#.to_string(),
+                "recover-outcome" => r#"{"event":"recover-outcome","project":"p","issue":"212","outcome":"released"}"#.to_string(),
                 "pr-merged" => r#"{"event":"pr-merged","project":"p","slot":2,"child":4,"issue":"212","late":false}"#.to_string(),
                 leftover => format!(r#"{{"event":"{leftover}","project":"p","slot":2,"child":4,"issue":"212"}}"#),
             })
@@ -1560,7 +1729,9 @@ mod tests {
             "box-started",
             "waiting-out-a-limit",
             "waiting-out-a-limit-ended",
+            "recover-outcome",
             "child-ended",
+            "late-merge-recorded",
             "pr-merged",
         ] {
             assert!(

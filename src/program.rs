@@ -1108,7 +1108,7 @@ impl Edge {
                 if self.held.remove(&project).is_some() {
                     self.emit(&events::Event::HoldEnded {
                         project: project.clone(),
-                        cause: events::HoldEndedCause::Credentials,
+                        cause: events::HoldEndedCause::Credentials.into(),
                     });
                     events.push(Event::HoldEnded {
                         project: project.clone(),
@@ -1629,7 +1629,7 @@ impl Edge {
                     self.emit(&events::Event::Paused {
                         project: project.clone(),
                         made,
-                        origin,
+                        origin: origin.map(Into::into),
                         ends: rfc3339(found.ends()).unwrap_or_default(),
                     });
                     let ends = self.core_time(found.ends());
@@ -1714,7 +1714,7 @@ impl Edge {
                 kind: None,
                 target: None,
                 origin: None,
-                reason: requests::Refusal::Unreadable,
+                reason: requests::Refusal::Unreadable.into(),
             });
         }
         for request in taken.requests {
@@ -1725,10 +1725,10 @@ impl Edge {
             if age > self.requests_max_age {
                 self.emit(&events::Event::RequestRefused {
                     request: request.id,
-                    kind: Some(request.kind),
+                    kind: Some(request.kind.into()),
                     target: Some(request.target),
-                    origin: Some(request.origin),
-                    reason: requests::Refusal::Stale,
+                    origin: Some(request.origin.into()),
+                    reason: requests::Refusal::Stale.into(),
                 });
                 continue;
             }
@@ -2407,7 +2407,7 @@ impl Edge {
         self.held.insert(project.clone(), cause.clone());
         self.emit(&events::Event::Held {
             project: project.clone(),
-            cause,
+            cause: cause.into(),
         });
         Some(Event::Held {
             project,
@@ -4091,7 +4091,8 @@ mod tests {
                     ),
                     (PathBuf::from("/s/other"), FileProblem::Absent),
                 ],
-            ),
+            )
+            .into(),
         };
         assert_eq!(
             json_of(&event),
