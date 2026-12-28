@@ -798,7 +798,7 @@ async function follow() {
   }
 }
 
-// Mirror compact_duration and ago in pages.rs; keep the formats identical.
+// Mirror compact_duration and ago in wording.rs; keep the formats identical.
 function compact(s) {
   if (s < 60) return s + 's';
   const m = Math.floor(s / 60);

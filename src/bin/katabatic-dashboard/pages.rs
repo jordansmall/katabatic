@@ -9,10 +9,11 @@ use crate::http::{Actions, Response};
 use crate::ledger;
 use crate::logs;
 use crate::parts;
-use crate::query::{self, Look, Offset, Query, Side, Theme};
+use crate::query::{Look, Offset, Query, Side, Theme};
 use crate::read_model::{self, Explanation, ReadModel, Unavailable};
 use crate::settings;
 use crate::usage;
+use crate::wording::{ago, time_text, utc_note};
 use katabatic::status_reader::{self, HoldCause, Project, Reading, Status};
 
 /// `query` is the raw text after `?`.
@@ -324,40 +325,6 @@ fn age_line(status: &Status, now: SystemTime) -> String {
     // A status written in the future (a clock set back) is as fresh as one can be.
     let age = now.duration_since(written).unwrap_or(Duration::ZERO);
     format!("Status written {}", ago(age))
-}
-
-// ledger.js's `ago` mirrors this and must change with it.
-pub(crate) fn ago(age: Duration) -> String {
-    let secs = age.as_secs();
-    let (count, unit) = match secs {
-        0..10 => return "just now".into(),
-        10..60 => (secs, "second"),
-        60..3_600 => (secs / 60, "minute"),
-        3_600..86_400 => (secs / 3_600, "hour"),
-        _ => (secs / 86_400, "day"),
-    };
-    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
-}
-
-/// Elapsed time in the Ledger's compact form: seconds show only under ten
-/// minutes, and whole days take over from hours at 48.
-// ledger.js's `compact` mirrors this and must change with it.
-pub(crate) fn compact_duration(seconds: u64) -> String {
-    if seconds < 60 {
-        return format!("{seconds}s");
-    }
-    let minutes = seconds / 60;
-    if minutes < 60 {
-        return match seconds % 60 {
-            rest if minutes < 10 && rest > 0 => format!("{minutes}m {rest}s"),
-            _ => format!("{minutes}m"),
-        };
-    }
-    let hours = minutes / 60;
-    if hours < 48 {
-        return format!("{hours}h {}m", minutes % 60);
-    }
-    format!("{}d {}h", hours / 24, hours % 24)
 }
 
 /// `path` and `query` are the request's, so the 405 page carries the same header.
@@ -1159,14 +1126,6 @@ fn live_control(path: &str, query: &Query) -> String {
     }
 }
 
-/// The header's note that clock times are UTC; absent when the query carries a usable `tz`.
-fn utc_note(offset: Option<Offset>) -> &'static str {
-    match offset {
-        Some(_) => "",
-        None => "<p>Times are in UTC.</p>\n",
-    }
-}
-
 /// A disclosure listing every look as a plain link; the current one is marked.
 fn look_menu(path: &str, query: &Query, current: Look) -> String {
     let entries: String = Look::ALL
@@ -1352,41 +1311,6 @@ fn render_projects(
     }
     out.push_str("</div>");
     out
-}
-
-/// A card time as `<time>`: the clock time at the offset, naming the day once it is more than a
-/// day away, past or ahead, with the full local time on hover. Echoed from the status file, so a value that is
-/// not a timestamp is escaped rather than trusted.
-pub(crate) fn time_text(at: &str, offset: Option<Offset>, now: SystemTime) -> String {
-    let Some(time) = parse_rfc3339(at) else {
-        return escape(at);
-    };
-    let local = query::local(at, offset);
-    let zone = if offset.is_none() { " UTC" } else { "" };
-    let recent = match now.duration_since(time) {
-        Ok(age) => age.as_secs() <= history::DAY,
-        Err(_) => time
-            .duration_since(now)
-            .map_or(true, |ahead| ahead.as_secs() <= history::DAY),
-    };
-    let shown = if recent {
-        local[11..16].to_string()
-    } else {
-        // `at` parsed, so `local` is the fixed-width form and these slices are in range.
-        let month = local[5..7].parse::<usize>().unwrap_or(1);
-        format!(
-            "{} {} {} {}",
-            &history::WEEKDAYS[((history::day_number(time, offset) + 4) % 7) as usize][..3],
-            local[8..10].trim_start_matches('0'),
-            &history::MONTHS[month.saturating_sub(1) % 12][..3],
-            &local[11..16]
-        )
-    };
-    format!(
-        "<time datetime=\"{at}\" title=\"{} {}{zone}\">{shown}</time>",
-        &local[..10],
-        &local[11..19]
-    )
 }
 
 fn project_card(
@@ -1944,28 +1868,6 @@ mod tests {
                 .any(|f| f.starts_with(&format!("{name}: --project-text-3 on --soft is"))),
             "{failures:?}"
         );
-    }
-
-    #[test]
-    fn compact_duration_matches_the_issue_examples() {
-        assert_eq!(compact_duration(1200), "20m");
-        assert_eq!(compact_duration(6720), "1h 52m");
-        assert_eq!(compact_duration(45), "45s");
-    }
-
-    #[test]
-    fn compact_duration_edges() {
-        assert_eq!(compact_duration(0), "0s");
-        assert_eq!(compact_duration(59), "59s");
-        assert_eq!(compact_duration(60), "1m");
-        assert_eq!(compact_duration(330), "5m 30s");
-        assert_eq!(compact_duration(300), "5m");
-        assert_eq!(compact_duration(1230), "20m");
-        assert_eq!(compact_duration(3599), "59m");
-        assert_eq!(compact_duration(3600), "1h 0m");
-        assert_eq!(compact_duration(47 * 3600 + 59 * 60 + 59), "47h 59m");
-        assert_eq!(compact_duration(48 * 3600), "2d 0h");
-        assert_eq!(compact_duration(50 * 3600), "2d 2h");
     }
 
     #[test]
