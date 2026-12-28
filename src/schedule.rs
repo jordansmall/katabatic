@@ -591,6 +591,21 @@ pub enum Action {
     },
 }
 
+/// What the core has published about a Project's probes and sweeps. Kept apart from
+/// `ProjectState` so a reload that disables the Project, or a result for a Project the
+/// core does not schedule, neither forgets nor repeats a report.
+#[derive(Default)]
+struct Reports {
+    /// A failing period is open: a probe failure was published and no answer has come
+    /// since. Unlike `ProjectState::failing`, a stale failure opens it too, and a refusal
+    /// leaves it alone.
+    probe_failure_open: bool,
+    /// The latest probe was refused for the rate limit; a repeat is not published again.
+    refused: bool,
+    /// A sweep failure was published and no sweep has succeeded since.
+    sweep_failed: bool,
+}
+
 #[derive(Default)]
 struct ProjectState {
     has_pull_requests: bool,
@@ -776,6 +791,53 @@ fn accepted(request: Request) -> Action {
     }))
 }
 
+pub(crate) fn probe_failure_event(project: &str, failure: &ProbeFailure) -> events::Event {
+    let project = project.to_string();
+    match failure {
+        ProbeFailure::Failed { cause, output } => {
+            let (cause, code, signal, class, message, time_limit_seconds) = match cause {
+                ProbeCause::Exited {
+                    code,
+                    signal,
+                    class,
+                    message,
+                } => (
+                    "exited",
+                    *code,
+                    *signal,
+                    class.as_deref().map(launcher_text),
+                    message.as_deref().map(launcher_text),
+                    None,
+                ),
+                ProbeCause::TimedOut { time_limit } => (
+                    "timed-out",
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(time_limit.as_secs()),
+                ),
+                ProbeCause::Undecodable => ("undecodable", None, None, None, None, None),
+            };
+            events::Event::ProbeFailed {
+                project,
+                cause: cause.into(),
+                code,
+                signal,
+                class,
+                message,
+                time_limit_seconds,
+                output: output.clone(),
+            }
+        }
+        ProbeFailure::RateLimited { said, output, .. } => events::Event::ProbeRateLimited {
+            project,
+            reset: said.clone(),
+            output: output.clone(),
+        },
+    }
+}
+
 fn refused(request: Request, reason: Refusal) -> Action {
     Action::Publish(Box::new(events::Event::RequestRefused {
         request: request.id,
@@ -918,6 +980,9 @@ pub struct Core {
     /// Neither this nor `fresh` is pruned when a Project is disabled or removed: a Project re-added
     /// later still has its first clean reading after `Created` counted as such.
     stamps: BTreeMap<String, Option<u64>>,
+    /// Per Project, what was published about its probes and sweeps. Not pruned when a Project
+    /// is disabled, so the reports survive a reload and cover Projects the core does not schedule.
+    reports: BTreeMap<String, Reports>,
     /// Projects whose state directory was just created and have had no clean reading since.
     fresh: BTreeSet<String>,
     next_child: u64,
@@ -1001,6 +1066,7 @@ impl Core {
             foreign_history: BTreeMap::new(),
             matched: BTreeSet::new(),
             stamps: BTreeMap::new(),
+            reports: BTreeMap::new(),
             fresh: BTreeSet::new(),
             next_child: 0,
             starting: None,
@@ -1739,11 +1805,26 @@ impl Core {
                     ProbeFailure::Failed { .. } => (None, false),
                     ProbeFailure::RateLimited { reset, .. } => (*reset, true),
                 };
+                // Decided before the Project is looked up and before the stale check: a late
+                // failure, or one for a Project the core does not schedule, is still told once.
+                let reports = self.reports.entry(project.clone()).or_default();
+                let told = if rate_limited {
+                    !std::mem::replace(&mut reports.refused, true)
+                } else {
+                    reports.refused = false;
+                    !std::mem::replace(&mut reports.probe_failure_open, true)
+                };
+                let mut actions = Vec::new();
+                if told {
+                    actions.push(Action::Publish(Box::new(probe_failure_event(
+                        &project, &failure,
+                    ))));
+                }
                 let Some(state) = self.projects.get_mut(&project) else {
-                    return Vec::new();
+                    return actions;
                 };
                 if seen < state.read_at {
-                    return Vec::new();
+                    return actions;
                 }
                 state.interval = if state.failing {
                     state
@@ -1774,12 +1855,23 @@ impl Core {
                 };
                 let next = due_after(&mut *self.source, at, wait);
                 state.next_probe = Some(next);
-                vec![Action::SetTimer {
+                actions.push(Action::SetTimer {
                     timer: Timer::Probe(project),
                     at: next,
-                }]
+                });
+                actions
             }
-            Event::ProbeAnswered { .. } => Vec::new(),
+            Event::ProbeAnswered { project } => {
+                let reports = self.reports.entry(project.clone()).or_default();
+                reports.refused = false;
+                if std::mem::take(&mut reports.probe_failure_open) {
+                    vec![Action::Publish(Box::new(events::Event::ProbeRecovered {
+                        project,
+                    }))]
+                } else {
+                    Vec::new()
+                }
+            }
             // The core already counted the Child when it emitted StartChild;
             // the edge's start time changes no count.
             Event::ChildStarted { .. } => Vec::new(),
@@ -2085,14 +2177,42 @@ impl Core {
                     state.sweeping = false;
                     state.sweep_failing = false;
                 }
-                Vec::new()
+                if std::mem::take(
+                    &mut self
+                        .reports
+                        .entry(project.clone())
+                        .or_default()
+                        .sweep_failed,
+                ) {
+                    vec![Action::Publish(Box::new(events::Event::SweepRecovered {
+                        project,
+                    }))]
+                } else {
+                    Vec::new()
+                }
             }
-            Event::SweepFailed { project, .. } => {
+            Event::SweepFailed {
+                project, output, ..
+            } => {
                 if let Some(state) = self.projects.get_mut(&project) {
                     state.sweeping = false;
                     state.sweep_failing = true;
                 }
-                Vec::new()
+                if std::mem::replace(
+                    &mut self
+                        .reports
+                        .entry(project.clone())
+                        .or_default()
+                        .sweep_failed,
+                    true,
+                ) {
+                    Vec::new()
+                } else {
+                    vec![Action::Publish(Box::new(events::Event::SweepFailed {
+                        project,
+                        output,
+                    }))]
+                }
             }
             Event::RuntimeChecked {
                 project,
@@ -2223,8 +2343,10 @@ impl Core {
     /// A probe failure was published for the Project and no answer has come since. It
     /// answers for a Project the core no longer schedules too, since the status file
     /// shows a disabled Project's.
-    pub fn probe_failed(&self, _project: &str) -> bool {
-        false
+    pub fn probe_failed(&self, project: &str) -> bool {
+        self.reports
+            .get(project)
+            .is_some_and(|r| r.probe_failure_open)
     }
 
     pub fn status(&self, project: &str) -> Option<ProjectStatus> {
