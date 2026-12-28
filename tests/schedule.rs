@@ -1011,6 +1011,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
             next_box_build: None,
             last_runtime_check: Some(secs(0)),
             runtime_hold: None,
+            credentials_hold: None,
             waiting: vec![],
             weight: None,
             cap: None,
@@ -4910,6 +4911,7 @@ fn failed_because(project: &str, at: Duration, cause: ProbeCause, output: Option
 fn answered(core: &mut Core, project: &str, at: Duration) -> Vec<Action> {
     let mut actions = core.handle(Event::ProbeAnswered {
         project: project.to_string(),
+        at,
     });
     actions.extend(core.handle(reading(project, at, 0)));
     actions

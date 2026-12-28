@@ -313,6 +313,8 @@ pub struct ProjectStatus {
     /// The reason of the failing check while the Project is Held for its Runtime; opaque to the
     /// core.
     pub runtime_hold: Option<String>,
+    /// The full cause while the Project is Held for credentials; `None` otherwise.
+    pub credentials_hold: Option<events::HeldCause>,
     /// The Project's running Children waiting out a limit, in start order.
     pub waiting: Vec<WaitingChild>,
     /// The Weight the rules divide by, never below 1; `None` while the Project is disabled.
@@ -382,6 +384,15 @@ pub enum Event {
     /// A probe gave counts. It comes just ahead of the `Reading` carrying them.
     ProbeAnswered {
         project: String,
+        at: Duration,
+    },
+    /// The edge could not read a Project's credentials, by a probe or by a Child about to start,
+    /// so nothing was asked.
+    CredentialsMissing {
+        project: String,
+        need: Vec<Vec<String>>,
+        files: Vec<events::CredentialFile>,
+        at: Duration,
     },
     ChildStarted {
         child: ChildId,
@@ -1861,7 +1872,8 @@ impl Core {
                 });
                 actions
             }
-            Event::ProbeAnswered { project } => {
+            Event::CredentialsMissing { .. } => Vec::new(),
+            Event::ProbeAnswered { project, .. } => {
                 let reports = self.reports.entry(project.clone()).or_default();
                 reports.refused = false;
                 if std::mem::take(&mut reports.probe_failure_open) {
@@ -2420,6 +2432,7 @@ impl Core {
                 .and_then(|_| self.box_due.get(project).copied()),
             last_runtime_check: self.last_runtime_check.get(project).copied(),
             runtime_hold: self.runtime_held.get(project).cloned(),
+            credentials_hold: None,
         })
     }
 
