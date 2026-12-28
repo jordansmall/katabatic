@@ -3546,43 +3546,6 @@ fn probe_cause(cause: &Cause) -> ProbeCause {
     }
 }
 
-// Kept only so the Program's translator tests pass unchanged through the move of the
-// decision into the core; the next commit deletes them.
-#[cfg(test)]
-fn probe_failed_event(project: &str, cause: &Cause, output: Option<&Path>) -> events::Event {
-    schedule::probe_failure_event(
-        project,
-        &ProbeFailure::Failed {
-            cause: probe_cause(cause),
-            output: output.map(absolute_text),
-        },
-    )
-}
-
-#[cfg(test)]
-fn sweep_failed_event(project: &str, output: Option<&Path>) -> events::Event {
-    events::Event::SweepFailed {
-        project: project.into(),
-        output: output.map(absolute_text),
-    }
-}
-
-#[cfg(test)]
-fn probe_rate_limited_event(
-    project: &str,
-    reset: Option<SystemTime>,
-    output: &Path,
-) -> events::Event {
-    schedule::probe_failure_event(
-        project,
-        &ProbeFailure::RateLimited {
-            reset: None,
-            said: reset.and_then(rfc3339),
-            output: absolute_text(output),
-        },
-    )
-}
-
 /// Names, paths and line numbers only; a credential value never reaches it.
 fn credentials_cause(
     missing: &[Vec<String>],
@@ -4155,77 +4118,6 @@ mod tests {
         assert_eq!(
             json_of(&event),
             r#"{"event":"held","project":"demo","cause":"credentials","need":[["A","B"],["C"]],"files":[{"path":"/s/secrets","problem":"malformed","line":2},{"path":"/s/other","problem":"absent"}]}"#
-        );
-    }
-
-    #[test]
-    fn a_probe_that_timed_out_names_its_time_limit() {
-        let event = probe_failed_event(
-            "demo",
-            &Cause::TimedOut {
-                time_limit: Duration::from_secs(90),
-            },
-            None,
-        );
-        assert_eq!(
-            json_of(&event),
-            r#"{"event":"probe-failed","project":"demo","cause":"timed-out","timeLimitSeconds":90}"#
-        );
-    }
-
-    #[test]
-    fn a_probe_with_an_undecodable_answer_names_no_code_or_limit() {
-        assert_eq!(
-            json_of(&probe_failed_event("demo", &Cause::Undecodable, None)),
-            r#"{"event":"probe-failed","project":"demo","cause":"undecodable"}"#
-        );
-    }
-
-    #[test]
-    fn a_probe_killed_by_a_signal_names_the_signal_and_the_output() {
-        let event = probe_failed_event(
-            "demo",
-            &Cause::Exited {
-                code: None,
-                signal: Some(9),
-                error: None,
-            },
-            Some(Path::new("/state/demo/probe.log")),
-        );
-        assert_eq!(
-            json_of(&event),
-            r#"{"event":"probe-failed","project":"demo","cause":"exited","signal":9,"output":"/state/demo/probe.log"}"#
-        );
-    }
-
-    #[test]
-    fn a_failed_sweep_names_the_project_and_the_kept_output() {
-        assert_eq!(
-            json_of(&sweep_failed_event(
-                "demo",
-                Some(Path::new("/state/demo/katabatic-late-merge-sweep-1-0.log"))
-            )),
-            r#"{"event":"sweep-failed","project":"demo","output":"/state/demo/katabatic-late-merge-sweep-1-0.log"}"#
-        );
-    }
-
-    #[test]
-    fn a_rate_limit_without_a_reset_names_only_the_output() {
-        let event = probe_rate_limited_event("demo", None, Path::new("/state/demo/probe.log"));
-        assert_eq!(
-            json_of(&event),
-            r#"{"event":"probe-rate-limited","project":"demo","output":"/state/demo/probe.log"}"#
-        );
-    }
-
-    #[test]
-    fn a_rate_limit_with_a_reset_names_it_before_the_output() {
-        let reset = UNIX_EPOCH + Duration::from_secs(1_782_036_000);
-        let event =
-            probe_rate_limited_event("demo", Some(reset), Path::new("/state/demo/probe.log"));
-        assert_eq!(
-            json_of(&event),
-            r#"{"event":"probe-rate-limited","project":"demo","reset":"2026-06-21T10:00:00Z","output":"/state/demo/probe.log"}"#
         );
     }
 

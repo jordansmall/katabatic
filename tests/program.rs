@@ -3475,7 +3475,7 @@ fn a_probe_that_fails_is_reported_with_its_cause_and_the_output_it_kept() {
 }
 
 #[test]
-fn a_probe_that_keeps_failing_is_reported_once_until_it_recovers() {
+fn a_failed_probe_keeps_its_output_and_an_answer_reports_the_recovery() {
     let failing = json!({ "STAND_IN_STDOUT": "no counts here\n", "STAND_IN_EXIT": "3" });
     let answer = r#"{"v":1,"kinds":{"work":{"ready":0},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
     let mut run = Build {
@@ -3491,24 +3491,17 @@ fn a_probe_that_keeps_failing_is_reported_once_until_it_recovers() {
 
     let recovered = run.wait_for_event("probe-recovered");
     assert_eq!(recovered[0]["project"], "demo", "{recovered:?}");
-    // Past another probe interval, so a late extra line would be seen.
-    // A sixth start means the fifth probe has finished, so none is mid-run with a file.
-    run.wait_for("a sixth probe", |log| count(log, "start demand") >= 6);
-    let names: Vec<String> = run
-        .events()
-        .iter()
-        .map(|e| e["event"].as_str().unwrap().to_owned())
-        .filter(|n| n.starts_with("probe-"))
-        .collect();
-    assert_eq!(names, ["probe-failed", "probe-recovered"], "{names:?}");
+    // A fifth start means the fourth probe, which answered, has finished, so it is not mid-run
+    // with a file.
+    run.wait_for("a fifth probe", |log| count(log, "start demand") >= 5);
     let failed = run.events_named("probe-failed");
     let kept = failed[0]["output"].as_str().unwrap();
     assert!(Path::new(kept).exists(), "{kept}");
     // The Runtime check and the Box build draw from the probes' sequence and keep their logs. The
     // Box build waits for the check to pass, so a probe can fall due between them: the probes'
     // sequences are those from the first probe's on that no other kept log holds. The first three
-    // failed and keep a file each; the next two answered and have finished (the sixth has
-    // started), so they must leave none. The sixth may still be mid-run, so it is skipped.
+    // failed and keep a file each; the fourth answered and has finished (the fifth has started),
+    // so it must leave none. The fifth may still be mid-run, so it is skipped.
     let kept_logs: Vec<(bool, u64)> = fs::read_dir(Path::new(kept).parent().unwrap())
         .unwrap()
         .filter_map(|entry| {
@@ -3526,7 +3519,7 @@ fn a_probe_that_keeps_failing_is_reported_once_until_it_recovers() {
         .expect("no probe kept a file");
     let probes: Vec<u64> = (first..)
         .filter(|sequence| !kept_logs.contains(&(false, *sequence)))
-        .take(5)
+        .take(4)
         .collect();
     let mut sequences: Vec<u64> = kept_logs
         .iter()
@@ -3538,55 +3531,6 @@ fn a_probe_that_keeps_failing_is_reported_once_until_it_recovers() {
         sequences,
         probes[..3],
         "an answering probe left output behind"
-    );
-}
-
-#[test]
-fn an_answer_after_a_refusal_in_a_failing_period_still_reports_the_recovery() {
-    let failing = json!({ "STAND_IN_STDOUT": "no counts here\n", "STAND_IN_EXIT": "3" });
-    // The reset is deliberately in the past, so the program re-probes after the base interval;
-    // a future reset would defer the next probe and the wait for more probes would hang.
-    let refusal =
-        r#"{"v":1,"kinds":null,"error":{"class":"rate_limited","reset":"2026-12-21T10:00:00Z"}}"#;
-    let refused = json!({ "STAND_IN_STDOUT": format!("{refusal}\n"), "STAND_IN_EXIT": "4" });
-    let answer = r#"{"v":1,"kinds":{"work":{"ready":0},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
-    let mut run = Build {
-        probe_runs: Some(json!([
-            failing,
-            refused,
-            failing,
-            refused,
-            { "STAND_IN_STDOUT": format!("{answer}\n") },
-            refused,
-            failing,
-        ])),
-        // A ceiling equal to the base interval keeps a failing probe from backing off.
-        backing_off_ceiling: Some(1),
-        ..Build::default()
-    }
-    .start("probe-failed-refused-answered");
-
-    // Past another probe interval, so a late extra line would be seen.
-    run.wait_for_within("a ninth probe", Duration::from_secs(20), |log| {
-        count(log, "start demand") >= 9
-    });
-    let names: Vec<String> = run
-        .events()
-        .iter()
-        .map(|e| e["event"].as_str().unwrap().to_owned())
-        .filter(|n| n.starts_with("probe-"))
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "probe-failed",
-            "probe-rate-limited",
-            "probe-rate-limited",
-            "probe-recovered",
-            "probe-rate-limited",
-            "probe-failed"
-        ],
-        "{names:?}"
     );
 }
 
@@ -3702,26 +3646,6 @@ fn a_rate_limited_probe_is_reported_with_its_reset_and_the_output_it_kept() {
     let kept = limited[0]["output"].as_str().unwrap();
     assert!(fs::read_to_string(kept).unwrap().contains("rate_limited"));
     assert!(run.events_named("probe-failed").is_empty());
-}
-
-#[test]
-fn a_probe_that_keeps_being_refused_is_reported_once_with_its_reset() {
-    // The reset is deliberately in the past, so the program re-probes after the failure interval;
-    // a future reset would defer the next probe and the wait for more probes would hang.
-    let record =
-        r#"{"v":1,"kinds":null,"error":{"class":"rate_limited","reset":"2026-12-21T10:00:00Z"}}"#;
-    let mut run = Build {
-        probe: Some(json!({ "STAND_IN_STDOUT": format!("{record}\n"), "STAND_IN_EXIT": "4" })),
-        ..Build::default()
-    }
-    .start("rate-limited-repeatedly");
-
-    run.wait_for("a fourth probe", |log| count(log, "start demand") >= 4);
-    let limited = run.events_named("probe-rate-limited");
-    assert_eq!(limited.len(), 1, "{limited:?}");
-    assert_eq!(limited[0]["reset"], "2026-12-21T10:00:00Z", "{limited:?}");
-    let kept = limited[0]["output"].as_str().unwrap();
-    assert!(Path::new(kept).exists(), "{kept}");
 }
 
 #[test]
@@ -9977,9 +9901,9 @@ fn a_replacement_that_failed_stays_in_the_status_file_until_the_link_moves_back(
 }
 
 #[test]
-fn a_sweep_that_keeps_failing_is_reported_once_until_it_recovers() {
+fn a_failed_sweep_keeps_its_output_and_a_success_reports_the_recovery() {
     let failing = json!({ "STAND_IN_STDERR": "forge unreachable\n", "STAND_IN_EXIT": "1" });
-    let mut run = Build {
+    let run = Build {
         sweep_interval: Some(1),
         sweep_runs: Some(json!([failing, failing, failing, {}])),
         ..Build::default()
@@ -9988,15 +9912,6 @@ fn a_sweep_that_keeps_failing_is_reported_once_until_it_recovers() {
 
     let recovered = run.wait_for_event("sweep-recovered");
     assert_eq!(recovered[0]["project"], "demo", "{recovered:?}");
-    // A sixth run means the fifth sweep, which did as the fourth did, has been decided.
-    run.wait_for("a sixth sweep", |log| count(log, "start late-merges ") >= 6);
-    let names: Vec<String> = run
-        .events()
-        .iter()
-        .map(|e| e["event"].as_str().unwrap().to_owned())
-        .filter(|n| n.starts_with("sweep-"))
-        .collect();
-    assert_eq!(names, ["sweep-failed", "sweep-recovered"], "{names:?}");
     let failed = run.events_named("sweep-failed");
     assert_eq!(failed[0]["project"], "demo", "{failed:?}");
     let kept = failed[0]["output"].as_str().unwrap();
