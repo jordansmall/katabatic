@@ -13738,3 +13738,579 @@ fn an_accepted_request_does_not_take_a_credentials_re_ask_early() {
     assert_eq!(probes(&asked), Vec::<String>::new());
     assert_eq!(probes(&fired), vec!["alpha".to_string()]);
 }
+
+fn demand_of(research: usize, work: usize, recover: usize) -> Demand {
+    Demand {
+        recover,
+        research,
+        work,
+    }
+}
+
+fn demand_changed(project: &str, research: u64, work: u64, recover: u64) -> events::Event {
+    events::Event::DemandChanged {
+        project: project.to_string(),
+        research,
+        work,
+        recover,
+    }
+}
+
+fn open_blocker(issue: &str, blocker: &str) -> katabatic::demand::Held {
+    katabatic::demand::Held {
+        issue: issue.to_string(),
+        blocker: blocker.to_string(),
+        state: katabatic::demand::BlockerState::Open,
+        error: None,
+    }
+}
+
+fn unreadable_blocker(issue: &str, blocker: &str, error: &str) -> katabatic::demand::Held {
+    katabatic::demand::Held {
+        state: katabatic::demand::BlockerState::Unreadable,
+        error: Some(error.to_string()),
+        ..open_blocker(issue, blocker)
+    }
+}
+
+fn blocked(issue: &str, blocker: &str, owner: Option<&str>) -> events::BlockedIssue {
+    events::BlockedIssue {
+        issue: issue.to_string(),
+        blocker: blocker.to_string(),
+        project: owner.map(str::to_string),
+        state: "open".to_string(),
+        error: None,
+    }
+}
+
+fn blockers_changed(project: &str, issues: Vec<events::BlockedIssue>) -> events::Event {
+    events::Event::ExternalBlockersChanged {
+        project: project.to_string(),
+        issues,
+    }
+}
+
+fn reading_holding(
+    project: &str,
+    at: Duration,
+    held: Vec<katabatic::demand::Held>,
+    held_on_route: u64,
+) -> Event {
+    Event::Reading {
+        held,
+        held_on_route,
+        project: project.to_string(),
+        at,
+        seen: at,
+        demand: demand_of(0, 0, 0),
+        in_progress: BTreeMap::new(),
+    }
+}
+
+fn demand_events(actions: &[Action]) -> Vec<events::Event> {
+    published(actions)
+        .into_iter()
+        .filter(|e| matches!(e, events::Event::DemandChanged { .. }))
+        .collect()
+}
+
+fn blocker_events(actions: &[Action]) -> Vec<events::Event> {
+    published(actions)
+        .into_iter()
+        .filter(|e| matches!(e, events::Event::ExternalBlockersChanged { .. }))
+        .collect()
+}
+
+#[test]
+fn a_first_reading_writes_demand_changed_even_when_every_count_is_zero() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
+
+    let first = core.handle(reading("alpha", secs(1), 0));
+    let other = core.handle(reading("beta", secs(2), 0));
+
+    assert_eq!(
+        demand_events(&first),
+        vec![demand_changed("alpha", 0, 0, 0)]
+    );
+    assert_eq!(demand_events(&other), vec![demand_changed("beta", 0, 0, 0)]);
+}
+
+#[test]
+fn a_repeated_reading_writes_no_demand_changed_and_a_different_one_writes_again() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let mut written_for = |at, demand| demand_events(&core.handle(reading_of("alpha", at, demand)));
+
+    assert_eq!(
+        written_for(secs(1), demand_of(0, 0, 0)),
+        vec![demand_changed("alpha", 0, 0, 0)]
+    );
+    assert_eq!(written_for(secs(2), demand_of(0, 0, 0)), vec![]);
+    assert_eq!(
+        written_for(secs(3), demand_of(2, 1, 3)),
+        vec![demand_changed("alpha", 2, 1, 3)]
+    );
+    assert_eq!(written_for(secs(4), demand_of(2, 1, 3)), vec![]);
+    assert_eq!(
+        written_for(secs(5), demand_of(2, 1, 0)),
+        vec![demand_changed("alpha", 2, 1, 0)]
+    );
+}
+
+#[test]
+fn a_stale_reading_still_writes_demand_changed_and_the_next_is_compared_with_it() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading_seen(
+        "alpha",
+        secs(10),
+        secs(10),
+        demand_of(0, 0, 0),
+    ));
+
+    let stale = core.handle(reading_seen("alpha", secs(12), secs(5), demand_of(0, 1, 0)));
+    let repeat = core.handle(reading_seen(
+        "alpha",
+        secs(13),
+        secs(13),
+        demand_of(0, 1, 0),
+    ));
+
+    assert_eq!(
+        demand_events(&stale),
+        vec![demand_changed("alpha", 0, 1, 0)]
+    );
+    assert_eq!(demand_events(&repeat), vec![]);
+}
+
+#[test]
+fn the_status_gives_the_latest_counts_none_before_the_first_reading() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    assert_eq!(core.status("alpha").unwrap().demand, None);
+
+    core.handle(reading_of("alpha", secs(1), demand_of(0, 0, 0)));
+    assert_eq!(
+        core.status("alpha").unwrap().demand,
+        Some(demand_of(0, 0, 0))
+    );
+
+    core.handle(reading_of("alpha", secs(2), demand_of(1, 2, 3)));
+    assert_eq!(
+        core.status("alpha").unwrap().demand,
+        Some(demand_of(1, 2, 3))
+    );
+
+    // The Program counts a reading it saw last whether or not the core drops it as stale.
+    core.handle(reading_seen("alpha", secs(4), secs(1), demand_of(4, 5, 6)));
+    assert_eq!(
+        core.status("alpha").unwrap().demand,
+        Some(demand_of(4, 5, 6))
+    );
+}
+
+#[test]
+fn a_reading_writes_demand_changed_then_blockers_changed_before_its_own_events() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let reading = Event::Reading {
+        held: vec![open_blocker("7", "other/repo#5")],
+        held_on_route: 0,
+        project: "alpha".to_string(),
+        at: secs(1),
+        seen: secs(1),
+        demand: demand_of(0, 0, 0),
+        in_progress: BTreeMap::from([(Kind::Work, untraced(&["9"]))]),
+    };
+
+    let events = published(&core.handle(reading));
+
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(events[0], demand_changed("alpha", 0, 0, 0));
+    assert_eq!(
+        events[1],
+        blockers_changed("alpha", vec![blocked("7", "other/repo#5", None)])
+    );
+    assert!(
+        matches!(events[2], events::Event::Held { .. }),
+        "the foreign claim Hold comes last, got {:?}",
+        events[2]
+    );
+}
+
+#[test]
+fn a_recovering_reading_writes_probe_recovered_before_demand_changed() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(failed_probe("alpha", secs(1)));
+
+    let mut actions = core.handle(probe_answered("alpha", secs(3)));
+    actions.extend(core.handle(reading_holding(
+        "alpha",
+        secs(3),
+        vec![open_blocker("7", "other/repo#5")],
+        0,
+    )));
+
+    assert_eq!(
+        published(&actions),
+        vec![
+            probe_recovered_published(),
+            demand_changed("alpha", 0, 0, 0),
+            blockers_changed("alpha", vec![blocked("7", "other/repo#5", None)]),
+        ]
+    );
+}
+
+#[test]
+fn a_first_empty_blocker_reading_writes_nothing_and_a_return_to_empty_writes_an_empty_list() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading_holding("alpha", secs(1), Vec::new(), 0));
+    assert_eq!(blocker_events(&first), vec![]);
+
+    core.handle(reading_holding(
+        "alpha",
+        secs(2),
+        vec![open_blocker("7", "o/r#5")],
+        0,
+    ));
+    let empty = core.handle(reading_holding("alpha", secs(3), Vec::new(), 0));
+
+    assert_eq!(
+        blocker_events(&empty),
+        vec![blockers_changed("alpha", vec![])]
+    );
+}
+
+#[test]
+fn blockers_changed_is_written_only_when_the_sorted_list_differs_from_the_last() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let one = || open_blocker("7", "other/repo#5");
+    let eight = || unreadable_blocker("8", "other/repo#6", "tracker said no");
+    let eight_listed = || events::BlockedIssue {
+        state: "unreadable".to_string(),
+        error: Some("tracker said no".to_string()),
+        ..blocked("8", "other/repo#6", None)
+    };
+    let steps = [
+        (vec![], vec![]),
+        (
+            vec![one()],
+            vec![blockers_changed(
+                "alpha",
+                vec![blocked("7", "other/repo#5", None)],
+            )],
+        ),
+        (
+            vec![one(), eight()],
+            vec![blockers_changed(
+                "alpha",
+                vec![blocked("7", "other/repo#5", None), eight_listed()],
+            )],
+        ),
+        // The same set in another order is no change.
+        (vec![eight(), one()], vec![]),
+        (vec![], vec![blockers_changed("alpha", vec![])]),
+        (vec![], vec![]),
+    ];
+
+    for (n, (held, expected)) in steps.into_iter().enumerate() {
+        let at = secs(1 + n as u64);
+        let actions = core.handle(reading_holding("alpha", at, held, 0));
+        assert_eq!(blocker_events(&actions), expected, "step {n}");
+    }
+}
+
+#[test]
+fn the_status_gives_the_blockers_and_the_count_held_on_the_route_as_they_stand() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let one = || vec![open_blocker("7", "other/repo#5")];
+    let one_listed = || vec![blocked("7", "other/repo#5", None)];
+    let two = || {
+        vec![
+            open_blocker("7", "other/repo#5"),
+            unreadable_blocker("8", "other/repo#6", "tracker said no"),
+        ]
+    };
+    let two_listed = || {
+        let mut listed = one_listed();
+        listed.push(events::BlockedIssue {
+            state: "unreadable".to_string(),
+            error: Some("tracker said no".to_string()),
+            ..blocked("8", "other/repo#6", None)
+        });
+        listed
+    };
+    let steps = [
+        (vec![], vec![], 0, 0),
+        (one(), one_listed(), 2, 1),
+        // The count alone moves, so it writes no event.
+        (one(), one_listed(), 3, 0),
+        (two(), two_listed(), 3, 1),
+        (vec![], vec![], 0, 1),
+    ];
+
+    for (n, (held, listed, on_route, events_written)) in steps.into_iter().enumerate() {
+        let actions = core.handle(reading_holding("alpha", secs(1 + n as u64), held, on_route));
+        let status = core.status("alpha").unwrap();
+        assert_eq!(status.external_blockers, listed, "step {n}");
+        assert_eq!(status.held_on_route, on_route, "step {n}");
+        assert_eq!(blocker_events(&actions).len(), events_written, "step {n}");
+    }
+}
+
+#[test]
+fn a_stale_reading_still_writes_blockers_changed_and_moves_the_status() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading_holding("alpha", secs(10), Vec::new(), 0));
+    let stale = Event::Reading {
+        held: vec![open_blocker("7", "o/r#5")],
+        held_on_route: 4,
+        project: "alpha".to_string(),
+        at: secs(12),
+        seen: secs(5),
+        demand: demand_of(0, 0, 0),
+        in_progress: BTreeMap::new(),
+    };
+
+    let actions = core.handle(stale);
+
+    assert_eq!(
+        blocker_events(&actions),
+        vec![blockers_changed("alpha", vec![blocked("7", "o/r#5", None)])]
+    );
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.external_blockers, vec![blocked("7", "o/r#5", None)]);
+    assert_eq!(status.held_on_route, 4);
+}
+
+#[test]
+fn the_held_list_is_in_issue_then_blocker_order_as_text() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    core.handle(reading_holding(
+        "alpha",
+        secs(1),
+        vec![
+            open_blocker("7", "o/r#5"),
+            open_blocker("10", "o/r#9"),
+            open_blocker("10", "o/r#10"),
+        ],
+        0,
+    ));
+
+    let order: Vec<(String, String)> = core
+        .status("alpha")
+        .unwrap()
+        .external_blockers
+        .into_iter()
+        .map(|b| (b.issue, b.blocker))
+        .collect();
+    let pair = |i: &str, b: &str| (i.to_string(), b.to_string());
+    assert_eq!(
+        order,
+        vec![
+            pair("10", "o/r#10"),
+            pair("10", "o/r#9"),
+            pair("7", "o/r#5")
+        ]
+    );
+}
+
+#[test]
+fn a_blocker_an_issue_and_an_error_from_the_launcher_are_escaped_and_clipped() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let long = "x".repeat(10_000);
+
+    let actions = core.handle(reading_holding(
+        "alpha",
+        secs(1),
+        vec![
+            unreadable_blocker(&long, "other/repo#5\u{202e}", "bad\nline\\here"),
+            open_blocker("8", "o/r#6"),
+        ],
+        0,
+    ));
+
+    let events::Event::ExternalBlockersChanged { issues, .. } = &blocker_events(&actions)[0] else {
+        unreachable!()
+    };
+    let cleaned = issues
+        .iter()
+        .find(|b| b.blocker.starts_with("other"))
+        .unwrap();
+    assert_eq!(cleaned.blocker, r"other/repo#5\u{202e}");
+    assert_eq!(cleaned.error.as_deref(), Some(r"bad\nline\\here"));
+    assert!(cleaned.issue.len() < long.len(), "{}", cleaned.issue.len());
+}
+
+fn tracked(name: &str, tracker: &str, scope: &str, route: &str) -> ProjectConfig {
+    ProjectConfig {
+        tracker: tracker.to_string(),
+        scope: scope.to_string(),
+        route: route.to_string(),
+        ..project(name)
+    }
+}
+
+fn on_github(name: &str, scope: &str, route: &str) -> ProjectConfig {
+    tracked(name, "github", scope, route)
+}
+
+/// The Project the core names as the owner of `blocker` held by `holder`; the reading must be
+/// written for the blocker, so an unfilled core fails here rather than naming nobody.
+fn owner_named(projects: Vec<ProjectConfig>, holder: &str, blocker: &str) -> Option<String> {
+    let (mut core, _) = core_at(config(2, projects), secs(0));
+    let actions = core.handle(reading_holding(
+        holder,
+        secs(1),
+        vec![open_blocker("1", blocker)],
+        0,
+    ));
+    let events = blocker_events(&actions);
+    let [events::Event::ExternalBlockersChanged { issues, .. }] = &events[..] else {
+        panic!("expected one external-blockers-changed for {blocker}, got {events:?}");
+    };
+    issues[0].project.clone()
+}
+
+fn some(name: &str) -> Option<String> {
+    Some(name.to_string())
+}
+
+#[test]
+fn a_blocker_names_the_one_other_project_sharing_its_scope_on_the_same_tracker() {
+    let projects = || {
+        vec![
+            on_github("a", "example/shared", ""),
+            on_github("b", "example/shared", ""),
+            on_github("c", "example/elsewhere", ""),
+        ]
+    };
+    assert_eq!(owner_named(projects(), "a", "12"), some("b"));
+    assert_eq!(owner_named(projects(), "a", "example/shared#12"), some("b"));
+    assert_eq!(owner_named(projects(), "a", "#12"), some("b"));
+}
+
+#[test]
+fn a_project_with_a_narrower_route_is_never_named() {
+    let projects = vec![
+        on_github("a", "example/shared", "label=a"),
+        on_github("b", "example/shared", "label=b"),
+    ];
+    assert_eq!(owner_named(projects, "a", "12"), None);
+}
+
+#[test]
+fn a_short_reference_is_in_the_holders_own_scope_and_names_a_whole_scope_project() {
+    let projects = || {
+        vec![
+            on_github("api", "example/app", "label=api"),
+            on_github("all", "example/app", ""),
+        ]
+    };
+    assert_eq!(owner_named(projects(), "api", "#9"), some("all"));
+    assert_eq!(owner_named(projects(), "api", "9"), some("all"));
+    assert_eq!(owner_named(projects(), "api", "#"), None);
+    assert_eq!(owner_named(projects(), "api", "#x"), None);
+}
+
+#[test]
+fn a_blocker_two_other_projects_could_own_names_neither() {
+    let same_scope = vec![
+        on_github("a", "example/shared", ""),
+        on_github("b", "example/shared", ""),
+        on_github("c", "example/shared", ""),
+    ];
+    assert_eq!(owner_named(same_scope, "a", "12"), None);
+    let other_scope = vec![
+        on_github("a", "example/a", ""),
+        on_github("b", "example/b", ""),
+        on_github("c", "example/b", ""),
+    ];
+    assert_eq!(owner_named(other_scope, "a", "example/b#4"), None);
+}
+
+#[test]
+fn a_reference_into_the_holders_own_scope_names_no_project() {
+    let projects = vec![
+        on_github("a", "example/a", ""),
+        on_github("b", "example/b", ""),
+    ];
+    assert_eq!(owner_named(projects, "a", "example/a#9"), None);
+}
+
+#[test]
+fn a_whole_scope_project_in_another_scope_is_named_whatever_the_letter_case() {
+    let projects = || {
+        vec![
+            on_github("a", "example/a", "label=a"),
+            on_github("b", "example/b", ""),
+        ]
+    };
+    assert_eq!(owner_named(projects(), "a", "example/b#4"), some("b"));
+    assert_eq!(owner_named(projects(), "a", "Example/B#4"), some("b"));
+}
+
+#[test]
+fn a_jira_key_is_owned_by_the_one_other_project_on_its_key_prefix() {
+    let jira = |name: &str, scope: &str, route: &str| tracked(name, "jira", scope, route);
+    let projects = || {
+        vec![
+            jira("billing", "ENG", "component=billing"),
+            jira("eng", "ENG", ""),
+            jira("ops", "OPS", ""),
+        ]
+    };
+    assert_eq!(owner_named(projects(), "billing", "OPS-5"), some("ops"));
+    assert_eq!(owner_named(projects(), "billing", "ENG-12"), some("eng"));
+    assert_eq!(owner_named(projects(), "billing", "OPS-"), None);
+    assert_eq!(owner_named(projects(), "billing", "-5"), None);
+    assert_eq!(owner_named(projects(), "billing", "OPS-x"), None);
+}
+
+#[test]
+fn an_unrecognised_reference_names_no_project() {
+    let projects = || {
+        vec![
+            on_github("a", "example/app", "label=a"),
+            on_github("b", "example/app", ""),
+        ]
+    };
+    assert_eq!(owner_named(projects(), "a", "9"), some("b"));
+    assert_eq!(owner_named(projects(), "a", "ENG"), None);
+    assert_eq!(owner_named(projects(), "a", "foo#9"), None);
+    assert_eq!(owner_named(projects(), "a", "example/app#x"), None);
+}
+
+#[test]
+fn a_blocker_on_another_host_is_owned_by_no_project() {
+    let projects = vec![
+        on_github("a", "example/a", ""),
+        on_github("b", "example/b", ""),
+    ];
+    assert_eq!(
+        owner_named(projects, "a", "https://git.example/example/b#4"),
+        None
+    );
+}
+
+#[test]
+fn a_project_on_another_tracker_is_never_the_owner_and_the_tracker_name_is_compared_exactly() {
+    let other_tracker = vec![
+        on_github("a", "example/a", ""),
+        tracked("b", "gitea", "example/b", ""),
+    ];
+    assert_eq!(owner_named(other_tracker, "a", "example/b#4"), None);
+    let other_case = vec![
+        on_github("a", "example/a", ""),
+        tracked("b", "GitHub", "example/b", ""),
+    ];
+    assert_eq!(owner_named(other_case, "a", "example/b#4"), None);
+}
+
+// The Program builds its owners from enabled Projects alone; a disabled one is not guessed at.
+#[test]
+fn a_disabled_project_is_not_named_as_an_owner() {
+    let disabled = ProjectConfig {
+        enabled: false,
+        ..on_github("b", "example/b", "")
+    };
+    let projects = vec![on_github("a", "example/a", ""), disabled];
+    assert_eq!(owner_named(projects, "a", "example/b#4"), None);
+}
