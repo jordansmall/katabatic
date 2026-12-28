@@ -508,7 +508,7 @@ fn unknown_methods_and_paths_are_refused() {
 fn head_answers_with_headers_and_no_body() {
     let root = scratch("head");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.request("HEAD / HTTP/1.1\r\nHost: x\r\n\r\n");
+    let response = dashboard.request("HEAD / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.ends_with("\r\n\r\n"), "{response}");
 }
@@ -517,7 +517,7 @@ fn head_answers_with_headers_and_no_body() {
 fn a_head_ending_in_bare_line_feeds_is_served() {
     let root = scratch("bare-lf");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.request("GET / HTTP/1.1\nHost: x\n\n");
+    let response = dashboard.request("GET / HTTP/1.1\nHost: x\nConnection: close\n\n");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 }
 
