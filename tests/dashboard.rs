@@ -16,6 +16,7 @@ use katabatic::events::{BlockedIssue, Event, HeldCause, Writer, parse_rfc3339};
 use katabatic::status::{
     self, Applied, AwakeSpan, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
     LeftoverState, LeftoverStatus, LogRemoval, Pool, ProjectStatus, Slot, SlotState, Status,
+    TrackerStatus, WaitingStatus,
 };
 
 #[path = "support/events_history.rs"]
@@ -927,6 +928,14 @@ fn child_status(
         spindrift_version: "1.4.2".to_string(),
         configuration_revision: None,
         waiting: None,
+    }
+}
+
+/// `child` with a start the Dashboard cannot read, so its card carries no age.
+fn unstarted(child: ChildStatus) -> ChildStatus {
+    ChildStatus {
+        started: String::new(),
+        ..child
     }
 }
 
@@ -5271,15 +5280,7 @@ fn a_dashboard_started_from_a_build_the_link_has_left_moves_on_at_once() {
 
 /// The page at `path` for a status file with a free pool of one.
 fn ledger_page_at(path: &str) -> String {
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let file = scratch("theme").join("status.json");
-    fs::write(&file, serde_json::to_string(&document).unwrap()).unwrap();
-    page_for(&file, path)
+    page_of_status(&status_with(1, idle_slots(1)), path)
 }
 
 #[test]
@@ -5424,17 +5425,7 @@ fn an_unknown_or_absent_look_is_the_ledgers_own() {
 /// and a path with no page. `query` is `""` or a query such as `"?look=nord"`.
 fn other_pages_with(query: &str) -> Vec<(String, String)> {
     let root = scratch("other-pages");
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&document).unwrap(),
-    )
-    .unwrap();
+    status::write(&root, fixed_status_time(), &status_with(1, idle_slots(1))).unwrap();
     events_history::write_fixture_history(&root);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     [
@@ -5955,32 +5946,27 @@ fn the_explanation_page_has_the_switch() {
 
 #[test]
 fn running_says_plainly_that_nothing_is_running_when_no_slot_is_busy() {
-    let document = status_document(
-        2,
-        &[("idle", None, None), ("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&status_with(2, idle_slots(2)));
     assert_eq!(section_text(&page, "Running"), "Nothing is running.");
 }
 
 #[test]
 fn running_has_a_card_per_busy_slot_naming_project_issue_and_kind() {
-    let document = status_document(
-        3,
-        &[
-            ("busy", Some("demo"), Some(1)),
-            ("idle", None, None),
-            ("busy", Some("other"), Some(2)),
+    let status = Status {
+        children: vec![
+            unstarted(child_status(1, "demo", 0, "work", Some("42"))),
+            unstarted(child_status(2, "other", 2, "research", None)),
         ],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
-            {"child": 2, "project": "other", "slot": 2, "kind": "research"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+        ..status_with(
+            3,
+            vec![
+                busy_slot(0, "demo", 1),
+                idle_slot(1),
+                busy_slot(2, "other", 2),
+            ],
+        )
+    };
+    let page = root_page_of_status(&status);
     assert_eq!(
         pill_texts(&page, "Running"),
         ["demo #42 work", "other claiming research"]
@@ -5989,40 +5975,45 @@ fn running_has_a_card_per_busy_slot_naming_project_issue_and_kind() {
 
 #[test]
 fn running_lists_a_leftover_holding_a_slot_with_no_kind() {
-    let document = status_document(
-        3,
-        &[
-            ("busy", Some("demo"), Some(3)),
-            ("busy", Some("demo"), Some(3)),
-            ("busy", Some("demo"), Some(4)),
+    let status = Status {
+        children: vec![unstarted(child_status(3, "demo", 0, "work", Some("99")))],
+        leftovers: vec![
+            leftover_status(3, "demo", 1, Some("17")),
+            leftover_status(4, "demo", 2, None),
         ],
-        serde_json::json!([
-            {"child": 3, "project": "demo", "slot": 0, "kind": "work", "issue": "99"},
-        ]),
-        serde_json::json!([
-            {"child": 3, "project": "demo", "slot": 1, "issue": "17", "state": "asked-to-stop"},
-            {"child": 4, "project": "demo", "slot": 2, "state": "asked-to-stop"},
-        ]),
-    );
-    let page = root_page_of(&document);
+        ..status_with(
+            3,
+            vec![
+                busy_slot(0, "demo", 3),
+                busy_slot(1, "demo", 3),
+                busy_slot(2, "demo", 4),
+            ],
+        )
+    };
+    let page = root_page_of_status(&status);
     assert_eq!(
         pill_texts(&page, "Running"),
         ["demo #99 work", "demo #17", "demo claiming"]
     );
 }
 
+/// A Status of one Child, demo #42 in slot 0, waiting out a limit that resets at `reset`.
+fn waiting_status(reset: Option<&str>) -> Status {
+    let child = ChildStatus {
+        waiting: Some(WaitingStatus {
+            reset: reset.map(str::to_string),
+        }),
+        ..unstarted(child_status(1, "demo", 0, "work", Some("42")))
+    };
+    Status {
+        children: vec![child],
+        ..status_with(1, vec![busy_slot(0, "demo", 1)])
+    }
+}
+
 #[test]
 fn a_waiting_child_says_when_its_limit_resets_in_utc() {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42",
-             "waiting": {"reset": "2026-01-02T04:00:00Z"}},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&waiting_status(Some("2026-01-02T04:00:00Z")));
     assert_eq!(
         pill_texts(&page, "Running"),
         ["demo #42 work waiting out a limit, resets 04:00"]
@@ -6031,18 +6022,7 @@ fn a_waiting_child_says_when_its_limit_resets_in_utc() {
 
 #[test]
 fn a_waiting_childs_reset_is_shown_at_the_tz_offset() {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42",
-             "waiting": {"reset": "2026-01-02T23:30:00Z"}},
-        ]),
-        serde_json::json!([]),
-    );
-    let file = scratch("ledger-tz").join("status.json");
-    fs::write(&file, serde_json::to_string(&document).unwrap()).unwrap();
-    let page = page_for(&file, "/?tz=60");
+    let page = page_of_status(&waiting_status(Some("2026-01-02T23:30:00Z")), "/?tz=60");
     assert_eq!(
         pill_texts(&page, "Running"),
         ["demo #42 work waiting out a limit, resets 00:30"]
@@ -6051,16 +6031,7 @@ fn a_waiting_childs_reset_is_shown_at_the_tz_offset() {
 
 #[test]
 fn a_waiting_child_without_a_reset_says_no_time() {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42",
-             "waiting": {"reset": null}},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&waiting_status(None));
     assert_eq!(
         pill_texts(&page, "Running"),
         ["demo #42 work waiting out a limit"]
@@ -6069,16 +6040,7 @@ fn a_waiting_child_without_a_reset_says_no_time() {
 
 #[test]
 fn a_waiting_childs_unparseable_reset_is_shown_as_reported_and_escaped() {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42",
-             "waiting": {"reset": "<b>soon"}},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&waiting_status(Some("<b>soon")));
     assert_eq!(
         pill_texts(&page, "Running"),
         ["demo #42 work waiting out a limit, resets <b>soon"]
@@ -6110,6 +6072,44 @@ fn seeded_root_page(document: &serde_json::Value, events: &[(&str, Event)]) -> S
     seeded_status_page(document, events, "/")
 }
 
+/// The page at `path` for `status` as the real writer wrote it, served beside `events`.
+fn seeded_page_of_status(status: &Status, events: &[(&str, Event)], path: &str) -> String {
+    let root = scratch("ledger-events");
+    status::write(&root, fixed_status_time(), status).unwrap();
+    seed_events(&root, events);
+    page_of(&Dashboard::start(&root, &["--listen", "127.0.0.1:0"]), path)
+}
+
+fn seeded_root_page_of_status(status: &Status, events: &[(&str, Event)]) -> String {
+    seeded_page_of_status(status, events, "/")
+}
+
+/// A Status of one busy Child, demo #10 running work in slot 0.
+fn demo_running_status() -> Status {
+    Status {
+        children: vec![child_status(1, "demo", 0, "work", Some("10"))],
+        ..status_with(1, vec![busy_slot(0, "demo", 1)])
+    }
+}
+
+fn tracked_project(name: &str, tracker: &str) -> ProjectStatus {
+    ProjectStatus {
+        tracker: Some(TrackerStatus {
+            name: tracker.to_string(),
+            scope: "owner/repo".to_string(),
+        }),
+        ..project_status(name)
+    }
+}
+
+/// A Status of one leftover, demo #17 asked to stop and holding slot 0 under id 3.
+fn leftover_demo_status() -> Status {
+    Status {
+        leftovers: vec![leftover_status(3, "demo", 0, Some("17"))],
+        ..status_with(1, vec![busy_slot(0, "demo", 3)])
+    }
+}
+
 /// A `box-started` event of slot 1 for issue 9, in `phase` when there is one.
 fn box_started_in(project: &str, child: u64, phase: Option<&str>) -> Event {
     let mut event = box_started_event(project, child, &format!("/logs/{project}-{child}-pass.log"));
@@ -6122,22 +6122,23 @@ fn box_started_in(project: &str, child: u64, phase: Option<&str>) -> Event {
 
 #[test]
 fn running_is_ordered_by_start_oldest_first() {
-    let document = status_document(
-        3,
-        &[
-            ("busy", Some("demo"), Some(1)),
-            ("busy", Some("demo"), Some(2)),
-            ("busy", Some("demo"), Some(3)),
+    let status = Status {
+        children: vec![
+            child_status(1, "demo", 0, "work", Some("10")),
+            child_status(2, "demo", 1, "work", Some("20")),
+            child_status(3, "demo", 2, "work", Some("30")),
         ],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-            {"child": 2, "project": "demo", "slot": 1, "kind": "work", "issue": "20"},
-            {"child": 3, "project": "demo", "slot": 2, "kind": "work", "issue": "30"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = seeded_root_page(
-        &document,
+        ..status_with(
+            3,
+            vec![
+                busy_slot(0, "demo", 1),
+                busy_slot(1, "demo", 2),
+                busy_slot(2, "demo", 3),
+            ],
+        )
+    };
+    let page = seeded_root_page_of_status(
+        &status,
         &[
             (&rfc3339_ago(3_600), child_started("demo", 1, 2, "work")),
             (&rfc3339_ago(7_200), child_started("demo", 2, 3, "work")),
@@ -6153,20 +6154,15 @@ fn running_is_ordered_by_start_oldest_first() {
 
 #[test]
 fn a_card_says_how_long_ago_its_child_started() {
-    let document = status_document(
-        2,
-        &[
-            ("busy", Some("demo"), Some(1)),
-            ("busy", Some("demo"), Some(2)),
+    let status = Status {
+        children: vec![
+            child_status(1, "demo", 0, "work", Some("10")),
+            child_status(2, "demo", 1, "work", Some("20")),
         ],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-            {"child": 2, "project": "demo", "slot": 1, "kind": "work", "issue": "20"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = seeded_root_page(
-        &document,
+        ..status_with(2, vec![busy_slot(0, "demo", 1), busy_slot(1, "demo", 2)])
+    };
+    let page = seeded_root_page_of_status(
+        &status,
         &[
             (
                 &rfc3339_ago(2 * 3_600 + 60),
@@ -6184,21 +6180,20 @@ fn a_card_says_how_long_ago_its_child_started() {
 
 #[test]
 fn a_live_child_with_no_events_falls_back_to_the_start_its_status_record_gives() {
-    let document = status_document(
-        2,
-        &[
-            ("busy", Some("demo"), Some(1)),
-            ("busy", Some("demo"), Some(2)),
+    let status = Status {
+        children: vec![
+            ChildStatus {
+                started: rfc3339_ago(600),
+                ..child_status(1, "demo", 0, "work", Some("10"))
+            },
+            ChildStatus {
+                started: rfc3339_ago(3 * 3_600),
+                ..child_status(2, "demo", 1, "work", Some("20"))
+            },
         ],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10",
-             "started": rfc3339_ago(600)},
-            {"child": 2, "project": "demo", "slot": 1, "kind": "work", "issue": "20",
-             "started": rfc3339_ago(3 * 3_600)},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+        ..status_with(2, vec![busy_slot(0, "demo", 1), busy_slot(1, "demo", 2)])
+    };
+    let page = root_page_of_status(&status);
     assert_eq!(
         pill_texts(&page, "Running"),
         ["demo #20 work 3h 0m", "demo #10 work 10m"]
@@ -6207,24 +6202,24 @@ fn a_live_child_with_no_events_falls_back_to_the_start_its_status_record_gives()
 
 #[test]
 fn a_leftover_is_matched_to_its_events_child_by_project_and_id_not_by_slot() {
-    let document = status_document(
-        3,
-        &[
-            ("busy", Some("demo"), Some(9)),
-            ("busy", Some("demo"), Some(3)),
-            ("busy", Some("demo"), Some(3)),
+    let status = Status {
+        children: vec![child_status(3, "demo", 1, "work", Some("99"))],
+        leftovers: vec![
+            leftover_status(9, "demo", 0, Some("5")),
+            leftover_status(3, "demo", 2, Some("17")),
         ],
-        serde_json::json!([
-            {"child": 3, "project": "demo", "slot": 1, "kind": "work", "issue": "99"},
-        ]),
-        serde_json::json!([
-            {"child": 9, "project": "demo", "slot": 0, "issue": "5", "state": "asked-to-stop"},
-            {"child": 3, "project": "demo", "slot": 2, "issue": "17", "state": "asked-to-stop"},
-        ]),
-    );
+        ..status_with(
+            3,
+            vec![
+                busy_slot(0, "demo", 9),
+                busy_slot(1, "demo", 3),
+                busy_slot(2, "demo", 3),
+            ],
+        )
+    };
     // The dead Katabatic ran id 3 on Slot 5; the live one reused id 3 on Slot 1.
-    let page = seeded_root_page(
-        &document,
+    let page = seeded_root_page_of_status(
+        &status,
         &[
             (&rfc3339_ago(5 * 3_600), child_started("demo", 5, 3, "work")),
             (
@@ -6241,15 +6236,7 @@ fn a_leftover_is_matched_to_its_events_child_by_project_and_id_not_by_slot() {
 
 /// The Running section's HTML for one busy Child whose Events are `events`.
 fn running_card_with_events(events: &[(&str, Event)]) -> String {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = seeded_root_page(&document, events);
+    let page = seeded_root_page_of_status(&demo_running_status(), events);
     section_html(&page, "Running").to_string()
 }
 
@@ -6331,16 +6318,8 @@ fn a_running_card_chip_escapes_the_phase() {
 
 #[test]
 fn a_leftover_card_chip_shows_the_phase_of_its_matched_events_child() {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(3))],
-        serde_json::json!([]),
-        serde_json::json!([
-            {"child": 3, "project": "demo", "slot": 0, "issue": "17", "state": "asked-to-stop"},
-        ]),
-    );
-    let page = seeded_root_page(
-        &document,
+    let page = seeded_root_page_of_status(
+        &leftover_demo_status(),
         &[
             (&rfc3339_ago(600), child_started("demo", 5, 3, "work")),
             (
@@ -6358,20 +6337,12 @@ fn a_leftover_card_chip_shows_the_phase_of_its_matched_events_child() {
 
 /// The page for one busy Child whose started event names the Child log at `path`.
 fn page_with_child_log_at(path: &Path) -> String {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([]),
-    );
     let at = rfc3339_ago(600);
     let started = (
         at.as_str(),
         with_child_log(child_started("demo", 0, 1, "work"), path.to_str().unwrap()),
     );
-    seeded_root_page(&document, &[started])
+    seeded_root_page_of_status(&demo_running_status(), &[started])
 }
 
 /// The page for one busy Child whose Child log holds `log` (nothing written when it is `None`).
@@ -6413,24 +6384,17 @@ fn a_running_cards_link_covers_its_line_and_not_its_peek() {
 
 #[test]
 fn a_linked_running_cards_overlay_covers_its_line_and_not_its_peek() {
-    let mut document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([]),
-    );
-    document["projects"] = serde_json::json!([
-        {"name": "demo", "tracker": {"name": "github", "scope": "owner/repo"}},
-    ]);
+    let status = Status {
+        projects: vec![tracked_project("demo", "github")],
+        ..demo_running_status()
+    };
     let path = scratch("linked-peek").join("child.log");
     fs::write(&path, b"one\ntwo\n").unwrap();
     let started = (
         "2026-01-02T03:04:05Z",
         with_child_log(child_started("demo", 0, 1, "work"), path.to_str().unwrap()),
     );
-    let page = seeded_root_page(&document, &[started]);
+    let page = seeded_root_page_of_status(&status, &[started]);
     let running = section_html(&page, "Running");
     let open = running
         .find("<div class=\"card\">")
@@ -6450,16 +6414,8 @@ fn a_linked_running_cards_overlay_covers_its_line_and_not_its_peek() {
 
 #[test]
 fn a_running_card_carries_the_epoch_second_it_started() {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([]),
-    );
     let started = ("2026-01-02T03:04:05Z", child_started("demo", 0, 1, "work"));
-    let page = seeded_root_page(&document, &[started]);
+    let page = seeded_root_page_of_status(&demo_running_status(), &[started]);
     assert!(
         section_html(&page, "Running").contains("<span class=\"since\" data-since=\"1767323045\">"),
         "{page}"
@@ -6468,15 +6424,7 @@ fn a_running_card_carries_the_epoch_second_it_started() {
 
 #[test]
 fn an_unmatched_running_card_has_the_same_line_without_a_link() {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&demo_running_status());
     let running = section_html(&page, "Running");
     assert!(!running.contains("<a "), "{running}");
     assert!(running.contains("<span class=\"run-line\">"), "{running}");
@@ -6484,23 +6432,18 @@ fn an_unmatched_running_card_has_the_same_line_without_a_link() {
 
 #[test]
 fn a_github_projects_child_links_its_issue_and_another_trackers_does_not() {
-    let mut document = status_document(
-        2,
-        &[
-            ("busy", Some("demo"), Some(1)),
-            ("busy", Some("other"), Some(2)),
+    let status = Status {
+        children: vec![
+            child_status(1, "demo", 0, "work", Some("42")),
+            child_status(2, "other", 1, "work", Some("17")),
         ],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
-            {"child": 2, "project": "other", "slot": 1, "kind": "work", "issue": "17"},
-        ]),
-        serde_json::json!([]),
-    );
-    document["projects"] = serde_json::json!([
-        {"name": "demo", "tracker": {"name": "github", "scope": "owner/repo"}},
-        {"name": "other", "tracker": {"name": "gitlab", "scope": "owner/repo"}},
-    ]);
-    let page = root_page_of(&document);
+        projects: vec![
+            tracked_project("demo", "github"),
+            tracked_project("other", "gitlab"),
+        ],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), busy_slot(1, "other", 2)])
+    };
+    let page = root_page_of_status(&status);
     let running = section_html(&page, "Running");
     assert!(
         running.contains(
@@ -6514,19 +6457,12 @@ fn a_github_projects_child_links_its_issue_and_another_trackers_does_not() {
 
 #[test]
 fn a_linked_issue_does_not_nest_in_a_running_cards_own_link() {
-    let mut document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([]),
-    );
-    document["projects"] = serde_json::json!([
-        {"name": "demo", "tracker": {"name": "github", "scope": "owner/repo"}},
-    ]);
+    let status = Status {
+        projects: vec![tracked_project("demo", "github")],
+        ..demo_running_status()
+    };
     let started = ("2026-01-02T03:04:05Z", child_started("demo", 0, 1, "work"));
-    let page = seeded_root_page(&document, &[started]);
+    let page = seeded_root_page_of_status(&status, &[started]);
     let running = section_html(&page, "Running");
     assert!(
         running.contains(
@@ -6557,16 +6493,11 @@ fn an_open_history_row_with_a_linked_issue_labels_its_link_close_child_log() {
         history_started(started, "alpha", 1, "work"),
         history_ended(ended, "alpha", 1, 11, "complete"),
     ]);
-    let mut document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    document["projects"] = serde_json::json!([
-        {"name": "alpha", "tracker": {"name": "github", "scope": "owner/repo"}},
-    ]);
-    fs::write(root.join("status.json"), document.to_string()).unwrap();
+    let status = Status {
+        projects: vec![tracked_project("alpha", "github")],
+        ..status_with(1, idle_slots(1))
+    };
+    status::write(&root, fixed_status_time(), &status).unwrap();
     let page = root_page_of_root_at(&root, &format!("/?open={}", child_id_of(1)));
     let section = section_html(&page, "History");
     assert!(
@@ -6611,16 +6542,12 @@ fn a_peek_is_dropped_when_the_last_four_kib_hold_no_line_break() {
 // A claimed Child that has not started yet has no Child log, so it has nothing to peek at.
 #[test]
 fn a_child_with_no_child_log_has_no_peek() {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "10"},
-        ]),
-        serde_json::json!([]),
-    );
+    let status = Status {
+        children: vec![unstarted(child_status(1, "demo", 0, "work", Some("10")))],
+        ..status_with(1, vec![busy_slot(0, "demo", 1)])
+    };
     let claimed = child_claimed_event("demo", 0, 1, "10");
-    let page = seeded_status_page(&document, &[("2026-01-02T03:00:00Z", claimed)], "/");
+    let page = seeded_page_of_status(&status, &[("2026-01-02T03:00:00Z", claimed)], "/");
     assert_eq!(section_text(&page, "Running"), "demo #10 work");
     assert!(!page.contains("<pre"), "{page}");
 }
@@ -6650,14 +6577,6 @@ fn a_child_log_that_is_a_directory_has_no_peek() {
 
 #[test]
 fn a_leftover_card_peeks_at_its_events_childs_log() {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(3))],
-        serde_json::json!([]),
-        serde_json::json!([
-            {"child": 3, "project": "demo", "slot": 0, "issue": "17", "state": "asked-to-stop"},
-        ]),
-    );
     let path = scratch("peek").join("child.log");
     fs::write(&path, b"one\ntwo\n").unwrap();
     let at = rfc3339_ago(600);
@@ -6665,7 +6584,7 @@ fn a_leftover_card_peeks_at_its_events_childs_log() {
         at.as_str(),
         with_child_log(child_started("demo", 5, 3, "work"), path.to_str().unwrap()),
     );
-    let page = seeded_root_page(&document, &[started]);
+    let page = seeded_root_page_of_status(&leftover_demo_status(), &[started]);
     assert_eq!(section_text(&page, "Running"), "demo #17 10m one two");
 }
 
