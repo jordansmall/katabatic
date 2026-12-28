@@ -8,9 +8,11 @@ use std::path::Path;
 use std::sync::LazyLock;
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::events::{Event, SCHEMA, kind, parse_rfc3339, rfc3339};
+use crate::child;
+use crate::events::{Event, Open, SCHEMA, kind, parse_rfc3339, rfc3339};
 use crate::events_database::FILE_NAME;
 use crate::requests::{Kind, Refusal};
+use crate::schedule;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -165,19 +167,19 @@ pub struct Child {
     /// The identity the Events database keys it by.
     pub id: Option<String>,
     pub project: String,
-    pub child: String,
+    pub number: u64,
     /// The `at` of its `child-started`.
     pub started: Option<String>,
-    pub kind: Option<String>,
+    pub kind: Option<Open<schedule::Kind>>,
     pub slot: Option<String>,
     pub ended: bool,
     /// The `at` of the first event that ended it. For a `leftover-child-gone` or
     /// `leftover-child-ended` that is when the next run noticed the Child had gone,
     /// not when it ended.
     pub ended_at: Option<String>,
-    pub outcome: Option<String>,
-    pub recover: Option<String>,
-    pub reason: Option<String>,
+    pub outcome: Option<Open<child::Outcome>>,
+    pub recover: Option<Open<child::RecoverOutcome>>,
+    pub reason: Option<Open<child::Reason>>,
     pub note: Option<String>,
     /// The `why` of its `child-ended`: the settled record's note text.
     pub why: Option<String>,
@@ -481,6 +483,11 @@ fn ended_child() -> String {
     )
 }
 
+/// A column's word as the case this build has for it, or as written when it has none.
+fn open_word<T: serde::de::DeserializeOwned>(word: Option<String>) -> Option<Open<T>> {
+    word.and_then(|word| serde_json::from_value(Value::String(word)).ok())
+}
+
 /// A row of `reconciled_columns` as a Child.
 fn child_of(row: &rusqlite::Row) -> rusqlite::Result<Child> {
     let text = |column: usize| row.get::<_, Option<String>>(column);
@@ -500,18 +507,18 @@ fn child_of(row: &rusqlite::Row) -> rusqlite::Result<Child> {
             .is_some_and(|(merged, ended)| ended <= merged);
     Ok(Child {
         id: text(0)?,
-        child: row.get::<_, i64>(1)?.to_string(),
+        number: row.get::<_, i64>(1)?.try_into().unwrap_or_default(),
         project: text(2)?.unwrap_or_default(),
-        kind: text(3)?,
+        kind: open_word(text(3)?),
         slot: row.get::<_, Option<i64>>(4)?.map(|slot| slot.to_string()),
         ended,
         started: text(6)?,
         ended_at,
-        outcome: text(8)?,
-        reason: text(9)?,
+        outcome: open_word(text(8)?),
+        reason: open_word(text(9)?),
         note: text(10)?,
         why: text(11)?,
-        recover: text(12)?,
+        recover: open_word(text(12)?),
         issue: text(13)?,
         pr_url: text(14)?,
         child_log: text(15)?,
@@ -2011,19 +2018,13 @@ mod tests {
             .unwrap();
         let size = PAGE_SIZE;
         assert_eq!(history.children.len(), size);
-        assert_eq!(history.children[0].child, total.to_string());
+        assert_eq!(history.children[0].number.to_string(), total.to_string());
         assert_eq!(
             history.older.as_deref(),
             history.children[size - 1].id.as_deref()
         );
         let odd = model
-            .history(
-                |child| child.child.parse::<u64>().unwrap() % 2 == 1,
-                None,
-                None,
-                None,
-                size,
-            )
+            .history(|child| child.number % 2 == 1, None, None, None, size)
             .ok()
             .unwrap();
         // The cap counts the kept: 101 odd Children, over twice as many read.

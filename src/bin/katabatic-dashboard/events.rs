@@ -95,7 +95,7 @@ pub fn render_child(
     query: &Query,
     now: SystemTime,
 ) -> String {
-    let (project, child) = (&facts.project, &facts.child);
+    let (project, child) = (&facts.project, facts.number.to_string());
     // The read model returns only Children that started, so this is always the start.
     let started = facts.started.as_deref().unwrap_or_default();
     let offset = Offset::from_query(query);
@@ -103,7 +103,7 @@ pub fn render_child(
         format!(
             "<dd data-outcome data-tone=\"{}\">{}</dd>",
             history::tone(facts).name(),
-            escape(history::outcome_text(facts))
+            escape(&history::outcome_text(facts))
         )
     } else {
         "<dd data-outcome>none yet: this Child is still running</dd>".into()
@@ -161,11 +161,14 @@ pub fn render_child(
          <dt>Started</dt><dd>{}</dd>\n<dt>Ended</dt><dd>{}</dd>\n\
          <dt>Duration</dt><dd>{duration}</dd>\n\
          <dt>Pull request</dt><dd>{pull_request}</dd>\n</dl>\n{logs}\n</section>",
-        escape(child),
+        escape(&child),
         escape(project),
         escape(started),
         escape(project),
-        shown(&facts.kind),
+        facts
+            .kind
+            .as_ref()
+            .map_or("none".into(), |kind| escape(&kind.text())),
         shown(&facts.issue),
         shown(&facts.slot),
         shown(&facts.note),

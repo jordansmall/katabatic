@@ -5,10 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::events::{Event, Writer};
+use katabatic::child;
+use katabatic::events::{Event, Open, Writer};
 use katabatic::events_database::FILE_NAME;
 use katabatic::read_model::{self, Holder, Outcome, Reason, RequestAnswer, Unavailable};
 use katabatic::requests::{Kind, Origin, Refusal};
+use katabatic::schedule;
 use rusqlite::Connection;
 
 fn scratch(name: &str) -> PathBuf {
@@ -922,5 +924,90 @@ fn a_root_whose_events_are_all_routine_has_read_rows_though_none_is_kept() {
 
     assert!(page.entries.is_empty());
     assert!(page.read_any);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A `child-ended` of `project`'s Child `child`, keyed by `id`, with the given words.
+fn ended(
+    project: &str,
+    child: u64,
+    id: u64,
+    outcome: Option<&str>,
+    recover: Option<&str>,
+    reason: Option<&str>,
+) -> Event {
+    Event::ChildEnded {
+        project: project.into(),
+        slot: 1,
+        child,
+        child_id: Some(child_id(id)),
+        issue: None,
+        exit: "exited".into(),
+        code: Some(0),
+        signal: None,
+        reason: reason.map(Into::into),
+        time_limit_seconds: None,
+        outcome: outcome.map(Into::into),
+        recover: recover.map(Into::into),
+        note: None,
+        why: None,
+        settle_reason: None,
+        pr_url: None,
+        child_log: format!("/var/lib/katabatic/projects/{project}/logs/child-{child}.log"),
+        pass_logs: Vec::new(),
+        stopped_on_request: false,
+    }
+}
+
+#[test]
+fn a_child_reads_back_with_typed_facts_and_keeps_a_word_this_build_has_no_case_for() {
+    let (root, model) = seeded(
+        "typed-child",
+        &[
+            started("demo", 1, 11, 1),
+            ended("demo", 11, 1, Some("complete"), Some("landed"), None),
+            started("demo", 1, 12, 2),
+            ended("demo", 12, 2, None, None, Some("nothing-to-do")),
+            started("demo", 1, 13, 3),
+            ended(
+                "demo",
+                13,
+                3,
+                Some("from-later"),
+                Some("from-later"),
+                Some("from-later"),
+            ),
+        ],
+    );
+    let read = |id| {
+        model
+            .child(&child_id(id))
+            .expect("readable")
+            .expect("the Child is there")
+    };
+
+    let complete = read(1);
+    assert_eq!(complete.number, 11);
+    assert_eq!(complete.kind, Some(Open::Known(schedule::Kind::Work)));
+    assert_eq!(
+        complete.outcome,
+        Some(Open::Known(child::Outcome::Complete))
+    );
+    assert_eq!(
+        complete.recover,
+        Some(Open::Known(child::RecoverOutcome::Landed))
+    );
+    assert_eq!(complete.reason, None);
+
+    let idle = read(2);
+    assert_eq!(idle.number, 12);
+    assert_eq!(idle.outcome, None);
+    assert_eq!(idle.reason, Some(Open::Known(child::Reason::NothingToDo)));
+
+    let later = read(3);
+    let word = || serde_json::json!("from-later");
+    assert_eq!(later.outcome, Some(Open::Unknown(word())));
+    assert_eq!(later.reason, Some(Open::Unknown(word())));
+    assert_eq!(later.recover, Some(Open::Unknown(word())));
     let _ = fs::remove_dir_all(&root);
 }

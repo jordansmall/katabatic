@@ -180,6 +180,21 @@ pub enum Open<T> {
     Unknown(serde_json::Value),
 }
 
+impl<T: Serialize> Open<T> {
+    /// The word as written: a known case's wire name, a string's own text, or any other value as
+    /// compact JSON.
+    pub fn text(&self) -> String {
+        let value = match self {
+            Open::Known(known) => serde_json::to_value(known).unwrap_or(serde_json::Value::Null),
+            Open::Unknown(value) => value.clone(),
+        };
+        match value {
+            serde_json::Value::String(text) => text,
+            other => other.to_string(),
+        }
+    }
+}
+
 impl<T> From<T> for Open<T> {
     fn from(known: T) -> Self {
         Open::Known(known)
