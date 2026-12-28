@@ -7367,18 +7367,16 @@ fn the_history_links_an_http_pull_request_and_not_a_javascript_one() {
     assert!(!history.contains("javascript"), "{history}");
 }
 
+/// A Status with a Project, so the Headline and Projects sections both have something to show.
+fn a_status_with_a_project() -> Status {
+    status_of_projects(vec![project_status("demo")])
+}
+
 /// The `/` page of a Dashboard over a State root whose status file decodes and whose Events
 /// database `prepare` sets up (or leaves out).
 fn root_page_over_database(label: &str, prepare: impl FnOnce(&Path)) -> String {
     let root = scratch(label);
-    fs::copy(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/status/status.json"
-        ),
-        root.join("status.json"),
-    )
-    .unwrap();
+    status::write(&root, fixed_status_time(), &a_status_with_a_project()).unwrap();
     prepare(&root);
     root_page_of_root(&root)
 }
@@ -7425,14 +7423,7 @@ fn the_history_over_a_database_without_its_views_names_them() {
 fn the_projects_page_shows_the_status_files_cards_whatever_the_events_database_is() {
     let projects_page = |label: &str, prepare: &dyn Fn(&Path)| {
         let root = scratch(label);
-        fs::copy(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/status/status.json"
-            ),
-            root.join("status.json"),
-        )
-        .unwrap();
+        status::write(&root, fixed_status_time(), &a_status_with_a_project()).unwrap();
         prepare(&root);
         let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
         let response = dashboard.get("/projects");
@@ -7491,14 +7482,7 @@ fn the_history_follows_the_ledger_when_the_status_file_decodes() {
         history_started(ago(20), "demo", 1, "work"),
         history_ended(ago(10), "demo", 1, 7, "complete"),
     ]);
-    fs::copy(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/status/status.json"
-        ),
-        root.join("status.json"),
-    )
-    .unwrap();
+    status::write(&root, fixed_status_time(), &a_status_with_a_project()).unwrap();
     let page = root_page_of_root(&root);
     assert!(has_section(&page, "Headline"), "{page}");
     assert!(
@@ -7559,15 +7543,10 @@ fn half_hour_range_at(start: i64, tz: Option<i64>) -> String {
 fn usage_page(events: &[(i64, Event)], pool: u64) -> String {
     let root = scratch("usage");
     write_events(&root, events);
-    let document = status_document(
-        pool,
-        &[("free", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&document).unwrap(),
+    status::write(
+        &root,
+        fixed_status_time(),
+        &status_with(pool, idle_slots(pool)),
     )
     .unwrap();
     root_page_in(&root)
@@ -7798,18 +7777,11 @@ fn bars_are_measured_against_the_pool_in_each_projects_colour() {
             usage_ended(start + 900, "beta", 1),
         ],
     );
-    let mut document = status_document(
-        4,
-        &[("free", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    document["projects"] = serde_json::json!([{"name": "alpha"}, {"name": "beta"}]);
-    fs::write(
-        root.join("status.json"),
-        serde_json::to_string(&document).unwrap(),
-    )
-    .unwrap();
+    let status = Status {
+        projects: vec![project_status("alpha"), project_status("beta")],
+        ..status_with(4, idle_slots(4))
+    };
+    status::write(&root, fixed_status_time(), &status).unwrap();
     let page = root_page_in(&root);
     let colours: Vec<String> = colours_of(&page, "Projects")
         .into_iter()
@@ -8047,9 +8019,9 @@ fn an_open_key_opens_the_child_with_a_tab_for_its_child_log_then_each_pass_log()
             box_started_event("demo", 1, "/logs/pass-b.log"),
         ),
     ];
-    let document = busy_demo_document();
-    let page = seeded_status_page(
-        &document,
+    let status = busy_demo_status();
+    let page = seeded_page_of_status(
+        &status,
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000001",
     );
@@ -8074,12 +8046,7 @@ fn an_open_key_opens_the_child_with_a_tab_for_its_child_log_then_each_pass_log()
 #[test]
 fn an_open_key_that_names_no_child_opens_nothing_and_the_page_still_answers() {
     let at = "2026-01-02T03:00:00Z";
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
+    let status = idle_status();
     let events = [(at, child_started("demo", 0, 1, "work"))];
     for open in [
         format!("demo/2/{at}"),
@@ -8090,7 +8057,7 @@ fn an_open_key_that_names_no_child_opens_nothing_and_the_page_still_answers() {
         "demo/1".to_string(),
         String::new(),
     ] {
-        let page = seeded_status_page(&document, &events, &format!("/?open={open}"));
+        let page = seeded_page_of_status(&status, &events, &format!("/?open={open}"));
         assert!(open_child_section(&page).is_none(), "{open}: {page}");
     }
 }
@@ -8123,9 +8090,9 @@ fn two_pass_child_page(query: &str) -> String {
             box_started_event("demo", 1, "/logs/pass-b.log"),
         ),
     ];
-    let document = busy_demo_document();
-    seeded_status_page(
-        &document,
+    let status = busy_demo_status();
+    seeded_page_of_status(
+        &status,
         &events,
         &format!("/?open=01945f2c-0000-7000-8000-000000000001{query}"),
     )
@@ -8153,9 +8120,9 @@ fn open_child_with_log(log: &[u8], query: &str) -> String {
     let path = dir.join("child.log");
     fs::write(&path, log).unwrap();
     let started = with_child_log(child_started("demo", 0, 1, "work"), path.to_str().unwrap());
-    let document = busy_demo_document();
-    seeded_status_page(
-        &document,
+    let status = busy_demo_status();
+    seeded_page_of_status(
+        &status,
         &[(at, started)],
         &format!("/?open=01945f2c-0000-7000-8000-000000000001{query}"),
     )
@@ -8203,14 +8170,9 @@ fn open_log_section_with(name: &str, text: &str, query_tail: &str) -> String {
     fs::write(&child_log, "child text\n").unwrap();
     fs::write(&pass_log, text).unwrap();
     let events = ended_child_events(&child_log, &pass_log);
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = seeded_status_page(
-        &document,
+    let status = idle_status();
+    let page = seeded_page_of_status(
+        &status,
         &events,
         &format!("/?open=01945f2c-0000-7000-8000-000000000001{query_tail}"),
     );
@@ -8484,8 +8446,7 @@ fn the_open_log_names_the_log_url_a_script_can_follow_by_byte_range() {
     let log = root.join("child.log");
     fs::write(&log, "0123456789\n").unwrap();
     let started = with_child_log(child_started("demo", 0, 1, "work"), log.to_str().unwrap());
-    let document = busy_demo_document();
-    fs::write(root.join("status.json"), document.to_string()).unwrap();
+    status::write(&root, fixed_status_time(), &busy_demo_status()).unwrap();
     seed_events(&root, &[(at, started)]);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let page = body_of(&dashboard.get("/?open=01945f2c-0000-7000-8000-000000000001")).to_string();
@@ -8542,9 +8503,9 @@ fn a_pass_log_tab_shows_its_own_log_on_disk_escaped() {
         (at, box_started_event("demo", 1, pass_a.to_str().unwrap())),
         (at, box_started_event("demo", 1, pass_b.to_str().unwrap())),
     ];
-    let document = busy_demo_document();
-    let page = seeded_status_page(
-        &document,
+    let status = busy_demo_status();
+    let page = seeded_page_of_status(
+        &status,
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000001&tab=2",
     );
@@ -8565,9 +8526,9 @@ fn an_open_log_that_is_present_but_cannot_be_read_shows_unreadable() {
         child_started("demo", 0, 1, "work"),
         directory.to_str().unwrap(),
     );
-    let document = busy_demo_document();
-    let page = seeded_status_page(
-        &document,
+    let status = busy_demo_status();
+    let page = seeded_page_of_status(
+        &status,
         &[(at, started)],
         "/?open=01945f2c-0000-7000-8000-000000000001",
     );
@@ -8589,9 +8550,10 @@ fn a_log_longer_than_the_window_with_no_line_break_shows_the_whole_window() {
     assert!(body.len() > 60 * 1024, "{}", body.len());
 }
 
-/// The open section of a Child started at `at` whose logs are all absent, under `status`.
-fn open_absent_logs(at: &str, status: &mut serde_json::Value, tab: usize) -> String {
-    status["katabatic"]["logRemoval"] = serde_json::json!({"days": 1});
+/// The open section of a Child started at `at` whose logs are all absent, with log removal on.
+fn open_absent_logs(at: &str, tab: usize) -> String {
+    let mut status = busy_demo_status();
+    status.katabatic.log_removal = Some(LogRemoval { days: 1 });
     let events = [
         (
             at,
@@ -8599,8 +8561,8 @@ fn open_absent_logs(at: &str, status: &mut serde_json::Value, tab: usize) -> Str
         ),
         (at, box_started_event("demo", 1, "/gone/pass.log")),
     ];
-    let page = seeded_status_page(
-        status,
+    let page = seeded_page_of_status(
+        &status,
         &events,
         &format!("/?open=01945f2c-0000-7000-8000-000000000001&tab={tab}"),
     );
@@ -8611,8 +8573,7 @@ fn open_absent_logs(at: &str, status: &mut serde_json::Value, tab: usize) -> Str
 
 #[test]
 fn an_absent_child_log_is_pruned_in_place_when_removal_is_on_and_the_event_is_old() {
-    let mut status = busy_demo_document();
-    let section = open_absent_logs("2000-01-01T00:00:00Z", &mut status, 0);
+    let section = open_absent_logs("2000-01-01T00:00:00Z", 0);
     assert!(
         section.contains("<p><span class=\"pruned\">pruned</span></p>"),
         "{section}"
@@ -8622,13 +8583,12 @@ fn an_absent_child_log_is_pruned_in_place_when_removal_is_on_and_the_event_is_ol
 
 #[test]
 fn an_absent_log_is_missing_in_place_when_the_event_is_new_and_a_pass_log_is_never_pruned() {
-    let mut status = busy_demo_document();
-    let section = open_absent_logs("2999-01-01T00:00:00Z", &mut status, 0);
+    let section = open_absent_logs("2999-01-01T00:00:00Z", 0);
     assert!(
         section.contains("<p><span class=\"missing\">missing</span></p>"),
         "{section}"
     );
-    let section = open_absent_logs("2000-01-01T00:00:00Z", &mut status, 1);
+    let section = open_absent_logs("2000-01-01T00:00:00Z", 1);
     assert!(
         section.contains("<p><span class=\"missing\">missing</span></p>"),
         "{section}"
@@ -8639,8 +8599,8 @@ fn an_absent_log_is_missing_in_place_when_the_event_is_new_and_a_pass_log_is_nev
 #[test]
 fn an_open_child_with_no_child_log_shows_none_in_place() {
     let claimed = child_claimed_event("demo", 0, 1, "42");
-    let page = seeded_status_page(
-        &busy_demo_document(),
+    let page = seeded_page_of_status(
+        &busy_demo_status(),
         &[("2026-01-02T03:00:00Z", claimed)],
         "/?open=01945f2c-0000-7000-8000-000000000001",
     );
@@ -8659,21 +8619,17 @@ fn hrefs(page: &str, label: &str) -> Vec<String> {
         .collect()
 }
 
-/// A status document with one busy Slot holding `demo`'s Child 1.
-fn busy_demo_document() -> serde_json::Value {
-    status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
-        ]),
-        serde_json::json!([]),
-    )
+/// A Status with one busy Slot holding `demo`'s Child 1, working issue 42.
+fn busy_demo_status() -> Status {
+    Status {
+        children: vec![child_status(1, "demo", 0, "work", Some("42"))],
+        ..status_with(1, vec![busy_slot(0, "demo", 1)])
+    }
 }
 
-fn one_busy_demo_child(at: &str) -> (serde_json::Value, Vec<(&str, Event)>) {
+fn one_busy_demo_child(at: &str) -> (Status, Vec<(&str, Event)>) {
     (
-        busy_demo_document(),
+        busy_demo_status(),
         vec![(at, child_started("demo", 0, 1, "work"))],
     )
 }
@@ -8681,8 +8637,8 @@ fn one_busy_demo_child(at: &str) -> (serde_json::Value, Vec<(&str, Event)>) {
 #[test]
 fn a_busy_slot_card_and_its_running_card_link_to_open_that_child() {
     let at = rfc3339_ago(600);
-    let (document, events) = one_busy_demo_child(&at);
-    let page = seeded_root_page(&document, &events);
+    let (status, events) = one_busy_demo_child(&at);
+    let page = seeded_root_page_of_status(&status, &events);
     let link = "/?open=01945f2c-0000-7000-8000-000000000001".to_string();
     assert_eq!(hrefs(&page, "Slots"), std::slice::from_ref(&link), "{page}");
     assert_eq!(hrefs(&page, "Running"), [link], "{page}");
@@ -8694,14 +8650,10 @@ fn a_busy_slot_card_and_its_running_card_link_to_open_that_child() {
 fn every_slot_card_running_card_and_history_row_carries_its_key() {
     let started = rfc3339_ago(600);
     let ended = rfc3339_ago(300);
-    let document = status_document(
-        2,
-        &[("busy", Some("demo"), Some(1)), ("idle", None, None)],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
-        ]),
-        serde_json::json!([]),
-    );
+    let status = Status {
+        children: vec![child_status(1, "demo", 0, "work", Some("42"))],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), idle_slot(1)])
+    };
     let events = [
         (started.as_str(), child_started("demo", 0, 1, "work")),
         (started.as_str(), child_started("demo", 1, 2, "work")),
@@ -8710,7 +8662,7 @@ fn every_slot_card_running_card_and_history_row_carries_its_key() {
             child_ended_event("demo", 2, "/logs/demo-2.log", Some("complete"), &[]),
         ),
     ];
-    let page = seeded_root_page(&document, &events);
+    let page = seeded_root_page_of_status(&status, &events);
     let slots = section_html(&page, "Slots");
     assert!(slots.contains(" data-key=\"0\">"), "{slots}");
     assert!(slots.contains("<li data-key=\"1\">free</li>"), "{slots}");
@@ -8730,8 +8682,8 @@ fn every_slot_card_running_card_and_history_row_carries_its_key() {
 #[test]
 fn the_links_keep_the_other_parameters_drop_tab_and_replace_open() {
     let at = rfc3339_ago(600);
-    let (document, events) = one_busy_demo_child(&at);
-    let page = seeded_status_page(&document, &events, "/?theme=dark&tab=2&open=other&junk");
+    let (status, events) = one_busy_demo_child(&at);
+    let page = seeded_page_of_status(&status, &events, "/?theme=dark&tab=2&open=other&junk");
     let link = "/?theme=dark&amp;junk&amp;open=01945f2c-0000-7000-8000-000000000001".to_string();
     assert_eq!(hrefs(&page, "Slots"), std::slice::from_ref(&link), "{page}");
     assert_eq!(hrefs(&page, "Running"), [link], "{page}");
@@ -8739,15 +8691,8 @@ fn the_links_keep_the_other_parameters_drop_tab_and_replace_open() {
 
 #[test]
 fn a_busy_slot_with_no_events_child_has_no_link() {
-    let document = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = seeded_root_page(&document, &[]);
+    let status = busy_demo_status();
+    let page = seeded_root_page_of_status(&status, &[]);
     assert!(hrefs(&page, "Slots").is_empty(), "{page}");
     assert!(hrefs(&page, "Running").is_empty(), "{page}");
     assert_eq!(pill_texts(&page, "Slots"), ["demo #42 · work"]);
@@ -8756,16 +8701,12 @@ fn a_busy_slot_with_no_events_child_has_no_link() {
 #[test]
 fn a_busy_slot_whose_child_id_is_not_plain_has_no_link() {
     let at = rfc3339_ago(600);
-    let document = status_document(
-        1,
-        &[("busy", Some("a&b"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": "a&b", "slot": 0, "kind": "work", "issue": "42"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = seeded_root_page(
-        &document,
+    let status = Status {
+        children: vec![child_status(1, "a&b", 0, "work", Some("42"))],
+        ..status_with(1, vec![busy_slot(0, "a&b", 1)])
+    };
+    let page = seeded_root_page_of_status(
+        &status,
         &[(
             &at,
             with_child_id(child_started("a&b", 0, 1, "work"), "not plain"),
@@ -8823,14 +8764,9 @@ fn opening_a_finished_child_shows_its_tabs_and_the_selected_log() {
     fs::write(&child_log, "child <text>\n").unwrap();
     fs::write(&pass_log, "pass text\n").unwrap();
     let events = ended_child_events(&child_log, &pass_log);
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = seeded_status_page(
-        &document,
+    let status = idle_status();
+    let page = seeded_page_of_status(
+        &status,
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000001",
     );
@@ -8842,8 +8778,8 @@ fn opening_a_finished_child_shows_its_tabs_and_the_selected_log() {
         Some("child &lt;text&gt;\n"),
         "{section}"
     );
-    let page = seeded_status_page(
-        &document,
+    let page = seeded_page_of_status(
+        &status,
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000001&tab=1",
     );
@@ -8854,14 +8790,8 @@ fn opening_a_finished_child_shows_its_tabs_and_the_selected_log() {
 
 #[test]
 fn a_finished_childs_absent_logs_show_pruned_or_missing_as_for_a_running_one() {
-    let mut status = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    status["katabatic"]["logRemoval"] = serde_json::json!({"days": 1});
-    let gone = |at: &str, tab: usize, status: &serde_json::Value| {
+    let status = status_with_removal(Some(1));
+    let gone = |at: &str, tab: usize, status: &Status| {
         let ended = format!("{}05:00Z", &at[..14]);
         let events = [
             (
@@ -8880,7 +8810,7 @@ fn a_finished_childs_absent_logs_show_pruned_or_missing_as_for_a_running_one() {
                 ),
             ),
         ];
-        let page = seeded_status_page(
+        let page = seeded_page_of_status(
             status,
             &events,
             &format!("/?open=01945f2c-0000-7000-8000-000000000001&tab={tab}"),
@@ -8949,13 +8879,13 @@ fn an_open_key_opens_a_running_child_inside_its_card_in_place_of_its_peek() {
     let log = dir.join("child.log");
     fs::write(&log, "one\ntwo\n").unwrap();
     let at = rfc3339_ago(600);
-    let (document, started) = one_busy_demo_child(&at);
+    let (status, started) = one_busy_demo_child(&at);
     let events: Vec<_> = started
         .into_iter()
         .map(|(at, event)| (at, with_child_log(event, log.to_str().unwrap())))
         .collect();
-    let page = seeded_status_page(
-        &document,
+    let page = seeded_page_of_status(
+        &status,
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000001",
     );
@@ -9002,12 +8932,12 @@ fn an_unopened_running_card_keeps_its_peek_and_has_no_logs() {
     let log = dir.join("child.log");
     fs::write(&log, "one\ntwo\n").unwrap();
     let at = rfc3339_ago(600);
-    let (document, started) = one_busy_demo_child(&at);
+    let (status, started) = one_busy_demo_child(&at);
     let events: Vec<_> = started
         .into_iter()
         .map(|(at, event)| (at, with_child_log(event, log.to_str().unwrap())))
         .collect();
-    let page = seeded_status_page(&document, &events, "/?open=demo/1/elsewhere");
+    let page = seeded_page_of_status(&status, &events, "/?open=demo/1/elsewhere");
     assert!(page.contains("<pre class=\"peek\">"), "{page}");
     assert!(!page.contains("<ul aria-label=\"Logs\">"), "{page}");
 }
@@ -9015,9 +8945,9 @@ fn an_unopened_running_card_keeps_its_peek_and_has_no_logs() {
 #[test]
 fn no_open_child_section_renders_outside_the_running_card() {
     let at = rfc3339_ago(600);
-    let (document, events) = one_busy_demo_child(&at);
-    let page = seeded_status_page(
-        &document,
+    let (status, events) = one_busy_demo_child(&at);
+    let page = seeded_page_of_status(
+        &status,
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000001",
     );
@@ -9034,13 +8964,8 @@ fn no_open_child_section_renders_outside_the_running_card() {
         1
     );
     // A key naming no Running card or History row opens nothing.
-    let idle = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = seeded_status_page(
+    let idle = idle_status();
+    let page = seeded_page_of_status(
         &idle,
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000001",
@@ -9072,13 +8997,8 @@ fn two_finished_work_children() -> Vec<(&'static str, Event)> {
     events
 }
 
-fn idle_document() -> serde_json::Value {
-    status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    )
+fn idle_status() -> Status {
+    status_with(1, idle_slots(1))
 }
 
 /// The History section's HTML with nested sections kept, ending at History's own `</section>`.
@@ -9110,8 +9030,8 @@ fn history_with_nested(page: &str) -> &str {
 #[test]
 fn opening_a_finished_child_puts_its_logs_in_history_after_its_row_and_before_the_next() {
     let events = two_finished_work_children();
-    let page = seeded_status_page(
-        &idle_document(),
+    let page = seeded_page_of_status(
+        &idle_status(),
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000002",
     );
@@ -9136,8 +9056,8 @@ fn a_finished_child_recorded_twice_opens_only_its_first_history_row() {
     let mut events = two_finished_work_children();
     let (started, ended) = (events[2].clone(), events[3].clone());
     events.extend([started, ended]);
-    let page = seeded_status_page(
-        &idle_document(),
+    let page = seeded_page_of_status(
+        &idle_status(),
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000002",
     );
@@ -9151,8 +9071,8 @@ fn a_finished_child_recorded_twice_opens_only_its_first_history_row() {
 #[test]
 fn only_the_open_history_row_is_marked_open() {
     let events = two_finished_work_children();
-    let page = seeded_status_page(
-        &idle_document(),
+    let page = seeded_page_of_status(
+        &idle_status(),
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000002",
     );
@@ -9161,7 +9081,7 @@ fn only_the_open_history_row_is_marked_open() {
     let marked = history.find("class=\"open\"").unwrap();
     assert!(marked < history.find(">#8 work<").unwrap(), "{history}");
     assert!(marked < history.find("<ul aria-label=\"Logs\">").unwrap());
-    let page = seeded_status_page(&idle_document(), &events, "/");
+    let page = seeded_page_of_status(&idle_status(), &events, "/");
     assert!(!page.contains("class=\"open\""), "{page}");
 }
 
@@ -9199,9 +9119,9 @@ fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
 #[test]
 fn the_open_running_cards_line_and_close_keep_the_theme_while_its_slot_pill_still_opens() {
     let at = rfc3339_ago(600);
-    let (document, events) = one_busy_demo_child(&at);
-    let page = seeded_status_page(
-        &document,
+    let (status, events) = one_busy_demo_child(&at);
+    let page = seeded_page_of_status(
+        &status,
         &events,
         "/?theme=dark&tab=1&open=01945f2c-0000-7000-8000-000000000001",
     );
@@ -9228,8 +9148,8 @@ fn the_open_running_cards_line_and_close_keep_the_theme_while_its_slot_pill_stil
 #[test]
 fn the_open_history_row_links_to_close_and_other_rows_to_their_own_open() {
     let events = two_finished_work_children();
-    let page = seeded_status_page(
-        &idle_document(),
+    let page = seeded_page_of_status(
+        &idle_status(),
         &events,
         "/?theme=dark&tab=0&open=01945f2c-0000-7000-8000-000000000002",
     );
@@ -9250,8 +9170,8 @@ fn the_open_history_row_links_to_close_and_other_rows_to_their_own_open() {
 #[test]
 fn the_open_child_section_has_a_close_link_after_its_logs_that_goes_to_the_bare_page() {
     let events = two_finished_work_children();
-    let page = seeded_status_page(
-        &idle_document(),
+    let page = seeded_page_of_status(
+        &idle_status(),
         &events,
         "/?open=01945f2c-0000-7000-8000-000000000002",
     );
