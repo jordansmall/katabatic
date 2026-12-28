@@ -6,6 +6,7 @@ pub mod comparison;
 pub mod demand;
 pub mod description;
 pub mod disk;
+pub mod errand;
 pub mod events;
 pub mod events_database;
 pub mod gc_root;
