@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::demand::{AskForDemand, BlockerState, Cause, Held, LauncherError, Reading};
-use katabatic::errand::{Errands, Started};
+use katabatic::errand::{Errand, Errands, Read, Replacement, Started};
 use katabatic::launch::{Host, Project, Report, Run, read_credentials, start};
 use katabatic::schedule::{InProgress, Kind, StateDirectory};
 use katabatic::state_root::project_dir;
@@ -861,4 +861,112 @@ fn a_kept_output_file_is_private_to_its_owner() {
     };
     let mode = fs::metadata(&output).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
+}
+
+/// A kept log holding `contents`, at a path in a fresh fixture.
+fn kept_log(label: &str, contents: &str) -> PathBuf {
+    let fx = Fixture::new(label);
+    let path = fx.root.join("katabatic-demand-1-0.log");
+    fs::write(&path, contents).unwrap();
+    path
+}
+
+#[test]
+fn the_probe_asks_for_demand_and_a_replacement_ends_it_early() {
+    assert_eq!(
+        AskForDemand.args(),
+        ["demand", "--include-stranded", "--answer-cache"]
+    );
+    assert_eq!(AskForDemand::LOG, "demand");
+    assert_eq!(AskForDemand::REPLACEMENT, Replacement::EndsEarly);
+}
+
+#[test]
+fn reading_an_exit_zero_with_a_record_answers_its_counts_and_removes_the_log() {
+    let path = kept_log("read-counts", COUNTS_ANSWER);
+    let read = AskForDemand::read(
+        Report::Exited {
+            project: "demo".into(),
+            code: Some(0),
+            signal: None,
+        },
+        &path,
+    );
+    assert_eq!(read, Read::Answer(counts(1, 0, 0)));
+    assert!(!path.exists());
+}
+
+#[test]
+fn reading_a_failed_exit_answers_could_not_ask_naming_the_kept_log() {
+    let message = r#"{"v":1,"error":{"class":"tracker","message":"boom"}}"#;
+    let path = kept_log("read-failed", message);
+    let read = AskForDemand::read(
+        Report::Exited {
+            project: "demo".into(),
+            code: Some(3),
+            signal: None,
+        },
+        &path,
+    );
+    assert_eq!(
+        read,
+        Read::Answer(Reading::CouldNotAsk {
+            project: "demo".into(),
+            cause: Cause::Exited {
+                code: Some(3),
+                signal: None,
+                error: Some(LauncherError {
+                    class: "tracker".into(),
+                    message: "boom".into()
+                })
+            },
+            output: Some(path.clone()),
+        })
+    );
+    assert!(path.exists());
+}
+
+#[test]
+fn reading_a_time_out_answers_could_not_ask_naming_the_kept_log() {
+    let path = kept_log("read-timed-out", "asking...\n");
+    let time_limit = Duration::from_secs(7);
+    let read = AskForDemand::read(
+        Report::TimedOut {
+            project: "demo".into(),
+            time_limit,
+        },
+        &path,
+    );
+    assert_eq!(
+        read,
+        Read::Answer(Reading::CouldNotAsk {
+            project: "demo".into(),
+            cause: Cause::TimedOut { time_limit },
+            output: Some(path.clone()),
+        })
+    );
+    assert!(path.exists());
+}
+
+#[test]
+fn reading_a_hold_answers_could_not_ask_with_no_output() {
+    let read = AskForDemand::read(
+        Report::Held {
+            project: "demo".into(),
+            missing: vec![vec!["GH_TOKEN".into()]],
+            files: vec![],
+        },
+        &kept_log("read-held", COUNTS_ANSWER),
+    );
+    assert_eq!(
+        read,
+        Read::Answer(Reading::CouldNotAsk {
+            project: "demo".into(),
+            cause: Cause::Held {
+                missing: vec![vec!["GH_TOKEN".into()]],
+                files: vec![],
+            },
+            output: None,
+        })
+    );
 }
