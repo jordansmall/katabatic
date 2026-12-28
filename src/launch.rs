@@ -242,20 +242,6 @@ pub fn start(
     start_with(host, project, run, Some(credentials), &[], reports)
 }
 
-/// Starts the launcher with no credentials and without reading any Secrets file, host-wide or the
-/// Project's own, so a missing or unusable one never holds the run (no `Report::Held` is sent).
-/// `path_tail` is appended to the launcher's `PATH` after its runtime, helper and Katabatic
-/// directories.
-pub fn start_uncredentialed(
-    host: &Host,
-    project: &Project,
-    run: Run,
-    path_tail: &[PathBuf],
-    reports: Sender<Report>,
-) -> io::Result<Signaller> {
-    start_with(host, project, run, None, path_tail, reports)
-}
-
 /// Runs the launcher with `args` and waits for it, with no credentials and no Secrets file read.
 /// Unlike a start, its stdout and stderr are this process's own, so what it prints passes through
 /// unchanged, and it has no time limit and no process group of its own, so an operator's Ctrl-C

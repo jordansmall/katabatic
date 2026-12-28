@@ -475,6 +475,7 @@ fn each_errand_kind_has_its_own_log_name() {
         katabatic::demand::AskForDemand::LOG,
         katabatic::sweep::LateMergeSweep::LOG,
         katabatic::box_build::BuildBox::LOG,
+        katabatic::runtime_check::CheckRuntime::LOG,
     ];
     for (i, log) in logs.iter().enumerate() {
         assert!(!logs[i + 1..].contains(log), "{log} names two Errand kinds");

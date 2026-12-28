@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use katabatic::launch::{Host, Project};
-use katabatic::runtime_check::{self, RuntimeChecked};
+use katabatic::errand::{Errand, Errands, Read, Replacement};
+use katabatic::launch::{Host, Project, Report};
+use katabatic::runtime_check::{self, CheckRuntime, Checking, RuntimeChecked};
+use katabatic::schedule::StateDirectory;
 use katabatic::state_root::project_dir;
 use serde_json::Value;
 
@@ -89,18 +91,24 @@ impl Fixture {
 
     fn check_within(&self, require_delegation: bool, time_limit: Duration) -> RuntimeChecked {
         let (tx, rx) = mpsc::channel();
-        let (directories, _) = mpsc::channel();
-        runtime_check::check(
-            &self.host,
-            &self.project,
-            require_delegation,
-            time_limit,
-            tx,
-            directories,
-        )
-        .unwrap();
-        rx.recv_timeout(Duration::from_secs(10))
-            .expect("no message from the check")
+        Errands::default()
+            .start_uncredentialed(
+                CheckRuntime { require_delegation },
+                &self.host,
+                &self.project,
+                time_limit,
+                tx,
+            )
+            .unwrap();
+        loop {
+            match rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("no answer from the check")
+            {
+                Checking::Checked(checked) => return checked,
+                Checking::StateDirectory { .. } => {}
+            }
+        }
     }
 }
 
@@ -379,4 +387,97 @@ fn a_document_with_an_unknown_version_is_ignored_and_reported_no_result() {
     );
 
     assert_eq!(fx.check().result, runtime_check::Outcome::NoResult);
+}
+
+fn exited(code: Option<i32>) -> Report {
+    Report::Exited {
+        project: "demo".into(),
+        code,
+        signal: None,
+    }
+}
+
+fn check_runtime() -> CheckRuntime {
+    CheckRuntime {
+        require_delegation: false,
+    }
+}
+
+fn read_answer(report: Report, path: &Path) -> RuntimeChecked {
+    match check_runtime().read(report, path) {
+        Read::Answer(Checking::Checked(checked)) => {
+            assert_eq!(checked.project, "demo");
+            assert_eq!(checked.output, path);
+            checked
+        }
+        other => panic!("not an answer: {other:?}"),
+    }
+}
+
+#[test]
+fn reading_a_time_out_answers_timed_out() {
+    let time_limit = Duration::from_secs(7);
+    let report = Report::TimedOut {
+        project: "demo".into(),
+        time_limit,
+    };
+    assert_eq!(
+        read_answer(report, Path::new("/kept/runtime-check.log")).result,
+        runtime_check::Outcome::TimedOut { time_limit }
+    );
+}
+
+#[test]
+fn reading_the_state_directory_is_heard_before_the_answer() {
+    let directory = StateDirectory::Created { stamped_at_unix: 5 };
+    let read = check_runtime().read(
+        Report::StateDirectory {
+            project: "demo".into(),
+            directory,
+        },
+        Path::new("/kept/runtime-check.log"),
+    );
+    assert_eq!(
+        read,
+        Read::Before(Checking::StateDirectory {
+            project: "demo".into(),
+            directory
+        })
+    );
+}
+
+#[test]
+fn reading_an_exit_zero_with_a_passing_document_in_the_kept_file_answers_passed() {
+    let fx = Fixture::new("read-passed");
+    let kept = fx.root.join("kept.log");
+    fs::write(&kept, format!("doctor: warming up\n{PASSING}\n")).unwrap();
+
+    assert_eq!(
+        read_answer(exited(Some(0)), &kept).result,
+        runtime_check::Outcome::Passed
+    );
+}
+
+#[test]
+fn reading_an_exit_with_no_kept_file_answers_no_result() {
+    let fx = Fixture::new("read-missing");
+
+    assert_eq!(
+        read_answer(exited(Some(0)), &fx.root.join("absent.log")).result,
+        runtime_check::Outcome::NoResult
+    );
+}
+
+#[test]
+fn a_runtime_check_is_asked_for_the_runtime_only_doctor_and_a_replacement_waits_for_it() {
+    let delegating = CheckRuntime {
+        require_delegation: true,
+    };
+    assert_eq!(check_runtime().args(), ["doctor", "--runtime-only"]);
+    assert_eq!(
+        delegating.args(),
+        ["doctor", "--runtime-only", "--require-cgroup-delegation"]
+    );
+    assert!(check_runtime().path_tail().is_empty());
+    assert_eq!(CheckRuntime::REPLACEMENT, Replacement::WaitsFor);
 }
