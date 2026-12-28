@@ -1,6 +1,7 @@
 //! The Dashboard as an outside reader sees it: a spawned program, its stdout and stderr, and
-//! the HTTP it speaks. The crate is reached only to seed history: events are built as
-//! `katabatic::events::Event` and written by its `Writer`.
+//! the HTTP it speaks. The crate is reached only to seed what the Dashboard reads: events are
+//! built as `katabatic::events::Event` and written by its `Writer`, and the status file by
+//! `katabatic::status::write`.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -11,6 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{Event, Writer, parse_rfc3339};
+use katabatic::status::{
+    self, Applied, ChildStatus, Katabatic, LeftoverState, LeftoverStatus, Pool, Slot, SlotState,
+    Status,
+};
 
 #[path = "support/events_history.rs"]
 mod events_history;
@@ -845,6 +850,109 @@ fn root_page_of(document: &serde_json::Value) -> String {
     root_page_for(&file)
 }
 
+/// 2026-01-02T03:04:05Z, for tests that do not care when the status was written.
+fn fixed_status_time() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_767_323_045)
+}
+
+fn seconds_ago(seconds: u64) -> SystemTime {
+    SystemTime::now() - Duration::from_secs(seconds)
+}
+
+fn idle_slot(slot: u64) -> Slot {
+    Slot {
+        slot,
+        state: SlotState::Idle,
+        project: None,
+        child: None,
+    }
+}
+
+fn idle_slots(count: u64) -> Vec<Slot> {
+    (0..count).map(idle_slot).collect()
+}
+
+fn busy_slot(slot: u64, project: &str, child: u64) -> Slot {
+    Slot {
+        slot,
+        state: SlotState::Busy,
+        project: Some(project.to_string()),
+        child: Some(child),
+    }
+}
+
+/// A Status with a pool of `size` holding `slots`, and nothing else running.
+fn status_with(size: u64, slots: Vec<Slot>) -> Status {
+    Status {
+        katabatic: Katabatic {
+            spindrift_version: "1.4.2".to_string(),
+            configuration_revision: None,
+            build: "/nix/store/x-katabatic".to_string(),
+            applied: Applied {
+                build: "/nix/store/x-katabatic".to_string(),
+                at: "2026-01-02T03:00:00Z".to_string(),
+            },
+            replacement: None,
+            log_removal: None,
+        },
+        pool: Pool {
+            size,
+            slots,
+            starting_turn: None,
+        },
+        children: Vec::new(),
+        leftovers: Vec::new(),
+        projects: Vec::new(),
+    }
+}
+
+/// A Child running `kind` in `slot`; `issue` is `None` while it is still claiming.
+fn child_status(
+    child: u64,
+    project: &str,
+    slot: u64,
+    kind: &str,
+    issue: Option<&str>,
+) -> ChildStatus {
+    ChildStatus {
+        child,
+        project: project.to_string(),
+        slot,
+        kind: kind.to_string(),
+        issue: issue.map(str::to_string),
+        started: "2026-01-02T03:00:00Z".to_string(),
+        claimed: issue.map(|_| "2026-01-02T03:01:00Z".to_string()),
+        pin: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        spindrift_version: "1.4.2".to_string(),
+        configuration_revision: None,
+        waiting: None,
+    }
+}
+
+fn leftover_status(child: u64, project: &str, slot: u64, issue: Option<&str>) -> LeftoverStatus {
+    LeftoverStatus {
+        child,
+        project: project.to_string(),
+        slot,
+        issue: issue.map(str::to_string),
+        state: LeftoverState::AskedToStop,
+    }
+}
+
+/// The root page for `status` as the real writer wrote it at `at`.
+fn root_page_of_status_at(at: SystemTime, status: &Status) -> String {
+    let root = scratch("ledger");
+    status::write(&root, at, status).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_of(&response).to_string()
+}
+
+fn root_page_of_status(status: &Status) -> String {
+    root_page_of_status_at(fixed_status_time(), status)
+}
+
 /// `YYYY-MM-DDTHH:MM:SSZ` for a time `ago` seconds before now (negative for after).
 fn rfc3339_ago(ago: i64) -> String {
     let now = SystemTime::now()
@@ -895,7 +1003,7 @@ fn root_page_written(at: &str) -> String {
 
 #[test]
 fn the_header_says_how_long_ago_the_status_was_written() {
-    let page = root_page_written(&rfc3339_ago(2 * 3_600 + 60));
+    let page = root_page_of_status_at(seconds_ago(2 * 3_600 + 60), &status_with(1, idle_slots(1)));
     assert_eq!(status_age(&page), "Status written 2 hours ago");
     assert!(page.contains("<header>"), "{page}");
     assert!(page.contains("<a href=\"/projects\">"), "{page}");
@@ -966,7 +1074,7 @@ fn the_nav_marks_the_current_page() {
 
 #[test]
 fn the_header_age_carries_the_instant_it_is_measured_from() {
-    let page = root_page_written("2026-01-02T03:04:05Z");
+    let page = root_page_of_status(&status_with(1, idle_slots(1)));
     assert!(
         page.contains("<p data-part=\"status-age\" data-ago=\"1767323045\">Status written "),
         "{page}"
@@ -982,7 +1090,10 @@ fn an_unreadable_status_time_carries_no_instant() {
 
 #[test]
 fn a_status_written_in_the_future_reads_as_fresh() {
-    let page = root_page_written(&rfc3339_ago(-3_600));
+    let page = root_page_of_status_at(
+        SystemTime::now() + Duration::from_secs(3_600),
+        &status_with(1, idle_slots(1)),
+    );
     assert_eq!(status_age(&page), "Status written just now");
 }
 
@@ -993,7 +1104,7 @@ fn the_age_is_counted_in_minutes_days_and_singulars() {
         (3_700, "1 hour ago"),
         (3 * 86_400 + 5, "3 days ago"),
     ] {
-        let page = root_page_written(&rfc3339_ago(ago));
+        let page = root_page_of_status_at(seconds_ago(ago), &status_with(1, idle_slots(1)));
         assert_eq!(status_age(&page), format!("Status written {said}"));
     }
 }
@@ -1010,20 +1121,18 @@ fn an_unreadable_status_time_is_said_so_and_escaped() {
 
 #[test]
 fn the_headline_counts_the_busy_slots_in_words() {
-    let document = status_document(
+    let status = status_with(
         6,
-        &[
-            ("busy", Some("demo"), Some(1)),
-            ("idle", None, None),
-            ("busy", Some("demo"), Some(2)),
-            ("busy", Some("demo"), Some(3)),
-            ("idle", None, None),
-            ("idle", None, None),
+        vec![
+            busy_slot(0, "demo", 1),
+            idle_slot(1),
+            busy_slot(2, "demo", 2),
+            busy_slot(3, "demo", 3),
+            idle_slot(4),
+            idle_slot(5),
         ],
-        serde_json::json!([]),
-        serde_json::json!([]),
     );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&status);
     assert_eq!(
         section_text(&page, "Headline"),
         "Three of six slots in use."
@@ -1032,77 +1141,51 @@ fn the_headline_counts_the_busy_slots_in_words() {
 
 #[test]
 fn the_headline_says_all_when_no_slot_is_busy() {
-    let document = status_document(
-        6,
-        &[("idle", None, None); 6],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&status_with(6, idle_slots(6)));
     assert_eq!(section_text(&page, "Headline"), "All six slots are free.");
 }
 
 #[test]
 fn a_pool_above_twelve_is_counted_in_digits() {
-    let mut slots = vec![("busy", Some("demo"), Some(1)); 13];
-    slots.push(("idle", None, None));
-    let page = root_page_of(&status_document(
-        14,
-        &slots,
-        serde_json::json!([]),
-        serde_json::json!([]),
-    ));
+    let mut slots: Vec<_> = (0..13).map(|slot| busy_slot(slot, "demo", 1)).collect();
+    slots.push(idle_slot(13));
+    let page = root_page_of_status(&status_with(14, slots));
     assert_eq!(section_text(&page, "Headline"), "13 of 14 slots in use.");
-    let free = vec![("idle", None, None); 13];
-    let page = root_page_of(&status_document(
-        13,
-        &free,
-        serde_json::json!([]),
-        serde_json::json!([]),
-    ));
+    let page = root_page_of_status(&status_with(13, idle_slots(13)));
     assert_eq!(section_text(&page, "Headline"), "All 13 slots are free.");
 }
 
 #[test]
 fn a_pool_of_one_uses_the_same_sentences() {
-    let busy = status_document(
-        1,
-        &[("busy", Some("demo"), Some(1))],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
+    let busy = status_with(1, vec![busy_slot(0, "demo", 1)]);
     assert_eq!(
-        section_text(&root_page_of(&busy), "Headline"),
+        section_text(&root_page_of_status(&busy), "Headline"),
         "One of one slots in use."
     );
-    let free = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
+    let free = status_with(1, idle_slots(1));
     assert_eq!(
-        section_text(&root_page_of(&free), "Headline"),
+        section_text(&root_page_of_status(&free), "Headline"),
         "All one slots are free."
     );
 }
 
 #[test]
 fn each_slot_gets_a_card_naming_its_project_issue_and_kind() {
-    let document = status_document(
-        3,
-        &[
-            ("busy", Some("demo"), Some(1)),
-            ("idle", None, None),
-            ("busy", Some("other"), Some(2)),
+    let status = Status {
+        children: vec![
+            child_status(1, "demo", 0, "work", Some("42")),
+            child_status(2, "other", 2, "research", None),
         ],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
-            {"child": 2, "project": "other", "slot": 2, "kind": "research"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+        ..status_with(
+            3,
+            vec![
+                busy_slot(0, "demo", 1),
+                idle_slot(1),
+                busy_slot(2, "other", 2),
+            ],
+        )
+    };
+    let page = root_page_of_status(&status);
     assert_eq!(
         pill_texts(&page, "Slots"),
         ["demo #42 · work", "free", "other claiming · research"]
@@ -1111,15 +1194,11 @@ fn each_slot_gets_a_card_naming_its_project_issue_and_kind() {
 
 #[test]
 fn an_occupied_slot_has_its_project_in_bold_and_its_work_on_a_second_line() {
-    let document = status_document(
-        2,
-        &[("busy", Some("demo"), Some(1)), ("idle", None, None)],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "work", "issue": "42"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let status = Status {
+        children: vec![child_status(1, "demo", 0, "work", Some("42"))],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), idle_slot(1)])
+    };
+    let page = root_page_of_status(&status);
     let slots = section_html(&page, "Slots");
     assert!(
         slots.contains("<b>demo</b> <span>#42 · work</span>"),
@@ -1131,15 +1210,17 @@ fn an_occupied_slot_has_its_project_in_bold_and_its_work_on_a_second_line() {
 #[test]
 fn a_busy_card_shows_its_whole_project_name_and_work_line() {
     let project = "a-very-long-project-name-that-would-not-fit-a-card";
-    let document = status_document(
-        1,
-        &[("busy", Some(project), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": project, "slot": 0, "kind": "research-and-review", "issue": "42"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let status = Status {
+        children: vec![child_status(
+            1,
+            project,
+            0,
+            "research-and-review",
+            Some("42"),
+        )],
+        ..status_with(1, vec![busy_slot(0, project, 1)])
+    };
+    let page = root_page_of_status(&status);
     assert_eq!(
         pill_texts(&page, "Slots"),
         [format!("{project} #42 · research-and-review")]
@@ -1150,20 +1231,21 @@ fn a_busy_card_shows_its_whole_project_name_and_work_line() {
 fn the_slot_strip_carries_the_width_of_its_widest_card_in_ch() {
     // Bold name "twenty-char-project!" = 20.6ch * 1.15 = 23.69, so 24ch. Work lines:
     // "#42 · research" = 15.4ch, "#7 · work" = 10.9ch; "demo" = 5.9ch.
-    let document = status_document(
-        3,
-        &[
-            ("busy", Some("twenty-char-project!"), Some(1)),
-            ("idle", None, None),
-            ("busy", Some("demo"), Some(2)),
+    let status = Status {
+        children: vec![
+            child_status(1, "twenty-char-project!", 0, "research", Some("42")),
+            child_status(2, "demo", 2, "work", Some("7")),
         ],
-        serde_json::json!([
-            {"child": 1, "project": "twenty-char-project!", "slot": 0, "kind": "research", "issue": "42"},
-            {"child": 2, "project": "demo", "slot": 2, "kind": "work", "issue": "7"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+        ..status_with(
+            3,
+            vec![
+                busy_slot(0, "twenty-char-project!", 1),
+                idle_slot(1),
+                busy_slot(2, "demo", 2),
+            ],
+        )
+    };
+    let page = root_page_of_status(&status);
     assert!(
         page.contains(
             "<section aria-labelledby=\"slots-heading\" data-part=\"slots\"><h2 id=\"slots-heading\" class=\"visually-hidden\">Slots</h2><ul style=\"--slot-width: 24ch\">"
@@ -1173,91 +1255,62 @@ fn the_slot_strip_carries_the_width_of_its_widest_card_in_ch() {
     );
 }
 
+/// One busy Slot for `project`, working issue `issue`.
+fn page_of_one_working_child(project: &str, kind: &str, issue: &str) -> String {
+    root_page_of_status(&Status {
+        children: vec![child_status(1, project, 0, kind, Some(issue))],
+        ..status_with(1, vec![busy_slot(0, project, 1)])
+    })
+}
+
 #[test]
 fn a_name_of_wide_glyphs_sets_the_slot_width_from_their_widths() {
     // 20 glyphs of M/W at 1.8ch = 36ch; the bold name's 1.15 allowance makes 41.4, so 42ch.
     // The work line "#1 · work" is far narrower.
-    let project = "MMMMWWWWMMMMWWWWMMMM";
-    let document = status_document(
-        1,
-        &[("busy", Some(project), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": project, "slot": 0, "kind": "work", "issue": "1"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = page_of_one_working_child("MMMMWWWWMMMMWWWWMMMM", "work", "1");
     assert!(page.contains("<ul style=\"--slot-width: 42ch\">"), "{page}");
 }
 
 #[test]
 fn a_name_of_symbols_sets_the_slot_width_from_their_wide_glyphs() {
     // 10 symbols at 1.4ch = 14ch; the bold name's 1.15 allowance makes 16.1, so 17ch.
-    let project = "++++++++++";
-    let document = status_document(
-        1,
-        &[("busy", Some(project), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": project, "slot": 0, "kind": "work", "issue": "1"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = page_of_one_working_child("++++++++++", "work", "1");
     assert!(page.contains("<ul style=\"--slot-width: 17ch\">"), "{page}");
 }
 
 #[test]
 fn a_cjk_name_sets_the_slot_width_at_a_full_em_per_character() {
     // 9 characters at 2.0ch = 18ch; * 1.15 = 20.7, so 21ch. The work line "#1 · work" is 10.9ch.
-    let project = "日本語プロジェクト";
-    let document = status_document(
-        1,
-        &[("busy", Some(project), Some(1))],
-        serde_json::json!([
-            {"child": 1, "project": project, "slot": 0, "kind": "work", "issue": "1"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = page_of_one_working_child("日本語プロジェクト", "work", "1");
     assert!(page.contains("<ul style=\"--slot-width: 21ch\">"), "{page}");
 }
 
 #[test]
 fn a_work_line_wider_than_every_bold_name_sets_the_slot_width() {
     // "#42 · research-and-review" = 27.6ch against "demo" = 5.9ch; the free card is 3.8ch.
-    let document = status_document(
-        2,
-        &[("busy", Some("demo"), Some(1)), ("idle", None, None)],
-        serde_json::json!([
-            {"child": 1, "project": "demo", "slot": 0, "kind": "research-and-review", "issue": "42"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let status = Status {
+        children: vec![child_status(
+            1,
+            "demo",
+            0,
+            "research-and-review",
+            Some("42"),
+        )],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), idle_slot(1)])
+    };
+    let page = root_page_of_status(&status);
     assert!(page.contains("<ul style=\"--slot-width: 28ch\">"), "{page}");
 }
 
 #[test]
 fn an_all_free_pool_still_sets_the_slot_width_to_the_free_card() {
-    let document = status_document(
-        2,
-        &[("idle", None, None), ("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&status_with(2, idle_slots(2)));
     assert!(page.contains("<ul style=\"--slot-width: 4ch\">"), "{page}");
 }
 
 #[test]
 fn the_slot_strip_and_project_line_show_no_section_title() {
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&status_with(1, idle_slots(1)));
     for part in ["headline", "slots", "projects"] {
         assert!(
             page.contains(&format!(
@@ -1276,13 +1329,7 @@ fn the_slot_strip_and_project_line_show_no_section_title() {
 
 #[test]
 fn running_children_are_styled_as_cards_with_a_themed_shadow() {
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&status_with(1, idle_slots(1)));
     let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
     let running = style
         .lines()
@@ -1309,13 +1356,7 @@ fn running_children_are_styled_as_cards_with_a_themed_shadow() {
 
 #[test]
 fn a_peek_is_pinned_to_its_newest_line_when_lines_wrap() {
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&status_with(1, idle_slots(1)));
     let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
     let start = style.find("data-part=\"running\"] pre.peek {").unwrap();
     let rule = &style[start..start + style[start..].find('}').unwrap()];
@@ -1325,13 +1366,7 @@ fn a_peek_is_pinned_to_its_newest_line_when_lines_wrap() {
 }
 
 fn root_style_rule(selector: &str) -> String {
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&status_with(1, idle_slots(1)));
     let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
     let start = style
         .find(selector)
@@ -1372,13 +1407,7 @@ fn a_closed_history_row_and_an_open_one_share_one_side_padding() {
 
 #[test]
 fn only_the_ledger_marks_its_body_so_only_its_links_lose_their_underline() {
-    let document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let page = root_page_of_status(&status_with(1, idle_slots(1)));
     assert!(page.contains("<body data-page=\"ledger\">"), "{page}");
     let style = &page[page.find("<style>").unwrap()..page.find("</style>").unwrap()];
     assert!(
@@ -1398,22 +1427,22 @@ fn only_the_ledger_marks_its_body_so_only_its_links_lose_their_underline() {
 
 #[test]
 fn a_leftover_holds_its_slot_and_shows_its_issue_even_when_a_live_child_shares_its_id() {
-    let document = status_document(
-        3,
-        &[
-            ("busy", Some("demo"), Some(3)),
-            ("busy", Some("demo"), Some(3)),
-            ("busy", Some("demo"), Some(4)),
+    let status = Status {
+        children: vec![child_status(3, "demo", 0, "work", Some("99"))],
+        leftovers: vec![
+            leftover_status(3, "demo", 1, Some("17")),
+            leftover_status(4, "demo", 2, None),
         ],
-        serde_json::json!([
-            {"child": 3, "project": "demo", "slot": 0, "kind": "work", "issue": "99"},
-        ]),
-        serde_json::json!([
-            {"child": 3, "project": "demo", "slot": 1, "issue": "17", "state": "asked-to-stop"},
-            {"child": 4, "project": "demo", "slot": 2, "state": "asked-to-stop"},
-        ]),
-    );
-    let page = root_page_of(&document);
+        ..status_with(
+            3,
+            vec![
+                busy_slot(0, "demo", 3),
+                busy_slot(1, "demo", 3),
+                busy_slot(2, "demo", 4),
+            ],
+        )
+    };
+    let page = root_page_of_status(&status);
     assert_eq!(
         pill_texts(&page, "Slots"),
         ["demo #99 · work", "demo #17", "demo claiming"]
@@ -1422,15 +1451,11 @@ fn a_leftover_holds_its_slot_and_shows_its_issue_even_when_a_live_child_shares_i
 
 #[test]
 fn the_ledger_escapes_what_the_status_file_says() {
-    let document = status_document(
-        1,
-        &[("busy", Some("<b>demo&"), Some(1))],
-        serde_json::json!([
-            {"child": 1, "slot": 0, "kind": "<i>work", "issue": "<script>"},
-        ]),
-        serde_json::json!([]),
-    );
-    let page = root_page_of(&document);
+    let status = Status {
+        children: vec![child_status(1, "<b>demo&", 0, "<i>work", Some("<script>"))],
+        ..status_with(1, vec![busy_slot(0, "<b>demo&", 1)])
+    };
+    let page = root_page_of_status(&status);
     assert_eq!(pill_texts(&page, "Slots"), ["<b>demo& #<script> · <i>work"]);
     for raw in ["<b>demo", "<script>", "<i>work"] {
         assert!(!page.contains(raw), "{raw}: {page}");
