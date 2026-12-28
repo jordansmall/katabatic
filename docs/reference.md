@@ -5013,7 +5013,9 @@ Every Nix file in
 the repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
 them all. Every Nix file must also be free of statix and deadnix findings
 (`nix-lint`). CI runs the flake check as the `flake-check` job, which
-reports on every pull request.
+reports on every pull request. The `macos` job builds the program and its
+Dashboard on aarch64-darwin with `nix build .#katabatic` and lints it with
+clippy, without the checks.
 
 A pull request that changes only documentation, meaning files under `docs/`
 and files ending in `.md` outside `nix/`, `src/`, `tests/`, `examples/` and
@@ -5049,7 +5051,7 @@ In the full case the job runs `nix flake check` on x86_64-linux, which builds
 the checks, and then evaluates, without building, the packages, apps, dev
 shells and formatter of aarch64-linux and aarch64-darwin with
 `nix/eval-other-systems.nix`. A change that stops any of those from evaluating
-fails the pull request, though only x86_64-linux is built. The aarch64-linux
+fails the pull request, though this job builds only x86_64-linux. The aarch64-linux
 checks are not evaluated, so a check broken only on aarch64-linux does not fail
 the job; the checks are defined only on Linux, and the darwin rules of the
 Configuration have their own checks on x86_64-linux. The Home Manager module and
