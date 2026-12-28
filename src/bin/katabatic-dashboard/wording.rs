@@ -65,7 +65,7 @@ pub(crate) fn duration_text(seconds: u64) -> String {
     }
 }
 
-// ledger.js's `ago` mirrors this and must change with it.
+// ledger.js's `ago` repeats this; tests/fixtures/durations.json is checked against both.
 pub(crate) fn ago(age: Duration) -> String {
     let secs = age.as_secs();
     let (count, unit) = match secs {
@@ -80,7 +80,7 @@ pub(crate) fn ago(age: Duration) -> String {
 
 /// Elapsed time in the Ledger's compact form: seconds show only under ten
 /// minutes, and whole days take over from hours at 48.
-// ledger.js's `compact` mirrors this and must change with it.
+// ledger.js's `compact` repeats this; tests/fixtures/durations.json is checked against both.
 pub(crate) fn compact_duration(seconds: u64) -> String {
     if seconds < 60 {
         return format!("{seconds}s");
@@ -222,26 +222,31 @@ pub(crate) fn clock_time_text(at: &str, offset: Option<Offset>) -> String {
 mod tests {
     use super::*;
 
+    /// The cases the page script's `compact` and `ago` are checked against in the browser too.
     #[test]
-    fn compact_duration_matches_the_issue_examples() {
-        assert_eq!(compact_duration(1200), "20m");
-        assert_eq!(compact_duration(6720), "1h 52m");
-        assert_eq!(compact_duration(45), "45s");
-    }
-
-    #[test]
-    fn compact_duration_edges() {
-        assert_eq!(compact_duration(0), "0s");
-        assert_eq!(compact_duration(59), "59s");
-        assert_eq!(compact_duration(60), "1m");
-        assert_eq!(compact_duration(330), "5m 30s");
-        assert_eq!(compact_duration(300), "5m");
-        assert_eq!(compact_duration(1230), "20m");
-        assert_eq!(compact_duration(3599), "59m");
-        assert_eq!(compact_duration(3600), "1h 0m");
-        assert_eq!(compact_duration(47 * 3600 + 59 * 60 + 59), "47h 59m");
-        assert_eq!(compact_duration(48 * 3600), "2d 0h");
-        assert_eq!(compact_duration(50 * 3600), "2d 2h");
+    fn durations_read_as_the_shared_table_says() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            seconds: u64,
+            compact: String,
+            ago: String,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../../tests/fixtures/durations.json")).unwrap();
+        for case in cases {
+            assert_eq!(
+                compact_duration(case.seconds),
+                case.compact,
+                "{}s",
+                case.seconds
+            );
+            assert_eq!(
+                ago(Duration::from_secs(case.seconds)),
+                case.ago,
+                "{}s",
+                case.seconds
+            );
+        }
     }
 
     #[test]

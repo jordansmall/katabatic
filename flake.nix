@@ -29,6 +29,8 @@
           ./src
           # The Dashboard's tests read it with `include_str!`.
           ./nix/configuration/looks.json
+          # The wording test reads it with `include_str!`.
+          ./tests/fixtures/durations.json
         ];
       };
 
