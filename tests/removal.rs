@@ -77,8 +77,8 @@ fn logs_older_than_the_age_are_removed_and_newer_ones_kept() {
         "katabatic-box-build",
         "katabatic-runtime-check",
     ] {
-        file(&dir.join(format!("{prefix}-old.log")), 61);
-        file(&dir.join(format!("{prefix}-new.log")), 59);
+        file(&dir.join(format!("{prefix}-1700000000000000000-0.log")), 61);
+        file(&dir.join(format!("{prefix}-1700000000000000001-1.log")), 59);
     }
 
     let failed = removal::run(&root, now(), &removal(Some(60), None));
@@ -91,8 +91,16 @@ fn logs_older_than_the_age_are_removed_and_newer_ones_kept() {
         "katabatic-box-build",
         "katabatic-runtime-check",
     ] {
-        assert!(!dir.join(format!("{prefix}-old.log")).exists(), "{prefix}");
-        assert!(dir.join(format!("{prefix}-new.log")).exists(), "{prefix}");
+        assert!(
+            !dir.join(format!("{prefix}-1700000000000000000-0.log"))
+                .exists(),
+            "{prefix}"
+        );
+        assert!(
+            dir.join(format!("{prefix}-1700000000000000001-1.log"))
+                .exists(),
+            "{prefix}"
+        );
     }
     let _ = fs::remove_dir_all(&root);
 }
@@ -114,12 +122,12 @@ fn removing_events_never_touches_the_events_directory() {
 fn the_log_of_a_running_child_is_kept_however_old() {
     let root = scratch("running");
     let dir = project_dir(&root, "alpha");
-    let live = dir.join("katabatic-child-live.log");
-    let dead = dir.join("katabatic-child-dead.log");
+    let live = dir.join("katabatic-child-1700000000000000002-2.log");
+    let dead = dir.join("katabatic-child-1700000000000000003-3.log");
     file(&live, 500);
     file(&dead, 500);
     // Another Project's Child with the same log name does not protect this one's.
-    let other = project_dir(&root, "beta").join("katabatic-child-live.log");
+    let other = project_dir(&root, "beta").join("katabatic-child-1700000000000000002-2.log");
     file(&other, 500);
     child_record::write(
         &root,
@@ -158,7 +166,7 @@ fn the_log_of_a_running_child_is_kept_however_old() {
 #[test]
 fn no_log_is_removed_while_a_child_record_cannot_be_read() {
     let root = scratch("unreadable-record");
-    let log = project_dir(&root, "alpha").join("katabatic-child-live.log");
+    let log = project_dir(&root, "alpha").join("katabatic-child-1700000000000000002-2.log");
     let events = root.join("events").join("2020-01-01.jsonl");
     file(&log, 500);
     file(&events, 500);
@@ -179,6 +187,7 @@ fn files_that_are_not_katabatics_logs_are_untouched() {
     let dir = project_dir(&root, "alpha");
     let kept = [
         dir.join("katabatic-stamp.json"),
+        dir.join("katabatic-demand-old.log"),
         dir.join("pass-1.log"),
         dir.join("katabatic-child-1-1.txt"),
         dir.join("trace").join("katabatic-child-1-1.log"),

@@ -38,7 +38,7 @@ pub enum Started {
 pub trait Errand {
     /// What the Errand sends to whoever started it.
     type Message: Send + 'static;
-    /// Names the kept log `katabatic-{LOG}-{nanos}-{sequence}.log` and the Errand's in-flight set.
+    /// The kind in the kept log's name (see [`state_root::log_name`]) and the Errand's in-flight set.
     const LOG: &'static str;
     const REPLACEMENT: Replacement;
     fn args(&self) -> Vec<String>;
@@ -140,7 +140,7 @@ impl Errands {
             .map_or(0, |d| d.as_nanos());
         let sequence = self.sequence;
         self.sequence += 1;
-        let output = format!("katabatic-{}-{nanos}-{sequence}.log", E::LOG);
+        let output = state_root::log_name(E::LOG, nanos, sequence);
         let path = state_root::project_dir(&host.state_root, &project.name).join(&output);
         let (tx, rx) = mpsc::channel();
         let started = launch::start_with(

@@ -42,15 +42,6 @@ impl Removal {
     }
 }
 
-/// The name prefixes of the logs Katabatic writes into a Project's state directory.
-const LOG_PREFIXES: [&str; 5] = [
-    "katabatic-child-",
-    "katabatic-demand-",
-    "katabatic-late-merge-sweep-",
-    "katabatic-box-build-",
-    "katabatic-runtime-check-",
-];
-
 /// Removes, as of `now`, what `removal` enables. Returns each file that could not be removed with
 /// its error, for the caller to report.
 pub fn run(state_root: &Path, now: SystemTime, removal: &Removal) -> Vec<(PathBuf, io::Error)> {
@@ -67,8 +58,7 @@ pub fn run(state_root: &Path, now: SystemTime, removal: &Removal) -> Vec<(PathBu
         for project in &removal.projects {
             let dir = state_root::project_dir(state_root, project);
             remove_old(&dir, now, age, &mut failed, |name| {
-                name.ends_with(".log")
-                    && LOG_PREFIXES.iter().any(|p| name.starts_with(p))
+                state_root::is_log_name(name)
                     && !live.iter().any(|(p, log)| p == project && log == name)
             });
         }
