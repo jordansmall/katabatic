@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use katabatic::errand::{Errand, Errands, Read, Replacement, Started};
 use katabatic::launch::{Host, Project, Report, Run, read_credentials};
@@ -199,6 +199,49 @@ fn an_errand_is_cut_off_at_its_time_limit_and_the_reader_sees_it() {
         rx.recv_timeout(WAIT).expect("no answer"),
         Heard::TimedOut { .. }
     ));
+}
+
+#[test]
+fn an_errand_cut_off_at_its_time_limit_leaves_no_process_of_its_group() {
+    let mut fx = Fixture::new("group");
+    let descendant = fx.root.join("descendant.pid");
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var("STAND_IN_DESCENDANT", descendant.to_str().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let mut errands = Errands::default();
+    start(&mut errands, Quick, &fx, Duration::from_secs(2), &tx).unwrap();
+    assert!(matches!(
+        rx.recv_timeout(WAIT).expect("no answer"),
+        Heard::TimedOut { .. }
+    ));
+
+    let launcher = read_record(&fx)["pid"].as_i64().unwrap() as libc::pid_t;
+    let descendant: libc::pid_t = fs::read_to_string(&descendant)
+        .expect("the stand-in never started a descendant")
+        .trim()
+        .parse()
+        .unwrap();
+    for pid in [launcher, descendant] {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process_exists(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "process {pid} outlived the errand"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A zombie counts as gone: an orphaned descendant waits on whatever reaps for the test's
+/// namespace, which may never do so.
+fn process_exists(pid: libc::pid_t) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .is_none_or(|(_, rest)| !rest.trim_start().starts_with('Z')),
+        Err(_) => false,
+    }
 }
 
 #[test]
