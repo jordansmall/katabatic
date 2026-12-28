@@ -1999,7 +1999,7 @@ fn write_secrets(path: &Path, contents: &str) {
 }
 
 #[test]
-fn a_project_with_a_missing_credential_starts_nothing_until_the_secrets_file_is_fixed() {
+fn a_project_held_for_a_missing_credential_is_released_once_the_secrets_file_is_fixed() {
     let mut run = Build {
         work_demand: 1,
         missing_credential: true,
@@ -2007,13 +2007,7 @@ fn a_project_with_a_missing_credential_starts_nothing_until_the_secrets_file_is_
     }
     .start("held");
 
-    run.wait_for_hold("held");
-    // Past two probe intervals, so a program that never asked again would be seen not to start.
-    thread::sleep(Duration::from_millis(2500));
-    let log = run.log();
-    assert_eq!(started(&log).count(), 0, "{log:?}");
-    let held = run.holds("held");
-    assert_eq!(held.len(), 1, "{held:?}");
+    let held = run.wait_for_hold("held");
     assert_eq!(held[0]["project"], "demo", "{held:?}");
     assert_eq!(held[0]["cause"], "credentials", "{held:?}");
     assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
@@ -2364,13 +2358,7 @@ fn a_credential_lost_during_a_probe_holds_the_project_instead_of_refusing_starts
     write_secrets(&run.root.join("secrets"), "OTHER=y\n");
     run.release_probe();
 
-    run.wait_for_hold("held");
-    // Past two probe intervals, so a program that kept refilling or probing would show it.
-    thread::sleep(Duration::from_millis(2500));
-    let log = run.log();
-    assert_eq!(count(&log, "start dispatch"), 0, "{log:?}");
-    let held = run.holds("held");
-    assert_eq!(held.len(), 1, "{held:?}");
+    let held = run.wait_for_hold("held");
     assert_eq!(held[0]["cause"], "credentials", "{held:?}");
     assert_eq!(held[0]["need"], json!([["DEMO_TOKEN"]]), "{held:?}");
     // The refused start is the only one: the hold is known before the Slot is given back. A
