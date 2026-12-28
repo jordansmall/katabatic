@@ -643,20 +643,16 @@ fn owners_of(projects: &[ProjectConfig]) -> Vec<Owner> {
 
 /// An enabled Project as far as naming a blocker's owner needs it. A disabled Project reaches the
 /// core by name alone, so a disabled owner cannot be recognised.
-pub(crate) struct Owner {
-    pub(crate) name: String,
-    pub(crate) tracker: String,
-    pub(crate) scope: String,
-    pub(crate) route: String,
+struct Owner {
+    name: String,
+    tracker: String,
+    scope: String,
+    route: String,
 }
 
 /// The held list as written to the event and the status. Sorted by issue then blocker as text (so
 /// `10` comes before `7`), so a probe that lists the same set in another order is not a change.
-pub(crate) fn blocked_issues(
-    owners: &[Owner],
-    project: &str,
-    held: Vec<Held>,
-) -> Vec<events::BlockedIssue> {
+fn blocked_issues(owners: &[Owner], project: &str, held: Vec<Held>) -> Vec<events::BlockedIssue> {
     let mut blocked: Vec<events::BlockedIssue> = held
         .into_iter()
         .map(|h| events::BlockedIssue {
@@ -680,7 +676,7 @@ pub(crate) fn blocked_issues(
 /// never named. The holder is never named as the owner of its own External blocker. A reference
 /// is `owner/repo#N`, `#N`, a bare number, or a Jira key `KEY-N`; any other form names nobody.
 /// Scopes compare without letter case, as GitHub and Jira compare them.
-pub(crate) fn owning_project(owners: &[Owner], holder: &str, blocker: &str) -> Option<String> {
+fn owning_project(owners: &[Owner], holder: &str, blocker: &str) -> Option<String> {
     if blocker.contains("://") {
         return None;
     }

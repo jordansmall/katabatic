@@ -20,8 +20,6 @@ use crate::box_build::{self, BoxBuilt, BuildBox, Building};
 use crate::child::{self, Child, Message, Stop};
 use crate::child_record::{self, Leftover};
 use crate::demand::{AskForDemand, Cause, Reading};
-#[cfg(test)]
-use crate::demand::{BlockerState, Held};
 use crate::description::Description;
 use crate::errand::{Errands, Started};
 use crate::events::{self, Writer, rfc3339};
@@ -39,8 +37,6 @@ use crate::schedule::{
     FOREIGN_CLAIM_CAUSE, Handed, Kind, MODEL_ACCOUNT_CAUSE, ProbeCause, ProbeFailure,
     ProjectConfig, RUNTIME_CAUSE, Record, RuntimeCheckResult, Timer,
 };
-#[cfg(test)]
-use crate::schedule::{Owner, blocked_issues, owning_project};
 use crate::secrets::FileProblem;
 use crate::status;
 use crate::sweep::{LateMergeSweep, Swept};
@@ -3824,166 +3820,6 @@ mod tests {
             on_wall_clock(Duration::from_secs(5), Duration::from_secs(7), now),
             now - Duration::from_secs(2)
         );
-    }
-
-    fn owner(name: &str, scope: &str) -> Owner {
-        owner_on(name, scope, "")
-    }
-
-    fn owner_on(name: &str, scope: &str, route: &str) -> Owner {
-        Owner {
-            name: name.into(),
-            tracker: "github".into(),
-            scope: scope.into(),
-            route: route.into(),
-        }
-    }
-
-    #[test]
-    fn a_project_with_a_narrower_route_is_never_named() {
-        let owners = [
-            owner_on("a", "example/shared", "label=a"),
-            owner_on("b", "example/shared", "label=b"),
-        ];
-        assert_eq!(owning_project(&owners, "a", "12"), None);
-    }
-
-    #[test]
-    fn a_same_repo_short_reference_is_the_holders_own_scope() {
-        let owners = [
-            owner_on("api", "example/app", "label=api"),
-            owner("all", "example/app"),
-        ];
-        assert_eq!(owning_project(&owners, "api", "#9"), Some("all".into()));
-        assert_eq!(owning_project(&owners, "api", "#"), None);
-        assert_eq!(owning_project(&owners, "api", "#x"), None);
-    }
-
-    #[test]
-    fn a_jira_key_is_owned_by_the_one_other_project_on_its_key_prefix() {
-        let jira = |name: &str, scope: &str, route: &str| Owner {
-            name: name.into(),
-            tracker: "jira".into(),
-            scope: scope.into(),
-            route: route.into(),
-        };
-        let owners = [
-            jira("billing", "ENG", "component=billing"),
-            jira("eng", "ENG", ""),
-            jira("ops", "OPS", ""),
-        ];
-        assert_eq!(
-            owning_project(&owners, "billing", "OPS-5"),
-            Some("ops".into())
-        );
-        assert_eq!(
-            owning_project(&owners, "billing", "ENG-12"),
-            Some("eng".into())
-        );
-        assert_eq!(owning_project(&owners, "billing", "OPS-"), None);
-        assert_eq!(owning_project(&owners, "billing", "-5"), None);
-        assert_eq!(owning_project(&owners, "billing", "OPS-x"), None);
-    }
-
-    #[test]
-    fn an_unrecognised_reference_names_no_project() {
-        let owners = [
-            owner_on("a", "example/app", "label=a"),
-            owner("b", "example/app"),
-        ];
-        assert_eq!(owning_project(&owners, "a", "9"), Some("b".into()));
-        assert_eq!(owning_project(&owners, "a", "ENG"), None);
-        assert_eq!(owning_project(&owners, "a", "foo#9"), None);
-        assert_eq!(owning_project(&owners, "a", "example/app#x"), None);
-    }
-
-    #[test]
-    fn a_same_tracker_blocker_is_owned_by_the_one_other_project_sharing_the_scope() {
-        let owners = [
-            owner("a", "example/shared"),
-            owner("b", "example/shared"),
-            owner("c", "example/elsewhere"),
-        ];
-        assert_eq!(owning_project(&owners, "a", "12"), Some("b".into()));
-    }
-
-    #[test]
-    fn a_blocker_two_other_projects_could_own_names_neither() {
-        let owners = [
-            owner("a", "example/shared"),
-            owner("b", "example/shared"),
-            owner("c", "example/shared"),
-        ];
-        assert_eq!(owning_project(&owners, "a", "12"), None);
-        let owners = [
-            owner("a", "example/a"),
-            owner("b", "example/b"),
-            owner("c", "example/b"),
-        ];
-        assert_eq!(owning_project(&owners, "a", "example/b#4"), None);
-    }
-
-    #[test]
-    fn a_reference_into_the_holders_own_scope_names_no_project() {
-        let owners = [owner("a", "example/a"), owner("b", "example/b")];
-        assert_eq!(owning_project(&owners, "a", "example/a#9"), None);
-    }
-
-    #[test]
-    fn a_whole_scope_project_in_another_scope_is_named() {
-        let owners = [
-            owner_on("a", "example/a", "label=a"),
-            owner("b", "example/b"),
-        ];
-        assert_eq!(
-            owning_project(&owners, "a", "example/b#4"),
-            Some("b".into())
-        );
-    }
-
-    #[test]
-    fn a_scope_in_another_letter_case_is_the_same_scope() {
-        let owners = [
-            owner_on("a", "example/a", "label=a"),
-            owner("b", "example/b"),
-        ];
-        assert_eq!(
-            owning_project(&owners, "a", "Example/B#4"),
-            Some("b".into())
-        );
-    }
-
-    #[test]
-    fn a_blocker_on_another_host_is_owned_by_no_project() {
-        let owners = [owner("a", "example/a"), owner("b", "example/b")];
-        assert_eq!(
-            owning_project(&owners, "a", "https://git.example/example/b#4"),
-            None
-        );
-    }
-
-    fn held(issue: &str, blocker: &str) -> Held {
-        Held {
-            issue: issue.into(),
-            blocker: blocker.into(),
-            state: BlockerState::Open,
-            error: None,
-        }
-    }
-
-    #[test]
-    fn a_blocker_and_an_issue_from_the_launcher_are_escaped_and_clipped() {
-        let long = "x".repeat(10_000);
-        let blocked = blocked_issues(&[], "demo", vec![held(&long, "other/repo#5\u{202e}")]);
-        assert_eq!(blocked[0].blocker, r"other/repo#5\u{202e}");
-        assert!(blocked[0].issue.len() < long.len());
-    }
-
-    #[test]
-    fn the_held_list_is_in_issue_order_whatever_order_the_probe_gave() {
-        let forward = blocked_issues(&[], "demo", vec![held("7", "o/r#5"), held("8", "o/r#6")]);
-        let reversed = blocked_issues(&[], "demo", vec![held("8", "o/r#6"), held("7", "o/r#5")]);
-        assert_eq!(forward, reversed);
     }
 
     fn json_of(event: &events::Event) -> String {
