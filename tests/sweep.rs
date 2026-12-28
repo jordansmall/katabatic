@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::demand::{Probe, Prober};
+use katabatic::demand::AskForDemand;
 use katabatic::errand::{Errands, Started};
 use katabatic::launch::{Host, Project, Report, Run, read_credentials, start};
 use katabatic::state_root::project_dir;
@@ -621,12 +621,11 @@ fn a_sweep_and_a_probe_for_the_same_project_run_together() {
         r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#,
     );
     let limit = Duration::from_secs(20);
-    let mut sweeper = Errands::default();
-    let prober = Prober::new();
+    let mut errands = Errands::default();
     let (sweep_tx, sweep_rx) = mpsc::channel();
     let (probe_tx, probe_rx) = mpsc::channel();
     assert_eq!(
-        sweeper
+        errands
             .start(
                 LateMergeSweep,
                 &fx.host,
@@ -640,8 +639,9 @@ fn a_sweep_and_a_probe_for_the_same_project_run_together() {
     );
     wait_for_starts(&starts, 1);
     assert_eq!(
-        prober
-            .probe(
+        errands
+            .start(
+                AskForDemand,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -649,7 +649,7 @@ fn a_sweep_and_a_probe_for_the_same_project_run_together() {
                 probe_tx
             )
             .unwrap(),
-        Probe::Started
+        Started::Started
     );
     wait_for_starts(&starts, 2);
 
@@ -663,13 +663,13 @@ fn a_sweep_and_a_probe_for_the_same_project_run_together() {
 fn a_probe_running_does_not_refuse_a_sweep_for_the_same_project() {
     let (fx, starts, gate) = gated("probe-first");
     let limit = Duration::from_secs(20);
-    let mut sweeper = Errands::default();
-    let prober = Prober::new();
+    let mut errands = Errands::default();
     let (sweep_tx, sweep_rx) = mpsc::channel();
     let (probe_tx, probe_rx) = mpsc::channel();
     assert_eq!(
-        prober
-            .probe(
+        errands
+            .start(
+                AskForDemand,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -677,11 +677,11 @@ fn a_probe_running_does_not_refuse_a_sweep_for_the_same_project() {
                 probe_tx
             )
             .unwrap(),
-        Probe::Started
+        Started::Started
     );
     wait_for_starts(&starts, 1);
     assert_eq!(
-        sweeper
+        errands
             .start(
                 LateMergeSweep,
                 &fx.host,

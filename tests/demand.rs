@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::demand::{BlockerState, Cause, Held, LauncherError, Probe, Prober, Reading};
+use katabatic::demand::{AskForDemand, BlockerState, Cause, Held, LauncherError, Reading};
+use katabatic::errand::{Errands, Started};
 use katabatic::launch::{Host, Project, Report, Run, read_credentials, start};
 use katabatic::schedule::{InProgress, Kind, StateDirectory};
 use katabatic::state_root::project_dir;
@@ -82,8 +83,9 @@ impl Fixture {
 
     fn probe(&self) -> Reading {
         let (tx, rx) = mpsc::channel();
-        Prober::new()
-            .probe(
+        Errands::default()
+            .start(
+                AskForDemand,
                 &self.host,
                 &self.project,
                 Duration::from_secs(5),
@@ -158,8 +160,9 @@ fn the_probe_reports_the_state_directory_before_its_reading() {
     let mut fx = Fixture::new("state-directory-first");
     fx.set_var("STAND_IN_STDOUT", SPINDRIFT_GOLDEN);
     let (tx, rx) = mpsc::channel();
-    Prober::new()
-        .probe(
+    Errands::default()
+        .start(
+            AskForDemand,
             &fx.host,
             &fx.project,
             Duration::from_secs(5),
@@ -181,7 +184,8 @@ fn a_probe_that_fails_to_start_still_reports_the_state_directory_it_created() {
     let mut fx = Fixture::new("start-fails");
     fx.project.launcher = fx.root.join("no-such-launcher");
     let (tx, rx) = mpsc::channel();
-    let result = Prober::new().probe(
+    let result = Errands::default().start(
+        AskForDemand,
         &fx.host,
         &fx.project,
         Duration::from_secs(5),
@@ -538,8 +542,9 @@ fn a_probe_that_hangs_is_ended_and_could_not_ask_with_its_output_kept() {
     fx.set_var("STAND_IN_HANG", "1");
     let limit = Duration::from_millis(300);
     let (tx, rx) = mpsc::channel();
-    Prober::new()
-        .probe(
+    Errands::default()
+        .start(
+            AskForDemand,
             &fx.host,
             &fx.project,
             limit,
@@ -667,12 +672,13 @@ fn gated(label: &str) -> (Fixture, PathBuf, PathBuf) {
 #[test]
 fn a_second_probe_while_one_runs_is_refused_and_the_one_reading_answers_both() {
     let (fx, starts, gate) = gated("single-flight");
-    let prober = Prober::new();
+    let mut errands = Errands::default();
     let (tx, rx) = mpsc::channel();
     let limit = Duration::from_secs(20);
     assert_eq!(
-        prober
-            .probe(
+        errands
+            .start(
+                AskForDemand,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -680,12 +686,13 @@ fn a_second_probe_while_one_runs_is_refused_and_the_one_reading_answers_both() {
                 tx.clone()
             )
             .unwrap(),
-        Probe::Started
+        Started::Started
     );
     wait_for_starts(&starts, 1);
     assert_eq!(
-        prober
-            .probe(
+        errands
+            .start(
+                AskForDemand,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -693,7 +700,7 @@ fn a_second_probe_while_one_runs_is_refused_and_the_one_reading_answers_both() {
                 tx
             )
             .unwrap(),
-        Probe::AlreadyRunning
+        Started::AlreadyOut
     );
     fs::write(&gate, "").unwrap();
     assert_eq!(answer(&rx), counts(1, 0, 0));
@@ -705,13 +712,14 @@ fn a_second_probe_while_one_runs_is_refused_and_the_one_reading_answers_both() {
 fn a_probe_requested_on_receiving_a_reading_is_never_refused() {
     let (fx, starts, gate) = gated("reprobe");
     fs::write(&gate, "").unwrap();
-    let prober = Prober::new();
+    let mut errands = Errands::default();
     let (tx, rx) = mpsc::channel();
     let limit = Duration::from_secs(20);
     for round in 1..=3 {
         assert_eq!(
-            prober
-                .probe(
+            errands
+                .start(
+                    AskForDemand,
                     &fx.host,
                     &fx.project,
                     limit,
@@ -719,7 +727,7 @@ fn a_probe_requested_on_receiving_a_reading_is_never_refused() {
                     tx.clone()
                 )
                 .unwrap(),
-            Probe::Started,
+            Started::Started,
             "round {round}"
         );
         assert_eq!(answer(&rx), counts(1, 0, 0));
@@ -730,11 +738,12 @@ fn a_probe_requested_on_receiving_a_reading_is_never_refused() {
 #[test]
 fn a_probe_for_another_project_is_not_refused_by_a_running_one() {
     let (fx, starts, gate) = gated("two-projects");
-    let prober = Prober::new();
+    let mut errands = Errands::default();
     let (tx, rx) = mpsc::channel();
     let limit = Duration::from_secs(20);
-    prober
-        .probe(
+    errands
+        .start(
+            AskForDemand,
             &fx.host,
             &fx.project,
             limit,
@@ -752,8 +761,9 @@ fn a_probe_for_another_project_is_not_refused_by_a_running_one() {
         secrets_file: None,
     };
     assert_eq!(
-        prober
-            .probe(
+        errands
+            .start(
+                AskForDemand,
                 &fx.host,
                 &other,
                 limit,
@@ -761,7 +771,7 @@ fn a_probe_for_another_project_is_not_refused_by_a_running_one() {
                 tx
             )
             .unwrap(),
-        Probe::Started
+        Started::Started
     );
     fs::write(&gate, "").unwrap();
     for _ in 0..2 {
@@ -776,12 +786,13 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
     fx.set_var("STAND_IN_STDOUT", COUNTS_ANSWER);
     let launcher = fx.project.launcher.clone();
     fx.project.launcher = PathBuf::from("stand_in");
-    let prober = Prober::new();
+    let mut errands = Errands::default();
     let (tx, rx) = mpsc::channel();
     let limit = Duration::from_secs(5);
     assert!(
-        prober
-            .probe(
+        errands
+            .start(
+                AskForDemand,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -792,8 +803,9 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
     );
     fx.project.launcher = launcher;
     assert_eq!(
-        prober
-            .probe(
+        errands
+            .start(
+                AskForDemand,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -801,7 +813,7 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
                 tx
             )
             .unwrap(),
-        Probe::Started
+        Started::Started
     );
     assert_eq!(answer(&rx), counts(1, 0, 0));
 }
@@ -820,8 +832,9 @@ fn a_launcher_that_cannot_spawn_leaves_no_output_file() {
     fx.project.launcher = fx.root.join("no-such-launcher");
     let (tx, _rx) = mpsc::channel();
     assert!(
-        Prober::new()
-            .probe(
+        Errands::default()
+            .start(
+                AskForDemand,
                 &fx.host,
                 &fx.project,
                 Duration::from_secs(5),

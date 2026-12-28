@@ -385,3 +385,15 @@ fn a_failed_start_leaves_the_project_free_and_uncounted_but_still_sends_what_was
         Heard::Exited { code: Some(0), .. }
     ));
 }
+
+#[test]
+fn each_errand_kind_has_its_own_log_name() {
+    // LOG also keys single-flight per Project, so a shared name would make kinds refuse each other.
+    let logs = [
+        katabatic::demand::AskForDemand::LOG,
+        katabatic::sweep::LateMergeSweep::LOG,
+    ];
+    for (i, log) in logs.iter().enumerate() {
+        assert!(!logs[i + 1..].contains(log), "{log} names two Errand kinds");
+    }
+}
