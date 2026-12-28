@@ -23,7 +23,7 @@ const PARTS = [
   '[data-part="running"]',
   '[data-part="history"]',
   '[data-part="child"]',
-  'article.project',
+  '[data-part="project"]',
   '[data-part="events"]',
 ];
 const BARS = 'section[data-part="last-24-hours"] li';
