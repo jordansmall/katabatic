@@ -381,7 +381,6 @@ impl Edge {
             | Action::Publish(_)
             | Action::Sweep { .. }
             | Action::AbortChild { .. }
-            | Action::PauseExpired { .. }
             | Action::RemovePause { .. }
             | Action::PauseStuck { .. } => {}
         }
