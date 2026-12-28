@@ -504,3 +504,68 @@ fn a_state_root_whose_path_is_not_text_is_still_read() {
     ));
     let _ = fs::remove_dir_all(root.parent().unwrap());
 }
+
+/// The Request of each `request-accepted` entry on a feed page, in page order.
+fn page_requests(page: &read_model::FeedPage) -> Vec<String> {
+    page.entries
+        .iter()
+        .map(|entry| match &entry.reading {
+            read_model::Reading::Known { event, .. } => match &**event {
+                Event::RequestAccepted { request, .. } => request.clone(),
+                other => panic!("expected request-accepted, got {other:?}"),
+            },
+            _ => panic!("expected a known event"),
+        })
+        .collect()
+}
+
+fn accepted_requests(count: usize) -> Vec<Event> {
+    (1..=count)
+        .map(|n| accepted(&format!("r{n}"), "alpha"))
+        .collect()
+}
+
+#[test]
+fn a_feed_page_is_the_newest_events_first_and_names_where_the_older_ones_start() {
+    let (root, model) = seeded("feed-paging", &accepted_requests(5));
+    let none = read_model::FeedFilter::default();
+
+    let first = model.feed(none, None, 3, &[]).unwrap();
+
+    assert_eq!(page_requests(&first), ["r5", "r4", "r3"]);
+    assert_eq!(first.older.as_deref(), Some(first.entries[2].id.as_str()));
+    let second = model.feed(none, first.older.as_deref(), 3, &[]).unwrap();
+    assert_eq!(page_requests(&second), ["r2", "r1"]);
+    assert_eq!(second.older, None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_feed_page_exactly_the_size_asked_has_no_older_page() {
+    let (root, model) = seeded("feed-exact", &accepted_requests(3));
+
+    let page = model
+        .feed(read_model::FeedFilter::default(), None, 3, &[])
+        .unwrap();
+
+    assert_eq!(page_requests(&page), ["r3", "r2", "r1"]);
+    assert_eq!(page.older, None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_feed_cursor_naming_no_event_answers_the_newest_page() {
+    let (root, model) = seeded("feed-cursor", &accepted_requests(3));
+    let none = read_model::FeedFilter::default();
+    let newest = model.feed(none, None, 3, &[]).unwrap();
+    let known = newest.entries[1].id.clone();
+
+    let unknown = model.feed(none, Some("no-such-event"), 2, &[]).unwrap();
+    let named = model.feed(none, Some(&known), 2, &[]).unwrap();
+
+    assert_eq!(page_requests(&unknown), ["r3", "r2"]);
+    assert_eq!(unknown.before, None);
+    assert_eq!(page_requests(&named), ["r1"]);
+    assert_eq!(named.before, Some(known.as_str()));
+    let _ = fs::remove_dir_all(&root);
+}
