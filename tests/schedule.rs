@@ -6,10 +6,11 @@ use katabatic::description::{Span, TimeOfDay};
 use katabatic::events;
 use katabatic::requests::{self, Origin, Refusal, Request};
 use katabatic::schedule::{
-    Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
-    ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, MODEL_ACCOUNT_CAUSE, Matched,
-    Pause, ProbeCause, ProbeFailure, ProjectConfig, ProjectStatus, Record, RecoverOutcome, Removal,
-    RuntimeCheckResult, Source, StateDirectory, Timer, WaitingChild,
+    Action, BOX_CAUSE, BoxBuild, BoxResult, ChildEnd, ChildExit, ChildId, Config, Core, Demand,
+    Ending, Event, ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind,
+    MODEL_ACCOUNT_CAUSE, Matched, Pause, ProbeCause, ProbeFailure, ProjectConfig, ProjectStatus,
+    Record, RecoverOutcome, Removal, RuntimeCheckResult, SettleNote, Settled, Source,
+    StateDirectory, Timer, Unclaimed, WaitingChild,
 };
 
 struct Fixed(u32);
@@ -15031,4 +15032,210 @@ fn pause_until(ends: Duration) -> Pause {
         made: None,
         origin: None,
     }
+}
+
+/// Reports the facts of `child`'s end and then the end, as the Program does. A Child that could
+/// not be started is given back instead of ended.
+fn reports(core: &mut Core, child: ChildId, end: ChildEnd, at: Duration) -> Vec<Action> {
+    let not_started = end.exit == ChildExit::NotStarted;
+    let mut gap = core.handle(Event::ChildEndReported { child, end, at });
+    let mut actions = core.handle(if not_started {
+        Event::ChildNotStarted { child, at }
+    } else {
+        Event::ChildEnded { child, at }
+    });
+    gap.extend(actions.clone());
+    actions.extend(gap_over(core, &gap));
+    actions
+}
+
+/// The Project's failure count and whether it is Backing off after two failures and then a Child
+/// that ended as `end` says: 3 and Backing off when `end` counts as a failure, 0 and not when it
+/// counts as a complete, 2 and not when it counts neither way.
+fn after_two_failures_then(end: ChildEnd) -> (u32, bool) {
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let mut next = started(&core.handle(reading("alpha", secs(1), 10)))[0];
+    for at in [10, 20] {
+        next = started(&ends(&mut core, next, Ending::Failed, secs(at)))[0];
+    }
+    reports(&mut core, next, end, secs(30));
+    let status = core.status("alpha").unwrap();
+    (status.failures, status.backing_off)
+}
+
+const FAILS: (u32, bool) = (3, true);
+const COMPLETES: (u32, bool) = (0, false);
+const NEITHER: (u32, bool) = (2, false);
+
+fn exited(code: i32, unclaimed: Option<Unclaimed>) -> ChildExit {
+    ChildExit::Exited { code, unclaimed }
+}
+
+/// A Child that claimed an issue and ended as `exit` with no settled record.
+fn claimed_end(exit: ChildExit) -> ChildEnd {
+    ChildEnd {
+        settled: None,
+        stopped_on_request: false,
+        exit,
+        claimed: true,
+    }
+}
+
+/// A Child that claimed nothing and exited with `unclaimed` as what its code says.
+fn unclaimed_end(code: i32, unclaimed: Unclaimed) -> ChildEnd {
+    ChildEnd {
+        claimed: false,
+        ..claimed_end(exited(code, Some(unclaimed)))
+    }
+}
+
+fn settled_end(complete: bool, note: Option<SettleNote>) -> ChildEnd {
+    ChildEnd {
+        settled: Some(Settled { complete, note }),
+        ..claimed_end(exited(1, None))
+    }
+}
+
+#[test]
+fn a_child_whose_settle_is_complete_counts_as_a_complete() {
+    assert_eq!(after_two_failures_then(settled_end(true, None)), COMPLETES);
+}
+
+#[test]
+fn a_child_whose_settle_failed_counts_as_a_failure() {
+    assert_eq!(after_two_failures_then(settled_end(false, None)), FAILS);
+}
+
+#[test]
+fn a_child_whose_settle_has_no_outcome_and_no_note_counts_as_a_failure() {
+    // A settle that names no outcome is the same as one that failed.
+    let end = ChildEnd {
+        exit: exited(0, None),
+        ..settled_end(false, None)
+    };
+    assert_eq!(after_two_failures_then(end), FAILS);
+}
+
+#[test]
+fn a_child_whose_settle_gave_up_on_a_budget_or_a_model_limit_counts_neither_way() {
+    for note in [SettleNote::BudgetExhausted, SettleNote::LimitGiveUp] {
+        assert_eq!(
+            after_two_failures_then(settled_end(false, Some(note))),
+            NEITHER,
+            "{note:?}"
+        );
+    }
+}
+
+#[test]
+fn a_settled_child_stopped_on_request_counts_neither_way_unless_it_completed() {
+    for note in [None, Some(SettleNote::BudgetExhausted)] {
+        let end = ChildEnd {
+            stopped_on_request: true,
+            ..settled_end(false, note)
+        };
+        assert_eq!(after_two_failures_then(end), NEITHER, "{note:?}");
+    }
+    let completed = ChildEnd {
+        stopped_on_request: true,
+        ..settled_end(true, None)
+    };
+    assert_eq!(after_two_failures_then(completed), COMPLETES);
+}
+
+#[test]
+fn an_unsettled_child_stopped_on_request_counts_neither_way() {
+    for end in [
+        ChildEnd {
+            stopped_on_request: true,
+            ..claimed_end(exited(1, None))
+        },
+        unclaimed_end(7, Unclaimed::StoppedOnRequest),
+        ChildEnd {
+            stopped_on_request: true,
+            ..claimed_end(ChildExit::Killed)
+        },
+    ] {
+        assert_eq!(after_two_failures_then(end.clone()), NEITHER, "{end:?}");
+    }
+}
+
+#[test]
+fn a_child_that_found_the_box_absent_counts_neither_way() {
+    assert_eq!(
+        after_two_failures_then(unclaimed_end(8, Unclaimed::BoxAbsent)),
+        NEITHER
+    );
+}
+
+#[test]
+fn a_child_that_exited_cleanly_with_no_claim_counts_neither_way() {
+    // The claim was lost or already in flight.
+    assert_eq!(
+        after_two_failures_then(unclaimed_end(0, Unclaimed::NothingClaimed)),
+        NEITHER
+    );
+}
+
+#[test]
+fn a_child_that_claimed_and_exited_unsettled_counts_as_a_failure() {
+    for end in [claimed_end(exited(1, None)), claimed_end(exited(0, None))] {
+        assert_eq!(after_two_failures_then(end.clone()), FAILS, "{end:?}");
+    }
+}
+
+#[test]
+fn a_child_that_claimed_nothing_and_failed_counts_as_a_failure() {
+    assert_eq!(
+        after_two_failures_then(unclaimed_end(1, Unclaimed::Failed)),
+        FAILS
+    );
+}
+
+#[test]
+fn a_child_with_an_invalid_config_and_no_settle_counts_as_a_failure() {
+    assert_eq!(
+        after_two_failures_then(unclaimed_end(6, Unclaimed::ConfigInvalid)),
+        FAILS
+    );
+}
+
+#[test]
+fn a_child_killed_by_a_signal_or_timed_out_without_a_settle_counts_as_a_failure() {
+    for exit in [ChildExit::Killed, ChildExit::TimedOut] {
+        assert_eq!(
+            after_two_failures_then(claimed_end(exit)),
+            FAILS,
+            "{exit:?}"
+        );
+    }
+}
+
+#[test]
+fn a_child_that_found_nothing_has_no_ending_to_count() {
+    for unclaimed in [Unclaimed::NothingToDo, Unclaimed::NoneDispatchable] {
+        assert_eq!(
+            after_two_failures_then(unclaimed_end(2, unclaimed)),
+            NEITHER,
+            "{unclaimed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_child_that_could_not_be_started_counts_as_a_failure_when_its_facts_are_reported() {
+    let end = ChildEnd {
+        claimed: false,
+        ..claimed_end(ChildExit::NotStarted)
+    };
+    assert_eq!(after_two_failures_then(end), FAILS);
+}
+
+#[test]
+fn a_leftover_child_that_ended_unwatched_counts_neither_way() {
+    let end = ChildEnd {
+        claimed: false,
+        ..claimed_end(ChildExit::Unwatched)
+    };
+    assert_eq!(after_two_failures_then(end), NEITHER);
 }
