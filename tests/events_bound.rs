@@ -210,7 +210,9 @@ impl Driver {
                     })
                 }
             }
-            Action::PauseExpired { .. } => Vec::new(),
+            Action::PauseExpired { .. }
+            | Action::RemovePause { .. }
+            | Action::PauseStuck { .. } => Vec::new(),
             Action::Sweep { project } => self.core.handle(Event::Swept { project, at }),
             Action::AbortChild { .. } => Vec::new(),
             Action::CheckRuntime { project } => self.core.handle(Event::RuntimeChecked {
@@ -555,7 +557,9 @@ impl Edge {
                 | Action::Publish(_)
                 | Action::Sweep { .. }
                 | Action::AbortChild { .. }
-                | Action::PauseExpired { .. } => {}
+                | Action::PauseExpired { .. }
+                | Action::RemovePause { .. }
+                | Action::PauseStuck { .. } => {}
                 Action::CheckRuntime { project } => {
                     let passed = self.core.handle(Event::RuntimeChecked {
                         project,

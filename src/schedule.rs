@@ -280,8 +280,32 @@ pub struct WaitingChild {
     pub reset: Option<String>,
 }
 
+/// A pause file as the Program read it: its end on the core's clock, and what the events and
+/// the status file say of it. Two looks found the same pause when these are equal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pause {
+    pub ends: Duration,
+    /// `ends` as the file names it, `YYYY-MM-DDTHH:MM:SSZ` on the wall clock.
+    pub ends_stamp: String,
+    /// Absent, with `origin`, for a pause this build can read only the end of.
+    pub made: Option<String>,
+    pub origin: Option<crate::requests::Origin>,
+}
+
+/// What came of removing an ended pause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Removal {
+    Removed,
+    /// Not removed: the file held this pause instead, or none when it was already gone.
+    Left(Option<Pause>),
+    /// The file could not be removed; the error as the Program would print it.
+    Failed(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectStatus {
+    /// The pause the Project is under; `None` when it is not Paused.
+    pub pause: Option<Pause>,
     pub running: usize,
     /// The causes the Project is Held for, sorted; empty when it is not Held.
     pub held: Vec<String>,
@@ -565,6 +589,18 @@ pub enum Event {
         project: String,
         at: Duration,
     },
+    /// On each look, the pause file found for an enabled Project, or none.
+    PauseLooked {
+        project: String,
+        pause: Option<Pause>,
+        at: Duration,
+    },
+    /// What came of an `Action::RemovePause`.
+    PauseRemoved {
+        project: String,
+        removal: Removal,
+        at: Duration,
+    },
 }
 
 /// An event the Program finishes because it adds facts the core does not hold, plus
@@ -629,6 +665,18 @@ pub enum Action {
     /// `pause-expired` event.
     PauseExpired {
         project: String,
+    },
+    /// Removes the Project's pause file only if it still holds `pause`, and answers with
+    /// `Event::PauseRemoved`.
+    RemovePause {
+        project: String,
+        pause: Pause,
+    },
+    /// The Program prints `katabatic: cannot remove the ended pause of {project}: {error}` to
+    /// stderr.
+    PauseStuck {
+        project: String,
+        error: String,
     },
 }
 
@@ -1177,7 +1225,7 @@ impl Core {
         at: Duration,
         source: Box<dyn Source>,
         handed: Vec<Handed>,
-        pauses: &BTreeMap<String, Duration>,
+        pauses: &BTreeMap<String, Pause>,
     ) -> (Core, Vec<Action>) {
         let mut core = Core {
             source,
@@ -1353,7 +1401,7 @@ impl Core {
     fn enable(
         &mut self,
         projects: &[ProjectConfig],
-        pauses: &BTreeMap<String, Duration>,
+        pauses: &BTreeMap<String, Pause>,
         at: Duration,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
@@ -1374,7 +1422,7 @@ impl Core {
             let asleep = !self.awake_at(&p.awake_window, at);
             // A pause already over is the edge's to remove; it is told so, and the Project
             // starts as if it had never been paused.
-            let paused_until = pauses.get(&p.name).copied();
+            let paused_until = pauses.get(&p.name).map(|pause| pause.ends);
             let paused_until = match paused_until {
                 Some(ends) if ends <= at => {
                     actions.push(Action::PauseExpired {
@@ -2559,6 +2607,7 @@ impl Core {
                 self.expire_pause(&project)
             }
             Event::Resumed { project, at } => self.lift_pause(&project, at),
+            Event::PauseLooked { .. } | Event::PauseRemoved { .. } => Vec::new(),
             Event::HoldEnded { project, cause, at } => self.end_hold(&project, &cause, at),
         }
     }
@@ -2596,6 +2645,7 @@ impl Core {
             return None;
         }
         Some(ProjectStatus {
+            pause: None,
             running,
             held: {
                 let mut causes = self.holds.get(project).cloned().unwrap_or_default();

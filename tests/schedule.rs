@@ -8,7 +8,7 @@ use katabatic::requests::{self, Origin, Refusal, Request};
 use katabatic::schedule::{
     Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
     ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, MODEL_ACCOUNT_CAUSE, Matched,
-    ProbeCause, ProbeFailure, ProjectConfig, ProjectStatus, Record, RecoverOutcome,
+    Pause, ProbeCause, ProbeFailure, ProjectConfig, ProjectStatus, Record, RecoverOutcome,
     RuntimeCheckResult, Source, StateDirectory, Timer, WaitingChild,
 };
 
@@ -1006,6 +1006,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
     assert_eq!(
         core.status("alpha"),
         Some(ProjectStatus {
+            pause: None,
             demand: Some(demand_of(0, 1, 0)),
             external_blockers: vec![],
             held_on_route: 0,
@@ -13025,7 +13026,7 @@ fn trying_again_for_a_paused_backing_off_project_is_refused_as_paused() {
 
 #[test]
 fn a_project_paused_at_the_start_is_not_probed_and_starts_nothing_until_it_resumes() {
-    let pauses = BTreeMap::from([("alpha".to_string(), secs(1000))]);
+    let pauses = BTreeMap::from([("alpha".to_string(), pause_until(secs(1000)))]);
     let (mut core, first) = Core::new_paused(
         config(3, vec![project("alpha"), project("beta")]),
         secs(0),
@@ -13226,7 +13227,7 @@ fn an_earlier_end_already_past_ends_the_pause_at_once() {
 
 #[test]
 fn a_project_paused_at_the_start_has_its_pause_end_timer_set() {
-    let pauses = BTreeMap::from([("alpha".to_string(), secs(1000))]);
+    let pauses = BTreeMap::from([("alpha".to_string(), pause_until(secs(1000)))]);
     let (mut core, first) = Core::new_paused(
         config(3, vec![project("alpha")]),
         secs(0),
@@ -13249,7 +13250,7 @@ fn a_project_paused_at_the_start_has_its_pause_end_timer_set() {
 
 #[test]
 fn a_project_paused_at_the_start_with_an_end_already_past_is_not_held_back() {
-    let pauses = BTreeMap::from([("alpha".to_string(), secs(5))]);
+    let pauses = BTreeMap::from([("alpha".to_string(), pause_until(secs(5)))]);
     let (mut core, first) = Core::new_paused(
         config(3, vec![project("alpha")]),
         secs(10),
@@ -14476,4 +14477,13 @@ fn a_disabled_project_is_not_named_as_an_owner() {
     };
     let projects = vec![on_github("a", "example/a", ""), disabled];
     assert_eq!(owner_named(projects, "a", "example/b#4"), None);
+}
+
+fn pause_until(ends: Duration) -> Pause {
+    Pause {
+        ends,
+        ends_stamp: String::new(),
+        made: None,
+        origin: None,
+    }
 }
