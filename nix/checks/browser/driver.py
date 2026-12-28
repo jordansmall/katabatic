@@ -2,7 +2,7 @@
 
 Each test is a function taking a Harness; failures print and exit non-zero.
 Run with KATABATIC_DASHBOARD naming the katabatic-dashboard program and KATABATIC_DESCRIPTION
-naming the fixture description.
+naming the fixture description, and KATABATIC_DURATIONS the table of duration cases.
 """
 
 import fcntl
@@ -1470,6 +1470,48 @@ def test_the_first_live_value_decides_for_the_server_and_the_script_alike(harnes
     assert fetched, "the header says live but the script made no request"
 
 
+def test_the_scripts_duration_wording_is_the_servers(harness):
+    """Both wordings are held to the table the server's own test reads, so a ticking time never
+    flickers between two."""
+    cases = json.loads(Path(os.environ["KATABATIC_DURATIONS"]).read_text())
+    url = harness.serve(harness.state_root("durations"))
+    page = harness.page(width=800)
+    page.clock.install()
+    page.goto(url + "/")
+    # A fixed time keeps the age each element is given equal to the age the tick computes.
+    now = 1_800_000_000
+    page.clock.set_fixed_time(now)
+    page.evaluate(
+        """([now, cases]) => {
+            const box = document.createElement('div');
+            box.id = 'duration-cases';
+            for (const c of cases) {
+                for (const name of ['since', 'ago']) {
+                    const el = document.createElement('span');
+                    el.dataset[name] = now - c.seconds;
+                    el.className = name;
+                    box.append(el);
+                }
+            }
+            document.body.append(box);
+        }""",
+        [now, cases],
+    )
+    page.clock.run_for(1_000)
+    expect(page.locator("#duration-cases .since").last).not_to_be_empty()
+
+    shown = iter(
+        page.evaluate("[...document.querySelectorAll('#duration-cases span')].map(el => el.textContent)")
+    )
+    wrong = []
+    for case in cases:
+        for want in (case["compact"], "Status written " + case["ago"]):
+            got = next(shown)
+            if got != want:
+                wrong.append(f"{case['seconds']}s: {got!r} is not {want!r}")
+    assert not wrong, wrong
+
+
 def child_id(number):
     """An identity of the shape `before` and `through` accept (a version 7 UUID)."""
     return f"01900000-0000-7000-8000-{number:012x}"
@@ -2692,6 +2734,7 @@ TESTS = [
     test_paused_updates_make_no_requests_and_do_not_tick_times,
     test_resuming_updates_restarts_refresh_log_follow_and_ticking_times,
     test_the_first_live_value_decides_for_the_server_and_the_script_alike,
+    test_the_scripts_duration_wording_is_the_servers,
     test_the_older_link_loads_older_rows_in_place_and_keeps_focus_in_history,
     test_loaded_older_rows_survive_a_refresh_and_a_reload,
     test_scrolling_the_older_link_into_view_loads_older_rows_in_place,
