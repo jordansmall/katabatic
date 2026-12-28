@@ -382,7 +382,7 @@ fn card(
     // The tabs are links, so the logs sit after the card's link rather than inside it.
     let logs = open.map_or_else(String::new, |open| {
         let removal_days = status.katabatic.removal_days();
-        open_logs(open, query, removal_days, "/", true)
+        open_logs(open, query, removal_days, now, "/", true)
     });
     // An open card links because it toggles shut, as History's open row does; that needs no
     // plain id, so it links even when its Child's id is not plain.
@@ -907,6 +907,7 @@ pub(crate) fn open_logs(
     found: &events::Child,
     query: &Query,
     removal_days: Option<u64>,
+    now: SystemTime,
     page: &str,
     close: bool,
 ) -> String {
@@ -948,7 +949,7 @@ pub(crate) fn open_logs(
     let mut toggle = String::new();
     let body = match path {
         None => "<p>none</p>".to_string(),
-        Some(path) => match events::log_state(path, removable_at, removal_days) {
+        Some(path) => match events::log_state(path, removable_at, removal_days, now) {
             events::LogState::Pruned => "<p><span class=\"pruned\">pruned</span></p>".into(),
             events::LogState::Missing => "<p><span class=\"missing\">missing</span></p>".into(),
             events::LogState::Present => tail(path, 64 * 1024, true)

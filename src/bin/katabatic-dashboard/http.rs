@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::actions;
 use crate::pages;
@@ -159,6 +159,9 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions:
     let head_only = method == "HEAD";
     let target = target.split('#').next().unwrap_or("");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    // The one read of the clock for this request, so its page or Request agrees on now. It is
+    // taken when the head arrives, before any body is read.
+    let now = SystemTime::now();
     let response = if method == "GET" || head_only {
         pages::route(
             state_root,
@@ -168,19 +171,20 @@ fn handle(mut stream: TcpStream, state_root: &Path, default_look: Look, actions:
             head.range.as_deref(),
             head.readable,
             actions,
+            now,
         )
     } else if let Some(kind) =
         actions::kind_posted_to(path).filter(|_| method == "POST" && actions.token.is_some())
     {
-        actions::request(kind, state_root, actions, &head, || {
+        actions::request(kind, state_root, actions, &head, now, || {
             read_body(&mut stream, &head)
         })
     } else if method == "POST" && actions.token.is_some() && actions::is_pause_or_resume(path) {
-        actions::pause_or_resume(path, state_root, actions, &head, || {
+        actions::pause_or_resume(path, state_root, actions, &head, now, || {
             read_body(&mut stream, &head)
         })
     } else {
-        pages::method_not_allowed(state_root, default_look, path, query)
+        pages::method_not_allowed(state_root, default_look, path, query, now)
     };
     let reason = match response.status {
         200 => "OK",

@@ -17,6 +17,7 @@ use crate::wording::{ago, time_text, utc_note};
 use katabatic::status_reader::{self, HoldCause, Project, Reading, Status};
 
 /// `query` is the raw text after `?`.
+#[expect(clippy::too_many_arguments)]
 pub fn route(
     state_root: &Path,
     default_look: Look,
@@ -25,13 +26,13 @@ pub fn route(
     range: Option<&str>,
     readable: bool,
     actions: &Actions,
+    now: SystemTime,
 ) -> Response {
     let query = Query::parse(query).with_default_look(default_look);
     match path {
-        "/" => root(state_root, &query, actions),
+        "/" => root(state_root, &query, actions, now),
         "/projects" => {
             let offset = Offset::from_query(&query);
-            let now = SystemTime::now();
             // One read, so the header's age and the cards describe the same file.
             let reading = shown(status_reader::read(state_root));
             let model = read_model::open(state_root);
@@ -59,6 +60,7 @@ pub fn route(
                     Some(NavEntry::Projects),
                     LEDGER_SCRIPT,
                     &body,
+                    now,
                 ),
             )
         }
@@ -67,13 +69,9 @@ pub fn route(
                 .map(|status| status.projects.iter().map(|p| p.name.clone()).collect())
                 .unwrap_or_default();
             let body = match read_model::open(state_root) {
-                Ok(model) => events::render(
-                    &model,
-                    SystemTime::now(),
-                    Offset::from_query(&query),
-                    &query,
-                    &projects,
-                ),
+                Ok(model) => {
+                    events::render(&model, now, Offset::from_query(&query), &query, &projects)
+                }
                 Err(unavailable) => unavailable.explanation(),
             };
             Response::html(
@@ -86,10 +84,11 @@ pub fn route(
                     Some(NavEntry::Events),
                     LEDGER_SCRIPT,
                     &body,
+                    now,
                 ),
             )
         }
-        _ => child_page(state_root, &query, path)
+        _ => child_page(state_root, &query, path, now)
             .or_else(|| match logs::serve(state_root, path, range, readable) {
                 Ok(served) => served,
                 // Not 200: a client fetching a log must not take the explanation for its bytes.
@@ -103,6 +102,7 @@ pub fn route(
                         None,
                         "",
                         &unavailable.explanation(),
+                        now,
                     ),
                 )),
             })
@@ -117,6 +117,7 @@ pub fn route(
                         None,
                         "",
                         &format!("<p>No such page: {}</p>", escape(path)),
+                        now,
                     ),
                 )
             }),
@@ -124,7 +125,7 @@ pub fn route(
 }
 
 /// `/child/<identity>`, the identity `children_v1` keys the Child by.
-fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> {
+fn child_page(state_root: &Path, query: &Query, path: &str, now: SystemTime) -> Option<Response> {
     let id = path.strip_prefix("/child/")?;
     if !events::is_plain(id) {
         return None;
@@ -133,7 +134,6 @@ fn child_page(state_root: &Path, query: &Query, path: &str) -> Option<Response> 
     let removal_days = status
         .as_deref()
         .and_then(|status| status.katabatic.removal_days());
-    let now = SystemTime::now();
     let mut title = "Child".to_string();
     let body = match read_model::open(state_root) {
         Ok(model) => match model.child(id) {
@@ -173,9 +173,8 @@ fn offered<'a>(state_root: &Path, actions: &'a Actions) -> Option<ledger::Offere
 /// The Ledger, with the status file's age in the header, then History; when the status file
 /// cannot be shown, why in place of the Headline, Slots, Projects and Running, with Last 24 hours
 /// and History still following.
-fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
+fn root(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime) -> Response {
     let offset = Offset::from_query(query);
-    let now = SystemTime::now();
     let filter = history::Filter::from_query(query);
     let model = read_model::open(state_root);
     let history_data = model
@@ -214,7 +213,7 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
                         query,
                         now,
                         offset,
-                        &usage_section(model.as_ref(), status.pool.size, offset),
+                        &usage_section(model.as_ref(), status.pool.size, offset, now),
                         model.as_ref(),
                         offered.as_ref(),
                     )
@@ -233,7 +232,7 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
                 &header("/", query, None, now),
                 &format!(
                     "{explanation}{}\n{history}",
-                    usage_section(model.as_ref(), None, offset)
+                    usage_section(model.as_ref(), None, offset, now)
                 ),
             )
         }
@@ -272,8 +271,9 @@ fn usage_section(
     model: Result<&read_model::ReadModel, &read_model::Unavailable>,
     pool_size: Option<u64>,
     offset: Option<Offset>,
+    now: SystemTime,
 ) -> String {
-    let now = SystemTime::now()
+    let now = now
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
     match model
@@ -333,6 +333,7 @@ pub fn method_not_allowed(
     default_look: Look,
     path: &str,
     query: &str,
+    now: SystemTime,
 ) -> Response {
     Response::html(
         405,
@@ -344,6 +345,7 @@ pub fn method_not_allowed(
             None,
             "",
             "<p>This view only answers GET.</p>",
+            now,
         ),
     )
 }
@@ -1037,6 +1039,7 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
 );
 
 /// A page that is not the Ledger; the status file is read for the header's age.
+#[expect(clippy::too_many_arguments)]
 fn page(
     state_root: &Path,
     path: &str,
@@ -1045,12 +1048,23 @@ fn page(
     current: Option<NavEntry>,
     script: &str,
     body: &str,
+    now: SystemTime,
 ) -> String {
     let status = shown(status_reader::read(state_root)).ok();
-    page_with(status.as_deref(), path, query, title, current, script, body)
+    page_with(
+        status.as_deref(),
+        path,
+        query,
+        title,
+        current,
+        script,
+        body,
+        now,
+    )
 }
 
 /// `status` is the decoded status file when there is one to show.
+#[expect(clippy::too_many_arguments)]
 fn page_with(
     status: Option<&Status>,
     path: &str,
@@ -1059,8 +1073,9 @@ fn page_with(
     current: Option<NavEntry>,
     script: &str,
     body: &str,
+    now: SystemTime,
 ) -> String {
-    let under_nav = header(path, query, status, SystemTime::now());
+    let under_nav = header(path, query, status, now);
     layout(title, query, current, "", script, &under_nav, body)
 }
 
@@ -1557,6 +1572,178 @@ fn held_cause(cause: &HoldCause, offset: Option<Offset>, now: SystemTime) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A State root removed on drop, so a failed assertion leaves nothing behind.
+    struct TempRoot(std::path::PathBuf);
+
+    impl TempRoot {
+        fn new(label: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "katabatic-dashboard-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            Self(root)
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn every_part_of_a_page_tells_the_time_from_the_one_now_the_route_is_given() {
+        use katabatic::events::{Event, Writer};
+        use katabatic::status::{
+            Applied, ChildStatus, Katabatic, LogRemoval, Pool, Slot, SlotState, Status as Written,
+        };
+        let root = TempRoot::new("pages-now");
+        let root = root.0.as_path();
+        let running_id = "01945f2c-0000-7000-8000-000000000001";
+        let earlier_id = "01945f2c-0000-7000-8000-000000000002";
+        let gone_log = "/nonexistent/katabatic/child.log";
+        let status = Written {
+            katabatic: Katabatic {
+                spindrift_version: "1.4.2".into(),
+                configuration_revision: None,
+                build: "/nix/store/x-katabatic".into(),
+                applied: Applied {
+                    build: "/nix/store/x-katabatic".into(),
+                    at: "2026-01-02T03:00:00Z".into(),
+                },
+                replacement: None,
+                log_removal: Some(LogRemoval { days: 1 }),
+            },
+            pool: Pool {
+                size: 2,
+                slots: vec![Slot {
+                    slot: 0,
+                    state: SlotState::Busy,
+                    project: Some("alpha".into()),
+                    child: Some(1),
+                }],
+                starting_turn: None,
+            },
+            children: vec![ChildStatus {
+                child: 1,
+                project: "alpha".into(),
+                slot: 0,
+                kind: "work".into(),
+                issue: Some("7".into()),
+                started: "2026-01-02T03:00:00Z".into(),
+                claimed: None,
+                pin: "0123456789abcdef0123456789abcdef01234567".into(),
+                spindrift_version: "1.4.2".into(),
+                configuration_revision: None,
+                waiting: None,
+            }],
+            leftovers: Vec::new(),
+            projects: Vec::new(),
+        };
+        // 2026-01-02T03:04:05Z, far from the real clock, so a part that read it again would differ.
+        let written = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
+        katabatic::status::write(root, written, &status).unwrap();
+        let now = written + Duration::from_secs(120);
+
+        let started = |project: &str, child: u64, child_id: &str| Event::ChildStarted {
+            project: project.into(),
+            slot: 0,
+            child,
+            child_id: Some(child_id.into()),
+            kind: "work".into(),
+            child_log: gone_log.into(),
+            pin: "0123456789abcdef".into(),
+            spindrift_version: "1.4.2".into(),
+            configuration_revision: None,
+            model_account: None,
+        };
+        let ended = Event::ChildEnded {
+            project: "beta".into(),
+            slot: 1,
+            child: 2,
+            child_id: Some(earlier_id.into()),
+            issue: None,
+            exit: "exited".into(),
+            code: Some(0),
+            signal: None,
+            reason: None,
+            time_limit_seconds: None,
+            outcome: None,
+            recover: None,
+            note: None,
+            why: None,
+            settle_reason: None,
+            pr_url: None,
+            child_log: gone_log.into(),
+            pass_logs: Vec::new(),
+            stopped_on_request: false,
+        };
+        // Child 1 started at 03:00:00, 6m 5s before now; Child 2 ran from 23:00 to 23:30 the day
+        // before, inside the Last 24 hours.
+        let running_at = written - Duration::from_secs(245);
+        let earlier_at = running_at - Duration::from_secs(4 * 3_600);
+        let mut writer = Writer::new(root, Vec::new()).unwrap();
+        let earlier = started("beta", 2, earlier_id);
+        writer.write(earlier_at, &earlier).unwrap();
+        writer
+            .write(earlier_at + Duration::from_secs(1_800), &ended)
+            .unwrap();
+        let running = started("alpha", 1, running_id);
+        writer.write(running_at, &running).unwrap();
+
+        let serve = |path: &str| {
+            let page = route(
+                root,
+                Look::Ledger,
+                path,
+                "",
+                None,
+                false,
+                &Actions::off(),
+                now,
+            );
+            String::from_utf8_lossy(&page.body).into_owned()
+        };
+        let child_path = format!("/child/{running_id}");
+        for path in ["/", "/projects", "/events", "/nowhere", child_path.as_str()] {
+            let html = serve(path);
+            assert!(
+                html.contains("Status written 2 minutes ago"),
+                "{path}: {html}"
+            );
+        }
+
+        let ledger = serve("/");
+        assert!(ledger.contains(">6m 5s</span>"), "{ledger}");
+        for wanted in [
+            "busiest half hour 03:00\u{2013}03:30 UTC, 1.0 \u{b7} average 0.2 Slots",
+            "23:00\u{2013}23:30 UTC: 1.0 busy Slots (beta 1.0)",
+        ] {
+            assert!(ledger.contains(wanted), "{wanted}: {ledger}");
+        }
+
+        let events = serve("/events");
+        let headings: Vec<&str> = events
+            .split("<h3>")
+            .skip(1)
+            .map(|part| part.split("</h3>").next().unwrap())
+            .collect();
+        assert_eq!(headings, ["Today", "Yesterday"], "{events}");
+
+        // Its log is gone but only six minutes old, so a day's removal has not come for it yet.
+        let child = serve(&child_path);
+        assert!(
+            child.contains("<span class=\"missing\">missing</span>"),
+            "{child}"
+        );
+        assert!(child.contains(">6m 5s</span>"), "{child}");
+    }
 
     #[cfg(debug_assertions)]
     #[test]

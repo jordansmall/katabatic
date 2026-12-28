@@ -111,6 +111,7 @@ pub fn render(
             offset,
             query,
             removal_days,
+            now,
             ledger::tracker_of(projects, &child.project),
         ));
     }
@@ -169,6 +170,7 @@ fn filters(history: &events::History, filter: &Filter, query: &Query) -> String 
     format!("<p>{}</p>\n", links.join(" "))
 }
 
+#[expect(clippy::too_many_arguments)]
 fn row(
     child: &events::Child,
     is_open: bool,
@@ -176,6 +178,7 @@ fn row(
     offset: Option<Offset>,
     query: &Query,
     removal_days: Option<u64>,
+    now: SystemTime,
     tracker: Option<&Tracker>,
 ) -> String {
     let project = escape(&child.project);
@@ -232,7 +235,7 @@ fn row(
             " class=\"open\"",
             format!(
                 "\n{}",
-                ledger::open_logs(child, query, removal_days, "/", true)
+                ledger::open_logs(child, query, removal_days, now, "/", true)
             ),
         )
     } else {
