@@ -127,6 +127,7 @@ fn config(pool_size: usize, projects: Vec<ProjectConfig>) -> Config {
         check_interval: secs(900),
         box_builds: 1,
         wall_origin: Duration::ZERO,
+        requests_max_age: secs(30),
         awake_window: Vec::new(),
         time_zone: Box::new(Zone::utc()),
         projects,
@@ -12292,6 +12293,7 @@ fn request(kind: requests::Kind, target: &str, at: Duration) -> Event {
     Event::Request {
         request: request_made(kind, target),
         child: None,
+        age: Some(Duration::ZERO),
         at,
     }
 }
@@ -12305,6 +12307,7 @@ fn abort(target: &str, child: Option<ChildId>, at: Duration) -> Event {
     Event::Request {
         request: request_made(requests::Kind::Abort, target),
         child,
+        age: Some(Duration::ZERO),
         at,
     }
 }
