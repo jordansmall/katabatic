@@ -1534,6 +1534,7 @@ impl Edge {
             if let Input::Reading(Reading::Counts { project, .. }) = &input {
                 let actions = core.handle(Event::ProbeAnswered {
                     project: project.clone(),
+                    at: self.origin.elapsed(),
                 });
                 self.carry_out(actions);
             }
@@ -2349,9 +2350,9 @@ impl Edge {
             } => {
                 // A Held Project is not failing, so the core is not told and cannot retry it.
                 self.reprobe_later(&project);
-                self.hold(project, &missing, &files, at)
-                    .into_iter()
-                    .collect()
+                let missing_event = credentials_missing(&project, &missing, &files, at);
+                let held = self.hold(project, &missing, &files, at);
+                [missing_event].into_iter().chain(held).collect()
             }
             Reading::CouldNotAsk { cause, output, .. } => {
                 let failure = ProbeFailure::Failed {
@@ -2493,6 +2494,7 @@ impl Edge {
                     return Vec::new();
                 };
                 self.forget(child);
+                let missing_event = credentials_missing(&project, &missing, &files, at);
                 let held = self.hold(project.clone(), &missing, &files, at);
                 self.emit(&events::Event::ChildNotStarted {
                     project,
@@ -2503,7 +2505,9 @@ impl Edge {
                     why: "held".into(),
                     error: None,
                 });
-                held.into_iter()
+                [missing_event]
+                    .into_iter()
+                    .chain(held)
                     .chain([Event::ChildNotStarted { child, at }])
                     .collect()
             }
@@ -3547,6 +3551,23 @@ fn probe_cause(cause: &Cause) -> ProbeCause {
 }
 
 /// Names, paths and line numbers only; a credential value never reaches it.
+fn credentials_missing(
+    project: &str,
+    missing: &[Vec<String>],
+    files: &[(PathBuf, FileProblem)],
+    at: Duration,
+) -> Event {
+    let events::HeldCause::Credentials { need, files } = credentials_cause(missing, files) else {
+        unreachable!("credentials_cause gives the Credentials cause");
+    };
+    Event::CredentialsMissing {
+        project: project.to_string(),
+        need,
+        files,
+        at,
+    }
+}
+
 fn credentials_cause(
     missing: &[Vec<String>],
     files: &[(PathBuf, FileProblem)],
