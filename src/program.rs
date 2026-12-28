@@ -34,8 +34,8 @@ use crate::requests;
 use crate::runtime_check::{self, CheckRuntime, Checking, RuntimeChecked};
 use crate::schedule::{
     self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
-    Handed, Kind, MODEL_ACCOUNT_CAUSE, ProjectConfig, RUNTIME_CAUSE, Record, RuntimeCheckResult,
-    Timer,
+    Handed, Kind, MODEL_ACCOUNT_CAUSE, ProbeCause, ProbeFailure, ProjectConfig, RUNTIME_CAUSE,
+    Record, RuntimeCheckResult, Timer,
 };
 use crate::secrets::FileProblem;
 use crate::status;
@@ -1229,14 +1229,22 @@ impl Edge {
                 if self.sweep_failing.insert(project.clone()) {
                     self.emit(&sweep_failed_event(&project, output.as_deref()));
                 }
-                vec![Event::SweepFailed { project, at }]
+                vec![Event::SweepFailed {
+                    project,
+                    at,
+                    output: output.as_deref().map(absolute_text),
+                }]
             }
             Input::SweepNotStarted(project) => {
                 self.record_sweep(&project, false, Vec::new());
                 if self.sweep_failing.insert(project.clone()) {
                     self.emit(&sweep_failed_event(&project, None));
                 }
-                vec![Event::SweepFailed { project, at }]
+                vec![Event::SweepFailed {
+                    project,
+                    at,
+                    output: None,
+                }]
             }
             Input::BoxBuilt(built) => vec![Self::box_built(built, at)],
             Input::BoxBuildNotStarted(project) => vec![Self::box_build_not_started(project, at)],
@@ -1548,6 +1556,14 @@ impl Edge {
                 self.carry_out(actions);
             }
         } else {
+            // The core must see the answer before the events the reading translates to, so a
+            // probe-recovered is written ahead of the hold-ended or demand-changed that follow it.
+            if let Input::Reading(Reading::Counts { project, .. }) = &input {
+                let actions = core.handle(Event::ProbeAnswered {
+                    project: project.clone(),
+                });
+                self.carry_out(actions);
+            }
             for event in self.events(input) {
                 let actions = core.handle(event);
                 self.carry_out(actions);
@@ -2369,24 +2385,31 @@ impl Edge {
                 if self.failing.insert(project.clone()) {
                     self.emit(&probe_failed_event(&project, &cause, output.as_deref()));
                 }
+                let failure = ProbeFailure::Failed {
+                    cause: probe_cause(&cause),
+                    output: output.as_deref().map(absolute_text),
+                };
                 vec![Event::ProbeFailed {
                     project,
                     at,
                     seen,
-                    reset: None,
-                    rate_limited: false,
+                    failure,
                 }]
             }
             Reading::RateLimited { reset, output, .. } => {
                 if self.refused.insert(project.clone()) {
                     self.emit(&probe_rate_limited_event(&project, reset, &output));
                 }
+                let failure = ProbeFailure::RateLimited {
+                    reset: reset.and_then(|reset| on_core_clock(reset, at, SystemTime::now())),
+                    said: reset.and_then(rfc3339),
+                    output: absolute_text(&output),
+                };
                 vec![Event::ProbeFailed {
                     project,
                     at,
                     seen,
-                    reset: reset.and_then(|reset| on_core_clock(reset, at, SystemTime::now())),
-                    rate_limited: true,
+                    failure,
                 }]
             }
             Reading::Counts { .. } | Reading::StateDirectory { .. } => Vec::new(),
@@ -3534,6 +3557,26 @@ fn on_wall_clock(due: Duration, at: Duration, now: SystemTime) -> SystemTime {
     match due.checked_sub(at) {
         Some(ahead) => now + ahead,
         None => now - (at - due),
+    }
+}
+
+fn probe_cause(cause: &Cause) -> ProbeCause {
+    match cause {
+        Cause::Exited {
+            code,
+            signal,
+            error,
+        } => ProbeCause::Exited {
+            code: *code,
+            signal: *signal,
+            class: error.as_ref().map(|e| e.class.clone()),
+            message: error.as_ref().map(|e| e.message.clone()),
+        },
+        Cause::TimedOut { time_limit } => ProbeCause::TimedOut {
+            time_limit: *time_limit,
+        },
+        Cause::Undecodable => ProbeCause::Undecodable,
+        Cause::Held { .. } => unreachable!("a Hold is taken before a failed probe is reported"),
     }
 }
 

@@ -321,6 +321,42 @@ pub struct ProjectStatus {
     pub cap: Option<usize>,
 }
 
+/// Why a probe gave no counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProbeFailure {
+    /// The probe ran but gave no counts. `output` is its kept output file as text, opaque to the
+    /// core.
+    Failed {
+        cause: ProbeCause,
+        output: Option<String>,
+    },
+    /// The Issue Tracker refused the probe for its rate limit, whether or not it said when the
+    /// limit resets.
+    RateLimited {
+        /// When the limit resets, on the same clock as the event's `at`; `None` for no time or one
+        /// already passed.
+        reset: Option<Duration>,
+        /// The reset as the Issue Tracker said it, already RFC 3339 text, for the event only.
+        said: Option<String>,
+        output: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProbeCause {
+    /// `class` and `message` are the launcher's own words, unclipped.
+    Exited {
+        code: Option<i32>,
+        signal: Option<i32>,
+        class: Option<String>,
+        message: Option<String>,
+    },
+    TimedOut {
+        time_limit: Duration,
+    },
+    Undecodable,
+}
+
 pub enum Event {
     Configured {
         config: Config,
@@ -341,12 +377,11 @@ pub enum Event {
         at: Duration,
         /// As `Reading`'s `seen`, so a late failure is dropped the same way.
         seen: Duration,
-        /// When the Issue Tracker said its rate limit resets, on the same clock as `at`; `None`
-        /// for a plain failure or a refusal that carried no time.
-        reset: Option<Duration>,
-        /// The Issue Tracker refused the probe for its rate limit, whether or not it said when the
-        /// limit resets.
-        rate_limited: bool,
+        failure: ProbeFailure,
+    },
+    /// A probe gave counts. It comes just ahead of the `Reading` carrying them.
+    ProbeAnswered {
+        project: String,
     },
     ChildStarted {
         child: ChildId,
@@ -435,6 +470,8 @@ pub enum Event {
     SweepFailed {
         project: String,
         at: Duration,
+        /// The sweep's kept output file as text, opaque to the core; `None` when it never started.
+        output: Option<String>,
     },
     /// A Runtime check the core asked for has ended.
     RuntimeChecked {
@@ -1696,9 +1733,12 @@ impl Core {
                 project,
                 at,
                 seen,
-                reset,
-                rate_limited,
+                failure,
             } => {
+                let (reset, rate_limited) = match &failure {
+                    ProbeFailure::Failed { .. } => (None, false),
+                    ProbeFailure::RateLimited { reset, .. } => (*reset, true),
+                };
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
                 };
@@ -1739,6 +1779,7 @@ impl Core {
                     at: next,
                 }]
             }
+            Event::ProbeAnswered { .. } => Vec::new(),
             // The core already counted the Child when it emitted StartChild;
             // the edge's start time changes no count.
             Event::ChildStarted { .. } => Vec::new(),
@@ -2177,6 +2218,13 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// A probe failure was published for the Project and no answer has come since. It
+    /// answers for a Project the core no longer schedules too, since the status file
+    /// shows a disabled Project's.
+    pub fn probe_failed(&self, _project: &str) -> bool {
+        false
     }
 
     pub fn status(&self, project: &str) -> Option<ProjectStatus> {

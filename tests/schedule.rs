@@ -8,8 +8,8 @@ use katabatic::requests::{self, Origin, Refusal, Request};
 use katabatic::schedule::{
     Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
     ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, MODEL_ACCOUNT_CAUSE, Matched,
-    ProjectConfig, ProjectStatus, Record, RecoverOutcome, RuntimeCheckResult, Source,
-    StateDirectory, Timer, WaitingChild,
+    ProbeCause, ProbeFailure, ProjectConfig, ProjectStatus, Record, RecoverOutcome,
+    RuntimeCheckResult, Source, StateDirectory, Timer, WaitingChild,
 };
 
 struct Fixed(u32);
@@ -4858,8 +4858,10 @@ fn failed_probe(project: &str, at: Duration) -> Event {
         project: project.to_string(),
         at,
         seen: at,
-        reset: None,
-        rate_limited: false,
+        failure: ProbeFailure::Failed {
+            cause: ProbeCause::Undecodable,
+            output: None,
+        },
     }
 }
 
@@ -4868,8 +4870,11 @@ fn refused_probe(project: &str, at: Duration, reset: Option<Duration>) -> Event 
         project: project.to_string(),
         at,
         seen: at,
-        reset,
-        rate_limited: true,
+        failure: ProbeFailure::RateLimited {
+            reset,
+            said: None,
+            output: String::new(),
+        },
     }
 }
 #[test]
@@ -7618,6 +7623,7 @@ fn sweep_failed(project: &str, at: u64) -> Event {
     Event::SweepFailed {
         project: project.to_string(),
         at: secs(at),
+        output: None,
     }
 }
 
