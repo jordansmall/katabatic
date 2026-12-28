@@ -3,6 +3,7 @@
 //! built as `katabatic::events::Event` and written by its `Writer`, and the status file by
 //! `katabatic::status::write`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -11,10 +12,10 @@ use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use katabatic::events::{Event, Writer, parse_rfc3339};
+use katabatic::events::{BlockedIssue, Event, HeldCause, Writer, parse_rfc3339};
 use katabatic::status::{
-    self, Applied, ChildStatus, Katabatic, LeftoverState, LeftoverStatus, Pool, Slot, SlotState,
-    Status,
+    self, Applied, AwakeSpan, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
+    LeftoverState, LeftoverStatus, Pool, ProjectStatus, Slot, SlotState, Status,
 };
 
 #[path = "support/events_history.rs"]
@@ -939,14 +940,75 @@ fn leftover_status(child: u64, project: &str, slot: u64, issue: Option<&str>) ->
     }
 }
 
-/// The root page for `status` as the real writer wrote it at `at`.
-fn root_page_of_status_at(at: SystemTime, status: &Status) -> String {
-    let root = scratch("ledger");
+/// A Dashboard serving `status` as the real writer wrote it at `at`.
+fn dashboard_of_status_at(at: SystemTime, status: &Status) -> Dashboard {
+    let root = scratch("status");
     status::write(&root, at, status).unwrap();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/");
+    Dashboard::start(&root, &["--listen", "127.0.0.1:0"])
+}
+
+fn page_of(dashboard: &Dashboard, path: &str) -> String {
+    let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
+}
+
+/// The page at `path` for `status` as the real writer wrote it at `at`.
+fn page_of_status_at(at: SystemTime, status: &Status, path: &str) -> String {
+    page_of(&dashboard_of_status_at(at, status), path)
+}
+
+fn page_of_status(status: &Status, path: &str) -> String {
+    page_of_status_at(fixed_status_time(), status, path)
+}
+
+/// The root page for `status` as the real writer wrote it at `at`.
+fn root_page_of_status_at(at: SystemTime, status: &Status) -> String {
+    page_of_status_at(at, status, "/")
+}
+
+/// An enabled Project with nothing running, held or asked of it; a test sets what it reads by
+/// struct update.
+fn project_status(name: &str) -> ProjectStatus {
+    ProjectStatus {
+        name: name.to_string(),
+        enabled: true,
+        tracker: None,
+        asleep: false,
+        awake_window: None,
+        weight: None,
+        cap: None,
+        held: Vec::new(),
+        probe_failed: false,
+        probe_interval_seconds: None,
+        sweep_failing: false,
+        last_sweep: None,
+        backing_off: None,
+        pause: None,
+        running: 0,
+        older_build_children: Vec::new(),
+        demand: BTreeMap::new(),
+        external_blockers: Vec::new(),
+        held_on_route: 0,
+        pin: None,
+        spindrift_version: None,
+    }
+}
+
+fn demand_reading(count: Option<u64>) -> DemandReading {
+    DemandReading {
+        count,
+        asked: "2026-01-02T03:04:00Z".to_string(),
+        failed: false,
+    }
+}
+
+/// A Status of one idle Slot and `projects`.
+fn status_of_projects(projects: Vec<ProjectStatus>) -> Status {
+    Status {
+        projects,
+        ..status_with(1, idle_slots(1))
+    }
 }
 
 fn root_page_of_status(status: &Status) -> String {
@@ -1476,22 +1538,37 @@ fn projects_page_of(projects: serde_json::Value) -> String {
 
 #[test]
 fn settings_read_as_sentences_each_with_the_flake_text_that_sets_them() {
-    let mut document = status_document(
-        4,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    document["projects"] = serde_json::json!([
-        {"name": "demo", "enabled": true, "weight": 3, "cap": 2, "awakeWindow": [
-            {"start": "09:00", "end": "17:30", "days": ["mon", "tue", "fri"]},
-            {"start": "22:00", "end": "06:00", "days": null},
-        ]},
-        {"name": "quiet", "enabled": false, "weight": null, "cap": null, "awakeWindow": null},
-    ]);
-    let file = scratch("settings").join("status.json");
-    fs::write(&file, serde_json::to_string(&document).unwrap()).unwrap();
-    let page = page_for(&file, "/projects");
+    let status = Status {
+        projects: vec![
+            ProjectStatus {
+                weight: Some(3),
+                cap: Some(2),
+                awake_window: Some(vec![
+                    AwakeSpan {
+                        start: "09:00".to_string(),
+                        end: "17:30".to_string(),
+                        days: Some(vec![
+                            "mon".to_string(),
+                            "tue".to_string(),
+                            "fri".to_string(),
+                        ]),
+                    },
+                    AwakeSpan {
+                        start: "22:00".to_string(),
+                        end: "06:00".to_string(),
+                        days: None,
+                    },
+                ]),
+                ..project_status("demo")
+            },
+            ProjectStatus {
+                enabled: false,
+                ..project_status("quiet")
+            },
+        ],
+        ..status_with(4, idle_slots(4))
+    };
+    let page = page_of_status(&status, "/projects");
     let text = visible_text(&page);
     for expected in [
         "The Pool is 4 Slots, shared by every Project. It is set in your Configuration flake, so change it there and Apply.",
@@ -1506,14 +1583,36 @@ fn settings_read_as_sentences_each_with_the_flake_text_that_sets_them() {
     assert!(page.contains("\n  weight = 3;\n  cap = 2;\n"), "{page}");
 }
 
+/// The root page for a Status of these Projects and one idle Slot.
+fn root_page_of_projects(projects: Vec<ProjectStatus>) -> String {
+    page_of_status(&status_of_projects(projects), "/")
+}
+
+fn demanding(kind: &str, count: Option<u64>) -> BTreeMap<String, DemandReading> {
+    BTreeMap::from([(kind.to_string(), demand_reading(count))])
+}
+
 #[test]
 fn a_quiet_project_says_running_has_demand_or_idle() {
-    let page = projects_page_of(serde_json::json!([
-        {"name": "busy", "running": 3, "demand": {"work": {"count": 2}}},
-        {"name": "asked", "running": 0, "demand": {"work": {"count": 0}, "research": {"count": 4}}},
-        {"name": "unasked", "enabled": null, "demand": {"work": {"count": null}}},
-        {"name": "quiet"},
-    ]));
+    let page = root_page_of_projects(vec![
+        ProjectStatus {
+            running: 3,
+            demand: demanding("work", Some(2)),
+            ..project_status("busy")
+        },
+        ProjectStatus {
+            demand: BTreeMap::from([
+                ("work".to_string(), demand_reading(Some(0))),
+                ("research".to_string(), demand_reading(Some(4))),
+            ]),
+            ..project_status("asked")
+        },
+        ProjectStatus {
+            demand: demanding("work", None),
+            ..project_status("unasked")
+        },
+        project_status("quiet"),
+    ]);
     assert_eq!(
         pill_texts(&page, "Projects"),
         [
@@ -1528,26 +1627,39 @@ fn a_quiet_project_says_running_has_demand_or_idle() {
 /// Each Project also meets every condition below its own word, so the order is proven.
 #[test]
 fn a_project_says_the_first_word_that_holds() {
-    let conditions = [
-        ("held", serde_json::json!([{"cause": "manual"}])),
-        ("backingOff", serde_json::json!({"failures": 2})),
-        ("probeFailed", serde_json::json!(true)),
-        ("running", serde_json::json!(3)),
-        ("demand", serde_json::json!({"work": {"count": 5}})),
-    ];
+    // The held cause is incidental: any one makes the Project Held.
     let project = |name: &str, from: usize| {
-        let mut project = serde_json::json!({"name": name});
-        for (key, value) in &conditions[from..] {
-            project[*key] = value.clone();
+        let mut project = project_status(name);
+        if from == 0 {
+            project.held = vec![HeldCause::Box];
+        }
+        if from <= 1 {
+            project.backing_off = Some(BackingOffStatus {
+                failures: 2,
+                next_trial: None,
+            });
+        }
+        if from <= 2 {
+            project.probe_failed = true;
+        }
+        if from <= 3 {
+            project.running = 3;
+        }
+        if from <= 4 {
+            project.demand = demanding("work", Some(5));
         }
         project
     };
-    let mut disabled = project("a", 0);
-    disabled["enabled"] = serde_json::json!(false);
-    disabled["asleep"] = serde_json::json!(true);
-    let mut asleep = project("b", 0);
-    asleep["asleep"] = serde_json::json!(true);
-    let page = projects_page_of(serde_json::json!([
+    let disabled = ProjectStatus {
+        enabled: false,
+        asleep: true,
+        ..project("a", 0)
+    };
+    let asleep = ProjectStatus {
+        asleep: true,
+        ..project("b", 0)
+    };
+    let page = root_page_of_projects(vec![
         disabled,
         asleep,
         project("c", 0),
@@ -1556,7 +1668,7 @@ fn a_project_says_the_first_word_that_holds() {
         project("f", 3),
         project("g", 4),
         project("h", 5),
-    ]));
+    ]);
     assert_eq!(
         pill_texts(&page, "Projects"),
         [
@@ -1589,17 +1701,12 @@ fn colours_of(page: &str, label: &str) -> Vec<Option<String>> {
 #[test]
 fn a_projects_colour_stays_the_same_when_another_project_is_added() {
     let render = |names: &[&str]| {
-        let mut document = status_document(
-            2,
-            &[("busy", Some("demo"), Some(1)), ("idle", None, None)],
-            serde_json::json!([{"child": 1, "project": "demo", "slot": 0, "kind": "work"}]),
-            serde_json::json!([]),
-        );
-        document["projects"] = names
-            .iter()
-            .map(|n| serde_json::json!({"name": n}))
-            .collect();
-        root_page_of(&document)
+        let status = Status {
+            children: vec![child_status(1, "demo", 0, "work", None)],
+            projects: names.iter().map(|n| project_status(n)).collect(),
+            ..status_with(2, vec![busy_slot(0, "demo", 1), idle_slot(1)])
+        };
+        root_page_of_status(&status)
     };
     let colour_of_demo = |page: &str, label: &str, at: usize| {
         colours_of(page, label)[at]
@@ -1624,7 +1731,7 @@ fn a_projects_colour_stays_the_same_when_another_project_is_added() {
 
 #[test]
 fn the_project_line_escapes_project_names() {
-    let page = projects_page_of(serde_json::json!([{"name": "<b>demo&"}]));
+    let page = root_page_of_projects(vec![project_status("<b>demo&")]);
     assert_eq!(pill_texts(&page, "Projects"), ["<b>demo& idle"]);
     assert!(!page.contains("<b>demo"), "{page}");
     let line = section_html(&page, "Projects");
@@ -1634,17 +1741,8 @@ fn the_project_line_escapes_project_names() {
 
 #[test]
 fn a_plain_project_links_to_its_card_keeping_only_the_settings() {
-    let mut document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    document["projects"] = serde_json::json!([{"name": "demo"}]);
-    let file = scratch("ledger-link").join("status.json");
-    fs::write(&file, document.to_string()).unwrap();
-    let page = page_for(
-        &file,
+    let page = page_of_status(
+        &status_of_projects(vec![project_status("demo")]),
         "/?look=nord&theme=dark&tz=60&open=x&tab=y&project=z&failed=1",
     );
     let line = section_html(&page, "Projects");
@@ -2004,26 +2102,40 @@ fn page_of_projects(name: &str, projects: serde_json::Value) -> String {
     page_for(&status, "/projects")
 }
 
+/// The `/projects` page for a Status of these Projects and one idle Slot.
+fn cards_page_of(projects: Vec<ProjectStatus>) -> String {
+    page_of_status(&status_of_projects(projects), "/projects")
+}
+
+/// A Project holding all three card times, all at `at`.
+fn timed_project_status(at: &str) -> ProjectStatus {
+    ProjectStatus {
+        last_sweep: Some(LastSweep {
+            ended: at.to_string(),
+            succeeded: true,
+            skipped_logs: Vec::new(),
+        }),
+        backing_off: Some(BackingOffStatus {
+            failures: 2,
+            next_trial: Some(at.to_string()),
+        }),
+        demand: BTreeMap::from([(
+            "work".to_string(),
+            DemandReading {
+                asked: at.to_string(),
+                ..demand_reading(Some(1))
+            },
+        )]),
+        ..project_status("timed")
+    }
+}
+
 /// A page of `/projects{query}` for one Project holding all three card times.
-fn page_of_timed_project(name: &str, query: &str, at: &str) -> String {
-    let document = serde_json::json!({
-        "schema": 1,
-        "at": "2026-01-02T03:04:05Z",
-        "katabatic": {"spindriftVersion": "1.4.2"},
-        "pool": {"size": 1, "slots": []},
-        "children": [],
-        "leftovers": [],
-        "projects": [{
-            "name": "timed",
-            "enabled": true,
-            "lastSweep": {"ended": at, "succeeded": true},
-            "backingOff": {"failures": 2, "nextTrial": at},
-            "demand": {"work": {"count": 1, "asked": at, "failed": false}},
-        }],
-    });
-    let status = scratch(name).join("input.json");
-    fs::write(&status, document.to_string()).unwrap();
-    page_for(&status, &format!("/projects{query}"))
+fn page_of_timed_project(query: &str, at: &str) -> String {
+    page_of_status(
+        &status_of_projects(vec![timed_project_status(at)]),
+        &format!("/projects{query}"),
+    )
 }
 
 fn timed(at: &str, title: &str, shown: &str) -> String {
@@ -2045,7 +2157,7 @@ fn card_times_are_clock_times_at_the_requests_offset_with_the_full_time_on_hover
             &format!("{} {}{zone}", &local[..10], &local[11..19]),
             &local[11..16],
         );
-        let page = page_of_timed_project("card-times-offset", query, &at);
+        let page = page_of_timed_project(query, &at);
         assert_eq!(
             facts_of(&page, "timed"),
             [
@@ -2066,7 +2178,7 @@ fn a_card_time_more_than_a_day_old_names_the_day_by_the_clock_at_the_offset() {
         ("?tz=60", "2026-01-02 04:04:05", "Fri 2 Jan 04:04"),
         ("?tz=-240", "2026-01-01 23:04:05", "Thu 1 Jan 23:04"),
     ] {
-        let page = page_of_timed_project("card-times-old", query, at);
+        let page = page_of_timed_project(query, at);
         let time = timed(at, title, shown);
         assert!(
             facts_of(&page, "timed")
@@ -2080,7 +2192,7 @@ fn a_card_time_more_than_a_day_old_names_the_day_by_the_clock_at_the_offset() {
 #[test]
 fn a_next_trial_more_than_a_day_ahead_names_the_day_like_one_that_far_back() {
     let trial_text = |at: &str| {
-        let page = page_of_next_trial("card-times-ahead", at);
+        let page = page_of_next_trial(at);
         let facts = facts_of(&page, "timed");
         let fact = facts.first().unwrap_or_else(|| panic!("{page}"));
         let text = fact.split_once("<time ").unwrap().1;
@@ -2098,15 +2210,14 @@ fn a_next_trial_more_than_a_day_ahead_names_the_day_like_one_that_far_back() {
 }
 
 /// A page of `/projects` for one Project backing off until `next_trial`.
-fn page_of_next_trial(name: &str, next_trial: &str) -> String {
-    page_of_projects(
-        name,
-        serde_json::json!([{
-            "name": "timed",
-            "enabled": true,
-            "backingOff": {"failures": 2, "nextTrial": next_trial},
-        }]),
-    )
+fn page_of_next_trial(next_trial: &str) -> String {
+    cards_page_of(vec![ProjectStatus {
+        backing_off: Some(BackingOffStatus {
+            failures: 2,
+            next_trial: Some(next_trial.to_string()),
+        }),
+        ..project_status("timed")
+    }])
 }
 
 #[test]
@@ -2154,7 +2265,7 @@ fn a_foreign_claims_stamp_is_a_card_time_and_one_that_is_not_a_timestamp_is_esca
 
 #[test]
 fn a_card_time_that_is_not_a_timestamp_stays_escaped_text() {
-    let page = page_of_timed_project("card-times-raw", "", "<soon>");
+    let page = page_of_timed_project("", "<soon>");
     assert!(!page.contains("<time"), "{page}");
     assert!(
         facts_of(&page, "timed").contains(&"Demand work: 1, asked &lt;soon&gt;".to_string()),
@@ -2165,13 +2276,20 @@ fn a_card_time_that_is_not_a_timestamp_stays_escaped_text() {
 #[test]
 fn a_pin_shows_its_first_twelve_characters_with_the_full_value_on_hover() {
     let long = "0123456789abcdef0123456789abcdef01234567";
-    let page = page_of_projects(
-        "card-pin",
-        serde_json::json!([
-            {"name": "long", "enabled": true, "pin": long},
-            {"name": "short", "enabled": true, "pin": "abc123"},
-            {"name": "wide", "enabled": true, "pin": "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}<"},
-        ]),
+    let page = cards_page_of(
+        [
+            ("long", long),
+            ("short", "abc123"),
+            (
+                "wide",
+                "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}<",
+            ),
+        ]
+        .map(|(name, pin)| ProjectStatus {
+            pin: Some(pin.to_string()),
+            ..project_status(name)
+        })
+        .to_vec(),
     );
     assert_eq!(
         facts_of(&page, "long"),
@@ -2193,10 +2311,7 @@ fn a_pin_shows_its_first_twelve_characters_with_the_full_value_on_hover() {
 
 #[test]
 fn a_bare_enabled_project_lists_no_facts() {
-    let page = page_of_projects(
-        "bare-card",
-        serde_json::json!([{"name": "bare", "enabled": true}]),
-    );
+    let page = cards_page_of(vec![project_status("bare")]);
     assert!(page.contains(CARD), "{page}");
     assert_eq!(facts_of(&page, "bare"), Vec::<String>::new(), "{page}");
     let card = page
@@ -2211,24 +2326,35 @@ fn a_bare_enabled_project_lists_no_facts() {
 
 #[test]
 fn a_failing_sweep_with_no_last_sweep_says_none_ended_yet() {
-    let page = page_of_projects(
-        "sweep-none",
-        serde_json::json!([{"name": "p", "sweepFailing": true}]),
-    );
+    let page = cards_page_of(vec![ProjectStatus {
+        sweep_failing: true,
+        ..project_status("p")
+    }]);
     assert_eq!(facts_of(&page, "p"), ["sweep failing; none ended yet"]);
 }
 
 #[test]
 fn cap_and_weight_show_with_a_cap_without_one_and_not_when_disabled() {
-    let page = page_of_projects(
-        "cap-weight",
-        serde_json::json!([
-            {"name": "capped", "enabled": true, "running": 1, "weight": 2, "cap": 3},
-            {"name": "uncapped", "enabled": true, "running": 0, "weight": 1, "cap": null},
-            {"name": "off", "enabled": false, "running": 0, "weight": null, "cap": null},
-            {"name": "older", "enabled": true, "running": 2},
-        ]),
-    );
+    let page = cards_page_of(vec![
+        ProjectStatus {
+            running: 1,
+            weight: Some(2),
+            cap: Some(3),
+            ..project_status("capped")
+        },
+        ProjectStatus {
+            weight: Some(1),
+            ..project_status("uncapped")
+        },
+        ProjectStatus {
+            enabled: false,
+            ..project_status("off")
+        },
+        ProjectStatus {
+            running: 2,
+            ..project_status("unset")
+        },
+    ]);
     assert_eq!(
         facts_of(&page, "capped"),
         ["running 1 of Cap 3 \u{b7} Weight 2"]
@@ -2237,7 +2363,7 @@ fn cap_and_weight_show_with_a_cap_without_one_and_not_when_disabled() {
         facts_of(&page, "uncapped"),
         ["running 0, no Cap \u{b7} Weight 1"]
     );
-    assert_eq!(facts_of(&page, "older"), ["running 2"]);
+    assert_eq!(facts_of(&page, "unset"), ["running 2"]);
     let off = page.split(CARD).find(|card| card.contains("off ")).unwrap();
     let off = off.split("</article>").next().unwrap();
     assert!(!off.contains("running") && !off.contains("Weight"), "{off}");
@@ -2336,18 +2462,17 @@ fn an_unreadable_status_file_is_said_so_on_projects_in_place_of_the_cards() {
 
 #[test]
 fn project_names_and_blocker_errors_are_escaped() {
-    let root = scratch("escape");
-    let fixture = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/status/status.json"
-    );
-    let text = fs::read_to_string(fixture)
-        .unwrap()
-        .replace("\"name\": \"quiet\"", "\"name\": \"<i>quiet</i>\"")
-        .replace("could not read the issue", "<script>x</script>");
-    fs::write(root.join("status.json"), text).unwrap();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let page = dashboard.get("/projects");
+    let status = status_of_projects(vec![ProjectStatus {
+        external_blockers: vec![BlockedIssue {
+            issue: "154".to_string(),
+            blocker: "example/gone#2".to_string(),
+            project: None,
+            state: "unreadable".to_string(),
+            error: Some("<script>x</script>".to_string()),
+        }],
+        ..project_status("<i>quiet</i>")
+    }]);
+    let page = page_of_status(&status, "/projects");
     assert!(page.contains("&lt;i&gt;quiet&lt;/i&gt;"), "{page}");
     assert!(page.contains("&lt;script&gt;x&lt;/script&gt;"), "{page}");
     assert!(!page.contains("<script>"), "{page}");
@@ -2356,46 +2481,52 @@ fn project_names_and_blocker_errors_are_escaped() {
 
 /// A status file with a Project in each state the Ledger has a word for.
 fn cards_of_every_state() -> (Vec<String>, String, String) {
-    let project = |name: &str, extra: serde_json::Value| {
-        let mut project = serde_json::json!({"name": name});
-        for (key, value) in extra.as_object().unwrap() {
-            project[key] = value.clone();
-        }
-        project
-    };
-    let projects = [
-        project(
-            "p-off",
-            serde_json::json!({"enabled": false, "asleep": true}),
-        ),
-        project("p-asleep", serde_json::json!({"asleep": true})),
-        project("p-held", serde_json::json!({"held": [{"cause": "manual"}]})),
-        project(
-            "p-backing",
-            serde_json::json!({"backingOff": {"failures": 2}}),
-        ),
-        project("p-probe", serde_json::json!({"probeFailed": true})),
-        project("p-running", serde_json::json!({"running": 2})),
-        project(
-            "p-demand",
-            serde_json::json!({"demand": {"work": {"count": 1}}}),
-        ),
-        project("p-idle", serde_json::json!({})),
+    let projects = vec![
+        ProjectStatus {
+            enabled: false,
+            asleep: true,
+            ..project_status("p-off")
+        },
+        ProjectStatus {
+            asleep: true,
+            ..project_status("p-asleep")
+        },
+        ProjectStatus {
+            // Any cause makes the Project Held; the cards only echo the Ledger's word for it.
+            held: vec![HeldCause::Box],
+            ..project_status("p-held")
+        },
+        ProjectStatus {
+            backing_off: Some(BackingOffStatus {
+                failures: 2,
+                next_trial: None,
+            }),
+            ..project_status("p-backing")
+        },
+        ProjectStatus {
+            probe_failed: true,
+            ..project_status("p-probe")
+        },
+        ProjectStatus {
+            running: 2,
+            ..project_status("p-running")
+        },
+        ProjectStatus {
+            demand: demanding("work", Some(1)),
+            ..project_status("p-demand")
+        },
+        project_status("p-idle"),
     ];
     let names = projects
         .iter()
-        .map(|project| project["name"].as_str().unwrap().to_string())
+        .map(|project| project.name.clone())
         .collect();
-    let mut document = status_document(
-        1,
-        &[("idle", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    document["projects"] = serde_json::Value::Array(projects.to_vec());
-    let file = scratch("cards").join("status.json");
-    fs::write(&file, document.to_string()).unwrap();
-    (names, page_for(&file, "/"), page_for(&file, "/projects"))
+    let dashboard = dashboard_of_status_at(fixed_status_time(), &status_of_projects(projects));
+    (
+        names,
+        page_of(&dashboard, "/"),
+        page_of(&dashboard, "/projects"),
+    )
 }
 
 #[test]
