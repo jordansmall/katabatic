@@ -111,7 +111,7 @@ fn conflicting(file: &File) -> io::Result<Option<i32>> {
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut probe) } == -1 {
         return Err(io::Error::last_os_error());
     }
-    Ok((i32::from(probe.l_type) != libc::F_UNLCK).then_some(probe.l_pid))
+    Ok((i64::from(probe.l_type) != i64::from(libc::F_UNLCK)).then_some(probe.l_pid))
 }
 
 /// Takes the State root lock, creating the State root if it is not there. Fails, naming the State
