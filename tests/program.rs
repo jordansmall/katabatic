@@ -3463,22 +3463,39 @@ fn a_probe_that_keeps_failing_is_reported_once_until_it_recovers() {
     let failed = run.events_named("probe-failed");
     let kept = failed[0]["output"].as_str().unwrap();
     assert!(Path::new(kept).exists(), "{kept}");
-    // Probes 0..=2 failed and keep a file each. Probes 3 and 4 answered and have finished (the
-    // sixth has started), so they must leave none; the sixth may still be mid-run, so it is skipped.
-    let mut sequences: Vec<u64> = fs::read_dir(Path::new(kept).parent().unwrap())
+    // The Runtime check and the Box build draw from the probes' sequence and keep their logs. The
+    // Box build waits for the check to pass, so a probe can fall due between them: the probes'
+    // sequences are those from the first probe's on that no other kept log holds. The first three
+    // failed and keep a file each; the next two answered and have finished (the sixth has
+    // started), so they must leave none. The sixth may still be mid-run, so it is skipped.
+    let kept_logs: Vec<(bool, u64)> = fs::read_dir(Path::new(kept).parent().unwrap())
         .unwrap()
         .filter_map(|entry| {
             let name = entry.unwrap().file_name().into_string().unwrap();
-            let rest = name.strip_prefix("katabatic-demand-")?;
-            let sequence = rest.strip_suffix(".log")?.rsplit('-').next()?;
-            sequence.parse().ok()
+            let rest = name.strip_prefix("katabatic-")?.strip_suffix(".log")?;
+            let sequence = rest.rsplit('-').next()?.parse().ok()?;
+            Some((rest.starts_with("demand-"), sequence))
         })
-        .filter(|sequence| *sequence < 5)
+        .collect();
+    let first = kept_logs
+        .iter()
+        .filter(|(demand, _)| *demand)
+        .map(|(_, sequence)| *sequence)
+        .min()
+        .expect("no probe kept a file");
+    let probes: Vec<u64> = (first..)
+        .filter(|sequence| !kept_logs.contains(&(false, *sequence)))
+        .take(5)
+        .collect();
+    let mut sequences: Vec<u64> = kept_logs
+        .iter()
+        .filter(|(demand, sequence)| *demand && probes.contains(sequence))
+        .map(|(_, sequence)| *sequence)
         .collect();
     sequences.sort_unstable();
     assert_eq!(
         sequences,
-        [0, 1, 2],
+        probes[..3],
         "an answering probe left output behind"
     );
 }

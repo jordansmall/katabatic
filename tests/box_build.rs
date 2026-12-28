@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use katabatic::box_build::{self, BoxBuilt};
-use katabatic::launch::{Host, Project};
+use katabatic::box_build::{self, BoxBuilt, BuildBox, Building};
+use katabatic::errand::{Errand, Errands, Read, Replacement};
+use katabatic::launch::{Host, Project, Report};
+use katabatic::schedule::StateDirectory;
 use katabatic::state_root::project_dir;
 use serde_json::Value;
 
@@ -89,18 +91,24 @@ impl Fixture {
 
     fn build_within(&self, time_limit: Duration) -> BoxBuilt {
         let (tx, rx) = mpsc::channel();
-        let (directories, _) = mpsc::channel();
-        box_build::build(
-            &self.host,
-            &self.project,
-            &self.nix_dir(),
-            time_limit,
-            tx,
-            directories,
-        )
-        .unwrap();
-        rx.recv_timeout(Duration::from_secs(10))
-            .expect("no message from the build")
+        Errands::default()
+            .start_uncredentialed(
+                BuildBox::new(&self.nix_dir()),
+                &self.host,
+                &self.project,
+                time_limit,
+                tx,
+            )
+            .unwrap();
+        loop {
+            match rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("no answer from the build")
+            {
+                Building::Built(built) => return built,
+                Building::StateDirectory { .. } => {}
+            }
+        }
     }
 }
 
@@ -321,17 +329,17 @@ fn a_nix_dir_that_is_not_a_plain_absolute_path_is_refused_before_anything_starts
     let bad = ["nix-bin", "/nix/a:/nix/b"];
     for nix_dir in bad {
         let (tx, rx) = mpsc::channel();
-        let (directories, _) = mpsc::channel();
-        let result = box_build::build(
+        let mut errands = Errands::default();
+        let result = errands.start_uncredentialed(
+            BuildBox::new(Path::new(nix_dir)),
             &fx.host,
             &fx.project,
-            Path::new(nix_dir),
             Duration::from_secs(5),
             tx,
-            directories,
         );
 
         assert!(result.is_err(), "{nix_dir:?} was accepted");
+        assert_eq!(errands.out(), 0);
         assert!(
             rx.recv_timeout(Duration::from_millis(300)).is_err(),
             "{nix_dir:?} sent a message"
@@ -346,21 +354,114 @@ fn a_launcher_that_cannot_be_spawned_fails_the_start_but_still_reports_the_fresh
     let mut fx = Fixture::new("no-launcher");
     fx.project.launcher = fx.root.join("no-such-launcher");
     let (tx, rx) = mpsc::channel();
-    let (directories, directories_rx) = mpsc::channel();
+    let mut errands = Errands::default();
 
-    let result = box_build::build(
+    let result = errands.start_uncredentialed(
+        BuildBox::new(&fx.nix_dir()),
         &fx.host,
         &fx.project,
-        &fx.nix_dir(),
         Duration::from_secs(5),
         tx,
-        directories,
     );
 
     assert!(result.is_err());
-    let (project, _) = directories_rx
+    assert_eq!(errands.out(), 0);
+    let Building::StateDirectory { project, .. } = rx
         .recv_timeout(Duration::from_secs(1))
-        .expect("the state directory was not reported");
+        .expect("the state directory was not reported")
+    else {
+        panic!("not the state directory");
+    };
     assert_eq!(project, "demo");
     assert!(rx.try_recv().is_err());
+}
+
+fn exited(code: Option<i32>, signal: Option<i32>) -> Report {
+    Report::Exited {
+        project: "demo".into(),
+        code,
+        signal,
+    }
+}
+
+fn read_answer(report: Report) -> BoxBuilt {
+    let path = PathBuf::from("/kept/box-build.log");
+    match BuildBox::new(Path::new("/nix-bin")).read(report, &path) {
+        Read::Answer(Building::Built(built)) => {
+            assert_eq!(built.project, "demo");
+            assert_eq!(built.output, path);
+            built
+        }
+        other => panic!("not an answer: {other:?}"),
+    }
+}
+
+#[test]
+fn reading_an_exit_zero_answers_passed() {
+    assert_eq!(
+        read_answer(exited(Some(0), None)).result,
+        box_build::Outcome::Passed
+    );
+}
+
+#[test]
+fn reading_a_nonzero_exit_answers_failed_with_the_code() {
+    assert_eq!(
+        read_answer(exited(Some(3), None)).result,
+        box_build::Outcome::Failed {
+            code: Some(3),
+            signal: None
+        }
+    );
+}
+
+#[test]
+fn reading_a_signalled_exit_answers_failed_with_the_signal() {
+    assert_eq!(
+        read_answer(exited(None, Some(libc::SIGKILL))).result,
+        box_build::Outcome::Failed {
+            code: None,
+            signal: Some(libc::SIGKILL)
+        }
+    );
+}
+
+#[test]
+fn reading_a_time_out_answers_timed_out() {
+    let time_limit = Duration::from_secs(7);
+    let report = Report::TimedOut {
+        project: "demo".into(),
+        time_limit,
+    };
+    assert_eq!(
+        read_answer(report).result,
+        box_build::Outcome::TimedOut { time_limit }
+    );
+}
+
+#[test]
+fn reading_the_state_directory_is_heard_before_the_answer() {
+    let directory = StateDirectory::Created { stamped_at_unix: 5 };
+    let read = BuildBox::new(Path::new("/nix-bin")).read(
+        Report::StateDirectory {
+            project: "demo".into(),
+            directory,
+        },
+        Path::new("/kept/box-build.log"),
+    );
+    assert_eq!(
+        read,
+        Read::Before(Building::StateDirectory {
+            project: "demo".into(),
+            directory
+        })
+    );
+}
+
+#[test]
+fn a_box_build_is_asked_to_build_and_a_replacement_waits_for_it() {
+    let build = BuildBox::new(Path::new("/nix-bin"));
+    assert_eq!(build.args(), ["build"]);
+    assert_eq!(build.path_tail(), [PathBuf::from("/nix-bin")]);
+    assert_eq!(BuildBox::REPLACEMENT, Replacement::WaitsFor);
 }
