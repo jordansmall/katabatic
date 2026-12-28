@@ -1234,3 +1234,60 @@ fn an_event_at_the_finish_of_the_pages_oldest_child_shows_there_and_not_on_the_n
     assert!(events_of(&older).is_empty());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_history_page_holds_children_newest_ended_first_and_says_whether_older_ones_follow() {
+    let (root, model) = seeded("history-page", &history_with_events());
+    let page = |before: Option<String>, size| {
+        let history = model
+            .history(
+                HistoryFilter::default(),
+                None,
+                before.as_deref(),
+                None,
+                size,
+            )
+            .unwrap();
+        let numbers: Vec<u64> = history.children.iter().map(|child| child.number).collect();
+        (numbers, history.older)
+    };
+
+    assert_eq!(page(None, 3), (vec![4, 3, 2], Some(child_id(2))));
+    assert_eq!(page(Some(child_id(2)), 3), (vec![1], None));
+    assert_eq!(page(None, 4), (vec![4, 3, 2, 1], None));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_through_page_and_the_failures_only_filter_keep_the_children_they_always_did() {
+    // Failures are Children 6 to 10, as in `ENDINGS`; each ends a second after the last.
+    let mut events = Vec::new();
+    for (at, (outcome, recover, reason, _)) in ENDINGS.iter().enumerate() {
+        let n = at as u64 + 1;
+        events.push(started("demo", 1, n, n));
+        events.push(ended("demo", n, n, *outcome, *recover, *reason));
+    }
+    let (root, model) = seeded("history-through", &events);
+    let failures = HistoryFilter {
+        project: None,
+        failures_only: true,
+    };
+    let numbers = |filter, through: Option<String>, size| {
+        let history = model
+            .history(filter, None, None, through.as_deref(), size)
+            .unwrap();
+        let numbers: Vec<u64> = history.children.iter().map(|child| child.number).collect();
+        (numbers, history.older)
+    };
+
+    assert_eq!(numbers(failures, None, 2), (vec![10, 9], Some(child_id(9))));
+    assert_eq!(
+        numbers(failures, Some(child_id(7)), 1),
+        (vec![10, 9, 8, 7], Some(child_id(7)))
+    );
+    assert_eq!(
+        numbers(HistoryFilter::default(), Some(child_id(8)), 1),
+        (vec![10, 9, 8], Some(child_id(8)))
+    );
+    let _ = fs::remove_dir_all(&root);
+}
