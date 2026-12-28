@@ -7,6 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::awake::{self, Zone};
+use crate::demand::Held;
 use crate::description::Span;
 use crate::events::{self, rfc3339};
 use crate::report::launcher_text;
@@ -20,6 +21,9 @@ pub struct ProjectConfig {
     pub scope: String,
     /// The name of the Issue Tracker the scope belongs to, compared exactly.
     pub tracker: String,
+    /// The route of the Project's Issue Tracker, narrowing the scope; empty when it takes the
+    /// whole scope, as a blocker's owner must.
+    pub route: String,
     /// Whether the Project's Code Forge has pull requests.
     pub has_pull_requests: bool,
     /// Its share of the Pool: a free Slot goes to the lowest running Children
@@ -319,6 +323,12 @@ pub struct ProjectStatus {
     pub runtime_hold: Option<String>,
     /// The full cause while the Project is Held for credentials; `None` otherwise.
     pub credentials_hold: Option<events::HeldCause>,
+    /// The latest reading's counts; `None` before the first, which a count of zero is not.
+    pub demand: Option<Demand>,
+    /// The latest reading's External blockers, sorted, each named for its owner.
+    pub external_blockers: Vec<events::BlockedIssue>,
+    /// The latest reading's count of issues held by a blocker on the Project's own route.
+    pub held_on_route: u64,
     /// The Project's running Children waiting out a limit, in start order.
     pub waiting: Vec<WaitingChild>,
     /// The Weight the rules divide by, never below 1; `None` while the Project is disabled.
@@ -376,6 +386,10 @@ pub enum Event {
         demand: Demand,
         /// One entry per issue-backed kind; a missing kind has none in progress.
         in_progress: BTreeMap<Kind, InProgress>,
+        /// Issues waiting on an External blocker, as the probe listed them.
+        held: Vec<Held>,
+        /// Issues waiting on a blocker on the Project's own route.
+        held_on_route: u64,
     },
     /// A probe that gave no counts: the Issue Tracker could not be asked.
     ProbeFailed {
@@ -1662,6 +1676,7 @@ impl Core {
                 seen,
                 demand,
                 in_progress,
+                ..
             } => {
                 let sibling_traced: BTreeMap<String, BTreeSet<String>> = self
                     .sibling_names(&project)
@@ -2491,6 +2506,9 @@ impl Core {
             last_runtime_check: self.last_runtime_check.get(project).copied(),
             runtime_hold: self.runtime_held.get(project).cloned(),
             credentials_hold: self.credentials_held.get(project).cloned(),
+            demand: None,
+            external_blockers: Vec::new(),
+            held_on_route: 0,
         })
     }
 

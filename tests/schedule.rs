@@ -100,6 +100,7 @@ fn secs(n: u64) -> Duration {
 
 fn project(name: &str) -> ProjectConfig {
     ProjectConfig {
+        route: String::new(),
         name: name.to_string(),
         scope: name.to_string(),
         tracker: "github".to_string(),
@@ -188,6 +189,8 @@ fn reading_of(project: &str, at: Duration, demand: Demand) -> Event {
 
 fn reading_seen(project: &str, at: Duration, seen: Duration, demand: Demand) -> Event {
     Event::Reading {
+        held: Vec::new(),
+        held_on_route: 0,
         project: project.to_string(),
         at,
         seen,
@@ -203,6 +206,8 @@ fn reading_with(
     in_progress: Vec<(Kind, InProgress)>,
 ) -> Event {
     Event::Reading {
+        held: Vec::new(),
+        held_on_route: 0,
         project: project.to_string(),
         at,
         seen: at,
@@ -234,6 +239,8 @@ fn held(project: &str, cause: &str, at: Duration) -> Event {
 fn a_stale_reading_leaves_the_named_stranded_claims_unchanged() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     let reading_seen_naming = |at, seen, issue| Event::Reading {
+        held: Vec::new(),
+        held_on_route: 0,
         project: "alpha".into(),
         at,
         seen,
@@ -316,6 +323,7 @@ fn hold_ended(project: &str, cause: &str, at: Duration) -> Event {
 
 fn disabled(name: &str) -> ProjectConfig {
     ProjectConfig {
+        route: String::new(),
         name: name.to_string(),
         scope: name.to_string(),
         tracker: "github".to_string(),
@@ -813,6 +821,7 @@ fn a_project_with_a_cap_of_one_runs_recover_research_and_work_one_at_a_time_in_t
 #[test]
 fn a_disabled_project_is_never_probed_and_never_started_for() {
     let disabled = ProjectConfig {
+        route: String::new(),
         name: "beta".to_string(),
         scope: "beta".to_string(),
         tracker: "github".to_string(),
@@ -911,6 +920,7 @@ fn a_project_enabled_by_a_new_configuration_is_probed() {
 #[test]
 fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for() {
     let disabled = ProjectConfig {
+        route: String::new(),
         name: "alpha".to_string(),
         scope: "alpha".to_string(),
         tracker: "github".to_string(),
@@ -943,6 +953,7 @@ fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for(
 #[test]
 fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
     let disabled = ProjectConfig {
+        route: String::new(),
         name: "alpha".to_string(),
         scope: "alpha".to_string(),
         tracker: "github".to_string(),
@@ -972,6 +983,7 @@ fn a_child_of_a_disabled_project_keeps_running_and_its_exit_starts_nothing() {
 #[test]
 fn a_disabled_project_reports_its_running_children_until_none_run() {
     let disabled = ProjectConfig {
+        route: String::new(),
         name: "alpha".to_string(),
         scope: "alpha".to_string(),
         tracker: "github".to_string(),
@@ -993,6 +1005,9 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
     assert_eq!(
         core.status("alpha"),
         Some(ProjectStatus {
+            demand: None,
+            external_blockers: vec![],
+            held_on_route: 0,
             running: 1,
             held: vec![],
             asleep: false,
@@ -1029,6 +1044,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
 #[test]
 fn a_reading_taken_before_a_project_was_disabled_and_re_enabled_starts_nothing() {
     let disabled = ProjectConfig {
+        route: String::new(),
         name: "alpha".to_string(),
         scope: "alpha".to_string(),
         tracker: "github".to_string(),
@@ -1121,6 +1137,7 @@ fn a_childs_exit_frees_its_slot_for_another_project_once_its_own_is_disabled() {
             1,
             vec![
                 ProjectConfig {
+                    route: String::new(),
                     name: "alpha".to_string(),
                     scope: "alpha".to_string(),
                     tracker: "github".to_string(),
@@ -1935,6 +1952,7 @@ fn a_probe_is_asked_for_while_a_started_child_holds_the_turn() {
 #[test]
 fn disabling_the_project_of_the_child_holding_the_turn_keeps_the_turn_held() {
     let disabled = ProjectConfig {
+        route: String::new(),
         name: "alpha".to_string(),
         scope: "alpha".to_string(),
         tracker: "github".to_string(),
@@ -2692,6 +2710,8 @@ fn a_project_whose_forge_has_no_pull_requests_starts_no_recover_child_whatever_r
     );
 
     let first = core.handle(Event::Reading {
+        held: Vec::new(),
+        held_on_route: 0,
         project: "alpha".into(),
         at: secs(1),
         seen: secs(1),
@@ -2745,6 +2765,8 @@ fn a_later_clean_reading_removes_a_stranded_issue_from_status_and_neither_readin
 fn a_reading_whose_lists_were_discarded_leaves_the_named_stranded_claims_unchanged() {
     let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
     core.handle(Event::Reading {
+        held: Vec::new(),
+        held_on_route: 0,
         project: "alpha".into(),
         at: secs(10),
         seen: secs(1),
@@ -2758,6 +2780,8 @@ fn a_reading_whose_lists_were_discarded_leaves_the_named_stranded_claims_unchang
     assert_eq!(stranded_issues(&core), vec!["5".to_string()]);
 
     let discarded = core.handle(Event::Reading {
+        held: Vec::new(),
+        held_on_route: 0,
         project: "alpha".into(),
         at: secs(12),
         seen: secs(5),
@@ -2845,6 +2869,8 @@ fn a_stale_reading_with_an_untraced_issue_changes_nothing() {
     let before = core.status("alpha");
 
     let stale = Event::Reading {
+        held: Vec::new(),
+        held_on_route: 0,
         project: "alpha".into(),
         at: secs(6),
         seen: secs(3),
@@ -3309,6 +3335,8 @@ fn untraced_reading(
     issues: &[&str],
 ) -> Event {
     Event::Reading {
+        held: Vec::new(),
+        held_on_route: 0,
         project: project.to_string(),
         at,
         seen,

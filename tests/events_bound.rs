@@ -50,6 +50,7 @@ fn config() -> Config {
         awake_window: Vec::new(),
         time_zone: Box::new(Zone::utc()),
         projects: vec![ProjectConfig {
+            route: String::new(),
             name: "alpha".to_string(),
             scope: "alpha".to_string(),
             tracker: "github".to_string(),
@@ -194,6 +195,8 @@ impl Driver {
                     })
                 } else {
                     self.core.handle(Event::Reading {
+                        held: Vec::new(),
+                        held_on_route: 0,
                         project,
                         at,
                         seen: at,
@@ -324,6 +327,7 @@ fn generated_config(pool_size: usize, projects: &[GeneratedProject]) -> Config {
         projects: projects
             .iter()
             .map(|(name, enabled, cap)| ProjectConfig {
+                route: String::new(),
                 name: (*name).to_string(),
                 scope: (*name).to_string(),
                 tracker: "github".to_string(),
@@ -656,6 +660,8 @@ impl Edge {
         let mut demand = || if quiet { 0 } else { self.rng.below(3) };
         let (recover, research, work) = (demand(), demand(), demand());
         self.send(Event::Reading {
+            held: Vec::new(),
+            held_on_route: 0,
             project: project.to_string(),
             at,
             seen: at,
