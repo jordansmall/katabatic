@@ -83,11 +83,11 @@ _Avoid_: runner (spindrift's Box isolation seam), job, worker.
 A short launcher invocation Katabatic makes for a Project that fills no
 Slot: asking for its Demand, running its late-merge sweep, building its Box
 or checking its Runtime. It ends within a time limit, keeps its output in a
-log of its own, and is out until Katabatic has heard its result. At most one
-of each kind runs for a Project at a time. Each Errand gives its command,
-how to read its result, and whether a replacement ends it early or waits for
-it. A Katabatic about to be replaced leaves no Errand out: some it ends
-early, the rest it waits for.
+log of its own (named as a Child's is), and is out until Katabatic has heard
+its result. At most one of each kind runs for a Project at a time. Each
+Errand gives its command, how to read its result, and whether a replacement
+ends it early or waits for it. A Katabatic about to be replaced leaves no
+Errand out: some it ends early, the rest it waits for.
 _Avoid_: job, launcher job, task, probe (the one Errand that asks for
 Demand), Child.
 
