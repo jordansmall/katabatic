@@ -1232,6 +1232,125 @@ mod tests {
         assert_eq!(events, [resumed, paused]);
     }
 
+    fn only_event(label: &str, line: &str) -> crate::events::Event {
+        let model = model_of(label, &[line.to_string()]);
+        let mut rows = recent_all(&model);
+        match rows.pop() {
+            Some((_, Reading::Known { event, .. })) if rows.is_empty() => *event,
+            _ => panic!("the line did not read as one known event"),
+        }
+    }
+
+    #[test]
+    fn a_refusal_reason_from_a_later_build_is_kept_as_written() {
+        use crate::events::{Event, Open};
+        let event = only_event(
+            "reason-later",
+            r#"{"schema":1,"id":"x","at":"2026-01-01T10:00:00Z","event":"request-refused","request":"r1","reason":"from-later"}"#,
+        );
+        let Event::RequestRefused { reason, .. } = event else {
+            panic!("not a request-refused");
+        };
+        assert_eq!(reason, Open::Unknown(serde_json::json!("from-later")));
+    }
+
+    #[test]
+    fn a_hold_cause_from_a_later_build_is_kept_as_written() {
+        use crate::events::{Event, Open};
+        let held = only_event(
+            "held-later",
+            r#"{"schema":1,"id":"x","at":"2026-01-01T10:00:00Z","event":"held","project":"alpha","cause":"later","detail":3}"#,
+        );
+        let Event::Held { project, cause } = held else {
+            panic!("not a held");
+        };
+        assert_eq!(project, "alpha");
+        // The unread rest of the line comes with it; the cause's own keys are among them.
+        let Open::Unknown(kept) = cause else {
+            panic!("the cause was taken for a known one");
+        };
+        assert_eq!(
+            (&kept["cause"], &kept["detail"]),
+            (&"later".into(), &3.into())
+        );
+        let ended = only_event(
+            "hold-ended-later",
+            r#"{"schema":1,"id":"x","at":"2026-01-01T10:00:00Z","event":"hold-ended","project":"alpha","cause":"later"}"#,
+        );
+        let Event::HoldEnded { cause, .. } = ended else {
+            panic!("not a hold-ended");
+        };
+        let Open::Unknown(kept) = cause else {
+            panic!("the cause was taken for a known one");
+        };
+        assert_eq!(kept["cause"], "later");
+    }
+
+    #[test]
+    fn a_hold_cause_this_build_knows_still_reads_as_its_own_case() {
+        use crate::events::{Event, HeldCause, Open};
+        let held = only_event(
+            "held-known",
+            r#"{"schema":1,"id":"x","at":"2026-01-01T10:00:00Z","event":"held","project":"alpha","cause":"runtime","reason":"no docker"}"#,
+        );
+        let Event::Held { cause, .. } = held else {
+            panic!("not a held");
+        };
+        assert_eq!(
+            cause,
+            Open::Known(HeldCause::Runtime {
+                reason: "no docker".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_pause_origin_from_a_later_build_is_kept_as_written() {
+        use crate::events::{Event, Open};
+        let event = only_event(
+            "origin-later",
+            r#"{"schema":1,"id":"x","at":"2026-01-01T10:00:00Z","event":"paused","project":"alpha","made":"2026-01-01T09:00:00Z","origin":{"via":"pigeon","bird":"grey"},"ends":"2026-01-01T12:00:00Z"}"#,
+        );
+        let Event::Paused { origin, .. } = event else {
+            panic!("not a paused");
+        };
+        assert_eq!(
+            origin,
+            Some(Open::Unknown(
+                serde_json::json!({"via": "pigeon", "bird": "grey"})
+            ))
+        );
+    }
+
+    #[test]
+    fn a_request_kind_from_a_later_build_is_kept_as_written() {
+        use crate::events::{Event, Open};
+        let event = only_event(
+            "kind-later",
+            r#"{"schema":1,"id":"x","at":"2026-01-01T10:00:00Z","event":"request-accepted","request":"r1","kind":"a-kind-from-later","target":"alpha","origin":{"via":"cli","user":"alice"}}"#,
+        );
+        let Event::RequestAccepted { kind, origin, .. } = event else {
+            panic!("not a request-accepted");
+        };
+        assert_eq!(kind, Open::Unknown(serde_json::json!("a-kind-from-later")));
+        assert!(matches!(origin, Open::Known(_)));
+    }
+
+    #[test]
+    fn lines_that_leave_out_fields_the_sentence_never_reads_are_still_known() {
+        use crate::events::Event;
+        let started = only_event(
+            "child-started-bare",
+            r#"{"schema":1,"id":"x","at":"2026-01-01T10:00:00Z","event":"child-started","project":"alpha","slot":0,"child":7,"kind":"work","childLog":"/l"}"#,
+        );
+        assert!(matches!(started, Event::ChildStarted { .. }));
+        let gone = only_event(
+            "leftover-gone-bare",
+            r#"{"schema":1,"id":"x","at":"2026-01-01T10:00:00Z","event":"leftover-child-gone","project":"alpha","child":7}"#,
+        );
+        assert!(matches!(gone, Event::LeftoverChildGone { .. }));
+    }
+
     #[test]
     fn recent_keeps_the_line_of_a_kind_this_build_does_not_know() {
         let line = r#"{"schema":1,"id":"x","at":"2026-01-01T10:00:00Z","event":"from-the-future","extra":1}"#;

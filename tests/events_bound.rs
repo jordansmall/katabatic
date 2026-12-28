@@ -148,15 +148,21 @@ impl Driver {
                     events::Event::ForeignClaimsChanged { .. } => "ForeignClaimsChanged",
                     events::Event::BoxBuilt { .. } => "BoxBuilt",
                     events::Event::Held { cause, .. } => match cause {
-                        events::HeldCause::ForeignClaim { .. } => "ForeignClaimHeld",
-                        events::HeldCause::Box => "BoxHeld",
-                        events::HeldCause::Runtime { .. } => "RuntimeHeld",
+                        events::Open::Known(events::HeldCause::ForeignClaim { .. }) => {
+                            "ForeignClaimHeld"
+                        }
+                        events::Open::Known(events::HeldCause::Box) => "BoxHeld",
+                        events::Open::Known(events::HeldCause::Runtime { .. }) => "RuntimeHeld",
                         _ => "Published",
                     },
                     events::Event::HoldEnded { cause, .. } => match cause {
-                        events::HoldEndedCause::ForeignClaim { .. } => "ForeignClaimEnded",
-                        events::HoldEndedCause::Box { .. } => "BoxHoldEnded",
-                        events::HoldEndedCause::Runtime { .. } => "RuntimeHoldEnded",
+                        events::Open::Known(events::HoldEndedCause::ForeignClaim { .. }) => {
+                            "ForeignClaimEnded"
+                        }
+                        events::Open::Known(events::HoldEndedCause::Box { .. }) => "BoxHoldEnded",
+                        events::Open::Known(events::HoldEndedCause::Runtime { .. }) => {
+                            "RuntimeHoldEnded"
+                        }
                         _ => "Published",
                     },
                     _ => "Published",

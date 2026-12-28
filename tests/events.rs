@@ -321,21 +321,22 @@ fn core_published_events() -> Vec<(Event, &'static str)> {
         (
             Event::RequestAccepted {
                 request: "r1".into(),
-                kind: requests::Kind::CheckNow,
+                kind: requests::Kind::CheckNow.into(),
                 target: "demo".into(),
                 origin: requests::Origin::Cli {
                     user: "alice".into(),
-                },
+                }
+                .into(),
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"request-accepted","request":"r1","kind":"check-now","target":"demo","origin":{"via":"cli","user":"alice"}}"#,
         ),
         (
             Event::RequestRefused {
                 request: "r1".into(),
-                kind: Some(requests::Kind::CheckNow),
+                kind: Some(requests::Kind::CheckNow.into()),
                 target: Some("demo".into()),
-                origin: Some(requests::Origin::Dashboard),
-                reason: requests::Refusal::NotBackingOff,
+                origin: Some(requests::Origin::Dashboard.into()),
+                reason: requests::Refusal::NotBackingOff.into(),
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"request-refused","request":"r1","kind":"check-now","target":"demo","origin":{"via":"dashboard"},"reason":"not-backing-off"}"#,
         ),
@@ -356,7 +357,8 @@ fn core_published_events() -> Vec<(Event, &'static str)> {
                     }],
                     history: "not-katabatic".into(),
                     stamped_at: Some("2023-11-14T22:13:20Z".into()),
-                },
+                }
+                .into(),
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}],"history":"not-katabatic","stampedAt":"2023-11-14T22:13:20Z"}"#,
         ),
@@ -378,7 +380,8 @@ fn core_published_events() -> Vec<(Event, &'static str)> {
                         kind: "work".into(),
                         issue: "8".into(),
                     }],
-                },
+                }
+                .into(),
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"hold-ended","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"8"}]}"#,
         ),
@@ -394,7 +397,7 @@ fn core_published_events() -> Vec<(Event, &'static str)> {
         (
             Event::Held {
                 project: "demo".into(),
-                cause: HeldCause::Box,
+                cause: HeldCause::Box.into(),
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"held","project":"demo","cause":"box"}"#,
         ),
@@ -403,7 +406,8 @@ fn core_published_events() -> Vec<(Event, &'static str)> {
                 project: "demo".into(),
                 cause: HoldEndedCause::Box {
                     output: "demo-build.log".into(),
-                },
+                }
+                .into(),
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"hold-ended","project":"demo","cause":"box","output":"demo-build.log"}"#,
         ),
@@ -412,7 +416,8 @@ fn core_published_events() -> Vec<(Event, &'static str)> {
                 project: "demo".into(),
                 cause: HeldCause::Runtime {
                     reason: r"no docker\n\u{1b}[31m".into(),
-                },
+                }
+                .into(),
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"held","project":"demo","cause":"runtime","reason":"no docker\\n\\u{1b}[31m"}"#,
         ),
@@ -421,7 +426,8 @@ fn core_published_events() -> Vec<(Event, &'static str)> {
                 project: "demo".into(),
                 cause: HoldEndedCause::Runtime {
                     reason: "no docker".into(),
-                },
+                }
+                .into(),
             },
             r#"{"schema":1,"id":"01927f3e-8a5c-7b2d-9e41-5c6d7e8f9a0b","at":"2026-01-02T03:04:05Z","event":"hold-ended","project":"demo","cause":"runtime","reason":"no docker"}"#,
         ),

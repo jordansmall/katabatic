@@ -11349,9 +11349,9 @@ fn a_running_card_shows_an_abort_request_with_no_answer_as_waiting() {
 fn a_running_card_shows_an_accepted_abort_request_as_aborting_since_its_time() {
     let accepted = Event::RequestAccepted {
         request: ASKED_REQUEST.into(),
-        kind: katabatic::requests::Kind::Abort,
+        kind: katabatic::requests::Kind::Abort.into(),
         target: child_id_of(7),
-        origin: katabatic::requests::Origin::Dashboard,
+        origin: katabatic::requests::Origin::Dashboard.into(),
     };
     let running = running_after_an_abort_was_asked(
         "abort-state-accepted",
@@ -11364,10 +11364,10 @@ fn a_running_card_shows_an_accepted_abort_request_as_aborting_since_its_time() {
 fn refused_abort(reason: katabatic::requests::Refusal) -> Event {
     Event::RequestRefused {
         request: ASKED_REQUEST.into(),
-        kind: Some(katabatic::requests::Kind::Abort),
+        kind: Some(katabatic::requests::Kind::Abort.into()),
         target: Some(child_id_of(7)),
-        origin: Some(katabatic::requests::Origin::Dashboard),
-        reason,
+        origin: Some(katabatic::requests::Origin::Dashboard.into()),
+        reason: reason.into(),
     }
 }
 
@@ -11391,15 +11391,15 @@ fn a_running_card_shows_a_refused_abort_request_with_the_reason_in_words() {
 fn an_answer_to_a_request_that_is_not_an_abort_of_that_child_shows_nothing_on_its_card() {
     let check_now = Event::RequestAccepted {
         request: ASKED_REQUEST.into(),
-        kind: katabatic::requests::Kind::CheckNow,
+        kind: katabatic::requests::Kind::CheckNow.into(),
         target: "demo".into(),
-        origin: katabatic::requests::Origin::Dashboard,
+        origin: katabatic::requests::Origin::Dashboard.into(),
     };
     let other_child = Event::RequestAccepted {
         request: ASKED_REQUEST.into(),
-        kind: katabatic::requests::Kind::Abort,
+        kind: katabatic::requests::Kind::Abort.into(),
         target: child_id_of(8),
-        origin: katabatic::requests::Origin::Dashboard,
+        origin: katabatic::requests::Origin::Dashboard.into(),
     };
     for (label, event) in [("check-now", check_now), ("other-child", other_child)] {
         let running = running_after_an_abort_was_asked(
@@ -11423,10 +11423,10 @@ fn an_answer_for_a_child_with_no_running_card_tops_the_running_section() {
             "2026-01-02T03:06:07Z",
             Event::RequestRefused {
                 request: ASKED_REQUEST.into(),
-                kind: Some(katabatic::requests::Kind::Abort),
+                kind: Some(katabatic::requests::Kind::Abort.into()),
                 target: Some(child_id_of(8)),
-                origin: Some(katabatic::requests::Origin::Dashboard),
-                reason: katabatic::requests::Refusal::NoSuchChild,
+                origin: Some(katabatic::requests::Origin::Dashboard.into()),
+                reason: katabatic::requests::Refusal::NoSuchChild.into(),
             },
         )],
     );
@@ -11597,17 +11597,17 @@ fn answered_project_request(
     if accepted {
         Event::RequestAccepted {
             request: ASKED_REQUEST.into(),
-            kind,
+            kind: kind.into(),
             target: target.into(),
-            origin: katabatic::requests::Origin::Dashboard,
+            origin: katabatic::requests::Origin::Dashboard.into(),
         }
     } else {
         Event::RequestRefused {
             request: ASKED_REQUEST.into(),
-            kind: Some(kind),
+            kind: Some(kind.into()),
             target: Some(target.into()),
-            origin: Some(katabatic::requests::Origin::Dashboard),
-            reason: katabatic::requests::Refusal::Paused,
+            origin: Some(katabatic::requests::Origin::Dashboard.into()),
+            reason: katabatic::requests::Refusal::Paused.into(),
         }
     }
 }
@@ -12434,7 +12434,7 @@ fn a_projects_history_reads_its_own_requests_and_pauses_as_sentences() {
                 kind,
                 target,
                 origin,
-                reason: Refusal::NotBackingOff,
+                reason: Refusal::NotBackingOff.into(),
             },
             accepted => accepted,
         };
@@ -12448,7 +12448,7 @@ fn a_projects_history_reads_its_own_requests_and_pauses_as_sentences() {
             Event::Paused {
                 project: "demo".into(),
                 made: None,
-                origin: Some(Origin::Dashboard),
+                origin: Some(Origin::Dashboard.into()),
                 ends: "2026-01-02T05:00:00Z".into(),
             },
         ),

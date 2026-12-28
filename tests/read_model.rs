@@ -286,9 +286,9 @@ fn no_library_module_the_program_decides_with_names_the_read_model() {
 fn accepted(request: &str, target: &str) -> Event {
     Event::RequestAccepted {
         request: request.into(),
-        kind: Kind::CheckNow,
+        kind: Kind::CheckNow.into(),
         target: target.into(),
-        origin: Origin::Dashboard,
+        origin: Origin::Dashboard.into(),
     }
 }
 
@@ -336,10 +336,10 @@ fn an_accepted_request_is_answered_with_what_it_asked() {
 fn a_refused_request_is_answered_with_its_typed_reason() {
     let refused = Event::RequestRefused {
         request: "r1".into(),
-        kind: Some(Kind::TryAgain),
+        kind: Some(Kind::TryAgain.into()),
         target: Some("demo".into()),
-        origin: Some(Origin::Dashboard),
-        reason: Refusal::NotBackingOff,
+        origin: Some(Origin::Dashboard.into()),
+        reason: Refusal::NotBackingOff.into(),
     };
     let (root, model) = model_with("answer-refused", &[refused]);
 
@@ -369,7 +369,7 @@ fn a_refusal_of_an_unreadable_request_names_neither_kind_nor_target() {
         kind: None,
         target: None,
         origin: None,
-        reason: Refusal::Unreadable,
+        reason: Refusal::Unreadable.into(),
     };
     let (root, model) = model_with("answer-unreadable", &[refused]);
 
@@ -436,16 +436,16 @@ fn a_check_now_and_a_try_again_belong_to_their_target_project_and_an_abort_to_no
     );
     assert_eq!(read_model::request_project(Kind::Abort, "child-1"), None);
 
-    let request = |id: &str, kind| Event::RequestAccepted {
+    let request = |id: &str, kind: Kind| Event::RequestAccepted {
         request: id.into(),
-        kind,
+        kind: kind.into(),
         target: if kind == Kind::Abort {
             "child-1"
         } else {
             "demo"
         }
         .into(),
-        origin: Origin::Dashboard,
+        origin: Origin::Dashboard.into(),
     };
     let (root, model) = model_with(
         "answer-project",
