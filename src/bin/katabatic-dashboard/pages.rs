@@ -1132,7 +1132,10 @@ fn nav(query: &Query, current: Option<NavEntry>) -> String {
 /// `age` is already escaped text.
 fn age_paragraph(age: &str, written: Option<u64>) -> String {
     let written = written.map_or_else(String::new, |secs| format!(" data-ago=\"{secs}\""));
-    format!("<p data-part=\"status-age\"{written}>{age}</p>\n")
+    format!(
+        "<p data-part=\"{}\"{written}>{age}</p>\n",
+        parts::STATUS_AGE.name()
+    )
 }
 
 /// The header's toggle for live updates: a link to pause them, or when `live=off` is set a note
@@ -1142,13 +1145,15 @@ fn live_control(path: &str, query: &Query) -> String {
     if query.get("live") == Some("off") {
         let href = format!("{path}{}", query.with("live", None));
         format!(
-            "<p data-part=\"live\">Updates paused. <a href=\"{}\">Resume updates</a></p>\n",
+            "<p data-part=\"{}\">Updates paused. <a href=\"{}\">Resume updates</a></p>\n",
+            parts::LIVE.name(),
             escape(&href)
         )
     } else {
         let href = format!("{path}{}", query.with("live", Some("off")));
         format!(
-            "<p data-part=\"live\"><a href=\"{}\">Pause updates</a></p>\n",
+            "<p data-part=\"{}\"><a href=\"{}\">Pause updates</a></p>\n",
+            parts::LIVE.name(),
             escape(&href)
         )
     }
@@ -1183,7 +1188,8 @@ fn look_menu(path: &str, query: &Query, current: Look) -> String {
         })
         .collect();
     format!(
-        "<details aria-label=\"Look\" data-part=\"look\"><summary>Look: {}</summary>\n<ul>{entries}</ul></details>\n",
+        "<details aria-label=\"Look\" data-part=\"{}\"><summary>Look: {}</summary>\n<ul>{entries}</ul></details>\n",
+        parts::LOOK.name(),
         current.name()
     )
 }
@@ -1203,7 +1209,8 @@ fn one_side_pill(side: Side) -> String {
     // of; the tooltip keeps the bare note it always showed.
     let note = side.note();
     format!(
-        "<p data-part=\"theme\"><span role=\"img\" aria-label=\"Theme: {note}\" title=\"{note}\">{}</span></p>\n",
+        "<p data-part=\"{}\"><span role=\"img\" aria-label=\"Theme: {note}\" title=\"{note}\">{}</span></p>\n",
+        parts::THEME.name(),
         theme_icon(side.theme())
     )
 }
@@ -1214,7 +1221,8 @@ fn theme_switch(path: &str, query: &Query, theme: Theme) -> String {
     // One text for both the accessible name and the tooltip: the icon carries no words.
     let name = format!("Theme: {}. Switch to {}", theme.name(), theme.next().name());
     format!(
-        "<p data-part=\"theme\"><a href=\"{}\" title=\"{name}\" aria-label=\"{name}\">{}</a></p>\n",
+        "<p data-part=\"{}\"><a href=\"{}\" title=\"{name}\" aria-label=\"{name}\">{}</a></p>\n",
+        parts::THEME.name(),
         escape(&href),
         theme_icon(theme)
     )

@@ -1,108 +1,88 @@
 //! The one list of the Dashboard's `data-part` names, so a part is renamed in one place. The
 //! stylesheet and the page script stay hand-written and are checked against it by the tests.
 
-#[derive(Clone, Copy)]
-pub(crate) struct Part {
-    name: &'static str,
-    /// Whether the page script's `PARTS` list swaps it on a refresh.
-    #[allow(dead_code)]
-    refreshed: bool,
-}
+pub(crate) use list::*;
 
-impl Part {
-    pub(crate) const fn name(self) -> &'static str {
-        self.name
+/// A `Part` has a private field, so only this module can build one, and it holds only the macro
+/// and its one use: a part cannot be declared without joining `ALL`.
+mod list {
+    #[derive(Clone, Copy)]
+    pub(crate) struct Part {
+        name: &'static str,
+        /// Whether the page script's `PARTS` list swaps it on a refresh.
+        #[cfg(test)]
+        pub(super) refreshed: bool,
+    }
+
+    impl Part {
+        pub(crate) const fn name(self) -> &'static str {
+            self.name
+        }
+    }
+
+    macro_rules! parts {
+        ($($id:ident = $name:literal, refreshed: $refreshed:literal;)*) => {
+            $(
+                pub(crate) const $id: Part = Part {
+                    name: $name,
+                    #[cfg(test)]
+                    refreshed: $refreshed,
+                };
+            )*
+
+            #[cfg(test)]
+            pub(crate) const ALL: &[Part] = &[$($id),*];
+        };
+    }
+
+    parts! {
+        STATUS_AGE = "status-age", refreshed: true;
+        HEADLINE = "headline", refreshed: true;
+        SLOTS = "slots", refreshed: true;
+        PROJECTS = "projects", refreshed: true;
+        PROJECT = "project", refreshed: true;
+        LAST_24_HOURS = "last-24-hours", refreshed: true;
+        RUNNING = "running", refreshed: true;
+        HISTORY = "history", refreshed: true;
+        CHILD = "child", refreshed: true;
+        EVENTS = "events", refreshed: true;
+        OPEN_CHILD = "open-child", refreshed: false;
+        LOOK = "look", refreshed: false;
+        LIVE = "live", refreshed: false;
+        THEME = "theme", refreshed: false;
     }
 }
-
-pub(crate) const STATUS_AGE: Part = Part {
-    name: "status-age",
-    refreshed: true,
-};
-pub(crate) const HEADLINE: Part = Part {
-    name: "headline",
-    refreshed: true,
-};
-pub(crate) const SLOTS: Part = Part {
-    name: "slots",
-    refreshed: true,
-};
-pub(crate) const PROJECTS: Part = Part {
-    name: "projects",
-    refreshed: true,
-};
-pub(crate) const PROJECT: Part = Part {
-    name: "project",
-    refreshed: true,
-};
-pub(crate) const LAST_24_HOURS: Part = Part {
-    name: "last-24-hours",
-    refreshed: true,
-};
-pub(crate) const RUNNING: Part = Part {
-    name: "running",
-    refreshed: true,
-};
-pub(crate) const HISTORY: Part = Part {
-    name: "history",
-    refreshed: true,
-};
-pub(crate) const CHILD: Part = Part {
-    name: "child",
-    refreshed: true,
-};
-pub(crate) const EVENTS: Part = Part {
-    name: "events",
-    refreshed: true,
-};
-pub(crate) const OPEN_CHILD: Part = Part {
-    name: "open-child",
-    refreshed: false,
-};
-pub(crate) const LOOK: Part = Part {
-    name: "look",
-    refreshed: false,
-};
-pub(crate) const LIVE: Part = Part {
-    name: "live",
-    refreshed: false,
-};
-pub(crate) const THEME: Part = Part {
-    name: "theme",
-    refreshed: false,
-};
-
-// Rendering does not use the list yet; naming the parts there removes this allow.
-#[allow(dead_code)]
-pub(crate) const ALL: [Part; 14] = [
-    STATUS_AGE,
-    HEADLINE,
-    SLOTS,
-    PROJECTS,
-    PROJECT,
-    LAST_24_HOURS,
-    RUNNING,
-    HISTORY,
-    CHILD,
-    EVENTS,
-    OPEN_CHILD,
-    LOOK,
-    LIVE,
-    THEME,
-];
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pages::{LEDGER_SCRIPT, STYLE};
 
-    /// The part names `text` gives, as `data-part="x"` or the script's `part === 'x'`.
+    /// The part names `text` gives, in order: `data-part=x` (quoted or not), or a script's
+    /// `part === 'x'` / `part !== "x"` (the quote tells a name from a variable).
     fn named(text: &str) -> Vec<&str> {
+        const QUOTES: [char; 2] = ['"', '\''];
         let mut names = Vec::new();
-        for opener in ["data-part=\"", "part === '"] {
-            for piece in text.split(opener).skip(1) {
-                names.push(piece.split(['"', '\'']).next().unwrap());
-            }
+        for (i, _) in text.char_indices() {
+            let rest = &text[i..];
+            let name = if let Some(after) = rest.strip_prefix("data-part=") {
+                after.strip_prefix(QUOTES).unwrap_or(after)
+            } else if let Some(quoted) = rest
+                .strip_prefix("part ")
+                .and_then(|r| r.strip_prefix("===").or_else(|| r.strip_prefix("!==")))
+                .and_then(|r| r.strip_prefix(' '))
+            {
+                match quoted.strip_prefix(QUOTES) {
+                    Some(name) => name,
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            let end = name
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                .unwrap_or(name.len());
+            names.push(&name[..end]);
         }
         names
     }
@@ -120,6 +100,21 @@ mod tests {
             unlisted(r#"section[data-part="bogus"] { } [data-part="running"]"#),
             ["bogus"]
         );
+        assert_eq!(
+            unlisted(
+                r#"[data-part='a'] [data-part=b] x.part !== 'c' && d.dataset.part === "e" && partOf(a) === part"#
+            ),
+            ["a", "b", "c", "e"]
+        );
+    }
+
+    #[test]
+    fn no_two_parts_share_a_name() {
+        let mut names: Vec<_> = ALL.iter().map(|p| p.name()).collect();
+        names.sort_unstable();
+        let total = names.len();
+        names.dedup();
+        assert_eq!(names.len(), total, "a name is listed twice");
     }
 
     #[test]

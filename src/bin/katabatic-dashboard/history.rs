@@ -10,6 +10,7 @@ use katabatic::read_model::{ChildResult, HistoryFilter};
 use crate::events;
 use crate::ledger;
 use crate::pages::{escape, external_link};
+use crate::parts;
 use crate::query::{MAX_HISTORY_DEPTH, Offset, Query, local};
 // Here rather than in `tests`, so that module's imports read as they did before the move.
 #[cfg(test)]
@@ -44,7 +45,8 @@ pub(crate) const MONTHS: [&str; 12] = [
 /// History's section when the read model is unavailable: the explanation in place of the rows.
 pub fn unavailable(explanation: &str) -> String {
     format!(
-        "<section aria-labelledby=\"history-heading\" data-part=\"history\"><h2 id=\"history-heading\">History</h2>\n{explanation}\n</section>"
+        "<section aria-labelledby=\"history-heading\" data-part=\"{part}\"><h2 id=\"history-heading\">History</h2>\n{explanation}\n</section>",
+        part = parts::HISTORY.name()
     )
 }
 
@@ -153,7 +155,8 @@ pub fn render(
         body.push_str("<p>No older Child.</p>\n");
     }
     format!(
-        "<section aria-labelledby=\"history-heading\" data-part=\"history\"><h2 id=\"history-heading\">History</h2>\n{body}</section>"
+        "<section aria-labelledby=\"history-heading\" data-part=\"{part}\"><h2 id=\"history-heading\">History</h2>\n{body}</section>",
+        part = parts::HISTORY.name()
     )
 }
 
