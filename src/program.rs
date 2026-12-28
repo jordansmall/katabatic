@@ -33,9 +33,9 @@ use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::requests;
 use crate::runtime_check::{self, CheckRuntime, Checking, RuntimeChecked};
 use crate::schedule::{
-    self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
-    Handed, Kind, MODEL_ACCOUNT_CAUSE, ProbeCause, ProbeFailure, ProjectConfig, RUNTIME_CAUSE,
-    Record, RuntimeCheckResult, Timer,
+    self, Action, BOX_CAUSE, BoxResult, CREDENTIALS_CAUSE, ChildId, Config, Core, Demand, Event,
+    FOREIGN_CLAIM_CAUSE, Handed, Kind, MODEL_ACCOUNT_CAUSE, ProbeCause, ProbeFailure,
+    ProjectConfig, RUNTIME_CAUSE, Record, RuntimeCheckResult, Timer,
 };
 use crate::secrets::FileProblem;
 use crate::status;
@@ -302,9 +302,6 @@ struct Edge {
     runtime_checks: Sender<Checking>,
     /// A Child's messages name it by Project and Slot, the core's events by id.
     live: HashMap<(String, u32), Live>,
-    /// The Projects the edge has reported Held for "credentials" and not yet ended, with what
-    /// that Hold said.
-    held: HashMap<String, events::HeldCause>,
     /// The Projects whose probe's (sweep's) credentials are being read. Another probe (sweep)
     /// for one is dropped, as it is while one runs.
     probe_reads: HashSet<String>,
@@ -629,7 +626,6 @@ pub fn run(
         runtime_check_time_limit: settings.runtime_check_time_limit,
         runtime_checks,
         live: HashMap::new(),
-        held: HashMap::new(),
         probe_reads: HashSet::new(),
         sweep_reads: HashSet::new(),
         awaiting_credentials: HashMap::new(),
@@ -1101,18 +1097,6 @@ impl Edge {
                     ask.1 = false;
                 }
                 let mut events = Vec::new();
-                // Before the reading, so the refill it triggers sees no Hold.
-                if self.held.remove(&project).is_some() {
-                    self.emit(&events::Event::HoldEnded {
-                        project: project.clone(),
-                        cause: events::HoldEndedCause::Credentials.into(),
-                    });
-                    events.push(Event::HoldEnded {
-                        project: project.clone(),
-                        cause: "credentials".into(),
-                        at,
-                    });
-                }
                 // Before the core can drop the reading as stale; a stale one still changes what was seen.
                 if self
                     .demand
@@ -1536,6 +1520,24 @@ impl Edge {
                     project: project.clone(),
                     at: self.origin.elapsed(),
                 });
+                self.carry_out(actions);
+            }
+            // Likewise the missing credentials, so the hold is written ahead of the child-not-started
+            // the Child's message translates to.
+            if let Input::Child(Message::Held {
+                project,
+                slot,
+                missing,
+                files,
+            }) = &input
+                && self.live.contains_key(&(project.clone(), *slot))
+            {
+                let actions = core.handle(credentials_missing(
+                    project,
+                    missing,
+                    files,
+                    self.origin.elapsed(),
+                ));
                 self.carry_out(actions);
             }
             for event in self.events(input) {
@@ -2327,8 +2329,9 @@ impl Edge {
         self.emit(&event);
     }
 
-    /// A probe that yielded no counts: a Hold is printed here. A failure or a rate limit goes to the
-    /// core, which prints it and times the next probe; a Hold is asked again at the base.
+    /// A probe that yielded no counts. A failure or a rate limit goes to the core, which prints it
+    /// and times the next probe; a missing credential goes to the core too, which Holds the
+    /// Project and asks again at the base.
     fn no_reading(&mut self, reading: Reading, at: Duration) -> Vec<Event> {
         let (Reading::Counts { project, .. }
         | Reading::CouldNotAsk { project, .. }
@@ -2348,11 +2351,9 @@ impl Edge {
                 cause: Cause::Held { missing, files },
                 ..
             } => {
-                // A Held Project is not failing, so the core is not told and cannot retry it.
-                self.reprobe_later(&project);
-                let missing_event = credentials_missing(&project, &missing, &files, at);
-                let held = self.hold(project, &missing, &files, at);
-                [missing_event].into_iter().chain(held).collect()
+                // A Held Project is not failing, so ProbeFailed is not for it: the core holds it and
+                // asks again.
+                vec![credentials_missing(&project, &missing, &files, at)]
             }
             Reading::CouldNotAsk { cause, output, .. } => {
                 let failure = ProbeFailure::Failed {
@@ -2383,32 +2384,8 @@ impl Edge {
         }
     }
 
-    /// The Held event for `project`, unless it is already held for credentials.
-    fn hold(
-        &mut self,
-        project: String,
-        missing: &[Vec<String>],
-        files: &[(PathBuf, FileProblem)],
-        at: Duration,
-    ) -> Option<Event> {
-        if self.held.contains_key(&project) {
-            return None;
-        }
-        let cause = credentials_cause(missing, files);
-        self.held.insert(project.clone(), cause.clone());
-        self.emit(&events::Event::Held {
-            project: project.clone(),
-            cause: cause.into(),
-        });
-        Some(Event::Held {
-            project,
-            cause: "credentials".into(),
-            at,
-        })
-    }
-
-    /// Asks again after one base interval, for a probe the core cannot retry: a Held Project,
-    /// which is not failing, and a probe that would not spawn, which sends no reading.
+    /// Asks again after one base interval, for a probe that would not spawn, which sends no reading
+    /// and so gives the core nothing to time a retry by.
     fn reprobe_later(&self, project: &str) {
         let inputs = self.inputs.clone();
         let project = project.to_string();
@@ -2479,13 +2456,9 @@ impl Edge {
                     .chain([Event::ChildEnded { child, at }])
                     .collect()
             }
-            // Held first, so the core's refill after the Child is given back sees the hold.
-            Message::Held {
-                project,
-                slot,
-                missing,
-                files,
-            } => {
+            // The core was told of the hold ahead of this, so its refill after the Child is given
+            // back sees it.
+            Message::Held { project, slot, .. } => {
                 let Some((child, child_id, kind)) = self
                     .live
                     .get(&(project.clone(), slot))
@@ -2494,8 +2467,6 @@ impl Edge {
                     return Vec::new();
                 };
                 self.forget(child);
-                let missing_event = credentials_missing(&project, &missing, &files, at);
-                let held = self.hold(project.clone(), &missing, &files, at);
                 self.emit(&events::Event::ChildNotStarted {
                     project,
                     slot,
@@ -2505,11 +2476,7 @@ impl Edge {
                     why: "held".into(),
                     error: None,
                 });
-                [missing_event]
-                    .into_iter()
-                    .chain(held)
-                    .chain([Event::ChildNotStarted { child, at }])
-                    .collect()
+                vec![Event::ChildNotStarted { child, at }]
             }
             Message::DidNotStop {
                 project,
@@ -3249,8 +3216,8 @@ impl Edge {
         ])
     }
 
-    /// The causes `name` is Held for, in the core's order. The core says which causes there are;
-    /// the edge supplies the credentials detail it reported, if any.
+    /// The causes `name` is Held for, in the core's order. The core says which causes there are
+    /// and keeps the detail of the credentials one; the edge supplies the rest.
     fn held_causes(&self, core: &Core, name: &str) -> Vec<events::HeldCause> {
         let Some(status) = core.status(name) else {
             return Vec::new();
@@ -3259,12 +3226,7 @@ impl Edge {
             .held
             .iter()
             .filter_map(|cause| match cause.as_str() {
-                "credentials" => Some(self.held.get(name).cloned().unwrap_or_else(|| {
-                    events::HeldCause::Credentials {
-                        need: Vec::new(),
-                        files: Vec::new(),
-                    }
-                })),
+                CREDENTIALS_CAUSE => status.credentials_hold.clone(),
                 FOREIGN_CLAIM_CAUSE => Some(schedule::foreign_claim_cause(
                     &status.foreign_claims,
                     status.foreign_claim_hold?,
@@ -3550,16 +3512,13 @@ fn probe_cause(cause: &Cause) -> ProbeCause {
     }
 }
 
-/// Names, paths and line numbers only; a credential value never reaches it.
 fn credentials_missing(
     project: &str,
     missing: &[Vec<String>],
     files: &[(PathBuf, FileProblem)],
     at: Duration,
 ) -> Event {
-    let events::HeldCause::Credentials { need, files } = credentials_cause(missing, files) else {
-        unreachable!("credentials_cause gives the Credentials cause");
-    };
+    let (need, files) = credential_parts(missing, files);
     Event::CredentialsMissing {
         project: project.to_string(),
         need,
@@ -3568,10 +3527,20 @@ fn credentials_missing(
     }
 }
 
+#[cfg(test)]
 fn credentials_cause(
     missing: &[Vec<String>],
     files: &[(PathBuf, FileProblem)],
 ) -> events::HeldCause {
+    let (need, files) = credential_parts(missing, files);
+    events::HeldCause::Credentials { need, files }
+}
+
+/// Names, paths and line numbers only; a credential value never reaches it.
+fn credential_parts(
+    missing: &[Vec<String>],
+    files: &[(PathBuf, FileProblem)],
+) -> (Vec<Vec<String>>, Vec<events::CredentialFile>) {
     let files = files
         .iter()
         .map(|(path, problem)| {
@@ -3595,10 +3564,7 @@ fn credentials_cause(
             }
         })
         .collect();
-    events::HeldCause::Credentials {
-        need: missing.to_vec(),
-        files,
-    }
+    (missing.to_vec(), files)
 }
 
 fn end_event(child: u64, child_id: Option<String>, end: &child::End) -> events::Event {
