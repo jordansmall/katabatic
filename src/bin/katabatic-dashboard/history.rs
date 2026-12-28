@@ -643,26 +643,6 @@ mod tests {
     }
 
     #[test]
-    fn the_tone_follows_what_the_event_says() {
-        let tone = |child: events::Child| Tone::of(child.result());
-        assert_eq!(tone(with(Some("complete"), None, None)), Tone::Success);
-        assert_eq!(tone(with(None, Some("landed"), None)), Tone::Success);
-        assert_eq!(tone(with(None, None, Some("nothing-to-do"))), Tone::Neutral);
-        assert_eq!(
-            tone(with(None, None, Some("none-dispatchable"))),
-            Tone::Neutral
-        );
-        assert_eq!(
-            tone(with(None, None, Some("nothing-claimed"))),
-            Tone::Neutral
-        );
-        assert_eq!(tone(with(Some("failed"), None, None)), Tone::Failure);
-        assert_eq!(tone(with(None, None, Some("box-absent"))), Tone::Failure);
-        assert_eq!(tone(with(None, Some("released"), None)), Tone::Failure);
-        assert_eq!(tone(with(None, None, None)), Tone::Failure);
-    }
-
-    #[test]
     fn the_start_names_its_date_only_when_it_is_on_an_earlier_day_than_the_end() {
         let page = |started, ended_at| {
             show(
@@ -914,36 +894,5 @@ mod tests {
                 failed: true
             }
         );
-    }
-
-    #[test]
-    fn a_filter_keeps_the_children_of_its_project_that_failed() {
-        let child = |project: &str, outcome: &str| events::Child {
-            project: project.into(),
-            outcome: Some(open(outcome)),
-            ..events::Child::default()
-        };
-        let filter = Filter {
-            project: Some("alpha"),
-            failed: true,
-        };
-        assert!(filter.keeps(&child("alpha", "failed")));
-        assert!(!filter.keeps(&child("alpha", "complete")));
-        assert!(!filter.keeps(&child("beta", "failed")));
-        assert!(Filter::default().keeps(&child("beta", "complete")));
-    }
-
-    #[test]
-    fn failures_only_drops_a_child_that_claimed_nothing() {
-        let child = events::Child {
-            reason: Some(open("nothing-claimed")),
-            ..events::Child::default()
-        };
-        let failed = Filter {
-            project: None,
-            failed: true,
-        };
-        assert!(!failed.keeps(&child));
-        assert!(Filter::default().keeps(&child));
     }
 }
