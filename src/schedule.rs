@@ -576,19 +576,6 @@ pub enum Event {
         request: String,
         at: Duration,
     },
-    /// The Project is Paused until `ends`, a time on the core's own clock. A pause already in
-    /// force has its end replaced. The core records nothing for it: the edge did, as it made
-    /// the pause.
-    Paused {
-        project: String,
-        ends: Duration,
-        at: Duration,
-    },
-    /// The Project's pause is lifted at once.
-    Resumed {
-        project: String,
-        at: Duration,
-    },
     /// On each look, the pause file found for an enabled Project, or none.
     PauseLooked {
         project: String,
@@ -658,13 +645,6 @@ pub enum Action {
     SetTimer {
         timer: Timer,
         at: Duration,
-    },
-    /// The Project's pause reached its end by its timer. The core keeps the Project Paused until
-    /// the edge removes the pause file and answers with `Event::Resumed`: the file may have been
-    /// replaced by a later end the core has not been told of yet. The edge writes the
-    /// `pause-expired` event.
-    PauseExpired {
-        project: String,
     },
     /// Removes the Project's pause file only if it still holds `pause`, and answers with
     /// `Event::PauseRemoved`.
@@ -817,10 +797,14 @@ struct ProjectState {
     awake_window: Vec<Span>,
     /// Outside its own window or the host's; kept in step with them by `sync_window`.
     asleep: bool,
-    /// When its pause ends, on the core's clock; `None` when it is not Paused. A Paused
-    /// Project starts no Child and is not probed, while its Children and sweeps go on. Kept apart
-    /// from `asleep` and from Backing off, which a pause leaves as they are.
-    paused_until: Option<Duration>,
+    /// The pause it is under; `None` when it is not Paused. A Paused Project starts no Child and
+    /// is not probed, while its Children and sweeps go on. Kept apart from `asleep` and from
+    /// Backing off, which a pause leaves as they are.
+    pause: Option<Pause>,
+    /// The ended pause an `Action::RemovePause` is out for. Looks and the pause timer are
+    /// ignored until `Event::PauseRemoved` answers. It may differ from `pause`, or be set while
+    /// the Project is not Paused.
+    removing: Option<Pause>,
     /// When the timer for its next window change fires; `None` when neither window changes.
     window_due: Option<Duration>,
     stranded: BTreeSet<(String, Kind)>,
@@ -1154,6 +1138,9 @@ pub struct Core {
     /// Projects whose Runtime check was asked for and has not ended. Kept through a disable:
     /// the result of a check asked before it still arrives, and only then is another asked.
     runtime_checking: BTreeSet<String>,
+    /// Projects whose ended pause could not be removed and were reported for it, so a look that
+    /// finds it again does not report it every time.
+    pause_stuck: BTreeSet<String>,
     /// When each Project's latest Runtime check ended. Kept through a disable, as `runtime_held` is.
     last_runtime_check: BTreeMap<String, Duration>,
     /// The undrawn retry wait a Project's last failed build was given; absent once a build
@@ -1253,6 +1240,7 @@ impl Core {
             runtime_due: BTreeMap::new(),
             runtime_passing: BTreeSet::new(),
             runtime_checking: BTreeSet::new(),
+            pause_stuck: BTreeSet::new(),
             last_runtime_check: BTreeMap::new(),
             box_wait: BTreeMap::new(),
             last_box_build: BTreeMap::new(),
@@ -1420,17 +1408,17 @@ impl Core {
             }
             // Readings taken before this enabling are stale.
             let asleep = !self.awake_at(&p.awake_window, at);
-            // A pause already over is the edge's to remove; it is told so, and the Project
-            // starts as if it had never been paused.
-            let paused_until = pauses.get(&p.name).map(|pause| pause.ends);
-            let paused_until = match paused_until {
-                Some(ends) if ends <= at => {
-                    actions.push(Action::PauseExpired {
+            // A pause already over is asked to be removed, and the Project starts as if it had
+            // never been paused.
+            let (pause, removing) = match pauses.get(&p.name) {
+                Some(found) if found.ends <= at => {
+                    actions.push(Action::RemovePause {
                         project: p.name.clone(),
+                        pause: found.clone(),
                     });
-                    None
+                    (None, Some(found.clone()))
                 }
-                other => other,
+                other => (other.cloned(), None),
             };
             let mut state = ProjectState {
                 has_pull_requests: p.has_pull_requests,
@@ -1444,12 +1432,13 @@ impl Core {
                 model_acct: p.model_acct.clone(),
                 awake_window: p.awake_window.clone(),
                 asleep,
-                paused_until,
+                pause,
+                removing,
                 ..ProjectState::default()
             };
             // An asleep Project is probed when it wakes and a Paused one when it resumes, not by a
             // timer that would be ignored.
-            if !asleep && paused_until.is_none() {
+            if !asleep && state.pause.is_none() {
                 actions.push(place_probe(
                     &mut *self.source,
                     self.base_interval,
@@ -1458,10 +1447,10 @@ impl Core {
                     at,
                 ));
             }
-            if let Some(ends) = paused_until {
+            if let Some(held) = &state.pause {
                 actions.push(Action::SetTimer {
                     timer: Timer::PauseEnd(p.name.clone()),
-                    at: ends,
+                    at: held.ends,
                 });
             }
             let sweep_due = due_after(&mut *self.source, at, self.sweep_interval);
@@ -1542,7 +1531,7 @@ impl Core {
                 continue;
             };
             // A Paused Project is probed when its pause ends; its sweep still goes on.
-            if state.paused_until.is_none() {
+            if state.pause.is_none() {
                 actions.push(place_probe(
                     &mut *self.source,
                     self.base_interval,
@@ -1770,6 +1759,8 @@ impl Core {
                 self.runtime_due
                     .retain(|name, _| self.projects.contains_key(name));
                 self.runtime_passing
+                    .retain(|name| self.projects.contains_key(name));
+                self.pause_stuck
                     .retain(|name| self.projects.contains_key(name));
                 self.box_due
                     .retain(|name, _| self.projects.contains_key(name));
@@ -2337,7 +2328,7 @@ impl Core {
                 // Paused, likewise for the resume.
                 Some(state)
                     if !state.asleep
-                        && state.paused_until.is_none()
+                        && state.pause.is_none()
                         && state.next_probe.is_some_and(|due| at >= due) =>
                 {
                     state.next_probe = None;
@@ -2581,33 +2572,32 @@ impl Core {
                 at,
             } => self.take_up(request, child, age, at),
             Event::RequestUnreadable { request, .. } => vec![refused_unreadable(request)],
-            Event::Paused { project, ends, at } => {
-                let Some(state) = self.projects.get_mut(&project) else {
-                    return Vec::new();
-                };
-                state.paused_until = Some(ends);
-                // An end already reached needs no timer.
-                if ends <= at {
-                    return self.expire_pause(&project);
-                }
-                vec![Action::SetTimer {
-                    timer: Timer::PauseEnd(project),
-                    at: ends,
-                }]
-            }
+            Event::PauseLooked { project, pause, at } => self.look_at_pause(&project, pause, at),
+            Event::PauseRemoved {
+                project,
+                removal,
+                at,
+            } => self.pause_removed(&project, removal, at),
             Event::TimerFired {
                 timer: Timer::PauseEnd(project),
                 at,
             } => {
                 // The core cannot cancel a timer it set, so one from a replaced end or a
                 // resumed pause still fires.
-                if !self.pause_ended(&project, at) {
+                let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
+                };
+                match &state.pause {
+                    Some(held) if state.removing.is_none() && at >= held.ends => {
+                        state.removing = Some(held.clone());
+                        vec![Action::RemovePause {
+                            project,
+                            pause: held.clone(),
+                        }]
+                    }
+                    _ => Vec::new(),
                 }
-                self.expire_pause(&project)
             }
-            Event::Resumed { project, at } => self.lift_pause(&project, at),
-            Event::PauseLooked { .. } | Event::PauseRemoved { .. } => Vec::new(),
             Event::HoldEnded { project, cause, at } => self.end_hold(&project, &cause, at),
         }
     }
@@ -2645,7 +2635,7 @@ impl Core {
             return None;
         }
         Some(ProjectStatus {
-            pause: None,
+            pause: state.and_then(|s| s.pause.clone()),
             running,
             held: {
                 let mut causes = self.holds.get(project).cloned().unwrap_or_default();
@@ -2789,7 +2779,7 @@ impl Core {
             for (name, state) in self.projects.iter_mut() {
                 if state.slowed
                     && !state.asleep
-                    && state.paused_until.is_none()
+                    && state.pause.is_none()
                     && state.next_probe.is_some()
                     && state.next_probe != state.reask_due
                 {
@@ -2927,7 +2917,7 @@ impl Core {
             return vec![refused(request, reason)];
         };
         let try_again = request.kind == RequestKind::TryAgain;
-        let reason = if state.paused_until.is_some() {
+        let reason = if state.pause.is_some() {
             Some(Refusal::Paused)
         } else if state.asleep {
             Some(Refusal::Asleep)
@@ -3241,7 +3231,7 @@ impl Core {
         };
         let mut actions = Vec::new();
         // A Paused Project is probed when its pause ends; its sweep still goes on.
-        if state.paused_until.is_none() {
+        if state.pause.is_none() {
             actions.push(place_probe(
                 &mut *self.source,
                 self.base_interval,
@@ -3304,7 +3294,7 @@ impl Core {
         let Some(state) = self.projects.get_mut(project) else {
             return Vec::new();
         };
-        if state.paused_until.take().is_none() {
+        if state.pause.take().is_none() {
             return Vec::new();
         }
         let mut actions = Vec::new();
@@ -3321,24 +3311,97 @@ impl Core {
         actions
     }
 
-    /// Tells the edge a pause reached its end. The Project stays Paused until `Event::Resumed`.
-    fn expire_pause(&mut self, project: &str) -> Vec<Action> {
-        vec![Action::PauseExpired {
+    /// Takes up what a look found of a Project's pause file. A pause in force other than the held
+    /// one is published; an ended one is asked to be removed, and is never published as a pause.
+    fn look_at_pause(&mut self, project: &str, found: Option<Pause>, at: Duration) -> Vec<Action> {
+        let Some(state) = self.projects.get_mut(project) else {
+            return Vec::new();
+        };
+        if state.removing.is_some() {
+            return Vec::new();
+        }
+        let Some(found) = found else {
+            self.pause_stuck.remove(project);
+            return self.resume_paused(project, at);
+        };
+        if found.ends <= at {
+            state.removing = Some(found.clone());
+            return vec![Action::RemovePause {
+                project: project.to_string(),
+                pause: found,
+            }];
+        }
+        if state.pause.as_ref() == Some(&found) {
+            return Vec::new();
+        }
+        let timer = Action::SetTimer {
+            timer: Timer::PauseEnd(project.to_string()),
+            at: found.ends,
+        };
+        let paused = Action::Publish(Box::new(events::Event::Paused {
             project: project.to_string(),
-        }]
+            made: found.made.clone(),
+            origin: found.origin.clone().map(Into::into),
+            ends: found.ends_stamp.clone(),
+        }));
+        state.pause = Some(found);
+        vec![paused, timer]
     }
 
-    /// Whether the Project is Paused and its end has been reached at `at`.
-    fn pause_ended(&self, project: &str, at: Duration) -> bool {
-        self.projects
-            .get(project)
-            .is_some_and(|state| state.paused_until.is_some_and(|ends| at >= ends))
+    /// Takes up what came of removing an ended pause.
+    fn pause_removed(&mut self, project: &str, removal: Removal, at: Duration) -> Vec<Action> {
+        let Some(removed) = self
+            .projects
+            .get_mut(project)
+            .and_then(|state| state.removing.take())
+        else {
+            return Vec::new();
+        };
+        match removal {
+            Removal::Removed => {
+                self.pause_stuck.remove(project);
+                let mut actions = vec![Action::Publish(Box::new(events::Event::PauseExpired {
+                    project: project.to_string(),
+                    ends: removed.ends_stamp,
+                }))];
+                actions.extend(self.lift_pause(project, at));
+                actions
+            }
+            Removal::Left(None) => {
+                self.pause_stuck.remove(project);
+                self.resume_paused(project, at)
+            }
+            Removal::Left(Some(other)) => self.look_at_pause(project, Some(other), at),
+            Removal::Failed(error) => {
+                let mut actions = Vec::new();
+                if self.pause_stuck.insert(project.to_string()) {
+                    actions.push(Action::PauseStuck {
+                        project: project.to_string(),
+                        error,
+                    });
+                }
+                actions.extend(self.lift_pause(project, at));
+                actions
+            }
+        }
+    }
+
+    /// Publishes that a held pause is gone, and lifts it. Nothing is published when none is held.
+    fn resume_paused(&mut self, project: &str, at: Duration) -> Vec<Action> {
+        if !self.is_paused(project) {
+            return Vec::new();
+        }
+        let mut actions = vec![Action::Publish(Box::new(events::Event::Resumed {
+            project: project.to_string(),
+        }))];
+        actions.extend(self.lift_pause(project, at));
+        actions
     }
 
     fn is_paused(&self, project: &str) -> bool {
         self.projects
             .get(project)
-            .is_some_and(|state| state.paused_until.is_some())
+            .is_some_and(|state| state.pause.is_some())
     }
 
     fn is_asleep(&self, project: &str) -> bool {
