@@ -75,6 +75,7 @@ fn config() -> Config {
         check_interval: secs(900),
         box_builds: 1,
         wall_origin: Duration::ZERO,
+        requests_max_age: secs(30),
         awake_window: Vec::new(),
         time_zone: Box::new(Zone::utc()),
         projects: PROJECTS

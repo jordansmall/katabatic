@@ -614,6 +614,7 @@ pub fn run(
         check_interval: settings.check_interval,
         box_builds: usize::try_from(settings.box_build_concurrency).unwrap_or(usize::MAX),
         wall_origin,
+        requests_max_age: settings.requests_max_age,
         awake_window: description.awake_window.clone(),
         time_zone: Box::new(time_zone),
         projects: description
@@ -1622,7 +1623,12 @@ impl Edge {
                 requests::Kind::Abort => aborted_child(&self.live, &request.target),
                 _ => None,
             };
-            let actions = core.handle(Event::Request { request, child, at });
+            let actions = core.handle(Event::Request {
+                request,
+                child,
+                age: Some(age),
+                at,
+            });
             self.carry_out(actions);
         }
     }

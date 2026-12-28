@@ -64,6 +64,8 @@ pub struct Config {
     pub box_builds: usize,
     /// The Unix time of the instant `at` counts from, which the core cannot read for itself.
     pub wall_origin: Duration,
+    /// The longest age a Request may have before it is refused as stale.
+    pub requests_max_age: Duration,
     /// The host's window of the week, in `time_zone`; empty is always awake.
     pub awake_window: Vec<Span>,
     // Boxed so `Event::Configured`, which carries `Config`, stays small (clippy `large_enum_variant`).
@@ -538,6 +540,16 @@ pub enum Event {
         /// The running Child the program holds under an abort Request's target; `None` for any
         /// other kind, or when it holds no Child by that identity.
         child: Option<ChildId>,
+        /// How long ago the Request was made, as the program observed it; `None` when it was
+        /// made after now, by a clock ahead of this one.
+        age: Option<Duration>,
+        at: Duration,
+    },
+    /// A Request file the program removed but could not read as a Request. `request` is the
+    /// file's stem, which names the Request. The core does not read `at`; it is carried because
+    /// every event says when it happened.
+    RequestUnreadable {
+        request: String,
         at: Duration,
     },
     /// The Project is Paused until `ends`, a time on the core's own clock. A pause already in
@@ -1130,6 +1142,8 @@ pub struct Core {
     stopping: bool,
     /// The Unix time of the instant `at` counts from.
     wall_origin: Duration,
+    /// The longest age a Request may have before it is refused as stale.
+    requests_max_age: Duration,
     host_window: Vec<Span>,
     zone: Box<Zone>,
 }
@@ -1200,6 +1214,7 @@ impl Core {
             starting: None,
             stopping: false,
             wall_origin: config.wall_origin,
+            requests_max_age: config.requests_max_age,
             host_window: config.awake_window,
             zone: config.time_zone,
         };
@@ -1685,6 +1700,7 @@ impl Core {
                 self.sweep_interval = config.sweep_interval;
                 self.check_interval = config.check_interval;
                 self.wall_origin = config.wall_origin;
+                self.requests_max_age = config.requests_max_age;
                 self.host_window = config.awake_window;
                 self.zone = config.time_zone;
                 self.box_builds = config.box_builds;
@@ -2499,7 +2515,10 @@ impl Core {
                 Vec::new()
             }
             Event::ResumeStarting { at } => self.resume(at),
-            Event::Request { request, child, at } => self.take_up(request, child, at),
+            Event::Request {
+                request, child, at, ..
+            } => self.take_up(request, child, at),
+            Event::RequestUnreadable { .. } => Vec::new(),
             Event::Paused { project, ends, at } => {
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
