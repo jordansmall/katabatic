@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::errand::{Errand, Errands, Read, Replacement, Started};
-use katabatic::launch::{Host, Project, Report, read_credentials};
+use katabatic::launch::{Host, Project, Report, Run, read_credentials};
 use katabatic::state_root::project_dir;
 use serde_json::Value;
 
@@ -87,7 +88,7 @@ fn read_record(fx: &Fixture) -> Value {
 #[derive(Debug, PartialEq)]
 enum Heard {
     Exited { code: Option<i32>, output: PathBuf },
-    TimedOut,
+    TimedOut { output: PathBuf },
     Held,
     Directory,
 }
@@ -98,7 +99,9 @@ fn heard(report: Report, output: &Path) -> Read<Heard> {
             code,
             output: output.to_path_buf(),
         }),
-        Report::TimedOut { .. } => Read::Answer(Heard::TimedOut),
+        Report::TimedOut { .. } => Read::Answer(Heard::TimedOut {
+            output: output.to_path_buf(),
+        }),
         Report::Held { .. } => Read::Answer(Heard::Held),
         Report::StateDirectory { .. } => Read::Nothing,
     }
@@ -192,7 +195,36 @@ fn an_errand_is_cut_off_at_its_time_limit_and_the_reader_sees_it() {
     let (tx, rx) = mpsc::channel();
     let mut errands = Errands::default();
     start(&mut errands, Quick, &fx, Duration::from_millis(300), &tx).unwrap();
-    assert_eq!(rx.recv_timeout(WAIT).expect("no answer"), Heard::TimedOut);
+    assert!(matches!(
+        rx.recv_timeout(WAIT).expect("no answer"),
+        Heard::TimedOut { .. }
+    ));
+}
+
+#[test]
+fn an_errands_kept_log_holds_what_the_launcher_printed_whether_it_exits_or_is_cut_off() {
+    let mut fx = Fixture::new("kept-log");
+    fx.set_var("STAND_IN_STDOUT", "printed on stdout\n");
+    fx.set_var("STAND_IN_STDERR", "printed on stderr\n");
+    fx.set_var("STAND_IN_EXIT", "1");
+    let (tx, rx) = mpsc::channel();
+    let mut errands = Errands::default();
+    start(&mut errands, Quick, &fx, Duration::from_secs(5), &tx).unwrap();
+    let Heard::Exited { code, output } = rx.recv_timeout(WAIT).expect("no answer") else {
+        panic!("expected an exit");
+    };
+    assert_eq!(code, Some(1));
+    let log = fs::read_to_string(&output).unwrap();
+    assert!(log.contains("printed on stdout"), "{log:?}");
+    assert!(log.contains("printed on stderr"), "{log:?}");
+
+    fx.set_var("STAND_IN_HANG", "1");
+    start(&mut errands, Quick, &fx, Duration::from_millis(300), &tx).unwrap();
+    let Heard::TimedOut { output } = rx.recv_timeout(WAIT).expect("no answer") else {
+        panic!("expected a time out");
+    };
+    let log = fs::read_to_string(&output).unwrap();
+    assert!(log.contains("printed on stdout"), "{log:?}");
 }
 
 #[test]
@@ -384,6 +416,56 @@ fn a_failed_start_leaves_the_project_free_and_uncounted_but_still_sends_what_was
         rx.recv_timeout(WAIT).unwrap(),
         Heard::Exited { code: Some(0), .. }
     ));
+}
+
+#[test]
+fn an_errand_runs_in_the_environment_of_a_plain_launch() {
+    let fx = Fixture::new("env");
+    let (tx, rx) = mpsc::channel();
+    let mut errands = Errands::default();
+    start(&mut errands, Quick, &fx, Duration::from_secs(5), &tx).unwrap();
+    rx.recv_timeout(WAIT).expect("no answer");
+    let errand = read_record(&fx);
+
+    fs::remove_file(fx.root.join("record.json")).unwrap();
+    let (plain_tx, plain_rx) = mpsc::channel();
+    katabatic::launch::start(
+        &fx.host,
+        &fx.project,
+        Run {
+            args: vec![],
+            time_limit: Duration::from_secs(5),
+            output: None,
+            env: BTreeMap::new(),
+            report_pipe: None,
+        },
+        read_credentials(&fx.host, &fx.project),
+        plain_tx,
+    )
+    .unwrap();
+    while let Report::StateDirectory { .. } = plain_rx.recv_timeout(WAIT).unwrap() {}
+    assert_eq!(errand["env"], read_record(&fx)["env"]);
+}
+
+#[test]
+fn an_errand_for_a_project_missing_credentials_is_held_and_its_launcher_never_starts() {
+    let mut fx = Fixture::new("held");
+    let secrets = fx.root.join("host.secrets");
+    fs::write(&secrets, "OTHER=1\n").unwrap();
+    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o600)).unwrap();
+    fx.host.secrets_file = Some(secrets);
+    fx.project.credentials = vec![vec!["GH_TOKEN".into()]];
+    let (tx, rx) = mpsc::channel();
+    let mut errands = Errands::default();
+    assert_eq!(
+        start(&mut errands, Quick, &fx, Duration::from_secs(5), &tx).unwrap(),
+        Started::Started
+    );
+    assert_eq!(rx.recv_timeout(WAIT).expect("no answer"), Heard::Held);
+    // A launcher wrongly started would be a moment behind the Held it followed.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!fx.root.join("record.json").exists());
+    assert_eq!(errands.out(), 1);
 }
 
 #[test]
