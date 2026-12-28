@@ -3,10 +3,9 @@
 //! actions. It decides nothing itself.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::File;
 use std::hash::BuildHasher;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
@@ -895,6 +894,7 @@ fn take_claim(record: &mut child_record::Record, child: &child::Released) {
 fn stop_unheard(heard: u64) -> bool {
     STOPS_SIGNALLED.load(Ordering::Acquire) > heard
 }
+
 /// The calling thread's errno slot. macOS names the accessor `__error`; both are async-signal-safe.
 fn errno_location() -> *mut libc::c_int {
     #[cfg(not(target_os = "macos"))]
@@ -904,7 +904,6 @@ fn errno_location() -> *mut libc::c_int {
     // SAFETY: takes no arguments and returns the thread's errno slot.
     unsafe { accessor() }
 }
-
 
 extern "C" fn on_stop_signal(_: libc::c_int) {
     // SAFETY: only async-signal-safe calls. errno is put back so the interrupted code never
@@ -922,13 +921,7 @@ extern "C" fn on_stop_signal(_: libc::c_int) {
 /// Has SIGTERM and SIGINT each send an `Input::Stop`. A handler, not a blocked signal: a caught
 /// signal goes back to its default in a launcher, where a blocked one stays blocked.
 fn watch_for_stop(inputs: &Sender<Input>) -> io::Result<()> {
-    let mut fds = [0; 2];
-    // SAFETY: fds has room for the two descriptors pipe2 writes.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: both descriptors are open and ours alone.
-    let (mut read, write) = unsafe { (File::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let (mut read, write) = io::pipe()?;
     // Non-blocking, so a handler can never wait on a reader that is behind.
     // SAFETY: the descriptor is open.
     unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
