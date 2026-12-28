@@ -153,6 +153,10 @@ pub const BOX_CAUSE: &str = "box";
 /// The hold cause for a Project whose latest Runtime check failed; the core raises it itself.
 pub const RUNTIME_CAUSE: &str = "runtime";
 
+/// The hold cause for a Project whose credentials are missing; the core raises it itself, on
+/// the edge's word that they are.
+pub const CREDENTIALS_CAUSE: &str = "credentials";
+
 /// The hold cause for a Project whose Model account has a Child waiting out a limit; the core
 /// raises it itself.
 pub const MODEL_ACCOUNT_CAUSE: &str = "model-account";
@@ -627,6 +631,9 @@ struct ProjectState {
     work: usize,
     read_at: Duration,
     next_probe: Option<Duration>,
+    /// The `next_probe` that is a credentials re-ask: an early probe or an accepted Request does
+    /// not take it, since that would shorten the base interval it is meant to keep.
+    reask_due: Option<Duration>,
     next_sweep: Option<Duration>,
     /// A sweep was asked for and its result has not come back.
     sweeping: bool,
@@ -941,6 +948,10 @@ pub struct Core {
     /// Kept apart from `projects`: disabling a Project must not release it,
     /// and a hold may be reported before the Project is enabled.
     holds: BTreeMap<String, BTreeSet<String>>,
+    /// What each Project Held for credentials was told is missing; kept by `CredentialsMissing` and
+    /// released by the ProbeAnswered that ends the Hold. A Hold with that cause sent as a bare
+    /// `Event::Held` gets no entry, so does not release itself. Survives disabling, like `holds`.
+    credentials_held: BTreeMap<String, events::HeldCause>,
     /// Per Project, when it last started a Child. Survives disabling, like `holds`;
     /// kept here, not read off the Children, because a reading prunes ended ones.
     last_starts: BTreeMap<String, Duration>,
@@ -1050,6 +1061,7 @@ impl Core {
             children: Vec::new(),
             projects: BTreeMap::new(),
             holds: BTreeMap::new(),
+            credentials_held: BTreeMap::new(),
             last_starts: BTreeMap::new(),
             empty_exits: BTreeMap::new(),
             failures: BTreeMap::new(),
@@ -1872,17 +1884,58 @@ impl Core {
                 });
                 actions
             }
-            Event::CredentialsMissing { .. } => Vec::new(),
-            Event::ProbeAnswered { project, .. } => {
+            Event::CredentialsMissing {
+                project,
+                need,
+                files,
+                at,
+            } => {
+                let mut actions = Vec::new();
+                // A Held Project is not failing, so the failure path does not retry the probe
+                // that found this; ask again at exactly the base interval. A probe already due,
+                // as when a Child found it, is that ask.
+                if let Some(state) = self.projects.get_mut(&project)
+                    && state.next_probe.is_none()
+                {
+                    let due = at.saturating_add(self.base_interval);
+                    state.next_probe = Some(due);
+                    state.reask_due = Some(due);
+                    actions.push(Action::SetTimer {
+                        timer: Timer::Probe(project.clone()),
+                        at: due,
+                    });
+                }
+                if !self.credentials_held.contains_key(&project) {
+                    let cause = events::HeldCause::Credentials { need, files };
+                    self.credentials_held.insert(project.clone(), cause.clone());
+                    self.holds
+                        .entry(project.clone())
+                        .or_default()
+                        .insert(CREDENTIALS_CAUSE.to_string());
+                    actions.push(Action::Publish(Box::new(events::Event::Held {
+                        project,
+                        cause: cause.into(),
+                    })));
+                }
+                actions
+            }
+            Event::ProbeAnswered { project, at } => {
                 let reports = self.reports.entry(project.clone()).or_default();
                 reports.refused = false;
+                let mut actions = Vec::new();
                 if std::mem::take(&mut reports.probe_failure_open) {
-                    vec![Action::Publish(Box::new(events::Event::ProbeRecovered {
-                        project,
-                    }))]
-                } else {
-                    Vec::new()
+                    actions.push(Action::Publish(Box::new(events::Event::ProbeRecovered {
+                        project: project.clone(),
+                    })));
                 }
+                if self.credentials_held.remove(&project).is_some() {
+                    actions.push(Action::Publish(Box::new(events::Event::HoldEnded {
+                        project: project.clone(),
+                        cause: events::HoldEndedCause::Credentials.into(),
+                    })));
+                    actions.extend(self.end_hold(&project, CREDENTIALS_CAUSE, at));
+                }
+                actions
             }
             // The core already counted the Child when it emitted StartChild;
             // the edge's start time changes no count.
@@ -2076,6 +2129,7 @@ impl Core {
                         && state.next_probe.is_some_and(|due| at >= due) =>
                 {
                     state.next_probe = None;
+                    state.reask_due = None;
                     vec![Action::Probe { project }]
                 }
                 _ => Vec::new(),
@@ -2335,20 +2389,24 @@ impl Core {
                 self.expire_pause(&project)
             }
             Event::Resumed { project, at } => self.lift_pause(&project, at),
-            Event::HoldEnded { project, cause, at } => {
-                let Some(causes) = self.holds.get_mut(&project) else {
-                    return Vec::new();
-                };
-                let removed = causes.remove(&cause);
-                if causes.is_empty() {
-                    self.holds.remove(&project);
-                }
-                if removed && !self.is_held(&project) && self.projects.contains_key(&project) {
-                    self.fill_all(at)
-                } else {
-                    Vec::new()
-                }
-            }
+            Event::HoldEnded { project, cause, at } => self.end_hold(&project, &cause, at),
+        }
+    }
+
+    /// Drops one cause from a Project's `holds`, and starts what it kept waiting once none is
+    /// left.
+    fn end_hold(&mut self, project: &str, cause: &str, at: Duration) -> Vec<Action> {
+        let Some(causes) = self.holds.get_mut(project) else {
+            return Vec::new();
+        };
+        let removed = causes.remove(cause);
+        if causes.is_empty() {
+            self.holds.remove(project);
+        }
+        if removed && !self.is_held(project) && self.projects.contains_key(project) {
+            self.fill_all(at)
+        } else {
+            Vec::new()
         }
     }
 
@@ -2432,7 +2490,7 @@ impl Core {
                 .and_then(|_| self.box_due.get(project).copied()),
             last_runtime_check: self.last_runtime_check.get(project).copied(),
             runtime_hold: self.runtime_held.get(project).cloned(),
-            credentials_hold: None,
+            credentials_hold: self.credentials_held.get(project).cloned(),
         })
     }
 
@@ -2507,6 +2565,7 @@ impl Core {
                     && !state.asleep
                     && state.paused_until.is_none()
                     && state.next_probe.is_some()
+                    && state.next_probe != state.reask_due
                 {
                     state.next_probe = None;
                     actions.push(Action::Probe {
@@ -2653,9 +2712,12 @@ impl Core {
             state.interval = base;
             state.growing = false;
         }
-        let probe = state.next_probe.take().map(|_| Action::Probe {
-            project: request.target.clone(),
-        });
+        let probe = state
+            .next_probe
+            .take_if(|due| Some(*due) != state.reask_due)
+            .map(|_| Action::Probe {
+                project: request.target.clone(),
+            });
         let mut actions = vec![accepted(request)];
         actions.extend(probe);
         actions
