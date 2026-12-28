@@ -577,6 +577,168 @@ fn a_client_trickling_a_refused_posts_body_is_disconnected_soon() {
     );
 }
 
+/// One response read off a connection that stays open: the head and `Content-Length` bytes of
+/// body (none for `bodiless`, a HEAD answer). Reading to EOF would hang on a kept connection.
+fn read_response(stream: &mut TcpStream, bodiless: bool) -> String {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut response = Vec::new();
+    let mut byte = [0u8; 1];
+    while !response.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).expect("the head arrived");
+        response.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&response).into_owned();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length: "))
+        .map_or(0, |value| value.parse::<usize>().unwrap());
+    if !bodiless {
+        let mut body = vec![0u8; length];
+        stream.read_exact(&mut body).expect("the body arrived");
+        response.extend_from_slice(&body);
+    }
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+#[test]
+fn two_requests_one_after_the_other_on_one_connection_are_both_answered() {
+    let root = scratch("keep-alive-two");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    for (path, status) in [("/", "HTTP/1.1 200"), ("/nowhere", "HTTP/1.1 404")] {
+        stream
+            .write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+            .unwrap();
+        let response = read_response(&mut stream, false);
+        assert!(response.starts_with(status), "{path}: {response}");
+    }
+}
+
+#[test]
+fn a_kept_connections_answer_does_not_say_close() {
+    let root = scratch("keep-alive-header");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let response = read_response(&mut stream, false);
+    assert!(!response.contains("Connection: close"), "{response}");
+}
+
+#[test]
+fn a_request_asking_to_close_is_closed_after_its_answer() {
+    let root = scratch("keep-alive-close");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for connection in ["close", "Close", "keep-alive, Close", "TE,\tclose"] {
+        let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .write_all(
+                format!("GET / HTTP/1.1\r\nHost: x\r\nConnection: {connection}\r\n\r\n").as_bytes(),
+            )
+            .unwrap();
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .unwrap_or_else(|error| panic!("{connection}: not closed: {error}"));
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("Connection: close"), "{response}");
+    }
+}
+
+#[test]
+fn an_http_1_0_request_without_keep_alive_is_closed_after_its_answer() {
+    let root = scratch("keep-alive-http10");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    stream.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .unwrap_or_else(|error| panic!("not closed: {error}"));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("Connection: close"), "{response}");
+}
+
+#[test]
+fn an_http_1_0_request_with_keep_alive_stays_open_and_is_told_so() {
+    let root = scratch("keep-alive-http10-keep");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    for _ in 0..2 {
+        stream
+            .write_all(b"GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n")
+            .unwrap();
+        let response = read_response(&mut stream, false);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("Connection: keep-alive"), "{response}");
+    }
+}
+
+#[test]
+fn only_a_get_or_head_without_a_body_keeps_its_connection() {
+    let root = scratch("keep-alive-only-bodiless");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for raw in [
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello",
+        "GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "OPTIONS / HTTP/1.1\r\nHost: x\r\n\r\n",
+    ] {
+        let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(raw.as_bytes()).unwrap();
+        let mut response = String::new();
+        // A body left unread would reset the connection after the answer.
+        let _ = stream.read_to_string(&mut response);
+        assert!(
+            response.contains("Connection: close"),
+            "{raw:?}: {response}"
+        );
+    }
+}
+
+#[test]
+fn a_head_request_keeps_its_connection_and_is_answered_without_a_body() {
+    let root = scratch("keep-alive-head");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .write_all(b"HEAD / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let head = read_response(&mut stream, true);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    stream
+        .write_all(b"GET /nowhere HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let next = read_response(&mut stream, false);
+    assert!(next.starts_with("HTTP/1.1 404"), "{next}");
+}
+
+#[test]
+fn two_pipelined_requests_in_one_write_are_both_answered() {
+    let root = scratch("keep-alive-pipelined");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\nGET /nowhere HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let first = read_response(&mut stream, false);
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    let second = read_response(&mut stream, false);
+    assert!(second.starts_with("HTTP/1.1 404"), "{second}");
+}
+
 #[test]
 fn connections_over_the_cap_are_refused_with_503_until_others_close() {
     const CAP: usize = 32;
@@ -601,6 +763,124 @@ fn connections_over_the_cap_are_refused_with_503_until_others_close() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn a_kept_connection_answers_a_request_sent_after_more_than_the_head_deadline() {
+    let root = scratch("keep-alive-idle");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    for pause in [Duration::ZERO, Duration::from_secs(6)] {
+        std::thread::sleep(pause);
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .unwrap();
+        let response = read_response(&mut stream, false);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+}
+
+#[test]
+fn a_kept_connection_trickling_its_next_head_is_disconnected_within_the_head_deadline() {
+    let root = scratch("keep-alive-trickle");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let response = read_response(&mut stream, false);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    stream
+        .set_read_timeout(Some(Duration::from_millis(1000)))
+        .unwrap();
+    let started = Instant::now();
+    stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+    let mut received = Vec::new();
+    let mut buf = [0u8; 256];
+    while started.elapsed() < Duration::from_secs(12) {
+        // A write after the peer closed may fail; the read below tells what happened.
+        let _ = stream.write_all(b"X");
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => received.extend_from_slice(&buf[..n]),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
+            Err(_) => {}
+        }
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "still connected after {:?}",
+        started.elapsed()
+    );
+    assert!(received.is_empty(), "{received:?}");
+}
+
+#[test]
+fn a_connection_left_idle_is_closed_after_about_ten_seconds() {
+    let root = scratch("keep-alive-idle-closed");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let response = read_response(&mut stream, false);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let answered = Instant::now();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut rest = Vec::new();
+    stream.read_to_end(&mut rest).expect("closed, not stalled");
+    let idle = answered.elapsed();
+    assert!(rest.is_empty(), "{rest:?}");
+    assert!(
+        idle >= Duration::from_secs(9) && idle < Duration::from_secs(15),
+        "closed after {idle:?}"
+    );
+}
+
+#[test]
+fn idle_kept_connections_count_toward_the_cap() {
+    const CAP: usize = 32;
+    let root = scratch("cap-idle");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let kept: Vec<TcpStream> = (0..CAP)
+        .map(|_| {
+            let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+                .unwrap();
+            let response = read_response(&mut stream, false);
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            stream
+        })
+        .collect();
+    let refused = dashboard.get("/");
+    assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+    assert!(refused.contains("Connection: close"), "{refused}");
+    drop(kept);
+}
+
+#[test]
+fn a_refused_post_on_a_kept_connection_is_answered_before_the_close() {
+    let root = scratch("keep-alive-post");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let first = read_response(&mut stream, false);
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    // The body never comes.
+    stream
+        .write_all(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n")
+        .unwrap();
+    let mut answer = String::new();
+    stream
+        .read_to_string(&mut answer)
+        .expect("answered, then closed");
+    assert!(answer.starts_with("HTTP/1.1 "), "{answer}");
+    assert!(answer.contains("Connection: close"), "{answer}");
 }
 
 fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
