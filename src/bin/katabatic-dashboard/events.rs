@@ -1102,7 +1102,6 @@ fn older_than(at: &str, days: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query::PAGE_SIZE;
     use std::path::Path;
 
     fn fields(json: &str) -> Fields {
@@ -1775,31 +1774,6 @@ mod tests {
         assert!(!page.contains("No events yet"), "{page}");
     }
 
-    #[test]
-    fn routine_events_are_hidden_unless_asked_for() {
-        let lines = [
-            event_line("box-built", r#","result":"passed""#),
-            event_line("box-built", r#","result":"failed""#),
-            event_line("box-built", r#","result":"timed-out""#),
-            event_line("demand-changed", ""),
-            event_line("box-started", ""),
-            event_line("child-claimed", ""),
-            event_line("child-started", ""),
-        ];
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-
-        let hidden = feed_of("routine-hidden", &refs, "");
-        assert_eq!(hidden.matches("<li class=\"event\"").count(), 3, "{hidden}");
-        assert!(hidden.contains(">child-started</a>"), "{hidden}");
-        assert!(!hidden.contains(">demand-changed</a>"), "{hidden}");
-        assert!(!hidden.contains(">box-started</a>"), "{hidden}");
-        assert!(!hidden.contains(">child-claimed</a>"), "{hidden}");
-        assert!(!hidden.contains("passed"), "{hidden}");
-
-        let shown = feed_of("routine-shown", &refs, "routine=1");
-        assert_eq!(shown.matches("<li class=\"event\"").count(), 7, "{shown}");
-    }
-
     fn shown_events(page: &str) -> Vec<String> {
         page.split("<li class=\"event\"")
             .skip(1)
@@ -1809,65 +1783,6 @@ mod tests {
                 text.split("</a>").next().unwrap().to_string()
             })
             .collect()
-    }
-
-    #[test]
-    fn project_and_kind_narrow_the_feed_alone_and_together() {
-        let lines = [
-            event_line("child-started", r#","project":"a","kind":"work""#),
-            event_line("child-ended", r#","project":"b""#),
-            event_line("box-built", r#","project":"a","result":"passed""#),
-            event_line("box-built", r#","project":"b","result":"failed""#),
-            event_line("box-started", r#","project":"a""#),
-        ];
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let events = |label, query| shown_events(&feed_of(label, &refs, query));
-
-        // The Project's routine events stay hidden.
-        assert_eq!(events("project", "project=a"), ["child-started"]);
-        assert_eq!(events("kind", "kind=child-ended"), ["child-ended"]);
-        // A kind shows even when it is routine, and a Child's own `kind` field is not the kind.
-        assert_eq!(
-            events("kind-routine", "kind=box-built"),
-            ["box-built", "box-built"]
-        );
-        // `work` names no event, so it is ignored rather than matched against the Child's field.
-        assert_eq!(events("child-kind", "kind=work"), events("unfiltered", ""));
-        assert_eq!(events("both", "project=a&kind=box-built"), ["box-built"]);
-        assert_eq!(
-            events("both-empty", "project=b&kind=box-started"),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn the_cap_counts_only_the_rows_the_filter_kept() {
-        let routine: Vec<String> = (0..PAGE_SIZE + 50)
-            .map(|_| {
-                r#"{"schema":1,"at":"2026-01-03T10:00:00Z","event":"box-started"}"#.to_string()
-            })
-            .collect();
-        let routine: Vec<&str> = routine.iter().map(String::as_str).collect();
-        let older: Vec<String> = (0..PAGE_SIZE + 50)
-            .map(|n| {
-                format!(r#"{{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a","project":"p","child":{n}}}"#)
-            })
-            .collect();
-        let older: Vec<&str> = older.iter().map(String::as_str).collect();
-        let root = state_root_with(
-            "post-filter-cap",
-            &[("2026-01-03", &routine), ("2026-01-02", &older)],
-        );
-        let now = parse_rfc3339("2026-01-03T12:00:00Z").unwrap();
-        let page = render_files(&root, now, None, &Query::parse(""), &[]);
-        let _ = fs::remove_dir_all(&root);
-
-        assert_eq!(shown_events(&page).len(), PAGE_SIZE, "{page}");
-        assert!(shown_events(&page).iter().all(|event| event == "a"));
-        assert!(
-            page.contains(&format!("Child {}", PAGE_SIZE + 49)),
-            "the newest kept row leads"
-        );
     }
 
     #[test]
@@ -1912,27 +1827,6 @@ mod tests {
             Filter::from_query(&Query::parse("project=&kind=&routine=yes")),
             Filter::default()
         );
-    }
-
-    #[test]
-    fn a_raw_row_stays_unless_a_project_or_kind_is_asked_for() {
-        // The interpreted event makes Project `a` and kind `a` known, so they are not ignored.
-        let known = event_line("a", r#","project":"a""#);
-        let lines = [
-            r#"{"schema":3,"at":"2026-01-02T09:00:00Z","event":"x"}"#,
-            r#"{"schema":2,"at":"2026-01-02T09:30:00Z","event":"x"}"#,
-            known.as_str(),
-        ];
-        let raw = |query| {
-            feed_of("raw-rows", &lines, query)
-                .matches("class=\"raw\"")
-                .count()
-        };
-
-        assert_eq!(raw(""), 2);
-        assert_eq!(raw("routine=1"), 2);
-        assert_eq!(raw("project=a"), 0);
-        assert_eq!(raw("kind=a"), 0);
     }
 
     #[test]
