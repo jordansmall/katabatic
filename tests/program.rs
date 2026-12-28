@@ -10807,6 +10807,43 @@ fn a_pause_reaching_its_end_while_katabatic_runs_is_removed_recorded_and_the_pro
     run.release();
 }
 
+#[test]
+fn a_pause_made_over_the_one_that_ends_is_not_removed_at_the_old_end_but_taken_as_found() {
+    let state_root = scratch_dir("pause-replaced-at-end").join("state");
+    let ends = pause_for(&state_root, "demo", Duration::from_secs(8));
+    // The link watcher, which also looks at the pause files, ticks only once an hour, so nothing
+    // but the end timer reaches the core after the file is read at start.
+    let run = Build {
+        work_demand: 1,
+        check_interval: Some(3600),
+        state_root: Some(state_root.clone()),
+        ..Build::default()
+    }
+    .start("pause-replaced-at-end");
+    // The Box build's hold ends once the core is up; `demand-changed` waits for the pause to end.
+    run.wait_for_event("hold-ended");
+    let later = ends + Duration::from_secs(3600);
+    pause_until(&state_root, "demo", later);
+
+    // Recorded only once the end timer has asked for the old pause's removal and found it replaced.
+    let paused = run.wait_for_event("paused");
+
+    assert_eq!(paused.len(), 1, "{paused:?}");
+    assert_eq!(
+        paused[0]["ends"],
+        katabatic::events::rfc3339(later).unwrap(),
+        "{paused:?}"
+    );
+    assert!(SystemTime::now() >= ends);
+    assert!(run.events_named("pause-expired").is_empty());
+    assert_eq!(
+        katabatic::pauses::read(&state_root, "demo").map(|p| p.ends()),
+        Some(later)
+    );
+    assert_eq!(count(&run.log(), "start demand"), 0, "{:?}", run.log());
+    run.release();
+}
+
 /// Makes `build`'s wrapper copy `pause` to `to` when it is started to take over from another
 /// program, so the file is there for the incoming program's first read and no running program has
 /// seen it before.
