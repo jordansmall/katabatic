@@ -19,7 +19,9 @@ use crate::awake::Zone;
 use crate::box_build::{self, BoxBuilt, BuildBox, Building};
 use crate::child::{self, Child, Message, Stop};
 use crate::child_record::{self, Leftover};
-use crate::demand::{AskForDemand, BlockerState, Cause, Held, Reading};
+use crate::demand::{AskForDemand, Cause, Reading};
+#[cfg(test)]
+use crate::demand::{BlockerState, Held};
 use crate::description::Description;
 use crate::errand::{Errands, Started};
 use crate::events::{self, Writer, rfc3339};
@@ -37,6 +39,8 @@ use crate::schedule::{
     FOREIGN_CLAIM_CAUSE, Handed, Kind, MODEL_ACCOUNT_CAUSE, ProbeCause, ProbeFailure,
     ProjectConfig, RUNTIME_CAUSE, Record, RuntimeCheckResult, Timer,
 };
+#[cfg(test)]
+use crate::schedule::{Owner, blocked_issues, owning_project};
 use crate::secrets::FileProblem;
 use crate::status;
 use crate::sweep::{LateMergeSweep, Swept};
@@ -352,18 +356,6 @@ struct Edge {
     probe_began: HashMap<String, Duration>,
     /// Stamped when the result arrives, so a status pass never recomputes it.
     last_sweeps: HashMap<String, status::LastSweep>,
-    /// Each Project's latest counts as (research, work, recover), absent before the first reading.
-    /// Demand changed is written only when a reading differs from these.
-    demand: HashMap<String, (u64, u64, u64)>,
-    /// Each Project's latest External blocker list; absent means empty, so a first empty reading
-    /// writes nothing. External blockers changed is written only when a reading differs from this.
-    blockers: HashMap<String, Vec<events::BlockedIssue>>,
-    /// Every enabled Project's name, tracker, scope and route, which a blocker reference is
-    /// matched against.
-    owners: Vec<Owner>,
-    /// Each Project's latest count of issues held by a blocker on its own route, absent before
-    /// the first reading. Only the status file shows it, so a change writes no event.
-    held_on_route: HashMap<String, u64>,
     /// When each Project's latest probe began, and whether it has since yielded no reading.
     /// Absent before the Project's first ask.
     asks: HashMap<String, (SystemTime, bool)>,
@@ -424,69 +416,6 @@ fn aborted_child(live: &HashMap<(String, u32), Live>, target: &str) -> Option<Ch
     live.values()
         .find(|l| l.child_id.as_deref() == Some(target))
         .map(|l| l.child)
-}
-
-/// An enabled Project as far as naming a blocker's owner needs it. The description keeps a
-/// disabled Project by name alone, so a disabled owner cannot be recognised.
-struct Owner {
-    name: String,
-    tracker: String,
-    scope: String,
-    route: String,
-}
-
-/// The held list as written to the event and the status. Sorted by issue then blocker as text (so
-/// `10` comes before `7`), so a probe that lists the same set in another order is not a change.
-fn blocked_issues(owners: &[Owner], project: &str, held: Vec<Held>) -> Vec<events::BlockedIssue> {
-    let mut blocked: Vec<events::BlockedIssue> = held
-        .into_iter()
-        .map(|h| events::BlockedIssue {
-            project: owning_project(owners, project, &h.blocker),
-            issue: launcher_text(&h.issue),
-            blocker: launcher_text(&h.blocker),
-            state: match h.state {
-                BlockerState::Open => "open",
-                BlockerState::Unreadable => "unreadable",
-            }
-            .into(),
-            error: h.error.as_deref().map(launcher_text),
-        })
-        .collect();
-    blocked.sort_by(|a, b| (&a.issue, &a.blocker).cmp(&(&b.issue, &b.blocker)));
-    blocked
-}
-
-/// The Project a blocker reference points at. A reference carries no labels, so only a Project
-/// whose route is its whole scope is certain to hold the issue; one with a narrower route is
-/// never named. The holder is never named as the owner of its own External blocker. A reference
-/// is `owner/repo#N`, `#N`, a bare number, or a Jira key `KEY-N`; any other form names nobody.
-/// Scopes compare without letter case, as GitHub and Jira compare them.
-fn owning_project(owners: &[Owner], holder: &str, blocker: &str) -> Option<String> {
-    if blocker.contains("://") {
-        return None;
-    }
-    let held_by = owners.iter().find(|o| o.name == holder)?;
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let scope = match blocker.rsplit_once('#') {
-        Some((repo, n)) if digits(n) && repo.is_empty() => held_by.scope.as_str(),
-        Some((repo, n)) if digits(n) && repo.contains('/') => repo,
-        Some(_) => return None,
-        None if digits(blocker) => held_by.scope.as_str(),
-        None => match blocker.rsplit_once('-') {
-            Some((key, n)) if digits(n) && !key.is_empty() => key,
-            _ => return None,
-        },
-    };
-    let mut candidates = owners.iter().filter(|o| {
-        o.tracker == held_by.tracker
-            && o.scope.eq_ignore_ascii_case(scope)
-            && o.route.is_empty()
-            && o.name != holder
-    });
-    match (candidates.next(), candidates.next()) {
-        (Some(only), None) => Some(only.name.clone()),
-        _ => None,
-    }
 }
 
 /// A Project's pin, the spindrift version it runs, the Model account its Children use, its issue
@@ -649,19 +578,6 @@ pub fn run(
         takes_up: HashMap::new(),
         probe_began: HashMap::new(),
         last_sweeps: HashMap::new(),
-        demand: HashMap::new(),
-        blockers: HashMap::new(),
-        owners: description
-            .projects
-            .iter()
-            .map(|p| Owner {
-                name: p.name.clone(),
-                tracker: p.issue_tracker.name.clone(),
-                scope: p.issue_tracker.scope.clone(),
-                route: p.issue_tracker.route.clone(),
-            })
-            .collect(),
-        held_on_route: HashMap::new(),
         asks: HashMap::new(),
         link_read: Arc::new(Mutex::new(LinkRead {
             named: build.clone(),
@@ -1098,30 +1014,7 @@ impl Edge {
                 if let Some(ask) = self.asks.get_mut(&project) {
                     ask.1 = false;
                 }
-                let mut events = Vec::new();
-                // Before the core can drop the reading as stale; a stale one still changes what was seen.
-                if self
-                    .demand
-                    .insert(project.clone(), (research, work, recover))
-                    != Some((research, work, recover))
-                {
-                    self.emit(&events::Event::DemandChanged {
-                        project: project.clone(),
-                        research,
-                        work,
-                        recover,
-                    });
-                }
-                let blocked = blocked_issues(&self.owners, &project, held.clone());
-                self.held_on_route.insert(project.clone(), held_on_route);
-                if self.blockers.get(&project).map_or(&[][..], Vec::as_slice) != blocked {
-                    self.emit(&events::Event::ExternalBlockersChanged {
-                        project: project.clone(),
-                        issues: blocked.clone(),
-                    });
-                    self.blockers.insert(project.clone(), blocked);
-                }
-                events.push(Event::Reading {
+                vec![Event::Reading {
                     project,
                     at,
                     seen,
@@ -1133,8 +1026,7 @@ impl Edge {
                     in_progress,
                     held,
                     held_on_route,
-                });
-                events
+                }]
             }
             Input::Reading(Reading::StateDirectory { project, directory }) => {
                 vec![Event::StateDirectory {
@@ -3137,7 +3029,7 @@ impl Edge {
                             .and_then(|s| s.probe_interval.map(|i| i.as_secs())),
                         sweep_failing: scheduled.as_ref().is_some_and(|s| s.sweep_failing),
                         last_sweep: self.last_sweeps.get(name).cloned(),
-                        backing_off: scheduled.and_then(|s| {
+                        backing_off: scheduled.as_ref().and_then(|s| {
                             s.backing_off.then(|| status::BackingOffStatus {
                                 failures: s.failures,
                                 next_trial: s
@@ -3160,9 +3052,14 @@ impl Edge {
                         }),
                         running: running as u64,
                         older_build_children: self.older_build_children(name, &applied_build),
-                        demand: self.demand_readings(name),
-                        external_blockers: self.blockers.get(name).cloned().unwrap_or_default(),
-                        held_on_route: self.held_on_route.get(name).copied().unwrap_or(0),
+                        demand: self.demand_readings(
+                            name,
+                            scheduled.as_ref().and_then(|s| s.demand.as_ref()),
+                        ),
+                        external_blockers: scheduled
+                            .as_ref()
+                            .map_or_else(Vec::new, |s| s.external_blockers.clone()),
+                        held_on_route: scheduled.as_ref().map_or(0, |s| s.held_on_route),
                         pin: build.map(|b| b.pin.clone()),
                         spindrift_version: build.map(|b| b.spindrift_version.clone()),
                     }
@@ -3203,20 +3100,23 @@ impl Edge {
 
     /// What the Project's latest ask and the counts of its last answer say, per kind; empty
     /// before the first ask.
-    fn demand_readings(&self, name: &str) -> BTreeMap<String, status::DemandReading> {
+    fn demand_readings(
+        &self,
+        name: &str,
+        counts: Option<&Demand>,
+    ) -> BTreeMap<String, status::DemandReading> {
         let Some(&(asked, failed)) = self.asks.get(name) else {
             return BTreeMap::new();
         };
-        let counts = self.demand.get(name);
-        let reading = |count: Option<u64>| status::DemandReading {
-            count,
+        let reading = |count: Option<usize>| status::DemandReading {
+            count: count.map(|n| u64::try_from(n).unwrap_or(u64::MAX)),
             asked: rfc3339(asked).unwrap_or_default(),
             failed,
         };
         BTreeMap::from([
-            ("recover".into(), reading(counts.map(|c| c.2))),
-            ("research".into(), reading(counts.map(|c| c.0))),
-            ("work".into(), reading(counts.map(|c| c.1))),
+            ("recover".into(), reading(counts.map(|c| c.recover))),
+            ("research".into(), reading(counts.map(|c| c.research))),
+            ("work".into(), reading(counts.map(|c| c.work))),
         ])
     }
 

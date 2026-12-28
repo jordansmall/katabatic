@@ -579,7 +579,7 @@ fn a_reading_older_than_the_latest_one_starts_nothing() {
 
     let actions = core.handle(reading("alpha", secs(2), 1));
 
-    assert_eq!(actions, vec![]);
+    assert_eq!(without_changes(actions), vec![]);
     assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(70)));
 }
 
@@ -796,7 +796,7 @@ fn a_project_with_a_cap_of_one_runs_recover_research_and_work_one_at_a_time_in_t
         research: 1,
         work: 1,
     };
-    let first = core.handle(reading_of("alpha", secs(1), demand));
+    let first = without_changes(core.handle(reading_of("alpha", secs(1), demand)));
     let mut kinds = Vec::new();
     let mut latest = first;
     let mut at = 2;
@@ -842,7 +842,7 @@ fn a_disabled_project_is_never_probed_and_never_started_for() {
         at: secs(61),
     });
 
-    assert_eq!(read, vec![]);
+    assert_eq!(without_changes(read), vec![]);
     assert_eq!(fired, vec![]);
 }
 
@@ -850,7 +850,7 @@ fn a_disabled_project_is_never_probed_and_never_started_for() {
 fn each_started_child_is_followed_by_its_record() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
 
-    let actions = core.handle(reading("alpha", secs(1), 1));
+    let actions = without_changes(core.handle(reading("alpha", secs(1), 1)));
 
     let Action::StartChild {
         child,
@@ -946,7 +946,7 @@ fn a_project_disabled_by_a_new_configuration_is_no_longer_probed_or_started_for(
     });
 
     assert_eq!(starts(&reconfigured), vec![]);
-    assert_eq!(read, vec![]);
+    assert_eq!(without_changes(read), vec![]);
     assert_eq!(fired, vec![]);
 }
 
@@ -1005,7 +1005,7 @@ fn a_disabled_project_reports_its_running_children_until_none_run() {
     assert_eq!(
         core.status("alpha"),
         Some(ProjectStatus {
-            demand: None,
+            demand: Some(demand_of(0, 1, 0)),
             external_blockers: vec![],
             held_on_route: 0,
             running: 1,
@@ -1088,7 +1088,7 @@ fn a_reading_taken_before_the_core_started_starts_nothing() {
 
     let actions = core.handle(reading("alpha", secs(5), 1));
 
-    assert_eq!(actions, vec![]);
+    assert_eq!(without_changes(actions), vec![]);
 }
 
 #[test]
@@ -2854,7 +2854,7 @@ fn a_new_configuration_without_pull_requests_leaves_stranded_claims_to_the_opera
 }
 
 #[test]
-fn a_stale_reading_with_an_untraced_issue_changes_nothing() {
+fn a_stale_reading_with_an_untraced_issue_changes_only_the_seen_counts() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     core.handle(reading_seen(
         "alpha",
@@ -2883,8 +2883,13 @@ fn a_stale_reading_with_an_untraced_issue_changes_nothing() {
     };
     let actions = core.handle(stale);
 
-    assert_eq!(actions, vec![]);
-    assert_eq!(core.status("alpha"), before);
+    assert_eq!(without_changes(actions), vec![]);
+    // Only the seen counts move: the reading is stale for scheduling, not for what it saw.
+    let moved = ProjectStatus {
+        demand: Some(demand_of(0, 1, 0)),
+        ..before.unwrap()
+    };
+    assert_eq!(core.status("alpha"), Some(moved));
 }
 
 fn records(actions: &[Action]) -> Vec<Record> {
@@ -2898,12 +2903,32 @@ fn records(actions: &[Action]) -> Vec<Record> {
 }
 
 /// Every event the actions write, in order: the core's own records and the library events it
-/// publishes.
+/// publishes, leaving out the Demand and blocker changes every reading writes, which their own
+/// tests assert.
 fn written(actions: &[Action]) -> Vec<Action> {
     actions
         .iter()
-        .filter(|a| matches!(a, Action::WriteEvent(_) | Action::Publish(_)))
+        .filter(|a| match a {
+            Action::Publish(e) => !is_reading_change(e),
+            Action::WriteEvent(_) => true,
+            _ => false,
+        })
         .cloned()
+        .collect()
+}
+
+fn is_reading_change(event: &events::Event) -> bool {
+    matches!(
+        event,
+        events::Event::DemandChanged { .. } | events::Event::ExternalBlockersChanged { .. }
+    )
+}
+
+/// `actions` without the Demand and blocker changes every reading writes.
+fn without_changes(actions: Vec<Action>) -> Vec<Action> {
+    actions
+        .into_iter()
+        .filter(|a| !matches!(a, Action::Publish(e) if is_reading_change(e)))
         .collect()
 }
 
