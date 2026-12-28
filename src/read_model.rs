@@ -324,7 +324,7 @@ pub struct ProjectEvent {
 pub struct History {
     pub children: Vec<Child>,
     /// A Project's own Requests and pauses, newest first, within the span of the Children shown.
-    /// Empty until the read model is asked for one Project's.
+    /// Empty unless History is narrowed to one Project and not to failures only.
     pub events: Vec<ProjectEvent>,
     /// The end of the Child `before` named, when History shows it: this page ends there.
     pub cursor_ended: Option<String>,
@@ -1097,6 +1097,9 @@ impl ReadModel {
     /// typed facts, and the page counts the Children kept. Rows are read only as far as that
     /// takes, one more than the page to learn whether an older one exists. Only the Child `open`
     /// names has its Child log's time looked up; it is the one whose log shows.
+    ///
+    /// For one Project, unless failures only, `events` holds its Requests and pauses within the
+    /// span of the page: up to `size` of them, or `MAX_HISTORY_DEPTH` with a `through`.
     pub fn history(
         &self,
         filter: HistoryFilter<'_>,
@@ -1115,7 +1118,8 @@ impl ReadModel {
         };
         // Set by a `through` that names no row too: its Children past a pruned one are gone as
         // well, so the page runs to the depth cap rather than shrink to `size`.
-        let mut deep = through.is_some();
+        let through_named = through.is_some();
+        let mut deep = through_named;
         let mut through = match through {
             Some(id) => self
                 .db
@@ -1206,10 +1210,26 @@ impl ReadModel {
             .map_err(unreadable)?
             .collect::<Result<std::collections::BTreeSet<String>, _>>()
             .map_err(unreadable)?;
+        let cursor_ended = cursor.as_ref().and_then(|cursor| cursor.ended_at.clone());
+        let events = match filter.project {
+            Some(project) if !filter.failures_only => {
+                let from = older
+                    .as_ref()
+                    .and_then(|_| children.last())
+                    .and_then(|child| child.ended_at.as_deref());
+                let events_cap = if through_named {
+                    MAX_HISTORY_DEPTH
+                } else {
+                    size
+                };
+                self.project_events(project, from, cursor_ended.as_deref(), events_cap)?
+            }
+            _ => Vec::new(),
+        };
         Ok(History {
             children,
-            events: Vec::new(),
-            cursor_ended: cursor.as_ref().and_then(|cursor| cursor.ended_at.clone()),
+            events,
+            cursor_ended,
             older,
             paged: cursor.is_some(),
             capped,
@@ -1217,33 +1237,27 @@ impl ReadModel {
         })
     }
 
-    /// Fills `history.events` with the Requests and pauses of `project`, newest first, that fall
-    /// in the span of the page of Children it holds: from the finish of its oldest Child, when
-    /// older ones follow, to the finish of the Child the page follows, when it follows one. At
-    /// most `size` of them (the caller passes the depth cap for a `through` page), so a Project
-    /// with many Requests does not read them all.
+    /// The Requests and pauses of `project`, newest first, from the finish of the page's oldest
+    /// Child (`from`, given when older ones follow) to the finish of the Child the page follows
+    /// (`until`, given when it follows one). At most `cap` of them (`history` passes the depth
+    /// cap for a `through` page), so a Project with many Requests does not read them all.
     ///
     /// A Request names its Project by the rule of `request_project`.
     ///
     /// At a page break, an event at exactly the finish of the page's oldest Child shows here
     /// (`at >= from`), while other Children that finished at that moment may follow on the next
     /// page (`at < until`): the event is not repeated there, but sits above them.
-    pub fn project_events(
+    fn project_events(
         &self,
-        history: &mut History,
         project: &str,
-        size: usize,
-    ) -> Result<(), Unavailable> {
-        let from = history
-            .older
-            .as_ref()
-            .and_then(|_| history.children.last())
-            .and_then(|child| child.ended_at.as_deref());
-        let until = history.cursor_ended.as_deref();
-        let size = i64::try_from(size).unwrap_or(i64::MAX);
+        from: Option<&str>,
+        until: Option<&str>,
+        cap: usize,
+    ) -> Result<Vec<ProjectEvent>, Unavailable> {
+        let cap = i64::try_from(cap).unwrap_or(i64::MAX);
         let mut statement = self.db.prepare(&PROJECT_EVENTS_SQL).map_err(unreadable)?;
-        history.events = statement
-            .query_map(rusqlite::params![project, from, until, size], |row| {
+        statement
+            .query_map(rusqlite::params![project, from, until, cap], |row| {
                 Ok(ProjectEvent {
                     at: row.get(0)?,
                     reading: Reading::of(row.get(1)?),
@@ -1251,8 +1265,7 @@ impl ReadModel {
             })
             .map_err(unreadable)?
             .collect::<Result<_, _>>()
-            .map_err(unreadable)?;
-        Ok(())
+            .map_err(unreadable)
     }
 
     /// The running Child of `project` that is `number`, in `slot`: the newest such row. The start

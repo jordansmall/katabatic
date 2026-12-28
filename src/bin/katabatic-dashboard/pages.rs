@@ -8,7 +8,7 @@ use crate::history;
 use crate::http::{Actions, Response};
 use crate::ledger;
 use crate::logs;
-use crate::query::{self, Look, MAX_HISTORY_DEPTH, Offset, Query, Side, Theme};
+use crate::query::{self, Look, Offset, Query, Side, Theme};
 use crate::read_model::{self, Explanation, ReadModel, Unavailable};
 use crate::settings;
 use crate::status::{self, Project, Reading, Status};
@@ -176,7 +176,7 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
     let now = SystemTime::now();
     let filter = history::Filter::from_query(query);
     let model = read_model::open(state_root);
-    let mut history_data = model
+    let history_data = model
         .as_ref()
         .map_err(|unavailable| unavailable.explanation())
         .and_then(|model| {
@@ -190,23 +190,6 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
                 )
                 .map_err(|unavailable| unavailable.explanation())
         });
-    // Only one Project's History carries its Requests and pauses, and not with the failures
-    // only, which they are not. A `through` page spans up to the depth cap of Children, and the
-    // Older page starts below its last Child, so its events are all read here.
-    if let (Ok(data), Ok(model), Some(project), false) =
-        (&mut history_data, &model, filter.project, filter.failed)
-        && let Err(unavailable) = model.project_events(
-            data,
-            project,
-            if query.through().is_some() {
-                MAX_HISTORY_DEPTH
-            } else {
-                query.page_size()
-            },
-        )
-    {
-        history_data = Err(unavailable.explanation());
-    }
     let history = |removal_days, projects: &[status::Project]| match &history_data {
         Ok(data) => history::render(data, &filter, query, now, offset, removal_days, projects),
         Err(explanation) => history::unavailable(explanation),
