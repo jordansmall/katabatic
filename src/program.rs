@@ -21,6 +21,7 @@ use crate::child::{self, Child, Message, Stop};
 use crate::child_record::{self, Leftover};
 use crate::demand::{BlockerState, Cause, Held, Probe, Prober, Reading};
 use crate::description::Description;
+use crate::errand::{Errands, Started};
 use crate::events::{self, Writer, rfc3339};
 use crate::identity;
 use crate::launch::{self, Host, Project};
@@ -38,7 +39,7 @@ use crate::schedule::{
 };
 use crate::secrets::FileProblem;
 use crate::status;
-use crate::sweep::{Sweep, Sweeper, Swept};
+use crate::sweep::{LateMergeSweep, Swept};
 
 /// What wakes the loop: everything arrives on one channel so the core sees one event at a time.
 enum Input {
@@ -57,7 +58,7 @@ enum Input {
     StartFailed(ChildId),
     /// A sweep ended.
     Swept(Swept),
-    /// `Sweeper::sweep` failed outright, so no `Swept` will ever come for it.
+    /// `Errands::start` failed outright for a sweep, so no `Swept` will ever come for it.
     SweepNotStarted(String),
     /// A Box build ended.
     BoxBuilt(BoxBuilt),
@@ -290,7 +291,7 @@ struct Edge {
     inputs: Sender<Input>,
     messages: Sender<Message>,
     readings: Sender<Reading>,
-    sweeper: Sweeper,
+    errands: Errands,
     sweep_time_limit: Duration,
     sweeps: Sender<Swept>,
     nix_dir: PathBuf,
@@ -331,9 +332,6 @@ struct Edge {
     /// Probes started and not yet read. Each ends within its time limit, and the program
     /// does not leave while one runs.
     probes: usize,
-    /// Sweeps started and not yet reported. Each ends within its time limit, and the program
-    /// does not leave while one runs: its launcher would outlive the program.
-    sweeps_running: usize,
     /// Box builds started and not yet reported. Each ends within its time limit, and the program
     /// does not leave while one runs: its launcher would outlive the program.
     box_builds_running: usize,
@@ -626,7 +624,7 @@ pub fn run(
         inputs,
         messages,
         readings,
-        sweeper: Sweeper::new(),
+        errands: Errands::default(),
         sweep_time_limit: settings.late_merge_sweep_time_limit,
         sweeps,
         nix_dir: description
@@ -657,7 +655,6 @@ pub fn run(
         pause_stuck: HashSet::new(),
         stops_heard: 0,
         probes: 0,
-        sweeps_running: 0,
         box_builds_running: 0,
         runtime_checks_running: 0,
         leftovers: HashMap::new(),
@@ -847,14 +844,14 @@ pub fn run(
         {
             return Err(failure);
         }
-        if edge.resuming && !edge.stopping && edge.probes == 0 && edge.sweeps_running == 0 {
+        if edge.resuming && !edge.stopping && edge.probes == 0 && edge.errands.out() == 0 {
             edge.resume(&mut core);
             edge.write_status(&core);
         }
         if edge.stopping
             && edge.live.is_empty()
             && edge.probes == 0
-            && edge.sweeps_running == 0
+            && edge.errands.out() == 0
             && edge.box_builds_running == 0
             && edge.runtime_checks_running == 0
         {
@@ -1389,7 +1386,7 @@ impl Edge {
     /// and every probe and sweep still out is ended; each is reaped and its message is discarded.
     fn begin_replacing(&mut self, applied: PathBuf) {
         self.prober.end_all();
-        self.sweeper.end_all();
+        self.errands.end_early();
         self.emit(&events::Event::BeganWaitingToReplaceItself {
             running: self.build.to_string_lossy().into_owned(),
             applied: applied.to_string_lossy().into_owned(),
@@ -1407,7 +1404,7 @@ impl Edge {
             // A Child with no record has nothing for the new program to take it up from.
             && self.live.values().all(|live| live.record.is_some())
             && self.probes == 0
-            && self.sweeps_running == 0
+            && self.errands.out() == 0
             && self.box_builds_running == 0
             && self.runtime_checks_running == 0
             && self.leftovers.is_empty();
@@ -1516,7 +1513,7 @@ impl Edge {
             self.probes = self.probes.saturating_sub(1);
         }
         if matches!(input, Input::Swept(_)) {
-            self.sweeps_running = self.sweeps_running.saturating_sub(1);
+            self.errands.heard();
         }
         if matches!(input, Input::BoxBuilt(_) | Input::BoxBuildNotStarted(_)) {
             self.box_builds_running = self.box_builds_running.saturating_sub(1);
@@ -2945,16 +2942,17 @@ impl Edge {
                 .send(Input::SweepNotStarted(project.to_string()));
             return;
         };
-        match self.sweeper.sweep(
+        match self.errands.start(
+            LateMergeSweep,
             &self.host,
             launch_project,
             self.sweep_time_limit,
             credentials,
             self.sweeps.clone(),
         ) {
-            Ok(Sweep::Started) => self.sweeps_running += 1,
+            Ok(Started::Started) => {}
             // The sweep already running reports for itself.
-            Ok(Sweep::AlreadyRunning) => {}
+            Ok(Started::AlreadyOut) => {}
             Err(e) => {
                 eprintln!("katabatic: cannot sweep {project}: {e}");
                 let _ = self
