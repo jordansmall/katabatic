@@ -3395,6 +3395,18 @@ fn a_failed_probe_keeps_its_output_and_an_answer_reports_the_recovery() {
 
     let recovered = run.wait_for_event("probe-recovered");
     assert_eq!(recovered[0]["project"], "demo", "{recovered:?}");
+    // The answer is the first reading, so it changes the Demand: the Program must tell the core
+    // the probe answered before the reading, or the core writes these the other way round.
+    run.wait_for_event("demand-changed");
+    let order: Vec<String> = run
+        .events()
+        .iter()
+        .filter_map(|e| e["event"].as_str())
+        .filter(|name| ["probe-recovered", "demand-changed"].contains(name))
+        .take(2)
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(order, ["probe-recovered", "demand-changed"]);
     // A fifth start means the fourth probe, which answered, has finished, so it is not mid-run
     // with a file.
     run.wait_for("a fifth probe", |log| count(log, "start demand") >= 5);
