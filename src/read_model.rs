@@ -255,6 +255,20 @@ impl Child {
     }
 }
 
+/// What History is narrowed to: one Project, failed Children only, or both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistoryFilter<'a> {
+    pub project: Option<&'a str>,
+    pub failures_only: bool,
+}
+
+impl HistoryFilter<'_> {
+    pub fn keeps(&self, child: &Child) -> bool {
+        self.project.is_none_or(|project| child.project == project)
+            && (!self.failures_only || child.result() == ChildResult::Failed)
+    }
+}
+
 /// One Events line as the read model read it, once.
 pub enum Reading {
     /// This build's own event. `fields` are every field the line carries, as written, including

@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use katabatic::child::Outcome;
 use katabatic::events::{Open, parse_rfc3339};
-use katabatic::read_model::ChildResult;
+use katabatic::read_model::{ChildResult, HistoryFilter};
 
 use crate::events;
 use crate::ledger;
@@ -494,9 +494,15 @@ impl<'a> Filter<'a> {
         }
     }
 
+    pub fn asked(&self) -> HistoryFilter<'a> {
+        HistoryFilter {
+            project: self.project,
+            failures_only: self.failed,
+        }
+    }
+
     pub fn keeps(&self, child: &events::Child) -> bool {
-        self.project.is_none_or(|project| child.project == project)
-            && (!self.failed || child.result() == ChildResult::Failed)
+        self.asked().keeps(child)
     }
 }
 
