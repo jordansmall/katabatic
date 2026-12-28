@@ -1605,6 +1605,47 @@ fn a_replacement_does_not_wait_on_a_child_whose_credential_read_finishes_after_i
     remove_build(&next);
 }
 
+// Whether the refusal is reported hangs on when the read began, not when it returned.
+#[cfg(debug_assertions)]
+#[test]
+fn a_child_whose_credential_read_began_before_the_replacement_is_refused_without_a_report() {
+    let gate = scratch_dir("credential-gate-began-before");
+    fs::create_dir_all(&gate).unwrap();
+    let mut run = Build {
+        work_demand: 2,
+        turn_bound: 60,
+        gate_first_probe: true,
+        env: vec![("KATABATIC_TEST_CREDENTIAL_GATE", gate.clone())],
+        ..Build::default()
+    }
+    .start("credential-gate-began-before");
+
+    run.wait_for("the first probe", |log| count(log, "start demand") >= 1);
+    fs::remove_file(gate.join("demo.reading")).unwrap();
+    fs::write(gate.join("demo"), "").unwrap();
+    run.release_probe();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !gate.join("demo.reading").exists() {
+        assert!(Instant::now() < deadline, "the Child's read never began");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let next = Build::default().lay_down("credential-gate-began-before-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+
+    fs::remove_file(gate.join("demo")).unwrap();
+    wait_for_replacements(&run, 1);
+
+    assert!(run.events_named("child-started").is_empty());
+    assert!(
+        !run.stderr().contains("asked for after starting stopped"),
+        "{}",
+        run.stderr()
+    );
+    drop(run);
+    remove_build(&next);
+}
+
 #[test]
 fn check_now_with_katabatic_not_running_refuses_at_once_and_leaves_no_request() {
     let state_root = scratch_dir("check-now-not-running").join("state");
