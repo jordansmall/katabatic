@@ -1113,3 +1113,124 @@ fn a_history_filter_keeps_the_failed_children_of_its_project() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// Four of `demo`'s Children, each followed by one event of `demo`'s own (a pause after the odd
+/// ones, a Request after the even), and by a pause and a Request of `other`'s that belong to none
+/// of `demo`'s pages.
+fn history_with_events() -> Vec<Event> {
+    let mut events = Vec::new();
+    for n in 1..=4 {
+        events.push(started("demo", 1, n, n));
+        events.push(ended("demo", n, n, Some("merged"), None, None));
+        events.push(if n % 2 == 1 {
+            paused("demo")
+        } else {
+            accepted(&format!("r{n}"), "demo")
+        });
+        events.push(paused("other"));
+        events.push(accepted(&format!("o{n}"), "other"));
+    }
+    events
+}
+
+/// The `event` tag of each of `history`'s Project events, with a Request's id or a pause's Project.
+fn events_of(history: &read_model::History) -> Vec<String> {
+    history
+        .events
+        .iter()
+        .map(|event| match &event.reading {
+            read_model::Reading::Known { fields, .. } => {
+                let tag = fields["event"].as_str().unwrap();
+                let name = fields.get("request").or_else(|| fields.get("project"));
+                format!("{tag} {}", name.and_then(|name| name.as_str()).unwrap())
+            }
+            _ => "unread".to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn one_history_call_carries_its_projects_requests_and_pauses_within_the_page() {
+    let (root, model) = seeded("history-events", &history_with_events());
+    let demo = HistoryFilter {
+        project: Some("demo"),
+        failures_only: false,
+    };
+
+    // The newest page ends at Child 3, so its span runs from that Child's finish up: the pause
+    // right after it shows here with the Request after Child 4, and nothing before.
+    let first = model.history(demo, None, None, None, 2).unwrap();
+    assert_eq!(first.older.as_deref(), Some(child_id(3).as_str()));
+    assert_eq!(events_of(&first), ["request-accepted r4", "paused demo"]);
+
+    // The Older page starts below Child 3 and ends where the first began.
+    let older = model
+        .history(demo, None, Some(&child_id(3)), None, 2)
+        .unwrap();
+    assert_eq!(older.older, None);
+    assert_eq!(events_of(&older), ["request-accepted r2", "paused demo"]);
+
+    // A `through` page reads events to the depth cap, not the size.
+    let through = model
+        .history(demo, None, None, Some(&child_id(2)), 1)
+        .unwrap();
+    assert_eq!(through.children.len(), 3);
+    assert_eq!(
+        events_of(&through),
+        ["request-accepted r4", "paused demo", "request-accepted r2"]
+    );
+
+    let other = HistoryFilter {
+        project: Some("other"),
+        ..demo
+    };
+    assert_eq!(
+        events_of(&model.history(other, None, None, None, 10).unwrap()).len(),
+        8
+    );
+    let failures = HistoryFilter {
+        failures_only: true,
+        ..demo
+    };
+    for filter in [failures, HistoryFilter::default()] {
+        let history = model.history(filter, None, None, None, 5).unwrap();
+        assert!(history.events.is_empty());
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_event_at_the_finish_of_the_pages_oldest_child_shows_there_and_not_on_the_next_page() {
+    // Children 1 and 2 finish at the same second, and a pause lands at that second too. History
+    // breaks between them (ties order by id), so the pause sits at the finish of page one's
+    // oldest Child while Child 2, which finished at that moment, is on the Older page.
+    let root = scratch("history-event-tie");
+    let mut writer = Writer::new(&root, Vec::new()).unwrap();
+    let at = |seconds: u64| UNIX_EPOCH + Duration::from_secs(1_782_000_000 + seconds);
+    writer.write(at(0), &started("demo", 1, 1, 1)).unwrap();
+    writer.write(at(1), &started("demo", 1, 2, 2)).unwrap();
+    writer
+        .write(at(10), &ended("demo", 1, 1, Some("merged"), None, None))
+        .unwrap();
+    writer
+        .write(at(10), &ended("demo", 2, 2, Some("merged"), None, None))
+        .unwrap();
+    writer.write(at(10), &paused("demo")).unwrap();
+    let model = read_model::open(&root).expect("the Writer made the Events database");
+    let demo = HistoryFilter {
+        project: Some("demo"),
+        failures_only: false,
+    };
+
+    let first = model.history(demo, None, None, None, 1).unwrap();
+    assert_eq!(first.older.as_deref(), Some(child_id(1).as_str()));
+    assert_eq!(events_of(&first), ["paused demo"]);
+
+    let older = model
+        .history(demo, None, Some(&child_id(1)), None, 1)
+        .unwrap();
+    assert_eq!(older.children.len(), 1);
+    assert_eq!(older.children[0].id.as_deref(), Some(child_id(2).as_str()));
+    assert!(events_of(&older).is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
