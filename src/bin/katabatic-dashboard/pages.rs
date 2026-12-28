@@ -3,6 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::parse_rfc3339;
 
+use crate::child;
 use crate::events;
 use crate::history;
 use crate::http::{Actions, Response};
@@ -145,7 +146,7 @@ fn child_page(state_root: &Path, query: &Query, path: &str, now: SystemTime) -> 
         Ok(model) => match model.child(id) {
             Ok(Some(facts)) => {
                 title = format!("Child {} of {}", facts.number, facts.project);
-                events::render_child(&facts, removal_days, query, now)
+                child::render(&facts, removal_days, query, now)
             }
             Ok(None) => return None,
             Err(unavailable) => unavailable.explanation(),
