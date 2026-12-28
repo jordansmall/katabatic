@@ -7031,6 +7031,63 @@ fn a_program_waiting_to_replace_itself_starts_no_launcher_of_its_build() {
 }
 
 #[test]
+fn while_a_program_waits_to_replace_itself_no_launcher_of_its_build_starts() {
+    // A Demand probe, a sweep, a Runtime check and a routine Box build fall due every second, and
+    // a second work Demand is ready for the free Slot once the first Child, which holds the
+    // starting turn, claims; nothing but that turn makes the program wait.
+    let mut run = Build {
+        check_interval: Some(1),
+        host_check_interval: Some(1),
+        sweep_interval: Some(1),
+        pool: 2,
+        work_demand: 2,
+        claim_gated: true,
+        ..Build::default()
+    }
+    .start("waiting-no-launcher");
+    run.wait_for("every kind of launcher", |log| {
+        count(log, "start dispatch") == 1
+            && count(log, "start demand") >= 1
+            && count(log, "start late-merges ") >= 1
+            && count(log, "start doctor") >= 2
+            && count(log, "start build") >= 2
+    });
+    let next = Build::default().lay_down("waiting-no-launcher-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("began-waiting-to-replace-itself");
+    // What was already started when the event was written may still be recorded.
+    thread::sleep(Duration::from_millis(500));
+    let before = run.log();
+    let starts = |log: &[String]| log.iter().filter(|l| l.starts_with("start ")).count();
+
+    // Several intervals (one second each) of every launcher.
+    thread::sleep(Duration::from_millis(3500));
+
+    assert_eq!(starts(&run.log()), starts(&before), "{:?}", run.log());
+    assert!(run.events_named("replaced").is_empty());
+    assert!(run.program.try_wait().unwrap().is_none());
+    assert!(
+        !run.stderr().contains("asked for after starting stopped"),
+        "{}",
+        run.stderr()
+    );
+
+    // The claim frees the starting turn: the second Child is not started, and the program hands
+    // the first over.
+    fs::write(run.root.join("claim-gate"), "").unwrap();
+    run.wait_for_event("replaced");
+
+    assert_eq!(starts(&run.log()), starts(&before), "{:?}", run.log());
+    assert!(
+        !run.stderr().contains("asked for after starting stopped"),
+        "{}",
+        run.stderr()
+    );
+    drop(run);
+    remove_build(&next);
+}
+
+#[test]
 fn a_program_with_no_child_replaces_itself_with_the_applied_build_in_the_same_process() {
     let mut run = Build {
         check_interval: Some(1),
