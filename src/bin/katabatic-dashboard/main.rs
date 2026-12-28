@@ -12,6 +12,7 @@ mod logs;
 mod markup;
 mod pages;
 mod parts;
+mod projects;
 mod query;
 mod read_model;
 mod readable;
