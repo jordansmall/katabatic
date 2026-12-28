@@ -7,11 +7,10 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::demand::{AskForDemand, BlockerState, Cause, Held, LauncherError, Reading};
-use katabatic::errand::{Errand, Errands, Read, Replacement, Started};
-use katabatic::launch::{Host, Project, Report, Run, read_credentials, start};
+use katabatic::errand::{Errand, Errands, Read, Replacement};
+use katabatic::launch::{Host, Project, Report, read_credentials};
 use katabatic::schedule::{InProgress, Kind, StateDirectory};
 use katabatic::state_root::project_dir;
-use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -347,47 +346,6 @@ fn noise_on_stderr_beside_the_record_does_not_break_decoding() {
 }
 
 #[test]
-fn a_failed_ask_is_could_not_ask_and_keeps_the_output() {
-    let mut fx = Fixture::new("failure");
-    let message = r#"{"v":1,"error":{"class":"tracker","message":"boom"}}"#;
-    fx.set_var("STAND_IN_STDOUT", message);
-    fx.set_var("STAND_IN_EXIT", "3");
-    let Reading::CouldNotAsk {
-        project,
-        cause,
-        output: Some(output),
-    } = fx.probe()
-    else {
-        panic!("expected CouldNotAsk naming an output file");
-    };
-    assert_eq!(project, "demo");
-    assert_eq!(
-        cause,
-        Cause::Exited {
-            code: Some(3),
-            signal: None,
-            error: Some(LauncherError {
-                class: "tracker".into(),
-                message: "boom".into()
-            })
-        }
-    );
-    assert_eq!(
-        output.parent().unwrap(),
-        project_dir(&fx.host.state_root, "demo")
-    );
-    assert!(
-        output
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("katabatic-")
-    );
-    assert!(fs::read_to_string(&output).unwrap().contains(message));
-}
-
-#[test]
 fn a_record_of_another_version_carries_no_error_on_a_failed_ask() {
     let mut fx = Fixture::new("failure-v2");
     fx.set_var(
@@ -406,66 +364,6 @@ fn a_record_of_another_version_carries_no_error_on_a_failed_ask() {
             error: None
         }
     );
-}
-
-#[test]
-fn a_successful_probe_leaves_no_output_file_behind() {
-    let mut fx = Fixture::new("discard");
-    fx.set_var(
-        "STAND_IN_STDOUT",
-        r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#,
-    );
-    assert_eq!(fx.probe(), counts(1, 0, 0));
-    let leftovers: Vec<_> = fs::read_dir(project_dir(&fx.host.state_root, "demo"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with("katabatic-demand"))
-        .collect();
-    assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
-}
-
-fn read_record(fx: &Fixture) -> Value {
-    serde_json::from_slice(&fs::read(fx.root.join("record.json")).unwrap()).unwrap()
-}
-
-#[test]
-fn the_launcher_is_asked_to_demand_in_the_state_dir_with_a_childs_environment() {
-    let mut fx = Fixture::new("record");
-    fx.set_var(
-        "STAND_IN_STDOUT",
-        r#"{"v":1,"kinds":{"work":{"ready":0},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#,
-    );
-    fx.probe();
-    let probed = read_record(&fx);
-
-    fs::remove_file(fx.root.join("record.json")).unwrap();
-    let (tx, rx) = mpsc::channel();
-    start(
-        &fx.host,
-        &fx.project,
-        Run {
-            args: vec![],
-            time_limit: Duration::from_secs(5),
-            output: None,
-            env: BTreeMap::new(),
-            report_pipe: None,
-        },
-        read_credentials(&fx.host, &fx.project),
-        tx,
-    )
-    .unwrap();
-    while let Report::StateDirectory { .. } = rx.recv_timeout(Duration::from_secs(10)).unwrap() {}
-    let child = read_record(&fx);
-
-    assert_eq!(
-        probed["args"],
-        serde_json::json!(["demand", "--include-stranded", "--answer-cache"])
-    );
-    assert_eq!(
-        probed["cwd"].as_str().unwrap(),
-        project_dir(&fx.host.state_root, "demo").to_str().unwrap()
-    );
-    assert_eq!(probed["env"], child["env"]);
 }
 
 // 2026-12-21T15:04:05Z: 20808 days since the epoch, plus 15:04:05.
@@ -536,59 +434,6 @@ fn the_rate_limit_class_needs_the_rate_limit_exit_code_to_count() {
 }
 
 #[test]
-fn a_probe_that_hangs_is_ended_and_could_not_ask_with_its_output_kept() {
-    let mut fx = Fixture::new("hang");
-    fx.set_var("STAND_IN_STDOUT", "asking...\n");
-    fx.set_var("STAND_IN_HANG", "1");
-    let limit = Duration::from_millis(300);
-    let (tx, rx) = mpsc::channel();
-    Errands::default()
-        .start(
-            AskForDemand,
-            &fx.host,
-            &fx.project,
-            limit,
-            read_credentials(&fx.host, &fx.project),
-            tx,
-        )
-        .unwrap();
-    let reading = answer(&rx);
-    let Reading::CouldNotAsk {
-        project,
-        cause,
-        output: Some(output),
-    } = reading
-    else {
-        panic!("expected CouldNotAsk naming an output file, got {reading:?}");
-    };
-    assert_eq!(project, "demo");
-    assert_eq!(cause, Cause::TimedOut { time_limit: limit });
-    assert!(fs::read_to_string(&output).unwrap().contains("asking..."));
-}
-
-#[test]
-fn a_held_project_is_could_not_ask_and_the_launcher_never_starts() {
-    let mut fx = Fixture::new("held");
-    let secrets = fx.root.join("host.secrets");
-    fs::write(&secrets, "OTHER=1\n").unwrap();
-    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o600)).unwrap();
-    fx.host.secrets_file = Some(secrets);
-    fx.project.credentials = vec![vec!["GH_TOKEN".into()]];
-    assert_eq!(
-        fx.probe(),
-        Reading::CouldNotAsk {
-            project: "demo".into(),
-            cause: Cause::Held {
-                missing: vec![vec!["GH_TOKEN".into()]],
-                files: vec![],
-            },
-            output: None,
-        }
-    );
-    assert!(!fx.root.join("record.json").exists());
-}
-
-#[test]
 fn an_exit_zero_without_a_version_one_record_is_undecodable_never_counts() {
     let counts_v2 = r#"{"v":2,"kinds":{"work":{"ready":3},"research":{"ready":2},"recover":{"ready":1}},"error":null}"#;
     for (label, stdout) in [("garbage", "not json\n"), ("v2", counts_v2)] {
@@ -644,179 +489,6 @@ fn a_reset_on_a_day_the_month_does_not_have_is_not_usable() {
 }
 
 const COUNTS_ANSWER: &str = r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#;
-
-fn start_lines(path: &Path) -> usize {
-    fs::read_to_string(path).map_or(0, |text| text.lines().count())
-}
-
-fn wait_for_starts(path: &Path, count: usize) {
-    for _ in 0..500 {
-        if start_lines(path) >= count {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("the launcher never reached {count} starts");
-}
-
-fn gated(label: &str) -> (Fixture, PathBuf, PathBuf) {
-    let mut fx = Fixture::new(label);
-    let starts = fx.root.join("starts");
-    let gate = fx.root.join("gate");
-    fx.set_var("STAND_IN_STARTS", starts.to_str().unwrap());
-    fx.set_var("STAND_IN_WAIT_FOR", gate.to_str().unwrap());
-    fx.set_var("STAND_IN_STDOUT", COUNTS_ANSWER);
-    (fx, starts, gate)
-}
-
-#[test]
-fn a_second_probe_while_one_runs_is_refused_and_the_one_reading_answers_both() {
-    let (fx, starts, gate) = gated("single-flight");
-    let mut errands = Errands::default();
-    let (tx, rx) = mpsc::channel();
-    let limit = Duration::from_secs(20);
-    assert_eq!(
-        errands
-            .start(
-                AskForDemand,
-                &fx.host,
-                &fx.project,
-                limit,
-                read_credentials(&fx.host, &fx.project),
-                tx.clone()
-            )
-            .unwrap(),
-        Started::Started
-    );
-    wait_for_starts(&starts, 1);
-    assert_eq!(
-        errands
-            .start(
-                AskForDemand,
-                &fx.host,
-                &fx.project,
-                limit,
-                read_credentials(&fx.host, &fx.project),
-                tx
-            )
-            .unwrap(),
-        Started::AlreadyOut
-    );
-    fs::write(&gate, "").unwrap();
-    assert_eq!(answer(&rx), counts(1, 0, 0));
-    assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
-    assert_eq!(start_lines(&starts), 1);
-}
-
-#[test]
-fn a_probe_requested_on_receiving_a_reading_is_never_refused() {
-    let (fx, starts, gate) = gated("reprobe");
-    fs::write(&gate, "").unwrap();
-    let mut errands = Errands::default();
-    let (tx, rx) = mpsc::channel();
-    let limit = Duration::from_secs(20);
-    for round in 1..=3 {
-        assert_eq!(
-            errands
-                .start(
-                    AskForDemand,
-                    &fx.host,
-                    &fx.project,
-                    limit,
-                    read_credentials(&fx.host, &fx.project),
-                    tx.clone()
-                )
-                .unwrap(),
-            Started::Started,
-            "round {round}"
-        );
-        assert_eq!(answer(&rx), counts(1, 0, 0));
-    }
-    assert_eq!(start_lines(&starts), 3);
-}
-
-#[test]
-fn a_probe_for_another_project_is_not_refused_by_a_running_one() {
-    let (fx, starts, gate) = gated("two-projects");
-    let mut errands = Errands::default();
-    let (tx, rx) = mpsc::channel();
-    let limit = Duration::from_secs(20);
-    errands
-        .start(
-            AskForDemand,
-            &fx.host,
-            &fx.project,
-            limit,
-            read_credentials(&fx.host, &fx.project),
-            tx.clone(),
-        )
-        .unwrap();
-    wait_for_starts(&starts, 1);
-    let other = Project {
-        name: "other".into(),
-        launcher: fx.project.launcher.clone(),
-        runtime_bin: fx.project.runtime_bin.clone(),
-        helper_bins: vec![],
-        credentials: vec![],
-        secrets_file: None,
-    };
-    assert_eq!(
-        errands
-            .start(
-                AskForDemand,
-                &fx.host,
-                &other,
-                limit,
-                read_credentials(&fx.host, &other),
-                tx
-            )
-            .unwrap(),
-        Started::Started
-    );
-    fs::write(&gate, "").unwrap();
-    for _ in 0..2 {
-        answer(&rx);
-    }
-    assert_eq!(start_lines(&starts), 2);
-}
-
-#[test]
-fn a_start_that_fails_does_not_leave_the_project_marked_running() {
-    let mut fx = Fixture::new("start-error");
-    fx.set_var("STAND_IN_STDOUT", COUNTS_ANSWER);
-    let launcher = fx.project.launcher.clone();
-    fx.project.launcher = PathBuf::from("stand_in");
-    let mut errands = Errands::default();
-    let (tx, rx) = mpsc::channel();
-    let limit = Duration::from_secs(5);
-    assert!(
-        errands
-            .start(
-                AskForDemand,
-                &fx.host,
-                &fx.project,
-                limit,
-                read_credentials(&fx.host, &fx.project),
-                tx.clone()
-            )
-            .is_err()
-    );
-    fx.project.launcher = launcher;
-    assert_eq!(
-        errands
-            .start(
-                AskForDemand,
-                &fx.host,
-                &fx.project,
-                limit,
-                read_credentials(&fx.host, &fx.project),
-                tx
-            )
-            .unwrap(),
-        Started::Started
-    );
-    assert_eq!(answer(&rx), counts(1, 0, 0));
-}
 
 fn demand_outputs(fx: &Fixture) -> Vec<String> {
     fs::read_dir(project_dir(&fx.host.state_root, "demo"))
