@@ -7,7 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::awake::{self, Zone};
-use crate::demand::Held;
+use crate::demand::{BlockerState, Held};
 use crate::description::Span;
 use crate::events::{self, rfc3339};
 use crate::report::launcher_text;
@@ -620,6 +620,94 @@ pub enum Action {
     },
 }
 
+/// What a Project's latest reading said, for the changes it writes. Kept apart from
+/// `ProjectState` for the same reason as `Reports`: a stale reading still moves it.
+struct LatestReading {
+    demand: Demand,
+    blockers: Vec<events::BlockedIssue>,
+    held_on_route: u64,
+}
+
+fn owners_of(projects: &[ProjectConfig]) -> Vec<Owner> {
+    projects
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| Owner {
+            name: p.name.clone(),
+            tracker: p.tracker.clone(),
+            scope: p.scope.clone(),
+            route: p.route.clone(),
+        })
+        .collect()
+}
+
+/// An enabled Project as far as naming a blocker's owner needs it. A disabled Project reaches the
+/// core by name alone, so a disabled owner cannot be recognised.
+pub(crate) struct Owner {
+    pub(crate) name: String,
+    pub(crate) tracker: String,
+    pub(crate) scope: String,
+    pub(crate) route: String,
+}
+
+/// The held list as written to the event and the status. Sorted by issue then blocker as text (so
+/// `10` comes before `7`), so a probe that lists the same set in another order is not a change.
+pub(crate) fn blocked_issues(
+    owners: &[Owner],
+    project: &str,
+    held: Vec<Held>,
+) -> Vec<events::BlockedIssue> {
+    let mut blocked: Vec<events::BlockedIssue> = held
+        .into_iter()
+        .map(|h| events::BlockedIssue {
+            project: owning_project(owners, project, &h.blocker),
+            issue: launcher_text(&h.issue),
+            blocker: launcher_text(&h.blocker),
+            state: match h.state {
+                BlockerState::Open => "open",
+                BlockerState::Unreadable => "unreadable",
+            }
+            .into(),
+            error: h.error.as_deref().map(launcher_text),
+        })
+        .collect();
+    blocked.sort_by(|a, b| (&a.issue, &a.blocker).cmp(&(&b.issue, &b.blocker)));
+    blocked
+}
+
+/// The Project a blocker reference points at. A reference carries no labels, so only a Project
+/// whose route is its whole scope is certain to hold the issue; one with a narrower route is
+/// never named. The holder is never named as the owner of its own External blocker. A reference
+/// is `owner/repo#N`, `#N`, a bare number, or a Jira key `KEY-N`; any other form names nobody.
+/// Scopes compare without letter case, as GitHub and Jira compare them.
+pub(crate) fn owning_project(owners: &[Owner], holder: &str, blocker: &str) -> Option<String> {
+    if blocker.contains("://") {
+        return None;
+    }
+    let held_by = owners.iter().find(|o| o.name == holder)?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let scope = match blocker.rsplit_once('#') {
+        Some((repo, n)) if digits(n) && repo.is_empty() => held_by.scope.as_str(),
+        Some((repo, n)) if digits(n) && repo.contains('/') => repo,
+        Some(_) => return None,
+        None if digits(blocker) => held_by.scope.as_str(),
+        None => match blocker.rsplit_once('-') {
+            Some((key, n)) if digits(n) && !key.is_empty() => key,
+            _ => return None,
+        },
+    };
+    let mut candidates = owners.iter().filter(|o| {
+        o.tracker == held_by.tracker
+            && o.scope.eq_ignore_ascii_case(scope)
+            && o.route.is_empty()
+            && o.name != holder
+    });
+    match (candidates.next(), candidates.next()) {
+        (Some(only), None) => Some(only.name.clone()),
+        _ => None,
+    }
+}
+
 /// What the core has published about a Project's probes and sweeps. Kept apart from
 /// `ProjectState` so a reload that disables the Project, or a result for a Project the
 /// core does not schedule, neither forgets nor repeats a report.
@@ -1019,6 +1107,11 @@ pub struct Core {
     /// Per Project, what was published about its probes and sweeps. Not pruned when a Project
     /// is disabled, so the reports survive a reload and cover Projects the core does not schedule.
     reports: BTreeMap<String, Reports>,
+    /// Each Project's latest reading, whatever its age; kept for a Project the core does not
+    /// schedule too, as the Program wrote these changes for any name it read.
+    latest: BTreeMap<String, LatestReading>,
+    /// The enabled Projects a blocker reference is matched against.
+    owners: Vec<Owner>,
     /// Projects whose state directory was just created and have had no clean reading since.
     fresh: BTreeSet<String>,
     next_child: u64,
@@ -1104,6 +1197,8 @@ impl Core {
             matched: BTreeSet::new(),
             stamps: BTreeMap::new(),
             reports: BTreeMap::new(),
+            latest: BTreeMap::new(),
+            owners: owners_of(&config.projects),
             fresh: BTreeSet::new(),
             next_child: 0,
             starting: None,
@@ -1598,6 +1693,7 @@ impl Core {
                 self.zone = config.time_zone;
                 self.box_builds = config.box_builds;
                 self.box_order = config.projects.iter().map(|p| p.name.clone()).collect();
+                self.owners = owners_of(&config.projects);
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 self.runtime_due
@@ -1676,8 +1772,38 @@ impl Core {
                 seen,
                 demand,
                 in_progress,
-                ..
+                held,
+                held_on_route,
             } => {
+                // Before the stale and unknown-Project checks: a reading the core drops still
+                // changes what was seen, so these are written for it all the same.
+                let blockers = blocked_issues(&self.owners, &project, held);
+                let last = self.latest.get(&project);
+                let mut written = Vec::new();
+                if last.is_none_or(|last| last.demand != demand) {
+                    written.push(Action::Publish(Box::new(events::Event::DemandChanged {
+                        project: project.clone(),
+                        research: u64::try_from(demand.research).unwrap_or(u64::MAX),
+                        work: u64::try_from(demand.work).unwrap_or(u64::MAX),
+                        recover: u64::try_from(demand.recover).unwrap_or(u64::MAX),
+                    })));
+                }
+                if last.map_or(&[][..], |last| last.blockers.as_slice()) != blockers {
+                    written.push(Action::Publish(Box::new(
+                        events::Event::ExternalBlockersChanged {
+                            project: project.clone(),
+                            issues: blockers.clone(),
+                        },
+                    )));
+                }
+                self.latest.insert(
+                    project.clone(),
+                    LatestReading {
+                        demand: demand.clone(),
+                        blockers,
+                        held_on_route,
+                    },
+                );
                 let sibling_traced: BTreeMap<String, BTreeSet<String>> = self
                     .sibling_names(&project)
                     .into_iter()
@@ -1700,10 +1826,10 @@ impl Core {
                     && !self.is_held(&project)
                     && !self.backing_off.contains_key(&project);
                 let Some(state) = self.projects.get_mut(&project) else {
-                    return Vec::new();
+                    return written;
                 };
                 if seen < state.read_at {
-                    return Vec::new();
+                    return written;
                 }
                 let ceiling = state.ceiling(self.idle_ceiling, self.base_interval);
                 if state.failing {
@@ -1775,7 +1901,7 @@ impl Core {
                         groups.stranded.iter().map(|issue| (issue.clone(), *kind))
                     })
                     .collect();
-                let mut actions = Vec::new();
+                let mut actions = written;
                 let began = if self.fresh.contains(&project) {
                     ForeignClaimHistory::AlreadyInProgress
                 } else {
@@ -2506,9 +2632,12 @@ impl Core {
             last_runtime_check: self.last_runtime_check.get(project).copied(),
             runtime_hold: self.runtime_held.get(project).cloned(),
             credentials_hold: self.credentials_held.get(project).cloned(),
-            demand: None,
-            external_blockers: Vec::new(),
-            held_on_route: 0,
+            demand: self.latest.get(project).map(|s| s.demand.clone()),
+            external_blockers: self
+                .latest
+                .get(project)
+                .map_or_else(Vec::new, |s| s.blockers.clone()),
+            held_on_route: self.latest.get(project).map_or(0, |s| s.held_on_route),
         })
     }
 
