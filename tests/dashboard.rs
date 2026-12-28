@@ -798,8 +798,6 @@ fn visible_text(html: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-type SlotSpec<'a> = (&'a str, Option<&'a str>, Option<u64>);
-
 /// Zero to twelve as words, anything larger as digits.
 fn number_in_words(n: u64) -> String {
     const WORDS: [&str; 13] = [
@@ -810,38 +808,6 @@ fn number_in_words(n: u64) -> String {
         .ok()
         .and_then(|index| WORDS.get(index))
         .map_or_else(|| n.to_string(), |word| (*word).to_string())
-}
-
-/// A status document with `slots` as `(state, project, child)` triples.
-fn status_document(
-    size: u64,
-    slots: &[SlotSpec],
-    children: serde_json::Value,
-    leftovers: serde_json::Value,
-) -> serde_json::Value {
-    let slots: Vec<_> = slots
-        .iter()
-        .enumerate()
-        .map(|(slot, (state, project, child))| {
-            serde_json::json!({"slot": slot, "state": state, "project": project, "child": child})
-        })
-        .collect();
-    serde_json::json!({
-        "schema": 1,
-        "at": "2026-01-02T03:04:05Z",
-        "katabatic": {"spindriftVersion": "1.4.2", "build": "/nix/store/x-katabatic"},
-        "pool": {"size": size, "slots": slots},
-        "children": children,
-        "leftovers": leftovers,
-        "projects": [],
-    })
-}
-
-/// The root page for a status document served from a scratch State root.
-fn root_page_of(document: &serde_json::Value) -> String {
-    let file = scratch("ledger").join("status.json");
-    fs::write(&file, serde_json::to_string(document).unwrap()).unwrap();
-    root_page_for(&file)
 }
 
 /// 2026-01-02T03:04:05Z, for tests that do not care when the status was written.
@@ -1053,17 +1019,6 @@ fn status_age(page: &str) -> String {
     visible_text(&page[start..start + page[start..].find("</p>").unwrap()])
 }
 
-fn root_page_written(at: &str) -> String {
-    let mut document = status_document(
-        1,
-        &[("free", None, None)],
-        serde_json::json!([]),
-        serde_json::json!([]),
-    );
-    document["at"] = at.into();
-    root_page_of(&document)
-}
-
 #[test]
 fn the_header_says_how_long_ago_the_status_was_written() {
     let page = root_page_of_status_at(seconds_ago(2 * 3_600 + 60), &status_with(1, idle_slots(1)));
@@ -1145,13 +1100,6 @@ fn the_header_age_carries_the_instant_it_is_measured_from() {
 }
 
 #[test]
-fn an_unreadable_status_time_carries_no_instant() {
-    let page = root_page_written("not a time");
-    assert!(page.contains("<p data-part=\"status-age\">"), "{page}");
-    assert!(!page.contains("data-ago=\""), "{page}");
-}
-
-#[test]
 fn a_status_written_in_the_future_reads_as_fresh() {
     let page = root_page_of_status_at(
         SystemTime::now() + Duration::from_secs(3_600),
@@ -1170,16 +1118,6 @@ fn the_age_is_counted_in_minutes_days_and_singulars() {
         let page = root_page_of_status_at(seconds_ago(ago), &status_with(1, idle_slots(1)));
         assert_eq!(status_age(&page), format!("Status written {said}"));
     }
-}
-
-#[test]
-fn an_unreadable_status_time_is_said_so_and_escaped() {
-    let page = root_page_written("<b>yesterday</b>");
-    assert_eq!(
-        status_age(&page),
-        "Status written at an unreadable time: <b>yesterday</b>"
-    );
-    assert!(!page.contains("<b>yesterday"), "{page}");
 }
 
 #[test]
@@ -1852,27 +1790,6 @@ fn a_missing_status_file_is_said_so_with_a_200_and_no_ledger() {
 }
 
 #[test]
-fn an_unreadable_status_file_is_said_so_with_a_200_and_no_ledger() {
-    let root = scratch("unreadable-status");
-    fs::create_dir(root.join("status.json")).unwrap();
-    assert_explained_instead_of_the_ledger(&root, "The status file cannot be read:");
-}
-
-#[test]
-fn a_status_file_with_another_marker_is_explained_instead_of_the_ledger() {
-    let root = scratch("another-marker");
-    fs::copy(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/dashboard/unknown-marker/status.json"
-        ),
-        root.join("status.json"),
-    )
-    .unwrap();
-    assert_explained_instead_of_the_ledger(&root, "The status file is shown raw, not interpreted.");
-}
-
-#[test]
 fn every_committed_status_command_fixture_decodes_and_renders() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/status-command");
     let mut seen = 0;
@@ -1888,56 +1805,6 @@ fn every_committed_status_command_fixture_decodes_and_renders() {
         seen += 1;
     }
     assert!(seen > 0);
-}
-
-#[test]
-fn a_status_file_with_unknown_fields_renders_normally() {
-    let fixture = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/dashboard/unknown-field/status.json"
-    );
-    assert!(
-        fs::read_to_string(fixture)
-            .unwrap()
-            .contains("futureSlotField")
-    );
-    assert_renders_headline_and_slots(std::path::Path::new(fixture));
-}
-
-#[test]
-fn a_status_file_with_another_marker_is_shown_raw() {
-    let fixture = std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/dashboard/unknown-marker/status.json"
-    ));
-    let page = root_page_for(fixture);
-    assert!(page.contains(NOT_BUILT_FOR), "{page}");
-    assert!(page.contains("<pre>"), "{page}");
-    assert!(
-        page.contains("&lt;b&gt;raw &amp; unescaped&lt;/b&gt;"),
-        "{page}"
-    );
-    assert!(!page.contains("<b>raw"), "{page}");
-    assert!(!page.contains("<table>"), "{page}");
-    for label in ["Headline", "Slots", "Projects"] {
-        assert!(!has_section(&page, label), "{label} in {page}");
-    }
-    assert!(has_section(&page, "Last 24 hours"), "{page}");
-}
-
-#[test]
-fn malformed_json_is_shown_raw_and_escaped() {
-    let root = scratch("malformed-status");
-    fs::write(root.join("status.json"), "{\"schema\": 1, <script>").unwrap();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/");
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(response.contains("not valid JSON"), "{response}");
-    assert!(
-        response.contains("<pre>{&quot;schema&quot;: 1, &lt;script&gt;</pre>"),
-        "{response}"
-    );
-    assert!(!response.contains("<script>"), "{response}");
 }
 
 const CARD: &str = "<article class=\"project\"";
@@ -2076,21 +1943,6 @@ fn facts_of(page: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn page_of_projects(name: &str, projects: serde_json::Value) -> String {
-    let document = serde_json::json!({
-        "schema": 1,
-        "at": "2026-01-02T03:04:05Z",
-        "katabatic": {"spindriftVersion": "1.4.2"},
-        "pool": {"size": 1, "slots": []},
-        "children": [],
-        "leftovers": [],
-        "projects": projects,
-    });
-    let status = scratch(name).join("input.json");
-    fs::write(&status, document.to_string()).unwrap();
-    page_for(&status, "/projects")
-}
-
 /// The `/projects` page for a Status of these Projects and one idle Slot.
 fn cards_page_of(projects: Vec<ProjectStatus>) -> String {
     page_of_status(&status_of_projects(projects), "/projects")
@@ -2210,49 +2062,6 @@ fn page_of_next_trial(next_trial: &str) -> String {
 }
 
 #[test]
-fn a_foreign_claims_stamp_is_a_card_time_and_one_that_is_not_a_timestamp_is_escaped() {
-    let page_stamped = |name: &str, query: &str, stamped: &str| {
-        let document = serde_json::json!({
-            "schema": 1,
-            "at": "2026-01-02T03:04:05Z",
-            "katabatic": {"spindriftVersion": "1.4.2"},
-            "pool": {"size": 1, "slots": []},
-            "children": [],
-            "leftovers": [],
-            "projects": [{
-                "name": "claimed",
-                "enabled": true,
-                "held": [{
-                    "cause": "foreign-claim",
-                    "issues": [{"kind": "work", "issue": "7"}],
-                    "stampedAt": stamped
-                }]
-            }],
-        });
-        let status = scratch(name).join("input.json");
-        fs::write(&status, document.to_string()).unwrap();
-        page_for(&status, &format!("/projects{query}"))
-    };
-    let page = page_stamped("stamp-time", "?tz=60", "2026-01-02T03:00:00Z");
-    let time = timed(
-        "2026-01-02T03:00:00Z",
-        "2026-01-02 04:00:00",
-        "Fri 2 Jan 04:00",
-    );
-    assert_eq!(
-        facts_of(&page, "claimed"),
-        [format!(
-            "Held for a Foreign claim on work 7, stamped {time}."
-        )]
-    );
-    let page = page_stamped("stamp-raw", "", "<soon>");
-    assert_eq!(
-        facts_of(&page, "claimed"),
-        ["Held for a Foreign claim on work 7, stamped &lt;soon&gt;."]
-    );
-}
-
-#[test]
 fn a_card_time_that_is_not_a_timestamp_stays_escaped_text() {
     let page = page_of_timed_project("", "<soon>");
     assert!(!page.contains("<time"), "{page}");
@@ -2358,72 +2167,6 @@ fn cap_and_weight_show_with_a_cap_without_one_and_not_when_disabled() {
     assert!(!off.contains("running") && !off.contains("Weight"), "{off}");
     assert!(!off.contains("<li>"), "{off}");
 }
-#[test]
-fn a_known_held_cause_reads_as_a_sentence_and_an_unknown_one_shows_by_name() {
-    let page = page_of_projects(
-        "held-sentences",
-        serde_json::json!([
-            {
-                "name": "held",
-                "held": [
-                    {"cause": "box"},
-                    {"cause": "runtime", "reason": "needs <b>nix</b>"},
-                    {"cause": "runtime", "reason": "ends with a stop."},
-                    {"cause": "runtime"},
-                    {"cause": "model-account"},
-                    {"cause": "sleeping-on-it"},
-                    {"cause": "<i>odd</i>"},
-                    {}
-                ]
-            }
-        ]),
-    );
-    assert_eq!(
-        facts_of(&page, "held"),
-        [
-            "Held until its Box is built.",
-            "Held for its Runtime: needs &lt;b&gt;nix&lt;/b&gt;.",
-            "Held for its Runtime: ends with a stop.",
-            "Held for its Runtime.",
-            "Held while its Model account waits out a limit.",
-            "sleeping-on-it",
-            "&lt;i&gt;odd&lt;/i&gt;",
-            "unknown cause",
-        ]
-    );
-}
-
-#[test]
-fn unknown_fields_and_held_causes_do_not_stop_the_project_cards() {
-    let fixture = std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/dashboard/unknown-field/status.json"
-    ));
-    let text = fs::read_to_string(fixture).unwrap();
-    assert!(text.contains("futureProjectField"));
-    assert!(text.contains("sleeping-on-it"));
-    assert_renders_a_card_per_project(fixture);
-    let page = page_for(fixture, "/projects");
-    assert!(page.contains("sleeping-on-it"), "{page}");
-}
-
-#[test]
-fn a_status_file_with_another_marker_is_shown_raw_on_projects_too() {
-    let fixture = std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/dashboard/unknown-marker/status.json"
-    ));
-    let page = page_for(fixture, "/projects");
-    assert!(page.contains(NOT_BUILT_FOR), "{page}");
-    assert!(
-        page.contains("&lt;b&gt;raw &amp; unescaped&lt;/b&gt;"),
-        "{page}"
-    );
-    assert!(!page.contains("<b>raw"), "{page}");
-    assert!(!page.contains("<table>"), "{page}");
-    assert!(!page.contains(CARD), "{page}");
-}
-
 /// `/projects` says `sentence` in place of the cards.
 fn assert_projects_explained_instead_of_cards(root: &PathBuf, sentence: &str) {
     let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
@@ -2440,13 +2183,6 @@ fn a_missing_status_file_is_said_so_on_projects_in_place_of_the_cards() {
         &scratch("projects-absent"),
         "No status file in this State root; Katabatic may not have run yet.",
     );
-}
-
-#[test]
-fn an_unreadable_status_file_is_said_so_on_projects_in_place_of_the_cards() {
-    let root = scratch("projects-unreadable");
-    fs::create_dir(root.join("status.json")).unwrap();
-    assert_projects_explained_instead_of_cards(&root, "The status file cannot be read:");
 }
 
 #[test]
@@ -7409,30 +7145,6 @@ fn the_projects_page_shows_the_status_files_cards_whatever_the_events_database_i
 }
 
 #[test]
-fn the_history_still_shows_when_the_status_file_cannot_be_shown() {
-    let unknown_marker = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/dashboard/unknown-marker/status.json"
-    );
-    for state in ["absent", "unreadable", "raw"] {
-        let root = root_with_events(&[
-            history_started(ago(20), "demo", 1, "work"),
-            history_ended(ago(10), "demo", 1, 7, "complete"),
-        ]);
-        match state {
-            "unreadable" => fs::create_dir(root.join("status.json")).unwrap(),
-            "raw" => drop(fs::copy(unknown_marker, root.join("status.json")).unwrap()),
-            _ => {}
-        }
-        let page = root_page_of_root(&root);
-        let rows = pill_texts(&page, "History");
-        assert_eq!(rows.len(), 1, "{state}: {page}");
-        assert!(rows[0].contains("demo #7 work"), "{state}: {rows:?}");
-        assert!(!has_section(&page, "Headline"), "{state}: {page}");
-    }
-}
-
-#[test]
 fn the_history_follows_the_ledger_when_the_status_file_decodes() {
     let root = root_with_events(&[
         history_started(ago(20), "demo", 1, "work"),
@@ -9039,37 +8751,6 @@ fn only_the_open_history_row_is_marked_open() {
     assert!(marked < history.find("<ul aria-label=\"Logs\">").unwrap());
     let page = seeded_page_of_status(&idle_status(), &events, "/");
     assert!(!page.contains("class=\"open\""), "{page}");
-}
-
-#[test]
-fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
-    let events = two_finished_work_children();
-    let root = scratch("open-unreadable-status");
-    fs::create_dir(root.join("status.json")).unwrap();
-    seed_events(&root, &events);
-    let page = root_page_of_root_at(&root, "/?open=01945f2c-0000-7000-8000-000000000002");
-    let history = history_with_nested(&page);
-    // The explanation renders above History, not inside it.
-    let explanation = page
-        .find("The status file cannot be read:")
-        .unwrap_or_else(|| panic!("{page}"));
-    assert!(
-        explanation < page.find(&section_open("History")).unwrap(),
-        "{page}"
-    );
-    assert!(
-        !history.contains("The status file cannot be read:"),
-        "{history}"
-    );
-    let logs = history
-        .find("<ul aria-label=\"Logs\">")
-        .unwrap_or_else(|| panic!("{page}"));
-    assert!(logs > history.find(">#8 work<").unwrap(), "{history}");
-    assert!(logs < history.find(">#7 work<").unwrap(), "{history}");
-    assert!(
-        history.contains("<span class=\"missing\">missing</span>"),
-        "{history}"
-    );
 }
 
 #[test]
@@ -13167,4 +12848,354 @@ fn a_through_that_finished_after_every_child_of_a_before_page_is_dropped_for_a_p
         older_href(&page).unwrap(),
         format!("/?size=20&before={}", child_id_of(480))
     );
+}
+
+/// These tests hand-write a status file, each pinning a shape the real writer never writes that
+/// the status reader tolerates; a test may set that shape beside a written one it contrasts with.
+mod hand_written_status {
+    use super::*;
+
+    type SlotSpec<'a> = (&'a str, Option<&'a str>, Option<u64>);
+
+    /// A status document with `slots` as `(state, project, child)` triples.
+    fn status_document(
+        size: u64,
+        slots: &[SlotSpec],
+        children: serde_json::Value,
+        leftovers: serde_json::Value,
+    ) -> serde_json::Value {
+        let slots: Vec<_> = slots
+            .iter()
+            .enumerate()
+            .map(|(slot, (state, project, child))| {
+                serde_json::json!({"slot": slot, "state": state, "project": project, "child": child})
+            })
+            .collect();
+        serde_json::json!({
+            "schema": 1,
+            "at": "2026-01-02T03:04:05Z",
+            "katabatic": {"spindriftVersion": "1.4.2", "build": "/nix/store/x-katabatic"},
+            "pool": {"size": size, "slots": slots},
+            "children": children,
+            "leftovers": leftovers,
+            "projects": [],
+        })
+    }
+
+    /// The root page for a status document served from a scratch State root.
+    fn root_page_of(document: &serde_json::Value) -> String {
+        let file = scratch("ledger").join("status.json");
+        fs::write(&file, serde_json::to_string(document).unwrap()).unwrap();
+        root_page_for(&file)
+    }
+
+    fn root_page_written(at: &str) -> String {
+        let mut document = status_document(
+            1,
+            &[("free", None, None)],
+            serde_json::json!([]),
+            serde_json::json!([]),
+        );
+        document["at"] = at.into();
+        root_page_of(&document)
+    }
+
+    fn page_of_projects(name: &str, projects: serde_json::Value) -> String {
+        let document = serde_json::json!({
+            "schema": 1,
+            "at": "2026-01-02T03:04:05Z",
+            "katabatic": {"spindriftVersion": "1.4.2"},
+            "pool": {"size": 1, "slots": []},
+            "children": [],
+            "leftovers": [],
+            "projects": projects,
+        });
+        let status = scratch(name).join("input.json");
+        fs::write(&status, document.to_string()).unwrap();
+        page_for(&status, "/projects")
+    }
+
+    #[test]
+    fn an_unreadable_status_time_carries_no_instant() {
+        let page = root_page_written("not a time");
+        assert!(page.contains("<p data-part=\"status-age\">"), "{page}");
+        assert!(!page.contains("data-ago=\""), "{page}");
+    }
+
+    #[test]
+    fn an_unreadable_status_time_is_said_so_and_escaped() {
+        let page = root_page_written("<b>yesterday</b>");
+        assert_eq!(
+            status_age(&page),
+            "Status written at an unreadable time: <b>yesterday</b>"
+        );
+        assert!(!page.contains("<b>yesterday"), "{page}");
+    }
+
+    #[test]
+    fn an_unreadable_status_file_is_said_so_with_a_200_and_no_ledger() {
+        let root = scratch("unreadable-status");
+        fs::create_dir(root.join("status.json")).unwrap();
+        assert_explained_instead_of_the_ledger(&root, "The status file cannot be read:");
+    }
+
+    #[test]
+    fn an_unreadable_status_file_is_said_so_on_projects_in_place_of_the_cards() {
+        let root = scratch("projects-unreadable");
+        fs::create_dir(root.join("status.json")).unwrap();
+        assert_projects_explained_instead_of_cards(&root, "The status file cannot be read:");
+    }
+
+    #[test]
+    fn a_finished_child_opens_in_history_when_the_status_file_cannot_be_read() {
+        let events = two_finished_work_children();
+        let root = scratch("open-unreadable-status");
+        fs::create_dir(root.join("status.json")).unwrap();
+        seed_events(&root, &events);
+        let page = root_page_of_root_at(&root, "/?open=01945f2c-0000-7000-8000-000000000002");
+        let history = history_with_nested(&page);
+        // The explanation renders above History, not inside it.
+        let explanation = page
+            .find("The status file cannot be read:")
+            .unwrap_or_else(|| panic!("{page}"));
+        assert!(
+            explanation < page.find(&section_open("History")).unwrap(),
+            "{page}"
+        );
+        assert!(
+            !history.contains("The status file cannot be read:"),
+            "{history}"
+        );
+        let logs = history
+            .find("<ul aria-label=\"Logs\">")
+            .unwrap_or_else(|| panic!("{page}"));
+        assert!(logs > history.find(">#8 work<").unwrap(), "{history}");
+        assert!(logs < history.find(">#7 work<").unwrap(), "{history}");
+        assert!(
+            history.contains("<span class=\"missing\">missing</span>"),
+            "{history}"
+        );
+    }
+
+    #[test]
+    fn malformed_json_is_shown_raw_and_escaped() {
+        let root = scratch("malformed-status");
+        fs::write(root.join("status.json"), "{\"schema\": 1, <script>").unwrap();
+        let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+        let response = dashboard.get("/");
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("not valid JSON"), "{response}");
+        assert!(
+            response.contains("<pre>{&quot;schema&quot;: 1, &lt;script&gt;</pre>"),
+            "{response}"
+        );
+        assert!(!response.contains("<script>"), "{response}");
+    }
+
+    #[test]
+    fn a_status_file_with_another_marker_is_explained_instead_of_the_ledger() {
+        let root = scratch("another-marker");
+        fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/dashboard/unknown-marker/status.json"
+            ),
+            root.join("status.json"),
+        )
+        .unwrap();
+        assert_explained_instead_of_the_ledger(
+            &root,
+            "The status file is shown raw, not interpreted.",
+        );
+    }
+
+    #[test]
+    fn a_status_file_with_unknown_fields_renders_normally() {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/dashboard/unknown-field/status.json"
+        );
+        assert!(
+            fs::read_to_string(fixture)
+                .unwrap()
+                .contains("futureSlotField")
+        );
+        assert_renders_headline_and_slots(std::path::Path::new(fixture));
+    }
+
+    #[test]
+    fn a_status_file_with_another_marker_is_shown_raw() {
+        let fixture = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/dashboard/unknown-marker/status.json"
+        ));
+        let page = root_page_for(fixture);
+        assert!(page.contains(NOT_BUILT_FOR), "{page}");
+        assert!(page.contains("<pre>"), "{page}");
+        assert!(
+            page.contains("&lt;b&gt;raw &amp; unescaped&lt;/b&gt;"),
+            "{page}"
+        );
+        assert!(!page.contains("<b>raw"), "{page}");
+        assert!(!page.contains("<table>"), "{page}");
+        for label in ["Headline", "Slots", "Projects"] {
+            assert!(!has_section(&page, label), "{label} in {page}");
+        }
+        assert!(has_section(&page, "Last 24 hours"), "{page}");
+    }
+
+    #[test]
+    fn unknown_fields_and_held_causes_do_not_stop_the_project_cards() {
+        let fixture = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/dashboard/unknown-field/status.json"
+        ));
+        let text = fs::read_to_string(fixture).unwrap();
+        assert!(text.contains("futureProjectField"));
+        assert!(text.contains("sleeping-on-it"));
+        assert_renders_a_card_per_project(fixture);
+        let page = page_for(fixture, "/projects");
+        assert!(page.contains("sleeping-on-it"), "{page}");
+    }
+
+    #[test]
+    fn a_status_file_with_another_marker_is_shown_raw_on_projects_too() {
+        let fixture = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/dashboard/unknown-marker/status.json"
+        ));
+        let page = page_for(fixture, "/projects");
+        assert!(page.contains(NOT_BUILT_FOR), "{page}");
+        assert!(
+            page.contains("&lt;b&gt;raw &amp; unescaped&lt;/b&gt;"),
+            "{page}"
+        );
+        assert!(!page.contains("<b>raw"), "{page}");
+        assert!(!page.contains("<table>"), "{page}");
+        assert!(!page.contains(CARD), "{page}");
+    }
+
+    #[test]
+    fn the_history_still_shows_when_the_status_file_cannot_be_shown() {
+        let unknown_marker = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/dashboard/unknown-marker/status.json"
+        );
+        for state in ["absent", "unreadable", "raw"] {
+            let root = root_with_events(&[
+                history_started(ago(20), "demo", 1, "work"),
+                history_ended(ago(10), "demo", 1, 7, "complete"),
+            ]);
+            match state {
+                "unreadable" => fs::create_dir(root.join("status.json")).unwrap(),
+                "raw" => drop(fs::copy(unknown_marker, root.join("status.json")).unwrap()),
+                _ => {}
+            }
+            let page = root_page_of_root(&root);
+            let rows = pill_texts(&page, "History");
+            assert_eq!(rows.len(), 1, "{state}: {page}");
+            assert!(rows[0].contains("demo #7 work"), "{state}: {rows:?}");
+            assert!(!has_section(&page, "Headline"), "{state}: {page}");
+        }
+    }
+
+    #[test]
+    fn a_known_held_cause_reads_as_a_sentence_and_an_unknown_one_shows_by_name() {
+        let page = page_of_projects(
+            "held-sentences",
+            serde_json::json!([
+                {
+                    "name": "held",
+                    "held": [
+                        {"cause": "box"},
+                        {"cause": "runtime", "reason": "needs <b>nix</b>"},
+                        {"cause": "runtime", "reason": "ends with a stop."},
+                        {"cause": "runtime"},
+                        {"cause": "model-account"},
+                        {"cause": "sleeping-on-it"},
+                        {"cause": "<i>odd</i>"},
+                        {}
+                    ]
+                }
+            ]),
+        );
+        assert_eq!(
+            facts_of(&page, "held"),
+            [
+                "Held until its Box is built.",
+                "Held for its Runtime: needs &lt;b&gt;nix&lt;/b&gt;.",
+                "Held for its Runtime: ends with a stop.",
+                "Held for its Runtime.",
+                "Held while its Model account waits out a limit.",
+                "sleeping-on-it",
+                "&lt;i&gt;odd&lt;/i&gt;",
+                "unknown cause",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_foreign_claims_stamp_is_a_card_time_and_one_that_is_not_a_timestamp_is_escaped() {
+        let page_stamped = |name: &str, query: &str, stamped: &str| {
+            let document = serde_json::json!({
+                "schema": 1,
+                "at": "2026-01-02T03:04:05Z",
+                "katabatic": {"spindriftVersion": "1.4.2"},
+                "pool": {"size": 1, "slots": []},
+                "children": [],
+                "leftovers": [],
+                "projects": [{
+                    "name": "claimed",
+                    "enabled": true,
+                    "held": [{
+                        "cause": "foreign-claim",
+                        "issues": [{"kind": "work", "issue": "7"}],
+                        "stampedAt": stamped
+                    }]
+                }],
+            });
+            let status = scratch(name).join("input.json");
+            fs::write(&status, document.to_string()).unwrap();
+            page_for(&status, &format!("/projects{query}"))
+        };
+        let page = page_stamped("stamp-time", "?tz=60", "2026-01-02T03:00:00Z");
+        let time = timed(
+            "2026-01-02T03:00:00Z",
+            "2026-01-02 04:00:00",
+            "Fri 2 Jan 04:00",
+        );
+        assert_eq!(
+            facts_of(&page, "claimed"),
+            [format!(
+                "Held for a Foreign claim on work 7, stamped {time}."
+            )]
+        );
+        let page = page_stamped("stamp-raw", "", "<soon>");
+        assert_eq!(
+            facts_of(&page, "claimed"),
+            ["Held for a Foreign claim on work 7, stamped &lt;soon&gt;."]
+        );
+    }
+
+    #[test]
+    fn a_project_from_a_writer_before_weight_and_cap_shows_only_its_running() {
+        let page = page_of_projects(
+            "before-weight",
+            serde_json::json!([{"name": "older", "enabled": true, "running": 2}]),
+        );
+        assert_eq!(facts_of(&page, "older"), ["running 2"]);
+    }
+
+    #[test]
+    fn a_null_enabled_reads_as_an_enabled_project() {
+        let mut document = status_document(
+            1,
+            &[("idle", None, None)],
+            serde_json::json!([]),
+            serde_json::json!([]),
+        );
+        document["projects"] = serde_json::json!([{"name": "unasked", "enabled": null}]);
+        let page = root_page_of(&document);
+        assert_eq!(pill_texts(&page, "Projects"), ["unasked idle"]);
+    }
 }
