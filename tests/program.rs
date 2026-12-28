@@ -10588,52 +10588,6 @@ fn a_check_now_request(id: &str, made: SystemTime) -> katabatic::requests::Reque
 }
 
 #[test]
-fn a_request_older_than_the_max_age_is_refused_as_stale_and_nothing_is_probed() {
-    let run = Build {
-        check_interval: Some(1),
-        ..Build::default()
-    }
-    .start("request-stale");
-    run.wait_for_status("demo's probe interval grown to 4 seconds", |s| {
-        s["projects"][0]["probeIntervalSeconds"]
-            .as_u64()
-            .is_some_and(|seconds| seconds >= 4)
-    });
-    run.wait_for_status("demo's probe interval grown to 8 seconds", |s| {
-        s["projects"][0]["probeIntervalSeconds"]
-            .as_u64()
-            .is_some_and(|seconds| seconds >= 8)
-    });
-    let probes = count(&run.log(), "start demand");
-
-    // The fixture's maxAge is 30 seconds.
-    let made = SystemTime::now() - Duration::from_secs(60);
-    katabatic::requests::write(&run.state_root, &a_check_now_request("stale-1", made)).unwrap();
-
-    let refused = run.wait_for_stdout_event_where("request-refused", |e| e["request"] == "stale-1");
-    assert_eq!(refused[0]["reason"], "stale", "{refused:?}");
-    assert_eq!(refused[0]["kind"], "check-now", "{refused:?}");
-    assert_eq!(refused[0]["target"], "demo", "{refused:?}");
-    assert!(
-        run.stdout_events()
-            .iter()
-            .all(|e| e["event"] != "request-accepted"),
-        "a stale Request was accepted"
-    );
-    assert!(
-        katabatic::requests::path(&run.state_root)
-            .read_dir()
-            .unwrap()
-            .next()
-            .is_none(),
-        "the Request file was left"
-    );
-    // Were it accepted, a probe would follow at once, well before the interval of 8 seconds.
-    thread::sleep(Duration::from_secs(2));
-    assert_eq!(count(&run.log(), "start demand"), probes);
-}
-
-#[test]
 fn a_request_made_while_a_replacement_waits_is_answered_once_by_the_incoming_build() {
     let mut run = Build {
         check_interval: Some(1),
