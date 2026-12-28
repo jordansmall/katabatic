@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -856,14 +856,13 @@ fn read_stamp(dir: &Path) -> StateDirectory {
 
 /// A pipe for a launcher's report records: the read end for the caller, the
 /// write end for `Run.report_pipe`. Both are close-on-exec.
+// macOS cannot create a pipe and mark it close-on-exec in one step, so a launcher
+// started on another thread in between can inherit the write end, and the Child's
+// pipe would not close while that launcher lives. std takes the same risk for every
+// pipe it makes there, so launcher starts are not serialised against it.
 pub fn report_pipe() -> io::Result<(File, OwnedFd)> {
-    let mut fds = [0; 2];
-    // SAFETY: fds has room for the two descriptors pipe2 writes.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: pipe2 succeeded, so both are open descriptors nothing else owns.
-    Ok(unsafe { (File::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+    let (read, write) = io::pipe()?;
+    Ok((File::from(OwnedFd::from(read)), OwnedFd::from(write)))
 }
 
 /// Runs between fork and exec: makes `fd` the launcher's `REPORT_FD`, open across exec.
