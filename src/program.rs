@@ -31,11 +31,11 @@ use crate::pauses;
 use crate::removal::Removal;
 use crate::report::{self, NoteClass, Outcome, RecoverOutcome, launcher_text};
 use crate::requests;
-use crate::runtime_check::{self, RuntimeChecked};
+use crate::runtime_check::{self, CheckRuntime, Checking, RuntimeChecked};
 use crate::schedule::{
     self, Action, BOX_CAUSE, BoxResult, ChildId, Config, Core, Demand, Event, FOREIGN_CLAIM_CAUSE,
     Handed, Kind, MODEL_ACCOUNT_CAUSE, ProjectConfig, RUNTIME_CAUSE, Record, RuntimeCheckResult,
-    StateDirectory, Timer,
+    Timer,
 };
 use crate::secrets::FileProblem;
 use crate::status;
@@ -66,7 +66,7 @@ enum Input {
     BoxBuildNotStarted(String),
     /// A Runtime check ended.
     RuntimeChecked(RuntimeChecked),
-    /// `runtime_check::check` failed outright, so no report will ever come for the check.
+    /// Starting the Runtime check failed outright, so no report will ever come for the check.
     RuntimeCheckNotStarted(String),
     /// The program was asked to stop: one SIGTERM or SIGINT.
     Stop,
@@ -297,8 +297,7 @@ struct Edge {
     box_build_time_limit: Duration,
     box_builds: Sender<Building>,
     runtime_check_time_limit: Duration,
-    runtime_checks: Sender<RuntimeChecked>,
-    directories: Sender<(String, StateDirectory)>,
+    runtime_checks: Sender<Checking>,
     /// A Child's messages name it by Project and Slot, the core's events by id.
     live: HashMap<(String, u32), Live>,
     /// The Projects the edge has reported Held for "credentials" and not yet ended, with what
@@ -328,11 +327,6 @@ struct Edge {
     pause_stuck: HashSet<String>,
     /// The stops `step` has heard; `stop_unheard` compares it with what the signal handler took.
     stops_heard: u64,
-    /// Box builds started and not yet reported. Each ends within its time limit, and the program
-    /// does not leave while one runs: its launcher would outlive the program.
-    /// Runtime checks started and not yet reported. Each ends within its time limit, and the
-    /// program does not leave while one runs: its launcher would outlive the program.
-    runtime_checks_running: usize,
     /// Leftover Children handed to the core and not yet gone, by the core's id for each: record
     /// ids restart in every Katabatic, so two can share one. A replacement skips the settle that
     /// finds them again, so the new build would run its Children beside them uncounted. Each comes
@@ -565,7 +559,6 @@ pub fn run(
     let (sweeps, sweep_rx) = mpsc::channel();
     let (box_builds, box_build_rx) = mpsc::channel();
     let (runtime_checks, runtime_check_rx) = mpsc::channel();
-    let (directories, directory_rx) = mpsc::channel();
     forward(message_rx, &inputs, Input::Child);
     forward(reading_rx, &inputs, Input::Reading);
     forward(sweep_rx, &inputs, Input::Swept);
@@ -575,9 +568,11 @@ pub fn run(
         }
         Building::Built(built) => Input::BoxBuilt(built),
     });
-    forward(runtime_check_rx, &inputs, Input::RuntimeChecked);
-    forward(directory_rx, &inputs, |(project, directory)| {
-        Input::Reading(Reading::StateDirectory { project, directory })
+    forward(runtime_check_rx, &inputs, |checking| match checking {
+        Checking::StateDirectory { project, directory } => {
+            Input::Reading(Reading::StateDirectory { project, directory })
+        }
+        Checking::Checked(checked) => Input::RuntimeChecked(checked),
     });
 
     let settings = &description.host_settings;
@@ -635,7 +630,6 @@ pub fn run(
         box_builds,
         runtime_check_time_limit: settings.runtime_check_time_limit,
         runtime_checks,
-        directories,
         live: HashMap::new(),
         held: HashMap::new(),
         probe_reads: HashSet::new(),
@@ -653,7 +647,6 @@ pub fn run(
         pauses: HashMap::new(),
         pause_stuck: HashSet::new(),
         stops_heard: 0,
-        runtime_checks_running: 0,
         leftovers: HashMap::new(),
         recorded: HashMap::new(),
         rooted: None,
@@ -845,11 +838,7 @@ pub fn run(
             edge.resume(&mut core);
             edge.write_status(&core);
         }
-        if edge.stopping
-            && edge.live.is_empty()
-            && edge.errands.out() == 0
-            && edge.runtime_checks_running == 0
-        {
+        if edge.stopping && edge.live.is_empty() && edge.errands.out() == 0 {
             break;
         }
         // No input arrives on its own while idle, so a failed root is retried on this timeout.
@@ -1398,7 +1387,6 @@ impl Edge {
             // A Child with no record has nothing for the new program to take it up from.
             && self.live.values().all(|live| live.record.is_some())
             && self.errands.out() == 0
-            && self.runtime_checks_running == 0
             && self.leftovers.is_empty();
         self.replacing.as_deref().filter(|_| ready)
     }
@@ -1503,15 +1491,12 @@ impl Edge {
         {
             self.errands.heard();
         }
-        // Not BoxBuildNotStarted: a refused start never counted as out.
-        if matches!(input, Input::Swept(_) | Input::BoxBuilt(_)) {
-            self.errands.heard();
-        }
+        // Not BoxBuildNotStarted or RuntimeCheckNotStarted: a refused start never counted as out.
         if matches!(
             input,
-            Input::RuntimeChecked(_) | Input::RuntimeCheckNotStarted(_)
+            Input::Swept(_) | Input::BoxBuilt(_) | Input::RuntimeChecked(_)
         ) {
-            self.runtime_checks_running = self.runtime_checks_running.saturating_sub(1);
+            self.errands.heard();
         }
         if discard {
             // Heard of only to count it out: the build that asked is going.
@@ -2983,28 +2968,29 @@ impl Edge {
         if self.replacing.is_some() {
             return;
         }
-        // Counted either way, so the decrement on the fed-back input balances.
-        self.runtime_checks_running += 1;
-        let started = self.projects.get(project).is_some_and(|launch_project| {
-            match runtime_check::check(
-                &self.host,
-                launch_project,
-                self.requires_delegation.contains(project),
-                self.runtime_check_time_limit,
-                self.runtime_checks.clone(),
-                self.directories.clone(),
-            ) {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("katabatic: cannot check the Runtime of {project}: {e}");
-                    false
-                }
-            }
-        });
-        if !started {
+        let Some(launch_project) = self.projects.get(project) else {
             let _ = self
                 .inputs
                 .send(Input::RuntimeCheckNotStarted(project.to_string()));
+            return;
+        };
+        match self.errands.start_uncredentialed(
+            CheckRuntime {
+                require_delegation: self.requires_delegation.contains(project),
+            },
+            &self.host,
+            launch_project,
+            self.runtime_check_time_limit,
+            self.runtime_checks.clone(),
+        ) {
+            // The check already running reports for itself.
+            Ok(Started::Started | Started::AlreadyOut) => {}
+            Err(e) => {
+                eprintln!("katabatic: cannot check the Runtime of {project}: {e}");
+                let _ = self
+                    .inputs
+                    .send(Input::RuntimeCheckNotStarted(project.to_string()));
+            }
         }
     }
 
