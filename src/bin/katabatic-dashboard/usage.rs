@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::ledger::palette_slot;
 use crate::pages::escape;
+use crate::parts;
 use crate::query::Offset;
 
 pub const BUCKETS: usize = 48;
@@ -157,7 +158,8 @@ fn range(start: i64, offset: Option<Offset>) -> String {
 /// bars.
 pub fn unavailable(explanation: &str) -> String {
     format!(
-        "<section aria-labelledby=\"last-24-hours-heading\" data-part=\"last-24-hours\"><h2 id=\"last-24-hours-heading\">Last 24 hours</h2>\n{explanation}\n</section>"
+        "<section aria-labelledby=\"last-24-hours-heading\" data-part=\"{part}\"><h2 id=\"last-24-hours-heading\">Last 24 hours</h2>\n{explanation}\n</section>",
+        part = parts::LAST_24_HOURS.name()
     )
 }
 
@@ -178,8 +180,9 @@ pub fn render(usage: &Usage, offset: Option<Offset>) -> String {
         .map(|bucket| bar(usage, bucket, offset))
         .collect();
     format!(
-        "<section aria-labelledby=\"last-24-hours-heading\" data-part=\"last-24-hours\"><h2 id=\"last-24-hours-heading\">Last 24 hours</h2><p>{summary}</p>\n<ol>\n{bars}</ol>\n<div>{}</div></section>",
-        axis(usage.buckets[0].start, offset)
+        "<section aria-labelledby=\"last-24-hours-heading\" data-part=\"{part}\"><h2 id=\"last-24-hours-heading\">Last 24 hours</h2><p>{summary}</p>\n<ol>\n{bars}</ol>\n<div>{}</div></section>",
+        axis(usage.buckets[0].start, offset),
+        part = parts::LAST_24_HOURS.name()
     )
 }
 

@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::history::{self, day_number, heading};
 use crate::ledger::{self, palette_slot};
 use crate::pages::{compact_duration, escape, external_link};
+use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, ReadModel, Reason};
 pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, Reading, unix_seconds};
@@ -154,7 +155,7 @@ pub fn render_child(
         false,
     );
     format!(
-        "<h1>Child {} of {}, started {}</h1>\n<section aria-label=\"Child\" data-part=\"child\" data-colour=\"{slot}\">\n\
+        "<h1>Child {} of {}, started {}</h1>\n<section aria-label=\"Child\" data-part=\"{part}\" data-colour=\"{slot}\">\n\
          <dl>\n<dt>Project</dt><dd><span data-colour=\"{slot}\"></span>{}</dd>\n\
          <dt>Kind</dt><dd>{}</dd>\n<dt>Issue</dt><dd>{}</dd>\n<dt>Slot</dt><dd>{}</dd>\n\
          <dt>Outcome</dt>{outcome}\n<dt>Note</dt><dd>{}</dd>\n<dt>Why</dt><dd>{}</dd>\n\
@@ -175,6 +176,7 @@ pub fn render_child(
         shown(&facts.why),
         instant(&facts.started),
         instant(&facts.ended_at),
+        part = parts::CHILD.name(),
     )
 }
 
@@ -1062,7 +1064,10 @@ pub fn render(
         }));
     }
     let mut out = filters(&filter, query, &projects);
-    out.push_str("<section aria-labelledby=\"events-heading\" data-part=\"events\"><h2 id=\"events-heading\">Events</h2>\n");
+    out.push_str(&format!(
+        "<section aria-labelledby=\"events-heading\" data-part=\"{}\"><h2 id=\"events-heading\">Events</h2>\n",
+        parts::EVENTS.name()
+    ));
     let mut group = Group::Start;
     for ((_, row), (wanted, heading)) in rows.into_iter().zip(placed) {
         if group != wanted {

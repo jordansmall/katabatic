@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::events;
 use crate::logs;
 use crate::pages::{compact_duration, escape, external_link, time_text};
+use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, Holder, Outcome, ReadModel, RequestAnswer, Unavailable};
 use crate::readable;
@@ -36,9 +37,9 @@ pub fn render(
     let asked = asked_abort(query, model, offset);
     let asked_project = asked_project(query, model, offset);
     format!(
-        "<section aria-labelledby=\"headline-heading\" data-part=\"headline\"><h2 id=\"headline-heading\" class=\"visually-hidden\">Headline</h2><p>{}</p></section>\n\
-         <section aria-labelledby=\"slots-heading\" data-part=\"slots\"><h2 id=\"slots-heading\" class=\"visually-hidden\">Slots</h2><ul style=\"--slot-width: {}ch\">\n{}</ul></section>\n\
-         <section aria-labelledby=\"projects-heading\" data-part=\"projects\"><h2 id=\"projects-heading\" class=\"visually-hidden\">Projects</h2><ul>\n{}</ul></section>\n\
+        "<section aria-labelledby=\"headline-heading\" data-part=\"{headline}\"><h2 id=\"headline-heading\" class=\"visually-hidden\">Headline</h2><p>{}</p></section>\n\
+         <section aria-labelledby=\"slots-heading\" data-part=\"{slots}\"><h2 id=\"slots-heading\" class=\"visually-hidden\">Slots</h2><ul style=\"--slot-width: {}ch\">\n{}</ul></section>\n\
+         <section aria-labelledby=\"projects-heading\" data-part=\"{projects}\"><h2 id=\"projects-heading\" class=\"visually-hidden\">Projects</h2><ul>\n{}</ul></section>\n\
          {}\n{}",
         headline(status),
         slot_width(status),
@@ -66,7 +67,10 @@ pub fn render(
             offset,
             offered,
             asked.as_ref()
-        )
+        ),
+        headline = parts::HEADLINE.name(),
+        slots = parts::SLOTS.name(),
+        projects = parts::PROJECTS.name()
     )
 }
 
@@ -103,12 +107,14 @@ fn running(
         .map_or("", |asked| asked.line.as_str());
     if cards.is_empty() {
         return format!(
-            "<section aria-labelledby=\"running-heading\" data-part=\"running\"><h2 id=\"running-heading\">Running</h2>{unplaced}<p>Nothing is running.</p></section>"
+            "<section aria-labelledby=\"running-heading\" data-part=\"{part}\"><h2 id=\"running-heading\">Running</h2>{unplaced}<p>Nothing is running.</p></section>",
+            part = parts::RUNNING.name()
         );
     }
     let explanation = unavailable.unwrap_or_default();
     format!(
-        "<section aria-labelledby=\"running-heading\" data-part=\"running\"><h2 id=\"running-heading\">Running</h2>{unplaced}<ul>\n{cards}</ul>{explanation}</section>"
+        "<section aria-labelledby=\"running-heading\" data-part=\"{part}\"><h2 id=\"running-heading\">Running</h2>{unplaced}<ul>\n{cards}</ul>{explanation}</section>",
+        part = parts::RUNNING.name()
     )
 }
 
@@ -986,7 +992,8 @@ pub(crate) fn open_logs(
         String::new()
     };
     format!(
-        "<section aria-label=\"Open Child\" data-part=\"open-child\">\n<div class=\"tabs\">\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{toggle}{close}</div>\n{body}</section>\n"
+        "<section aria-label=\"Open Child\" data-part=\"{part}\">\n<div class=\"tabs\">\n<ul aria-label=\"Logs\">\n{tabs}</ul>\n{toggle}{close}</div>\n{body}</section>\n",
+        part = parts::OPEN_CHILD.name()
     )
 }
 
