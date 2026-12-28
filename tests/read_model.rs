@@ -9,7 +9,7 @@ use katabatic::child;
 use katabatic::events::{Event, Open, Writer};
 use katabatic::events_database::FILE_NAME;
 use katabatic::read_model::{
-    self, ChildResult, Holder, Outcome, Reason, RequestAnswer, Unavailable,
+    self, ChildResult, HistoryFilter, Holder, Outcome, Reason, RequestAnswer, Unavailable,
 };
 use katabatic::requests::{Kind, Origin, Refusal};
 use katabatic::schedule;
@@ -1073,5 +1073,43 @@ fn an_ended_child_succeeded_found_nothing_or_failed() {
             "{words:?}"
         );
     }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_history_filter_keeps_the_failed_children_of_its_project() {
+    // Odd numbers belong to alpha, even to beta; each is seeded and ended in number order.
+    let mut events = Vec::new();
+    for (at, (outcome, recover, reason, _)) in ENDINGS.iter().enumerate() {
+        let n = at as u64 + 1;
+        let project = if n % 2 == 1 { "alpha" } else { "beta" };
+        events.push(started(project, 1, n, n));
+        events.push(ended(project, n, n, *outcome, *recover, *reason));
+    }
+    let (root, model) = seeded("history-filter", &events);
+    let numbers = |filter: HistoryFilter| -> Vec<u64> {
+        model
+            .history(|c| filter.keeps(c), None, None, None, 100)
+            .expect("readable")
+            .children
+            .iter()
+            .map(|child| child.number)
+            .collect()
+    };
+
+    let failures = HistoryFilter {
+        project: None,
+        failures_only: true,
+    };
+    assert_eq!(numbers(failures), [10, 9, 8, 7, 6]);
+    let alpha_failures = HistoryFilter {
+        project: Some("alpha"),
+        ..failures
+    };
+    assert_eq!(numbers(alpha_failures), [9, 7]);
+    assert_eq!(
+        numbers(HistoryFilter::default()),
+        [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+    );
     let _ = fs::remove_dir_all(&root);
 }
