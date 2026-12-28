@@ -1445,12 +1445,26 @@ impl Edge {
             .saturating_sub(self.wall_origin)
     }
 
+    /// A pause file as the core is told of it.
+    fn core_pause(&self, found: &pauses::Found) -> schedule::Pause {
+        let (made, origin) = match found {
+            pauses::Found::Known(pause) => (rfc3339(pause.made), Some(pause.origin.clone())),
+            pauses::Found::Partial { .. } => (None, None),
+        };
+        schedule::Pause {
+            ends: self.core_time(found.ends()),
+            ends_stamp: rfc3339(found.ends()).unwrap_or_default(),
+            made,
+            origin,
+        }
+    }
+
     /// Reads every enabled Project's pause before the core exists. One already ended is removed
     /// and recorded with its own end. One in force is handed to the core and not recorded as
     /// `paused`: a running Katabatic recorded it when it saw it, and a restart or Handoff would
     /// otherwise record it again. One made while Katabatic was down, or waiting to replace itself,
     /// is never recorded as `paused`.
-    fn read_pauses_at_start(&mut self) -> BTreeMap<String, Duration> {
+    fn read_pauses_at_start(&mut self) -> BTreeMap<String, schedule::Pause> {
         let now = SystemTime::now();
         let mut paused = BTreeMap::new();
         for project in self.pausable.clone() {
@@ -1460,7 +1474,7 @@ impl Edge {
             if found.ends() <= now {
                 self.expire_file(&project, found.ends());
             } else {
-                paused.insert(project.clone(), self.core_time(found.ends()));
+                paused.insert(project.clone(), self.core_pause(&found));
                 self.pauses.insert(project, found);
             }
         }
@@ -2514,6 +2528,7 @@ impl Edge {
                     }
                 }
                 Action::PauseExpired { project } => self.pause_expired(&project),
+                Action::RemovePause { .. } | Action::PauseStuck { .. } => {}
             }
         }
     }
