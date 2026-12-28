@@ -6065,10 +6065,35 @@ fn gap_over(core: &mut Core, actions: &[Action]) -> Vec<Action> {
         .collect()
 }
 
+/// Representative facts of an end that counts as `ending`.
+fn end_as(ending: Ending) -> ChildEnd {
+    let settled = |complete, note| Some(Settled { complete, note });
+    let (settled, stopped_on_request) = match ending {
+        Ending::Complete => (settled(true, None), false),
+        Ending::SettledFailing => (settled(false, None), false),
+        Ending::SettledSpent => (settled(false, Some(SettleNote::BudgetExhausted)), false),
+        Ending::Failed => (None, false),
+        Ending::Excused => (None, true),
+    };
+    ChildEnd {
+        settled,
+        stopped_on_request,
+        exit: ChildExit::Exited {
+            code: if settled.is_some() { 0 } else { 1 },
+            unclaimed: None,
+        },
+        claimed: true,
+    }
+}
+
 /// Ends `child` as `ending` and returns the actions of its end, and of the next start
 /// once the gap after a failure is over.
 fn ends(core: &mut Core, child: ChildId, ending: Ending, at: Duration) -> Vec<Action> {
-    let mut gap = core.handle(Event::ChildEnding { child, ending, at });
+    let mut gap = core.handle(Event::ChildEndReported {
+        child,
+        end: end_as(ending),
+        at,
+    });
     let mut actions = core.handle(Event::ChildEnded { child, at });
     gap.extend(actions.clone());
     actions.extend(gap_over(core, &gap));
@@ -6109,9 +6134,9 @@ fn a_project_whose_child_failed_starts_no_more_until_a_base_interval_later() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
 
-    core.handle(Event::ChildEnding {
+    core.handle(Event::ChildEndReported {
         child: first,
-        ending: Ending::Failed,
+        end: end_as(Ending::Failed),
         at: secs(10),
     });
     let ended = core.handle(Event::ChildEnded {
@@ -6140,9 +6165,9 @@ fn a_project_whose_child_failed_starts_no_more_until_a_base_interval_later() {
 fn a_new_configuration_ends_the_wait_a_failure_left_before_the_next_start() {
     let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
-    core.handle(Event::ChildEnding {
+    core.handle(Event::ChildEndReported {
         child: first,
-        ending: Ending::Failed,
+        end: end_as(Ending::Failed),
         at: secs(10),
     });
     let ended = core.handle(Event::ChildEnded {
@@ -6251,7 +6276,7 @@ fn spent_excused_and_unmarked_ends_between_failures_leave_the_run_unbroken_and_u
             Ending::Excused,
         ],
     );
-    // An end with no `ChildEnding` before it counts neither way.
+    // An end with no `ChildEndReported` before it counts neither way.
     let unmarked = core.handle(Event::ChildEnded {
         child: last.unwrap(),
         at: secs(50),
@@ -6490,9 +6515,9 @@ fn a_recover_child_that_finds_nothing_twice_never_counts_and_leaves_the_run_unbr
 fn not_started(core: &mut Core, child: ChildId, failed: bool, at: Duration) -> Vec<Action> {
     let mut gap = Vec::new();
     if failed {
-        gap = core.handle(Event::ChildEnding {
+        gap = core.handle(Event::ChildEndReported {
             child,
-            ending: Ending::Failed,
+            end: end_as(Ending::Failed),
             at,
         });
     }
@@ -9748,9 +9773,9 @@ fn told_to_start_again_a_box_build_still_to_fall_due_has_a_timer_again() {
 fn told_to_start_again_a_retry_wait_still_running_has_a_timer_again() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 5)))[0];
-    core.handle(Event::ChildEnding {
+    core.handle(Event::ChildEndReported {
         child: first,
-        ending: Ending::Failed,
+        end: end_as(Ending::Failed),
         at: secs(10),
     });
     core.handle(Event::ChildEnded {
@@ -11232,9 +11257,9 @@ fn a_child_running_when_the_window_closes_goes_on_and_its_end_is_counted() {
 
     assert_eq!(asked_for_work(&closing), Vec::<&Action>::new());
     assert_eq!(core.status("alpha").unwrap().running, 1);
-    core.handle(Event::ChildEnding {
+    core.handle(Event::ChildEndReported {
         child,
-        ending: Ending::Failed,
+        end: end_as(Ending::Failed),
         at: hours(8),
     });
     core.handle(Event::ChildEnded {
@@ -12584,9 +12609,9 @@ fn trying_again_inside_the_retry_gap_starts_the_trial_when_the_retry_timer_fires
     for at in [10, 20] {
         next = started(&ends(&mut core, next, Ending::Failed, secs(at)))[0];
     }
-    core.handle(Event::ChildEnding {
+    core.handle(Event::ChildEndReported {
         child: next,
-        ending: Ending::Failed,
+        end: end_as(Ending::Failed),
         at: secs(30),
     });
     core.handle(Event::ChildEnded {

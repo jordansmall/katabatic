@@ -980,9 +980,14 @@ impl Edge {
             Input::StartFailed(child) => {
                 self.forget(child);
                 vec![
-                    Event::ChildEnding {
+                    Event::ChildEndReported {
                         child,
-                        ending: schedule::Ending::Failed,
+                        end: schedule::ChildEnd {
+                            settled: None,
+                            stopped_on_request: false,
+                            exit: schedule::ChildExit::NotStarted,
+                            claimed: false,
+                        },
                         at,
                     },
                     Event::ChildNotStarted { child, at },
@@ -1045,9 +1050,14 @@ impl Edge {
                 self.recorded.remove(&file);
                 self.emit(&leftover_event(Leftover::Ended, &record));
                 vec![
-                    Event::ChildEnding {
+                    Event::ChildEndReported {
                         child,
-                        ending: schedule::Ending::Excused,
+                        end: schedule::ChildEnd {
+                            settled: None,
+                            stopped_on_request: false,
+                            exit: schedule::ChildExit::Unwatched,
+                            claimed: false,
+                        },
                         at,
                     },
                     Event::ChildEnded { child, at },
@@ -2270,7 +2280,11 @@ impl Edge {
                     .into_iter()
                     .chain(found_nothing)
                     .chain(box_absent)
-                    .chain(ending(&end).map(|ending| Event::ChildEnding { child, ending, at }))
+                    .chain([Event::ChildEndReported {
+                        child,
+                        end: end_facts(&end),
+                        at,
+                    }])
                     .chain([Event::ChildEnded { child, at }])
                     .collect()
             }
@@ -3461,35 +3475,39 @@ fn recover_settled(child: ChildId, end: &child::End, at: Duration) -> Option<Eve
     })
 }
 
-/// What a Child's end tells the core about its Project's failure count. `None` for a Child that
-/// found nothing: the core's found-nothing rule decides whether that counts.
-fn ending(end: &child::End) -> Option<schedule::Ending> {
-    use schedule::Ending;
-    let Some(settle) = end.settle.as_ref() else {
-        return match end.reason {
-            _ if end.stopped_on_request => Some(Ending::Excused),
-            Some(child::Reason::StoppedOnRequest | child::Reason::BoxAbsent) => {
-                Some(Ending::Excused)
-            }
-            Some(child::Reason::NothingToDo | child::Reason::NoneDispatchable) => None,
-            // A clean exit with no claim: the claim was lost or already in flight.
-            _ if end.claim.is_none()
-                && matches!(end.exit, child::Exit::Exited { code: Some(0), .. }) =>
-            {
-                Some(Ending::Excused)
-            }
-            _ => Some(Ending::Failed),
-        };
+/// The plain facts of a Child's end; the core decides how they count.
+fn end_facts(end: &child::End) -> schedule::ChildEnd {
+    use schedule::{ChildExit, SettleNote, Settled, Unclaimed};
+    let exit = match &end.exit {
+        child::Exit::Exited {
+            code: Some(code), ..
+        } => ChildExit::Exited {
+            code: *code,
+            unclaimed: end.reason.map(|reason| match reason {
+                child::Reason::NothingToDo => Unclaimed::NothingToDo,
+                child::Reason::NoneDispatchable => Unclaimed::NoneDispatchable,
+                child::Reason::BoxAbsent => Unclaimed::BoxAbsent,
+                child::Reason::ConfigInvalid => Unclaimed::ConfigInvalid,
+                child::Reason::StoppedOnRequest => Unclaimed::StoppedOnRequest,
+                child::Reason::NothingClaimed => Unclaimed::NothingClaimed,
+                child::Reason::Failed => Unclaimed::Failed,
+            }),
+        },
+        child::Exit::Exited { code: None, .. } => ChildExit::Killed,
+        child::Exit::TimedOut { .. } => ChildExit::TimedOut,
     };
-    Some(if settle.outcome == Some(Outcome::Complete) {
-        Ending::Complete
-    } else if end.stopped_on_request {
-        Ending::Excused
-    } else if settle.note.is_some() {
-        Ending::SettledSpent
-    } else {
-        Ending::SettledFailing
-    })
+    schedule::ChildEnd {
+        settled: end.settle.as_ref().map(|settle| Settled {
+            complete: settle.outcome == Some(Outcome::Complete),
+            note: settle.note.map(|note| match note {
+                NoteClass::BudgetExhausted => SettleNote::BudgetExhausted,
+                NoteClass::LimitGiveUp => SettleNote::LimitGiveUp,
+            }),
+        }),
+        stopped_on_request: end.stopped_on_request,
+        exit,
+        claimed: end.claim.is_some(),
+    }
 }
 
 fn core_recover(recover: RecoverOutcome) -> schedule::RecoverOutcome {
@@ -3514,6 +3532,11 @@ fn note_name(note: NoteClass) -> &'static str {
         NoteClass::BudgetExhausted => "budget-exhausted",
         NoteClass::LimitGiveUp => "limit-give-up",
     }
+}
+
+#[cfg(test)]
+fn ending(end: &child::End) -> Option<schedule::Ending> {
+    end_facts(end).ending()
 }
 
 #[cfg(test)]

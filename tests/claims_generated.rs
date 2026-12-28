@@ -9,10 +9,31 @@ use std::time::Duration;
 use katabatic::awake::Zone;
 use katabatic::events;
 use katabatic::schedule::{
-    Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, FOREIGN_CLAIM_CAUSE,
-    ForeignClaim, InProgress, Kind, ProbeCause, ProbeFailure, ProjectConfig, Record,
-    RuntimeCheckResult, Source, Timer,
+    Action, BoxResult, ChildEnd, ChildExit, ChildId, Config, Core, Demand, Ending, Event,
+    FOREIGN_CLAIM_CAUSE, ForeignClaim, InProgress, Kind, ProbeCause, ProbeFailure, ProjectConfig,
+    Record, RuntimeCheckResult, SettleNote, Settled, Source, Timer,
 };
+
+/// Representative facts of an end that counts as `ending`.
+fn end_as(ending: Ending) -> ChildEnd {
+    let settled = |complete, note| Some(Settled { complete, note });
+    let (settled, stopped_on_request) = match ending {
+        Ending::Complete => (settled(true, None), false),
+        Ending::SettledFailing => (settled(false, None), false),
+        Ending::SettledSpent => (settled(false, Some(SettleNote::BudgetExhausted)), false),
+        Ending::Failed => (None, false),
+        Ending::Excused => (None, true),
+    };
+    ChildEnd {
+        settled,
+        stopped_on_request,
+        exit: ChildExit::Exited {
+            code: if settled.is_some() { 0 } else { 1 },
+            unclaimed: None,
+        },
+        claimed: true,
+    }
+}
 
 /// Two Projects share "s1", two share "s2", and one is alone on "s3".
 const PROJECTS: [(&str, &str); 5] = [
@@ -492,7 +513,11 @@ impl Edge {
                         (true, false) => Ending::Complete,
                         (false, false) => Ending::Excused,
                     };
-                    self.send(Event::ChildEnding { child, ending, at });
+                    self.send(Event::ChildEndReported {
+                        child,
+                        end: end_as(ending),
+                        at,
+                    });
                     self.send(Event::ChildEnded { child, at });
                 }
             }

@@ -910,9 +910,10 @@ any, holds the starting turn.
 
 - Events in: `Configured`, `Reading` (a Project's Demand and, per kind, its
   in-progress issues), `BoxBuilt`, `ChildStarted`, `ChildClaimed`,
-  `ChildNotStarted`, `ChildFoundNothing`, `ChildBoxAbsent`, `ChildEnding`,
-  `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held`, `HoldEnded`, `Swept`,
-  `SweepFailed`, `RuntimeChecked`, `StopStarting` and `ResumeStarting` (see A Handoff).
+  `ChildNotStarted`, `ChildFoundNothing`, `ChildBoxAbsent`,
+  `ChildEndReported`, `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held`,
+  `HoldEnded`, `Swept`, `SweepFailed`, `RuntimeChecked`, `StopStarting` and
+  `ResumeStarting` (see A Handoff).
 - Actions out: `Probe`, `Sweep`, `BuildBox`, `SetTimer` (for a probe, a sweep,
   a turn, a Trial Child, a Box build or a window change),
   `StartChild` (with its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
@@ -1254,12 +1255,19 @@ the same Slot. The core answers it with `request-accepted` or `request-refused`:
 ### Backing off
 
 - The core keeps a count of consecutive failed Children per Project
-  (`failures` in the status). The edge sends each Child's ending as
-  `ChildEnding { child, ending, at }` just before `ChildEnded`, or before
-  `ChildNotStarted` for a Child it could not start; the core folds it in at
-  that `ChildEnded` or `ChildNotStarted`. Endings are counted in the order
-  they arrive.
-- What counts:
+  (`failures` in the status). The edge reports the plain facts of each
+  Child's end as `ChildEndReported { child, end, at }` just before
+  `ChildEnded`, or before `ChildNotStarted` for a Child it could not start.
+  `ChildEnd` is the core's own type, not the launcher's report format:
+  `settled` (whether a settled record arrived, whether it says `complete`,
+  and its note class), `stopped_on_request`, `exit` (`Exited` with its code
+  and, for a Child that claimed nothing, what the code says as an
+  `Unclaimed`; `Killed`; `TimedOut`; `NotStarted`; or `Unwatched` for a
+  Child left over from before a restart) and `claimed`. The edge classifies
+  no end: the core works out each Child's ending from those facts and folds
+  it in at that `ChildEnded` or `ChildNotStarted`. Endings are counted in the
+  order they arrive.
+- What counts, by the ending the core works out:
 
   | Ending | Count |
   | --- | --- |
@@ -1267,7 +1275,7 @@ the same Slot. The core answers it with `request-accepted` or `request-refused`:
   | `SettledFailing`: settled `failed`, `ambiguous` or `recoverable` with no note class, or a state the reader does not know | +1 |
   | `Failed`: no settle, and a claim exited unsettled, a failed exit (any code the table does not name, and 0 with a claim, 4, 5), an invalid configuration, a signal, a timeout, or a Child that could not be started | +1 |
   | `SettledSpent`: settled with a budget exhausted or a model-limit give-up | unchanged |
-  | `Excused`: asked to stop, its Box absent, or exited 0 with no claim (lost or already in flight) | unchanged |
+  | `Excused`: asked to stop, its Box absent, exited 0 with no claim (lost or already in flight), or left over from before a restart | unchanged |
   | a found-nothing exit | +1 for the second in a row (see `empty_exits`), none for the first |
   | a starting turn expiring | +1 once per Child; its own failing ending is then left out |
 
