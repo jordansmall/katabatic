@@ -807,7 +807,7 @@ fn unreadable(error: rusqlite::Error) -> Unavailable {
 impl ReadModel {
     /// The rows older than `before` (all of them, for none) as id, day and reading, newest first, read
     /// lazily: each goes to `take`, and the scan stops once it returns true.
-    pub fn recent(
+    fn recent(
         &self,
         before: Option<&str>,
         mut take: impl FnMut(String, String, Reading) -> bool,
@@ -958,12 +958,12 @@ impl ReadModel {
     }
 
     /// Whether any event row names the Project `name`: the whole table, not just a page of it.
-    pub fn has_project(&self, name: &str) -> Result<bool, Unavailable> {
+    fn has_project(&self, name: &str) -> Result<bool, Unavailable> {
         self.any_event("SELECT 1 FROM events_v1 WHERE project = ?1 LIMIT 1", name)
     }
 
     /// Whether any event row has the kind `kind`: the whole table, not just a page of it.
-    pub fn has_kind(&self, kind: &str) -> Result<bool, Unavailable> {
+    fn has_kind(&self, kind: &str) -> Result<bool, Unavailable> {
         self.any_event("SELECT 1 FROM events_v1 WHERE kind = ?1 LIMIT 1", kind)
     }
 
