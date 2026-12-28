@@ -9410,7 +9410,11 @@ fn root_with_a_project_and_an_event() -> PathBuf {
 fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
     let root = root_with_a_project_and_an_event();
     for (path, part, selector) in [
-        ("/projects", CARD, "'article.project'"),
+        (
+            "/projects",
+            " data-part=\"project\" data-colour=\"",
+            "'[data-part=\"project\"]'",
+        ),
         (
             "/events",
             "<section aria-labelledby=\"events-heading\" data-part=\"events\">",

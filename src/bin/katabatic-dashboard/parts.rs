@@ -10,7 +10,6 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    #[allow(dead_code)]
     pub(crate) const fn name(self) -> &'static str {
         self.name
     }
@@ -30,6 +29,10 @@ pub(crate) const SLOTS: Part = Part {
 };
 pub(crate) const PROJECTS: Part = Part {
     name: "projects",
+    refreshed: true,
+};
+pub(crate) const PROJECT: Part = Part {
+    name: "project",
     refreshed: true,
 };
 pub(crate) const LAST_24_HOURS: Part = Part {
@@ -71,11 +74,12 @@ pub(crate) const THEME: Part = Part {
 
 // Rendering does not use the list yet; naming the parts there removes this allow.
 #[allow(dead_code)]
-pub(crate) const ALL: [Part; 13] = [
+pub(crate) const ALL: [Part; 14] = [
     STATUS_AGE,
     HEADLINE,
     SLOTS,
     PROJECTS,
+    PROJECT,
     LAST_24_HOURS,
     RUNNING,
     HISTORY,
@@ -124,8 +128,7 @@ mod tests {
         assert_eq!(unlisted(LEDGER_SCRIPT), Vec::<&str>::new(), "in the script");
     }
 
-    /// The parts in the script's `const PARTS = [...]`; an entry that is not a `data-part`
-    /// selector (the Projects cards' element selector) names no part.
+    /// The parts in the script's `const PARTS = [...]`.
     fn refresh_list(script: &str) -> Vec<&str> {
         let array = script
             .split("const PARTS = [")
@@ -145,7 +148,8 @@ mod tests {
 
     #[test]
     fn a_refresh_list_lacking_a_refreshed_part_is_reported() {
-        let script = "const PARTS = [\n  '[data-part=\"headline\"]',\n  'article.project',\n];";
+        let script =
+            "const PARTS = [\n  '[data-part=\"headline\"]',\n  '[data-part=\"project\"]',\n];";
         let missing = missing_from_refresh(script);
         assert!(missing.contains(&"running"), "{missing:?}");
         assert!(!missing.contains(&"headline"), "{missing:?}");

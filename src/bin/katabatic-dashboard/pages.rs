@@ -8,6 +8,7 @@ use crate::history;
 use crate::http::{Actions, Response};
 use crate::ledger;
 use crate::logs;
+use crate::parts;
 use crate::query::{self, Look, Offset, Query, Side, Theme};
 use crate::read_model::{self, Explanation, ReadModel, Unavailable};
 use crate::settings;
@@ -1396,7 +1397,8 @@ fn project_card(
         String::new()
     };
     let mut card = format!(
-        "<article class=\"project\"{id} data-colour=\"{}\"><h2>{} <span data-tone=\"{}\">{}</span></h2>",
+        "<article class=\"project\"{id} data-part=\"{}\" data-colour=\"{}\"><h2>{} <span data-tone=\"{}\">{}</span></h2>",
+        parts::PROJECT.name(),
         ledger::palette_slot(&project.name),
         escape(&project.name),
         tone.name(),
