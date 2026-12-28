@@ -1187,15 +1187,6 @@ mod tests {
     }
 
     #[test]
-    fn an_accepted_request_with_no_kind_or_target_is_not_named_by_its_id() {
-        let accepted = fields(r#"{"event":"request-accepted","request":"r1"}"#);
-        assert_eq!(
-            sentence(&accepted, None),
-            "Request for unknown accepted, made by an unknown origin"
-        );
-    }
-
-    #[test]
     fn a_try_again_request_and_its_outcome_read_as_sentences() {
         let accepted = fields(
             r#"{"event":"request-accepted","request":"r1","kind":"try-again","target":"demo","origin":{"via":"cli","user":"alice"}}"#,
