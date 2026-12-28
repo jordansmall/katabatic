@@ -4877,6 +4877,381 @@ fn refused_probe(project: &str, at: Duration, reset: Option<Duration>) -> Event 
         },
     }
 }
+
+fn probe_events(actions: &[Action]) -> Vec<events::Event> {
+    published(actions)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                events::Event::ProbeFailed { .. }
+                    | events::Event::ProbeRateLimited { .. }
+                    | events::Event::ProbeRecovered { .. }
+                    | events::Event::SweepFailed { .. }
+                    | events::Event::SweepRecovered { .. }
+            )
+        })
+        .collect()
+}
+
+fn failed_because(project: &str, at: Duration, cause: ProbeCause, output: Option<&str>) -> Event {
+    Event::ProbeFailed {
+        project: project.to_string(),
+        at,
+        seen: at,
+        failure: ProbeFailure::Failed {
+            cause,
+            output: output.map(str::to_string),
+        },
+    }
+}
+
+/// An answer as the Program reports it: the marker, then the reading it carries.
+fn answered(core: &mut Core, project: &str, at: Duration) -> Vec<Action> {
+    let mut actions = core.handle(Event::ProbeAnswered {
+        project: project.to_string(),
+    });
+    actions.extend(core.handle(reading(project, at, 0)));
+    actions
+}
+
+fn probe_failed_published(cause: &str) -> events::Event {
+    events::Event::ProbeFailed {
+        project: "alpha".to_string(),
+        cause: cause.to_string(),
+        code: None,
+        signal: None,
+        class: None,
+        message: None,
+        time_limit_seconds: None,
+        output: None,
+    }
+}
+
+fn probe_recovered_published() -> events::Event {
+    events::Event::ProbeRecovered {
+        project: "alpha".to_string(),
+    }
+}
+
+fn probe_rate_limited_published() -> events::Event {
+    events::Event::ProbeRateLimited {
+        project: "alpha".to_string(),
+        reset: None,
+        output: String::new(),
+    }
+}
+
+#[test]
+fn a_probe_that_keeps_failing_is_published_once_until_an_answer() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let mut written = Vec::new();
+
+    written.extend(probe_events(&core.handle(failed_probe("alpha", secs(10)))));
+    written.extend(probe_events(&core.handle(failed_probe("alpha", secs(70)))));
+    written.extend(probe_events(&answered(&mut core, "alpha", secs(130))));
+    written.extend(probe_events(&answered(&mut core, "alpha", secs(190))));
+    written.extend(probe_events(&core.handle(failed_probe("alpha", secs(250)))));
+
+    assert_eq!(
+        written,
+        vec![
+            probe_failed_published("undecodable"),
+            probe_recovered_published(),
+            probe_failed_published("undecodable"),
+        ]
+    );
+}
+
+#[test]
+fn a_refusal_neither_starts_nor_ends_a_failing_period() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let refused = core.handle(refused_probe("alpha", secs(10), None));
+    let failed = core.handle(failed_probe("alpha", secs(70)));
+    let refused_again = core.handle(refused_probe("alpha", secs(130), None));
+    let failed_again = core.handle(failed_probe("alpha", secs(190)));
+
+    assert_eq!(probe_events(&refused), vec![probe_rate_limited_published()]);
+    assert_eq!(
+        probe_events(&failed),
+        vec![probe_failed_published("undecodable")]
+    );
+    assert_eq!(
+        probe_events(&refused_again),
+        vec![probe_rate_limited_published()]
+    );
+    assert_eq!(probe_events(&failed_again), vec![]);
+}
+
+#[test]
+fn an_answer_after_a_refusal_in_a_failing_period_still_publishes_the_recovery() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let mut written = Vec::new();
+
+    written.extend(probe_events(&core.handle(failed_probe("alpha", secs(10)))));
+    written.extend(probe_events(&core.handle(refused_probe(
+        "alpha",
+        secs(70),
+        None,
+    ))));
+    written.extend(probe_events(&core.handle(failed_probe("alpha", secs(130)))));
+    written.extend(probe_events(&core.handle(refused_probe(
+        "alpha",
+        secs(190),
+        None,
+    ))));
+    written.extend(probe_events(&answered(&mut core, "alpha", secs(250))));
+    written.extend(probe_events(&core.handle(refused_probe(
+        "alpha",
+        secs(310),
+        None,
+    ))));
+    written.extend(probe_events(&core.handle(failed_probe("alpha", secs(370)))));
+
+    assert_eq!(
+        written,
+        vec![
+            probe_failed_published("undecodable"),
+            probe_rate_limited_published(),
+            probe_rate_limited_published(),
+            probe_recovered_published(),
+            probe_rate_limited_published(),
+            probe_failed_published("undecodable"),
+        ]
+    );
+}
+
+#[test]
+fn only_the_first_answer_after_a_failure_publishes_the_recovery() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(failed_probe("alpha", secs(10)));
+
+    let first = answered(&mut core, "alpha", secs(70));
+    let second = answered(&mut core, "alpha", secs(130));
+
+    assert_eq!(probe_events(&first), vec![probe_recovered_published()]);
+    assert_eq!(probe_events(&second), vec![]);
+}
+
+#[test]
+fn a_repeated_refusal_publishes_nothing_but_an_answer_between_two_refusals_resets_it() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(refused_probe("alpha", secs(10), None));
+    let repeated = core.handle(refused_probe("alpha", secs(70), None));
+    answered(&mut core, "alpha", secs(130));
+    let after_answer = core.handle(refused_probe("alpha", secs(190), None));
+
+    assert_eq!(probe_events(&first), vec![probe_rate_limited_published()]);
+    assert_eq!(probe_events(&repeated), vec![]);
+    assert_eq!(
+        probe_events(&after_answer),
+        vec![probe_rate_limited_published()]
+    );
+}
+
+#[test]
+fn a_probe_that_exited_publishes_its_code_and_the_launchers_words_and_output() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let cause = ProbeCause::Exited {
+        code: Some(3),
+        signal: None,
+        class: Some("auth".to_string()),
+        message: Some("token expired".to_string()),
+    };
+
+    let actions = core.handle(failed_because(
+        "alpha",
+        secs(10),
+        cause,
+        Some("/state/alpha/probe.log"),
+    ));
+
+    assert_eq!(
+        probe_events(&actions),
+        vec![events::Event::ProbeFailed {
+            project: "alpha".to_string(),
+            cause: "exited".to_string(),
+            code: Some(3),
+            signal: None,
+            class: Some("auth".to_string()),
+            message: Some("token expired".to_string()),
+            time_limit_seconds: None,
+            output: Some("/state/alpha/probe.log".to_string()),
+        }]
+    );
+}
+
+#[test]
+fn a_probe_that_timed_out_publishes_its_time_limit() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(failed_because(
+        "alpha",
+        secs(10),
+        ProbeCause::TimedOut {
+            time_limit: Duration::from_millis(90_500),
+        },
+        None,
+    ));
+
+    assert_eq!(
+        probe_events(&actions),
+        vec![events::Event::ProbeFailed {
+            project: "alpha".to_string(),
+            cause: "timed-out".to_string(),
+            code: None,
+            signal: None,
+            class: None,
+            message: None,
+            time_limit_seconds: Some(90),
+            output: None,
+        }]
+    );
+}
+
+#[test]
+fn a_probe_killed_by_a_signal_publishes_the_signal_and_the_output() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(failed_because(
+        "alpha",
+        secs(10),
+        ProbeCause::Exited {
+            code: None,
+            signal: Some(9),
+            class: None,
+            message: None,
+        },
+        Some("/state/alpha/probe.log"),
+    ));
+
+    assert_eq!(
+        probe_events(&actions),
+        vec![events::Event::ProbeFailed {
+            project: "alpha".to_string(),
+            cause: "exited".to_string(),
+            code: None,
+            signal: Some(9),
+            class: None,
+            message: None,
+            time_limit_seconds: None,
+            output: Some("/state/alpha/probe.log".to_string()),
+        }]
+    );
+}
+
+#[test]
+fn a_launchers_class_and_message_are_clipped_to_4096_bytes_on_a_character_boundary() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(failed_because(
+        "alpha",
+        secs(10),
+        ProbeCause::Exited {
+            code: Some(1),
+            signal: None,
+            class: Some("x".repeat(5000)),
+            message: Some("é".repeat(2100)),
+        },
+        None,
+    ));
+
+    let published = probe_events(&actions);
+    let [events::Event::ProbeFailed { class, message, .. }] = published.as_slice() else {
+        panic!("expected one probe-failed, got {published:?}");
+    };
+    assert_eq!(class.as_deref(), Some("x".repeat(4096).as_str()));
+    assert_eq!(message.as_deref(), Some("é".repeat(2048).as_str()));
+}
+
+#[test]
+fn a_refusal_publishes_the_reset_as_the_tracker_said_it_and_the_output() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(Event::ProbeFailed {
+        project: "alpha".to_string(),
+        at: secs(10),
+        seen: secs(10),
+        failure: ProbeFailure::RateLimited {
+            reset: Some(secs(4000)),
+            said: Some("2025-12-17T20:00:00Z".to_string()),
+            output: "/state/alpha/probe.log".to_string(),
+        },
+    });
+
+    assert_eq!(
+        probe_events(&actions),
+        vec![events::Event::ProbeRateLimited {
+            project: "alpha".to_string(),
+            reset: Some("2025-12-17T20:00:00Z".to_string()),
+            output: "/state/alpha/probe.log".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn a_stale_failure_still_publishes_probe_failed_when_no_failing_period_is_open() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(100), 0));
+
+    let actions = core.handle(Event::ProbeFailed {
+        project: "alpha".to_string(),
+        at: secs(110),
+        seen: secs(50),
+        failure: ProbeFailure::Failed {
+            cause: ProbeCause::Undecodable,
+            output: None,
+        },
+    });
+
+    assert_eq!(
+        probe_events(&actions),
+        vec![probe_failed_published("undecodable")]
+    );
+}
+
+#[test]
+fn the_probe_event_comes_before_the_timer_the_failure_sets() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(failed_probe("alpha", secs(10)));
+
+    let publish = actions
+        .iter()
+        .position(|a| matches!(a, Action::Publish(_)))
+        .expect("a publish");
+    let timer = actions
+        .iter()
+        .position(|a| matches!(a, Action::SetTimer { .. }))
+        .expect("a timer");
+    assert!(publish < timer);
+}
+
+#[test]
+fn the_status_shows_a_failing_probe_from_the_failure_until_the_next_answer() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    assert!(!core.probe_failed("alpha"));
+
+    core.handle(failed_probe("alpha", secs(10)));
+    assert!(core.probe_failed("alpha"));
+
+    core.handle(refused_probe("alpha", secs(70), None));
+    assert!(core.probe_failed("alpha"));
+
+    answered(&mut core, "alpha", secs(130));
+    assert!(!core.probe_failed("alpha"));
+}
+
+#[test]
+fn a_refusal_alone_does_not_show_a_failing_probe() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    core.handle(refused_probe("alpha", secs(10), None));
+
+    assert!(!core.probe_failed("alpha"));
+}
 #[test]
 fn a_refused_probe_with_a_reset_time_puts_the_next_probe_at_that_time() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
@@ -12801,4 +13176,162 @@ fn a_runtime_hold_and_its_end_publish_the_reason_escaped_for_one_line() {
         ]
     );
     assert!(passed.contains(&runtime_hold_ended("alpha", r"no docker\n\u{1b}[31m")));
+}
+
+fn sweep_failed_with_output(project: &str, at: u64, output: &str) -> Event {
+    Event::SweepFailed {
+        project: project.to_string(),
+        at: secs(at),
+        output: Some(output.to_string()),
+    }
+}
+
+fn swept(project: &str, at: u64) -> Event {
+    Event::Swept {
+        project: project.to_string(),
+        at: secs(at),
+    }
+}
+
+fn sweep_failed_published(output: Option<&str>) -> events::Event {
+    events::Event::SweepFailed {
+        project: "alpha".to_string(),
+        output: output.map(str::to_string),
+    }
+}
+
+fn sweep_recovered_published() -> events::Event {
+    events::Event::SweepRecovered {
+        project: "alpha".to_string(),
+    }
+}
+
+#[test]
+fn a_sweep_that_keeps_failing_is_published_once_until_it_recovers() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let mut written = Vec::new();
+
+    written.extend(probe_events(&core.handle(sweep_failed("alpha", 610))));
+    written.extend(probe_events(&core.handle(sweep_failed("alpha", 1210))));
+    written.extend(probe_events(&core.handle(swept("alpha", 1810))));
+    written.extend(probe_events(&core.handle(swept("alpha", 2410))));
+    written.extend(probe_events(&core.handle(sweep_failed("alpha", 3010))));
+
+    assert_eq!(
+        written,
+        vec![
+            sweep_failed_published(None),
+            sweep_recovered_published(),
+            sweep_failed_published(None),
+        ]
+    );
+}
+
+#[test]
+fn a_failed_sweep_publishes_the_kept_output() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+
+    let actions = core.handle(sweep_failed_with_output(
+        "alpha",
+        610,
+        "/state/alpha/sweep.log",
+    ));
+
+    assert_eq!(
+        probe_events(&actions),
+        vec![sweep_failed_published(Some("/state/alpha/sweep.log"))]
+    );
+}
+
+fn reload(core: &mut Core, projects: Vec<ProjectConfig>, at: u64) {
+    core.handle(Event::Configured {
+        config: config(2, projects),
+        at: secs(at),
+    });
+}
+
+#[test]
+fn a_failing_period_survives_a_reload_that_disables_the_project() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let failed = core.handle(failed_probe("alpha", secs(10)));
+
+    reload(&mut core, vec![disabled("alpha")], 20);
+    assert!(core.probe_failed("alpha"));
+    reload(&mut core, vec![project("alpha")], 30);
+    let recovered = answered(&mut core, "alpha", secs(40));
+
+    assert_eq!(
+        probe_events(&failed),
+        vec![probe_failed_published("undecodable")]
+    );
+    assert_eq!(probe_events(&recovered), vec![probe_recovered_published()]);
+}
+
+#[test]
+fn a_failing_sweep_survives_a_reload_that_disables_the_project() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let failed = core.handle(sweep_failed("alpha", 610));
+
+    reload(&mut core, vec![disabled("alpha")], 620);
+    reload(&mut core, vec![project("alpha")], 630);
+    let recovered = core.handle(swept("alpha", 640));
+
+    assert_eq!(probe_events(&failed), vec![sweep_failed_published(None)]);
+    assert_eq!(probe_events(&recovered), vec![sweep_recovered_published()]);
+}
+
+#[test]
+fn a_probe_failure_for_a_project_the_core_does_not_schedule_is_still_published() {
+    let (mut core, _) = core_at(config(2, vec![disabled("alpha")]), secs(0));
+
+    let first = core.handle(failed_probe("alpha", secs(10)));
+    let repeat = core.handle(failed_probe("alpha", secs(70)));
+
+    assert_eq!(
+        probe_events(&first),
+        vec![probe_failed_published("undecodable")]
+    );
+    assert_eq!(probe_events(&repeat), vec![]);
+    assert!(core.probe_failed("alpha"));
+}
+
+#[test]
+fn a_probe_failure_for_a_project_a_reload_disabled_is_still_published() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    reload(&mut core, vec![disabled("alpha")], 5);
+
+    let first = core.handle(failed_probe("alpha", secs(10)));
+    let repeat = core.handle(failed_probe("alpha", secs(70)));
+    let recovered = answered(&mut core, "alpha", secs(130));
+
+    assert_eq!(
+        probe_events(&first),
+        vec![probe_failed_published("undecodable")]
+    );
+    assert_eq!(probe_events(&repeat), vec![]);
+    assert_eq!(probe_events(&recovered), vec![probe_recovered_published()]);
+}
+
+#[test]
+fn a_probe_refusal_for_a_project_the_core_does_not_schedule_is_still_published() {
+    let (mut core, _) = core_at(config(2, vec![project("beta")]), secs(0));
+
+    let first = core.handle(refused_probe("alpha", secs(10), None));
+    let repeat = core.handle(refused_probe("alpha", secs(70), None));
+
+    assert_eq!(probe_events(&first), vec![probe_rate_limited_published()]);
+    assert_eq!(probe_events(&repeat), vec![]);
+}
+
+#[test]
+fn a_sweep_result_for_a_project_the_core_does_not_schedule_is_still_published() {
+    let (mut core, _) = core_at(config(2, vec![disabled("alpha")]), secs(0));
+
+    let failed = core.handle(sweep_failed("alpha", 610));
+    let repeat = core.handle(sweep_failed("alpha", 1210));
+    let recovered = core.handle(swept("alpha", 1810));
+
+    assert_eq!(probe_events(&failed), vec![sweep_failed_published(None)]);
+    assert_eq!(probe_events(&repeat), vec![]);
+    assert_eq!(probe_events(&recovered), vec![sweep_recovered_published()]);
 }
