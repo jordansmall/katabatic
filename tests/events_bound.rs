@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use katabatic::awake::Zone;
 use katabatic::events;
 use katabatic::schedule::{
-    Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, ProjectConfig, Record,
-    RuntimeCheckResult, Source, Timer,
+    Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, ProbeCause, ProbeFailure,
+    ProjectConfig, Record, RuntimeCheckResult, Source, Timer,
 };
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -187,8 +187,10 @@ impl Driver {
                         project,
                         at,
                         seen: at,
-                        reset: None,
-                        rate_limited: false,
+                        failure: ProbeFailure::Failed {
+                            cause: ProbeCause::Undecodable,
+                            output: None,
+                        },
                     })
                 } else {
                     self.core.handle(Event::Reading {
@@ -669,12 +671,23 @@ impl Edge {
     fn probe_failed(&mut self, project: &str) {
         let at = self.now;
         let reset = (self.rng.below(2) == 0).then(|| at + secs(self.rng.below(300) as u64));
+        let failure = if reset.is_some() {
+            ProbeFailure::RateLimited {
+                reset,
+                said: None,
+                output: String::new(),
+            }
+        } else {
+            ProbeFailure::Failed {
+                cause: ProbeCause::Undecodable,
+                output: None,
+            }
+        };
         self.send(Event::ProbeFailed {
             project: project.to_string(),
             at,
             seen: at,
-            reset,
-            rate_limited: reset.is_some(),
+            failure,
         });
     }
 

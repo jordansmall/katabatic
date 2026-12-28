@@ -10,7 +10,8 @@ use katabatic::awake::Zone;
 use katabatic::events;
 use katabatic::schedule::{
     Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, FOREIGN_CLAIM_CAUSE,
-    ForeignClaim, InProgress, Kind, ProjectConfig, Record, RuntimeCheckResult, Source, Timer,
+    ForeignClaim, InProgress, Kind, ProbeCause, ProbeFailure, ProjectConfig, Record,
+    RuntimeCheckResult, Source, Timer,
 };
 
 /// Two Projects share "s1", two share "s2", and one is alone on "s3".
@@ -410,8 +411,10 @@ impl Edge {
                 project,
                 at,
                 seen,
-                reset: None,
-                rate_limited: false,
+                failure: ProbeFailure::Failed {
+                    cause: ProbeCause::Undecodable,
+                    output: None,
+                },
             });
             return;
         }
