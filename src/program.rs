@@ -712,6 +712,7 @@ pub fn run(
                 enabled: p.enabled,
                 scope: p.issue_tracker.scope.clone(),
                 tracker: p.issue_tracker.name.clone(),
+                route: p.issue_tracker.route.clone(),
                 has_pull_requests: p.has_pull_requests,
                 weight: usize::try_from(p.weight).unwrap_or(usize::MAX),
                 cap: p.cap.map(|cap| usize::try_from(cap).unwrap_or(usize::MAX)),
@@ -726,6 +727,7 @@ pub fn run(
                 enabled: false,
                 scope: String::new(),
                 tracker: String::new(),
+                route: String::new(),
                 has_pull_requests: false,
                 weight: 1,
                 cap: None,
@@ -1110,7 +1112,7 @@ impl Edge {
                         recover,
                     });
                 }
-                let blocked = blocked_issues(&self.owners, &project, held);
+                let blocked = blocked_issues(&self.owners, &project, held.clone());
                 self.held_on_route.insert(project.clone(), held_on_route);
                 if self.blockers.get(&project).map_or(&[][..], Vec::as_slice) != blocked {
                     self.emit(&events::Event::ExternalBlockersChanged {
@@ -1129,6 +1131,8 @@ impl Edge {
                         work: usize::try_from(work).unwrap_or(usize::MAX),
                     },
                     in_progress,
+                    held,
+                    held_on_route,
                 });
                 events
             }

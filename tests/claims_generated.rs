@@ -80,6 +80,7 @@ fn config() -> Config {
         projects: PROJECTS
             .iter()
             .map(|(name, scope)| ProjectConfig {
+                route: String::new(),
                 name: name.to_string(),
                 scope: scope.to_string(),
                 tracker: "github".to_string(),
@@ -441,6 +442,8 @@ impl Edge {
             work,
         };
         self.send(Event::Reading {
+            held: Vec::new(),
+            held_on_route: 0,
             project,
             at,
             seen,
