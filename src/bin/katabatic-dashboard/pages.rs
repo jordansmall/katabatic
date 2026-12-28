@@ -182,7 +182,7 @@ fn root(state_root: &Path, query: &Query, actions: &Actions) -> Response {
         .and_then(|model| {
             model
                 .history(
-                    |c| filter.keeps(c),
+                    filter.history_filter(),
                     query.get("open"),
                     query.before(),
                     query.through(),

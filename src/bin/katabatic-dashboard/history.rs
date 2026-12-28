@@ -494,15 +494,11 @@ impl<'a> Filter<'a> {
         }
     }
 
-    pub fn asked(&self) -> HistoryFilter<'a> {
+    pub fn history_filter(&self) -> HistoryFilter<'a> {
         HistoryFilter {
             project: self.project,
             failures_only: self.failed,
         }
-    }
-
-    pub fn keeps(&self, child: &events::Child) -> bool {
-        self.asked().keeps(child)
     }
 }
 

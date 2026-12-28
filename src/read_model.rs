@@ -1082,24 +1082,24 @@ impl ReadModel {
             .or_else(|| child.started.clone()))
     }
 
-    /// The Children that have ended and `keep` keeps, newest ended first, `size` of them from just
-    /// past the Child `before` (from the newest, for none or one History does not show); and the
-    /// Projects of every ended Child, sorted, before `keep` narrowed them. Children that ended at
-    /// the same moment keep start order (the identity is a UUIDv7, so it sorts by start). When
-    /// more follow the page, `older` is the identity of its last Child.
+    /// The Children that have ended and `filter` keeps, newest ended first, `size` of them from
+    /// just past the Child `before` (from the newest, for none or one History does not show); and
+    /// the Projects of every ended Child, sorted, before the filter narrowed them. Children that
+    /// ended at the same moment keep start order (the identity is a UUIDv7, so it sorts by start).
+    /// When more follow the page, `older` is the identity of its last Child.
     ///
     /// With `through`, the page instead runs down to and including that Child whatever `size` is,
     /// held to `MAX_HISTORY_DEPTH` Children. One that names no Child History shows (no row, or a
     /// running Child) runs the page to that depth with no Child to stop at. One that ended later
     /// than every Child the page would show is dropped, for a page of `size`.
     ///
-    /// `keep` runs here rather than in the query because the failed tone is a rule of the page,
-    /// and the page counts the Children kept. Rows are read only as far as that takes, one more
-    /// than the page to learn whether an older one exists. Only the Child `open` names has its
-    /// Child log's time looked up; it is the one whose log shows.
+    /// `filter` runs here rather than in the query because a Child's result is read from its
+    /// typed facts, and the page counts the Children kept. Rows are read only as far as that
+    /// takes, one more than the page to learn whether an older one exists. Only the Child `open`
+    /// names has its Child log's time looked up; it is the one whose log shows.
     pub fn history(
         &self,
-        keep: impl Fn(&Child) -> bool,
+        filter: HistoryFilter<'_>,
         open: Option<&str>,
         before: Option<&str>,
         through: Option<&str>,
@@ -1171,7 +1171,7 @@ impl ReadModel {
                 ahead.take()
             };
             let Some(mut child) = picked else { break };
-            if !keep(&child) {
+            if !filter.keeps(&child) {
                 continue;
             }
             if through
@@ -1894,7 +1894,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, None, PAGE_SIZE)
+            .history(HistoryFilter::default(), None, None, None, PAGE_SIZE)
             .ok()
             .unwrap();
         assert_eq!(ids(&history), ["id-c-1", "id-a-1", "id-b-1"]);
@@ -1917,7 +1917,7 @@ mod tests {
         );
         let through = |id| {
             let history = model
-                .history(|_| true, None, None, Some(id), 1)
+                .history(HistoryFilter::default(), None, None, Some(id), 1)
                 .ok()
                 .unwrap();
             (
@@ -1944,10 +1944,26 @@ mod tests {
             assert_eq!(through(unknown).1, None, "{unknown}");
         }
         // One that finished later than every Child the page would show is dropped, for a page of
-        // `size`.
+        // `size`. Here `a` is the one the filter does not keep.
+        let failed =
+            |line: String| line.replace(r#""outcome":"complete""#, r#""outcome":"failed""#);
+        let model = model_of(
+            "through-dropped",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                started("2026-06-01T10:00:01Z", "b", 1),
+                started("2026-06-01T10:00:02Z", "c", 1),
+                ended("2026-06-01T10:30:00Z", "a", 1, ""),
+                failed(ended("2026-06-01T10:10:00Z", "b", 1, "")),
+                failed(ended("2026-06-01T10:20:00Z", "c", 1, "")),
+            ],
+        );
         let history = model
             .history(
-                |child| child.id.as_deref() != Some("id-a-1"),
+                HistoryFilter {
+                    project: None,
+                    failures_only: true,
+                },
                 None,
                 None,
                 Some("id-a-1"),
@@ -1978,7 +1994,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, None, PAGE_SIZE)
+            .history(HistoryFilter::default(), None, None, None, PAGE_SIZE)
             .ok()
             .unwrap();
         assert_eq!(ids(&history), ["id-a-1", "id-b-1"]);
@@ -2010,7 +2026,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, None, PAGE_SIZE)
+            .history(HistoryFilter::default(), None, None, None, PAGE_SIZE)
             .ok()
             .unwrap();
         // By the rows' own `ended_at` it would be b, then a, and c would lead both.
@@ -2036,8 +2052,12 @@ mod tests {
                 leftover("2026-06-01T12:00:00Z", "leftover-child-gone", "l", 1),
             ],
         );
-        let page =
-            |before: Option<&str>| model.history(|_| true, None, before, None, 1).ok().unwrap();
+        let page = |before: Option<&str>| {
+            model
+                .history(HistoryFilter::default(), None, before, None, 1)
+                .ok()
+                .unwrap()
+        };
 
         // The row ends before P, the reconciled end after it: L leads, and P follows it.
         let first = page(None);
@@ -2066,7 +2086,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, None, PAGE_SIZE)
+            .history(HistoryFilter::default(), None, None, None, PAGE_SIZE)
             .ok()
             .unwrap();
         assert_eq!(ids(&history), ["id-a-1"]);
@@ -2080,11 +2100,17 @@ mod tests {
         for n in 0..=total {
             let at = format!("2026-06-01T10:{:02}:{:02}Z", n / 60, n % 60);
             lines.push(started(&at, "a", n));
-            lines.push(ended(&at, "a", n, ""));
+            let line = ended(&at, "a", n, "");
+            // Odd Children fail, so the failures filter keeps them and not the even ones.
+            lines.push(if n % 2 == 1 {
+                line.replace(r#""outcome":"complete""#, r#""outcome":"failed""#)
+            } else {
+                line
+            });
         }
         let model = model_of("cap", &lines);
         let history = model
-            .history(|_| true, None, None, None, PAGE_SIZE)
+            .history(HistoryFilter::default(), None, None, None, PAGE_SIZE)
             .ok()
             .unwrap();
         let size = PAGE_SIZE;
@@ -2095,7 +2121,16 @@ mod tests {
             history.children[size - 1].id.as_deref()
         );
         let odd = model
-            .history(|child| child.number % 2 == 1, None, None, None, size)
+            .history(
+                HistoryFilter {
+                    project: None,
+                    failures_only: true,
+                },
+                None,
+                None,
+                None,
+                size,
+            )
             .ok()
             .unwrap();
         // The cap counts the kept: 101 odd Children, over twice as many read.
@@ -2121,7 +2156,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, None, PAGE_SIZE)
+            .history(HistoryFilter::default(), None, None, None, PAGE_SIZE)
             .ok()
             .unwrap();
         let reasons: Vec<_> = history
@@ -2147,7 +2182,7 @@ mod tests {
             ],
         );
         model
-            .history(|_| true, None, None, None, PAGE_SIZE)
+            .history(HistoryFilter::default(), None, None, None, PAGE_SIZE)
             .ok()
             .unwrap()
             .children[0]
@@ -2199,7 +2234,7 @@ mod tests {
             ],
         );
         let history = model
-            .history(|_| true, None, None, None, PAGE_SIZE)
+            .history(HistoryFilter::default(), None, None, None, PAGE_SIZE)
             .ok()
             .unwrap();
         assert_eq!(ids(&history), ["id-b-1"]);
