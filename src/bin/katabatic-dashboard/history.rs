@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use katabatic::child::Outcome;
 use katabatic::events::{Open, parse_rfc3339};
+use katabatic::read_model::ChildResult;
 
 use crate::events;
 use crate::ledger;
@@ -262,7 +263,7 @@ fn row(
         "<li{open} data-tone=\"{}\" data-colour=\"{slot}\"{}><div>{} \
          <span><span data-colour=\"{slot}\"></span>{project}</span> {work} \
          {outcome} {} {pull_request}</div>{logs}</li>\n",
-        tone(child).name(),
+        Tone::of(child.result()).name(),
         ledger::key_attr(child.id.as_deref()),
         time(child, offset),
         run_length(duration(child), longest)
@@ -459,6 +460,14 @@ pub(crate) enum Tone {
 }
 
 impl Tone {
+    /// The colour of a result; the library decides the result, the page only colours it.
+    pub(crate) fn of(result: ChildResult) -> Self {
+        match result {
+            ChildResult::Succeeded => Tone::Success,
+            ChildResult::FoundNothing => Tone::Neutral,
+            ChildResult::Failed => Tone::Failure,
+        }
+    }
     pub(crate) fn name(self) -> &'static str {
         match self {
             Tone::Success => "success",
@@ -487,30 +496,7 @@ impl<'a> Filter<'a> {
 
     pub fn keeps(&self, child: &events::Child) -> bool {
         self.project.is_none_or(|project| child.project == project)
-            && (!self.failed || tone(child) == Tone::Failure)
-    }
-}
-
-/// Success is a completed Child or a landed recovery. The reasons the program gives when it
-/// found nothing to run are neutral; anything else, including no word at all, is a failure.
-pub(crate) fn tone(child: &events::Child) -> Tone {
-    let outcome = child.outcome.as_ref().map(Open::text);
-    let recover = child.recover.as_ref().map(Open::text);
-    let reason = child.reason.as_ref().map(Open::text);
-    tone_of(outcome.as_deref(), recover.as_deref(), reason.as_deref())
-}
-
-/// The same rule over the three words of one `child-ended`, for a row that is not a whole Child.
-pub(crate) fn tone_of(outcome: Option<&str>, recover: Option<&str>, reason: Option<&str>) -> Tone {
-    if outcome == Some("complete") || recover == Some("landed") {
-        Tone::Success
-    } else if matches!(
-        reason,
-        Some("nothing-to-do" | "none-dispatchable" | "nothing-claimed")
-    ) {
-        Tone::Neutral
-    } else {
-        Tone::Failure
+            && (!self.failed || child.result() == ChildResult::Failed)
     }
 }
 
@@ -652,7 +638,7 @@ mod tests {
 
     #[test]
     fn the_tone_follows_what_the_event_says() {
-        let tone = |child: events::Child| tone(&child);
+        let tone = |child: events::Child| Tone::of(child.result());
         assert_eq!(tone(with(Some("complete"), None, None)), Tone::Success);
         assert_eq!(tone(with(None, Some("landed"), None)), Tone::Success);
         assert_eq!(tone(with(None, None, Some("nothing-to-do"))), Tone::Neutral);

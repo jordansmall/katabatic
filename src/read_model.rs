@@ -198,6 +198,63 @@ pub struct Child {
     pub phase: Option<String>,
 }
 
+/// How an ended Child went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildResult {
+    Succeeded,
+    FoundNothing,
+    Failed,
+}
+
+impl ChildResult {
+    /// Success is a completed Child or a landed recovery. The reasons the program gives when it
+    /// found nothing to run mean it found nothing; anything else, including no word at all and a
+    /// word this build has no case for, is a failure.
+    pub fn of(
+        outcome: Option<&Open<child::Outcome>>,
+        recover: Option<&Open<child::RecoverOutcome>>,
+        reason: Option<&Open<child::Reason>>,
+    ) -> Self {
+        if outcome == Some(&Open::Known(child::Outcome::Complete))
+            || recover == Some(&Open::Known(child::RecoverOutcome::Landed))
+        {
+            ChildResult::Succeeded
+        } else if matches!(
+            reason,
+            Some(Open::Known(
+                child::Reason::NothingToDo
+                    | child::Reason::NoneDispatchable
+                    | child::Reason::NothingClaimed
+            ))
+        ) {
+            ChildResult::FoundNothing
+        } else {
+            ChildResult::Failed
+        }
+    }
+
+    /// The same rule over the three words of one `child-ended` as written, for a row that is
+    /// not a whole Child.
+    pub fn of_words(outcome: Option<&str>, recover: Option<&str>, reason: Option<&str>) -> Self {
+        let word = |word: Option<&str>| word.map(str::to_string);
+        Self::of(
+            open_word(word(outcome)).as_ref(),
+            open_word(word(recover)).as_ref(),
+            open_word(word(reason)).as_ref(),
+        )
+    }
+}
+
+impl Child {
+    pub fn result(&self) -> ChildResult {
+        ChildResult::of(
+            self.outcome.as_ref(),
+            self.recover.as_ref(),
+            self.reason.as_ref(),
+        )
+    }
+}
+
 /// One Events line as the read model read it, once.
 pub enum Reading {
     /// This build's own event. `fields` are every field the line carries, as written, including
