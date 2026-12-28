@@ -1,7 +1,9 @@
-//! The reading of the status file, which the Dashboard uses. It names only the fields it
-//! shows and ignores the rest, so a writer that adds a field does not break it; it does not
-//! use the writer's types (only the file's name), so the file stays the only contract between
-//! them.
+//! The reading of the status file. The Dashboard reads it strictly through `read`: a file that
+//! carries another marker or lacks a field it needs is shown raw, with why. The status command's
+//! human form and Apply's wait read it through `tolerant` and `read_tolerant`, which take any
+//! marker and read each field they show on its own. Both name only the fields they show and
+//! ignore the rest, so a writer that adds a field does not break them; neither uses the
+//! writer's types (only the file's name), so the file stays the only contract between them.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,7 +32,7 @@ pub enum Reading {
     Decoded(Box<Status>),
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     /// RFC 3339 time the file was written; kept as text so an unreadable one can still be shown.
@@ -47,9 +49,21 @@ pub struct Status {
     pub projects: Vec<Project>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Katabatic {
+    #[serde(default, deserialize_with = "lenient")]
+    pub spindrift_version: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub configuration_revision: Option<String>,
+    /// The build the program runs from.
+    #[serde(default, deserialize_with = "lenient")]
+    pub build: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub applied: Option<Applied>,
+    /// `None` unless the program waits to replace itself or could not.
+    #[serde(default, deserialize_with = "lenient")]
+    pub replacement: Option<Replacement>,
     /// `None` when log removal is disabled.
     #[serde(default)]
     pub log_removal: Option<LogRemoval>,
@@ -62,30 +76,69 @@ impl Katabatic {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct LogRemoval {
     pub days: u64,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Pool {
-    pub size: u64,
-    #[serde(default)]
-    pub slots: Vec<Slot>,
+/// What the Applied-build link named when the writer last read it.
+#[derive(Debug, Deserialize)]
+pub struct Applied {
+    #[serde(default, deserialize_with = "lenient")]
+    pub build: Option<String>,
+    /// RFC 3339, as the status file wrote it.
+    #[serde(default, deserialize_with = "lenient")]
+    pub at: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
+pub struct Replacement {
+    /// The writer's state name (`waiting`, `waiting-for-turn`, `failed`), kept as text so a
+    /// state added later still shows.
+    #[serde(default, deserialize_with = "lenient")]
+    pub state: String,
+    /// Only a failed replacement says why.
+    #[serde(default, deserialize_with = "lenient")]
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pool {
+    /// Always `Some` once decoded: required, as it was before the commands read it.
+    #[serde(deserialize_with = "present")]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub slots: Vec<Slot>,
+    /// `None` unless a Child is starting its first turn.
+    #[serde(default, deserialize_with = "lenient")]
+    pub starting_turn: Option<StartingTurn>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StartingTurn {
+    #[serde(default, deserialize_with = "lenient")]
+    pub child: Option<u64>,
+    /// RFC 3339, as the status file wrote it.
+    #[serde(default, deserialize_with = "lenient")]
+    pub since: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Slot {
-    pub slot: u64,
+    /// Always `Some` once decoded: required, as it was before the commands read it.
+    #[serde(deserialize_with = "present")]
+    pub slot: Option<u64>,
     #[serde(default)]
     pub state: String,
     #[serde(default)]
     pub project: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub child: Option<u64>,
 }
 
 /// A Child left by a dead Katabatic; it holds its Slot until its process is gone.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Leftover {
     pub slot: u64,
     #[serde(default)]
@@ -96,7 +149,7 @@ pub struct Leftover {
     pub issue: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Child {
     /// Child ids restart, so a Slot is matched to its Child by this, not by id.
     #[serde(default)]
@@ -117,14 +170,14 @@ pub struct Child {
 }
 
 /// Present while the Child waits out a usage limit.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Waiting {
     /// `None` when the limit reported no reset.
     #[serde(default)]
     pub reset: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     pub name: String,
@@ -148,8 +201,8 @@ pub struct Project {
     /// `None` unless the Project is Paused.
     #[serde(default)]
     pub pause: Option<Pause>,
-    #[serde(default)]
-    pub running: u64,
+    #[serde(default, deserialize_with = "present")]
+    pub running: Option<u64>,
     #[serde(default)]
     pub older_build_children: Vec<OlderBuildChild>,
     #[serde(default)]
@@ -196,8 +249,12 @@ pub enum HoldCause {
         reason: Option<String>,
     },
     ModelAccount,
-    /// Carries the `cause` name when it is a string, so a cause added later shows by name.
-    Unknown(Option<String>),
+    /// A cause added later, or an entry that fits none: `name` is the `cause` when it is a string,
+    /// and `fields` every other key of the entry, so a reader can still show what it carried.
+    Unknown {
+        name: Option<String>,
+        fields: serde_json::Map<String, Value>,
+    },
 }
 
 #[derive(Debug, PartialEq, Default)]
@@ -260,7 +317,16 @@ impl<'de> Deserialize<'de> for HoldCause {
                 reason: text("reason"),
             },
             Some("model-account") => HoldCause::ModelAccount,
-            _ => HoldCause::Unknown(name),
+            _ => HoldCause::Unknown {
+                fields: value
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(key, _)| key.as_str() != "cause")
+                    .map(|(key, field)| (key.clone(), field.clone()))
+                    .collect(),
+                name,
+            },
         })
     }
 }
@@ -275,7 +341,7 @@ fn string_in(value: &Value, key: &str) -> String {
 }
 
 /// One span of a Project's Awake window, as the Configuration flake wrote it.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Span {
     #[serde(default)]
     pub start: String,
@@ -287,7 +353,7 @@ pub struct Span {
 }
 
 /// Where a Project's issues live; `scope` is as the Tracker names it (`owner/repo` on GitHub).
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Tracker {
     #[serde(default)]
     pub name: String,
@@ -295,7 +361,7 @@ pub struct Tracker {
     pub scope: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct LastSweep {
     #[serde(default)]
     pub ended: String,
@@ -303,7 +369,7 @@ pub struct LastSweep {
     pub succeeded: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackingOff {
     #[serde(default)]
@@ -312,21 +378,68 @@ pub struct BackingOff {
     pub next_trial: Option<String>,
 }
 
-/// Only when the pause ends is shown; `made` and `origin` are left unread.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Pause {
+    /// Absent, with `origin`, for a pause file the writer could not fully read.
+    #[serde(default, deserialize_with = "lenient")]
+    pub made: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub origin: Option<Origin>,
     #[serde(default)]
     pub ends: String,
 }
 
-#[derive(Deserialize)]
+/// Who made a Pause and through what.
+#[derive(Debug)]
+pub struct Origin {
+    pub user: Option<String>,
+    pub via: Option<String>,
+}
+
+/// Only an object is an origin; a field of it that is not text reads as absent.
+impl<'de> Deserialize<'de> for Origin {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if !value.is_object() {
+            return Err(serde::de::Error::custom("an origin is an object"));
+        }
+        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+        Ok(Origin {
+            user: text("user"),
+            via: text("via"),
+        })
+    }
+}
+
+/// A field the Dashboard never read: one of the wrong type reads as absent rather than turning
+/// the whole file into a raw view.
+fn lenient<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(T::deserialize(value).unwrap_or_default())
+}
+
+/// A field that must be there and of the right type, as the Dashboard has always required, but
+/// that the commands read as optional.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Deserialize)]
 pub struct OlderBuildChild {
-    pub child: u64,
+    /// Always `Some` once decoded: required, as it was before the commands read it.
+    #[serde(deserialize_with = "present")]
+    pub child: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub slot: Option<u64>,
     #[serde(default)]
     pub build: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Demand {
     #[serde(default)]
     pub count: Option<u64>,
@@ -336,7 +449,7 @@ pub struct Demand {
     pub failed: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct ExternalBlocker {
     #[serde(default)]
     pub issue: String,
@@ -350,33 +463,218 @@ pub struct ExternalBlocker {
     pub error: Option<String>,
 }
 
+/// The text of the status file, or the reading that stands in for a file that cannot be read.
+fn file_text(state_root: &Path) -> Result<String, Reading> {
+    match fs::read_to_string(state_root.join(crate::status::FILE)) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == ErrorKind::NotFound => Err(Reading::Absent),
+        Err(error) => Err(Reading::Unreadable(error.to_string())),
+    }
+}
+
 pub fn read(state_root: &Path) -> Reading {
-    let text = match fs::read_to_string(state_root.join(crate::status::FILE)) {
+    let text = match file_text(state_root) {
         Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Reading::Absent,
-        Err(error) => return Reading::Unreadable(error.to_string()),
+        Err(reading) => return reading,
     };
-    let raw = |why: String| Reading::Raw {
-        text: text.clone(),
-        why,
-    };
-    let document: serde_json::Value = match serde_json::from_str(&text) {
+    let document: Value = match serde_json::from_str(&text) {
         Ok(document) => document,
-        Err(error) => return raw(format!("It is not valid JSON ({error}).")),
+        Err(error) => {
+            return Reading::Raw {
+                why: format!("It is not valid JSON ({error})."),
+                text,
+            };
+        }
     };
-    if document.get("schema").and_then(serde_json::Value::as_u64) != Some(SCHEMA) {
-        return raw(NOT_BUILT_FOR.into());
-    }
-    match serde_json::from_value(document) {
+    match decode(document) {
         Ok(status) => Reading::Decoded(Box::new(status)),
-        Err(error) => raw(format!(
-            "It does not have the shape this Dashboard reads ({error})."
-        )),
+        Err(why) => Reading::Raw { text, why },
     }
+}
+
+/// The status file read as far as it goes, for the commands that report what a file says rather
+/// than judge it: `None` when it is absent, unreadable or not JSON, else what `tolerant` makes of
+/// it.
+pub fn read_tolerant(state_root: &Path) -> Option<Status> {
+    let text = file_text(state_root).ok()?;
+    let document = serde_json::from_str(&text).ok()?;
+    Some(tolerant(&document))
+}
+
+/// Reads a status document field by field, never refusing it: another marker reads, and a field
+/// that is missing or of the wrong type is absent (`None`, false, empty) while the rest still
+/// reads. A Project with no text `name` is named `?`, as the status command has always shown it.
+/// A Leftover with no integer `slot` is left out, and a Slot or Child entry that is not an
+/// object reads as one with every field absent.
+pub fn tolerant(document: &Value) -> Status {
+    let katabatic = document.get("katabatic").unwrap_or(&Value::Null);
+    let pool = document.get("pool").unwrap_or(&Value::Null);
+    Status {
+        at: text(document, "at"),
+        katabatic: Katabatic {
+            spindrift_version: text(katabatic, "spindriftVersion"),
+            configuration_revision: text(katabatic, "configurationRevision"),
+            build: text(katabatic, "build"),
+            applied: object(katabatic, "applied").map(|applied| Applied {
+                build: text(applied, "build"),
+                at: text(applied, "at"),
+            }),
+            replacement: object(katabatic, "replacement").map(|replacement| Replacement {
+                state: text(replacement, "state").unwrap_or_default(),
+                why: text(replacement, "why"),
+            }),
+            log_removal: nested(katabatic, "logRemoval"),
+        },
+        pool: Pool {
+            size: number(pool, "size"),
+            slots: list(pool, "slots")
+                .iter()
+                .map(|slot| Slot {
+                    slot: number(slot, "slot"),
+                    state: text(slot, "state").unwrap_or_default(),
+                    project: text(slot, "project"),
+                    child: number(slot, "child"),
+                })
+                .collect(),
+            starting_turn: pool
+                .get("startingTurn")
+                .filter(|turn| !turn.is_null())
+                .map(|turn| StartingTurn {
+                    child: number(turn, "child"),
+                    since: text(turn, "since"),
+                }),
+        },
+        children: list(document, "children")
+            .iter()
+            .map(|child| Child {
+                slot: number(child, "slot"),
+                child: number(child, "child"),
+                project: text(child, "project"),
+                started: text(child, "started"),
+                kind: text(child, "kind").unwrap_or_default(),
+                issue: text(child, "issue"),
+                waiting: object(child, "waiting").map(|waiting| Waiting {
+                    reset: text(waiting, "reset"),
+                }),
+            })
+            .collect(),
+        leftovers: list(document, "leftovers")
+            .iter()
+            .filter_map(|leftover| {
+                Some(Leftover {
+                    slot: number(leftover, "slot")?,
+                    child: number(leftover, "child"),
+                    project: text(leftover, "project"),
+                    issue: text(leftover, "issue"),
+                })
+            })
+            .collect(),
+        projects: list(document, "projects").iter().map(project).collect(),
+    }
+}
+
+fn project(project: &Value) -> Project {
+    Project {
+        name: text(project, "name").unwrap_or_else(|| "?".to_string()),
+        enabled: project.get("enabled").and_then(Value::as_bool),
+        asleep: flag(project, "asleep"),
+        held: list(project, "held")
+            .iter()
+            .filter_map(|entry| HoldCause::deserialize(entry).ok())
+            .collect(),
+        probe_failed: flag(project, "probeFailed"),
+        probe_interval_seconds: number(project, "probeIntervalSeconds"),
+        sweep_failing: flag(project, "sweepFailing"),
+        last_sweep: nested(project, "lastSweep"),
+        backing_off: nested(project, "backingOff"),
+        pause: object(project, "pause").map(|pause| Pause {
+            made: text(pause, "made"),
+            origin: object(pause, "origin").map(|origin| Origin {
+                user: text(origin, "user"),
+                via: text(origin, "via"),
+            }),
+            ends: text(pause, "ends").unwrap_or_default(),
+        }),
+        running: number(project, "running"),
+        older_build_children: list(project, "olderBuildChildren")
+            .iter()
+            .map(|entry| OlderBuildChild {
+                child: number(entry, "child"),
+                slot: number(entry, "slot"),
+                build: text(entry, "build").unwrap_or_default(),
+            })
+            .collect(),
+        // The human form names every kind that has an entry, so a count that is not a number
+        // still leaves the kind in.
+        demand: project
+            .get("demand")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .map(|(kind, ask)| {
+                let demand = Demand {
+                    count: number(ask, "count"),
+                    asked: text(ask, "asked").unwrap_or_default(),
+                    failed: flag(ask, "failed"),
+                };
+                (kind.clone(), demand)
+            })
+            .collect(),
+        external_blockers: list(project, "externalBlockers")
+            .iter()
+            .filter_map(|blocker| ExternalBlocker::deserialize(blocker).ok())
+            .collect(),
+        held_on_route: number(project, "heldOnRoute").unwrap_or_default(),
+        pin: text(project, "pin"),
+        spindrift_version: text(project, "spindriftVersion"),
+        weight: number(project, "weight"),
+        cap: number(project, "cap"),
+        tracker: nested(project, "tracker"),
+        awake_window: nested(project, "awakeWindow"),
+    }
+}
+
+fn text(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn number(value: &Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(Value::as_u64)
+}
+
+fn flag(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn object<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    value.get(key).filter(|section| section.is_object())
+}
+
+/// A field only the Dashboard shows, read whole: one that does not fit reads as absent.
+fn nested<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> Option<T> {
+    value.get(key).and_then(|field| T::deserialize(field).ok())
+}
+
+/// Reads an already parsed status document, or says why it is not one this reader understands.
+fn decode(document: Value) -> Result<Status, String> {
+    if document.get("schema").and_then(Value::as_u64) != Some(SCHEMA) {
+        return Err(NOT_BUILT_FOR.into());
+    }
+    serde_json::from_value(document)
+        .map_err(|error| format!("It does not have the shape this Dashboard reads ({error})."))
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     /// Writes `text` as the status file of a fresh State root and reads it back through `read`.
@@ -441,12 +739,18 @@ mod tests {
         assert_eq!(status.at.as_deref(), Some("2026-01-02T03:04:05Z"));
         assert_eq!(status.katabatic.removal_days(), Some(14));
 
-        assert_eq!(status.pool.size, 3);
+        assert_eq!(status.pool.size, Some(3));
         let slots: Vec<_> = status
             .pool
             .slots
             .iter()
-            .map(|slot| (slot.slot, slot.state.as_str(), slot.project.as_deref()))
+            .map(|slot| {
+                (
+                    slot.slot.unwrap(),
+                    slot.state.as_str(),
+                    slot.project.as_deref(),
+                )
+            })
             .collect();
         assert_eq!(
             slots,
@@ -539,9 +843,9 @@ mod tests {
             Some("2026-01-02T03:04:35Z")
         );
         assert!(demo.pause.is_none());
-        assert_eq!(demo.running, 3);
+        assert_eq!(demo.running, Some(3));
         assert_eq!(demo.older_build_children.len(), 1);
-        assert_eq!(demo.older_build_children[0].child, 3);
+        assert_eq!(demo.older_build_children[0].child, Some(3));
         assert_eq!(
             demo.older_build_children[0].build,
             "/nix/store/cccccccccccccccccccccccccccccccc-katabatic-1.4.1"
@@ -648,7 +952,7 @@ mod tests {
         assert_eq!(project.enabled, None);
         assert!(!project.asleep && !project.probe_failed && !project.sweep_failing);
         assert!(project.held.is_empty() && project.demand.is_empty());
-        assert_eq!(project.running, 0);
+        assert_eq!(project.running, None);
         assert!(project.awake_window.is_none() && project.tracker.is_none());
     }
 
@@ -662,6 +966,130 @@ mod tests {
             assert_eq!(shown, text);
             assert_eq!(why, "It carries a marker this Dashboard was not built for.");
         }
+    }
+
+    #[test]
+    fn the_fixtures_katabatic_reads_its_build_and_replacement() {
+        let katabatic = decoded("fixture-katabatic", FIXTURE).katabatic;
+        assert_eq!(katabatic.spindrift_version.as_deref(), Some("1.4.2"));
+        assert_eq!(
+            katabatic.configuration_revision.as_deref(),
+            Some("fedcba9876543210fedcba9876543210fedcba98")
+        );
+        assert_eq!(
+            katabatic.build.as_deref(),
+            Some("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-katabatic-1.4.2")
+        );
+        let applied = katabatic.applied.unwrap();
+        assert_eq!(
+            applied.build.as_deref(),
+            Some("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-katabatic-1.4.3")
+        );
+        assert_eq!(applied.at.as_deref(), Some("2026-01-02T03:03:30Z"));
+        let replacement = katabatic.replacement.unwrap();
+        assert_eq!(replacement.state, "failed");
+        assert_eq!(
+            replacement.why.as_deref(),
+            Some("Permission denied (os error 13)")
+        );
+        let bare = decoded("bare-katabatic", r#"{"schema":1,"pool":{"size":1}}"#).katabatic;
+        assert!(bare.build.is_none() && bare.applied.is_none() && bare.replacement.is_none());
+        let waiting: Katabatic =
+            serde_json::from_str(r#"{"replacement":{"state":"waiting"}}"#).unwrap();
+        let waiting = waiting.replacement.unwrap();
+        assert_eq!((waiting.state.as_str(), waiting.why), ("waiting", None));
+    }
+
+    #[test]
+    fn the_fixtures_pool_pause_and_older_build_read_what_the_human_form_names() {
+        let status = decoded("fixture-more", FIXTURE);
+        let children: Vec<_> = status.pool.slots.iter().map(|slot| slot.child).collect();
+        assert_eq!(children, [Some(7), Some(8), Some(3)]);
+        let turn = status.pool.starting_turn.as_ref().unwrap();
+        assert_eq!(
+            (turn.child, turn.since.as_deref()),
+            (Some(7), Some("2026-01-02T03:04:03Z"))
+        );
+        let [demo, _, limited, _] = &status.projects[..] else {
+            panic!("four Projects")
+        };
+        assert_eq!(demo.older_build_children[0].slot, Some(2));
+        let pause = limited.pause.as_ref().unwrap();
+        assert_eq!(pause.made.as_deref(), Some("2026-01-02T03:00:00Z"));
+        let origin = pause.origin.as_ref().unwrap();
+        assert_eq!(
+            (origin.user.as_deref(), origin.via.as_deref()),
+            (Some("alice"), Some("cli"))
+        );
+        assert_eq!(pause.ends, "2026-01-02T05:00:00Z");
+    }
+
+    #[test]
+    fn a_project_without_running_or_the_fields_only_the_commands_read_decodes_as_absent() {
+        let status = decoded(
+            "no-running",
+            r#"{"schema":1,"pool":{"size":1},"projects":[{"name":"a","pause":{"ends":"x"},
+                "olderBuildChildren":[{"child":1}]}]}"#,
+        );
+        assert!(status.pool.starting_turn.is_none());
+        let project = &status.projects[0];
+        assert_eq!(project.running, None);
+        let pause = project.pause.as_ref().unwrap();
+        assert!(pause.made.is_none() && pause.origin.is_none());
+        assert_eq!(project.older_build_children[0].slot, None);
+    }
+
+    #[test]
+    fn a_project_whose_running_is_null_still_shows_the_file_raw() {
+        let (_, why) = raw(
+            "null-running",
+            r#"{"schema":1,"pool":{"size":1},"projects":[{"name":"a","running":null}]}"#,
+        );
+        assert!(why.contains("null"), "{why}");
+    }
+
+    #[test]
+    fn a_pause_origin_that_is_not_an_object_reads_as_absent() {
+        for origin in [r#""operator""#, "7", "null", "[]"] {
+            let pause: Pause =
+                serde_json::from_str(&format!(r#"{{"origin":{origin},"ends":"x"}}"#)).unwrap();
+            assert!(pause.origin.is_none(), "{origin}");
+        }
+        let odd: Pause = serde_json::from_str(r#"{"origin":{"user":3,"via":"cli"}}"#).unwrap();
+        let origin = odd.origin.unwrap();
+        assert_eq!((origin.user, origin.via.as_deref()), (None, Some("cli")));
+    }
+
+    #[test]
+    fn decode_refuses_another_marker_and_a_wrong_shape_with_the_reads_why() {
+        let other: Value = serde_json::from_str(r#"{"schema":2,"pool":{"size":1}}"#).unwrap();
+        assert_eq!(decode(other).err().as_deref(), Some(NOT_BUILT_FOR));
+        let shapeless: Value = serde_json::from_str(r#"{"schema":1}"#).unwrap();
+        let why = decode(shapeless).err().unwrap();
+        assert!(
+            why.starts_with("It does not have the shape this Dashboard reads ("),
+            "{why}"
+        );
+        let fine: Value = serde_json::from_str(r#"{"schema":1,"pool":{"size":1}}"#).unwrap();
+        assert!(decode(fine).is_ok());
+    }
+
+    #[test]
+    fn a_pool_without_size_or_a_slot_without_slot_still_shows_the_file_raw() {
+        let (_, why) = raw("no-size", r#"{"schema":1,"pool":{}}"#);
+        assert!(why.contains("missing field `size`"), "{why}");
+        let (_, why) = raw(
+            "no-slot",
+            r#"{"schema":1,"pool":{"size":1,"slots":[{"state":"free"}]}}"#,
+        );
+        assert!(why.contains("missing field `slot`"), "{why}");
+        let (_, why) = raw(
+            "no-older-child",
+            r#"{"schema":1,"pool":{"size":1},"projects":[{"name":"a","olderBuildChildren":[{}]}]}"#,
+        );
+        assert!(why.contains("missing field `child`"), "{why}");
+        let (_, why) = raw("null-size", r#"{"schema":1,"pool":{"size":null}}"#);
+        assert!(why.contains("invalid type"), "{why}");
     }
 
     #[test]
@@ -841,11 +1269,33 @@ mod tests {
         );
     }
 
+    fn unknown(name: Option<&str>, fields: Value) -> HoldCause {
+        HoldCause::Unknown {
+            name: name.map(str::to_string),
+            fields: fields.as_object().unwrap().clone(),
+        }
+    }
+
+    #[test]
+    fn an_unknown_cause_keeps_every_other_field_of_its_entry() {
+        assert_eq!(
+            held(r#"{"cause":"blocker","issue":"9","nested":{"a":[1]}}"#),
+            [unknown(
+                Some("blocker"),
+                json!({"issue": "9", "nested": {"a": [1]}})
+            )]
+        );
+        assert_eq!(
+            held(r#"{"cause":7,"issue":"9"}"#),
+            [unknown(None, json!({"issue": "9"}))]
+        );
+    }
+
     #[test]
     fn an_unknown_string_cause_keeps_its_name() {
         assert_eq!(
             held(r#"{"cause":"sleeping-on-it","why":1}"#),
-            [HoldCause::Unknown(Some("sleeping-on-it".into()))]
+            [unknown(Some("sleeping-on-it"), json!({"why": 1}))]
         );
     }
 
@@ -860,7 +1310,7 @@ mod tests {
             r#""box""#,
             "[]",
         ] {
-            assert_eq!(held(entry), [HoldCause::Unknown(None)], "{entry}");
+            assert_eq!(held(entry), [unknown(None, json!({}))], "{entry}");
         }
     }
 
@@ -874,7 +1324,7 @@ mod tests {
         assert_eq!(
             status.projects[0].held,
             [
-                HoldCause::Unknown(None),
+                unknown(None, json!({})),
                 HoldCause::Credentials {
                     need: vec![],
                     files: vec![]
@@ -882,6 +1332,196 @@ mod tests {
                 HoldCause::Box
             ]
         );
+    }
+
+    fn tolerantly(json: &str) -> Status {
+        tolerant(&serde_json::from_str(json).unwrap())
+    }
+
+    #[test]
+    fn the_tolerant_reading_accepts_another_marker() {
+        let status = tolerantly(r#"{"schema":2,"at":"x","pool":{"size":4}}"#);
+        assert_eq!(status.at.as_deref(), Some("x"));
+        assert_eq!(status.pool.size, Some(4));
+    }
+
+    #[test]
+    fn the_tolerant_reading_of_the_writers_fixture_equals_the_strict_one() {
+        let strict = decoded("fixture-strict", FIXTURE);
+        let tolerant = tolerantly(FIXTURE);
+        assert_eq!(format!("{tolerant:#?}"), format!("{strict:#?}"));
+    }
+
+    #[test]
+    fn the_tolerant_reading_without_a_pool_has_no_size_and_no_slots() {
+        let status = tolerantly(r#"{"schema":1,"at":"x"}"#);
+        assert_eq!(status.pool.size, None);
+        assert!(status.pool.slots.is_empty() && status.pool.starting_turn.is_none());
+    }
+
+    #[test]
+    fn the_tolerant_reading_keeps_a_slot_without_a_slot_number() {
+        let status =
+            tolerantly(r#"{"pool":{"slots":[{"state":"busy"},7,{"slot":1,"state":"free"}]}}"#);
+        let slots: Vec<_> = status
+            .pool
+            .slots
+            .iter()
+            .map(|s| (s.slot, s.state.as_str()))
+            .collect();
+        assert_eq!(slots, [(None, "busy"), (None, ""), (Some(1), "free")]);
+    }
+
+    #[test]
+    fn the_tolerant_reading_names_a_project_without_a_name_question_mark() {
+        let status = tolerantly(r#"{"projects":[{},{"name":3},{"name":"a"}]}"#);
+        let names: Vec<_> = status.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["?", "?", "a"]);
+    }
+
+    #[test]
+    fn the_tolerant_reading_takes_a_null_asleep_as_awake() {
+        let status = tolerantly(r#"{"projects":[{"name":"a","asleep":null,"enabled":"yes"}]}"#);
+        assert!(!status.projects[0].asleep);
+        assert_eq!(status.projects[0].enabled, None);
+    }
+
+    #[test]
+    fn the_tolerant_reading_survives_a_misshapen_backing_off_and_keeps_the_rest() {
+        let status = tolerantly(
+            r#"{"projects":[{"name":"a","backingOff":{"failures":"x"},"running":2,"tracker":5}]}"#,
+        );
+        let project = &status.projects[0];
+        assert!(project.backing_off.is_none() && project.tracker.is_none());
+        assert_eq!(project.running, Some(2));
+    }
+
+    #[test]
+    fn the_tolerant_reading_keeps_a_demand_kind_whose_count_is_not_a_number() {
+        let status = tolerantly(
+            r#"{"projects":[{"name":"a","demand":{"work":{"count":"x"},"recover":3,"research":{"count":2}}}]}"#,
+        );
+        let demand: Vec<_> = status.projects[0]
+            .demand
+            .iter()
+            .map(|(k, d)| (k.as_str(), d.count))
+            .collect();
+        assert_eq!(
+            demand,
+            [("recover", None), ("research", Some(2)), ("work", None)]
+        );
+    }
+
+    #[test]
+    fn the_tolerant_reading_of_a_document_that_is_not_an_object_is_all_absent() {
+        for document in [
+            json!(null),
+            json!(7),
+            json!([1]),
+            json!("x"),
+            json!({"pool":3,"projects":{}}),
+        ] {
+            let status = tolerant(&document);
+            assert!(
+                status.at.is_none() && status.pool.size.is_none(),
+                "{document}"
+            );
+            assert!(
+                status.pool.slots.is_empty() && status.children.is_empty(),
+                "{document}"
+            );
+            assert!(
+                status.leftovers.is_empty() && status.projects.is_empty(),
+                "{document}"
+            );
+            assert!(status.katabatic.build.is_none() && status.katabatic.applied.is_none());
+        }
+    }
+
+    #[test]
+    fn the_tolerant_reading_takes_a_starting_turn_that_is_not_an_object_as_one_with_no_child() {
+        let status = tolerantly(r#"{"pool":{"startingTurn":7}}"#);
+        let turn = status.pool.starting_turn.unwrap();
+        assert_eq!((turn.child, turn.since), (None, None));
+        assert!(
+            tolerantly(r#"{"pool":{"startingTurn":null}}"#)
+                .pool
+                .starting_turn
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_tolerant_reading_of_the_katabatic_section_reads_what_apply_waits_on() {
+        let status = tolerantly(
+            r#"{"katabatic":{"build":"/b","applied":{"build":"/n","at":"t"},
+                "replacement":{"state":"failed","why":3}},"pool":{"startingTurn":{"child":4}}}"#,
+        );
+        let katabatic = status.katabatic;
+        assert_eq!(katabatic.build.as_deref(), Some("/b"));
+        let applied = katabatic.applied.unwrap();
+        assert_eq!(
+            (applied.build.as_deref(), applied.at.as_deref()),
+            (Some("/n"), Some("t"))
+        );
+        let replacement = katabatic.replacement.unwrap();
+        assert_eq!(
+            (replacement.state.as_str(), replacement.why),
+            ("failed", None)
+        );
+        assert_eq!(status.pool.starting_turn.unwrap().child, Some(4));
+        assert!(
+            tolerantly(r#"{"katabatic":{"applied":"x","replacement":[]}}"#)
+                .katabatic
+                .applied
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_leftover_without_a_slot_is_left_out_and_a_held_entry_never_fails() {
+        let status = tolerantly(
+            r#"{"leftovers":[{"child":1},{"slot":2,"child":3}],
+                "projects":[{"name":"a","held":[7,{"cause":"box"}]}]}"#,
+        );
+        assert_eq!(status.leftovers.len(), 1);
+        assert_eq!(status.projects[0].held.len(), 2);
+    }
+
+    #[test]
+    fn the_wrong_type_of_a_field_only_the_commands_read_does_not_make_the_file_raw() {
+        let status = decoded(
+            "odd-added-fields",
+            r#"{"schema":1,"pool":{"size":1,"startingTurn":"x","slots":[{"slot":0,"child":"y"}]},
+                "katabatic":{"spindriftVersion":3,"build":[],"applied":{"build":1,"at":{}},
+                             "replacement":{"state":4,"why":5}},
+                "projects":[{"name":"a","pause":{"made":1,"origin":"o","ends":"z"},
+                             "olderBuildChildren":[{"child":1,"slot":"s"}]}]}"#,
+        );
+        assert!(status.pool.starting_turn.is_none());
+        assert_eq!(status.pool.slots[0].child, None);
+        assert!(status.katabatic.spindrift_version.is_none() && status.katabatic.build.is_none());
+        assert!(status.katabatic.applied.unwrap().build.is_none());
+        assert_eq!(status.katabatic.replacement.unwrap().state, "");
+        let pause = status.projects[0].pause.as_ref().unwrap();
+        assert!(pause.made.is_none() && pause.origin.is_none());
+        assert_eq!(status.projects[0].older_build_children[0].slot, None);
+    }
+
+    #[test]
+    fn the_tolerant_read_of_a_file_is_none_unless_it_is_json() {
+        let root = std::env::temp_dir().join(format!("katabatic-tolerant-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        assert!(read_tolerant(&root).is_none());
+        fs::write(root.join(crate::status::FILE), "{not json").unwrap();
+        assert!(read_tolerant(&root).is_none());
+        fs::write(
+            root.join(crate::status::FILE),
+            r#"{"schema":2,"pool":{"size":2}}"#,
+        )
+        .unwrap();
+        assert_eq!(read_tolerant(&root).unwrap().pool.size, Some(2));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
