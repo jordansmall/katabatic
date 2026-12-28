@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{ClaimedIssue, Event, HeldCause, HoldEndedCause, Open, parse_rfc3339};
+use katabatic::read_model::{FeedEntry, FeedFilter, FeedPage};
 use katabatic::requests::{Kind, Origin, Refusal};
 use serde_json::Value;
 
@@ -15,136 +16,26 @@ use crate::history::{self, day_number, heading};
 use crate::ledger::{self, palette_slot};
 use crate::pages::{compact_duration, escape, external_link};
 use crate::query::{Offset, Query, local};
-use crate::read_model::{Explanation, ReadModel, Reason, Unavailable, names_project};
+use crate::read_model::{Explanation, ReadModel, Reason};
 pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, Reading, unix_seconds};
 
-/// One feed row: the stored line as read, with its `id`, filed under its UTC `day`.
-pub(crate) struct Entry {
-    id: String,
-    day: String,
-    reading: Reading,
-}
-
-pub(crate) struct Recent {
-    entries: Vec<Entry>,
-    /// The Project of every interpreted event read, whether or not the filter keeps it.
-    projects: BTreeSet<String>,
-    /// The kind (`event`) of every interpreted event read, likewise.
-    kinds: BTreeSet<String>,
-    /// A non-blank line was read, kept or not: tells a root with no events from one whose events
-    /// the filter hides.
-    read_any: bool,
-    /// Rows to keep before the page is full.
-    limit: usize,
-}
-
-impl Recent {
-    pub(crate) fn new(limit: usize) -> Self {
-        Recent {
-            entries: Vec::new(),
-            projects: BTreeSet::new(),
-            kinds: BTreeSet::new(),
-            read_any: false,
-            limit,
-        }
-    }
-
-    /// Takes the next older stored row, filed under its UTC `day`: it counts toward the
-    /// Projects and kinds read, and is kept if `filter` keeps it. True once the page is full.
-    pub(crate) fn take(
-        &mut self,
-        filter: Filter<'_>,
-        id: String,
-        day: String,
-        reading: Reading,
-    ) -> bool {
-        self.read_any = true;
-        let kept = match shown_fields(&reading) {
-            Some(fields) => {
-                if let Some(name) = fields.get("project").filter(|v| !v.is_null()) {
-                    self.projects.insert(plain(name));
-                }
-                self.kinds.extend(text(fields, "event").map(str::to_string));
-                filter.keeps(Some(fields))
-            }
-            None => filter.keeps(None),
-        };
-        if kept {
-            self.entries.push(Entry { id, day, reading });
-        }
-        self.entries.len() >= self.limit
-    }
-}
-
-/// The feed `filter` keeps from the rows older than `before` (all of them, for none), newest
-/// first, read lazily so the scan stops once `size` rows and one more are kept: the extra row
-/// says an older page exists.
-fn recent(
-    model: &ReadModel,
-    filter: Filter<'_>,
-    before: Option<&str>,
-    size: usize,
-) -> Result<Recent, Unavailable> {
-    let mut recent = Recent::new(size + 1);
-    model.recent(before, |id, day, reading| {
-        recent.take(filter, id, day, reading)
-    })?;
-    Ok(recent)
-}
-
 /// What the query narrows the feed to. Values are compared as received.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Filter<'a> {
-    project: Option<&'a str>,
-    kind: Option<&'a str>,
-    routine: bool,
+pub(crate) type Filter<'a> = FeedFilter<'a>;
+
+/// Reads the feed's filter from the query.
+trait FromQuery<'a> {
+    /// An empty `project` or `kind` is absent, and `routine` is on only for exactly `1`.
+    fn from_query(query: &Query<'a>) -> Self;
 }
 
-impl<'a> Filter<'a> {
-    /// An empty `project` or `kind` is absent, and `routine` is on only for exactly `1`.
+impl<'a> FromQuery<'a> for FeedFilter<'a> {
     fn from_query(query: &Query<'a>) -> Self {
         let named = |name| query.get(name).filter(|value| !value.is_empty());
-        Filter {
+        FeedFilter {
             project: named("project"),
             kind: named("kind"),
             routine: query.get("routine") == Some("1"),
         }
-    }
-
-    /// Whether the feed shows a row: `event` is the interpreted event, none for a row shown
-    /// raw. A raw row has no project or kind to match, so it stays only while neither is asked
-    /// for, and it is never routine.
-    fn keeps(&self, event: Option<&Fields>) -> bool {
-        let Some(fields) = event else {
-            return self.project.is_none() && self.kind.is_none();
-        };
-        // A Request aimed at a Project names it as its target, not as its project.
-        let aimed = matches!(
-            text(fields, "event"),
-            Some("request-accepted" | "request-refused")
-        ) && text(fields, "kind")
-            .and_then(|word| serde_json::from_value(serde_json::Value::from(word)).ok())
-            .is_some_and(names_project);
-        let project = fields
-            .get("project")
-            .or_else(|| fields.get("target").filter(|_| aimed))
-            .filter(|value| !value.is_null());
-        self.project
-            .is_none_or(|wanted| project.map(plain).as_deref() == Some(wanted))
-            && self
-                .kind
-                .is_none_or(|wanted| text(fields, "event") == Some(wanted))
-            && (self.routine || self.kind.is_some() || !is_routine(fields))
-    }
-}
-
-/// An event that is the feed's background noise: a box that built and passed, a change of
-/// demand, a box starting, a Child claimed. A box that failed or timed out is never routine.
-fn is_routine(fields: &Fields) -> bool {
-    match text(fields, "event") {
-        Some("box-built") => text(fields, "result") == Some("passed"),
-        Some("demand-changed" | "box-started" | "child-claimed") => true,
-        _ => false,
     }
 }
 
@@ -1077,35 +968,6 @@ fn filters(filter: &Filter<'_>, query: &Query, projects: &BTreeSet<String>) -> S
     )
 }
 
-/// `asked` without a Project or kind no Project or event has, which is ignored as if absent. The
-/// rows `found` are only a page of the table, so a value they lack is looked up in all of it.
-fn known_filter<'a>(
-    model: &ReadModel,
-    asked: Filter<'a>,
-    found: &Recent,
-    status_projects: &[String],
-) -> Result<Filter<'a>, Unavailable> {
-    let project = match asked.project {
-        Some(name)
-            if status_projects.iter().any(|known| known == name)
-                || found.projects.contains(name)
-                || model.has_project(name)? =>
-        {
-            Some(name)
-        }
-        _ => None,
-    };
-    let kind = match asked.kind {
-        Some(kind) if found.kinds.contains(kind) || model.has_kind(kind)? => Some(kind),
-        _ => None,
-    };
-    Ok(Filter {
-        project,
-        kind,
-        ..asked
-    })
-}
-
 /// `status_projects` are the names the status file lists; the feed adds those of its rows.
 pub fn render(
     model: &ReadModel,
@@ -1116,27 +978,17 @@ pub fn render(
 ) -> String {
     let asked = Filter::from_query(query);
     let size = query.page_size();
-    let before = match query.before() {
-        Some(id) => match model.has_event(id) {
-            Ok(known) => known.then_some(id),
-            Err(unavailable) => return unavailable.explanation(),
-        },
-        None => None,
-    };
-    let mut found = match recent(model, asked, before, size) {
-        Ok(found) => found,
+    let FeedPage {
+        entries,
+        older,
+        filter,
+        before,
+        projects,
+        read_any,
+    } = match model.feed(asked, query.before(), size, status_projects) {
+        Ok(page) => page,
         Err(unavailable) => return unavailable.explanation(),
     };
-    let filter = match known_filter(model, asked, &found, status_projects) {
-        Ok(filter) => filter,
-        Err(unavailable) => return unavailable.explanation(),
-    };
-    if filter != asked {
-        found = match recent(model, filter, before, size) {
-            Ok(found) => found,
-            Err(unavailable) => return unavailable.explanation(),
-        };
-    }
     // A link must not carry a value that was ignored.
     let linked = match (filter.project != asked.project, filter.kind != asked.kind) {
         (true, true) => Some(query.without("project").without("kind")),
@@ -1145,20 +997,6 @@ pub fn render(
         (false, false) => None,
     };
     let query = linked.as_ref().unwrap_or(query);
-    let Recent {
-        mut entries,
-        projects: seen,
-        read_any,
-        ..
-    } = found;
-    // `recent` reads one row past the page: its presence is what makes an Older link.
-    let has_older = entries.len() > size;
-    entries.truncate(size);
-    let older = entries
-        .last()
-        .filter(|_| has_older)
-        .map(|entry| entry.id.clone());
-    let projects: BTreeSet<String> = status_projects.iter().cloned().chain(seen).collect();
     if entries.is_empty() {
         if before.is_some() {
             let newest = format!("/events{}", query.with("before", None));
@@ -1183,7 +1021,7 @@ pub fn render(
     // neighbour's group, so placing it needs the rows after it: collect them all first.
     let rows: Vec<(String, Row)> = entries
         .into_iter()
-        .map(|Entry { day, reading, .. }| (day, line_html(&reading, offset, query, today)))
+        .map(|FeedEntry { day, reading, .. }| (day, line_html(&reading, offset, query, today)))
         .collect();
     let mut placed: Vec<(Group, String)> = Vec::with_capacity(rows.len());
     for (at, (stored_date, row)) in rows.iter().enumerate() {

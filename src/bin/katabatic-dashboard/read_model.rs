@@ -2,7 +2,7 @@
 //! none.
 
 pub(crate) use katabatic::read_model::{
-    Holder, Outcome, ReadModel, Reason, RequestAnswer, Unavailable, names_project, open,
+    Holder, Outcome, ReadModel, Reason, RequestAnswer, Unavailable, open,
 };
 
 use crate::pages::escape;
