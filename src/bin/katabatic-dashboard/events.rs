@@ -76,13 +76,14 @@ pub(crate) fn log_state(
     path: &str,
     removable_at: Option<&str>,
     removal_days: Option<u64>,
+    now: SystemTime,
 ) -> LogState {
     if !matches!(fs::metadata(path), Err(error) if error.kind() == ErrorKind::NotFound) {
         return LogState::Present;
     }
     let pruned = removal_days
         .zip(removable_at)
-        .is_some_and(|(days, at)| older_than(at, days));
+        .is_some_and(|(days, at)| older_than(at, days, now));
     if pruned {
         LogState::Pruned
     } else {
@@ -142,6 +143,7 @@ pub fn render_child(
         facts,
         query,
         removal_days,
+        now,
         &format!("/child/{}", facts.id.as_deref().unwrap_or_default()),
         false,
     );
@@ -1074,12 +1076,12 @@ pub fn render(
 }
 
 /// Whether `at`, in the writer's `YYYY-MM-DDTHH:MM:SSZ` form, is more than `days` days before
-/// now. A time that does not parse, or lies in the future, is not old.
-fn older_than(at: &str, days: u64) -> bool {
+/// `now`. A time that does not parse, or lies in the future, is not old.
+fn older_than(at: &str, days: u64, now: SystemTime) -> bool {
     let Some(then) = unix_seconds(at) else {
         return false;
     };
-    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+    let Ok(now) = now.duration_since(UNIX_EPOCH) else {
         return false;
     };
     let age = i128::from(now.as_secs()) - i128::from(then);

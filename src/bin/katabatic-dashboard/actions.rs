@@ -26,6 +26,7 @@ pub fn request(
     state_root: &Path,
     actions: &Actions,
     head: &Head,
+    now: SystemTime,
     read_body: impl FnOnce() -> Result<Vec<u8>, Response>,
 ) -> Response {
     // An abort names a Child by its durable identity; the rest name a Project.
@@ -51,11 +52,10 @@ pub fn request(
             return Response::text(500, running.message(state_root));
         }
     }
-    let request =
-        match requests::from_dashboard(&mut Generator::new(), SystemTime::now(), kind, target) {
-            Ok(request) => request,
-            Err(e) => return Response::text(500, format!("cannot make the Request: {e}")),
-        };
+    let request = match requests::from_dashboard(&mut Generator::new(), now, kind, target) {
+        Ok(request) => request,
+        Err(e) => return Response::text(500, format!("cannot make the Request: {e}")),
+    };
     if let Err(e) = requests::write(state_root, &request) {
         return Response::text(
             500,
@@ -93,6 +93,7 @@ pub fn pause_or_resume(
     state_root: &Path,
     actions: &Actions,
     head: &Head,
+    now: SystemTime,
     read_body: impl FnOnce() -> Result<Vec<u8>, Response>,
 ) -> Response {
     let form = match guarded(actions, head, read_body) {
@@ -113,7 +114,7 @@ pub fn pause_or_resume(
             project,
             None,
             requests::Origin::Dashboard,
-            SystemTime::now(),
+            now,
         )
         .map(drop)
     } else {
