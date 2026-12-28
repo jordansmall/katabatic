@@ -1,6 +1,7 @@
 //! The read model: the one place Katabatic's readers, such as the Dashboard, open the Events
 //! database. It reads only `events_v1` and `children_v1`, and writes nothing under the State root.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
@@ -702,6 +703,36 @@ static PROJECT_EVENTS_SQL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// What the Events feed is narrowed to. Values are compared as received.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FeedFilter<'a> {
+    pub project: Option<&'a str>,
+    pub kind: Option<&'a str>,
+    pub routine: bool,
+}
+
+/// One feed row: the stored line as read, with its `id`, filed under its UTC `day`.
+pub struct FeedEntry {
+    pub id: String,
+    pub day: String,
+    pub reading: Reading,
+}
+
+/// The answer to one feed question.
+pub struct FeedPage<'a> {
+    /// Newest first, at most the size asked.
+    pub entries: Vec<FeedEntry>,
+    /// The id to page from for the next older page; set only when an older row exists.
+    pub older: Option<String>,
+    /// The filter answered.
+    pub filter: FeedFilter<'a>,
+    /// The cursor answered: the one asked when it names an event, else none.
+    pub before: Option<&'a str>,
+    pub projects: BTreeSet<String>,
+    /// Whether any row was read, kept or not.
+    pub read_any: bool,
+}
+
 fn unreadable(error: rusqlite::Error) -> Unavailable {
     Unavailable::Unreadable(error.to_string())
 }
@@ -737,6 +768,44 @@ impl ReadModel {
             }
         }
         Ok(())
+    }
+
+    /// One page of the Events feed: up to `size` rows older than `before`, newest first, and
+    /// whether an older page exists.
+    pub fn feed<'a>(
+        &self,
+        asked: FeedFilter<'a>,
+        before: Option<&'a str>,
+        size: usize,
+        known_projects: &[String],
+    ) -> Result<FeedPage<'a>, Unavailable> {
+        // A cursor naming no event is no cursor: the newest page, not an empty one.
+        let before = match before {
+            Some(id) => self.has_event(id)?.then_some(id),
+            None => None,
+        };
+        let mut entries = Vec::new();
+        let mut read_any = false;
+        // One row past the page: its presence is what says an older page exists.
+        self.recent(before, |id, day, reading| {
+            read_any = true;
+            entries.push(FeedEntry { id, day, reading });
+            entries.len() > size
+        })?;
+        let has_older = entries.len() > size;
+        entries.truncate(size);
+        let older = entries
+            .last()
+            .filter(|_| has_older)
+            .map(|entry| entry.id.clone());
+        Ok(FeedPage {
+            entries,
+            older,
+            filter: asked,
+            before,
+            projects: known_projects.iter().cloned().collect(),
+            read_any,
+        })
     }
 
     /// The first event answering the Request `id`, `request-accepted` or `request-refused`, as
