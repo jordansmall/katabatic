@@ -127,8 +127,8 @@ pub enum Ending {
     /// failed, had its configuration invalid, exited with an unknown code, was killed by a
     /// signal, or could not be started.
     Failed,
-    /// Exited 0 with no claim (lost or already in flight), was asked to stop, or found its Box
-    /// absent.
+    /// Exited 0 with no claim (lost or already in flight), was asked to stop, found its Box
+    /// absent, or was left over from before a restart and ended unwatched.
     Excused,
 }
 
@@ -142,6 +142,39 @@ pub struct ChildEnd {
     pub stopped_on_request: bool,
     pub exit: ChildExit,
     pub claimed: bool,
+}
+
+impl ChildEnd {
+    /// How the end reads for its Project's failure count. `None` for a Child that found nothing:
+    /// the found-nothing rule decides whether that counts.
+    pub fn ending(&self) -> Option<Ending> {
+        let Some(settled) = self.settled else {
+            return match self.exit {
+                _ if self.stopped_on_request => Some(Ending::Excused),
+                ChildExit::Exited {
+                    unclaimed: Some(Unclaimed::StoppedOnRequest | Unclaimed::BoxAbsent),
+                    ..
+                } => Some(Ending::Excused),
+                ChildExit::Exited {
+                    unclaimed: Some(Unclaimed::NothingToDo | Unclaimed::NoneDispatchable),
+                    ..
+                } => None,
+                // A clean exit with no claim: the claim was lost or already in flight.
+                ChildExit::Exited { code: 0, .. } if !self.claimed => Some(Ending::Excused),
+                ChildExit::Unwatched => Some(Ending::Excused),
+                _ => Some(Ending::Failed),
+            };
+        };
+        Some(if settled.complete {
+            Ending::Complete
+        } else if self.stopped_on_request {
+            Ending::Excused
+        } else if settled.note.is_some() {
+            Ending::SettledSpent
+        } else {
+            Ending::SettledFailing
+        })
+    }
 }
 
 /// What the settled record for a Child's claim said.
@@ -535,15 +568,9 @@ pub enum Event {
         child: ChildId,
         at: Duration,
     },
-    /// How a Child's end reads for its Project's failure count. The edge sends it just before
-    /// `ChildEnded`, or before `ChildNotStarted` for a Child it could not start.
-    ChildEnding {
-        child: ChildId,
-        ending: Ending,
-        at: Duration,
-    },
-    /// The plain facts of how a Child ended. Nothing sends it yet; `ChildEnding` still carries
-    /// the verdict.
+    /// The plain facts of how a Child ended; the core reads them for its Project's failure count.
+    /// The edge sends it just before `ChildEnded`, or before `ChildNotStarted` for a Child it
+    /// could not start.
     ChildEndReported {
         child: ChildId,
         end: ChildEnd,
@@ -927,7 +954,7 @@ struct Child {
     ended_at: Option<Duration>,
     /// Set by `ChildFoundNothing`, consumed by the first `ChildEnded`.
     found_nothing: bool,
-    /// Set by `ChildEnding`, consumed by the first `ChildEnded`.
+    /// Set by `ChildEndReported`, consumed by the first `ChildEnded`.
     ending: Option<Ending>,
     /// Its starting turn expired, which already counted as its failure.
     expired: bool,
@@ -2269,9 +2296,10 @@ impl Core {
                 actions.extend(self.start_due_builds(at));
                 actions
             }
-            Event::ChildEndReported { .. } => Vec::new(),
-            Event::ChildEnding { child, ending, .. } => {
-                if let Some(c) = self.children.iter_mut().find(|c| c.id == child) {
+            Event::ChildEndReported { child, end, .. } => {
+                if let Some(ending) = end.ending()
+                    && let Some(c) = self.children.iter_mut().find(|c| c.id == child)
+                {
                     c.ending = Some(ending);
                 }
                 Vec::new()

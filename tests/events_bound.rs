@@ -7,9 +7,31 @@ use std::time::{Duration, Instant};
 use katabatic::awake::Zone;
 use katabatic::events;
 use katabatic::schedule::{
-    Action, BoxResult, ChildId, Config, Core, Demand, Ending, Event, ProbeCause, ProbeFailure,
-    ProjectConfig, Record, RuntimeCheckResult, Source, Timer,
+    Action, BoxResult, ChildEnd, ChildExit, ChildId, Config, Core, Demand, Ending, Event,
+    ProbeCause, ProbeFailure, ProjectConfig, Record, RuntimeCheckResult, SettleNote, Settled,
+    Source, Timer,
 };
+
+/// Representative facts of an end that counts as `ending`.
+fn end_as(ending: Ending) -> ChildEnd {
+    let settled = |complete, note| Some(Settled { complete, note });
+    let (settled, stopped_on_request) = match ending {
+        Ending::Complete => (settled(true, None), false),
+        Ending::SettledFailing => (settled(false, None), false),
+        Ending::SettledSpent => (settled(false, Some(SettleNote::BudgetExhausted)), false),
+        Ending::Failed => (None, false),
+        Ending::Excused => (None, true),
+    };
+    ChildEnd {
+        settled,
+        stopped_on_request,
+        exit: ChildExit::Exited {
+            code: if settled.is_some() { 0 } else { 1 },
+            unclaimed: None,
+        },
+        claimed: true,
+    }
+}
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const BASE: Duration = Duration::from_secs(60);
@@ -250,7 +272,11 @@ impl Driver {
 
     fn ending(&mut self, child: ChildId, ending: Ending) -> Vec<Action> {
         let at = self.now;
-        let mut actions = self.core.handle(Event::ChildEnding { child, ending, at });
+        let mut actions = self.core.handle(Event::ChildEndReported {
+            child,
+            end: end_as(ending),
+            at,
+        });
         actions.extend(self.core.handle(Event::ChildEnded { child, at }));
         actions
     }
@@ -749,7 +775,11 @@ impl Edge {
                     if self.rng.below(4) == 0 {
                         self.send(Event::ChildFoundNothing { child, at });
                     }
-                    self.send(Event::ChildEnding { child, ending, at });
+                    self.send(Event::ChildEndReported {
+                        child,
+                        end: end_as(ending),
+                        at,
+                    });
                     self.send(Event::ChildEnded { child, at });
                 }
             }
