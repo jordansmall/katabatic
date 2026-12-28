@@ -13349,3 +13349,364 @@ fn a_sweep_result_for_a_project_the_core_does_not_schedule_is_still_published() 
     assert_eq!(probe_events(&repeat), vec![]);
     assert_eq!(probe_events(&recovered), vec![sweep_recovered_published()]);
 }
+
+fn credential_file(path: &str, problem: &str) -> events::CredentialFile {
+    events::CredentialFile {
+        path: path.to_string(),
+        problem: problem.to_string(),
+        line: None,
+    }
+}
+
+fn credential_need(need: &[&[&str]]) -> Vec<Vec<String>> {
+    need.iter()
+        .map(|names| names.iter().map(|n| n.to_string()).collect())
+        .collect()
+}
+
+fn credentials_cause(need: &[&[&str]], files: Vec<events::CredentialFile>) -> events::HeldCause {
+    events::HeldCause::Credentials {
+        need: credential_need(need),
+        files,
+    }
+}
+
+fn credentials_missing(
+    project: &str,
+    at: Duration,
+    need: &[&[&str]],
+    files: Vec<events::CredentialFile>,
+) -> Event {
+    Event::CredentialsMissing {
+        project: project.to_string(),
+        need: credential_need(need),
+        files,
+        at,
+    }
+}
+
+fn token_missing(project: &str, at: Duration) -> Event {
+    credentials_missing(project, at, &[&["TOKEN"]], Vec::new())
+}
+
+fn credentials_held_published(
+    need: &[&[&str]],
+    files: Vec<events::CredentialFile>,
+) -> events::Event {
+    events::Event::Held {
+        project: "alpha".to_string(),
+        cause: credentials_cause(need, files).into(),
+    }
+}
+
+fn credentials_hold_ended_published() -> events::Event {
+    events::Event::HoldEnded {
+        project: "alpha".to_string(),
+        cause: events::HoldEndedCause::Credentials.into(),
+    }
+}
+
+fn probe_answered(project: &str, at: Duration) -> Event {
+    Event::ProbeAnswered {
+        project: project.to_string(),
+        at,
+    }
+}
+
+fn probe_timer(project: &str, at: Duration) -> Action {
+    Action::SetTimer {
+        timer: Timer::Probe(project.to_string()),
+        at,
+    }
+}
+
+/// Probes at once as at a start, then draws the largest, so any wait that is lengthened shows.
+struct ZeroThenLargest(bool);
+
+impl Source for ZeroThenLargest {
+    fn draw(&mut self) -> u32 {
+        if std::mem::replace(&mut self.0, true) {
+            u32::MAX
+        } else {
+            0
+        }
+    }
+}
+
+/// A core whose first probe has been asked at once, so no probe is due.
+fn core_after_first_probe() -> Core {
+    let (core, first) = core_drawing(
+        config(2, vec![project("alpha")]),
+        secs(0),
+        ZeroThenLargest(false),
+    );
+    assert!(
+        first.contains(&Action::Probe {
+            project: "alpha".to_string()
+        }),
+        "the first probe is asked at once, got {first:?}"
+    );
+    core
+}
+
+#[test]
+fn missing_credentials_hold_the_project_once_with_the_full_cause() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let files = vec![credential_file("/secrets/alpha.env", "absent")];
+
+    let first = core.handle(credentials_missing(
+        "alpha",
+        secs(1),
+        &[&["TOKEN"], &["USER", "PASSWORD"]],
+        files.clone(),
+    ));
+    let second = core.handle(credentials_missing(
+        "alpha",
+        secs(2),
+        &[&["TOKEN"], &["USER", "PASSWORD"]],
+        files.clone(),
+    ));
+
+    assert_eq!(
+        published(&first),
+        vec![credentials_held_published(
+            &[&["TOKEN"], &["USER", "PASSWORD"]],
+            files
+        )]
+    );
+    assert_eq!(published(&second), vec![]);
+}
+
+#[test]
+fn a_project_held_for_missing_credentials_starts_nothing_and_shows_the_cause_in_the_status() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(token_missing("alpha", secs(1)));
+
+    let actions = core.handle(reading("alpha", secs(2), 1));
+
+    assert_eq!(starts(&actions), vec![]);
+    assert_eq!(
+        core.status("alpha").unwrap().held,
+        vec!["credentials".to_string()]
+    );
+}
+
+#[test]
+fn an_unreadable_file_alone_holds_a_project_that_declares_no_credentials() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let files = vec![credential_file("/secrets/alpha.env", "unreadable")];
+
+    let actions = core.handle(credentials_missing("alpha", secs(1), &[], files.clone()));
+
+    assert_eq!(
+        published(&actions),
+        vec![credentials_held_published(&[], files)]
+    );
+    assert_eq!(
+        core.status("alpha").unwrap().held,
+        vec!["credentials".to_string()]
+    );
+}
+
+#[test]
+fn the_status_gives_the_credentials_cause_while_held_and_none_after_release() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let files = vec![credential_file("/secrets/alpha.env", "malformed")];
+    assert_eq!(core.status("alpha").unwrap().credentials_hold, None);
+
+    core.handle(credentials_missing(
+        "alpha",
+        secs(1),
+        &[&["TOKEN"]],
+        files.clone(),
+    ));
+    assert_eq!(
+        core.status("alpha").unwrap().credentials_hold,
+        Some(credentials_cause(&[&["TOKEN"]], files))
+    );
+
+    core.handle(probe_answered("alpha", secs(2)));
+    assert_eq!(core.status("alpha").unwrap().credentials_hold, None);
+}
+
+#[test]
+fn a_probe_that_found_credentials_missing_is_asked_again_one_base_interval_on() {
+    let mut core = core_after_first_probe();
+
+    let actions = core.handle(token_missing("alpha", secs(1)));
+
+    assert!(
+        actions.contains(&probe_timer("alpha", secs(61))),
+        "expected a probe timer at 61s, got {actions:?}"
+    );
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(61)));
+}
+
+#[test]
+fn the_credentials_reask_fires_as_a_probe_and_repeated_misses_keep_asking_each_base_interval() {
+    let mut core = core_after_first_probe();
+    let mut asked = Vec::new();
+    let mut at = secs(1);
+
+    for _ in 0..3 {
+        let missing = core.handle(token_missing("alpha", at));
+        assert!(
+            missing.contains(&probe_timer("alpha", at + secs(60))),
+            "expected a probe timer at {:?}, got {missing:?}",
+            at + secs(60)
+        );
+        at += secs(60);
+        asked.extend(core.handle(Event::TimerFired {
+            timer: Timer::Probe("alpha".to_string()),
+            at,
+        }));
+        at += secs(1);
+    }
+
+    assert_eq!(
+        asked,
+        vec![
+            Action::Probe {
+                project: "alpha".to_string()
+            };
+            3
+        ]
+    );
+}
+
+#[test]
+fn repeated_misses_publish_the_hold_only_once() {
+    let mut core = core_after_first_probe();
+    let mut written = Vec::new();
+
+    written.extend(published(&core.handle(token_missing("alpha", secs(1)))));
+    core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(61),
+    });
+    written.extend(published(&core.handle(token_missing("alpha", secs(62)))));
+
+    assert_eq!(
+        written,
+        vec![credentials_held_published(&[&["TOKEN"]], Vec::new())]
+    );
+}
+
+#[test]
+fn credentials_missing_for_a_child_about_to_start_set_no_probe_beyond_the_one_already_due() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(10), 0));
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(70)));
+
+    let actions = core.handle(token_missing("alpha", secs(20)));
+
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::SetTimer { .. } | Action::Probe { .. }))
+            .collect::<Vec<_>>(),
+        Vec::<&Action>::new()
+    );
+    assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(70)));
+    assert_eq!(
+        published(&actions),
+        vec![credentials_held_published(&[&["TOKEN"]], Vec::new())]
+    );
+}
+
+#[test]
+fn an_answer_to_a_probe_ends_the_credentials_hold_once_and_starts_the_waiting_demand() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(token_missing("alpha", secs(1)));
+    core.handle(reading("alpha", secs(2), 1));
+
+    let answer = core.handle(probe_answered("alpha", secs(3)));
+    let again = core.handle(probe_answered("alpha", secs(4)));
+
+    assert_eq!(published(&answer), vec![credentials_hold_ended_published()]);
+    assert_eq!(starts(&answer), vec![("alpha".to_string(), 0)]);
+    assert_eq!(published(&again), vec![]);
+}
+
+#[test]
+fn the_reading_that_follows_the_answer_starts_the_child_the_release_made_possible() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(token_missing("alpha", secs(1)));
+
+    let answer = core.handle(probe_answered("alpha", secs(3)));
+    let counted = core.handle(reading("alpha", secs(3), 1));
+
+    assert_eq!(published(&answer), vec![credentials_hold_ended_published()]);
+    assert_eq!(starts(&counted), vec![("alpha".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().held, Vec::<String>::new());
+}
+
+#[test]
+fn the_probe_recovered_comes_before_the_credentials_hold_end() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(failed_probe("alpha", secs(1)));
+    core.handle(token_missing("alpha", secs(2)));
+
+    let answer = core.handle(probe_answered("alpha", secs(3)));
+
+    assert_eq!(
+        published(&answer),
+        vec![
+            probe_recovered_published(),
+            credentials_hold_ended_published()
+        ]
+    );
+}
+
+#[test]
+fn an_answer_for_a_project_not_held_for_credentials_publishes_no_hold_end() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    core.handle(held("alpha", "quota", secs(1)));
+
+    let answer = core.handle(probe_answered("alpha", secs(2)));
+
+    assert_eq!(published(&answer), vec![]);
+    assert_eq!(core.status("alpha").unwrap().held, vec!["quota"]);
+}
+
+#[test]
+fn a_credentials_re_ask_is_not_taken_early_by_a_childs_exit_that_leaves_a_slot_nobody_may_fill() {
+    let (mut core, _) = core_at(two_projects_in_a_pool_of_one(), secs(0));
+    let child = a_slot_nobody_may_fill(&mut core);
+    let due = core.status("alpha").unwrap().next_probe.unwrap();
+    core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: due,
+    });
+    let miss = due + secs(1);
+    core.handle(token_missing("alpha", miss));
+    let reask = miss + secs(60);
+
+    let ended = core.handle(Event::ChildEnded {
+        child,
+        at: miss + secs(9),
+    });
+    let fired = core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: reask,
+    });
+
+    assert_eq!(probes(&ended), Vec::<String>::new());
+    assert_eq!(core.status("alpha").unwrap().next_probe, None);
+    assert_eq!(probes(&fired), vec!["alpha".to_string()]);
+}
+
+#[test]
+fn an_accepted_request_does_not_take_a_credentials_re_ask_early() {
+    let mut core = core_after_first_probe();
+    core.handle(token_missing("alpha", secs(1)));
+
+    let asked = core.handle(check_now("alpha", secs(5)));
+    let fired = core.handle(Event::TimerFired {
+        timer: Timer::Probe("alpha".to_string()),
+        at: secs(61),
+    });
+
+    assert_eq!(probes(&asked), Vec::<String>::new());
+    assert_eq!(probes(&fired), vec!["alpha".to_string()]);
+}
