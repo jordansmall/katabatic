@@ -262,7 +262,7 @@ pub fn start(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let output = format!("katabatic-child-{nanos}-{sequence}.log");
+    let output = state_root::log_name("child", nanos, sequence);
     // The launcher runs inside the state directory, so a relative path would mislead its reader.
     // Resolved before anything is sent: a failure after `Started` would leave no `Ended` to follow it.
     let state_dir = std::path::absolute(state_root::project_dir(&host.state_root, &project.name))?;

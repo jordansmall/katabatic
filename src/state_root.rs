@@ -71,6 +71,34 @@ pub fn project_dir(root: &Path, name: &str) -> PathBuf {
     projects(root).join(name)
 }
 
+/// The name of a kept log: `katabatic-<kind>-<nanos>-<sequence>.log`. This is the one rule for
+/// Children's and Errands' logs, so [`is_log_name`] can tell a kept log by its name alone.
+pub fn log_name(kind: &str, nanos: u128, sequence: u64) -> String {
+    format!("katabatic-{kind}-{nanos}-{sequence}.log")
+}
+
+/// Whether `name` is shaped as [`log_name`] makes it: a kind of one or more `-`-separated words of
+/// lowercase letters, then two numbers. Other `katabatic-` files in a state directory are not logs.
+pub fn is_log_name(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix("katabatic-")
+        .and_then(|rest| rest.strip_suffix(".log"))
+    else {
+        return false;
+    };
+    let mut parts = rest.rsplitn(3, '-');
+    let (Some(sequence), Some(nanos), Some(kind)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(sequence)
+        && digits(nanos)
+        && kind
+            .split('-')
+            .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
 /// The build the State root's link names, or `None` when nothing has been Applied. Does not check
 /// that the build is still there.
 pub fn applied(root: &Path) -> io::Result<Option<PathBuf>> {
@@ -187,6 +215,40 @@ fn passing_spawn_error(e: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_name_is_recognised_for_every_kind_of_log() {
+        for kind in [
+            "child",
+            "demand",
+            "late-merge-sweep",
+            "box-build",
+            "runtime-check",
+        ] {
+            assert!(
+                is_log_name(&log_name(kind, 1700000000000000000, 3)),
+                "{kind}"
+            );
+        }
+        assert_eq!(log_name("demand", 12, 3), "katabatic-demand-12-3.log");
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_kept_log_is_not_recognised() {
+        for name in [
+            "katabatic-stamp.json",
+            "katabatic--1-2.log",
+            "katabatic-demand-old.log",
+            "katabatic-demand-1.log",
+            "katabatic-demand-1-2.log.tmp",
+            "katabatic-Demand-1-2.log",
+            "katabatic-demand--1-2.log",
+            "katabatic-demand-1-.log",
+            "demand-1-2.log",
+        ] {
+            assert!(!is_log_name(name), "{name}");
+        }
+    }
 
     #[test]
     fn a_projects_state_directory_is_named_from_the_root_and_the_name_alone() {
