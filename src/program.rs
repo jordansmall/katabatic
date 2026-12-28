@@ -51,6 +51,8 @@ enum Input {
     CredentialsRead {
         start: Pending,
         credentials: launch::Credentials,
+        /// Whether the core had heard `StopStarting` when the read began.
+        asked_after_stop: bool,
     },
     /// A probe yielded no reading, so it is asked again.
     Reprobe(String),
@@ -383,6 +385,9 @@ struct Edge {
     /// is set the edge starts no launcher of the running build. Cleared only once a cancelled
     /// replacement has been handed to the core as `ResumeStarting`.
     replacing: Option<PathBuf>,
+    /// Whether the core has heard `StopStarting` and not yet `ResumeStarting`: it asks for no
+    /// start in between, so a refused start asked for in between is a bug.
+    starting_stopped: bool,
     /// Why the build the link named could not be started, with the link read it came from: kept
     /// after `resume` clears `replacing`, and shown only until a later read of the link, so it is
     /// never taken for a failure of the same build Applied again.
@@ -679,6 +684,7 @@ pub fn run(
         })),
         build,
         replacing: None,
+        starting_stopped: false,
         failed: None,
         resuming: false,
         state_root,
@@ -821,10 +827,7 @@ pub fn run(
     );
     edge.carry_out(first);
     if edge.replacing.is_some() {
-        let actions = core.handle(Event::StopStarting {
-            at: edge.origin.elapsed(),
-        });
-        edge.carry_out(actions);
+        edge.stop_starting(&mut core);
     }
     edge.write_status(&core);
     loop {
@@ -960,6 +963,25 @@ fn link_move(stopping: bool, replacing: bool, resuming: bool, to_running: bool) 
         (true, false) if !resuming => LinkMove::Retarget,
         (true, false) | (false, false) => LinkMove::Begin,
     }
+}
+
+/// Whether a launcher start may go ahead. While replacing it is refused: as expected when the
+/// core asked before it heard `StopStarting`, and reported on `report` when it asked after, which
+/// it never should.
+fn start_guard(
+    replacing: bool,
+    asked_after_stop: bool,
+    what: &str,
+    project: &str,
+    report: &mut impl std::io::Write,
+) -> bool {
+    if replacing && asked_after_stop {
+        let _ = writeln!(
+            report,
+            "katabatic: refused a {what} of {project} asked for after starting stopped for the replacement"
+        );
+    }
+    !replacing
 }
 
 /// Whether a first stop request has a wait to cancel, and so writes `replacement-cancelled`:
@@ -1151,18 +1173,10 @@ impl Edge {
             }
             Input::Reading(other) => self.no_reading(other, at),
             Input::CredentialsRead {
-                start: Pending::Child { child, .. },
-                ..
-            } if self.replacing.is_some() => {
-                // The Child never ran: its Slot and starting turn go back uncounted, and the records
-                // queued for it are never written.
-                self.awaiting_credentials.remove(&child);
-                vec![Event::ChildNotStarted { child, at }]
-            }
-            Input::CredentialsRead { start, credentials } => {
-                self.credentials_read(start, credentials);
-                Vec::new()
-            }
+                start,
+                credentials,
+                asked_after_stop,
+            } => self.credentials_read(start, credentials, asked_after_stop, at),
             Input::Reprobe(project) => {
                 self.read_for_probe(project);
                 Vec::new()
@@ -1416,10 +1430,7 @@ impl Edge {
                 self.resuming = false;
                 self.begin_replacing(named);
                 // Harmless when the core is already stopped: it has nothing more to stop.
-                let actions = core.handle(Event::StopStarting {
-                    at: self.origin.elapsed(),
-                });
-                self.carry_out(actions);
+                self.stop_starting(core);
             }
         }
     }
@@ -1459,10 +1470,19 @@ impl Edge {
         self.resuming = true;
     }
 
+    fn stop_starting(&mut self, core: &mut Core) {
+        let actions = core.handle(Event::StopStarting {
+            at: self.origin.elapsed(),
+        });
+        self.starting_stopped = true;
+        self.carry_out(actions);
+    }
+
     /// Takes back the wait: launchers may start again, and the core starts what is due.
     fn resume(&mut self, core: &mut Core) {
         self.resuming = false;
         self.replacing = None;
+        self.starting_stopped = false;
         let actions = core.handle(Event::ResumeStarting {
             at: self.origin.elapsed(),
         });
@@ -1520,10 +1540,7 @@ impl Edge {
             self.stop();
             if first {
                 // Without this the core would start what a passing Box build frees.
-                let actions = core.handle(Event::StopStarting {
-                    at: self.origin.elapsed(),
-                });
-                self.carry_out(actions);
+                self.stop_starting(core);
             }
         } else if self.stopping {
             for event in self.follow(input) {
@@ -2665,9 +2682,6 @@ impl Edge {
     }
 
     fn read_for_child(&mut self, child: ChildId, project: String, kind: Kind, slot: usize) {
-        if self.replacing.is_some() {
-            return;
-        }
         let Some(launch_project) = self.projects.get(&project).cloned() else {
             let _ = self.inputs.send(Input::StartFailed(child));
             return;
@@ -2685,9 +2699,6 @@ impl Edge {
     }
 
     fn read_for_probe(&mut self, project: String) {
-        if self.replacing.is_some() {
-            return;
-        }
         let Some(launch_project) = self.projects.get(&project).cloned() else {
             return;
         };
@@ -2697,9 +2708,6 @@ impl Edge {
     }
 
     fn read_for_sweep(&mut self, project: String) {
-        if self.replacing.is_some() {
-            return;
-        }
         let Some(launch_project) = self.projects.get(&project).cloned() else {
             let _ = self.inputs.send(Input::SweepNotStarted(project));
             return;
@@ -2714,14 +2722,42 @@ impl Edge {
     fn read_credentials_of(&self, start: Pending, launch_project: Project) {
         let host = self.host.clone();
         let inputs = self.inputs.clone();
+        let asked_after_stop = self.starting_stopped;
         thread::spawn(move || {
             let credentials = launch::read_credentials(&host, &launch_project);
-            let _ = inputs.send(Input::CredentialsRead { start, credentials });
+            let _ = inputs.send(Input::CredentialsRead {
+                start,
+                credentials,
+                asked_after_stop,
+            });
         });
     }
 
-    /// Starts what waited for its credentials, as it would have started without the wait.
-    fn credentials_read(&mut self, start: Pending, credentials: launch::Credentials) {
+    /// The one guard on every start of an Errand or a Child. It is the Handoff's safety net, not a
+    /// scheduling decision: the core itself stops asking for starts once it hears `StopStarting`.
+    /// It fires legitimately only for a start asked for before that: the startup's first actions,
+    /// or a credential read begun before the replacement that returns after it. A refusal of a
+    /// start asked for after is reported, as it means the core and the edge disagree.
+    fn may_start(&self, what: &str, project: &str, asked_after_stop: bool) -> bool {
+        start_guard(
+            self.replacing.is_some(),
+            asked_after_stop,
+            what,
+            project,
+            &mut std::io::stderr(),
+        )
+    }
+
+    /// Starts what waited for its credentials, as it would have started without the wait. A Child
+    /// the guard refuses never ran: its Slot and starting turn go back uncounted, and the records
+    /// queued for it are never written.
+    fn credentials_read(
+        &mut self,
+        start: Pending,
+        credentials: launch::Credentials,
+        asked_after_stop: bool,
+        at: Duration,
+    ) -> Vec<Event> {
         match start {
             Pending::Child {
                 child,
@@ -2730,6 +2766,9 @@ impl Edge {
                 slot,
             } => {
                 let queued = self.awaiting_credentials.remove(&child).unwrap_or_default();
+                if !self.may_start("Child", &project, asked_after_stop) {
+                    return vec![Event::ChildNotStarted { child, at }];
+                }
                 self.start_child(child, &project, kind, slot, credentials);
                 if self.live.values().any(|live| live.child == child) {
                     for record in &queued {
@@ -2737,9 +2776,10 @@ impl Edge {
                     }
                 }
             }
-            Pending::Probe(project) => self.probe(&project, credentials),
-            Pending::Sweep(project) => self.sweep(&project, credentials),
+            Pending::Probe(project) => self.probe(&project, credentials, asked_after_stop),
+            Pending::Sweep(project) => self.sweep(&project, credentials, asked_after_stop),
         }
+        Vec::new()
     }
 
     fn start_child(
@@ -2750,9 +2790,6 @@ impl Edge {
         slot: usize,
         credentials: launch::Credentials,
     ) {
-        if self.replacing.is_some() {
-            return;
-        }
         let Some(launch_project) = self.projects.get(project) else {
             let _ = self.inputs.send(Input::StartFailed(child));
             return;
@@ -2877,8 +2914,8 @@ impl Edge {
         })
     }
 
-    fn probe(&mut self, project: &str, credentials: launch::Credentials) {
-        if self.replacing.is_some() {
+    fn probe(&mut self, project: &str, credentials: launch::Credentials, asked_after_stop: bool) {
+        if !self.may_start("probe", project, asked_after_stop) {
             return;
         }
         let Some(launch_project) = self.projects.get(project) else {
@@ -2906,8 +2943,8 @@ impl Edge {
         }
     }
 
-    fn sweep(&mut self, project: &str, credentials: launch::Credentials) {
-        if self.replacing.is_some() {
+    fn sweep(&mut self, project: &str, credentials: launch::Credentials, asked_after_stop: bool) {
+        if !self.may_start("sweep", project, asked_after_stop) {
             return;
         }
         let Some(launch_project) = self.projects.get(project) else {
@@ -2937,7 +2974,7 @@ impl Edge {
     }
 
     fn build_box(&mut self, project: &str) {
-        if self.replacing.is_some() {
+        if !self.may_start("Box build", project, self.starting_stopped) {
             return;
         }
         let Some(launch_project) = self.projects.get(project) else {
@@ -2965,7 +3002,7 @@ impl Edge {
     }
 
     fn check_runtime(&mut self, project: &str) {
-        if self.replacing.is_some() {
+        if !self.may_start("Runtime check", project, self.starting_stopped) {
             return;
         }
         let Some(launch_project) = self.projects.get(project) else {
@@ -3873,6 +3910,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_start_is_refused_only_while_replacing_and_reported_only_if_asked_after_stopping() {
+        for asked_after_stop in [false, true] {
+            let mut report = Vec::new();
+            assert!(start_guard(
+                false,
+                asked_after_stop,
+                "Child",
+                "demo",
+                &mut report
+            ));
+            assert!(report.is_empty());
+        }
+
+        let mut report = Vec::new();
+        assert!(!start_guard(true, false, "Child", "demo", &mut report));
+        assert!(report.is_empty());
+
+        assert!(!start_guard(true, true, "Child", "demo", &mut report));
+        assert_eq!(
+            String::from_utf8(report).unwrap(),
+            "katabatic: refused a Child of demo asked for after starting stopped for the replacement\n"
+        );
     }
 
     #[test]
