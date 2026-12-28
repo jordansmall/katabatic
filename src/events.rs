@@ -761,6 +761,7 @@ struct Queued {
     id: String,
     /// The event's `at`, kept so a dropped entry can still bound the span that was lost.
     at: String,
+    event: Event,
     line: String,
 }
 
@@ -882,7 +883,7 @@ impl<W: Write> Writer<W> {
         let db = self.database.as_mut().expect("opened above");
         let tx = db.transaction()?;
         for entry in &self.queue {
-            events_database::insert(&tx, &entry.id, &entry.line)?;
+            events_database::insert_event(&tx, &entry.id, &entry.at, &entry.event, &entry.line)?;
         }
         tx.commit()?;
         self.queue.clear();
@@ -929,6 +930,7 @@ impl<W: Write> Writer<W> {
         self.queue.push_back(Queued {
             id: id.to_owned(),
             at: stamp,
+            event: event.clone(),
             line: text.to_owned(),
         });
         let database = opened.and_then(|()| self.flush_queue()).err();
