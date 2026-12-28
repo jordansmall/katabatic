@@ -97,8 +97,8 @@ pub(crate) fn issue_html(tracker: Option<&Tracker>, issue: &str) -> String {
 /// `super::{..}` group (which may span lines).
 #[cfg(test)]
 pub(crate) fn assert_names_no_page(file: &str, source: &str) {
-    const PAGES: [&str; 7] = [
-        "pages", "events", "history", "ledger", "projects", "usage", "settings",
+    const PAGES: [&str; 8] = [
+        "pages", "child", "events", "history", "ledger", "projects", "usage", "settings",
     ];
     let code = source.split("#[cfg(test)]").next().unwrap();
     for page in PAGES {
