@@ -16,6 +16,7 @@ mod query;
 mod read_model;
 mod readable;
 mod settings;
+mod style;
 mod usage;
 mod wording;
 
