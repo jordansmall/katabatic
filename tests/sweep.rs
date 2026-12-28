@@ -7,9 +7,10 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::demand::{Probe, Prober};
+use katabatic::errand::{Errands, Started};
 use katabatic::launch::{Host, Project, Report, Run, read_credentials, start};
 use katabatic::state_root::project_dir;
-use katabatic::sweep::{Cause, Sweep, Sweeper, Swept};
+use katabatic::sweep::{Cause, LateMergeSweep, Swept};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -86,8 +87,9 @@ impl Fixture {
 
     fn sweep_within(&self, time_limit: Duration) -> Swept {
         let (tx, rx) = mpsc::channel();
-        Sweeper::new()
-            .sweep(
+        Errands::default()
+            .start(
+                LateMergeSweep,
                 &self.host,
                 &self.project,
                 time_limit,
@@ -427,12 +429,13 @@ fn gated(label: &str) -> (Fixture, PathBuf, PathBuf) {
 #[test]
 fn a_second_sweep_while_one_runs_is_refused_and_the_launcher_starts_once() {
     let (fx, starts, gate) = gated("single-flight");
-    let sweeper = Sweeper::new();
+    let mut sweeper = Errands::default();
     let (tx, rx) = mpsc::channel();
     let limit = Duration::from_secs(20);
     assert_eq!(
         sweeper
-            .sweep(
+            .start(
+                LateMergeSweep,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -440,12 +443,13 @@ fn a_second_sweep_while_one_runs_is_refused_and_the_launcher_starts_once() {
                 tx.clone()
             )
             .unwrap(),
-        Sweep::Started
+        Started::Started
     );
     wait_for_starts(&starts, 1);
     assert_eq!(
         sweeper
-            .sweep(
+            .start(
+                LateMergeSweep,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -453,7 +457,7 @@ fn a_second_sweep_while_one_runs_is_refused_and_the_launcher_starts_once() {
                 tx.clone()
             )
             .unwrap(),
-        Sweep::AlreadyRunning
+        Started::AlreadyOut
     );
     fs::write(&gate, "").unwrap();
     assert_eq!(
@@ -469,7 +473,8 @@ fn a_second_sweep_while_one_runs_is_refused_and_the_launcher_starts_once() {
 
     assert_eq!(
         sweeper
-            .sweep(
+            .start(
+                LateMergeSweep,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -477,7 +482,7 @@ fn a_second_sweep_while_one_runs_is_refused_and_the_launcher_starts_once() {
                 tx
             )
             .unwrap(),
-        Sweep::Started
+        Started::Started
     );
     rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(start_lines(&starts), 2);
@@ -487,13 +492,14 @@ fn a_second_sweep_while_one_runs_is_refused_and_the_launcher_starts_once() {
 fn a_sweep_requested_on_receiving_swept_is_never_refused() {
     let (fx, starts, gate) = gated("resweep");
     fs::write(&gate, "").unwrap();
-    let sweeper = Sweeper::new();
+    let mut sweeper = Errands::default();
     let (tx, rx) = mpsc::channel();
     let limit = Duration::from_secs(20);
     for round in 1..=3 {
         assert_eq!(
             sweeper
-                .sweep(
+                .start(
+                    LateMergeSweep,
                     &fx.host,
                     &fx.project,
                     limit,
@@ -501,7 +507,7 @@ fn a_sweep_requested_on_receiving_swept_is_never_refused() {
                     tx.clone()
                 )
                 .unwrap(),
-            Sweep::Started,
+            Started::Started,
             "round {round}"
         );
         assert!(matches!(
@@ -515,11 +521,12 @@ fn a_sweep_requested_on_receiving_swept_is_never_refused() {
 #[test]
 fn a_sweep_for_another_project_is_not_refused_by_a_running_one() {
     let (fx, starts, gate) = gated("two-projects");
-    let sweeper = Sweeper::new();
+    let mut sweeper = Errands::default();
     let (tx, rx) = mpsc::channel();
     let limit = Duration::from_secs(20);
     sweeper
-        .sweep(
+        .start(
+            LateMergeSweep,
             &fx.host,
             &fx.project,
             limit,
@@ -538,7 +545,8 @@ fn a_sweep_for_another_project_is_not_refused_by_a_running_one() {
     };
     assert_eq!(
         sweeper
-            .sweep(
+            .start(
+                LateMergeSweep,
                 &fx.host,
                 &other,
                 limit,
@@ -546,7 +554,7 @@ fn a_sweep_for_another_project_is_not_refused_by_a_running_one() {
                 tx
             )
             .unwrap(),
-        Sweep::Started
+        Started::Started
     );
     fs::write(&gate, "").unwrap();
     let mut swept = Vec::new();
@@ -566,12 +574,13 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
     let mut fx = Fixture::new("start-error");
     let launcher = fx.project.launcher.clone();
     fx.project.launcher = PathBuf::from("stand_in");
-    let sweeper = Sweeper::new();
+    let mut sweeper = Errands::default();
     let (tx, rx) = mpsc::channel();
     let limit = Duration::from_secs(5);
     assert!(
         sweeper
-            .sweep(
+            .start(
+                LateMergeSweep,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -583,7 +592,8 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
     fx.project.launcher = launcher;
     assert_eq!(
         sweeper
-            .sweep(
+            .start(
+                LateMergeSweep,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -591,7 +601,7 @@ fn a_start_that_fails_does_not_leave_the_project_marked_running() {
                 tx
             )
             .unwrap(),
-        Sweep::Started
+        Started::Started
     );
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(10)).unwrap(),
@@ -611,13 +621,14 @@ fn a_sweep_and_a_probe_for_the_same_project_run_together() {
         r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#,
     );
     let limit = Duration::from_secs(20);
-    let sweeper = Sweeper::new();
+    let mut sweeper = Errands::default();
     let prober = Prober::new();
     let (sweep_tx, sweep_rx) = mpsc::channel();
     let (probe_tx, probe_rx) = mpsc::channel();
     assert_eq!(
         sweeper
-            .sweep(
+            .start(
+                LateMergeSweep,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -625,7 +636,7 @@ fn a_sweep_and_a_probe_for_the_same_project_run_together() {
                 sweep_tx
             )
             .unwrap(),
-        Sweep::Started
+        Started::Started
     );
     wait_for_starts(&starts, 1);
     assert_eq!(
@@ -652,7 +663,7 @@ fn a_sweep_and_a_probe_for_the_same_project_run_together() {
 fn a_probe_running_does_not_refuse_a_sweep_for_the_same_project() {
     let (fx, starts, gate) = gated("probe-first");
     let limit = Duration::from_secs(20);
-    let sweeper = Sweeper::new();
+    let mut sweeper = Errands::default();
     let prober = Prober::new();
     let (sweep_tx, sweep_rx) = mpsc::channel();
     let (probe_tx, probe_rx) = mpsc::channel();
@@ -671,7 +682,8 @@ fn a_probe_running_does_not_refuse_a_sweep_for_the_same_project() {
     wait_for_starts(&starts, 1);
     assert_eq!(
         sweeper
-            .sweep(
+            .start(
+                LateMergeSweep,
                 &fx.host,
                 &fx.project,
                 limit,
@@ -679,7 +691,7 @@ fn a_probe_running_does_not_refuse_a_sweep_for_the_same_project() {
                 sweep_tx
             )
             .unwrap(),
-        Sweep::Started
+        Started::Started
     );
     wait_for_starts(&starts, 2);
 
