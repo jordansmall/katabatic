@@ -3535,11 +3535,6 @@ fn note_name(note: NoteClass) -> &'static str {
 }
 
 #[cfg(test)]
-fn ending(end: &child::End) -> Option<schedule::Ending> {
-    end_facts(end).ending()
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3832,116 +3827,64 @@ mod tests {
     }
 
     #[test]
-    fn a_child_whose_settle_is_complete_ends_complete() {
-        let mut end = an_end(exited(0));
-        end.settle = Some(settled(Some(Outcome::Complete), None));
-        assert_eq!(ending(&end), Some(schedule::Ending::Complete));
-    }
+    fn a_childs_end_is_reported_as_its_plain_facts() {
+        use schedule::{ChildExit, SettleNote, Settled, Unclaimed};
 
-    #[test]
-    fn a_settled_failure_is_a_settled_failing_ending() {
-        let mut end = an_end(exited(1));
-        end.settle = Some(settled(Some(Outcome::Failed), None));
-        assert_eq!(ending(&end), Some(schedule::Ending::SettledFailing));
-    }
-
-    #[test]
-    fn a_settle_with_a_note_class_is_a_settled_spent_ending() {
         let mut end = an_end(exited(1));
         end.settle = Some(settled(
             Some(Outcome::Failed),
             Some(NoteClass::BudgetExhausted),
         ));
-        assert_eq!(ending(&end), Some(schedule::Ending::SettledSpent));
-    }
-
-    #[test]
-    fn a_settled_child_stopped_on_request_is_excused_unless_it_completed() {
-        let mut end = an_end(exited(7));
         end.stopped_on_request = true;
-        end.settle = Some(settled(
-            Some(Outcome::Failed),
-            Some(NoteClass::BudgetExhausted),
-        ));
-        assert_eq!(ending(&end), Some(schedule::Ending::Excused));
+        end.claim = Some(UNIX_EPOCH);
+        let facts = end_facts(&end);
+        assert_eq!(
+            facts.settled,
+            Some(Settled {
+                complete: false,
+                note: Some(SettleNote::BudgetExhausted),
+            })
+        );
+        assert!(facts.stopped_on_request && facts.claimed);
+
         end.settle = Some(settled(Some(Outcome::Complete), None));
-        assert_eq!(ending(&end), Some(schedule::Ending::Complete));
-    }
+        assert_eq!(
+            end_facts(&end).settled,
+            Some(Settled {
+                complete: true,
+                note: None
+            })
+        );
 
-    #[test]
-    fn a_child_that_claimed_and_exited_unsettled_failed() {
-        let mut end = an_end(exited(1));
-        end.reason = Some(child::Reason::Failed);
-        assert_eq!(ending(&end), Some(schedule::Ending::Failed));
-    }
+        for (reason, unclaimed) in [
+            (child::Reason::NothingToDo, Unclaimed::NothingToDo),
+            (child::Reason::NoneDispatchable, Unclaimed::NoneDispatchable),
+            (child::Reason::BoxAbsent, Unclaimed::BoxAbsent),
+            (child::Reason::ConfigInvalid, Unclaimed::ConfigInvalid),
+            (child::Reason::StoppedOnRequest, Unclaimed::StoppedOnRequest),
+            (child::Reason::NothingClaimed, Unclaimed::NothingClaimed),
+            (child::Reason::Failed, Unclaimed::Failed),
+        ] {
+            let mut end = an_end(exited(4));
+            end.reason = Some(reason);
+            assert_eq!(
+                end_facts(&end).exit,
+                ChildExit::Exited {
+                    code: 4,
+                    unclaimed: Some(unclaimed)
+                }
+            );
+        }
 
-    #[test]
-    fn a_child_with_an_invalid_config_and_no_settle_failed() {
-        let mut end = an_end(exited(6));
-        end.reason = Some(child::Reason::ConfigInvalid);
-        assert_eq!(ending(&end), Some(schedule::Ending::Failed));
-    }
-
-    #[test]
-    fn a_child_killed_by_a_signal_or_timed_out_without_a_settle_failed() {
-        let killed = child::Exit::Exited {
+        let killed = an_end(child::Exit::Exited {
             code: None,
             signal: Some(9),
-        };
-        let timed_out = child::Exit::TimedOut {
+        });
+        assert_eq!(end_facts(&killed).exit, ChildExit::Killed);
+        let timed_out = an_end(child::Exit::TimedOut {
             time_limit: Duration::from_secs(60),
-        };
-        for exit in [killed, timed_out] {
-            let end = an_end(exit);
-            assert_eq!(ending(&end), Some(schedule::Ending::Failed));
-        }
-    }
-
-    #[test]
-    fn a_settle_with_no_outcome_and_no_note_is_a_settled_failing_ending() {
-        let mut end = an_end(exited(1));
-        end.settle = Some(settled(None, None));
-        assert_eq!(ending(&end), Some(schedule::Ending::SettledFailing));
-    }
-
-    #[test]
-    fn a_child_that_exited_cleanly_with_no_claim_is_excused() {
-        let mut end = an_end(exited(0));
-        end.reason = Some(child::Reason::NothingClaimed);
-        assert_eq!(ending(&end), Some(schedule::Ending::Excused));
-    }
-
-    #[test]
-    fn a_child_that_claimed_and_exited_zero_unsettled_failed() {
-        let mut end = an_end(exited(0));
-        end.claim = Some(UNIX_EPOCH);
-        assert_eq!(ending(&end), Some(schedule::Ending::Failed));
-    }
-
-    #[test]
-    fn a_child_that_found_nothing_has_no_ending_for_the_core_to_count() {
-        for (code, reason) in [
-            (2, child::Reason::NothingToDo),
-            (3, child::Reason::NoneDispatchable),
-        ] {
-            let mut end = an_end(exited(code));
-            end.reason = Some(reason);
-            assert_eq!(ending(&end), None, "{reason:?}");
-        }
-    }
-
-    #[test]
-    fn a_child_stopped_on_request_or_with_no_box_is_excused_without_a_settle() {
-        let mut stopped = an_end(exited(1));
-        stopped.stopped_on_request = true;
-        stopped.reason = Some(child::Reason::Failed);
-        let mut asked = an_end(exited(7));
-        asked.reason = Some(child::Reason::StoppedOnRequest);
-        let mut no_box = an_end(exited(8));
-        no_box.reason = Some(child::Reason::BoxAbsent);
-        for end in [stopped, asked, no_box] {
-            assert_eq!(ending(&end), Some(schedule::Ending::Excused), "{end:?}");
-        }
+        });
+        assert_eq!(end_facts(&timed_out).exit, ChildExit::TimedOut);
     }
 
     fn ended_as_json(end: &child::End) -> String {
