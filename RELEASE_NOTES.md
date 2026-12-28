@@ -8,7 +8,7 @@ commit-level record, see [`CHANGELOG.md`](CHANGELOG.md).
 A bullet tagged **⚠ Breaking** is a change that may need something changed on
 your end, depending on how you use Katabatic. It won't affect everyone.
 
-## Unreleased
+## 0.4.1 — 2026-12-28
 
 Supply a credential from a vault: a Secrets file line may name a command that
 prints it.
