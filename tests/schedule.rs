@@ -8,7 +8,7 @@ use katabatic::requests::{self, Origin, Refusal, Request};
 use katabatic::schedule::{
     Action, BOX_CAUSE, BoxBuild, BoxResult, ChildId, Config, Core, Demand, Ending, Event,
     ForeignClaim, ForeignClaimHistory, Handed, InProgress, Kind, MODEL_ACCOUNT_CAUSE, Matched,
-    Pause, ProbeCause, ProbeFailure, ProjectConfig, ProjectStatus, Record, RecoverOutcome,
+    Pause, ProbeCause, ProbeFailure, ProjectConfig, ProjectStatus, Record, RecoverOutcome, Removal,
     RuntimeCheckResult, Source, StateDirectory, Timer, WaitingChild,
 };
 
@@ -13262,6 +13262,698 @@ fn a_project_paused_at_the_start_with_an_end_already_past_is_not_held_back() {
 
     assert_eq!(probes(&first), ["alpha"]);
     assert!(first.contains(&pause_expired("alpha")));
+}
+
+fn stamp_of(ends: Duration) -> String {
+    format!("ends-{}", ends.as_secs())
+}
+
+/// A pause read in full, as the Program reads a file `katabatic pause` wrote.
+fn known_pause(ends: Duration) -> Pause {
+    Pause {
+        ends,
+        ends_stamp: stamp_of(ends),
+        made: Some("made-1".to_string()),
+        origin: Some(Origin::Cli {
+            user: "tester".to_string(),
+        }),
+    }
+}
+
+/// A pause this build could read the end of but not the rest.
+fn partial_pause(ends: Duration) -> Pause {
+    Pause {
+        ends,
+        ends_stamp: stamp_of(ends),
+        made: None,
+        origin: None,
+    }
+}
+
+fn looked(project: &str, pause: Option<Pause>, at: Duration) -> Event {
+    Event::PauseLooked {
+        project: project.to_string(),
+        pause,
+        at,
+    }
+}
+
+fn removed(project: &str, removal: Removal, at: Duration) -> Event {
+    Event::PauseRemoved {
+        project: project.to_string(),
+        removal,
+        at,
+    }
+}
+
+fn pause_published(project: &str, pause: &Pause) -> Action {
+    publish(events::Event::Paused {
+        project: project.to_string(),
+        made: pause.made.clone(),
+        origin: pause.origin.clone().map(Into::into),
+        ends: pause.ends_stamp.clone(),
+    })
+}
+
+fn resume_published(project: &str) -> Action {
+    publish(events::Event::Resumed {
+        project: project.to_string(),
+    })
+}
+
+fn expiry_published(project: &str, pause: &Pause) -> Action {
+    publish(events::Event::PauseExpired {
+        project: project.to_string(),
+        ends: pause.ends_stamp.clone(),
+    })
+}
+
+fn pause_end_set(project: &str, at: Duration) -> Action {
+    Action::SetTimer {
+        timer: pause_end(project),
+        at,
+    }
+}
+
+fn remove_pause(project: &str, pause: &Pause) -> Action {
+    Action::RemovePause {
+        project: project.to_string(),
+        pause: pause.clone(),
+    }
+}
+
+fn pause_stuck(project: &str, error: &str) -> Action {
+    Action::PauseStuck {
+        project: project.to_string(),
+        error: error.to_string(),
+    }
+}
+
+/// What the core published of a pause: its start, its lifting and its end.
+fn pause_events(actions: &[Action]) -> Vec<events::Event> {
+    published(actions)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                events::Event::Paused { .. }
+                    | events::Event::Resumed { .. }
+                    | events::Event::PauseExpired { .. }
+            )
+        })
+        .collect()
+}
+
+fn stuck_reports(actions: &[Action]) -> Vec<&Action> {
+    actions
+        .iter()
+        .filter(|a| matches!(a, Action::PauseStuck { .. }))
+        .collect()
+}
+
+/// A core whose `alpha` has been looked at once, finding `pause`, and has Demand for two Children.
+fn alpha_paused_by(pause: &Pause) -> Core {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(looked("alpha", Some(pause.clone()), secs(1)));
+    core.handle(reading_of("alpha", secs(2), work_demand(2)));
+    core
+}
+
+#[test]
+fn a_look_finding_a_pause_in_force_publishes_it_once_holds_the_project_and_sets_the_end_timer() {
+    let pause = known_pause(secs(1000));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    core.handle(reading("alpha", secs(1), 0));
+
+    let found = core.handle(looked("alpha", Some(pause.clone()), secs(2)));
+
+    assert_eq!(
+        pause_events(&found),
+        published(&[pause_published("alpha", &pause)])
+    );
+    assert!(found.contains(&pause_end_set("alpha", secs(1000))));
+    assert_eq!(core.status("alpha").unwrap().pause, Some(pause.clone()));
+    assert_eq!(
+        starts(&core.handle(reading_of("alpha", secs(3), work_demand(2)))),
+        vec![]
+    );
+    assert_eq!(
+        core.handle(fired(Timer::Probe("alpha".into()), secs(61))),
+        vec![]
+    );
+    let again = core.handle(looked("alpha", Some(pause), secs(70)));
+    assert_eq!(pause_events(&again), vec![]);
+}
+
+#[test]
+fn a_pause_found_by_a_look_holds_back_every_kind_of_child_until_it_is_lifted() {
+    let pause = known_pause(secs(1000));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let found = core.handle(looked("alpha", Some(pause.clone()), secs(1)));
+
+    let held = core.handle(reading_of(
+        "alpha",
+        secs(2),
+        Demand {
+            recover: 1,
+            research: 1,
+            work: 0,
+        },
+    ));
+
+    assert!(found.contains(&pause_published("alpha", &pause)));
+    assert_eq!(kinds(&held), vec![]);
+    let lifted = core.handle(looked("alpha", None, secs(10)));
+    assert!(lifted.contains(&resume_published("alpha")));
+    let started = claiming_each(&mut core, lifted, secs(11));
+    assert_eq!(kinds(&started), vec![Kind::Recover, Kind::Research]);
+}
+
+#[test]
+fn a_pause_found_by_a_look_made_from_the_dashboard_is_published_with_that_origin() {
+    let pause = Pause {
+        origin: Some(Origin::Dashboard),
+        ..known_pause(secs(1000))
+    };
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+
+    let found = core.handle(looked("alpha", Some(pause.clone()), secs(1)));
+
+    assert_eq!(
+        pause_events(&found),
+        published(&[pause_published("alpha", &pause)])
+    );
+    assert!(matches!(
+        pause_events(&found)[..],
+        [events::Event::Paused {
+            origin: Some(_),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_paused_project_with_demand_frees_its_slots_to_another_as_its_children_end() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let first = core.handle(reading_of("alpha", secs(1), work_demand(6)));
+    let children = started(&claiming_each(&mut core, first, secs(2)));
+    assert_eq!(children.len(), 2);
+    core.handle(reading_of("beta", secs(10), work_demand(6)));
+    let found = core.handle(looked("alpha", Some(known_pause(secs(5000))), secs(20)));
+
+    let freed = ends(&mut core, children[0], Ending::Complete, secs(30));
+
+    assert!(found.contains(&pause_published("alpha", &known_pause(secs(5000)))));
+    assert_eq!(starts(&freed), vec![("beta".to_string(), 0)]);
+    let resumed = core.handle(looked("alpha", None, secs(40)));
+    assert!(resumed.contains(&resume_published("alpha")));
+}
+
+#[test]
+fn a_look_finding_a_pause_replacing_the_held_one_publishes_the_new_pause_and_moves_the_timer() {
+    let old = known_pause(secs(1000));
+    let new = known_pause(secs(3000));
+    let mut core = alpha_paused_by(&old);
+
+    let replaced = core.handle(looked("alpha", Some(new.clone()), secs(3)));
+
+    assert_eq!(
+        pause_events(&replaced),
+        published(&[pause_published("alpha", &new)])
+    );
+    assert!(replaced.contains(&pause_end_set("alpha", secs(3000))));
+    assert_eq!(core.status("alpha").unwrap().pause, Some(new.clone()));
+    assert_eq!(core.handle(fired(pause_end("alpha"), secs(1000))), vec![]);
+    let at_new_end = core.handle(fired(pause_end("alpha"), secs(3000)));
+    assert_eq!(at_new_end, vec![remove_pause("alpha", &new)]);
+}
+
+#[test]
+fn a_look_finding_an_earlier_end_replacing_the_held_pause_moves_the_timer_and_the_old_timer_does_nothing()
+ {
+    let old = known_pause(secs(3000));
+    let new = known_pause(secs(1000));
+    let mut core = alpha_paused_by(&old);
+
+    let replaced = core.handle(looked("alpha", Some(new.clone()), secs(3)));
+
+    assert_eq!(
+        pause_events(&replaced),
+        published(&[pause_published("alpha", &new)])
+    );
+    assert!(replaced.contains(&pause_end_set("alpha", secs(1000))));
+    let at_new_end = core.handle(fired(pause_end("alpha"), secs(1000)));
+    assert_eq!(at_new_end, vec![remove_pause("alpha", &new)]);
+    let outcome = core.handle(removed("alpha", Removal::Removed, secs(1000)));
+    assert_eq!(
+        pause_events(&outcome),
+        published(&[expiry_published("alpha", &new)])
+    );
+    assert_eq!(core.handle(fired(pause_end("alpha"), secs(3000))), vec![]);
+}
+
+#[test]
+fn a_look_finding_the_same_end_made_by_someone_else_publishes_a_new_pause() {
+    let old = known_pause(secs(1000));
+    let new = Pause {
+        made: Some("made-2".to_string()),
+        origin: Some(Origin::Dashboard),
+        ..old.clone()
+    };
+    let mut core = alpha_paused_by(&old);
+
+    let replaced = core.handle(looked("alpha", Some(new.clone()), secs(3)));
+
+    assert_eq!(
+        pause_events(&replaced),
+        published(&[pause_published("alpha", &new)])
+    );
+    assert_eq!(core.status("alpha").unwrap().pause, Some(new));
+}
+
+#[test]
+fn a_look_finding_no_pause_while_one_is_held_publishes_resumed_and_lets_the_project_start() {
+    let pause = known_pause(secs(1000));
+    let mut core = alpha_paused_by(&pause);
+
+    let lifted = core.handle(looked("alpha", None, secs(10)));
+
+    assert_eq!(
+        pause_events(&lifted),
+        published(&[resume_published("alpha")])
+    );
+    assert_eq!(probes(&lifted), ["alpha"]);
+    assert_eq!(starts(&lifted), vec![("alpha".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().pause, None);
+    assert_eq!(core.handle(fired(pause_end("alpha"), secs(1000))), vec![]);
+}
+
+#[test]
+fn a_look_finding_no_pause_when_none_is_held_does_nothing() {
+    let pause = known_pause(secs(1000));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+
+    let nothing = core.handle(looked("alpha", None, secs(1)));
+    let found = core.handle(looked("alpha", Some(pause.clone()), secs(2)));
+
+    assert_eq!(nothing, vec![]);
+    assert_eq!(
+        pause_events(&found),
+        published(&[pause_published("alpha", &pause)])
+    );
+}
+
+#[test]
+fn a_look_for_a_project_the_core_does_not_know_does_nothing() {
+    let pause = known_pause(secs(1000));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+
+    let ghost = core.handle(looked("ghost", Some(pause.clone()), secs(1)));
+    let known = core.handle(looked("alpha", Some(pause.clone()), secs(2)));
+
+    assert_eq!(ghost, vec![]);
+    assert!(core.status("ghost").is_none());
+    assert!(known.contains(&pause_published("alpha", &pause)));
+}
+
+#[test]
+fn a_pause_end_timer_firing_before_the_end_does_nothing() {
+    let pause = known_pause(secs(1000));
+    let mut core = alpha_paused_by(&pause);
+
+    let early = core.handle(fired(pause_end("alpha"), secs(999)));
+    let at_end = core.handle(fired(pause_end("alpha"), secs(1000)));
+
+    assert_eq!(early, vec![]);
+    assert_eq!(at_end, vec![remove_pause("alpha", &pause)]);
+}
+
+#[test]
+fn a_pause_reaching_its_end_is_removed_then_expired_with_its_own_end_and_the_project_starts() {
+    let pause = known_pause(secs(1000));
+    let mut core = alpha_paused_by(&pause);
+
+    let due = core.handle(fired(pause_end("alpha"), secs(1000)));
+
+    assert_eq!(due, vec![remove_pause("alpha", &pause)]);
+    assert_eq!(
+        core.handle(check_now("alpha", secs(1001))),
+        vec![refused("alpha", Refusal::Paused)]
+    );
+    assert_eq!(core.status("alpha").unwrap().pause, Some(pause.clone()));
+    let outcome = core.handle(removed("alpha", Removal::Removed, secs(1002)));
+    assert_eq!(
+        pause_events(&outcome),
+        published(&[expiry_published("alpha", &pause)])
+    );
+    assert_eq!(probes(&outcome), ["alpha"]);
+    assert_eq!(starts(&outcome), vec![("alpha".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().pause, None);
+}
+
+#[test]
+fn a_pause_end_timer_firing_late_still_removes_the_held_pause() {
+    let pause = known_pause(secs(1000));
+    let mut core = alpha_paused_by(&pause);
+
+    let due = core.handle(fired(pause_end("alpha"), secs(1400)));
+
+    assert_eq!(due, vec![remove_pause("alpha", &pause)]);
+}
+
+#[test]
+fn a_pause_already_gone_at_its_end_is_recorded_as_resumed_not_expired() {
+    let pause = known_pause(secs(1000));
+    let mut core = alpha_paused_by(&pause);
+    core.handle(fired(pause_end("alpha"), secs(1000)));
+
+    let outcome = core.handle(removed("alpha", Removal::Left(None), secs(1000)));
+
+    assert_eq!(
+        pause_events(&outcome),
+        published(&[resume_published("alpha")])
+    );
+    assert_eq!(probes(&outcome), ["alpha"]);
+    assert_eq!(starts(&outcome), vec![("alpha".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().pause, None);
+}
+
+#[test]
+fn a_pause_replaced_before_its_removal_is_taken_up_as_a_new_pause_and_not_expired() {
+    let old = known_pause(secs(1000));
+    let new = known_pause(secs(3600));
+    let mut core = alpha_paused_by(&old);
+    core.handle(fired(pause_end("alpha"), secs(1000)));
+
+    let outcome = core.handle(removed(
+        "alpha",
+        Removal::Left(Some(new.clone())),
+        secs(1000),
+    ));
+
+    assert_eq!(
+        pause_events(&outcome),
+        published(&[pause_published("alpha", &new)])
+    );
+    assert!(outcome.contains(&pause_end_set("alpha", secs(3600))));
+    assert_eq!(starts(&outcome), vec![]);
+    assert_eq!(core.status("alpha").unwrap().pause, Some(new.clone()));
+    let due = core.handle(fired(pause_end("alpha"), secs(3600)));
+    assert_eq!(due, vec![remove_pause("alpha", &new)]);
+}
+
+#[test]
+fn a_pause_replaced_by_one_already_ended_is_asked_to_be_removed_in_turn() {
+    let old = known_pause(secs(1000));
+    let other = known_pause(secs(900));
+    let mut core = alpha_paused_by(&old);
+    core.handle(fired(pause_end("alpha"), secs(1000)));
+
+    let outcome = core.handle(removed(
+        "alpha",
+        Removal::Left(Some(other.clone())),
+        secs(1000),
+    ));
+
+    assert_eq!(outcome, vec![remove_pause("alpha", &other)]);
+    let done = core.handle(removed("alpha", Removal::Removed, secs(1001)));
+    assert_eq!(
+        pause_events(&done),
+        published(&[expiry_published("alpha", &other)])
+    );
+    assert_eq!(starts(&done), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn an_ended_pause_that_cannot_be_removed_is_reported_once_and_the_project_runs() {
+    let pause = known_pause(secs(1000));
+    let mut core = alpha_paused_by(&pause);
+    core.handle(fired(pause_end("alpha"), secs(1000)));
+
+    let failed = core.handle(removed(
+        "alpha",
+        Removal::Failed("denied".into()),
+        secs(1000),
+    ));
+
+    assert_eq!(stuck_reports(&failed), [&pause_stuck("alpha", "denied")]);
+    assert_eq!(pause_events(&failed), vec![]);
+    assert_eq!(probes(&failed), ["alpha"]);
+    assert_eq!(starts(&failed), vec![("alpha".to_string(), 0)]);
+    assert_eq!(core.status("alpha").unwrap().pause, None);
+
+    let again = core.handle(looked("alpha", Some(pause.clone()), secs(1060)));
+    assert_eq!(again, vec![remove_pause("alpha", &pause)]);
+    let failed_again = core.handle(removed(
+        "alpha",
+        Removal::Failed("denied".into()),
+        secs(1060),
+    ));
+    assert_eq!(stuck_reports(&failed_again), Vec::<&Action>::new());
+    let third = core.handle(looked("alpha", Some(pause.clone()), secs(1120)));
+    assert_eq!(third, vec![remove_pause("alpha", &pause)]);
+}
+
+#[test]
+fn a_removal_that_works_lets_a_later_failure_be_reported_again() {
+    let first = known_pause(secs(1000));
+    let second = known_pause(secs(2000));
+    let mut core = alpha_paused_by(&first);
+    core.handle(fired(pause_end("alpha"), secs(1000)));
+    let failed = core.handle(removed(
+        "alpha",
+        Removal::Failed("denied".into()),
+        secs(1000),
+    ));
+    assert_eq!(stuck_reports(&failed), [&pause_stuck("alpha", "denied")]);
+    core.handle(looked("alpha", Some(first.clone()), secs(1060)));
+    core.handle(removed("alpha", Removal::Removed, secs(1060)));
+    core.handle(looked("alpha", Some(second.clone()), secs(1100)));
+    core.handle(fired(pause_end("alpha"), secs(2000)));
+
+    let failed = core.handle(removed(
+        "alpha",
+        Removal::Failed("denied".into()),
+        secs(2000),
+    ));
+
+    assert_eq!(stuck_reports(&failed), [&pause_stuck("alpha", "denied")]);
+}
+
+#[test]
+fn a_look_finding_no_pause_lets_a_later_failure_be_reported_again() {
+    let pause = known_pause(secs(1000));
+    let mut core = alpha_paused_by(&pause);
+    core.handle(fired(pause_end("alpha"), secs(1000)));
+    let failed = core.handle(removed(
+        "alpha",
+        Removal::Failed("denied".into()),
+        secs(1000),
+    ));
+    assert_eq!(stuck_reports(&failed), [&pause_stuck("alpha", "denied")]);
+    core.handle(looked("alpha", None, secs(1060)));
+    let found = core.handle(looked("alpha", Some(pause.clone()), secs(1120)));
+    assert_eq!(found, vec![remove_pause("alpha", &pause)]);
+
+    let failed = core.handle(removed(
+        "alpha",
+        Removal::Failed("denied".into()),
+        secs(1120),
+    ));
+
+    assert_eq!(stuck_reports(&failed), [&pause_stuck("alpha", "denied")]);
+}
+
+#[test]
+fn a_project_disabled_and_enabled_again_has_its_stuck_pause_reported_again() {
+    let pause = known_pause(secs(1000));
+    let mut core = alpha_paused_by(&pause);
+    core.handle(fired(pause_end("alpha"), secs(1000)));
+    let failed = core.handle(removed(
+        "alpha",
+        Removal::Failed("denied".into()),
+        secs(1000),
+    ));
+    assert_eq!(stuck_reports(&failed), [&pause_stuck("alpha", "denied")]);
+    configured(&mut core, config(3, vec![disabled("alpha")]), secs(1030));
+    configured(&mut core, config(3, vec![project("alpha")]), secs(1060));
+    let found = core.handle(looked("alpha", Some(pause.clone()), secs(1090)));
+    assert_eq!(found, vec![remove_pause("alpha", &pause)]);
+
+    let failed = core.handle(removed(
+        "alpha",
+        Removal::Failed("denied".into()),
+        secs(1090),
+    ));
+
+    assert_eq!(stuck_reports(&failed), [&pause_stuck("alpha", "denied")]);
+}
+
+#[test]
+fn a_look_while_a_removal_is_awaited_is_not_taken_and_the_timer_asks_nothing_more() {
+    let pause = known_pause(secs(1000));
+    let mut core = alpha_paused_by(&pause);
+    let due = core.handle(fired(pause_end("alpha"), secs(1000)));
+    assert_eq!(due, vec![remove_pause("alpha", &pause)]);
+
+    let gone = core.handle(looked("alpha", None, secs(1000)));
+    let again = core.handle(fired(pause_end("alpha"), secs(1001)));
+
+    assert_eq!(pause_events(&gone), vec![]);
+    assert_eq!(again, vec![]);
+    let outcome = core.handle(removed("alpha", Removal::Removed, secs(1002)));
+    assert_eq!(
+        pause_events(&outcome),
+        published(&[expiry_published("alpha", &pause)])
+    );
+}
+
+#[test]
+fn a_look_finding_an_ended_pause_not_held_asks_to_remove_it_and_publishes_no_pause() {
+    let ended = known_pause(secs(50));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+
+    let found = core.handle(looked("alpha", Some(ended.clone()), secs(100)));
+
+    assert_eq!(found, vec![remove_pause("alpha", &ended)]);
+    let outcome = core.handle(removed("alpha", Removal::Removed, secs(100)));
+    assert_eq!(
+        pause_events(&outcome),
+        published(&[expiry_published("alpha", &ended)])
+    );
+}
+
+#[test]
+fn a_look_finding_an_ended_pause_in_place_of_the_held_one_expires_the_ended_one_and_publishes_no_pause()
+ {
+    let held = known_pause(secs(3000));
+    let ended = known_pause(secs(50));
+    let mut core = alpha_paused_by(&held);
+
+    let found = core.handle(looked("alpha", Some(ended.clone()), secs(100)));
+
+    assert!(found.contains(&remove_pause("alpha", &ended)));
+    assert_eq!(pause_events(&found), vec![]);
+    let outcome = core.handle(removed("alpha", Removal::Removed, secs(100)));
+    assert_eq!(
+        pause_events(&outcome),
+        published(&[expiry_published("alpha", &ended)])
+    );
+    assert_eq!(probes(&outcome), ["alpha"]);
+    assert_eq!(starts(&outcome), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_partial_pause_is_honoured_until_its_end_and_shows_only_its_end() {
+    let pause = partial_pause(secs(1000));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+
+    let found = core.handle(looked("alpha", Some(pause.clone()), secs(1)));
+
+    assert_eq!(
+        pause_events(&found),
+        published(&[publish(events::Event::Paused {
+            project: "alpha".to_string(),
+            made: None,
+            origin: None,
+            ends: stamp_of(secs(1000)),
+        })])
+    );
+    assert!(found.contains(&pause_end_set("alpha", secs(1000))));
+    assert_eq!(
+        starts(&core.handle(reading_of("alpha", secs(2), work_demand(1)))),
+        vec![]
+    );
+    assert_eq!(core.status("alpha").unwrap().pause, Some(pause.clone()));
+    let due = core.handle(fired(pause_end("alpha"), secs(1000)));
+    assert_eq!(due, vec![remove_pause("alpha", &pause)]);
+}
+
+#[test]
+fn a_pause_in_force_at_the_start_is_held_silently_and_is_not_published_by_the_first_look() {
+    let pause = known_pause(secs(1000));
+    let pauses = BTreeMap::from([("alpha".to_string(), pause.clone())]);
+    let (mut core, first) = Core::new_paused(
+        config(3, vec![project("alpha"), project("beta")]),
+        secs(0),
+        Box::new(Fixed(0)),
+        Vec::new(),
+        &pauses,
+    );
+    let first = passing_builds(&mut core, first, secs(0));
+
+    assert_eq!(probes(&first), ["beta"]);
+    assert_eq!(pause_events(&first), vec![]);
+    assert!(first.contains(&pause_end_set("alpha", secs(1000))));
+    assert_eq!(core.status("alpha").unwrap().pause, Some(pause.clone()));
+    assert_eq!(
+        starts(&core.handle(reading_of("alpha", secs(2), work_demand(1)))),
+        vec![]
+    );
+    let look = core.handle(looked("alpha", Some(pause.clone()), secs(5)));
+    assert_eq!(pause_events(&look), vec![]);
+    let due = core.handle(fired(pause_end("alpha"), secs(1000)));
+    assert_eq!(due, vec![remove_pause("alpha", &pause)]);
+}
+
+#[test]
+fn a_pause_in_force_at_the_start_that_is_gone_at_the_first_look_is_recorded_as_resumed() {
+    let pause = known_pause(secs(1000));
+    let pauses = BTreeMap::from([("alpha".to_string(), pause.clone())]);
+    let (mut core, first) = Core::new_paused(
+        config(3, vec![project("alpha")]),
+        secs(0),
+        Box::new(Fixed(0)),
+        Vec::new(),
+        &pauses,
+    );
+    passing_builds(&mut core, first, secs(0));
+
+    let lifted = core.handle(looked("alpha", None, secs(5)));
+
+    assert_eq!(
+        pause_events(&lifted),
+        published(&[resume_published("alpha")])
+    );
+    assert_eq!(probes(&lifted), ["alpha"]);
+}
+
+#[test]
+fn a_pause_ended_before_the_start_is_asked_to_be_removed_and_the_project_starts_as_if_never_paused()
+{
+    let pause = known_pause(secs(5));
+    let pauses = BTreeMap::from([("alpha".to_string(), pause.clone())]);
+    let (mut core, first) = Core::new_paused(
+        config(3, vec![project("alpha")]),
+        secs(10),
+        Box::new(Fixed(0)),
+        Vec::new(),
+        &pauses,
+    );
+    let first = passing_builds(&mut core, first, secs(10));
+
+    assert!(first.contains(&remove_pause("alpha", &pause)));
+    assert_eq!(probes(&first), ["alpha"]);
+    assert_eq!(pause_events(&first), vec![]);
+    assert_eq!(core.status("alpha").unwrap().pause, None);
+    let outcome = core.handle(removed("alpha", Removal::Removed, secs(10)));
+    assert_eq!(
+        pause_events(&outcome),
+        published(&[expiry_published("alpha", &pause)])
+    );
+}
+
+#[test]
+fn the_status_shows_a_projects_pause_while_it_lasts_and_not_after() {
+    let pause = known_pause(secs(1000));
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    assert_eq!(core.status("alpha").unwrap().pause, None);
+
+    core.handle(looked("alpha", Some(pause.clone()), secs(1)));
+    assert_eq!(core.status("alpha").unwrap().pause, Some(pause));
+
+    core.handle(looked("alpha", None, secs(2)));
+    assert_eq!(core.status("alpha").unwrap().pause, None);
 }
 
 fn json_of(event: &events::Event) -> String {
