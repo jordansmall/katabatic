@@ -966,6 +966,17 @@ pub(crate) fn probe_failure_event(project: &str, failure: &ProbeFailure) -> even
     }
 }
 
+/// A Request file that could not be read has no kind, target or origin to report.
+fn refused_unreadable(request: String) -> Action {
+    Action::Publish(Box::new(events::Event::RequestRefused {
+        request,
+        kind: None,
+        target: None,
+        origin: None,
+        reason: Refusal::Unreadable.into(),
+    }))
+}
+
 fn refused(request: Request, reason: Refusal) -> Action {
     Action::Publish(Box::new(events::Event::RequestRefused {
         request: request.id,
@@ -2516,9 +2527,12 @@ impl Core {
             }
             Event::ResumeStarting { at } => self.resume(at),
             Event::Request {
-                request, child, at, ..
-            } => self.take_up(request, child, at),
-            Event::RequestUnreadable { .. } => Vec::new(),
+                request,
+                child,
+                age,
+                at,
+            } => self.take_up(request, child, age, at),
+            Event::RequestUnreadable { request, .. } => vec![refused_unreadable(request)],
             Event::Paused { project, ends, at } => {
                 let Some(state) = self.projects.get_mut(&project) else {
                     return Vec::new();
@@ -2827,10 +2841,21 @@ impl Core {
         }
     }
 
-    /// Answers a Request at take-up. A check-now is accepted whether its probe is already running
-    /// or starts now, since either way the reading that follows is the answer to it. An abort is
-    /// accepted only for a `child` still running here, and refused as no such Child otherwise.
-    fn take_up(&mut self, request: Request, child: Option<ChildId>, at: Duration) -> Vec<Action> {
+    /// Answers a Request at take-up. One older than the longest age is refused as stale before
+    /// anything else; one made in the future (no `age`) is not stale. A check-now is accepted
+    /// whether its probe is already running or starts now, since either way the reading that
+    /// follows is the answer to it. An abort is accepted only for a `child` still running here,
+    /// and refused as no such Child otherwise.
+    fn take_up(
+        &mut self,
+        request: Request,
+        child: Option<ChildId>,
+        age: Option<Duration>,
+        at: Duration,
+    ) -> Vec<Action> {
+        if age.is_some_and(|age| age > self.requests_max_age) {
+            return vec![refused(request, Refusal::Stale)];
+        }
         if request.kind == RequestKind::Abort {
             let running = child.filter(|id| {
                 self.children
