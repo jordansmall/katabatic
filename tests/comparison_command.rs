@@ -313,7 +313,6 @@ fn a_new_runtime_program_is_host_affecting() {
 fn a_new_driver_is_host_affecting() {
     let anthropic = json!({ "anyOf": ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"] });
     let github = json!({ "anyOf": ["GH_TOKEN"] });
-    let auth = json!({ "anyOf": ["OPENCODE_AUTH_CONTENT"] });
     assert_host(
         "driver",
         &[
@@ -333,15 +332,11 @@ fn a_new_driver_is_host_affecting() {
                 json!("claude-haiku-5-5"),
                 json!("anthropic/claude-haiku-5-5"),
             ),
-            (
-                "credentials",
-                json!([anthropic, github]),
-                json!([auth, github]),
-            ),
+            ("credentials", json!([anthropic, github]), json!([github])),
             (
                 "optionalCredentials",
                 json!([]),
-                json!(["OPENCODE_PROVIDERS_CONTENT"]),
+                json!(["OPENCODE_PROVIDERS_CONTENT", "OPENCODE_AUTH_CONTENT"]),
             ),
         ],
     );
