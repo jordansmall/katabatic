@@ -656,11 +656,19 @@ let
             notRun = false;
           }) (lib.subtractLists (map (e: e.setting) hostOwned) unhonouredSet)
         );
-      # One rule per Driver credential (`modelPrefix` dropped: the reader has
-      # no field for it). Only a backend the harness uses as its Issue Tracker
+      modelTierKeys = import ./model-tiers.nix;
+      # A rule with a `modelPrefix` is needed only when a tier uses it; an
+      # unset tier is "" and matches none.
+      prefixUsed = prefix: lib.any (key: lib.hasPrefix prefix (settings.${key} or "")) modelTierKeys;
+      driverRules = resolved.rows.driver.credentials;
+      ruleSplit = lib.partition (rule: !(rule ? modelPrefix) || prefixUsed rule.modelPrefix) driverRules;
+      requiredRules = ruleSplit.right;
+      gatedRules = ruleSplit.wrong;
+      # One rule per required Driver credential (the reader has no field for
+      # `modelPrefix`). Only a backend the harness uses as its Issue Tracker
       # or Code Forge needs its credential.
       credentials = lib.unique (
-        map (rule: { inherit (rule) anyOf; }) resolved.rows.driver.credentials
+        map (rule: { inherit (rule) anyOf; }) requiredRules
         ++
           lib.concatMap
             (
@@ -677,9 +685,14 @@ let
               "CODE_FORGE"
             ]
       );
-      # A Driver's env files and merges: spindrift passes each when a Secrets
-      # file supplies it and never requires one, so none may Hold the Project.
-      optionalCredentials = lib.unique (resolved.rows.driver.envFiles ++ resolved.rows.driver.envMerges);
+      # A Driver's env files and merges, and the names of its rules no tier
+      # uses: spindrift passes each when a Secrets file supplies it, and none
+      # may Hold the Project.
+      optionalCredentials = lib.unique (
+        resolved.rows.driver.envFiles
+        ++ resolved.rows.driver.envMerges
+        ++ lib.concatMap (rule: rule.anyOf) gatedRules
+      );
     in
     {
       inherit
