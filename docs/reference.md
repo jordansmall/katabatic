@@ -238,6 +238,19 @@ is a plain name.
   `secretCommandPrograms`. With `secretCommandPrograms = [ pkgs.rbw ];`,
   `GH_TOKEN_CMD=rbw get gh-token` runs by bare name; without it the command
   names the vault tool by its absolute path.
+- Its `TMPDIR` differs from a launcher's on macOS. On Linux it is `/tmp`, as
+  for a launcher. On macOS it is the account's own temporary directory as the
+  system reports it (the one under `/var/folders` that
+  `getconf DARWIN_USER_TEMP_DIR` prints, the same as in the operator's shell),
+  or `/tmp` if the system reports none. macOS has no runtime directory, so rbw
+  keeps its agent socket at `$TMPDIR/rbw-<uid>/socket`; under `/tmp` it would
+  miss the operator's unlocked agent, start a locked one and fail asking for
+  the master password, giving `command-failed`. The rbw example above therefore
+  works on macOS as written, with no `TMPDIR` set on the line. Launchers keep
+  `/tmp` on both systems because the per-user directory is too long for
+  spindrift's socket names. `TMPDIR` stays a name the launcher reserves for
+  itself on both systems, so neither a Secrets file nor `extraVars` can supply
+  it.
 - The limit is fixed at 10 seconds and covers both the command's exit and its
   standard output closing.
 - The value is its standard output with trailing `\r` and `\n` trimmed, as
