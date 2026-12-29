@@ -24,7 +24,8 @@ use crate::state_root;
 /// Katabatic's own state-directory files are named `katabatic-*`, apart from `.spindrift/`.
 const STAMP_FILE: &str = "katabatic-stamp.json";
 
-/// Names launcher_env always sets; neither an extra variable nor a credential name may take one.
+/// Names launcher_env reserves, all set apart from `XDG_RUNTIME_DIR` on macOS;
+/// neither an extra variable nor a credential name may take one.
 const BASE_VARS: [&str; 8] = [
     "PATH",
     "HOME",
@@ -611,18 +612,22 @@ fn base_env<'a>(
         .to_str()
         .ok_or_else(|| invalid("the git configuration path must be UTF-8"))?;
     let (home, user) = current_account()?;
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let uid = unsafe { libc::geteuid() };
-    Ok(BTreeMap::from([
+    let mut env = BTreeMap::from([
         ("PATH".to_string(), path.join(":")),
         ("HOME".to_string(), home),
         ("USER".to_string(), user),
-        ("XDG_RUNTIME_DIR".to_string(), format!("/run/user/{uid}")),
         ("TMPDIR".to_string(), "/tmp".to_string()),
         ("LANG".to_string(), "C.UTF-8".to_string()),
         ("GIT_CONFIG_GLOBAL".to_string(), git_config.to_string()),
         ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
-    ]))
+    ]);
+    // macOS has no /run/user, and podman fails on an XDG_RUNTIME_DIR it cannot lstat.
+    if !cfg!(target_os = "macos") {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::geteuid() };
+        env.insert("XDG_RUNTIME_DIR".to_string(), format!("/run/user/{uid}"));
+    }
+    Ok(env)
 }
 
 /// Why a Project cannot start: what no usable file supplies, and which

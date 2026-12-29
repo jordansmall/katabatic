@@ -50,7 +50,7 @@ exactly:
 | `PATH`                | the Project's own Runtime's program directory, then each of its helper programs' directories, then Katabatic's own program directories, in that order; a Box build adds the Nix program's directory last (see [A Box build](#a-box-build)) |
 | `HOME`                | the home directory of the account Katabatic runs as, from the account database |
 | `USER`                | that account's login name                                          |
-| `XDG_RUNTIME_DIR`     | `/run/user/<uid>`                                                  |
+| `XDG_RUNTIME_DIR`     | `/run/user/<uid>` on Linux; not set on macOS, which has no `/run/user` |
 | `TMPDIR`              | `/tmp`                                                             |
 | `LANG`                | `C.UTF-8`                                                          |
 | `GIT_CONFIG_GLOBAL`   | the build's git configuration (`host.gitConfig`), holding only the `git.name` and `git.email` options |
@@ -226,8 +226,8 @@ is a plain name.
   input is `/dev/null`, standard error is discarded and the working directory
   is `/`. The command has its own process group, killed at the limit.
 - Its environment is the base variables a launcher gets (`PATH`, `HOME`,
-  `USER`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `GIT_CONFIG_GLOBAL`,
-  `GIT_CONFIG_NOSYSTEM`), not the host's extra variables, and `PATH` holds
+  `USER`, `XDG_RUNTIME_DIR` on Linux only, `TMPDIR`, `LANG`,
+  `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`), not the host's extra variables, and `PATH` holds
   Katabatic's own program directory, then the directories of the host's
   `secretCommandPrograms`. With `secretCommandPrograms = [ pkgs.rbw ];`,
   `GH_TOKEN_CMD=rbw get gh-token` runs by bare name; without it the command
@@ -1927,7 +1927,7 @@ katabatic.lib.mkConfiguration {
 | `git.name`               | The git `user.name` every launcher gets when its Consumer flake sets none. A string, required, no default. |
 | `git.email`              | The git `user.email` every launcher gets when its Consumer flake sets none. A string, required, no default. |
 | `secretsFile`            | The host-wide Secrets file, offered to every Project: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path, any other type, a path under the Nix store and a string that interpolates a store path (which carries store context) all fail the evaluation as `secretsFile ... is not of type`, the type being an absolute path outside the Nix store. The refusal stops the build, but the interpolation has already put the file in the store, so name the file by its location on the host as a plain string. The description omits it when `null`. |
-| `extraVars`              | Extra non-secret variables every launcher receives, as plain data. An attribute set of strings, default `{}`. A name that is a spindrift setting (taken from spindrift's env-schema registry) fails the build as `extraVars.<name>: a spindrift setting`, with the ways through, so a Project is configured through its Consumer flake and never the environment. So does a name the launcher always sets itself (`PATH`, `HOME`, `USER`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, the same list as `BASE_VARS` in `src/launch.rs`), and an empty name or one containing `=`; the launcher would refuse each at every start. One message names every refused name, with the ways through (rename or remove it from `extraVars`). A Connector's own settings, which are registered per Consumer, are not seen by this refusal. The description always carries it, as `{}` when none. |
+| `extraVars`              | Extra non-secret variables every launcher receives, as plain data. An attribute set of strings, default `{}`. A name that is a spindrift setting (taken from spindrift's env-schema registry) fails the build as `extraVars.<name>: a spindrift setting`, with the ways through, so a Project is configured through its Consumer flake and never the environment. So does a name the launcher reserves for itself (`PATH`, `HOME`, `USER`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, the same list as `BASE_VARS` in `src/launch.rs`; `XDG_RUNTIME_DIR` stays reserved on macOS, where the launcher does not set it), and an empty name or one containing `=`; the launcher would refuse each at every start. One message names every refused name, with the ways through (rename or remove it from `extraVars`). A Connector's own settings, which are registered per Consumer, are not seen by this refusal. The description always carries it, as `{}` when none. |
 | `revision`               | The Configuration flake's own revision; an operator passes `self.rev or null`. Optional, default `null`. A dirty tree has no `rev`, and the description then omits it. |
 | `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must resolve to a commit, as set out below. `projects` itself defaults to none. |
 | `projects.<name>.enabled` | Whether the Project is evaluated, built and checked. A bool, default `true`. A disabled Project's Consumer flake is never read, so it has no harness and no `projects/<name>` in the result, and the description lists it by name as disabled. |

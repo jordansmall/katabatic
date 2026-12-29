@@ -164,15 +164,14 @@ fn the_launcher_runs_in_the_projects_state_directory_with_the_probe_environment_
     let state_dir = fx.root.join("projects/demo").canonicalize().unwrap();
     assert_eq!(Path::new(record["cwd"].as_str().unwrap()), state_dir);
     let env = record["env"].as_object().unwrap();
-    for base in [
-        "PATH",
-        "HOME",
-        "USER",
-        "XDG_RUNTIME_DIR",
-        "GIT_CONFIG_GLOBAL",
-    ] {
+    for base in ["PATH", "HOME", "USER", "GIT_CONFIG_GLOBAL"] {
         assert!(env.contains_key(base), "{base} missing from {env:?}");
     }
+    assert_eq!(
+        env.contains_key("XDG_RUNTIME_DIR"),
+        !cfg!(target_os = "macos"),
+        "{env:?}"
+    );
     assert_eq!(env["TMPDIR"], "/tmp");
     assert_eq!(env["LANG"], "C.UTF-8");
     assert_eq!(env["GIT_CONFIG_NOSYSTEM"], "1");
