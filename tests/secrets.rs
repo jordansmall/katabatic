@@ -745,6 +745,44 @@ fn a_cmd_line_supplies_the_name_and_the_launcher_never_sees_the_cmd_name() {
     assert!(record["env"].get("GH_TOKEN_CMD").is_none());
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_secret_command_and_the_launcher_both_see_tmp_as_tmpdir_off_macos() {
+    let mut fx = Fixture::new("cmd-tmpdir-linux");
+    let script = fx.script("tmpdir.sh", "echo \"$TMPDIR\"");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", &format!("SEEN_CMD={script}\n")));
+    fx.declare(&["SEEN"]);
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["SEEN"], "/tmp");
+    assert_eq!(record["env"]["TMPDIR"], "/tmp");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_secret_command_gets_the_accounts_own_temp_dir_while_the_launcher_keeps_tmp() {
+    let mut fx = Fixture::new("cmd-tmpdir-macos");
+    let script = fx.script("tmpdir.sh", "echo \"$TMPDIR\"");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", &format!("SEEN_CMD={script}\n")));
+    fx.declare(&["SEEN"]);
+    // The system's own answer, trailing '/' included.
+    let reported = std::process::Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_TEMP_DIR")
+        .output()
+        .unwrap();
+    let expected = String::from_utf8(reported.stdout)
+        .unwrap()
+        .trim_end_matches('\n')
+        .to_owned();
+    assert!(expected.starts_with('/'), "{expected:?}");
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["SEEN"], expected.as_str());
+    assert_eq!(record["env"]["TMPDIR"], "/tmp");
+}
+
 #[test]
 fn a_cmd_line_for_an_undeclared_name_is_never_run() {
     let mut fx = Fixture::new("cmd-undeclared");
