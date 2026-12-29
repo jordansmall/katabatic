@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.4.2](https://github.com/jordansmall/katabatic/compare/v0.4.1...v0.4.2) (2026-12-29)
+
+
+### Features
+
+* **child:** forward a CI wait only for its claim ([ab9808d](https://github.com/jordansmall/katabatic/commit/ab9808d3d47b2800d336f503fff09306df20858f))
+* **configuration:** build oci Projects on Darwin ([74e521e](https://github.com/jordansmall/katabatic/commit/74e521e0c0d40a5401090d70fc18d9c4504f7845))
+* **configuration:** gate Driver rules on model tiers ([48ffd4b](https://github.com/jordansmall/katabatic/commit/48ffd4bd351f4e21a2f578092a0da4b8aa672828))
+* **configuration:** make Driver env files optional ([2820107](https://github.com/jordansmall/katabatic/commit/282010789edf7cb16ac4b50b8ceeeab8bdb7366f))
+* **dashboard:** give a CI wait a line of its own ([7083c8a](https://github.com/jordansmall/katabatic/commit/7083c8a692130084d2a2abd3c4ad2c6daba1a0ce))
+* **dashboard:** keep connections alive ([f4dab23](https://github.com/jordansmall/katabatic/commit/f4dab23464d8256042678238796771a822071bd1)), refs [#612](https://github.com/jordansmall/katabatic/issues/612)
+* **dashboard:** list a Child's image builds on its page ([cb4919d](https://github.com/jordansmall/katabatic/commit/cb4919da19b567922fa21da0ccc0dba759b536df))
+* **dashboard:** name the pass on a Running card ([5c4be25](https://github.com/jordansmall/katabatic/commit/5c4be258bcc3f2ab85761ca81bc6655117935577))
+* **dashboard:** name the pass on a Slot card ([8d44fda](https://github.com/jordansmall/katabatic/commit/8d44fdad07bb4bc92a784691ba0ec2e427aaa977))
+* **dashboard:** show a Child building its Box image ([4d2bbe2](https://github.com/jordansmall/katabatic/commit/4d2bbe220817044d96fa32ced3e9a22a22c1319d))
+* **dashboard:** show a CI wait on the Ledger's cards ([676af9e](https://github.com/jordansmall/katabatic/commit/676af9e27c091c5fce26a4b43d07d839b1a176d5))
+* **description:** read a Project's optional credentials ([efe8353](https://github.com/jordansmall/katabatic/commit/efe8353291e9fea06952794fb14fd1fa73c56bfb))
+* **events:** record a Child's CI wait ([5ae5720](https://github.com/jordansmall/katabatic/commit/5ae5720baa3e665b103ced7c59607dac38440f5c))
+* **events:** record a Child's own Box image build ([edade34](https://github.com/jordansmall/katabatic/commit/edade34e8ff7c26627fcf32000b5ab65371ae051))
+* **launch:** give macOS secret commands the user TMPDIR ([20316fa](https://github.com/jordansmall/katabatic/commit/20316fa2624af039f26d727d83845cb485a0bb4d))
+* **launch:** offer optional credential names ([66cb851](https://github.com/jordansmall/katabatic/commit/66cb8515164407d7a8818018dc88bc5e96abeb53))
+* **read-model:** answer a running Child's CI wait ([2c93ba9](https://github.com/jordansmall/katabatic/commit/2c93ba940545d6d2a1eceb788251d69bb0258c5f))
+* **read-model:** say when a running Child builds its image ([d61766a](https://github.com/jordansmall/katabatic/commit/d61766afe69c40d515bd5f6dbc2a527c81e2ce8e))
+
+
+### Bug Fixes
+
+* **dashboard:** close on conflicting Content-Length ([7395319](https://github.com/jordansmall/katabatic/commit/7395319d58c818bbe0ec158194dcfee857759086))
+* **launch:** set no XDG_RUNTIME_DIR on macOS ([c3cc362](https://github.com/jordansmall/katabatic/commit/c3cc3623e625ac79d6d90aa3437f76940c823ae1)), refs [#642](https://github.com/jordansmall/katabatic/issues/642)
+* **lock:** compare the lock type portably ([ee775a5](https://github.com/jordansmall/katabatic/commit/ee775a5e2948bab96fc5cb01b4a0ea296de6c138))
+* **program:** make the report and stop pipes with std ([d30b331](https://github.com/jordansmall/katabatic/commit/d30b331f4c51e34c62783eea6760f50fd5dcf01c))
+* **program:** read errno through macOS's accessor ([61fa3e9](https://github.com/jordansmall/katabatic/commit/61fa3e9718999243db32c3de5830352fdb8a4d8a))
+
 ## [0.4.1](https://github.com/jordansmall/katabatic/compare/v0.4.0...v0.4.1) (2026-12-28)
 
 
