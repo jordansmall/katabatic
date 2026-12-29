@@ -123,7 +123,8 @@ fn quick_command_returns_well_before_the_limit() {
 }
 
 fn open_fd_count() -> usize {
-    std::fs::read_dir("/proc/self/fd").unwrap().count()
+    // /dev/fd lists the caller's descriptors on Linux and macOS alike; /proc exists only on Linux.
+    std::fs::read_dir("/dev/fd").unwrap().count()
 }
 
 #[test]
