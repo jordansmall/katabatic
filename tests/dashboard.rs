@@ -726,6 +726,54 @@ fn a_head_request_keeps_its_connection_and_is_answered_without_a_body() {
 }
 
 #[test]
+fn conflicting_content_lengths_close_the_connection_without_a_second_answer() {
+    let root = scratch("keep-alive-conflicting-lengths");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    // Either length could be the one a peer honours, so neither order may win.
+    for (first, second) in [(0, 34), (34, 0)] {
+        let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let request = format!(
+            "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: {first}\r\nContent-Length: {second}\r\n\r\nGET /nowhere HTTP/1.1\r\nHost: x\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).expect("closed");
+        let order = format!("{first} then {second}");
+        assert_eq!(
+            response.matches("HTTP/1.1 ").count(),
+            1,
+            "{order}: {response}"
+        );
+        assert!(
+            response.contains("Connection: close"),
+            "{order}: {response}"
+        );
+        assert!(!response.contains("404"), "{order}: {response}");
+    }
+}
+
+#[test]
+fn repeated_identical_content_lengths_keep_the_connection() {
+    let root = scratch("keep-alive-repeated-lengths");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n")
+        .unwrap();
+    let first = read_response(&mut stream, false);
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    assert!(first.contains("Connection: keep-alive"), "{first}");
+    stream
+        .write_all(b"GET /nowhere HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let next = read_response(&mut stream, false);
+    assert!(next.starts_with("HTTP/1.1 404"), "{next}");
+}
+
+#[test]
 fn two_pipelined_requests_in_one_write_are_both_answered() {
     let root = scratch("keep-alive-pipelined");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);

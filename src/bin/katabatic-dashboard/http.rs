@@ -340,8 +340,9 @@ fn request_head(
     } else {
         2
     };
+    let length = content_length(headers);
     let bodiless = header_value(headers, "transfer-encoding").is_none()
-        && header_value(headers, "content-length").is_none_or(|v| v == "0");
+        && matches!(length, Length::Absent | Length::Agreed(0));
     let mut words = line.split_whitespace();
     let method = words.next();
     let persistent = if words.nth(1) == Some("HTTP/1.1") {
@@ -359,21 +360,22 @@ fn request_head(
         host: header_value(headers, "host"),
         origin: header_value(headers, "origin"),
         referer: header_value(headers, "referer"),
-        // `usize::parse` takes a leading `+`, which a length never has.
-        content_length: header_value(headers, "content-length")
-            .filter(|v| v.bytes().all(|byte| byte.is_ascii_digit()))
-            .and_then(|v| v.parse().ok()),
+        content_length: match length {
+            Length::Agreed(n) => Some(n),
+            Length::Absent | Length::Invalid => None,
+        },
         early_body: head.get(blank + terminator..).unwrap_or_default().to_vec(),
     })
 }
 
 /// The request body, exactly `Content-Length` bytes of it; the refusal to give when there is no
-/// length, it is over `MAX_BODY`, or the body does not arrive in time.
+/// usable length (absent, malformed or conflicting), it is over `MAX_BODY`, or the body does not
+/// arrive in time.
 fn read_body(stream: &mut TcpStream, head: &Head) -> Result<Vec<u8>, Response> {
     let Some(length) = head.content_length else {
         return Err(Response::text(
             400,
-            "The request has no Content-Length.".into(),
+            "The request has no valid Content-Length.".into(),
         ));
     };
     if length > MAX_BODY {
@@ -409,6 +411,41 @@ fn header_value(headers: &[u8], wanted: &str) -> Option<String> {
             .eq_ignore_ascii_case(wanted)
             .then(|| value.trim().to_string())
     })
+}
+
+/// What the `Content-Length` headers of a request say.
+enum Length {
+    Absent,
+    /// One valid length, possibly repeated identically.
+    Agreed(usize),
+    /// A non-numeric value or values that disagree: the request's extent is unknowable.
+    Invalid,
+}
+
+/// Every `Content-Length` header is read, not just the first: a later, differing one would
+/// otherwise let a body pass as the next request on a kept-alive connection.
+fn content_length(headers: &[u8]) -> Length {
+    let text = String::from_utf8_lossy(headers);
+    let mut agreed = None;
+    for line in text.split('\n') {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        let value = value.trim();
+        // `usize::parse` takes a leading `+`, which a length never has.
+        let parsed = (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| value.parse::<usize>().ok())
+            .flatten();
+        match (parsed, agreed) {
+            (None, _) => return Length::Invalid,
+            (Some(n), Some(previous)) if n != previous => return Length::Invalid,
+            (Some(n), _) => agreed = Some(n),
+        }
+    }
+    agreed.map_or(Length::Absent, Length::Agreed)
 }
 
 /// Whether any `Log-View` header asks for the readable form.
