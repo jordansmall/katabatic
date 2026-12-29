@@ -67,6 +67,8 @@ pub enum Event {
         role: String,
     },
     CiWait {
+        /// What the Child's claim is checked against: a report for any other issue is dropped.
+        issue: String,
         pr_url: String,
         run_url: Option<String>,
     },
@@ -232,6 +234,7 @@ fn interpret(event: &str, f: Fields) -> Result<Option<Record>, Undecodable> {
             role: need(f.model_role)?,
         }),
         "ci_wait" => Record::Event(Event::CiWait {
+            issue: need(f.issue)?,
             pr_url: need(f.pr_url)?,
             run_url: f.run_url,
         }),
