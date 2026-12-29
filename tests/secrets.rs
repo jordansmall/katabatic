@@ -75,6 +75,7 @@ impl Fixture {
             runtime_bin: root.join("runtime-bin"),
             helper_bins: vec![],
             credentials: vec![],
+            optional: vec![],
             secrets_file: None,
         };
         Fixture {
@@ -94,6 +95,10 @@ impl Fixture {
 
     fn declare(&mut self, names: &[&str]) {
         self.project.credentials = names.iter().map(|n| vec![n.to_string()]).collect();
+    }
+
+    fn declare_optional(&mut self, names: &[&str]) {
+        self.project.optional = names.iter().map(|n| n.to_string()).collect();
     }
 
     fn record_path(&self) -> PathBuf {
@@ -378,6 +383,7 @@ fn one_projects_hold_does_not_stop_another_project_starting() {
         runtime_bin: fx.root.join("runtime-bin"),
         helper_bins: vec![],
         credentials: vec![vec!["SHARED".into()]],
+        optional: vec![],
         secrets_file: None,
     };
     let (record, report) = fx.run_once();
@@ -1023,4 +1029,182 @@ fn the_launcher_path_never_gains_the_secret_command_bins() {
         fx.root.join("kbin").display()
     );
     assert_eq!(record["env"]["PATH"], expected);
+}
+
+#[test]
+fn an_optional_name_a_file_supplies_reaches_the_launcher() {
+    let mut fx = Fixture::new("optional-value");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", "EXTRA=bonus\n"));
+    fx.declare_optional(&["EXTRA"]);
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["EXTRA"], "bonus");
+}
+
+#[test]
+fn a_missing_optional_name_neither_holds_the_project_nor_reaches_the_launcher() {
+    let mut fx = Fixture::new("optional-missing");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", "HAVE=1\n"));
+    fx.declare(&["HAVE"]);
+    fx.declare_optional(&["ABSENT"]);
+
+    let (record, report) = fx.run_once();
+
+    assert_eq!(record["env"]["HAVE"], "1");
+    assert!(record["env"].get("ABSENT").is_none());
+    assert!(!matches!(report, Report::Held { .. }));
+}
+
+#[test]
+fn a_hold_for_a_required_name_does_not_list_the_optional_ones() {
+    let mut fx = Fixture::new("optional-not-in-need");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", "SPARE=1\n"));
+    fx.declare(&["NEEDED"]);
+    fx.declare_optional(&["SPARE", "ABSENT"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec![vec!["NEEDED".into()]],
+            files: vec![],
+        }
+    );
+}
+
+#[test]
+fn an_optional_command_that_fails_or_prints_nothing_starts_the_project_without_the_name() {
+    for body in ["exit 1", "echo secret-output; exit 3", "printf '\\n'"] {
+        let mut fx = Fixture::new("optional-cmd-fails");
+        let script = fx.script("extra.sh", body);
+        fx.host.secrets_file = Some(fx.secrets("host.secrets", &format!("EXTRA_CMD={script}\n")));
+        fx.declare_optional(&["EXTRA"]);
+
+        let (record, report) = fx.run_once();
+
+        assert!(record["env"].get("EXTRA").is_none(), "{body}");
+        assert!(!matches!(report, Report::Held { .. }), "{body}");
+    }
+}
+
+#[test]
+fn an_optional_command_that_succeeds_supplies_the_name() {
+    let mut fx = Fixture::new("optional-cmd-ok");
+    let script = fx.script("extra.sh", "echo from-command");
+    fx.host.secrets_file = Some(fx.secrets("host.secrets", &format!("EXTRA_CMD={script}\n")));
+    fx.declare_optional(&["EXTRA"]);
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["EXTRA"], "from-command");
+    assert!(record["env"].get("EXTRA_CMD").is_none());
+}
+
+#[test]
+fn the_projects_own_entry_wins_for_an_optional_name_whichever_form_either_file_uses() {
+    let mut fx = Fixture::new("optional-precedence");
+    let marker = fx.root.join("ran");
+    let loud = fx.script(
+        "host.sh",
+        &format!("echo x > {}\necho host-cmd", marker.display()),
+    );
+    let own_cmd = fx.script("own.sh", "echo own-cmd");
+    fx.host.secrets_file = Some(fx.secrets(
+        "host.secrets",
+        &format!("A_CMD={loud}\nB=host-value\nC=host-value\n"),
+    ));
+    fx.project.secrets_file =
+        Some(fx.secrets("own.secrets", &format!("A=own-value\nB_CMD={own_cmd}\n")));
+    fx.declare_optional(&["A", "B", "C"]);
+
+    let (record, _) = fx.run_once();
+
+    assert_eq!(record["env"]["A"], "own-value");
+    assert_eq!(record["env"]["B"], "own-cmd");
+    assert_eq!(record["env"]["C"], "host-value");
+    assert!(!marker.exists(), "a shadowed host-wide command was run");
+}
+
+#[test]
+fn a_failing_command_for_a_name_both_required_and_optional_still_holds() {
+    let mut fx = Fixture::new("optional-also-required");
+    let script = fx.script("token.sh", "exit 1");
+    let file = fx.secrets("host.secrets", &format!("TOKEN_CMD={script}\n"));
+    fx.host.secrets_file = Some(file.clone());
+    fx.declare(&["TOKEN"]);
+    fx.declare_optional(&["TOKEN"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec![],
+            files: vec![(file, FileProblem::CommandFailed { line: 1 })],
+        }
+    );
+}
+
+#[test]
+fn an_unusable_file_holds_the_project_when_only_optional_names_are_declared() {
+    let mut fx = Fixture::new("optional-bad-file");
+    let marker = fx.root.join("ran");
+    let script = fx.script(
+        "extra.sh",
+        &format!("echo x > {}\necho v", marker.display()),
+    );
+    let file = fx.secrets("host.secrets", &format!("EXTRA_CMD={script}\nJUSTWORDS\n"));
+    fx.host.secrets_file = Some(file.clone());
+    fx.declare_optional(&["EXTRA"]);
+
+    let rx = fx.start_only(Duration::from_secs(30));
+
+    assert_eq!(
+        next_report(&rx),
+        Report::Held {
+            project: "demo".into(),
+            missing: vec![],
+            files: vec![(file, FileProblem::Malformed { line: 2 })],
+        }
+    );
+    assert!(
+        !marker.exists(),
+        "a command ran although the Hold was certain"
+    );
+}
+
+#[test]
+fn a_bad_optional_name_is_refused_and_nothing_starts() {
+    for name in ["", "A=B", "PATH", "HOME", "API-TOKEN", "1TOKEN"] {
+        let mut fx = Fixture::new("bad-optional-name");
+        fx.host.secrets_file = Some(fx.secrets("host.secrets", "PATH=/attacker/bin\n"));
+        fx.declare_optional(&[name]);
+        fx.host.extra_vars.insert(
+            "STAND_IN_RECORD".into(),
+            fx.record_path().to_str().unwrap().into(),
+        );
+
+        let (tx, rx) = mpsc::channel();
+        let err = start(
+            &fx.host,
+            &fx.project,
+            Run {
+                args: vec![],
+                time_limit: Duration::from_secs(30),
+                output: None,
+                env: BTreeMap::new(),
+                report_pipe: None,
+            },
+            tx,
+        )
+        .unwrap_err();
+
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
+        assert!(rx.try_recv().is_err(), "{name:?}");
+        assert!(!fx.record_path().exists(), "{name:?}");
+    }
 }

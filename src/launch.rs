@@ -66,8 +66,10 @@ pub struct Project {
     pub runtime_bin: PathBuf,
     pub helper_bins: Vec<PathBuf>,
     /// Credential rules: any one alternative of a rule meets it. Only names
-    /// declared in some rule reach the launcher.
+    /// declared in some rule or in `optional` reach the launcher.
     pub credentials: Vec<Vec<String>>,
+    /// Names offered to the launcher when a file supplies them, never required.
+    pub optional: Vec<String>,
     /// Its own Secrets file; its values win over the host-wide file's.
     pub secrets_file: Option<PathBuf>,
 }
@@ -555,7 +557,12 @@ fn validate(host: &Host, project: &Project, run: &Run) -> io::Result<()> {
     if project.credentials.iter().any(|rule| rule.is_empty()) {
         return Err(invalid("credential rule has no alternatives"));
     }
-    for name in project.credentials.iter().flatten() {
+    for name in project
+        .credentials
+        .iter()
+        .flatten()
+        .chain(&project.optional)
+    {
         if bad_credential_name(name) {
             return Err(invalid(
                 "credential name is empty, malformed or shadows the base",
@@ -675,12 +682,14 @@ fn wait_at_test_gate(project: &str) {
     }
 }
 
-/// The Project's declared credentials, from Secrets files read afresh now.
+/// The Project's declared credentials (required rules and optional names), from
+/// Secrets files read afresh now.
 /// Every alternative of a rule that a file supplies is passed on, not only the
 /// first, so a launcher can use whichever it prefers.
-/// Names a file holds that the Project does not declare are dropped. Every
-/// configured file is checked even when nothing is declared, so a bad file
-/// holds the Project before it ever needs a name from it.
+/// Names a file holds that the Project declares in neither are dropped. A
+/// missing or failing optional name never holds. Every configured file is
+/// checked even when nothing is declared, so a bad file holds the Project
+/// before it ever needs a name from it.
 fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String>, Hold> {
     let mut files = Vec::new();
     let mut load = |path: &Option<PathBuf>| -> (Secrets, PathBuf) {
@@ -703,14 +712,26 @@ fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String
     let mut found = BTreeMap::new();
     let mut failed = BTreeSet::new();
     let mut missing = BTreeSet::new();
+    // Per name, the Project's own entry shadows the host-wide one, in either form.
+    let lookup = |name: &String| {
+        [&own, &host_wide]
+            .into_iter()
+            .find_map(|(secrets, path)| secrets.get(name).map(|source| (source, path)))
+    };
+    let mut run_command = |command: &str| {
+        command_env
+            .get_or_insert_with(|| {
+                let dirs = host.katabatic_bins.iter().chain(&host.secret_command_bins);
+                base_env(host, dirs).ok()
+            })
+            .as_ref()
+            .ok_or(CommandProblem::Failed)
+            .and_then(|env| secret_command::run(command, env, SECRET_COMMAND_LIMIT))
+    };
     for rule in &project.credentials {
         let mut met = false;
         for name in rule {
-            // Per name, the Project's own entry shadows the host-wide one, in either form.
-            let Some((source, path)) = [&own, &host_wide]
-                .into_iter()
-                .find_map(|(secrets, path)| secrets.get(name).map(|source| (source, path)))
-            else {
+            let Some((source, path)) = lookup(name) else {
                 continue;
             };
             met = true;
@@ -725,15 +746,7 @@ fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String
                     if held_by_file {
                         continue;
                     }
-                    let outcome = command_env
-                        .get_or_insert_with(|| {
-                            let dirs = host.katabatic_bins.iter().chain(&host.secret_command_bins);
-                            base_env(host, dirs).ok()
-                        })
-                        .as_ref()
-                        .ok_or(CommandProblem::Failed)
-                        .and_then(|env| secret_command::run(command, env, SECRET_COMMAND_LIMIT));
-                    match outcome {
+                    match run_command(command) {
                         Ok(value) => {
                             found.insert(name.clone(), value);
                         }
@@ -747,6 +760,23 @@ fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String
         }
         if !met {
             missing.insert(rule.clone());
+        }
+    }
+    // A name a rule also declares was settled above: a required name's failure still Holds.
+    for name in project.optional.iter().collect::<BTreeSet<_>>() {
+        if found.contains_key(name) || failed.contains(name) {
+            continue;
+        }
+        match lookup(name) {
+            Some((Source::Value(value), _)) => {
+                found.insert(name.clone(), value.to_string());
+            }
+            Some((Source::Command { command, .. }, _)) if !held_by_file => {
+                if let Ok(value) = run_command(command) {
+                    found.insert(name.clone(), value);
+                }
+            }
+            _ => {}
         }
     }
     if missing.is_empty() && files.is_empty() {

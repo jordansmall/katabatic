@@ -627,6 +627,7 @@ impl Project {
                 .map(|p| program_dir(p))
                 .collect(),
             credentials: self.credentials.iter().map(|r| r.any_of.clone()).collect(),
+            optional: vec![],
             secrets_file: self.secrets_file.clone(),
         }
     }

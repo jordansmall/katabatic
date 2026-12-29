@@ -67,6 +67,7 @@ impl Fixture {
             runtime_bin: root.join("runtime-bin"),
             helper_bins: vec![root.join("helper-bin")],
             credentials: vec![vec!["GH_TOKEN".into()]],
+            optional: vec![],
             secrets_file: Some(root.join("project-secrets")),
         };
         Fixture {

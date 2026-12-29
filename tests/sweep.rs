@@ -66,6 +66,7 @@ impl Fixture {
             runtime_bin: root.join("runtime-bin"),
             helper_bins: vec![],
             credentials: vec![],
+            optional: vec![],
             secrets_file: None,
         };
         Fixture {
