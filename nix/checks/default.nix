@@ -2411,6 +2411,16 @@ let
     consumer.agents.lint.enable = true;
   };
 
+  comparisonOpencode = {
+    # opencode takes `<provider>/<model>` ids, so the Consumer flake that declares it names them.
+    consumer.agents.drivers.opencode.models = {
+      default = "anthropic/claude-sonnet-5-5";
+      scout = "anthropic/claude-haiku-5-5";
+      review = "anthropic/claude-opus-5-5";
+    };
+    entry.driver = "opencode";
+  };
+
   comparisonBuilds = {
     "base.json" = { };
     "box-only.json" = comparisonBoxOnly;
@@ -2442,14 +2452,14 @@ let
     "secret-command-programs.json".hostSettings.secretCommandPrograms = [
       (pkgs.writeShellScriptBin "jq" "exit 0")
     ];
-    "driver.json" = {
-      # opencode takes `<provider>/<model>` ids, so the Consumer flake that declares it names them.
-      consumer.agents.drivers.opencode.models = {
-        default = "anthropic/claude-sonnet-5-5";
-        scout = "anthropic/claude-haiku-5-5";
-        review = "anthropic/claude-opus-5-5";
-      };
-      entry.driver = "opencode";
+    "driver.json" = comparisonOpencode;
+    # The same Driver with only the review tier moved onto a prefix a credential rule is gated on.
+    "tier.json" = comparisonOpencode // {
+      consumer.agents.drivers.opencode.models =
+        comparisonOpencode.consumer.agents.drivers.opencode.models
+        // {
+          review = "github-copilot/gpt-5";
+        };
     };
     "no-secrets-file.json".entry.secretsFile = null;
     "weight.json".entry.weight = 3;
@@ -4510,6 +4520,142 @@ in
         ''[.projects.demo.credentials[].anyOf[]] | index("PI_SETTINGS_CONTENT") == null''
         ".projects.demo.optionalCredentials | length == (unique | length)"
       ];
+
+  # A pi Project needs only the Provider keys its model tiers use; the other
+  # Providers' keys stay optional, so a Secrets file may still supply them.
+  driver-model-prefix-anthropic-only =
+    descriptionHolds "driver-model-prefix-anthropic-only"
+      (configurationOf (mkDemo {
+        agents.driver = "pi";
+        agents.models = {
+          default = "anthropic/claude-sonnet-5-5";
+          scout = "anthropic/claude-haiku-5-5";
+          review = "anthropic/claude-opus-5-5";
+        };
+      }))
+      [
+        ''.projects.demo.credentials | any(. == {anyOf: ["ANTHROPIC_API_KEY"]})''
+        ''[.projects.demo.credentials[].anyOf[]] | index("OPENAI_API_KEY") == null''
+        ''[.projects.demo.credentials[].anyOf[]] | index("PI_AUTH_CONTENT") == null''
+        ''.projects.demo.optionalCredentials | index("OPENAI_API_KEY") != null''
+        ''.projects.demo.optionalCredentials | index("ANTHROPIC_API_KEY") == null''
+      ];
+
+  # One tier on another Provider makes that Provider's key required.
+  driver-model-prefix-second-provider =
+    descriptionHolds "driver-model-prefix-second-provider"
+      (configurationOf (mkDemo {
+        agents.driver = "pi";
+        agents.models = {
+          default = "anthropic/claude-sonnet-5-5";
+          scout = "anthropic/claude-haiku-5-5";
+          review = "openai/gpt-5";
+        };
+      }))
+      [
+        ''.projects.demo.credentials | any(. == {anyOf: ["ANTHROPIC_API_KEY"]})''
+        ''.projects.demo.credentials | any(. == {anyOf: ["OPENAI_API_KEY"]})''
+        ''[.projects.demo.credentials[].anyOf[]] | index("GEMINI_API_KEY") == null''
+        ''.projects.demo.optionalCredentials | index("GEMINI_API_KEY") != null''
+        ''.projects.demo.optionalCredentials | index("OPENAI_API_KEY") == null''
+      ];
+
+  # A github-copilot tier needs pi's OAuth slice, not an API key.
+  driver-model-prefix-github-copilot-pi =
+    descriptionHolds "driver-model-prefix-github-copilot-pi"
+      (configurationOf (mkDemo {
+        agents.driver = "pi";
+        agents.models = {
+          default = "anthropic/claude-sonnet-5-5";
+          scout = "github-copilot/gpt-5-mini";
+          review = "anthropic/claude-opus-5-5";
+        };
+      }))
+      [
+        ''.projects.demo.credentials | any(. == {anyOf: ["PI_AUTH_CONTENT"]})''
+      ];
+
+  # A tier set to "" (as the unset filer is) matches no prefix, so it asks
+  # for no Provider key.
+  driver-model-prefix-empty-tier =
+    descriptionHolds "driver-model-prefix-empty-tier"
+      (configurationOf (mkDemo {
+        agents.driver = "pi";
+        agents.models = {
+          default = "anthropic/claude-sonnet-5-5";
+          scout = "";
+          review = "";
+        };
+      }))
+      [
+        ''.projects.demo.settings.SCOUT_MODEL == ""''
+        ''.projects.demo.settings.FILER_MODEL == ""''
+        ''.projects.demo.credentials | any(. == {anyOf: ["ANTHROPIC_API_KEY"]})''
+        ''[.projects.demo.credentials[].anyOf[]] | index("OPENAI_API_KEY") == null''
+        ''[.projects.demo.credentials[].anyOf[]] | index("PI_AUTH_CONTENT") == null''
+        ''.projects.demo.optionalCredentials | index("OPENAI_API_KEY") != null''
+      ];
+
+  # opencode's one gated credential follows its github-copilot prefix.
+  driver-model-prefix-opencode =
+    let
+      opencodeWith =
+        models:
+        configurationOf (mkDemo {
+          agents.driver = "opencode";
+          agents.models = models;
+        });
+    in
+    pkgs.runCommand "driver-model-prefix-opencode"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        copilot = opencodeWith {
+          default = "github-copilot/gpt-5";
+          scout = "github-copilot/gpt-5-mini";
+          review = "github-copilot/gpt-5";
+        };
+        other = opencodeWith {
+          default = "anthropic/claude-sonnet-5-5";
+          scout = "anthropic/claude-haiku-5-5";
+          review = "anthropic/claude-opus-5-5";
+        };
+      }
+      ''
+        check() { jq -e "$2" "$1/description.json" >/dev/null || { echo "$1: expected $2" >&2; cat "$1/description.json" >&2; exit 1; }; }
+        check $copilot '.projects.demo.credentials | any(. == {anyOf: ["OPENCODE_AUTH_CONTENT"]})'
+        check $copilot '.projects.demo.optionalCredentials | index("OPENCODE_AUTH_CONTENT") == null'
+        check $other '[.projects.demo.credentials[].anyOf[]] | index("OPENCODE_AUTH_CONTENT") == null'
+        check $other '.projects.demo.optionalCredentials | index("OPENCODE_AUTH_CONTENT") != null'
+        touch $out
+      '';
+
+  # spindrift exports no tier list, so Katabatic's kept one must track the
+  # driver-valued MODEL knobs in the pinned env-schema. It misses a tier that is
+  # not named `MODEL`/`*_MODEL` or not marked `driverValued`.
+  model-tier-keys-match-spindrift =
+    let
+      inherit (pkgs) lib;
+      sorted = lib.sort lib.lessThan;
+      kept = sorted (import ../configuration/model-tiers.nix);
+      pinned = sorted (
+        map (row: row.env) (
+          lib.filter (
+            row: (row.driverValued or false) && (row.env == "MODEL" || lib.hasSuffix "_MODEL" row.env)
+          ) (builtins.attrValues (import "${spindrift}/lib/env-schema.nix"))
+        )
+      );
+    in
+    pkgs.runCommand "model-tier-keys-match-spindrift" { } (
+      if kept == pinned then
+        "touch $out"
+      else
+        ''
+          echo "nix/configuration/model-tiers.nix drifted from spindrift's env-schema:" >&2
+          echo "  kept:      ${lib.concatStringsSep " " kept}" >&2
+          echo "  spindrift: ${lib.concatStringsSep " " pinned}" >&2
+          exit 1
+        ''
+    );
 
   # An entry names which of the Consumer flake's Drivers its Project runs.
   driver-named =
