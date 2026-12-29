@@ -199,6 +199,16 @@ pub struct Child {
     /// Its newest of `image-build-started`, `image-build-finished` and `box-started` is the start,
     /// so a build after the Child claimed counts. Set like `phase`.
     pub building: bool,
+    /// Set while the Child is waiting on CI. Set like `phase`.
+    pub ci_wait: Option<CiWait>,
+}
+
+/// What a Child waiting on CI is waiting for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiWait {
+    pub pr_url: String,
+    /// The CI run, once the forge has registered one; none when its newest report named none.
+    pub run_url: Option<String>,
 }
 
 /// How an ended Child went.
@@ -778,6 +788,19 @@ static IMAGE_BUILDS_SQL: LazyLock<String> = LazyLock::new(|| {
          ORDER BY at DESC, id DESC LIMIT {IMAGE_BUILDS_SHOWN}",
         kind!(ImageBuildStarted),
         kind!(ImageBuildFinished)
+    )
+});
+
+/// The newest `box-started` or `waiting-on-ci` of a Child, with that report's PR and run. The
+/// Child is waiting on CI only when it is a `waiting-on-ci`: the next Box starting ends the wait.
+static CI_WAIT_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT kind, json_extract(event, '$.prUrl'), json_extract(event, '$.runUrl')
+         FROM events_v1
+         WHERE child_id = ?1 AND kind IN ('{}', '{}')
+         ORDER BY at DESC, id DESC LIMIT 1",
+        kind!(BoxStarted),
+        kind!(WaitingOnCi)
     )
 });
 
@@ -1440,8 +1463,8 @@ impl ReadModel {
         Ok(Spans { children, oldest })
     }
 
-    /// `child` with what only a card shows: its phase, whether it is building its Box image, and
-    /// the time of its Child log.
+    /// `child` with what only a card shows: its phase, whether it is building its Box image, its CI
+    /// wait, and the time of its Child log.
     fn for_card(&self, mut child: Child) -> Result<Child, Unavailable> {
         child.child_log_at = self.child_log_at(&child)?;
         child.phase = match &child.id {
@@ -1463,6 +1486,26 @@ impl ReadModel {
                 .map_err(unreadable)?
                 .unwrap_or(false),
             None => false,
+        };
+        child.ci_wait = match &child.id {
+            Some(id) => self
+                .db
+                .query_row(CI_WAIT_SQL.as_str(), [id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .optional()
+                .map_err(unreadable)?
+                .and_then(|(kind, pr_url, run_url)| {
+                    (kind == kind!(WaitingOnCi)).then(|| CiWait {
+                        pr_url: pr_url.unwrap_or_default(),
+                        run_url,
+                    })
+                }),
+            None => None,
         };
         Ok(child)
     }
@@ -1788,6 +1831,7 @@ mod tests {
             (PHASE_SQL.to_string(), 1),
             (BUILDING_SQL.to_string(), 1),
             (IMAGE_BUILDS_SQL.to_string(), 1),
+            (CI_WAIT_SQL.to_string(), 1),
         ] {
             let lines = plan(&model, &sql, parameters);
             // The one scan is the walk of the few rows a leftover event closed, by
@@ -2461,6 +2505,81 @@ mod tests {
         };
         assert_eq!(building("a"), Some(true));
         assert_eq!(building("b"), None);
+    }
+
+    fn waiting_on_ci(at: &str, project: &str, n: u64, run: &str) -> String {
+        format!(
+            r#"{{"schema":1,"id":"x","at":"{at}","event":"waiting-on-ci","project":"{project}","slot":1,"child":{n},"childId":"id-{project}-{n}","issue":"5","prUrl":"https://forge/{project}/pr/5"{run}}}"#
+        )
+    }
+
+    fn ci_wait(model: &ReadModel, project: &str) -> Option<CiWait> {
+        model.running(project, 1, 1).ok().unwrap().unwrap().ci_wait
+    }
+
+    #[test]
+    fn a_running_child_waiting_on_ci_carries_its_pr_url() {
+        let model = model_of(
+            "ci-wait-pr",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                waiting_on_ci("2026-06-01T10:01:00Z", "a", 1, ""),
+            ],
+        );
+        assert_eq!(
+            ci_wait(&model, "a"),
+            Some(CiWait {
+                pr_url: "https://forge/a/pr/5".into(),
+                run_url: None
+            })
+        );
+    }
+
+    #[test]
+    fn the_newest_wait_report_names_the_run_and_a_later_box_ends_the_wait() {
+        let run = |n: u32| format!(r#","runUrl":"https://forge/runs/{n}""#);
+        let model = model_of(
+            "ci-wait-run",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                waiting_on_ci("2026-06-01T10:01:00Z", "a", 1, ""),
+                waiting_on_ci("2026-06-01T10:02:00Z", "a", 1, &run(1)),
+                started("2026-06-01T10:00:00Z", "b", 1),
+                waiting_on_ci("2026-06-01T10:01:00Z", "b", 1, &run(1)),
+                waiting_on_ci("2026-06-01T10:02:00Z", "b", 1, ""),
+                started("2026-06-01T10:00:00Z", "c", 1),
+                waiting_on_ci("2026-06-01T10:01:00Z", "c", 1, &run(1)),
+                box_started("2026-06-01T10:02:00Z", "c", 1, r#","phase":"fix""#),
+                started("2026-06-01T10:00:00Z", "d", 1),
+                box_started("2026-06-01T10:01:00Z", "d", 1, ""),
+                waiting_on_ci("2026-06-01T10:02:00Z", "d", 1, ""),
+                started("2026-06-01T10:00:00Z", "e", 1),
+                box_started("2026-06-01T10:01:00Z", "e", 1, ""),
+            ],
+        );
+        let run_of = |project| ci_wait(&model, project).map(|wait| wait.run_url);
+        assert_eq!(run_of("a"), Some(Some("https://forge/runs/1".into())));
+        assert_eq!(run_of("b"), Some(None));
+        assert_eq!(run_of("c"), None);
+        assert_eq!(run_of("d"), Some(None));
+        assert_eq!(run_of("e"), None);
+    }
+
+    #[test]
+    fn a_wait_and_a_box_in_the_same_second_are_ordered_by_when_they_were_written() {
+        let model = model_of(
+            "ci-wait-tie",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                waiting_on_ci("2026-06-01T10:01:00Z", "a", 1, ""),
+                box_started("2026-06-01T10:01:00Z", "a", 1, ""),
+                started("2026-06-01T10:00:00Z", "b", 1),
+                box_started("2026-06-01T10:01:00Z", "b", 1, ""),
+                waiting_on_ci("2026-06-01T10:01:00Z", "b", 1, ""),
+            ],
+        );
+        assert_eq!(ci_wait(&model, "a"), None);
+        assert!(ci_wait(&model, "b").is_some());
     }
 
     #[test]
