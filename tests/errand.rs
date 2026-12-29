@@ -169,9 +169,10 @@ fn an_errand_runs_with_its_args_in_the_state_dir_and_its_answer_names_the_kept_l
     assert_eq!(code, Some(0));
     let record = read_record(&fx);
     assert_eq!(record["args"], serde_json::json!(["quick", "--flag"]));
+    // Canonical on both sides: getcwd resolves macOS's /tmp symlink to /private/tmp.
     assert_eq!(
-        record["cwd"].as_str().unwrap(),
-        project_dir(&fx.host.state_root, "demo").to_str().unwrap()
+        fs::canonicalize(record["cwd"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(project_dir(&fx.host.state_root, "demo")).unwrap()
     );
     assert_eq!(
         output.parent().unwrap(),
