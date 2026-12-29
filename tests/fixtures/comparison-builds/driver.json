@@ -83,11 +83,6 @@
         },
         {
           "anyOf": [
-            "OPENCODE_PROVIDERS_CONTENT"
-          ]
-        },
-        {
-          "anyOf": [
             "GH_TOKEN"
           ]
         }
@@ -112,6 +107,9 @@
       },
       "launcher": "/nix/store/00000000000000000000000000000005-spindrift/bin/spindrift",
       "modelAccount": null,
+      "optionalCredentials": [
+        "OPENCODE_PROVIDERS_CONTENT"
+      ],
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "probeIdleCeiling": null,
       "programLocations": {},

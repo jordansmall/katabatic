@@ -38,6 +38,7 @@ const FACTS: &[(&str, &[&str])] = &[
     ("issueTracker.scope", &["issueTracker", "scope"]),
     ("issueTracker.route", &["issueTracker", "route"]),
     ("credentials", &["credentials"]),
+    ("optionalCredentials", &["optionalCredentials"]),
     ("secretsFile", &["secretsFile"]),
     ("weight", &["weight"]),
     ("cap", &["cap"]),

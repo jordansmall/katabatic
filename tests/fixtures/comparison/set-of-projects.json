@@ -624,6 +624,11 @@
           "new": null
         },
         {
+          "setting": "optionalCredentials",
+          "old": null,
+          "new": []
+        },
+        {
           "setting": "probeIdleCeiling",
           "old": null,
           "new": null
@@ -1313,6 +1318,11 @@
           "setting": "modelAccount",
           "old": null,
           "new": null
+        },
+        {
+          "setting": "optionalCredentials",
+          "old": null,
+          "new": []
         },
         {
           "setting": "probeIdleCeiling",

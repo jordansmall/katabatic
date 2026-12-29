@@ -122,6 +122,8 @@ pub struct Project {
     /// Whether the Project runs under bwrap with a memory or pids limit of its own, which only a delegated cgroup v2 subtree can enforce.
     pub requires_cgroup_delegation: bool,
     pub credentials: Vec<CredentialRule>,
+    /// The names a Driver's env files and merges read: passed on when a Secrets file supplies them, never required.
+    pub optional_credentials: Vec<String>,
     /// The Consumer settings Katabatic ignores, sorted by `setting`.
     pub ignored_settings: Vec<IgnoredSetting>,
     /// Where the Project's own Secrets file is, never its content.
@@ -606,6 +608,7 @@ impl Project {
             .credentials
             .iter()
             .flat_map(|rule| &rule.any_of)
+            .chain(&self.optional_credentials)
             .find(|n| launch::bad_credential_name(n))
         {
             return Err(format!(
@@ -627,7 +630,7 @@ impl Project {
                 .map(|p| program_dir(p))
                 .collect(),
             credentials: self.credentials.iter().map(|r| r.any_of.clone()).collect(),
-            optional: vec![],
+            optional: self.optional_credentials.clone(),
             secrets_file: self.secrets_file.clone(),
         }
     }

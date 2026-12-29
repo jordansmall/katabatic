@@ -105,6 +105,7 @@
       },
       "launcher": "/nix/store/00000000000000000000000000000013-spindrift/bin/spindrift",
       "modelAccount": null,
+      "optionalCredentials": [],
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "probeIdleCeiling": null,
       "programLocations": {},

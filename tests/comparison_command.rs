@@ -314,7 +314,6 @@ fn a_new_driver_is_host_affecting() {
     let anthropic = json!({ "anyOf": ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"] });
     let github = json!({ "anyOf": ["GH_TOKEN"] });
     let auth = json!({ "anyOf": ["OPENCODE_AUTH_CONTENT"] });
-    let providers = json!({ "anyOf": ["OPENCODE_PROVIDERS_CONTENT"] });
     assert_host(
         "driver",
         &[
@@ -337,7 +336,12 @@ fn a_new_driver_is_host_affecting() {
             (
                 "credentials",
                 json!([anthropic, github]),
-                json!([auth, providers, github]),
+                json!([auth, github]),
+            ),
+            (
+                "optionalCredentials",
+                json!([]),
+                json!(["OPENCODE_PROVIDERS_CONTENT"]),
             ),
         ],
     );
