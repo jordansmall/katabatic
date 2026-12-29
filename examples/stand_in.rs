@@ -336,10 +336,11 @@ fn watch_signals(set: libc::sigset_t, mut file: fs::File) {
         if unsafe { libc::sigwait(&set, &mut signal) } != 0 {
             continue;
         }
-        let name = if signal == libc::SIGTERM {
-            "TERM"
-        } else {
-            "INT"
+        // macOS's sigwait turns an interrupted wait into success without setting `signal`.
+        let name = match signal {
+            libc::SIGTERM => "TERM",
+            libc::SIGINT => "INT",
+            _ => continue,
         };
         // Unbuffered, so the line is in the file before anything the test sees afterwards.
         writeln!(file, "{name}").unwrap();
