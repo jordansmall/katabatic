@@ -6277,6 +6277,99 @@ fn a_running_card_chip_shows_the_phase_of_its_latest_box_started() {
 }
 
 #[test]
+fn a_running_card_chip_says_the_child_is_building_its_box_image() {
+    let card = running_card_with_events(&[
+        (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+        (&rfc3339_ago(500), image_build_event(true, "demo", 1)),
+    ]);
+    assert!(
+        card.contains("<span class=\"chip\">building its Box image</span>"),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_child_building_its_box_image_after_claiming_shows_the_build_instead_of_its_pass() {
+    let (t600, t500, t400) = (rfc3339_ago(600), rfc3339_ago(500), rfc3339_ago(400));
+    let page = seeded_root_page_of_status(
+        &demo_running_status(),
+        &[
+            (&t600, child_started("demo", 0, 1, "work")),
+            (&t500, box_started_in("demo", 1, Some("fix"))),
+            (&t400, image_build_event(true, "demo", 1)),
+        ],
+    );
+    assert_eq!(
+        pill_texts(&page, "Slots"),
+        ["demo #10 · work · building its Box image"]
+    );
+    let running = section_html(&page, "Running");
+    assert!(
+        running.contains("<span class=\"chip\">building its Box image</span>"),
+        "{running}"
+    );
+    assert!(!running.contains("fix pass"), "{running}");
+}
+
+#[test]
+fn a_finished_build_or_a_first_box_takes_the_building_words_off_both_cards() {
+    let (t600, t500, t400, t300) = (
+        rfc3339_ago(600),
+        rfc3339_ago(500),
+        rfc3339_ago(400),
+        rfc3339_ago(300),
+    );
+    let started = (t600.as_str(), child_started("demo", 0, 1, "work"));
+    let building = (t500.as_str(), image_build_event(true, "demo", 1));
+    let finished = (t400.as_str(), image_build_event(false, "demo", 1));
+    let first_box = (t300.as_str(), box_started_in("demo", 1, Some("initial")));
+    let cases = [
+        (
+            vec![started.clone(), building.clone(), finished],
+            "demo #10 · work",
+            None,
+        ),
+        (
+            vec![started.clone(), building.clone(), first_box],
+            "demo #10 · work · initial pass",
+            Some("initial pass"),
+        ),
+    ];
+    for (events, slot_card, chip) in cases {
+        let page = seeded_root_page_of_status(&demo_running_status(), &events);
+        assert_eq!(pill_texts(&page, "Slots"), [slot_card]);
+        let running = section_html(&page, "Running");
+        assert!(!running.contains("building its Box image"), "{running}");
+        assert_eq!(
+            running.contains(&format!(
+                "<span class=\"chip\">{}</span>",
+                chip.unwrap_or("-")
+            )),
+            chip.is_some(),
+            "{running}"
+        );
+    }
+}
+
+#[test]
+fn a_recover_child_building_its_image_says_so_though_it_has_no_pass() {
+    let page = seeded_root_page_of_status(
+        &Status {
+            children: vec![child_status(1, "demo", 0, "recover", Some("10"))],
+            ..status_with(1, vec![busy_slot(0, "demo", 1)])
+        },
+        &[
+            (&rfc3339_ago(600), child_started("demo", 0, 1, "recover")),
+            (&rfc3339_ago(500), image_build_event(true, "demo", 1)),
+        ],
+    );
+    assert_eq!(
+        pill_texts(&page, "Slots"),
+        ["demo #10 · recover · building its Box image"]
+    );
+}
+
+#[test]
 fn a_running_card_chip_follows_a_later_box_started() {
     let card = running_card_with_events(&[
         (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
@@ -6465,6 +6558,26 @@ fn a_slot_card_of_a_recover_child_or_one_with_no_box_names_no_pass() {
     assert_eq!(no_box, ["demo #10 · work"]);
 }
 
+/// The Slots section's card texts for a Child still claiming (no issue), whose Events are
+/// `events`.
+fn claiming_slot_texts_with_events(events: &[(&str, Event)]) -> Vec<String> {
+    let status = Status {
+        children: vec![child_status(1, "demo", 0, "work", None)],
+        ..status_with(1, vec![busy_slot(0, "demo", 1)])
+    };
+    let page = seeded_root_page_of_status(&status, events);
+    pill_texts(&page, "Slots")
+}
+
+#[test]
+fn a_slot_card_says_a_claiming_child_is_building_its_box_image() {
+    let texts = claiming_slot_texts_with_events(&[
+        (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+        (&rfc3339_ago(500), image_build_event(true, "demo", 1)),
+    ]);
+    assert_eq!(texts, ["demo claiming · work · building its Box image"]);
+}
+
 fn slot_width_of(page: &str) -> usize {
     let (_, rest) = page.split_once("--slot-width: ").unwrap();
     rest.split_once("ch").unwrap().0.parse().unwrap()
@@ -6489,6 +6602,19 @@ fn the_slot_width_counts_the_pass_text() {
         slot_width_of(&page) >= "#10 · work · fix pass 2".chars().count(),
         "{page}"
     );
+}
+
+#[test]
+fn the_slot_width_counts_the_building_text() {
+    let page = seeded_root_page_of_status(
+        &demo_running_status(),
+        &[
+            (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+            (&rfc3339_ago(500), image_build_event(true, "demo", 1)),
+        ],
+    );
+    // "#10 · work · building its Box image" is 38.1ch at the glyph bounds, so 39ch.
+    assert_eq!(slot_width_of(&page), 39, "{page}");
 }
 
 #[test]
@@ -10107,7 +10233,10 @@ fn a_childs_own_image_build_reads_apart_from_the_box_build_and_links_the_child()
     );
     let page = events_page_at(&root, "/events");
     let child = "Child <a href=\"/child/01945f2c-0000-7000-8000-000000000004\">4</a>";
-    for said in ["began building its Box image", "finished building its Box image"] {
+    for said in [
+        "began building its Box image",
+        "finished building its Box image",
+    ] {
         let row = event_row_with(&page, said);
         assert!(
             row.contains(&format!("<span data-sentence>{child} {said}</span>")),

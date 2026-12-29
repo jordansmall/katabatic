@@ -3909,12 +3909,15 @@ instance to read what happened after a crash.
   `initial pass` for `initial`, `fix pass N` for `fix-pass-N`, `resolving
   conflicts` for `conflict-resolve`, any other phase as reported. It is left
   out for a recover Child (a leftover's kind being that of its matching
-  Events Child) and while the Child's events name no Box. Every card is one
-  size, wide enough for the widest card's text, and shows its whole text: the
-  strip wraps onto more rows in Slot order, and on a page too narrow for a
-  card the text wraps inside the cards, which grow taller together. Below
-  that, on one line, is every Project with one word for its state, the first
-  that holds of
+  Events Child) and while the Child's events name no Box. In the same place
+  a Child building its Box image reads `building its Box image`, from its
+  `image-build-started` until its `image-build-finished` or a `box-started`
+  after it, whichever comes first, a recover Child included. Every card is
+  one size, wide enough for the widest card's text, and shows its whole
+  text: the strip wraps onto more rows in Slot order, and on a page too
+  narrow for a card the text wraps inside the cards, which grow taller
+  together. Below that, on one line, is every Project with one word for its
+  state, the first that holds of
   `disabled`, `asleep`, `Paused` (followed by `until <time>`, the pause's end,
   shown as the Projects page shows times), `Held`, `Backing off`,
   `probe failing` (its latest probe failed), `running N`, `has Demand` (a count
@@ -3995,8 +3998,8 @@ instance to read what happened after a crash.
   line is the card's link; with actions on, each also offers an abort (see
   below). Its line names the Project by its coloured dot, the
   issue and kind (`claiming` and the kind before it has an issue), the Pass
-  in the same words as its Slot card (a chip, absent where the Slot card names
-  no pass), `waiting out a limit, resets HH:MM` (without the time when none
+  or the build in the same words as its Slot card (a chip, absent where the
+  Slot card names neither), `waiting out a limit, resets HH:MM` (without the time when none
   was reported), and how long the Child has run, from its `child-started` event
   (else the status file's `started`), right-aligned in a compact form: `45s`,
   `20m`, `1h 52m`. Seconds also show under ten minutes (`5m 30s`), and days

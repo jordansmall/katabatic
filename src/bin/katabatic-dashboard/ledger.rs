@@ -359,8 +359,8 @@ fn card(
         .map_or_else(String::new, |lines| {
             format!("\n<pre class=\"peek\">{}</pre>", escape(&lines))
         });
-    let chip = pass(status, slot, matched).map_or_else(String::new, |pass| {
-        format!(" <span class=\"chip\">{}</span>", escape(&pass))
+    let chip = progress(status, slot, matched).map_or_else(String::new, |progress| {
+        format!(" <span class=\"chip\">{}</span>", escape(&progress))
     });
     // Only the read model knows a Child's durable id, so a Child it lacks cannot be named and
     // gets no button.
@@ -518,6 +518,16 @@ fn pass(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> Option
     matched
         .and_then(|matched| matched.phase.as_deref())
         .and_then(crate::wording::pass)
+}
+
+/// What a Slot's Child is doing, in words, unescaped: building its Box image while it does, else
+/// its pass. A build after the Child claimed takes the pass's place until it ends. A recover Child
+/// builds an image like any other, so the recover-has-no-pass rule does not reach it.
+fn progress(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> Option<String> {
+    if matched.is_some_and(|matched| matched.building) {
+        return Some(crate::wording::BUILDING_IMAGE.to_string());
+    }
+    pass(status, slot, matched)
 }
 
 #[derive(Clone, Copy)]
@@ -770,8 +780,8 @@ fn glyph_width(c: char) -> usize {
 /// The width estimate counts this same text, so the two cannot disagree.
 fn slot_line(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> String {
     let work = work(status, slot, " · ");
-    match pass(status, slot, matched) {
-        Some(pass) => format!("{work} · {pass}"),
+    match progress(status, slot, matched) {
+        Some(progress) => format!("{work} · {progress}"),
         None => work,
     }
 }
