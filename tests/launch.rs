@@ -507,6 +507,16 @@ fn the_launcher_environment_is_the_fixed_base_and_nothing_else() {
     assert_eq!(env_of(&record), expected);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_launcher_environment_has_no_runtime_dir_on_macos() {
+    let mut fx = Fixture::new("no-xdg");
+    let (record, _) = fx.run_once();
+    let env = env_of(&record);
+    assert!(!env.contains_key("XDG_RUNTIME_DIR"), "{env:?}");
+    assert_eq!(env["TMPDIR"], "/tmp");
+}
+
 #[test]
 fn a_declared_extra_variable_reaches_the_launcher() {
     let mut fx = Fixture::new("extra");
