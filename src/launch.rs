@@ -722,7 +722,11 @@ fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String
         command_env
             .get_or_insert_with(|| {
                 let dirs = host.katabatic_bins.iter().chain(&host.secret_command_bins);
-                base_env(host, dirs).ok()
+                base_env(host, dirs).ok().map(|mut env| {
+                    // rbw and similar tools keep their agent socket under TMPDIR on macOS.
+                    env.insert("TMPDIR".to_string(), command_tmpdir());
+                    env
+                })
             })
             .as_ref()
             .ok_or(CommandProblem::Failed)
@@ -795,6 +799,34 @@ fn command_problem(problem: CommandProblem, line: usize) -> FileProblem {
         CommandProblem::Empty => FileProblem::CommandEmpty { line },
         CommandProblem::TimedOut => FileProblem::CommandTimedOut { line },
     }
+}
+
+/// `TMPDIR` for a secret command: on macOS the account's per-user temp dir as the system
+/// reports it, otherwise (or when it reports none) `/tmp`. Launchers keep `base_env`'s `/tmp`.
+fn command_tmpdir() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = vec![0 as libc::c_char; 1024];
+        loop {
+            // SAFETY: buf is valid for buf.len() bytes for the duration of the call.
+            let needed = unsafe {
+                libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr(), buf.len())
+            };
+            if needed > buf.len() {
+                buf.resize(needed, 0);
+                continue;
+            }
+            if needed > 1 {
+                // SAFETY: confstr wrote a NUL-terminated string of `needed` bytes into buf.
+                let dir = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+                if let Ok(dir) = dir.to_str() {
+                    return dir.to_string();
+                }
+            }
+            break;
+        }
+    }
+    "/tmp".to_string()
 }
 
 /// Home directory and login name of whoever Katabatic runs as, from the
