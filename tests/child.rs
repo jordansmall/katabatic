@@ -816,17 +816,21 @@ fn the_rest_of_an_over_long_line_is_still_dropped_after_the_take_up() {
     assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
+/// Whether a process of that id exists, a zombie included.
+fn process_exists(pid: u64) -> bool {
+    let pid = pid as libc::pid_t;
+    // SAFETY: signal 0 only checks that the process exists; EPERM means it does, out of our reach.
+    unsafe {
+        libc::kill(pid, 0) == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+}
+
 /// Waits until the process `pid` has exited and is waiting to be reaped.
 fn wait_for_zombie(pid: u64) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        // The state follows the command name, which is in parentheses and may hold spaces.
-        if stat
-            .rsplit(')')
-            .next()
-            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
-        {
+        if process_exists(pid) && child_record::start_token(pid as u32).is_none() {
             return;
         }
         assert!(Instant::now() < deadline, "pid {pid} never exited");
@@ -899,7 +903,7 @@ fn a_child_reaped_before_the_release_is_reported_ended_with_its_exit_code_once_t
     let pid = fx.record()["pid"].as_u64().unwrap();
     stop.request();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while Path::new(&format!("/proc/{pid}")).exists() {
+    while process_exists(pid) {
         assert!(Instant::now() < deadline, "pid {pid} was never reaped");
         thread::sleep(Duration::from_millis(10));
     }

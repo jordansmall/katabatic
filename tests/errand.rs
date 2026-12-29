@@ -236,12 +236,7 @@ fn an_errand_cut_off_at_its_time_limit_leaves_no_process_of_its_group() {
 /// A zombie counts as gone: an orphaned descendant waits on whatever reaps for the test's
 /// namespace, which may never do so.
 fn process_exists(pid: libc::pid_t) -> bool {
-    match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => stat
-            .rsplit_once(')')
-            .is_none_or(|(_, rest)| !rest.trim_start().starts_with('Z')),
-        Err(_) => false,
-    }
+    katabatic::child_record::start_token(pid as u32).is_some()
 }
 
 #[test]
