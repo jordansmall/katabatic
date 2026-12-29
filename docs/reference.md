@@ -2162,8 +2162,8 @@ the prerequisite.
 (`flake.nix`, from `templates.default`, path `nix/template`) whose only input
 is `katabatic`. It calls `katabatic.lib.mkConfiguration` and exposes the build
 as `packages.x86_64-linux.default`. It has `runtime = "bwrap"` filled in, with
-one comment, which points at the host prerequisites page at
-`docs/host-prerequisites.md`. Four blanks are the operator's to fill:
+one comment, which points at the [host prerequisites page](host-prerequisites.md).
+Four blanks are the operator's to fill:
 `pool.size = null`, `git.name = null`, `git.email = null` and the Project entry
 `projects.my-project.flake = inputs.my-project`, whose input the operator adds
 to `inputs`. There is no default Pool size, and the template says nothing about
