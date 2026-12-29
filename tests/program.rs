@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -298,17 +297,9 @@ impl Run {
     /// a TERM sent after this cannot cut that short. For a run with no output of its own to wait on.
     fn wait_for_stop_handler(&self) {
         const SIGTERM_BIT: u64 = 1 << (15 - 1);
-        let status = format!("/proc/{}/status", self.program.id());
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let caught = fs::read_to_string(&status)
-                .ok()
-                .and_then(|s| {
-                    let mask = s.lines().find_map(|l| l.strip_prefix("SigCgt:"))?;
-                    u64::from_str_radix(mask.trim(), 16).ok()
-                })
-                .unwrap_or(0);
-            if caught & SIGTERM_BIT != 0 {
+            if caught_signals(self.program.id()) & SIGTERM_BIT != 0 {
                 return;
             }
             assert!(
@@ -339,6 +330,30 @@ impl Drop for Run {
             kill_unexited(&self.log_of(name));
         }
     }
+}
+
+/// The signals process `pid` has a handler for, as a mask with bit `n - 1` for signal `n`; 0 when
+/// the process cannot be read.
+#[cfg(target_os = "linux")]
+fn caught_signals(pid: u32) -> u64 {
+    fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|s| {
+            let mask = s.lines().find_map(|l| l.strip_prefix("SigCgt:"))?;
+            u64::from_str_radix(mask.trim(), 16).ok()
+        })
+        .unwrap_or(0)
+}
+
+/// `ps` prints the process's `p_sigcatch`, the mask XNU keeps for each process, as hex.
+#[cfg(target_os = "macos")]
+fn caught_signals(pid: u32) -> u64 {
+    let out = Command::new("ps")
+        .args(["-o", "caught=", "-p", &pid.to_string()])
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    u64::from_str_radix(String::from_utf8_lossy(&out.stdout).trim(), 16).unwrap_or(0)
 }
 
 fn kill_unexited(log: &[String]) {
@@ -380,22 +395,7 @@ fn stop_stand_ins(build: &Path) {
 /// spawned just before its program was killed has not yet logged `start`, so the logs miss it, and
 /// it would then write into `build` while it is removed.
 fn kill_launched_from(build: &Path) {
-    let roots = [Some(build.to_path_buf()), build.canonicalize().ok()];
-    let mut found = Vec::new();
-    for entry in fs::read_dir("/proc").unwrap().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let Ok(cmdline) = fs::read(entry.path().join("cmdline")) else {
-            continue;
-        };
-        let argv0 = cmdline.split(|&b| b == 0).next().unwrap_or_default();
-        let argv0 = Path::new(std::ffi::OsStr::from_bytes(argv0));
-        if roots.iter().flatten().any(|root| argv0.starts_with(root)) {
-            found.push(name);
-        }
-    }
+    let found = launched_from(build);
     for pid in &found {
         let _ = Command::new("kill")
             .arg("-9")
@@ -414,6 +414,50 @@ fn kill_launched_from(build: &Path) {
             thread::yield_now();
         }
     }
+}
+
+/// The ids of the live processes whose argv[0] is inside `build`.
+#[cfg(target_os = "linux")]
+fn launched_from(build: &Path) -> Vec<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let roots = [Some(build.to_path_buf()), build.canonicalize().ok()];
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc").unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(cmdline) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let argv0 = cmdline.split(|&b| b == 0).next().unwrap_or_default();
+        let argv0 = Path::new(std::ffi::OsStr::from_bytes(argv0));
+        if roots.iter().flatten().any(|root| argv0.starts_with(root)) {
+            found.push(name);
+        }
+    }
+    found
+}
+
+/// The ids of the live processes whose command line starts inside `build`. `ps` gives the whole
+/// command line as one string, so the match is on its leading path components.
+#[cfg(target_os = "macos")]
+fn launched_from(build: &Path) -> Vec<String> {
+    let roots = [Some(build.to_path_buf()), build.canonicalize().ok()];
+    let out = Command::new("ps")
+        .args(["-axww", "-o", "pid=,args="])
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.trim_start().split_once(' '))
+        .filter(|(_, args)| {
+            let args = Path::new(args.trim_start());
+            roots.iter().flatten().any(|root| args.starts_with(root))
+        })
+        .map(|(pid, _)| pid.to_string())
+        .collect()
 }
 
 /// Whether the process is alive: a zombie has already stopped writing, and may stay until reaped.
