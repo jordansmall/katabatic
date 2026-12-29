@@ -418,13 +418,7 @@ fn kill_launched_from(build: &Path) {
 
 /// Whether the process is alive: a zombie has already stopped writing, and may stay until reaped.
 fn process_running(pid: &str) -> bool {
-    match fs::read_to_string(Path::new("/proc").join(pid).join("stat")) {
-        Ok(stat) => stat
-            .rsplit(')')
-            .next()
-            .is_some_and(|rest| !rest.trim_start().starts_with('Z')),
-        Err(_) => false,
-    }
+    katabatic::child_record::start_token(pid.parse().unwrap()).is_some()
 }
 
 /// Removes a laid-down build once none of its stand-ins runs.
@@ -6340,10 +6334,7 @@ fn after_a_child_did_not_stop_within_the_abort_wait_the_next_start_finds_it_and_
 fn wait_until_gone(pid: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let state = fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|stat| stat[stat.rfind(')')? + 2..].chars().next());
-        if matches!(state, None | Some('Z')) {
+        if katabatic::child_record::start_token(pid.parse().unwrap()).is_none() {
             return;
         }
         assert!(Instant::now() < deadline, "process {pid} did not go");
@@ -8776,7 +8767,12 @@ fn the_child_log_holds_every_line_the_child_wrote_across_a_replacement_in_order(
 
 /// Whether a process of that id exists. The program reaps what it ends, so a gone launcher is gone.
 fn process_exists(pid: &str) -> bool {
-    Path::new("/proc").join(pid).exists()
+    let pid: libc::pid_t = pid.parse().unwrap();
+    // SAFETY: signal 0 only checks that the process exists; EPERM means it does, out of our reach.
+    unsafe {
+        libc::kill(pid, 0) == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
 }
 
 #[test]
