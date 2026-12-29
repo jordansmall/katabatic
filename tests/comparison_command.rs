@@ -65,7 +65,12 @@ fn document(old: &str, new: &str) -> Value {
 /// Asserts that comparing base with `case` lists exactly the `(setting, old, new)` entries under
 /// `host`, none of them under `box`, and nothing Box-only.
 fn assert_host(case: &str, expected: &[(&str, Value, Value)]) {
-    let document = document("base", case);
+    assert_host_between("base", case, expected);
+}
+
+/// `assert_host` for a comparison that starts from `old` rather than from base.
+fn assert_host_between(old: &str, new: &str, expected: &[(&str, Value, Value)]) {
+    let document = document(old, new);
     let demo = &document["projects"][0];
     let host = demo["host"].as_array().unwrap();
     let boxed = demo["box"].as_array().unwrap();
@@ -337,6 +342,32 @@ fn a_new_driver_is_host_affecting() {
                 "optionalCredentials",
                 json!([]),
                 json!(["OPENCODE_PROVIDERS_CONTENT", "OPENCODE_AUTH_CONTENT"]),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_tier_change_is_a_credential_change() {
+    // Only the review tier moves, onto the prefix that gates `OPENCODE_AUTH_CONTENT`.
+    assert_host_between(
+        "driver",
+        "tier",
+        &[
+            (
+                "REVIEW_MODEL",
+                json!("anthropic/claude-opus-5-5"),
+                json!("github-copilot/gpt-5"),
+            ),
+            (
+                "credentials",
+                json!([{ "anyOf": ["GH_TOKEN"] }]),
+                json!([{ "anyOf": ["OPENCODE_AUTH_CONTENT"] }, { "anyOf": ["GH_TOKEN"] }]),
+            ),
+            (
+                "optionalCredentials",
+                json!(["OPENCODE_PROVIDERS_CONTENT", "OPENCODE_AUTH_CONTENT"]),
+                json!(["OPENCODE_PROVIDERS_CONTENT"]),
             ),
         ],
     );
