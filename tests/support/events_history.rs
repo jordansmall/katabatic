@@ -413,6 +413,18 @@ pub fn write_fixture_history(root: &Path) {
             project: s(project),
             ends: s("2026-01-02T05:00:00Z"),
         },
+        Event::ImageBuildStarted {
+            project: s(project),
+            slot: 1,
+            child: 7,
+            child_id: some("01945f2c-0000-7000-8000-000000000007"),
+        },
+        Event::ImageBuildFinished {
+            project: s(project),
+            slot: 1,
+            child: 7,
+            child_id: some("01945f2c-0000-7000-8000-000000000007"),
+        },
     ];
     let start = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
     for (second, event) in events.iter().enumerate() {

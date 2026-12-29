@@ -4593,6 +4593,33 @@ fn a_report_line_that_cannot_be_decoded_is_an_event_with_the_line() {
 }
 
 #[test]
+fn a_childs_image_build_reports_are_events_naming_the_child_without_an_issue() {
+    let started = r#"{"v":1,"event":"image_build","state":"started"}"#;
+    let finished = r#"{"v":1,"event":"image_build","state":"finished"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({ "STAND_IN_REPORT": format!("{started}\n{finished}\n") })),
+        ..Build::default()
+    }
+    .start("image-build");
+
+    let children = run.wait_for_event("child-started");
+    assert_eq!(children.len(), 1, "{children:?}");
+    let child = &children[0];
+    for kind in ["image-build-started", "image-build-finished"] {
+        let reported = run.wait_for_event(kind);
+        assert_eq!(reported.len(), 1, "{kind}: {reported:?}");
+        let built = &reported[0];
+        assert_eq!(built["project"], "demo", "{built:?}");
+        assert_eq!(built["slot"], child["slot"], "{built:?}");
+        assert_eq!(built["child"], child["child"], "{built:?}");
+        assert_eq!(built["childId"], child["childId"], "{built:?}");
+        assert!(built.get("issue").is_none(), "{built:?}");
+    }
+}
+
+#[test]
 fn a_child_that_claims_and_settles_has_an_end_event_with_its_issue_outcome_and_logs() {
     let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
     let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete","pr_url":"https://example.test/pr/9"}"#;

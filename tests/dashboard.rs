@@ -10075,6 +10075,48 @@ fn a_known_kinds_row_reads_its_sentence_naming_the_child_and_the_issue() {
     assert!(row.contains("<span>Slot 1</span>"), "{row}");
 }
 
+/// A Child's own image build event of slot 1, with no issue.
+fn image_build_event(started: bool, project: &str, child: u64) -> Event {
+    let (project, child_id) = (project.to_string(), Some(child_id_of(child)));
+    if started {
+        Event::ImageBuildStarted {
+            project,
+            slot: 1,
+            child,
+            child_id,
+        }
+    } else {
+        Event::ImageBuildFinished {
+            project,
+            slot: 1,
+            child,
+            child_id,
+        }
+    }
+}
+
+#[test]
+fn a_childs_own_image_build_reads_apart_from_the_box_build_and_links_the_child() {
+    let root = scratch("image-build-feed");
+    seed_events(
+        &root,
+        &[
+            ("2026-01-02T03:00:00Z", image_build_event(true, "demo", 4)),
+            ("2026-01-02T03:00:05Z", image_build_event(false, "demo", 4)),
+        ],
+    );
+    let page = events_page_at(&root, "/events");
+    let child = "Child <a href=\"/child/01945f2c-0000-7000-8000-000000000004\">4</a>";
+    for said in ["began building its Box image", "finished building its Box image"] {
+        let row = event_row_with(&page, said);
+        assert!(
+            row.contains(&format!("<span data-sentence>{child} {said}</span>")),
+            "{row}"
+        );
+        assert!(!row.contains("Box build"), "{row}");
+    }
+}
+
 #[test]
 fn the_disclosure_lists_the_kind_and_the_child_the_sentence_replaced() {
     let page = events_page_for(&unknown_field_events());
