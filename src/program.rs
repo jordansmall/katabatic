@@ -2151,6 +2151,24 @@ impl Edge {
                     child_id,
                 });
             }
+            report::Event::CiWait {
+                issue,
+                pr_url,
+                run_url,
+            } => {
+                let Some((child, child_id, _)) = self.claimed_child(project, slot) else {
+                    return;
+                };
+                self.emit(&events::Event::WaitingOnCi {
+                    project: project.to_string(),
+                    slot,
+                    child,
+                    child_id,
+                    issue,
+                    pr_url,
+                    run_url,
+                });
+            }
             _ => {}
         }
     }

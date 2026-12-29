@@ -229,6 +229,15 @@ fn every_kind() -> Vec<Event> {
             issue: s("#7"),
             reset: Some(s("tomorrow")),
         },
+        Event::WaitingOnCi {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+            issue: s("#7"),
+            pr_url: s("https://example.test/pull/9"),
+            run_url: Some(s("https://example.test/runs/3")),
+        },
         Event::RecoverOutcome {
             project: p(),
             issue: s("#7"),

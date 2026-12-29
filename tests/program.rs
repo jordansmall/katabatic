@@ -5062,6 +5062,65 @@ fn a_child_waiting_out_a_limit_has_an_event_when_the_wait_begins_and_one_when_it
     );
 }
 
+#[test]
+fn a_child_reporting_a_ci_wait_has_an_event_for_each_report_naming_its_pr_and_run() {
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let pr = "https://github.com/example/repo/pull/77";
+    let run_url = "https://github.com/example/repo/actions/runs/5";
+    let began = format!(r#"{{"v":1,"event":"ci_wait","issue":"1","pr_url":"{pr}"}}"#);
+    let found =
+        format!(r#"{{"v":1,"event":"ci_wait","issue":"1","pr_url":"{pr}","run_url":"{run_url}"}}"#);
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n{began}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{found}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("ci-wait-events");
+    let first = run.wait_for_event("waiting-on-ci")[0].clone();
+
+    assert_eq!(first["issue"], "1", "{first:?}");
+    assert_eq!(first["prUrl"], pr, "{first:?}");
+    assert!(first.get("runUrl").is_none(), "{first:?}");
+    assert!(first["childId"].is_string(), "{first:?}");
+
+    fs::write(run.root.join("release"), "").unwrap();
+    let found = &run.wait_for_event_where("waiting-on-ci", |e| e.get("runUrl").is_some())[0];
+
+    assert_eq!(found["runUrl"], run_url, "{found:?}");
+    assert_eq!(found["child"], first["child"], "{found:?}");
+    assert_eq!(run.events_named("waiting-on-ci").len(), 2);
+}
+
+#[test]
+fn a_ci_wait_from_a_child_that_has_claimed_nothing_or_another_issue_has_no_event() {
+    let pr = "https://github.com/example/repo/pull/77";
+    let ci_wait =
+        |issue: &str| format!(r#"{{"v":1,"event":"ci_wait","issue":"{issue}","pr_url":"{pr}"}}"#);
+    let claim = r#"{"v":1,"event":"box","issue":"1","phase":"initial","pass_log":"pass-1.log"}"#;
+    let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
+    let run = Build {
+        pool: 1,
+        work_demand: 1,
+        dispatch: Some(json!({
+            "STAND_IN_REPORT": format!(
+                "{}\n{claim}\n{}\n{settled}\n",
+                ci_wait("1"),
+                ci_wait("2")
+            ),
+        })),
+        ..Build::default()
+    }
+    .start("ci-wait-not-recorded");
+    run.wait_for_event("child-ended");
+
+    assert!(run.events_named("waiting-on-ci").is_empty());
+}
+
 /// A Child that Waits out a limit until `release` and then keeps running, so the status can be
 /// seen showing it running but no longer Waiting.
 fn start_a_waiting_child_that_resumes_and_runs_on(label: &str, reset: Option<&str>) -> Run {

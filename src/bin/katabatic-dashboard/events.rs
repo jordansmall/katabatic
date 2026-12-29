@@ -219,6 +219,7 @@ fn event_child_href(event: &Event) -> Option<String> {
         | Event::BoxStarted { child_id, .. }
         | Event::WaitingOutALimit { child_id, .. }
         | Event::WaitingOutALimitEnded { child_id, .. }
+        | Event::WaitingOnCi { child_id, .. }
         | Event::ChildEnded { child_id, .. }
         | Event::ReportLineUndecodable { child_id, .. }
         | Event::ImageBuildStarted { child_id, .. }
@@ -396,6 +397,16 @@ fn known_sentence(event: &Event, child_href: Option<&str>) -> String {
         Event::WaitingOutALimitEnded { child, issue, .. } => format!(
             "{} stopped waiting out a limit",
             named_of_issue(*child, Some(issue))
+        ),
+        Event::WaitingOnCi {
+            child,
+            issue,
+            run_url,
+            ..
+        } => format!(
+            "{} is waiting on CI for its PR{}",
+            named_of_issue(*child, Some(issue)),
+            after(run_url, ", run ")
         ),
         Event::RecoverOutcome { issue, outcome, .. } => format!(
             "A recover Child settled #{}: {}",
@@ -1252,6 +1263,7 @@ mod tests {
         r#"{"event":"box-started","project":"@","slot":1,"child":1,"childId":"@","issue":"@","phase":"@","passLog":"@"}"#,
         r#"{"event":"waiting-out-a-limit","project":"@","slot":1,"child":1,"childId":"@","issue":"@","reset":"@"}"#,
         r#"{"event":"waiting-out-a-limit-ended","project":"@","slot":1,"child":1,"childId":"@","issue":"@","reset":"@"}"#,
+        r#"{"event":"waiting-on-ci","project":"@","slot":1,"child":1,"childId":"@","issue":"@","prUrl":"@","runUrl":"@"}"#,
         r#"{"event":"recover-outcome","project":"@","issue":"@","outcome":"@"}"#,
         r#"{"event":"child-ended","project":"@","slot":1,"child":1,"childId":"@","issue":"@","exit":"@","code":3,"reason":"@","outcome":"@","recover":"@","note":"@","why":"@","settleReason":"@","prUrl":"@","childLog":"@","passLogs":["@"],"stoppedOnRequest":false}"#,
         r#"{"event":"child-ended","project":"@","slot":1,"child":1,"exit":"@","reason":"@","prUrl":"javascript:@","childLog":"@","passLogs":[],"stoppedOnRequest":false}"#,
