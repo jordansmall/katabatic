@@ -474,7 +474,7 @@ in
         Extra non-secret variables every launcher receives, as plain data.
         A name that is a spindrift setting is refused, so that Projects are
         configured through their Consumer flakes and never the environment.
-        So is a name the launcher always sets itself (`PATH`, `HOME`, `USER`,
+        So is a name the launcher reserves for itself (`PATH`, `HOME`, `USER`,
         `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `GIT_CONFIG_GLOBAL`,
         `GIT_CONFIG_NOSYSTEM`), and an empty name or one containing `=`.
         Every refused name is reported at once.

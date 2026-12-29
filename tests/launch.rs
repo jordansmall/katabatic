@@ -480,16 +480,14 @@ fn the_launcher_environment_is_the_fixed_base_and_nothing_else() {
     let (record, _) = fx.run_once();
 
     let (home, user) = current_user();
-    let uid = unsafe { libc::geteuid() };
     let runtime = fx.project.runtime_bin.display();
-    let expected: BTreeMap<String, String> = [
+    let mut expected: BTreeMap<String, String> = [
         (
             "PATH",
             format!("{runtime}:/helpers/a:/helpers/b:/katabatic/bin:/katabatic/libexec"),
         ),
         ("HOME", home),
         ("USER", user),
-        ("XDG_RUNTIME_DIR", format!("/run/user/{uid}")),
         ("TMPDIR", "/tmp".to_owned()),
         ("LANG", "C.UTF-8".to_owned()),
         (
@@ -502,6 +500,10 @@ fn the_launcher_environment_is_the_fixed_base_and_nothing_else() {
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
+    if !cfg!(target_os = "macos") {
+        let uid = unsafe { libc::geteuid() };
+        expected.insert("XDG_RUNTIME_DIR".to_owned(), format!("/run/user/{uid}"));
+    }
     assert_eq!(env_of(&record), expected);
 }
 
