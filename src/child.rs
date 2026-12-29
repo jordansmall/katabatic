@@ -780,6 +780,22 @@ impl Watch {
                     reset_at,
                 });
             }
+            Some(Record::Event(Event::CiWait {
+                issue,
+                pr_url,
+                run_url,
+            })) if self.claim.as_ref().is_some_and(|c| c.issue == issue) => {
+                let _ = self.messages.send(Message::Event {
+                    project: project.clone(),
+                    slot,
+                    event: Event::CiWait {
+                        issue,
+                        pr_url,
+                        run_url,
+                    },
+                });
+            }
+            Some(Record::Event(Event::CiWait { .. })) => {}
             Some(Record::Event(event)) => {
                 let _ = self.messages.send(Message::Event {
                     project: project.clone(),

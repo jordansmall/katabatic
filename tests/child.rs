@@ -1188,6 +1188,44 @@ fn records_that_decide_nothing_are_reported_and_change_neither_claim_nor_outcome
 }
 
 #[test]
+fn a_ci_wait_report_for_the_claimed_issue_is_forwarded_with_its_issue() {
+    let mut fx = Fixture::new("ci-wait-claimed");
+    let report = [fixture_box(), fixture_line(&[("event", "ci_wait")])].join("\n");
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert_eq!(
+        next(&rx),
+        event(Event::CiWait {
+            issue: "4242".into(),
+            pr_url: "https://github.com/example/repo/pull/77".into(),
+            run_url: None,
+        })
+    );
+}
+
+#[test]
+fn a_ci_wait_report_for_another_issue_than_the_claimed_one_is_dropped() {
+    let mut fx = Fixture::new("ci-wait-other-issue");
+    let mut other: Value = serde_json::from_str(&fixture_line(&[("event", "ci_wait")])).unwrap();
+    other["issue"] = Value::from("9999");
+    let report = [fixture_box(), other.to_string()].join("\n");
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert_eq!(labels_until_ended(&rx), ["started", "claimed", "exit"]);
+}
+
+#[test]
+fn a_ci_wait_report_before_the_child_has_claimed_is_dropped() {
+    let mut fx = Fixture::new("ci-wait-unclaimed");
+    let report = [fixture_line(&[("event", "ci_wait")]), fixture_box()].join("\n");
+    fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
+    let rx = fx.start(Kind::Work);
+    assert_eq!(labels_until_ended(&rx), ["started", "claimed", "exit"]);
+}
+
+#[test]
 fn a_line_that_is_not_utf8_is_noted_lossily_and_the_claim_still_comes() {
     let mut fx = Fixture::new("binary");
     let box_line = fixture_box();
@@ -1255,10 +1293,12 @@ fn the_fixture_spindrifts_own_writer_produces_is_decoded() {
             role: "main".into(),
         },
         Event::CiWait {
+            issue: "4242".into(),
             pr_url: "https://github.com/example/repo/pull/77".into(),
             run_url: None,
         },
         Event::CiWait {
+            issue: "4242".into(),
             pr_url: "https://github.com/example/repo/pull/77".into(),
             run_url: Some("https://github.com/example/repo/actions/runs/9001".into()),
         },
@@ -1763,17 +1803,19 @@ fn a_control_character_in_an_undecodable_line_is_escaped_in_the_note() {
 }
 
 #[test]
-fn a_settled_record_with_neither_issue_nor_chore_a_ci_wait_without_pr_url_and_an_image_build_without_state_are_noted()
+fn a_settled_record_with_neither_issue_nor_chore_a_ci_wait_without_pr_url_or_issue_and_an_image_build_without_state_are_noted()
  {
     let mut fx = Fixture::new("missing-other-fields");
     let no_subject = r#"{"v":1,"event":"settled","state":"complete"}"#;
     let no_pr_url = r#"{"v":1,"event":"ci_wait","issue":"4242"}"#;
+    let no_issue =
+        r#"{"v":1,"event":"ci_wait","pr_url":"https://github.com/example/repo/pull/77"}"#;
     let no_state = r#"{"v":1,"event":"image_build"}"#;
-    let report = [no_subject, no_pr_url, no_state, &fixture_box()].join("\n");
+    let report = [no_subject, no_pr_url, no_issue, no_state, &fixture_box()].join("\n");
     fx.set_var("STAND_IN_REPORT", &format!("{report}\n"));
     let rx = fx.start(Kind::Work);
     assert!(matches!(next(&rx), Message::Started { .. }));
-    for line in [no_subject, no_pr_url, no_state] {
+    for line in [no_subject, no_pr_url, no_issue, no_state] {
         assert_eq!(next(&rx), event(Event::Undecodable { line: line.into() }));
     }
     assert!(matches!(next(&rx), Message::Claimed { .. }));
