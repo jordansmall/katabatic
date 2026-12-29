@@ -87,34 +87,25 @@ let
         "projects.${n}.runtime is 'rancher'"
       else
         "its Runtime is 'rancher' (the host's `runtime`, as the Project names none)"
-    }, and runtimes.rancher.program is not set. Katabatic has no default nerdctl, because the client must match the Rancher Desktop VM you installed. Ways through: set runtimes.rancher.program to the absolute location of Rancher Desktop's nerdctl (such as /home/<you>/.rd/bin/nerdctl), give the Project another Runtime, or disable the Project.";
-  # Katabatic builds an enabled Project only for Linux, whatever its Runtime,
-  # and bubblewrap and passt do not evaluate on Darwin. So on Darwin no enabled
-  # Project can be built, and this fails before a Consumer flake is read. A
-  # disabled Project is never built, so is not checked.
+    }, and runtimes.rancher.program is not set. Katabatic has no default nerdctl, because the client must match the Rancher Desktop VM you installed. Ways through: set runtimes.rancher.program to the absolute location of Rancher Desktop's nerdctl (such as /home/<you>/.rd/bin/nerdctl, or /Users/<you>/.rd/bin/nerdctl on a Mac), give the Project another Runtime, or disable the Project.";
+  # bubblewrap and passt do not evaluate on Darwin, so a bwrap Runtime is
+  # refused before a Consumer flake is read. A disabled Project is never
+  # built, so is not checked.
   darwinCheck =
     let
       others = lib.filter (r: r != "bwrap") runners.runtimes;
       hostRuntime = evaluated.config.runtime;
-      enabledNames = lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames;
+      onBwrap = lib.findFirst (n: evaluated.config.projects.${n}.runtime == "bwrap") null (
+        lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames
+      );
       onLinuxOnly = "bwrap runs only on Linux and this Configuration is for ${system}";
     in
     if !isDarwin then
       null
     else if hostRuntime == "bwrap" then
       throw "runtime is 'bwrap': ${onLinuxOnly}. Ways through: build this Configuration for a Linux system, or declare another Runtime (${lib.concatStringsSep ", " others}) in `runtime`."
-    else if enabledNames != [ ] then
-      let
-        n = builtins.head enabledNames;
-        r = evaluated.config.projects.${n}.runtime;
-        effective = effectiveRuntime n;
-      in
-      throw "Project '${n}' cannot be built: ${
-        if r == "bwrap" then
-          "projects.${n}.runtime is 'bwrap': ${onLinuxOnly}"
-        else
-          "its Runtime is '${effective}', and Katabatic builds an enabled Project only for Linux, not ${system}"
-      }. Ways through: build this Configuration for a Linux system, or disable the Project."
+    else if onBwrap != null then
+      throw "Project '${onBwrap}' cannot be built: projects.${onBwrap}.runtime is 'bwrap': ${onLinuxOnly}. Ways through: build this Configuration for a Linux system, or disable the Project."
     else
       null;
   config = builtins.seq evaluated.config.pool.size (

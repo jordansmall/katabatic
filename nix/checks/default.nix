@@ -736,23 +736,6 @@ let
         "disable the Project"
       ];
     };
-    project-podman-runtime-on-darwin = {
-      configuration = ''
-        {
-          system = "aarch64-darwin";
-          pool.size = 2;
-          runtime = "podman";
-          projects.demo = { flake = stubFlake; };
-        }
-      '';
-      expect = [
-        "Project 'demo'"
-        "podman"
-        "aarch64-darwin"
-        "Linux"
-        "disable the Project"
-      ];
-    };
     # A Runtime with no package default has no program until the operator
     # points at one; the message names the setting however the Project came
     # to run on it.
@@ -800,7 +783,7 @@ let
       '';
       expect = [ "runtimes.rancher.program" ];
     };
-    # Unfixable by a setting, so the Darwin refusal comes before the unset program's.
+    # The unset program is as much a refusal on Darwin as on Linux.
     project-rancher-runtime-on-darwin = {
       configuration = ''
         {
@@ -813,8 +796,7 @@ let
       expect = [
         "Project 'demo'"
         "rancher"
-        "aarch64-darwin"
-        "Linux"
+        "runtimes.rancher.program"
       ];
     };
     bad-project-name-before-darwin-check = {
@@ -823,7 +805,7 @@ let
           system = "aarch64-darwin";
           pool.size = 2;
           runtime = "podman";
-          projects."a/b" = { flake = stubFlake; };
+          projects."a/b" = { flake = stubFlake; runtime = "bwrap"; };
         }
       '';
       expect = [
@@ -5430,9 +5412,56 @@ in
       builtins.unsafeDiscardStringContext darwin.drvPath
     );
 
+  # An enabled Project on each Runtime that runs on Darwin must evaluate there.
+  # The Consumer is read for the Darwin system; spindrift builds its Box image
+  # for the Linux twin. A disabled bwrap Project is not refused.
+  projects-on-darwin-evaluate =
+    let
+      darwin = self.lib.mkConfiguration {
+        system = "aarch64-darwin";
+        pool.size = 2;
+        runtime = "podman";
+        git = {
+          name = "Test Operator";
+          email = "operator@example.invalid";
+        };
+        projects = {
+          onHost.flake = mkDemo { };
+          onDocker = {
+            flake = mkDemo { forge.repoSlug = "example/other"; };
+            runtime = "docker";
+          };
+          offBwrap = {
+            flake = mkDemo { forge.repoSlug = "example/third"; };
+            runtime = "bwrap";
+            enabled = false;
+          };
+        };
+      };
+    in
+    pkgs.writeText "projects-on-darwin-evaluate" (builtins.unsafeDiscardStringContext darwin.drvPath);
+
+  # nixpkgs' nerdctl is Linux-only, so rancher's program is a location on the Mac.
+  rancher-project-on-darwin-evaluates =
+    let
+      darwin = self.lib.mkConfiguration {
+        system = "aarch64-darwin";
+        pool.size = 2;
+        runtime = "rancher";
+        runtimes.rancher.program = "/Users/op/.rd/bin/nerdctl";
+        git = {
+          name = "Test Operator";
+          email = "operator@example.invalid";
+        };
+        projects.demo.flake = mkDemo { };
+      };
+    in
+    pkgs.writeText "rancher-project-on-darwin-evaluates" (
+      builtins.unsafeDiscardStringContext darwin.drvPath
+    );
+
   # The same Configuration flake, evaluated for each host with a Runtime that
-  # host can run. Katabatic has no Runtime program for Darwin yet, so the
-  # Project stays listed but disabled there.
+  # host can run.
   configuration-evaluates-for-linux-and-macos =
     let
       flake = {
@@ -5447,22 +5476,17 @@ in
                   name = "Test Operator";
                   email = "operator@example.invalid";
                 };
-                projects.demo = {
-                  flake = mkDemo { };
-                  inherit (host) enabled;
-                };
+                projects.demo.flake = mkDemo { };
               };
             })
             [
               {
                 inherit system;
                 runtime = "bwrap";
-                enabled = true;
               }
               {
                 system = "aarch64-darwin";
                 runtime = "podman";
-                enabled = false;
               }
             ]
         );
