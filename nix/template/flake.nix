@@ -9,7 +9,7 @@
       packages.x86_64-linux.default = katabatic.lib.mkConfiguration {
         system = "x86_64-linux";
         pool.size = null;
-        # bwrap runs on Linux. Its host prerequisites, and Runtimes for other hosts: https://github.com/jordansmall/katabatic/blob/main/docs/host-prerequisites.md
+        # bwrap runs on Linux; on macOS use podman, docker or rancher, with a Linux Nix builder. Host prerequisites: https://github.com/jordansmall/katabatic/blob/main/docs/host-prerequisites.md
         runtime = "bwrap";
         git = {
           name = null;

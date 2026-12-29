@@ -2137,15 +2137,24 @@ honour is read from spindrift's own declaration (`lib.unhonouredSettings`, by
 runner family), so Katabatic keeps no list of its own. See
 [ADR 0008](adr/0008-a-setting-its-runtime-does-not-honour-is-recorded-not-refused.md).
 
-A Darwin `system` fails differently, because Katabatic builds an enabled
-Project only for Linux, and `bwrap` runs only on Linux.
-A host `runtime` of `bwrap` fails naming the setting and the Runtimes to
-declare instead; with another host Runtime and no enabled Project, the
-Configuration builds. Any enabled Project fails, before its Consumer flake is
-read, naming the Project and the setting (`projects.<name>.runtime` when that
-is `bwrap`, else its Runtime). The ways through are to
-build the Configuration for a Linux system or to disable the Project. A
-disabled Project is not checked.
+On a Darwin `system` an enabled Project builds on `podman`, `docker` or
+`rancher`, since `bwrap` runs only on Linux. A host `runtime` of `bwrap` fails
+naming the setting and the Runtimes to declare instead. An enabled Project
+whose `projects.<name>.runtime` is `bwrap` fails naming that setting, before
+its Consumer flake is read. The ways through are to build the Configuration
+for a Linux system or to disable the Project; a disabled Project is not
+checked. Rancher's unset `runtimes.rancher.program` is refused on Darwin
+too, and nixpkgs' `nerdctl` is Linux-only, so on a Mac it is the location of
+Rancher Desktop's `nerdctl`, such as `/Users/<you>/.rd/bin/nerdctl`.
+
+The Consumer flake is read at `legacyPackages.<system>` for the Darwin system,
+so it must list that system (for example `aarch64-darwin`) in its flake-parts
+`systems`.
+spindrift builds the Box image for the Linux twin (`aarch64-darwin` becomes
+`aarch64-linux`), so building a Box image on a Mac needs a Linux Nix builder,
+for example nix-darwin's `linux-builder`. The builder-container fallback is
+off (see [What building does](#what-building-does)), so the Linux builder is
+the prerequisite.
 
 ### The starter template
 
@@ -2164,8 +2173,7 @@ error, before anything else.
 The template assumes nothing about where the flake lives or what it is called,
 so it can sit in an infrastructure repository. On another host, change
 `x86_64-linux` in both places it appears; on macOS also use a Runtime other
-than `bwrap`. No enabled Project can be built on Darwin today, whatever the
-Runtime (see the Darwin refusal above).
+than `bwrap`, and have a Linux Nix builder (see the Darwin paragraph above).
 
 ### Disabled and failing Projects
 
@@ -4924,11 +4932,14 @@ network mode that is not a string
 fails naming the Project (`non-string-network-mode-consumer`), as does a
 remote URL or base branch that is not a string
 (`non-string-forge-settings-consumer`). On a Darwin
-system `bwrap` as the host's Runtime fails (`bwrap-runtime-on-darwin`), and any
-enabled Project fails, whether its Runtime is `bwrap` or another
-(`project-bwrap-runtime-on-darwin`, `project-podman-runtime-on-darwin`,
-`project-rancher-runtime-on-darwin`),
-while a non-`bwrap` host Runtime with no enabled Project builds
+system `bwrap` as the host's Runtime fails (`bwrap-runtime-on-darwin`), and an
+enabled Project whose Runtime is `bwrap` fails
+(`project-bwrap-runtime-on-darwin`), as does a rancher Project with no
+program set (`project-rancher-runtime-on-darwin`). An enabled Project on podman
+and one on docker evaluate there (`projects-on-darwin-evaluate`), as does one
+on rancher with its program set to a location
+(`rancher-project-on-darwin-evaluates`), and a non-`bwrap` host Runtime with
+no enabled Project builds
 (`podman-runtime-on-darwin-evaluates`). On Darwin a mistyped
 `runtimes.bwrap.program` still fails (`bwrap-program-mistyped-on-darwin`), and a
 bad Project name is reported before the Darwin failure
@@ -5007,8 +5018,8 @@ The starter template is checked: filled in, it builds
 (`template-filled-in-builds`); unfilled, it fails naming `pool.size`
 (`template-unfilled-names-pool-size`); and it carries exactly one comment
 (`template-has-one-comment`). One Configuration flake is evaluated for Linux
-with `bwrap` and for `aarch64-darwin` with `podman`, its Project disabled
-there (`configuration-evaluates-for-linux-and-macos`).
+with `bwrap` and for `aarch64-darwin` with `podman`, its Project enabled in
+both (`configuration-evaluates-for-linux-and-macos`).
 Every Nix file in
 the repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
 them all. Every Nix file must also be free of statix and deadnix findings
