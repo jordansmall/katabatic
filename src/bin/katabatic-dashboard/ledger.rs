@@ -11,8 +11,9 @@ use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, Holder, Outcome, ReadModel, RequestAnswer, Unavailable};
 use crate::wording::{compact_duration, hour_minute, time_text};
-use katabatic::events::parse_rfc3339;
+use katabatic::events::{Open, parse_rfc3339};
 use katabatic::requests::Kind;
+use katabatic::schedule;
 // Only for the untouched `use super::…` imports in `tests`, so they still resolve.
 #[cfg(test)]
 use katabatic::status_reader::Tracker;
@@ -358,11 +359,9 @@ fn card(
         .map_or_else(String::new, |lines| {
             format!("\n<pre class=\"peek\">{}</pre>", escape(&lines))
         });
-    let chip = matched
-        .and_then(|matched| matched.phase.as_deref())
-        .map_or_else(String::new, |phase| {
-            format!(" <span class=\"chip\">{}</span>", escape(phase))
-        });
+    let chip = pass(status, slot, matched).map_or_else(String::new, |pass| {
+        format!(" <span class=\"chip\">{}</span>", escape(&pass))
+    });
     // Only the read model knows a Child's durable id, so a Child it lacks cannot be named and
     // gets no button.
     let abort = offered.zip(matched.and_then(|child| child.id.as_deref()));
@@ -501,6 +500,24 @@ fn waiting_note(reset: Option<&str>, offset: Option<Offset>) -> String {
 
 fn live_child<'a>(status: &'a Status, slot: &Slot) -> Option<&'a Child> {
     status.children.iter().find(|child| child.slot == slot.slot)
+}
+
+/// The pass a Slot's Child is on, in words, unescaped. None for a recover Child, which runs no
+/// pass of its own, and for one with no Box yet. A leftover has no status kind, so its kind is
+/// the matched Events Child's.
+fn pass(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> Option<String> {
+    let recover = match live_child(status, slot) {
+        Some(child) => child.kind == schedule::Kind::Recover.name(),
+        None => matched.is_some_and(|matched| {
+            matches!(&matched.kind, Some(Open::Known(schedule::Kind::Recover)))
+        }),
+    };
+    if recover {
+        return None;
+    }
+    matched
+        .and_then(|matched| matched.phase.as_deref())
+        .and_then(crate::wording::pass)
 }
 
 #[derive(Clone, Copy)]

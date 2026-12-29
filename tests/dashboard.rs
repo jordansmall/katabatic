@@ -6270,7 +6270,7 @@ fn a_running_card_chip_shows_the_phase_of_its_latest_box_started() {
         ),
     ]);
     assert!(
-        card.contains("<span class=\"chip\">initial</span>"),
+        card.contains("<span class=\"chip\">initial pass</span>"),
         "{card}"
     );
     assert!(!card.contains("busy"), "{card}");
@@ -6290,10 +6290,65 @@ fn a_running_card_chip_follows_a_later_box_started() {
         ),
     ]);
     assert!(
-        card.contains("<span class=\"chip\">conflict-resolve</span>"),
+        card.contains("<span class=\"chip\">resolving conflicts</span>"),
         "{card}"
     );
     assert!(!card.contains("initial"), "{card}");
+}
+
+#[test]
+fn a_running_card_chip_numbers_a_fix_pass() {
+    let card = running_card_with_events(&[
+        (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+        (
+            &rfc3339_ago(500),
+            box_started_in("demo", 1, Some("fix-pass-2")),
+        ),
+    ]);
+    assert!(
+        card.contains("<span class=\"chip\">fix pass 2</span>"),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_running_card_chip_shows_an_unknown_phase_as_reported() {
+    let card = running_card_with_events(&[
+        (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+        (
+            &rfc3339_ago(500),
+            box_started_in("demo", 1, Some("fix-pass-x")),
+        ),
+    ]);
+    assert!(
+        card.contains("<span class=\"chip\">fix-pass-x</span>"),
+        "{card}"
+    );
+}
+
+/// Child 1 in Slot 0 as a recover Child: `recover` in the status and in its started event.
+fn running_recover_card(phase: &str) -> String {
+    let status = Status {
+        children: vec![child_status(1, "demo", 0, "recover", Some("10"))],
+        ..status_with(1, vec![busy_slot(0, "demo", 1)])
+    };
+    let page = seeded_root_page_of_status(
+        &status,
+        &[
+            (&rfc3339_ago(600), child_started("demo", 0, 1, "recover")),
+            (&rfc3339_ago(500), box_started_in("demo", 1, Some(phase))),
+        ],
+    );
+    section_html(&page, "Running").to_string()
+}
+
+#[test]
+fn a_running_recover_card_has_no_chip() {
+    for phase in ["recover", "initial"] {
+        let card = running_recover_card(phase);
+        assert!(!card.contains("chip"), "{phase}: {card}");
+        assert!(card.contains("<em>recover</em>"), "{phase}: {card}");
+    }
 }
 
 #[test]
@@ -6344,15 +6399,49 @@ fn a_leftover_card_chip_shows_the_phase_of_its_matched_events_child() {
             (&rfc3339_ago(600), child_started("demo", 5, 3, "work")),
             (
                 &rfc3339_ago(500),
-                box_started_in("demo", 3, Some("recover")),
+                box_started_in("demo", 3, Some("fix-pass-1")),
             ),
         ],
     );
     let card = section_html(&page, "Running");
     assert!(
-        card.contains("<span class=\"chip\">recover</span>"),
+        card.contains("<span class=\"chip\">fix pass 1</span>"),
         "{card}"
     );
+}
+
+#[test]
+fn a_leftover_card_whose_newest_box_started_is_recover_has_no_chip() {
+    let page = seeded_root_page_of_status(
+        &leftover_demo_status(),
+        &[
+            (&rfc3339_ago(600), child_started("demo", 5, 3, "work")),
+            (
+                &rfc3339_ago(500),
+                box_started_in("demo", 3, Some("recover")),
+            ),
+        ],
+    );
+    let card = section_html(&page, "Running");
+    assert!(card.contains("#17"), "{card}");
+    assert!(!card.contains("chip"), "{card}");
+}
+
+#[test]
+fn a_leftover_card_of_a_recover_child_has_no_chip() {
+    let page = seeded_root_page_of_status(
+        &leftover_demo_status(),
+        &[
+            (&rfc3339_ago(600), child_started("demo", 5, 3, "recover")),
+            (
+                &rfc3339_ago(500),
+                box_started_in("demo", 3, Some("initial")),
+            ),
+        ],
+    );
+    let card = section_html(&page, "Running");
+    assert!(card.contains("#17"), "{card}");
+    assert!(!card.contains("chip"), "{card}");
 }
 
 /// The page for one busy Child whose started event names the Child log at `path`.
@@ -10606,7 +10695,7 @@ fn the_running_cards_read_no_events_file() {
     let page = root_page_of_root(&root);
     let running = section_html(&page, "Running");
     assert!(
-        running.contains("<span class=\"chip\">initial</span>"),
+        running.contains("<span class=\"chip\">initial pass</span>"),
         "{running}"
     );
     assert!(running.contains("one\ntwo"), "{running}");
