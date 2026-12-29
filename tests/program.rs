@@ -292,23 +292,12 @@ impl Run {
         }
     }
 
-    /// Polls until the program has a handler for SIGTERM, for a bounded time. The program sets it
-    /// up first, and a signal it catches is handled only after the configuration is taken in, so
-    /// a TERM sent after this cannot cut that short. For a run with no output of its own to wait on.
+    /// Polls until the program has written its first status, which it does only once its SIGTERM
+    /// handler is in place and its configuration is taken in, so a TERM sent after this cannot cut
+    /// that short. For a run with no output of its own to wait on, in a state root that holds no
+    /// status file from an earlier run.
     fn wait_for_stop_handler(&self) {
-        const SIGTERM_BIT: u64 = 1 << (15 - 1);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if caught_signals(self.program.id()) & SIGTERM_BIT != 0 {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "gave up waiting for the program to catch SIGTERM: {:?}",
-                self.stderr()
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
+        self.wait_for_status("a first status", |_| true);
     }
 
     /// Asserts `secret` is in neither output stream nor any event in the Events database.
@@ -330,30 +319,6 @@ impl Drop for Run {
             kill_unexited(&self.log_of(name));
         }
     }
-}
-
-/// The signals process `pid` has a handler for, as a mask with bit `n - 1` for signal `n`; 0 when
-/// the process cannot be read.
-#[cfg(target_os = "linux")]
-fn caught_signals(pid: u32) -> u64 {
-    fs::read_to_string(format!("/proc/{pid}/status"))
-        .ok()
-        .and_then(|s| {
-            let mask = s.lines().find_map(|l| l.strip_prefix("SigCgt:"))?;
-            u64::from_str_radix(mask.trim(), 16).ok()
-        })
-        .unwrap_or(0)
-}
-
-/// `ps` prints the process's `p_sigcatch`, the mask XNU keeps for each process, as hex.
-#[cfg(target_os = "macos")]
-fn caught_signals(pid: u32) -> u64 {
-    let out = Command::new("ps")
-        .args(["-o", "caught=", "-p", &pid.to_string()])
-        .stderr(Stdio::null())
-        .output()
-        .unwrap();
-    u64::from_str_radix(String::from_utf8_lossy(&out.stdout).trim(), 16).unwrap_or(0)
 }
 
 fn kill_unexited(log: &[String]) {
@@ -5516,6 +5481,8 @@ fn a_disabled_or_removed_projects_state_directory_is_still_there_after_a_new_con
     let before = fs::read(&stamp).unwrap();
 
     for (label, disabled, removed) in [("disabled", true, false), ("removed", false, true)] {
+        // So the wait below sees this run's status, not the last one's.
+        let _ = fs::remove_file(state_root.join("status.json"));
         let mut run = Build {
             state_root: Some(state_root.clone()),
             disabled,
