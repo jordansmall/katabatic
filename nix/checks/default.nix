@@ -5390,6 +5390,9 @@ in
       pkgs.lib.hasInfix "docs/host-prerequisites.md" (builtins.head commentLines)
       || throw "the template's comment does not point at docs/host-prerequisites.md";
     assert
+      builtins.pathExists "${self}/docs/host-prerequisites.md"
+      || throw "the template's comment points at docs/host-prerequisites.md, which does not exist";
+    assert
       pkgs.lib.hasInfix ''runtime = "bwrap";'' text
       || throw "the template does not carry runtime = \"bwrap\";";
     pkgs.writeText "template-has-one-comment" text;
