@@ -8,6 +8,39 @@ commit-level record, see [`CHANGELOG.md`](CHANGELOG.md).
 A bullet tagged **⚠ Breaking** is a change that may need something changed on
 your end, depending on how you use Katabatic. It won't affect everyone.
 
+## 0.4.2 — 2026-12-29
+
+Run Katabatic on a Mac, Hold Projects for credentials less often, and see on
+the Dashboard what each Child is busy with.
+
+No breaking changes.
+
+- **Run on macOS.** Katabatic now builds and runs on a Mac, with each enabled
+  Project on `podman`, `docker` or `rancher` (Rancher Desktop), since `bwrap`
+  runs only on Linux. A `bwrap` Runtime there fails the build and names the
+  setting to change. Building a Box image needs a Linux Nix builder, such as
+  nix-darwin's `linux-builder`, and the Consumer flake must list its Darwin
+  system. A `<NAME>_CMD` secret command on a Mac gets your account's own
+  `TMPDIR`, so tools like `rbw` find the agent you already run. The new
+  [host prerequisites](docs/host-prerequisites.md) page lists what each
+  system needs.
+- **Fewer credential Holds.** A Driver's env files and merges (pi's
+  `PI_SETTINGS_CONTENT`, for example) are now optional: passed when a Secrets
+  file supplies them, never a reason to Hold. A Driver key tied to a model
+  prefix is required only when one of the Project's model tiers uses that
+  prefix, so a pi Project whose tiers all use `anthropic/` needs only
+  `ANTHROPIC_API_KEY`. The other keys still reach the Child if you supply
+  them, and a failing `_CMD` line for an optional name doesn't Hold either.
+- **The Dashboard says what a Child is doing.** Slot and Running cards name
+  the pass in words, like "initial pass", "fix pass 2" or "resolving
+  conflicts", instead of the raw phase. A Child building its Box image says
+  so instead of a bare "claiming", and one waiting on CI says "waiting on CI"
+  with a link to the CI run (or to the PR until a run is known). Image builds
+  and CI waits also show up in the Events feed and on the Child's page.
+- **Easier on SSH tunnels.** The Dashboard keeps a connection open for the
+  next page request, so viewing it through an SSH tunnel no longer opens a
+  new channel for every request.
+
 ## 0.4.1 — 2026-12-28
 
 Supply a credential from a vault: a Secrets file line may name a command that
