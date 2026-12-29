@@ -1212,7 +1212,8 @@ mod tests {
                 libc::nanosleep(&nap, std::ptr::null_mut());
                 for _ in 0..2 {
                     let mut got: libc::c_int = 0;
-                    libc::sigwait(&set, &mut got);
+                    // macOS's sigwait can succeed without setting `got`; wait again then.
+                    while libc::sigwait(&set, &mut got) != 0 || got == 0 {}
                     let byte = got as u8;
                     libc::write(order[1], (&byte as *const u8).cast(), 1);
                 }
