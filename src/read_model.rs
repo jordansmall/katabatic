@@ -194,8 +194,11 @@ pub struct Child {
     pub child_log_at: Option<String>,
     pub pass_logs: Vec<String>,
     /// The `phase` of its newest `box-started`; none when that event carried none. The read model
-    /// sets it for a Running card only.
+    /// sets it only for the Child a Running or Slot card shows.
     pub phase: Option<String>,
+    /// Its newest of `image-build-started`, `image-build-finished` and `box-started` is the start,
+    /// so a build after the Child claimed counts. Set like `phase`.
+    pub building: bool,
 }
 
 /// How an ended Child went.
@@ -744,6 +747,20 @@ static PHASE_SQL: LazyLock<String> = LazyLock::new(|| {
         "SELECT json_extract(event, '$.phase') FROM events_v1
          WHERE child_id = ?1 AND kind = '{}'
          ORDER BY at DESC, id DESC LIMIT 1",
+        kind!(BoxStarted)
+    )
+});
+
+/// Whether a Child's newest of `image-build-started`, `image-build-finished` and `box-started` is
+/// the start: a Box that starts after the build ends it even when no finish came.
+static BUILDING_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT kind = '{}' FROM events_v1
+         WHERE child_id = ?1 AND kind IN ('{}', '{}', '{}')
+         ORDER BY at DESC, id DESC LIMIT 1",
+        kind!(ImageBuildStarted),
+        kind!(ImageBuildStarted),
+        kind!(ImageBuildFinished),
         kind!(BoxStarted)
     )
 });
@@ -1389,7 +1406,8 @@ impl ReadModel {
         Ok(Spans { children, oldest })
     }
 
-    /// `child` with what only a Running card shows: its phase, and the time of its Child log.
+    /// `child` with what only a card shows: its phase, whether it is building its Box image, and
+    /// the time of its Child log.
     fn for_card(&self, mut child: Child) -> Result<Child, Unavailable> {
         child.child_log_at = self.child_log_at(&child)?;
         child.phase = match &child.id {
@@ -1402,6 +1420,15 @@ impl ReadModel {
                 .map_err(unreadable)?
                 .flatten(),
             None => None,
+        };
+        child.building = match &child.id {
+            Some(id) => self
+                .db
+                .query_row(BUILDING_SQL.as_str(), [id], |row| row.get::<_, bool>(0))
+                .optional()
+                .map_err(unreadable)?
+                .unwrap_or(false),
+            None => false,
         };
         Ok(child)
     }
@@ -1725,6 +1752,7 @@ mod tests {
             (running_sql(), 3),
             (leftovers_sql(), 2),
             (PHASE_SQL.to_string(), 1),
+            (BUILDING_SQL.to_string(), 1),
         ] {
             let lines = plan(&model, &sql, parameters);
             // The one scan is the walk of the few rows a leftover event closed, by
@@ -2284,6 +2312,96 @@ mod tests {
         assert_eq!(phase("b"), None);
         assert_eq!(phase("c"), None);
         assert!(model.running("a", 1, 2).ok().unwrap().is_none());
+    }
+
+    fn image_build(at: &str, project: &str, n: u64, event: &str) -> String {
+        format!(
+            r#"{{"schema":1,"id":"x","at":"{at}","event":"{event}","project":"{project}","child":{n},"childId":"id-{project}-{n}","slot":1}}"#
+        )
+    }
+
+    #[test]
+    fn a_running_child_is_building_its_image_from_the_start_until_the_finish() {
+        let model = model_of(
+            "building",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                image_build("2026-06-01T10:01:00Z", "a", 1, "image-build-started"),
+                started("2026-06-01T10:00:00Z", "b", 1),
+                started("2026-06-01T10:00:00Z", "c", 1),
+                image_build("2026-06-01T10:01:00Z", "c", 1, "image-build-started"),
+                image_build("2026-06-01T10:02:00Z", "c", 1, "image-build-finished"),
+            ],
+        );
+        let building = |project| model.running(project, 1, 1).ok().unwrap().unwrap().building;
+        assert!(building("a"));
+        assert!(!building("b"));
+        assert!(!building("c"));
+    }
+
+    #[test]
+    fn a_childs_first_box_ends_its_image_build_with_no_finish() {
+        let model = model_of(
+            "building-box",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                image_build("2026-06-01T10:01:00Z", "a", 1, "image-build-started"),
+                box_started("2026-06-01T10:02:00Z", "a", 1, ""),
+                started("2026-06-01T10:00:00Z", "b", 1),
+                image_build("2026-06-01T10:01:00Z", "b", 1, "image-build-started"),
+            ],
+        );
+        let building = |project| model.running(project, 1, 1).ok().unwrap().unwrap().building;
+        assert!(!building("a"));
+        assert!(building("b"));
+    }
+
+    #[test]
+    fn a_child_that_builds_its_image_after_claiming_is_building_until_the_finish() {
+        let model = model_of(
+            "building-after-claim",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                box_started("2026-06-01T10:01:00Z", "a", 1, r#","phase":"fix""#),
+                image_build("2026-06-01T10:02:00Z", "a", 1, "image-build-started"),
+                started("2026-06-01T10:00:00Z", "b", 1),
+                box_started("2026-06-01T10:01:00Z", "b", 1, r#","phase":"fix""#),
+                image_build("2026-06-01T10:02:00Z", "b", 1, "image-build-started"),
+                image_build("2026-06-01T10:03:00Z", "b", 1, "image-build-finished"),
+            ],
+        );
+        let building = |project| model.running(project, 1, 1).ok().unwrap().unwrap().building;
+        assert!(building("a"));
+        assert!(!building("b"));
+    }
+
+    #[test]
+    fn a_leftover_whose_newest_event_is_an_image_build_start_is_building_while_its_row_runs() {
+        let model = model_of(
+            "building-leftover",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                image_build("2026-06-01T10:01:00Z", "a", 1, "image-build-started"),
+                leftover(
+                    "2026-06-02T09:00:00Z",
+                    "leftover-child-asked-to-stop",
+                    "a",
+                    1,
+                ),
+                started("2026-06-01T10:00:00Z", "b", 1),
+                image_build("2026-06-01T10:01:00Z", "b", 1, "image-build-started"),
+                leftover("2026-06-02T09:00:00Z", "leftover-child-gone", "b", 1),
+            ],
+        );
+        let building = |project| {
+            model
+                .leftover(project, 1, &[])
+                .ok()
+                .unwrap()
+                .map(|c| c.building)
+        };
+        assert_eq!(building("a"), Some(true));
+        assert_eq!(building("b"), None);
     }
 
     #[test]
