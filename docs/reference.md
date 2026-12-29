@@ -171,13 +171,17 @@ Credentials reach a launcher only from Secrets files, and a Box build's start
 (see [A Box build](#a-box-build)) reads none. Every other start is given up to
 two: the host-wide one (`Host.secrets_file`), offered to every Project, and the
 Project's own (`Project.secrets_file`). Both are optional. A Project declares
-its credential rules (`Project.credentials`). A rule lists alternative names,
-and any one of them meets it. Every alternative a file supplies is passed, not
-only the first, so the launcher can use whichever it prefers. A name a file
-holds that no rule declares is dropped without error. When both files hold a
-declared name, the Project's own value wins.
+two kinds of credential name. Its credential rules (`Project.credentials`) are
+required: a rule lists alternative names, and any one of them meets it. Its
+optional names (`Project.optional`) are never required: they are a Driver's
+env files and merges, which spindrift passes when it is given them and does
+without otherwise. Every alternative a file supplies is passed, not only the
+first, so the launcher can use whichever it prefers. A name a file holds that
+the Project declares neither way is dropped without error. When both files
+hold a declared name, the Project's own value wins, required or optional. A
+name in both a rule and the optional names is required.
 A declared name outside `[A-Za-z_][A-Za-z0-9_]*`, or one of the base
-variables above, is refused before anything is created.
+variables above, is refused before anything is created, optional or not.
 
 A Secrets file is `NAME=value` lines read as data, and `NAME_CMD=command`
 lines that supply a value by command (see
@@ -210,9 +214,10 @@ supplies the credential named by the stem: `VAULT_TOKEN_CMD=...` supplies
 Only the last `_CMD` is cut, so `X_CMD_CMD` supplies `X_CMD`, and a bare `_CMD`
 is a plain name.
 
-- It runs only for a name the Project declares. An undeclared `_CMD` line is
-  never run, nor is one the Project's own file shadows: the Project's own file
-  wins per name over the host-wide one, whichever form either uses.
+- It runs only for a name the Project declares, required or optional. An
+  undeclared `_CMD` line is never run, nor is one the Project's own file
+  shadows: the Project's own file wins per name over the host-wide one,
+  whichever form either uses.
 - One file that holds both `NAME` and `NAME_CMD` is malformed at the later
   line.
 - It runs at every start that reads a file (a Demand probe, a sweep or a
@@ -240,7 +245,8 @@ is a plain name.
   that prints nothing `command-empty` and one out of time `command-timed-out`.
   Each Holds the Project for that start (see [The Hold](#the-hold)), naming the
   file and the line, never the output or the value. A name whose command failed
-  is not also reported missing.
+  is not also reported missing. For an optional name none of these Holds: the
+  launcher is simply not given the name.
 
 `SECRET_CMD` templates and the Connector row `_CMD` forms are not supported.
 
@@ -249,7 +255,10 @@ is a plain name.
 After validation, every start but a Box build's checks its credentials. If a configured file
 is absent, unreadable, readable by other or malformed, a secret command in it
 failed, printed nothing or ran out of time, or a rule has no alternative
-supplied by a usable file, the Project is Held for that start.
+supplied by a usable file, the Project is Held for that start. An optional
+name never Holds it: one no file supplies is left out, and so is one whose
+command failed, printed nothing or ran out of time. A malformed file still
+Holds the Project, and no command in it runs, optional ones included.
 Katabatic sends `Report::Held { project, missing, files }` on the reports
 channel, where `missing` is each unmet rule, as its alternatives together,
 and `files` is each unusable file's path with its problem, and its line for a
@@ -2449,7 +2458,8 @@ the rest of its arguments.
 | `projects.<name>.issueTracker`       | `name`, the tracker the harness uses; `scope`, its Tracker scope, derived with spindrift's own rule; `route`, the harness's Issue route |
 | `projects.<name>.hasPullRequests`    | whether the Project's Code Forge has pull requests: spindrift's `outboxRelayCapable` for the forge the harness uses (a Connector forge gets what spindrift gives it); a Project without them never has a recover Child started |
 | `projects.<name>.requiresCgroupDelegation` | on an enabled Project, whether its Runtime check requires cgroup v2 delegation: true when the Runtime is bwrap and the resolved `MEMORY_LIMIT` (`infra.limits.memory`) or `PIDS_LIMIT` (`infra.limits.pids`) is non-empty and differs from spindrift's default (`5g` and `2048` at the pin). spindrift always resolves both defaults into a Project's settings, so only a limit the operator set can require it, and `""` disables a limit rather than setting one; the comparison is on the value as written, so a value of the same size spelled differently (for example `5G` or `5120m`) counts as one the operator set |
-| `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per credential of the Driver the Project runs with its alternatives kept together, one one-name rule for each of its env files and merges, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
+| `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per credential of the Driver the Project runs with its alternatives kept together, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
+| `projects.<name>.optionalCredentials` | the Project's optional credential names, unique: each of its Driver's env files and merges. A name here is passed when a Secrets file supplies it and never Holds the Project when none does; one also in a `credentials` rule stays required |
 
 `credentials` come from spindrift's `lib.credentialNames` over the exported
 harness arguments, so a Driver or tracker the Consumer's own Connector
@@ -2688,10 +2698,11 @@ program skips a leading `--description <path>` before these three forms.
   no reason, from a launcher older than the reason. `child-ended` is the same
   either way.
 - On `held` for credentials, `need` has one entry per unmet rule, itself the
-  list of variable names of which any one meets it. `files` has one entry per
-  unusable Secrets file: `path` and `problem` (`absent`, `unreadable`,
-  `readable-by-other`, `malformed`, `command-failed`, `command-empty`,
-  `command-timed-out`), and `line` for a malformed file or a command's.
+  list of variable names of which any one meets it; an optional name never
+  appears. `files` has one entry per unusable Secrets file: `path` and
+  `problem` (`absent`, `unreadable`, `readable-by-other`, `malformed`,
+  `command-failed`, `command-empty`, `command-timed-out`), and `line` for a
+  malformed file or a command's.
 - On `held` for a Foreign claim, `issues` lists each as `{kind, issue}`.
   `history` is `already-in-progress` or `not-katabatic` (the core's
   `AlreadyInProgress` and `Other`), and `stampedAt` is the state directory's
@@ -3743,8 +3754,9 @@ Applied.
   host-affecting, and so is every Katabatic fact, so a key a newer spindrift
   adds can never read as Box-only. The facts are `driver`, `runtime`,
   `runtimeProgram`, `helperPrograms`, `issueTracker.name`,
-  `issueTracker.scope`, `issueTracker.route`, `credentials`, `secretsFile`,
-  `weight`, `cap`, `modelAccount`, `probeIdleCeiling` and `awakeWindow`. A
+  `issueTracker.scope`, `issueTracker.route`, `credentials`,
+  `optionalCredentials`, `secretsFile`, `weight`, `cap`, `modelAccount`,
+  `probeIdleCeiling` and `awakeWindow`. A
   Project enabled in both builds is `changed` when its pin or any setting or
   fact differs.
 - A Project newly running (`added` or `enabled`) has `null` for every old
