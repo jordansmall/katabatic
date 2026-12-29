@@ -199,7 +199,8 @@ pub struct Child {
     /// Its newest of `image-build-started`, `image-build-finished` and `box-started` is the start,
     /// so a build after the Child claimed counts. Set like `phase`.
     pub building: bool,
-    /// Set while the Child is waiting on CI. Set like `phase`.
+    /// Set while the Child is waiting on CI. Set like `phase`, and by `child` for a Child that has
+    /// not ended.
     pub ci_wait: Option<CiWait>,
 }
 
@@ -1120,6 +1121,9 @@ impl ReadModel {
             return Ok(None);
         };
         child.child_log_at = self.child_log_at(&child)?;
+        if !child.ended {
+            child.ci_wait = self.ci_wait_of(&child)?;
+        }
         Ok(Some(child))
     }
 
@@ -1487,27 +1491,32 @@ impl ReadModel {
                 .unwrap_or(false),
             None => false,
         };
-        child.ci_wait = match &child.id {
-            Some(id) => self
-                .db
-                .query_row(CI_WAIT_SQL.as_str(), [id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                })
-                .optional()
-                .map_err(unreadable)?
-                .and_then(|(kind, pr_url, run_url)| {
-                    (kind == kind!(WaitingOnCi)).then(|| CiWait {
-                        pr_url: pr_url.unwrap_or_default(),
-                        run_url,
-                    })
-                }),
-            None => None,
-        };
+        child.ci_wait = self.ci_wait_of(&child)?;
         Ok(child)
+    }
+
+    /// What the Child is waiting on CI for: its newest wait report, unless a Box started after.
+    fn ci_wait_of(&self, child: &Child) -> Result<Option<CiWait>, Unavailable> {
+        let Some(id) = &child.id else {
+            return Ok(None);
+        };
+        Ok(self
+            .db
+            .query_row(CI_WAIT_SQL.as_str(), [id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .optional()
+            .map_err(unreadable)?
+            .and_then(|(kind, pr_url, run_url)| {
+                (kind == kind!(WaitingOnCi)).then(|| CiWait {
+                    pr_url: pr_url.unwrap_or_default(),
+                    run_url,
+                })
+            }))
     }
 
     /// Every log path the database names: each Child's Child log and Pass logs, and the log
@@ -2580,6 +2589,29 @@ mod tests {
         );
         assert_eq!(ci_wait(&model, "a"), None);
         assert!(ci_wait(&model, "b").is_some());
+    }
+
+    #[test]
+    fn a_childs_page_carries_a_running_childs_wait_and_not_an_ended_ones() {
+        let model = model_of(
+            "ci-wait-child",
+            &[
+                started("2026-06-01T10:00:00Z", "a", 1),
+                waiting_on_ci("2026-06-01T10:01:00Z", "a", 1, ""),
+                started("2026-06-01T10:00:00Z", "b", 1),
+                waiting_on_ci("2026-06-01T10:01:00Z", "b", 1, ""),
+                ended("2026-06-01T10:02:00Z", "b", 1, ""),
+            ],
+        );
+        let wait = |id| model.child(id).ok().unwrap().unwrap().ci_wait;
+        assert_eq!(
+            wait("id-a-1"),
+            Some(CiWait {
+                pr_url: "https://forge/a/pr/5".into(),
+                run_url: None
+            })
+        );
+        assert_eq!(wait("id-b-1"), None);
     }
 
     #[test]

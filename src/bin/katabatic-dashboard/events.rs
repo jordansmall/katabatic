@@ -401,13 +401,25 @@ fn known_sentence(event: &Event, child_href: Option<&str>) -> String {
         Event::WaitingOnCi {
             child,
             issue,
+            pr_url,
             run_url,
             ..
-        } => format!(
-            "{} is waiting on CI for its PR{}",
-            named_of_issue(*child, Some(issue)),
-            after(run_url, ", run ")
-        ),
+        } => {
+            let child = named_of_issue(*child, Some(issue));
+            let its_pr = if is_web_url(pr_url) {
+                external_link("", pr_url, "its PR")
+            } else {
+                "its PR".to_string()
+            };
+            match run_url {
+                // A later report means the run appeared or changed, not that the wait began.
+                Some(run) => format!(
+                    "{child} is waiting on CI run {} for {its_pr}",
+                    pull_request_link(run)
+                ),
+                None => format!("{child} began waiting on CI for {its_pr}"),
+            }
+        }
         Event::RecoverOutcome { issue, outcome, .. } => format!(
             "A recover Child settled #{}: {}",
             escape(issue),
@@ -1409,6 +1421,7 @@ mod tests {
                     format!(r#"{{"event":"{kind}","project":"p","slot":2,"child":4,"issue":"212"}}"#)
                 }
                 "child-ended" => r#"{"event":"child-ended","project":"p","slot":2,"child":4,"issue":"212","exit":"exited","outcome":"complete","childLog":"l","passLogs":[],"stoppedOnRequest":false}"#.to_string(),
+                "waiting-on-ci" => r#"{"event":"waiting-on-ci","project":"p","slot":2,"child":4,"issue":"212","prUrl":"https://forge.test/pull/7"}"#.to_string(),
                 "report-line-undecodable" => r#"{"event":"report-line-undecodable","project":"p","slot":2,"child":4,"line":"x"}"#.to_string(),
                 "turn-expired" => r#"{"event":"turn-expired","project":"p","slot":2,"child":4}"#.to_string(),
                 "recover-outcome" => r#"{"event":"recover-outcome","project":"p","issue":"212","outcome":"released"}"#.to_string(),
@@ -1427,6 +1440,7 @@ mod tests {
             "box-started",
             "waiting-out-a-limit",
             "waiting-out-a-limit-ended",
+            "waiting-on-ci",
             "child-ended",
             "report-line-undecodable",
             "turn-expired",
@@ -1452,6 +1466,7 @@ mod tests {
             "box-started",
             "waiting-out-a-limit",
             "waiting-out-a-limit-ended",
+            "waiting-on-ci",
             "recover-outcome",
             "child-ended",
             "late-merge-recorded",
@@ -1470,6 +1485,48 @@ mod tests {
             known_sentence(&event("child-started"), None),
             "Child 4 started as a work Child"
         );
+    }
+
+    #[test]
+    fn a_ci_wait_sentence_says_it_began_until_a_run_is_known() {
+        let wait = |run: &str| {
+            typed(&format!(
+                r#"{{"event":"waiting-on-ci","project":"p","slot":2,"child":4,"issue":"212","prUrl":"https://forge.test/pull/7"{run}}}"#
+            ))
+        };
+        assert_eq!(
+            known_sentence(&wait(""), None),
+            "Child 4 (#212) began waiting on CI for <a href=\"https://forge.test/pull/7\" target=\"_blank\" rel=\"noopener noreferrer\">its PR<span class=\"visually-hidden\"> (opens in a new tab)</span></a>"
+        );
+        let with_run = known_sentence(&wait(r#","runUrl":"https://forge.test/runs/9""#), None);
+        assert!(
+            with_run.starts_with(
+                "Child 4 (#212) is waiting on CI run <a href=\"https://forge.test/runs/9\""
+            ),
+            "{with_run}"
+        );
+        assert!(with_run.contains(">its PR<"), "{with_run}");
+    }
+
+    #[test]
+    fn a_ci_wait_sentence_escapes_and_links_only_web_urls() {
+        let wait = |pr: &str, run: &str| {
+            typed(&format!(
+                r#"{{"event":"waiting-on-ci","project":"p","slot":2,"child":4,"issue":"<i>","prUrl":"{pr}","runUrl":"{run}"}}"#
+            ))
+        };
+        let hostile = known_sentence(
+            &wait("https://x.test/<b>", "https://x.test/r?a=1&b=<b>"),
+            None,
+        );
+        assert!(
+            !hostile.contains("<b>") && !hostile.contains("<i>"),
+            "{hostile}"
+        );
+        assert!(hostile.contains("a=1&amp;b=&lt;b&gt;"), "{hostile}");
+        let inert = known_sentence(&wait("javascript:alert(1)", "ftp://x.test/<b>"), None);
+        assert!(!inert.contains("<a "), "{inert}");
+        assert!(!inert.contains("<b>"), "{inert}");
     }
 
     #[test]

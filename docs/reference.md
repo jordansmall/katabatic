@@ -4351,7 +4351,12 @@ instance to read what happened after a crash.
   ended: complete`, and its Slot. As in History, a cell wraps its text rather
   than cutting it off, and below 40rem a row stacks its cells one to a line.
   The sentence names the Child by its number, linked as below, and the issue
-  as `#N` when the event has one. An event of a
+  as `#N` when the event has one. A `waiting-on-ci` event reads
+  `Child 3 (#212) began waiting on CI for its PR` when it names no run, and
+  `Child 3 (#212) is waiting on CI run <run URL> for its PR` when it does (a
+  later report means the run appeared or changed, not that the wait began);
+  `its PR` links the event's `prUrl` and the run is a link, each only for an
+  `http` or `https` URL. An event of a
   kind this Dashboard does not know, as from a newer Katabatic, reads as its
   kind, then `for` its Child (linked as below) and issue when it has them, then
   its `why` when it has one, such as `sleeping-on-it for Child 7 (#212): why`;
@@ -4416,7 +4421,12 @@ instance to read what happened after a crash.
   `none yet: this Child is still running` while it has no end), Note, Why,
   Started and Ended (the date and `HH:MM` at the request's `tz`), Duration
   (in the compact form; `still running` and for how long, while it has no
-  end) and the pull request (a link only for an `http` or `https` URL).
+  end), then, only while it waits on CI (it has no end, and its newest
+  `box-started` or `waiting-on-ci` is a `waiting-on-ci`), a `CI` line:
+  `waiting on CI run <run>` linking the run, else `waiting on CI for its PR`
+  linking the pull request, else plain `waiting on CI`, a link only for an
+  `http` or `https` URL; and the pull request (a link only for an `http` or
+  `https` URL).
   Below them, a Child that built its own Box image lists its `image-build-started`
   and `image-build-finished` events, oldest first, as lines of the same wording
   as `/events` with the Child not linked; a Child with none has no such list.

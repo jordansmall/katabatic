@@ -6734,6 +6734,113 @@ fn a_running_card_links_no_url_that_is_not_http() {
 }
 
 #[test]
+fn the_events_feed_gives_a_ci_wait_a_line_of_its_own() {
+    let events = [
+        (
+            "2026-01-02T03:00:00Z",
+            child_started_with_log("demo", 1, "/logs/a.log"),
+        ),
+        (
+            "2026-01-02T03:05:00Z",
+            waiting_on_ci_in(1, "https://forge.test/pull/7", None),
+        ),
+        (
+            "2026-01-02T03:06:00Z",
+            waiting_on_ci_in(
+                1,
+                "https://forge.test/pull/7",
+                Some("https://forge.test/runs/9"),
+            ),
+        ),
+    ];
+    let body = body_of(&seeded_page(&events, "/events")).to_string();
+    let row = |at: &str| {
+        body.lines()
+            .find(|line| line.contains(&format!("<time datetime=\"{at}\"")))
+            .unwrap()
+            .to_string()
+    };
+    let began = row("2026-01-02T03:05:00Z");
+    assert!(
+        began.contains(&format!(
+            "Child <a href=\"/child/{}\">1</a> (#10) began waiting on CI for <a href=\"https://forge.test/pull/7\" target=\"_blank\" rel=\"noopener noreferrer\">its PR<",
+            child_id_of(1)
+        )),
+        "{began}"
+    );
+    let run = row("2026-01-02T03:06:00Z");
+    assert!(
+        run.contains("(#10) is waiting on CI run <a href=\"https://forge.test/runs/9\""),
+        "{run}"
+    );
+    assert!(run.contains(">its PR<"), "{run}");
+}
+
+/// The Child page of Child 1 of `demo`, which started and then reported `waiting_on_ci_in`.
+fn waiting_child_page(pr_url: &str, run_url: Option<&str>, later: Vec<(&str, Event)>) -> String {
+    let mut events = vec![
+        ("2026-01-02T03:00:00Z", child_started("demo", 0, 1, "work")),
+        ("2026-01-02T03:05:00Z", waiting_on_ci_in(1, pr_url, run_url)),
+    ];
+    events.extend(later);
+    body_of(&seeded_page(&events, &format!("/child/{}", child_id_of(1)))).to_string()
+}
+
+#[test]
+fn a_childs_page_gives_a_waiting_child_a_ci_line_linking_the_run() {
+    let page = waiting_child_page(
+        "https://forge.test/pull/7",
+        Some("https://forge.test/runs/9"),
+        vec![],
+    );
+    assert!(
+        page.contains("<dt>CI</dt><dd>waiting on CI run <a href=\"https://forge.test/runs/9\""),
+        "{page}"
+    );
+    assert!(!page.contains("pull/7"), "{page}");
+}
+
+#[test]
+fn a_childs_page_links_the_pr_while_no_run_is_known_and_no_url_that_is_not_http() {
+    let page = waiting_child_page("https://forge.test/pull/7", None, vec![]);
+    assert!(
+        page.contains("<dt>CI</dt><dd>waiting on CI for <a href=\"https://forge.test/pull/7\""),
+        "{page}"
+    );
+    let inert = waiting_child_page("javascript:alert(1)", Some("ftp://x.test/<b>"), vec![]);
+    assert!(
+        inert.contains("<dt>CI</dt><dd>waiting on CI</dd>"),
+        "{inert}"
+    );
+    assert!(
+        !inert.contains("javascript:") && !inert.contains("ftp:"),
+        "{inert}"
+    );
+}
+
+#[test]
+fn a_childs_page_has_no_ci_line_after_a_later_box_started_or_the_end() {
+    let after_box = waiting_child_page(
+        "https://forge.test/pull/7",
+        None,
+        vec![(
+            "2026-01-02T03:06:00Z",
+            box_started_in("demo", 1, Some("fix-pass-1")),
+        )],
+    );
+    assert!(!after_box.contains("<dt>CI</dt>"), "{after_box}");
+    let ended = waiting_child_page(
+        "https://forge.test/pull/7",
+        None,
+        vec![(
+            "2026-01-02T03:06:00Z",
+            child_ended_event("demo", 1, "/logs/a.log", None, &[]),
+        )],
+    );
+    assert!(!ended.contains("<dt>CI</dt>"), "{ended}");
+}
+
+#[test]
 fn neither_card_says_waiting_on_ci_once_the_next_box_starts() {
     let page = seeded_root_page_of_status(
         &demo_running_status(),
