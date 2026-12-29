@@ -221,6 +221,8 @@ fn event_child_href(event: &Event) -> Option<String> {
         | Event::WaitingOutALimitEnded { child_id, .. }
         | Event::ChildEnded { child_id, .. }
         | Event::ReportLineUndecodable { child_id, .. }
+        | Event::ImageBuildStarted { child_id, .. }
+        | Event::ImageBuildFinished { child_id, .. }
         | Event::TurnExpired { child_id, .. }
         | Event::PrMerged { child_id, .. } => child_id.as_deref(),
         Event::ChildAdopted { child_id, .. } => Some(child_id.as_str()),
@@ -433,6 +435,12 @@ fn known_sentence(event: &Event, child_href: Option<&str>) -> String {
                 "{} wrote a report line that could not be decoded",
                 named(*child)
             )
+        }
+        Event::ImageBuildStarted { child, .. } => {
+            format!("{} began building its Box image", named(*child))
+        }
+        Event::ImageBuildFinished { child, .. } => {
+            format!("{} finished building its Box image", named(*child))
         }
         Event::TurnExpired { child, .. } => format!("{}'s turn expired", named(*child)),
         Event::Held { cause: held, .. } => {
@@ -1236,6 +1244,8 @@ mod tests {
         r#"{"event":"child-ended","project":"@","slot":1,"child":1,"childId":"@","issue":"@","exit":"@","code":3,"reason":"@","outcome":"@","recover":"@","note":"@","why":"@","settleReason":"@","prUrl":"@","childLog":"@","passLogs":["@"],"stoppedOnRequest":false}"#,
         r#"{"event":"child-ended","project":"@","slot":1,"child":1,"exit":"@","reason":"@","prUrl":"javascript:@","childLog":"@","passLogs":[],"stoppedOnRequest":false}"#,
         r#"{"event":"report-line-undecodable","project":"@","slot":1,"child":1,"childId":"@","line":"@"}"#,
+        r#"{"event":"image-build-started","project":"@","slot":1,"child":1,"childId":"@"}"#,
+        r#"{"event":"image-build-finished","project":"@","slot":1,"child":1,"childId":"@"}"#,
         r#"{"event":"turn-expired","project":"@","slot":1,"child":1,"childId":"@"}"#,
         r#"{"event":"held","project":"@","cause":"credentials","need":[["@","@"],["@"]],"files":[{"path":"@","problem":"@"}]}"#,
         r#"{"event":"held","project":"@","cause":"foreign-claim","issues":[{"kind":"@","issue":"@"}],"history":"@","stampedAt":"@"}"#,

@@ -2627,6 +2627,8 @@ program skips a leading `--description <path>` before these three forms.
 | `child-adopted` | `project`, `slot`, `child`, `childId`, `kind`, `childLog`, `pin`, `spindriftVersion`, `configurationRevision`?, `modelAccount`?, `issue`?, `startedAt` | a Child running across the upgrading Apply was recorded by a build that gave it no identity; the new build gives it one and takes it up; its `child-started` carried no `childId` and so made no row, so this carries what its record holds, with `startedAt` the time the Child started; a Child handed across with an identity needs no such event |
 | `child-not-started` | `project`, `slot`, `child`, `childId`?, `kind`, `why` (`held`, `launch-failed`), `error`? | a Child was not started: its Project was Held for credentials, or the launcher could not be run, when `error` is the io error |
 | `child-claimed` | `project`, `slot`, `child`, `childId`?, `issue`, `recordId`? | a Child claimed an issue |
+| `image-build-started` | `project`, `slot`, `child`, `childId`? | a Child began building its own Box image, as it reported; not the Box build Errand Katabatic runs for a Project (`box-built`), and it names no issue, as it comes before any claim |
+| `image-build-finished` | `project`, `slot`, `child`, `childId`? | a Child's own Box image build ended, as it reported; whether it succeeded is not recorded |
 | `box-started` | `project`, `slot`, `child`, `childId`?, `issue`, `phase`?, `passLog`? | a Child started a Box of its claimed issue, the first one included; `passLog` is that Box's Pass log |
 | `waiting-out-a-limit` | `project`, `slot`, `child`, `childId`?, `issue`, `reset`? | a Child began Waiting out a limit; `reset` is what it reported as the limit's reset, written as given and unchecked, when it reported one; a wait before the Child has claimed is not reported, nor is its end |
 | `waiting-out-a-limit-ended` | `project`, `slot`, `child`, `childId`?, `issue`, `reset`? | a Child stopped Waiting out a limit; `reset` is the one it reported when that wait began, when it reported one; a Child handed across a replacement carries no reset, so its stopped event has none |
@@ -2822,9 +2824,9 @@ are close-on-exec, so none survives a Handoff.
 - A Child's row is updated in the same transaction as the event that changes
   it, and an event whose `id` is already present changes no row. A started
   event, an adopted event, a not-started event and a claim write their
-  columns. A Box started adds its Pass log to `pass_logs`. Waiting out a
-  limit counts up `limit_waits`. An ended event sets `ended_by` to
-  `katabatic`. A leftover event (`leftover-child-gone`,
+  columns. A Box started adds its Pass log to `pass_logs`. An image build
+  event changes no row. Waiting out a limit counts up `limit_waits`. An ended
+  event sets `ended_by` to `katabatic`. A leftover event (`leftover-child-gone`,
   `leftover-child-asked-to-stop` or `leftover-child-ended`) closes a row
   still `running` as `ended`, with `ended_by` `leftover` and `ended_at` the
   event's `at`; a row already ended keeps what it has, so the

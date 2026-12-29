@@ -2118,10 +2118,9 @@ impl Edge {
                 self.box_started(project, slot, Some(phase), pass_log.as_deref());
             }
             report::Event::Undecodable { line } => {
-                let Some(live) = self.live.get(&(project.to_string(), slot)) else {
+                let Some((child, child_id)) = self.live_child(project, slot) else {
                     return;
                 };
-                let (child, child_id) = (live.child.0, live.child_id.clone());
                 self.emit(&events::Event::ReportLineUndecodable {
                     project: project.to_string(),
                     slot,
@@ -2130,8 +2129,36 @@ impl Edge {
                     line,
                 });
             }
+            report::Event::ImageBuildStarted => {
+                let Some((child, child_id)) = self.live_child(project, slot) else {
+                    return;
+                };
+                self.emit(&events::Event::ImageBuildStarted {
+                    project: project.to_string(),
+                    slot,
+                    child,
+                    child_id,
+                });
+            }
+            report::Event::ImageBuildFinished => {
+                let Some((child, child_id)) = self.live_child(project, slot) else {
+                    return;
+                };
+                self.emit(&events::Event::ImageBuildFinished {
+                    project: project.to_string(),
+                    slot,
+                    child,
+                    child_id,
+                });
+            }
             _ => {}
         }
+    }
+
+    /// The number and identity of the live Child in `slot`, if one is there.
+    fn live_child(&self, project: &str, slot: u32) -> Option<(u64, Option<String>)> {
+        let live = self.live.get(&(project.to_string(), slot))?;
+        Some((live.child.0, live.child_id.clone()))
     }
 
     /// A Child's settle said its PR merged; a Child the edge no longer holds is skipped, its event dropped.

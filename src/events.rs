@@ -322,6 +322,23 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         record_id: Option<String>,
     },
+    /// A Child's own Box image build began. Not `BoxBuilt` (the Box build Errand Katabatic runs for
+    /// a Project) and not `BoxStarted`: the build comes before any claim, so it names no issue.
+    ImageBuildStarted {
+        project: String,
+        slot: u32,
+        child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
+    },
+    /// A Child's own Box image build ended; see `ImageBuildStarted`.
+    ImageBuildFinished {
+        project: String,
+        slot: u32,
+        child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
+    },
     /// One per Box: the first from the Claimed message, later ones from the Child's Box events.
     BoxStarted {
         project: String,

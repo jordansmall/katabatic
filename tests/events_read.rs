@@ -262,6 +262,18 @@ fn every_kind() -> Vec<Event> {
             child_id: id(),
             line: s("{not json"),
         },
+        Event::ImageBuildStarted {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+        },
+        Event::ImageBuildFinished {
+            project: p(),
+            slot: 2,
+            child: 41,
+            child_id: id(),
+        },
         Event::TurnExpired {
             project: p(),
             slot: 2,

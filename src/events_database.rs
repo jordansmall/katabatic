@@ -673,6 +673,8 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
         // be placed on one side or the other.
         Event::WaitingOutALimitEnded { .. }
         | Event::ReportLineUndecodable { .. }
+        | Event::ImageBuildStarted { .. }
+        | Event::ImageBuildFinished { .. }
         | Event::TurnExpired { .. }
         | Event::Held { .. }
         | Event::HoldEnded { .. }
