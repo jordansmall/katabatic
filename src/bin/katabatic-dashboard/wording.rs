@@ -218,9 +218,51 @@ pub(crate) fn clock_time_text(at: &str, offset: Option<Offset>) -> String {
     )
 }
 
+/// The words for a Box phase. `recover` is no pass: a recover Child's claim starts no Box of its
+/// own. A phase this build does not know is returned as reported, unescaped.
+pub(crate) fn pass(phase: &str) -> Option<String> {
+    match phase {
+        "recover" => None,
+        "initial" => Some("initial pass".into()),
+        "conflict-resolve" => Some("resolving conflicts".into()),
+        _ => Some(
+            phase
+                .strip_prefix("fix-pass-")
+                .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .map_or_else(|| phase.to_string(), |n| format!("fix pass {n}")),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phase_reads_as_its_pass() {
+        assert_eq!(pass("initial").as_deref(), Some("initial pass"));
+        assert_eq!(pass("fix-pass-2").as_deref(), Some("fix pass 2"));
+        assert_eq!(pass("fix-pass-12").as_deref(), Some("fix pass 12"));
+        assert_eq!(
+            pass("conflict-resolve").as_deref(),
+            Some("resolving conflicts")
+        );
+        assert_eq!(pass("recover"), None);
+    }
+
+    #[test]
+    fn an_unknown_phase_is_shown_as_reported() {
+        for phase in [
+            "fix-pass-",
+            "fix-pass-x",
+            "fix-pass-1a",
+            "fix-pass--1",
+            "fix-pass-+1",
+            "later",
+        ] {
+            assert_eq!(pass(phase).as_deref(), Some(phase));
+        }
+    }
 
     /// The cases the page script's `compact` and `ago` are checked against in the browser too.
     #[test]
