@@ -6604,6 +6604,216 @@ fn the_slot_width_counts_the_pass_text() {
     );
 }
 
+/// A `waiting-on-ci` event of Child `child`, with `run_url` once a run is known.
+fn waiting_on_ci_in(child: u64, pr_url: &str, run_url: Option<&str>) -> Event {
+    Event::WaitingOnCi {
+        project: "demo".into(),
+        slot: 1,
+        child,
+        child_id: Some(child_id_of(child)),
+        issue: "10".into(),
+        pr_url: pr_url.into(),
+        run_url: run_url.map(Into::into),
+    }
+}
+
+#[test]
+fn a_slot_card_says_waiting_on_ci_after_the_pass() {
+    let texts = slot_texts_with_events(&[
+        (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+        (
+            &rfc3339_ago(500),
+            box_started_in("demo", 1, Some("fix-pass-1")),
+        ),
+        (
+            &rfc3339_ago(400),
+            waiting_on_ci_in(1, "https://forge.test/pull/7", None),
+        ),
+    ]);
+    assert_eq!(texts, ["demo #10 · work · fix pass 1 · waiting on CI"]);
+}
+
+#[test]
+fn the_slot_width_counts_the_waiting_on_ci_text() {
+    let page = seeded_root_page_of_status(
+        &demo_running_status(),
+        &[
+            (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+            (
+                &rfc3339_ago(500),
+                box_started_in("demo", 1, Some("fix-pass-2")),
+            ),
+            (
+                &rfc3339_ago(400),
+                waiting_on_ci_in(1, "https://forge.test/pull/7", None),
+            ),
+        ],
+    );
+    let line = "#10 · work · fix pass 2 · waiting on CI";
+    assert!(slot_width_of(&page) >= line.chars().count(), "{page}");
+}
+
+/// The Running card of a `fix-pass-1` Child waiting on CI for `pr_url`, its run `run_url`.
+fn waiting_running_card(pr_url: &str, run_url: Option<&str>) -> String {
+    running_card_with_events(&[
+        (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+        (
+            &rfc3339_ago(500),
+            box_started_in("demo", 1, Some("fix-pass-1")),
+        ),
+        (&rfc3339_ago(400), waiting_on_ci_in(1, pr_url, run_url)),
+    ])
+}
+
+#[test]
+fn a_running_card_says_waiting_on_ci_after_the_pass_and_links_the_run() {
+    let card = waiting_running_card(
+        "https://forge.test/pull/7",
+        Some("https://forge.test/runs/9"),
+    );
+    assert!(
+        card.contains(
+            "<span class=\"chip\">fix pass 1</span> <span class=\"ci\"><a href=\"https://forge.test/runs/9\" target=\"_blank\" rel=\"noopener noreferrer\">waiting on CI<span class=\"visually-hidden\"> (opens in a new tab)</span></a></span>"
+        ),
+        "{card}"
+    );
+    assert!(!card.contains("pull/7"), "{card}");
+}
+
+#[test]
+fn a_running_cards_ci_link_does_not_nest_in_the_card_link() {
+    let card = waiting_running_card(
+        "https://forge.test/pull/7",
+        Some("https://forge.test/runs/9"),
+    );
+    assert!(
+        card.contains("<div class=\"card\"><span class=\"run-line\">"),
+        "{card}"
+    );
+    assert!(
+        card.contains("<a class=\"card-open\" href=\"/?open="),
+        "{card}"
+    );
+    assert_eq!(card.matches("<a ").count(), 2, "{card}");
+}
+
+#[test]
+fn a_running_card_links_the_pr_while_no_run_is_known() {
+    let card = waiting_running_card("https://forge.test/pull/7", None);
+    assert!(
+        card.contains("<span class=\"ci\"><a href=\"https://forge.test/pull/7\""),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_running_cards_ci_link_escapes_its_url() {
+    let card = waiting_running_card("https://forge.test/pull/7", Some("https://x.test/\"><b>"));
+    assert!(
+        card.contains("<a href=\"https://x.test/&quot;&gt;&lt;b&gt;\""),
+        "{card}"
+    );
+    assert!(!card.contains("x.test/\""), "{card}");
+}
+
+#[test]
+fn a_running_card_links_no_url_that_is_not_http() {
+    let card = waiting_running_card("javascript:alert(1)", Some("ftp://x.test/run"));
+    assert!(
+        card.contains("<span class=\"ci\">waiting on CI</span>"),
+        "{card}"
+    );
+    assert!(!card.contains("javascript"), "{card}");
+    assert!(!card.contains("ftp:"), "{card}");
+    assert_eq!(card.matches("<a ").count(), 1, "{card}");
+    let run_only = waiting_running_card("javascript:alert(1)", Some("https://x.test/run"));
+    assert!(
+        run_only.contains("<a href=\"https://x.test/run\""),
+        "{run_only}"
+    );
+}
+
+#[test]
+fn neither_card_says_waiting_on_ci_once_the_next_box_starts() {
+    let page = seeded_root_page_of_status(
+        &demo_running_status(),
+        &[
+            (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+            (
+                &rfc3339_ago(500),
+                box_started_in("demo", 1, Some("initial")),
+            ),
+            (
+                &rfc3339_ago(400),
+                waiting_on_ci_in(1, "https://forge.test/pull/7", None),
+            ),
+            (
+                &rfc3339_ago(300),
+                box_started_in("demo", 1, Some("fix-pass-1")),
+            ),
+        ],
+    );
+    assert_eq!(pill_texts(&page, "Slots"), ["demo #10 · work · fix pass 1"]);
+    let card = section_html(&page, "Running");
+    assert!(!card.contains("waiting on CI"), "{card}");
+    assert!(!card.contains("forge.test"), "{card}");
+}
+
+#[test]
+fn a_slot_card_with_no_pass_still_says_waiting_on_ci() {
+    let texts = slot_texts_with_events(&[
+        (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+        (
+            &rfc3339_ago(400),
+            waiting_on_ci_in(1, "https://forge.test/pull/7", None),
+        ),
+    ]);
+    assert_eq!(texts, ["demo #10 · work · waiting on CI"]);
+}
+
+#[test]
+fn a_waiting_on_ci_written_while_the_ledger_is_open_shows_on_both_cards_until_the_next_box() {
+    let root = scratch("ledger-live-ci");
+    status::write(&root, fixed_status_time(), &demo_running_status()).unwrap();
+    let mut writer = Writer::new(&root, Vec::new()).unwrap();
+    let write = |writer: &mut Writer<Vec<u8>>, ago, event: &Event| {
+        writer
+            .write(parse_rfc3339(&rfc3339_ago(ago)).unwrap(), event)
+            .unwrap();
+    };
+    write(&mut writer, 600, &child_started("demo", 0, 1, "work"));
+    write(
+        &mut writer,
+        500,
+        &box_started_in("demo", 1, Some("initial")),
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let before = page_of(&dashboard, "/");
+    assert!(!before.contains("waiting on CI"), "{before}");
+    let ci = waiting_on_ci_in(
+        1,
+        "https://forge.test/pull/7",
+        Some("https://forge.test/runs/9"),
+    );
+    write(&mut writer, 400, &ci);
+    let waiting = page_of(&dashboard, "/");
+    assert_eq!(
+        pill_texts(&waiting, "Slots"),
+        ["demo #10 · work · initial pass · waiting on CI"]
+    );
+    assert!(
+        section_html(&waiting, "Running").contains("<a href=\"https://forge.test/runs/9\""),
+        "{waiting}"
+    );
+    write(
+        &mut writer,
+        300,
+        &box_started_in("demo", 1, Some("fix-pass-1")),
+    );
+    let after = page_of(&dashboard, "/");
+    assert!(!after.contains("waiting on CI"), "{after}");
+}
+
 #[test]
 fn the_slot_width_counts_the_building_text() {
     let page = seeded_root_page_of_status(

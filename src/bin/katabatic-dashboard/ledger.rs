@@ -6,12 +6,15 @@ use crate::events;
 use crate::logs;
 // Re-exported only so the untouched `crate::ledger::palette_slot` in History's test still resolves.
 pub(crate) use crate::markup::palette_slot;
-use crate::markup::{escape, is_plain, issue_href, issue_html, key_attr, tracker_of};
+use crate::markup::{
+    escape, external_link, is_plain, is_web_url, issue_href, issue_html, key_attr, tracker_of,
+};
 use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, Holder, Outcome, ReadModel, RequestAnswer, Unavailable};
 use crate::wording::{compact_duration, hour_minute, time_text};
 use katabatic::events::{Open, parse_rfc3339};
+use katabatic::read_model::CiWait;
 use katabatic::requests::Kind;
 use katabatic::schedule;
 // Only for the untouched `use super::…` imports in `tests`, so they still resolve.
@@ -362,6 +365,9 @@ fn card(
     let chip = progress(status, slot, matched).map_or_else(String::new, |progress| {
         format!(" <span class=\"chip\">{}</span>", escape(&progress))
     });
+    let ci_wait = matched.and_then(|matched| matched.ci_wait.as_ref());
+    let ci_href = ci_wait.and_then(ci_href);
+    let ci = ci_wait.map_or_else(String::new, |_| ci_html(ci_href));
     // Only the read model knows a Child's durable id, so a Child it lacks cannot be named and
     // gets no button.
     let abort = offered.zip(matched.and_then(|child| child.id.as_deref()));
@@ -377,7 +383,7 @@ fn card(
     };
     let run_line = format!(
         "<span class=\"run-line\"><i class=\"dot\"></i><b>{}</b> <span class=\"issue\">{issue}</span>{kind}\
-         {chip}{waiting}{run_end}</span>",
+         {chip}{ci}{waiting}{run_end}</span>",
         escape(project),
     );
     // The tabs are links, so the logs sit after the card's link rather than inside it.
@@ -396,7 +402,7 @@ fn card(
     let card = match card_link {
         // An anchor cannot nest in the card's own link, so that link is stretched over the card
         // from beside the line, leaving the issue link and the Abort button above it.
-        Some(href) if linked_issue || abort.is_some() => format!(
+        Some(href) if linked_issue || abort.is_some() || ci_href.is_some() => format!(
             "<div class=\"card\">{run_line}<a class=\"card-open\" href=\"{href}\" aria-label=\"{verb} Child log\"></a></div>{peek}",
         ),
         Some(href) => {
@@ -776,14 +782,40 @@ fn glyph_width(c: char) -> usize {
     }
 }
 
-/// The second line of `slot`'s card as unescaped text: its work, then its pass when it has one.
-/// The width estimate counts this same text, so the two cannot disagree.
-fn slot_line(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> String {
-    let work = work(status, slot, " · ");
-    match progress(status, slot, matched) {
-        Some(progress) => format!("{work} · {progress}"),
-        None => work,
+const WAITING_ON_CI: &str = "waiting on CI";
+
+/// Where "waiting on CI" links: the CI run when known, else the PR. Only an http or https URL is
+/// linked, as the URLs come from an Events file.
+fn ci_href(wait: &CiWait) -> Option<&str> {
+    wait.run_url
+        .iter()
+        .chain([&wait.pr_url])
+        .map(String::as_str)
+        .find(|url| is_web_url(url))
+}
+
+fn ci_html(href: Option<&str>) -> String {
+    match href {
+        Some(href) => format!(
+            " <span class=\"ci\">{}</span>",
+            external_link("", href, WAITING_ON_CI)
+        ),
+        None => format!(" <span class=\"ci\">{WAITING_ON_CI}</span>"),
     }
+}
+
+/// The second line of `slot`'s card as unescaped text: its work, then its build or pass when it has
+/// one, then "waiting on CI" while its Child waits. The width estimate counts this same text, so the
+/// two cannot disagree.
+fn slot_line(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> String {
+    let mut line = work(status, slot, " · ");
+    if let Some(progress) = progress(status, slot, matched) {
+        line = format!("{line} · {progress}");
+    }
+    if matched.is_some_and(|matched| matched.ci_wait.is_some()) {
+        line = format!("{line} · {WAITING_ON_CI}");
+    }
+    line
 }
 
 /// The work in `slot` as unescaped text, `sep` between issue and kind. A Child with no issue has
