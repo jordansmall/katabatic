@@ -919,10 +919,10 @@ fn a_refused_post_on_a_kept_connection_is_answered_before_the_close() {
         .unwrap();
     let first = read_response(&mut stream, false);
     assert!(first.starts_with("HTTP/1.1 200"), "{first}");
-    // The body never comes.
-    stream
-        .write_all(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n")
-        .unwrap();
+    // The partial body exceeds one 1024-byte read, so some is still unread when the answer closes.
+    let mut post = b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4000\r\n\r\n".to_vec();
+    post.extend_from_slice(&[b'x'; 2000]);
+    stream.write_all(&post).unwrap();
     let mut answer = String::new();
     stream
         .read_to_string(&mut answer)
