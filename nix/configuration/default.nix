@@ -657,12 +657,10 @@ let
           }) (lib.subtractLists (map (e: e.setting) hostOwned) unhonouredSet)
         );
       # One rule per Driver credential (`modelPrefix` dropped: the reader has
-      # no field for it), then each of the Driver's env files and merges as a
-      # one-name rule. Only a backend the harness uses as its Issue Tracker or
-      # Code Forge needs its credential.
+      # no field for it). Only a backend the harness uses as its Issue Tracker
+      # or Code Forge needs its credential.
       credentials = lib.unique (
         map (rule: { inherit (rule) anyOf; }) resolved.rows.driver.credentials
-        ++ map (n: { anyOf = [ n ]; }) (resolved.rows.driver.envFiles ++ resolved.rows.driver.envMerges)
         ++
           lib.concatMap
             (
@@ -679,6 +677,9 @@ let
               "CODE_FORGE"
             ]
       );
+      # A Driver's env files and merges: spindrift passes each when a Secrets
+      # file supplies it and never requires one, so none may Hold the Project.
+      optionalCredentials = lib.unique (resolved.rows.driver.envFiles ++ resolved.rows.driver.envMerges);
     in
     {
       inherit
@@ -688,6 +689,7 @@ let
         settings
         ignoredSettings
         credentials
+        optionalCredentials
         ;
       pin = resolved.commit;
       consumerSpindriftVersion = resolved.consumerVersion;
@@ -850,6 +852,7 @@ let
             settings
             ignoredSettings
             credentials
+            optionalCredentials
             ;
           issueTracker = issueTrackerOf p.settings;
           hasPullRequests = hasPullRequestsOf p.settings;

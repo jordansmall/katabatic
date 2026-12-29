@@ -4491,6 +4491,26 @@ in
     ''.projects.demo.credentials | any(. == {anyOf: ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]})''
   ];
 
+  # A Driver's env files and merges are offered to the launcher when a Secrets
+  # file supplies them; none of them may Hold the Project.
+  driver-env-files-optional =
+    descriptionHolds "driver-env-files-optional"
+      (configurationOf (mkDemo {
+        agents.driver = "pi";
+        # pi takes `<provider>/<model>` ids.
+        agents.models = {
+          default = "anthropic/claude-sonnet-5-5";
+          scout = "anthropic/claude-haiku-5-5";
+          review = "anthropic/claude-opus-5-5";
+        };
+      }))
+      [
+        ''.projects.demo.driver == "pi"''
+        ''.projects.demo.optionalCredentials | index("PI_SETTINGS_CONTENT") != null''
+        ''[.projects.demo.credentials[].anyOf[]] | index("PI_SETTINGS_CONTENT") == null''
+        ".projects.demo.optionalCredentials | length == (unique | length)"
+      ];
+
   # An entry names which of the Consumer flake's Drivers its Project runs.
   driver-named =
     descriptionHolds "driver-named"
