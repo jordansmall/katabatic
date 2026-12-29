@@ -672,6 +672,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
         // Kinds that never change a Child's row. Listed, not wildcarded, so a new kind has to
         // be placed on one side or the other.
         Event::WaitingOutALimitEnded { .. }
+        | Event::WaitingOnCi { .. }
         | Event::ReportLineUndecodable { .. }
         | Event::ImageBuildStarted { .. }
         | Event::ImageBuildFinished { .. }

@@ -377,6 +377,19 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         reset: Option<String>,
     },
+    /// A Child reported waiting on CI for its PR; every report is its own event, so one is
+    /// written when the wait begins and another each time its run first appears or changes.
+    WaitingOnCi {
+        project: String,
+        slot: u32,
+        child: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<String>,
+        issue: String,
+        pr_url: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run_url: Option<String>,
+    },
     /// A recover Child settled `issue`; written right after that Child's `child-ended`.
     RecoverOutcome {
         project: String,
