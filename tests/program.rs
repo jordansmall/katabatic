@@ -10452,19 +10452,31 @@ fn the_events_database_is_not_open_in_the_program_that_replaces_katabatic() {
     .start("replace-database-fds");
     run.wait_for("a first probe", |log| count(log, "start demand") >= 1);
     let next = Build::default().lay_down("replace-database-fds-next");
-    // The program runs the wrapper with an empty environment, so `readlink` is named by its path.
-    let readlink = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|dir| dir.join("readlink"))
-        .find(|readlink| readlink.is_file())
-        .unwrap();
+    // The program runs the wrapper with an empty environment, so the tool is named by its path.
+    // macOS has no /proc and its /dev/fd entries are not links, so lsof names the open files there.
+    let on_path = |name: &str| {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(name))
+            .find(|tool| tool.is_file())
+    };
+    let list = if cfg!(target_os = "macos") {
+        // macOS ships lsof in /usr/sbin, which a test's own PATH may leave out.
+        let lsof = on_path("lsof").unwrap_or_else(|| PathBuf::from("/usr/sbin/lsof"));
+        format!("'{}' -a -p $$ -Fn", lsof.display())
+    } else {
+        let readlink = on_path("readlink").unwrap();
+        format!(
+            "for fd in /proc/$$/fd/*; do '{}' \"$fd\"; done",
+            readlink.display()
+        )
+    };
     let open = next.join("open-descriptors");
     let wrapper = next.join("bin").join("katabatic");
     // The marker comes after the list, so the test never reads half of it.
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\ncase \"$*\" in *--handoff*) ;; *) exit 0;; esac\nfor fd in /proc/$$/fd/*; do '{readlink}' \"$fd\"; done > '{open}'\n: > '{open}.done'\n",
-            readlink = readlink.display(),
+            "#!/bin/sh\ncase \"$*\" in *--handoff*) ;; *) exit 0;; esac\n{list} > '{open}'\n: > '{open}.done'\n",
             open = open.display()
         ),
     )
@@ -10485,7 +10497,11 @@ fn the_events_database_is_not_open_in_the_program_that_replaces_katabatic() {
     // The database was in use, so its descriptors were the program's to leak.
     assert!(!run.event_column().is_empty());
     let listed = fs::read_to_string(&open).unwrap();
-    assert!(!listed.is_empty(), "no descriptors listed");
+    // lsof prints its `p<pid>` line even when it lists nothing, so only its name lines count.
+    let names = listed
+        .lines()
+        .filter(|line| !cfg!(target_os = "macos") || line.starts_with('n'));
+    assert!(names.count() > 0, "no descriptors listed: {listed}");
     assert!(!listed.contains("katabatic.db"), "{listed}");
     drop(run);
     remove_build(&next);

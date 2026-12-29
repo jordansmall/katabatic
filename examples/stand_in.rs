@@ -363,21 +363,14 @@ fn watch_signals(set: libc::sigset_t, mut file: fs::File) {
     }
 }
 
-/// Descriptors open in this process, excluding the one `read_dir` itself holds
-/// (the only one whose link target is /proc/self/fd's own directory).
+/// Descriptors open in this process, found by probing rather than listing /proc/self/fd, which
+/// macOS lacks. The cap keeps a huge descriptor limit from making every record slow, so a
+/// descriptor at 1024 or above is never recorded.
 fn open_fds() -> Vec<i64> {
-    let own_dir = fs::canonicalize("/proc/self/fd").unwrap();
-    let mut fds: Vec<i64> = fs::read_dir("/proc/self/fd")
-        .unwrap()
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let fd: i64 = e.file_name().to_str()?.parse().ok()?;
-            let target = fs::read_link(e.path()).ok()?;
-            (target != own_dir).then_some(fd)
-        })
-        .collect();
-    fds.sort();
-    fds
+    let limit = i64::from(unsafe { libc::getdtablesize() }).min(1024);
+    (0..limit)
+        .filter(|&fd| unsafe { libc::fcntl(fd as libc::c_int, libc::F_GETFD) } != -1)
+        .collect()
 }
 
 fn record_tree(root: &Path) -> serde_json::Map<String, Value> {
