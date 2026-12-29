@@ -101,8 +101,10 @@ fn main() {
         "report_fd_is_pipe": report_fd_is_pipe(),
     });
 
-    // Atomic so a test never reads a half-written record.
-    let tmp = format!("{record_path}.tmp");
+    // Atomic so a test never reads a half-written record. The tmp name is per process because
+    // stand-ins started together share one record path, and a shared tmp can be renamed away
+    // under another stand-in's rename.
+    let tmp = format!("{record_path}.{}.tmp", process::id());
     fs::write(&tmp, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
     fs::rename(&tmp, &record_path).unwrap();
 
@@ -127,7 +129,7 @@ fn main() {
             .env("STAND_IN_LINGER_ONLY", "60")
             .spawn()
             .unwrap();
-        let tmp = format!("{path}.tmp");
+        let tmp = format!("{path}.{}.tmp", process::id());
         fs::write(&tmp, descendant.id().to_string()).unwrap();
         fs::rename(&tmp, &path).unwrap();
     }
@@ -172,7 +174,7 @@ fn main() {
 
     if let Ok(path) = env::var("STAND_IN_AT_GATE") {
         // Atomic like the record, so a test that sees the file knows the report above is written.
-        let tmp = format!("{path}.tmp");
+        let tmp = format!("{path}.{}.tmp", process::id());
         fs::write(&tmp, "").unwrap();
         fs::rename(&tmp, &path).unwrap();
     }
