@@ -6391,6 +6391,136 @@ fn a_running_card_chip_escapes_the_phase() {
     assert!(!card.contains("<b>x"), "{card}");
 }
 
+/// The Slots section's card texts for one busy Child whose Events are `events`.
+fn slot_texts_with_events(events: &[(&str, Event)]) -> Vec<String> {
+    let page = seeded_root_page_of_status(&demo_running_status(), events);
+    pill_texts(&page, "Slots")
+}
+
+#[test]
+fn a_slot_card_names_the_pass_after_the_issue_and_kind() {
+    let texts = slot_texts_with_events(&[
+        (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+        (
+            &rfc3339_ago(500),
+            box_started_in("demo", 1, Some("initial")),
+        ),
+    ]);
+    assert_eq!(texts, ["demo #10 · work · initial pass"]);
+}
+
+#[test]
+fn a_slot_card_numbers_a_fix_pass_and_words_a_conflict_resolve() {
+    for (phase, words) in [
+        ("fix-pass-2", "fix pass 2"),
+        ("conflict-resolve", "resolving conflicts"),
+    ] {
+        let texts = slot_texts_with_events(&[
+            (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+            (&rfc3339_ago(500), box_started_in("demo", 1, Some(phase))),
+        ]);
+        assert_eq!(texts, [format!("demo #10 · work · {words}")]);
+    }
+}
+
+#[test]
+fn a_slot_card_escapes_an_unknown_phase() {
+    let page = seeded_root_page_of_status(
+        &demo_running_status(),
+        &[
+            (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+            (
+                &rfc3339_ago(500),
+                box_started_in("demo", 1, Some("<b>x</b>")),
+            ),
+        ],
+    );
+    let slots = section_html(&page, "Slots");
+    assert!(
+        slots.contains("work · &lt;b&gt;x&lt;/b&gt;</span>"),
+        "{slots}"
+    );
+    assert!(!slots.contains("<b>x"), "{slots}");
+}
+
+#[test]
+fn a_slot_card_of_a_recover_child_or_one_with_no_box_names_no_pass() {
+    let recover_status = Status {
+        children: vec![child_status(1, "demo", 0, "recover", Some("10"))],
+        ..status_with(1, vec![busy_slot(0, "demo", 1)])
+    };
+    let recover = seeded_root_page_of_status(
+        &recover_status,
+        &[
+            (&rfc3339_ago(600), child_started("demo", 0, 1, "recover")),
+            (
+                &rfc3339_ago(500),
+                box_started_in("demo", 1, Some("initial")),
+            ),
+        ],
+    );
+    assert_eq!(pill_texts(&recover, "Slots"), ["demo #10 · recover"]);
+    let no_box =
+        slot_texts_with_events(&[(&rfc3339_ago(600), child_started("demo", 0, 1, "work"))]);
+    assert_eq!(no_box, ["demo #10 · work"]);
+}
+
+fn slot_width_of(page: &str) -> usize {
+    let (_, rest) = page.split_once("--slot-width: ").unwrap();
+    rest.split_once("ch").unwrap().0.parse().unwrap()
+}
+
+#[test]
+fn the_slot_width_counts_the_pass_text() {
+    let page = seeded_root_page_of_status(
+        &demo_running_status(),
+        &[
+            (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+            (
+                &rfc3339_ago(500),
+                box_started_in("demo", 1, Some("fix-pass-2")),
+            ),
+        ],
+    );
+    // "#10 · work · fix pass 2" is 25.4ch at the glyph bounds, so 26ch; without the pass the
+    // line is 12ch, and the bold name 5.9ch.
+    assert_eq!(slot_width_of(&page), 26, "{page}");
+    assert!(
+        slot_width_of(&page) >= "#10 · work · fix pass 2".chars().count(),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_box_started_while_the_ledger_is_open_shows_on_both_cards_on_the_next_fetch() {
+    let root = scratch("ledger-live-box");
+    status::write(&root, fixed_status_time(), &demo_running_status()).unwrap();
+    let mut writer = Writer::new(&root, Vec::new()).unwrap();
+    let started = parse_rfc3339(&rfc3339_ago(600)).unwrap();
+    writer
+        .write(started, &child_started("demo", 0, 1, "work"))
+        .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let before = page_of(&dashboard, "/");
+    assert_eq!(pill_texts(&before, "Slots"), ["demo #10 · work"]);
+    assert!(!section_html(&before, "Running").contains("chip"));
+    writer
+        .write(
+            parse_rfc3339(&rfc3339_ago(500)).unwrap(),
+            &box_started_in("demo", 1, Some("fix-pass-2")),
+        )
+        .unwrap();
+    let after = page_of(&dashboard, "/");
+    assert_eq!(
+        pill_texts(&after, "Slots"),
+        ["demo #10 · work · fix pass 2"]
+    );
+    assert!(
+        section_html(&after, "Running").contains("<span class=\"chip\">fix pass 2</span>"),
+        "{after}"
+    );
+}
+
 #[test]
 fn a_leftover_card_chip_shows_the_phase_of_its_matched_events_child() {
     let page = seeded_root_page_of_status(
@@ -6408,6 +6538,7 @@ fn a_leftover_card_chip_shows_the_phase_of_its_matched_events_child() {
         card.contains("<span class=\"chip\">fix pass 1</span>"),
         "{card}"
     );
+    assert_eq!(pill_texts(&page, "Slots"), ["demo #17 · fix pass 1"]);
 }
 
 #[test]
@@ -6442,6 +6573,7 @@ fn a_leftover_card_of_a_recover_child_has_no_chip() {
     let card = section_html(&page, "Running");
     assert!(card.contains("#17"), "{card}");
     assert!(!card.contains("chip"), "{card}");
+    assert_eq!(pill_texts(&page, "Slots"), ["demo #17"]);
 }
 
 /// The page for one busy Child whose started event names the Child log at `path`.
