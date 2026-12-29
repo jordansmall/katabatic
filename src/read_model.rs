@@ -316,7 +316,8 @@ impl Reading {
     }
 }
 
-/// An event of a Project's own, as the read model reads it: its time and its reading.
+/// A Project's own event for its History, or a Child's own for its page, as the read model reads
+/// it: its time and its reading.
 pub struct ProjectEvent {
     pub at: String,
     pub reading: Reading,
@@ -765,6 +766,21 @@ static BUILDING_SQL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// How many image build events a Child's page lists: more would only crowd the page.
+const IMAGE_BUILDS_SHOWN: usize = 50;
+
+/// A Child's own image build events, newest first and capped at `IMAGE_BUILDS_SHOWN`, so the cap
+/// drops the oldest; `ReadModel::image_builds` turns them oldest first.
+static IMAGE_BUILDS_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT at, event FROM events_v1
+         WHERE child_id = ?1 AND kind IN ('{}', '{}')
+         ORDER BY at DESC, id DESC LIMIT {IMAGE_BUILDS_SHOWN}",
+        kind!(ImageBuildStarted),
+        kind!(ImageBuildFinished)
+    )
+});
+
 const CHILD_LOG_SQL: &str = "SELECT max(at) FROM events_v1
                              WHERE child_id = ?1 AND json_extract(event, '$.childLog') = ?2";
 
@@ -1082,6 +1098,24 @@ impl ReadModel {
         };
         child.child_log_at = self.child_log_at(&child)?;
         Ok(Some(child))
+    }
+
+    /// The image build events of the Child `id`, oldest first: the Child's own, not a Box build
+    /// Errand's.
+    pub fn image_builds(&self, id: &str) -> Result<Vec<ProjectEvent>, Unavailable> {
+        let mut statement = self.db.prepare(&IMAGE_BUILDS_SQL).map_err(unreadable)?;
+        let mut builds: Vec<ProjectEvent> = statement
+            .query_map([id], |row| {
+                Ok(ProjectEvent {
+                    at: row.get(0)?,
+                    reading: Reading::of(row.get(1)?),
+                })
+            })
+            .map_err(unreadable)?
+            .collect::<Result<_, _>>()
+            .map_err(unreadable)?;
+        builds.reverse();
+        Ok(builds)
     }
 
     /// The newest event naming the Child log; the row's own times stand in when the events are
@@ -1753,6 +1787,7 @@ mod tests {
             (leftovers_sql(), 2),
             (PHASE_SQL.to_string(), 1),
             (BUILDING_SQL.to_string(), 1),
+            (IMAGE_BUILDS_SQL.to_string(), 1),
         ] {
             let lines = plan(&model, &sql, parameters);
             // The one scan is the walk of the few rows a leftover event closed, by
@@ -2373,6 +2408,30 @@ mod tests {
         let building = |project| model.running(project, 1, 1).ok().unwrap().unwrap().building;
         assert!(building("a"));
         assert!(!building("b"));
+    }
+
+    #[test]
+    fn a_childs_image_builds_keep_the_newest_when_there_are_too_many_and_list_oldest_first() {
+        let mut lines = vec![started("2026-06-01T10:00:00Z", "a", 1)];
+        for minute in 0..60 {
+            let event = if minute % 2 == 0 {
+                "image-build-started"
+            } else {
+                "image-build-finished"
+            };
+            lines.push(image_build(
+                &format!("2026-06-01T11:{minute:02}:00Z"),
+                "a",
+                1,
+                event,
+            ));
+        }
+        let model = model_of("build-cap", &lines);
+        let builds = model.image_builds("id-a-1").ok().unwrap();
+        let times: Vec<_> = builds.iter().map(|build| build.at.as_str()).collect();
+        assert_eq!(times.len(), 50);
+        assert_eq!(times[0], "2026-06-01T11:10:00Z");
+        assert_eq!(times[49], "2026-06-01T11:59:00Z");
     }
 
     #[test]

@@ -146,7 +146,12 @@ fn child_page(state_root: &Path, query: &Query, path: &str, now: SystemTime) -> 
         Ok(model) => match model.child(id) {
             Ok(Some(facts)) => {
                 title = format!("Child {} of {}", facts.number, facts.project);
-                child::render(&facts, removal_days, query, now)
+                match model.image_builds(id) {
+                    Ok(image_builds) => {
+                        child::render(&facts, &image_builds, removal_days, query, now)
+                    }
+                    Err(unavailable) => unavailable.explanation(),
+                }
             }
             Ok(None) => return None,
             Err(unavailable) => unavailable.explanation(),

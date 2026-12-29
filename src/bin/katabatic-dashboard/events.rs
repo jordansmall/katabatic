@@ -17,7 +17,7 @@ use crate::markup::{escape, external_link, is_plain, is_web_url, palette_slot};
 use crate::parts;
 use crate::query::{Offset, Query, local};
 use crate::read_model::{Explanation, ReadModel, Reason};
-use crate::wording::{clock_time_text, day_number, heading};
+use crate::wording::{clock_time_text, date_time_text, day_number, heading};
 pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, Reading};
 
 /// What the query narrows the feed to. Values are compared as received.
@@ -647,6 +647,18 @@ pub(crate) fn project_event_row(event: &ProjectEvent, offset: Option<Offset>) ->
         "<li data-event data-colour=\"{slot}\"><div>{time} \
          <span><span data-colour=\"{slot}\"></span>{}</span> <span data-sentence>{}</span></div></li>\n",
         escape(&name),
+        sentence(&event.reading, fields, false)
+    ))
+}
+
+/// One of a Child's own events as a line of its page: the time and the sentence the Events page
+/// gives it, with the Child not linked, since the page is that Child's. `None` for a line that is
+/// not an interpreted event.
+pub(crate) fn child_event_row(event: &ProjectEvent, offset: Option<Offset>) -> Option<String> {
+    let fields = shown_fields(&event.reading)?;
+    Some(format!(
+        "<li data-event>{} <span data-sentence>{}</span></li>\n",
+        date_time_text(&event.at, offset),
         sentence(&event.reading, fields, false)
     ))
 }
