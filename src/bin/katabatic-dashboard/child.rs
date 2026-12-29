@@ -8,7 +8,7 @@ use katabatic::events::parse_rfc3339;
 use crate::events::{Child, ProjectEvent, child_event_row, pull_request_link};
 use crate::history;
 use crate::logs;
-use crate::markup::{escape, palette_slot};
+use crate::markup::{escape, external_link, is_web_url, palette_slot};
 use crate::parts;
 use crate::query::{Offset, Query};
 use crate::wording::{compact_duration, date_time_text};
@@ -71,6 +71,20 @@ pub(crate) fn render(
     } else {
         format!("<h2>Box image</h2>\n<ul data-image-build>\n{lines}</ul>\n")
     };
+    // A line only while the Child waits; the read model sets `ci_wait` for no ended Child. The
+    // URLs come from an Events file, so only http and https ones are linked.
+    let ci = facts.ci_wait.as_ref().map_or_else(String::new, |wait| {
+        let run = wait.run_url.as_deref().filter(|url| is_web_url(url));
+        let line = match (run, is_web_url(&wait.pr_url)) {
+            (Some(run), _) => format!("waiting on CI run {}", pull_request_link(run)),
+            (None, true) => format!(
+                "waiting on CI for {}",
+                external_link("", &wait.pr_url, "its PR")
+            ),
+            (None, false) => "waiting on CI".to_string(),
+        };
+        format!("<dt>CI</dt><dd>{line}</dd>\n")
+    });
     let shown = |value: &Option<String>| value.as_deref().map_or("none".into(), escape);
     let logs = logs::open_logs(
         facts,
@@ -86,7 +100,7 @@ pub(crate) fn render(
          <dt>Kind</dt><dd>{}</dd>\n<dt>Issue</dt><dd>{}</dd>\n<dt>Slot</dt><dd>{}</dd>\n\
          <dt>Outcome</dt>{outcome}\n<dt>Note</dt><dd>{}</dd>\n<dt>Why</dt><dd>{}</dd>\n\
          <dt>Started</dt><dd>{}</dd>\n<dt>Ended</dt><dd>{}</dd>\n\
-         <dt>Duration</dt><dd>{duration}</dd>\n\
+         <dt>Duration</dt><dd>{duration}</dd>\n{ci}\
          <dt>Pull request</dt><dd>{pull_request}</dd>\n</dl>\n{image_builds}{logs}\n</section>",
         escape(&child),
         escape(project),
