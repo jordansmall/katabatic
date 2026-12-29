@@ -1058,12 +1058,39 @@ mod tests {
         assert!(!alive_as(pid, Token(token.0 + 1)));
     }
 
+    // Linux only: `parse_stat` reads `/proc/<pid>/stat`, which macOS lacks; macOS's
+    // `start_token` asks `proc_pidinfo`, which has no command name to trip over.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_command_name_with_parentheses_and_spaces_does_not_shift_the_fields() {
         let stat = "12 (a) b (c) S 1 12 12 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 777 1 2 3";
         assert_eq!(parse_stat(stat), Some(Token(777)));
         assert_eq!(parse_stat(&stat.replace(") S ", ") Z ")), None);
+    }
+
+    /// The token is the kernel's start time in microseconds since the Unix epoch, so a child
+    /// spawned now has one between the clock readings taken around the spawn.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_fresh_childs_token_is_its_start_time_in_microseconds_since_the_epoch() {
+        let micros = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_micros() as u64
+        };
+        // The kernel's clock and `SystemTime` are read at different moments, hence the slack.
+        let slack = 1_000_000;
+        let before = micros();
+        let mut child = sleeper();
+        let after = micros();
+        let token = start_token(child.id()).unwrap().0;
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            (before - slack..=after + slack).contains(&token),
+            "{token} outside {before}..{after}"
+        );
     }
 
     fn sleeper() -> std::process::Child {
@@ -1259,6 +1286,8 @@ mod tests {
     }
 
     /// A launcher that never takes the SIGTERM must not hold the SIGINT back past `TAKE_BOUND`.
+    // Linux only: on macOS `MACOS_DRAIN_PAUSE` always ends before `TAKE_BOUND`, so the bound can
+    // never be what sends the SIGINT; the macOS test below covers the pause instead.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_abort_is_sent_once_take_bound_passes_without_the_drain_being_taken() {
@@ -1267,6 +1296,21 @@ mod tests {
         // The launcher is still napping when settle returns, so only the bound can have sent it.
         assert!(
             (TAKE_BOUND..Duration::from_millis(3500)).contains(&settled_in),
+            "{settled_in:?}"
+        );
+        // Both are pending once it wakes, and the lower-numbered SIGINT is handed back first.
+        assert_eq!(received, [libc::SIGINT as u8, libc::SIGTERM as u8]);
+    }
+
+    /// With no way to see the SIGTERM taken, macOS sends the SIGINT once `MACOS_DRAIN_PAUSE` has
+    /// passed, well before `TAKE_BOUND`, so settling ends in between.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_abort_is_sent_once_the_drain_pause_passes_without_the_drain_being_taken() {
+        let (received, settled_in) =
+            signals_a_slow_launcher_takes(Duration::ZERO, Duration::from_secs(4));
+        assert!(
+            (MACOS_DRAIN_PAUSE..TAKE_BOUND).contains(&settled_in),
             "{settled_in:?}"
         );
         // Both are pending once it wakes, and the lower-numbered SIGINT is handed back first.
