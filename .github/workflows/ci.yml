@@ -55,7 +55,7 @@ jobs:
         run: nix develop .#ci --command cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test
-        run: nix develop .#ci --command cargo test --locked
+        run: nix develop .#ci --command cargo test --locked --no-fail-fast
 
   # Builds spindrift's Go launcher and evaluates several harnesses, so it gets
   # its own timeout and runs beside `check` rather than lengthening it.
