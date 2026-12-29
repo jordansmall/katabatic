@@ -174,8 +174,9 @@ Project's own (`Project.secrets_file`). Both are optional. A Project declares
 two kinds of credential name. Its credential rules (`Project.credentials`) are
 required: a rule lists alternative names, and any one of them meets it. Its
 optional names (`Project.optional`) are never required: they are a Driver's
-env files and merges, which spindrift passes when it is given them and does
-without otherwise. Every alternative a file supplies is passed, not only the
+env files and merges, and the names of each Driver rule whose model prefix no
+tier uses, which spindrift passes when it is given them and does without
+otherwise. Every alternative a file supplies is passed, not only the
 first, so the launcher can use whichever it prefers. A name a file holds that
 the Project declares neither way is dropped without error. When both files
 hold a declared name, the Project's own value wins, required or optional. A
@@ -2458,18 +2459,30 @@ the rest of its arguments.
 | `projects.<name>.issueTracker`       | `name`, the tracker the harness uses; `scope`, its Tracker scope, derived with spindrift's own rule; `route`, the harness's Issue route |
 | `projects.<name>.hasPullRequests`    | whether the Project's Code Forge has pull requests: spindrift's `outboxRelayCapable` for the forge the harness uses (a Connector forge gets what spindrift gives it); a Project without them never has a recover Child started |
 | `projects.<name>.requiresCgroupDelegation` | on an enabled Project, whether its Runtime check requires cgroup v2 delegation: true when the Runtime is bwrap and the resolved `MEMORY_LIMIT` (`infra.limits.memory`) or `PIDS_LIMIT` (`infra.limits.pids`) is non-empty and differs from spindrift's default (`5g` and `2048` at the pin). spindrift always resolves both defaults into a Project's settings, so only a limit the operator set can require it, and `""` disables a limit rather than setting one; the comparison is on the value as written, so a value of the same size spelled differently (for example `5G` or `5120m`) counts as one the operator set |
-| `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per credential of the Driver the Project runs with its alternatives kept together, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
-| `projects.<name>.optionalCredentials` | the Project's optional credential names, unique: each of its Driver's env files and merges. A name here is passed when a Secrets file supplies it and never Holds the Project when none does; one also in a `credentials` rule stays required |
+| `projects.<name>.credentials`        | the Project's credential rules, each `{ "anyOf": [names] }`, unique: one rule per required credential of the Driver the Project runs (see below) with its alternatives kept together, and one one-name rule for the credential of the backend row (first-party or Connector) the harness uses as its Issue Tracker and for the one it uses as its Code Forge |
+| `projects.<name>.optionalCredentials` | the Project's optional credential names, unique: each of its Driver's env files and merges, and the names of each Driver rule no model tier uses. A name here is passed when a Secrets file supplies it and never Holds the Project when none does; one also in a `credentials` rule stays required |
 
 `credentials` come from spindrift's `lib.credentialNames` over the exported
 harness arguments, so a Driver or tracker the Consumer's own Connector
-declares is included. Any one alternative meets a rule. A backend the harness
-knows but uses as neither its Issue Tracker nor its Code Forge
+declares is included. If that call throws, for example for an unknown Driver,
+the Project fails to build with the same context and ways through as any
+other Consumer failure. Any one alternative meets a rule. A backend the
+harness knows but uses as neither its Issue Tracker nor its Code Forge
 (`settings.ISSUE_TRACKER`, `settings.CODE_FORGE`) needs nothing, so a GitHub
-Project is not asked for a Forgejo credential. A Driver rule's `modelPrefix`
-is not carried, so such a rule is always needed. If that call throws, for
-example for an unknown Driver, the Project fails to build with the same
-context and ways through as any other Consumer failure.
+Project is not asked for a Forgejo credential.
+
+A Driver rule with a `modelPrefix` is required only when one of the Project's
+model tiers starts with that prefix. The tiers are `MODEL`, `REVIEW_MODEL`,
+`WORKER_MODEL`, `SCOUT_MODEL` and `FILER_MODEL`, read from the Project's
+resolved `settings`; spindrift exports no such list, so Katabatic keeps these
+five names itself, in `nix/configuration/model-tiers.nix`; the
+`model-tier-keys-match-spindrift` check fails the build when they differ from
+the pinned spindrift's driver-valued `MODEL` and `*_MODEL` settings. An unset
+tier (`""`) matches no prefix. A rule no tier uses contributes its names to
+`optionalCredentials` instead, since a tier baked into the image may still
+select that Provider. A rule with no prefix is always required, and changing
+a tier changes the required rules at the next Apply. A pi Project whose tiers
+all use `anthropic/` needs only `ANTHROPIC_API_KEY` of its Driver's keys.
 
 The description is internal to Katabatic. It carries no version marker,
 because the program that reads it is built in the same result, and it is not a
