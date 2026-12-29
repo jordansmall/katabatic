@@ -4384,6 +4384,9 @@ instance to read what happened after a crash.
   Started and Ended (the date and `HH:MM` at the request's `tz`), Duration
   (in the compact form; `still running` and for how long, while it has no
   end) and the pull request (a link only for an `http` or `https` URL).
+  Below them, a Child that built its own Box image lists its `image-build-started`
+  and `image-build-finished` events, oldest first, as lines of the same wording
+  as `/events` with the Child not linked; a Child with none has no such list.
   Absent facts read `none` or `unknown`. The Child log and the Pass logs
   are in the same section, as on the Ledger: a tab for each, linking to the
   drill-in itself with `tab=<n>` and the query kept, the log of the selected

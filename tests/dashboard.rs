@@ -10247,6 +10247,67 @@ fn a_childs_own_image_build_reads_apart_from_the_box_build_and_links_the_child()
 }
 
 #[test]
+fn a_childs_page_lists_its_own_image_build_events_apart_from_the_box_build() {
+    let events = [
+        ("2026-01-02T03:00:00Z", child_started("demo", 1, 1, "work")),
+        ("2026-01-02T03:00:10Z", image_build_event(true, "demo", 1)),
+        ("2026-01-02T03:00:20Z", image_build_event(false, "demo", 1)),
+        ("2026-01-02T03:00:30Z", image_build_event(true, "demo", 2)),
+    ];
+    let body = seeded_page(&events, &format!("/child/{}", child_id_of(1)));
+    let list = body
+        .split("<ul data-image-build>")
+        .nth(1)
+        .and_then(|rest| rest.split("</ul>").next())
+        .unwrap_or_else(|| panic!("no image build list: {body}"));
+    let rows: Vec<&str> = list.split("<li data-event").skip(1).collect();
+    assert_eq!(rows.len(), 2, "{list}");
+    assert!(
+        rows[0].contains("<span data-sentence>Child 1 began building its Box image</span>"),
+        "{list}"
+    );
+    assert!(
+        rows[1].contains("<span data-sentence>Child 1 finished building its Box image</span>"),
+        "{list}"
+    );
+    assert!(!list.contains("Box build"), "{list}");
+    assert!(!list.contains("<a "), "{list}");
+    // With its date, as the rest of the page shows times: a Child may run past midnight.
+    assert!(
+        rows[0].contains("<time datetime=\"2026-01-02T03:00:10Z\">2026-01-02 03:00</time>"),
+        "{list}"
+    );
+}
+
+#[test]
+fn a_childs_page_without_an_image_build_has_no_such_list() {
+    let events = [("2026-01-02T03:00:00Z", child_started("demo", 1, 1, "work"))];
+    let body = seeded_page(&events, &format!("/child/{}", child_id_of(1)));
+    assert!(!body.contains("data-image-build"), "{body}");
+}
+
+#[test]
+fn a_childs_page_whose_image_build_events_cannot_be_read_has_no_such_list() {
+    let root = scratch("image-build-unreadable");
+    seed_events(
+        &root,
+        &[("2026-01-02T03:00:00Z", child_started("demo", 1, 1, "work"))],
+    );
+    seed_event_lines(
+        &root,
+        &[(
+            "events".to_string(),
+            r#"{"schema":2,"at":"2026-01-02T03:00:10Z","event":"image-build-started","project":"demo","slot":1,"child":1,"childId":"01945f2c-0000-7000-8000-000000000001"}"#.to_string(),
+        )],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let body = dashboard.get(&format!("/child/{}", child_id_of(1)));
+    assert!(body.contains("<dt>Pull request</dt>"), "{body}");
+    assert!(!body.contains("Box image"), "{body}");
+    assert!(!body.contains("data-image-build"), "{body}");
+}
+
+#[test]
 fn the_disclosure_lists_the_kind_and_the_child_the_sentence_replaced() {
     let page = events_page_for(&unknown_field_events());
     let row = event_row_with(&page, "sleeping-on-it");

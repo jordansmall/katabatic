@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::parse_rfc3339;
 
-use crate::events::{Child, pull_request_link};
+use crate::events::{Child, ProjectEvent, child_event_row, pull_request_link};
 use crate::history;
 use crate::logs;
 use crate::markup::{escape, palette_slot};
@@ -16,6 +16,7 @@ use crate::wording::{compact_duration, date_time_text};
 /// The drill-in for one Child, from its row.
 pub(crate) fn render(
     facts: &Child,
+    image_builds: &[ProjectEvent],
     removal_days: Option<u64>,
     query: &Query,
     now: SystemTime,
@@ -60,6 +61,16 @@ pub(crate) fn render(
         .pr_url
         .as_deref()
         .map_or("none".into(), pull_request_link);
+    // A line this Dashboard cannot read draws no row, and an empty list under its heading is noise.
+    let lines: String = image_builds
+        .iter()
+        .filter_map(|event| child_event_row(event, offset))
+        .collect();
+    let image_builds = if lines.is_empty() {
+        String::new()
+    } else {
+        format!("<h2>Box image</h2>\n<ul data-image-build>\n{lines}</ul>\n")
+    };
     let shown = |value: &Option<String>| value.as_deref().map_or("none".into(), escape);
     let logs = logs::open_logs(
         facts,
@@ -76,7 +87,7 @@ pub(crate) fn render(
          <dt>Outcome</dt>{outcome}\n<dt>Note</dt><dd>{}</dd>\n<dt>Why</dt><dd>{}</dd>\n\
          <dt>Started</dt><dd>{}</dd>\n<dt>Ended</dt><dd>{}</dd>\n\
          <dt>Duration</dt><dd>{duration}</dd>\n\
-         <dt>Pull request</dt><dd>{pull_request}</dd>\n</dl>\n{logs}\n</section>",
+         <dt>Pull request</dt><dd>{pull_request}</dd>\n</dl>\n{image_builds}{logs}\n</section>",
         escape(&child),
         escape(project),
         escape(started),
