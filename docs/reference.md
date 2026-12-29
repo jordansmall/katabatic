@@ -3916,7 +3916,8 @@ instance to read what happened after a crash.
   `<busy> of <pool size> slots in use.` or `All <pool size> slots are free.`,
   with zero to twelve written as words and larger numbers as digits, and
   `slots` in lowercase as in any sentence. Below it is a strip of one card per
-  Slot, either `free` or naming its Project, then `#<issue> · <kind> · <pass>`
+  Slot, either `free` or naming its Project, then `#<issue> · <kind> · <pass> ·
+  waiting on CI`
   of the Child holding it (`claiming · <kind>` before the Child has claimed an
   issue, and no kind for a Child an earlier Katabatic left behind). `<pass>`
   names the Pass in words from the phase of the Child's newest `box-started`:
@@ -3926,7 +3927,9 @@ instance to read what happened after a crash.
   Events Child) and while the Child's events name no Box. In the same place
   a Child building its Box image reads `building its Box image`, from its
   `image-build-started` until its `image-build-finished` or a `box-started`
-  after it, whichever comes first, a recover Child included. Every card is
+  after it, whichever comes first, a recover Child included. `waiting on CI`
+  follows while the Child's newest `waiting-on-ci` event has no `box-started`
+  after it, and the card carries no link of its own for it. Every card is
   one size, wide enough for the widest card's text, and shows its whole
   text: the strip wraps onto more rows in Slot order, and on a page too
   narrow for a card the text wraps inside the cards, which grow taller
@@ -4013,7 +4016,10 @@ instance to read what happened after a crash.
   below). Its line names the Project by its coloured dot, the
   issue and kind (`claiming` and the kind before it has an issue), the Pass
   or the build in the same words as its Slot card (a chip, absent where the
-  Slot card names neither), `waiting out a limit, resets HH:MM` (without the time when none
+  Slot card names neither), `waiting on CI` while the Slot card says so,
+  linking the CI run the event names, else its PR, and no link for a URL that
+  is not http or https (the link sits above the card's own link, never inside
+  it), `waiting out a limit, resets HH:MM` (without the time when none
   was reported), and how long the Child has run, from its `child-started` event
   (else the status file's `started`), right-aligned in a compact form: `45s`,
   `20m`, `1h 52m`. Seconds also show under ten minutes (`5m 30s`), and days

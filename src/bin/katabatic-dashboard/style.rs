@@ -644,6 +644,8 @@ section[data-part=\"running\"] > ul > li > .card:last-child .card-open { border-
 section[data-part=\"running\"] .issue a { position: relative; z-index: 1; color: inherit;
   text-decoration: none; }
 section[data-part=\"running\"] .issue a:hover { text-decoration: underline; }
+section[data-part=\"running\"] .ci a { position: relative; z-index: 1; color: inherit; }
+section[data-part=\"running\"] .ci { color: var(--muted); font-size: 0.78rem; }
 section[data-part=\"running\"] .run-line { display: flex; gap: 0.6rem; align-items: baseline;
   flex-wrap: wrap; padding: 0.75rem 1rem 0.5rem; font-size: 0.9rem; }
 section[data-part=\"running\"] .dot { display: block; flex: none; width: 8px; height: 8px;
@@ -1032,6 +1034,13 @@ mod tests {
         assert!(rule.contains("display: flex"), "{rule}");
         assert!(rule.contains("flex-wrap: wrap"), "{rule}");
         assert!(px(rule, "gap") >= 4.0, "{rule}");
+    }
+
+    #[test]
+    fn the_running_cards_ci_link_is_raised_above_the_stretched_link() {
+        let rule = rule_at("section[data-part=\"running\"] .ci a {");
+        assert!(rule.contains("z-index: 1"), "{rule}");
+        assert!(rule.contains("position: relative"), "{rule}");
     }
 
     #[test]
