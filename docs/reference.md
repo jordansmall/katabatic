@@ -3887,9 +3887,14 @@ instance to read what happened after a crash.
   `<busy> of <pool size> slots in use.` or `All <pool size> slots are free.`,
   with zero to twelve written as words and larger numbers as digits, and
   `slots` in lowercase as in any sentence. Below it is a strip of one card per
-  Slot, either `free` or naming its Project, then `#<issue> · <kind>` of the
-  Child holding it (`claiming · <kind>` before the Child has claimed an issue,
-  and no kind for a Child an earlier Katabatic left behind). Every card is one
+  Slot, either `free` or naming its Project, then `#<issue> · <kind> · <pass>`
+  of the Child holding it (`claiming · <kind>` before the Child has claimed an
+  issue, and no kind for a Child an earlier Katabatic left behind). `<pass>`
+  names the Pass in words from the phase of the Child's newest `box-started`:
+  `initial pass` for `initial`, `fix pass N` for `fix-pass-N`, `resolving
+  conflicts` for `conflict-resolve`, any other phase as reported. It is left
+  out for a recover Child (a leftover's kind being that of its matching
+  Events Child) and while the Child's events name no Box. Every card is one
   size, wide enough for the widest card's text, and shows its whole text: the
   strip wraps onto more rows in Slot order, and on a page too narrow for a
   card the text wraps inside the cards, which grow taller together. Below
@@ -3974,9 +3979,9 @@ instance to read what happened after a crash.
   earlier Katabatic left behind included, oldest start first, and its run
   line is the card's link; with actions on, each also offers an abort (see
   below). Its line names the Project by its coloured dot, the
-  issue and kind (`claiming` and the kind before it has an issue), the phase
-  of the current Pass (that of the Child's newest `box-started`, no chip while
-  its events name no Box), `waiting out a limit, resets HH:MM` (without the time when none
+  issue and kind (`claiming` and the kind before it has an issue), the Pass
+  in the same words as its Slot card (a chip, absent where the Slot card names
+  no pass), `waiting out a limit, resets HH:MM` (without the time when none
   was reported), and how long the Child has run, from its `child-started` event
   (else the status file's `started`), right-aligned in a compact form: `45s`,
   `20m`, `1h 52m`. Seconds also show under ten minutes (`5m 30s`), and days

@@ -46,7 +46,7 @@ pub fn render(
          <section aria-labelledby=\"projects-heading\" data-part=\"{projects}\"><h2 id=\"projects-heading\" class=\"visually-hidden\">Projects</h2><ul>\n{}</ul></section>\n\
          {}\n{}",
         headline(status),
-        slot_width(status),
+        slot_width(status, &by_slot),
         status
             .pool
             .slots
@@ -700,7 +700,7 @@ fn slot_item(
         return format!("<li{key}>free</li>\n");
     }
     let project = slot.project.as_deref().unwrap_or("");
-    let second = escape(&work(status, slot, " · "));
+    let second = escape(&slot_line(status, slot, matched));
     format!(
         "<li data-colour=\"{}\"{key}>{}</li>\n",
         palette_slot(project),
@@ -733,7 +733,7 @@ fn link_to(text: String, href: Option<String>) -> String {
 /// `glyph_width`) and the estimate errs wide: too narrow would wrap the text. The bold name counts
 /// 1.15x: 1.04 for its 0.78rem against the 0.75rem work line, and about 1.1 for weight 600.
 /// At least the free card's "free".
-fn slot_width(status: &Status) -> usize {
+fn slot_width(status: &Status, by_slot: &[(u64, events::Child)]) -> usize {
     let widest = status
         .pool
         .slots
@@ -741,7 +741,7 @@ fn slot_width(status: &Status) -> usize {
         .filter(|slot| slot.state == "busy")
         .map(|slot| {
             let name = (line_width(slot.project.as_deref().unwrap_or("")) * 115).div_ceil(100);
-            name.max(line_width(&work(status, slot, " · ")))
+            name.max(line_width(&slot_line(status, slot, matched(by_slot, slot))))
         })
         .fold(line_width("free"), usize::max);
     widest.div_ceil(10)
@@ -763,6 +763,16 @@ fn glyph_width(c: char) -> usize {
         'A'..='Z' | '#' | '+' | '=' | '<' | '>' | '~' | '^' | '&' => 14,
         c if c.is_ascii() => 11,
         _ => 20,
+    }
+}
+
+/// The second line of `slot`'s card as unescaped text: its work, then its pass when it has one.
+/// The width estimate counts this same text, so the two cannot disagree.
+fn slot_line(status: &Status, slot: &Slot, matched: Option<&events::Child>) -> String {
+    let work = work(status, slot, " · ");
+    match pass(status, slot, matched) {
+        Some(pass) => format!("{work} · {pass}"),
+        None => work,
     }
 }
 
