@@ -364,6 +364,23 @@ fn a_credential_name_launch_would_refuse_is_refused_naming_it() {
 }
 
 #[test]
+fn an_optional_credential_name_launch_would_refuse_is_refused_naming_it() {
+    for bad in ["PATH", "has=equals", "", "1LEADING_DIGIT", "with space"] {
+        let text = fixture_with(|d| {
+            d["projects"]["demo"]["optionalCredentials"] = serde_json::json!([bad])
+        });
+        let (build, message) = refused("bad-optional-credential", &text);
+
+        assert!(message.contains(&build.display().to_string()), "{message}");
+        assert!(message.contains("demo"), "{message}");
+        assert!(
+            message.contains(&format!("credential name {bad:?}")),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn a_program_launch_could_not_put_on_the_path_is_refused_naming_it() {
     for (field, bad) in [
         ("runtimeProgram", serde_json::json!("bin/bwrap")),
@@ -545,6 +562,23 @@ fn the_launch_project_carries_the_secrets_file_the_description_names() {
             .secrets_file
             .as_deref(),
         Some(Path::new("/srv/secrets/demo.env"))
+    );
+}
+
+#[test]
+fn the_launch_project_carries_the_optional_credential_names() {
+    let text = fixture_with(|d| {
+        d["projects"]["demo"]["optionalCredentials"] =
+            serde_json::json!(["PI_SETTINGS_CONTENT", "PI_MODELS_CONTENT"])
+    });
+    let build = unique_dir("optional-credentials");
+    let path = build.join("description.json");
+    fs::write(&path, text).unwrap();
+    let description = description::read(&path).unwrap();
+
+    assert_eq!(
+        description.projects[0].launch_project().optional,
+        vec!["PI_SETTINGS_CONTENT", "PI_MODELS_CONTENT"]
     );
 }
 

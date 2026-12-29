@@ -987,6 +987,7 @@ impl Build {
                 "modelAccount": self.model_acct,
                 "issueTracker": { "name": "github", "route": "", "scope": "example/demo" },
                 "launcher": program,
+                "optionalCredentials": [],
                 "pin": "0123456789abcdef0123456789abcdef01234567",
                 "probeIdleCeiling": null,
                 "programLocations": {},

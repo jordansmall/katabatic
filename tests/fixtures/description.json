@@ -142,6 +142,7 @@
       },
       "launcher": "/nix/store/00000000000000000000000000000000-spindrift/bin/spindrift",
       "modelAccount": "team-b",
+      "optionalCredentials": [],
       "pin": "0123456789abcdef0123456789abcdef01234567",
       "probeIdleCeiling": 900,
       "programLocations": {},
