@@ -82,6 +82,7 @@ impl Fixture {
             runtime_bin: root.join("runtime-bin"),
             helper_bins: vec![],
             credentials: vec![],
+            optional: vec![],
             secrets_file: None,
         };
         Fixture {
@@ -407,6 +408,7 @@ fn unsafe_project_names_and_relative_launchers_are_rejected() {
             runtime_bin: fx.project.runtime_bin.clone(),
             helper_bins: vec![],
             credentials: vec![],
+            optional: vec![],
             secrets_file: None,
         };
         let (tx, _rx) = mpsc::channel();
@@ -419,6 +421,7 @@ fn unsafe_project_names_and_relative_launchers_are_rejected() {
         runtime_bin: fx.project.runtime_bin.clone(),
         helper_bins: vec![],
         credentials: vec![],
+        optional: vec![],
         secrets_file: None,
     };
     let (tx, _rx) = mpsc::channel();

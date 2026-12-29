@@ -66,6 +66,7 @@ impl Fixture {
             runtime_bin: root.join("runtime-bin"),
             helper_bins: vec![],
             credentials: vec![],
+            optional: vec![],
             secrets_file: None,
         };
         Fixture {
@@ -341,6 +342,7 @@ fn another_project(fx: &Fixture) -> Project {
         runtime_bin: fx.project.runtime_bin.clone(),
         helper_bins: vec![],
         credentials: vec![],
+        optional: vec![],
         secrets_file: None,
     }
 }
