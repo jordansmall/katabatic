@@ -218,6 +218,9 @@ pub(crate) fn clock_time_text(at: &str, offset: Option<Offset>) -> String {
     )
 }
 
+/// The words for a Child that is building its Box image, shown where the pass goes.
+pub(crate) const BUILDING_IMAGE: &str = "building its Box image";
+
 /// The words for a Box phase. `recover` is no pass: a recover Child's claim starts no Box of its
 /// own. A phase this build does not know is returned as reported, unescaped.
 pub(crate) fn pass(phase: &str) -> Option<String> {
