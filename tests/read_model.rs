@@ -493,7 +493,14 @@ fn a_state_root_whose_path_is_not_text_is_still_read() {
     use std::os::unix::ffi::OsStrExt;
 
     let root = scratch("answer-non-utf8").join(OsStr::from_bytes(b"state-\xff"));
-    fs::create_dir_all(&root).unwrap();
+    // Skipped where the file system refuses a name that is not UTF-8 (EILSEQ), as macOS's always
+    // do and ZFS does with utf8only: no state root there can have such a path.
+    if let Err(e) = fs::create_dir_all(&root) {
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+        assert_eq!(e.raw_os_error(), Some(libc::EILSEQ), "{e}");
+        eprintln!("skipped: the file system refuses a name that is not UTF-8");
+        return;
+    }
     let mut writer = Writer::new(&root, Vec::new()).unwrap();
     writer
         .write(SystemTime::now(), &accepted("r1", "demo"))
