@@ -503,7 +503,7 @@ fn with_actions_off_projects_answers_the_apps_page_with_the_projects_resource_in
 }
 
 #[test]
-fn with_actions_on_projects_still_answers_todays_page_with_its_forms() {
+fn with_actions_on_projects_answers_the_apps_page_with_the_token() {
     let root = scratch("app-projects-actions-on");
     let dashboard = dashboard_with_projects_at(
         &root,
@@ -513,10 +513,11 @@ fn with_actions_on_projects_still_answers_todays_page_with_its_forms() {
     );
     let response = dashboard.get("/projects");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(!response.contains("Content-Security-Policy"), "{response}");
-    assert!(!response.contains("id=\"live\""), "{response}");
-    assert!(!response.contains("id=\"projects\""), "{response}");
-    assert!(response.contains("<form method=\"post\""), "{response}");
+    assert!(response.contains("Content-Security-Policy"), "{response}");
+    assert!(response.contains("id=\"live\""), "{response}");
+    assert!(response.contains("id=\"projects\""), "{response}");
+    assert!(response.contains("name=\"katabatic-token\""), "{response}");
+    assert!(!response.contains("<form method=\"post\""), "{response}");
 }
 
 #[test]
@@ -601,36 +602,22 @@ fn the_apps_page_carries_only_the_configured_look_on_its_root_element_whatever_t
 }
 
 #[test]
-fn every_other_path_answers_todays_page_without_the_apps_policy() {
+fn the_ledger_answers_todays_page_without_the_apps_policy() {
     let root = scratch("app-only-events");
     let dashboard = dashboard_with_actions_at(&root);
-    for path in ["/", "/projects"] {
-        let response = dashboard.get(path);
-        assert!(!response.contains("Content-Security-Policy"), "{response}");
-        assert!(response.contains("<style>"), "{path}: {response}");
-        assert!(!response.contains("id=\"live\""), "{path}: {response}");
-    }
+    let response = dashboard.get("/");
+    assert!(!response.contains("Content-Security-Policy"), "{response}");
+    assert!(response.contains("<style>"), "{response}");
+    assert!(!response.contains("id=\"live\""), "{response}");
 }
 
 #[test]
-fn the_list_pages_carry_the_refresh_script_and_others_do_not() {
+fn the_ledger_carries_the_refresh_script_and_a_refused_post_does_not() {
     let root = scratch("ledger-script");
     let dashboard = dashboard_with_actions_at(&root);
-    for (path, status, scripted) in [
-        ("/", "HTTP/1.1 200", true),
-        ("/projects", "HTTP/1.1 200", true),
-    ] {
-        let response = dashboard.get(path);
-        assert!(response.starts_with(status), "{path}: {response}");
-        assert_eq!(
-            response.contains("<script type=\"module\">"),
-            scripted,
-            "{path}: {response}"
-        );
-        if !scripted {
-            assert!(!response.contains("<script"), "{path}: {response}");
-        }
-    }
+    let response = dashboard.get("/");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("<script type=\"module\">"), "{response}");
     let refused =
         dashboard.request("POST /projects HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n");
     assert!(refused.starts_with("HTTP/1.1 405"), "{refused}");
@@ -1337,7 +1324,6 @@ fn serving_writes_nothing_under_the_state_root() {
     );
     for path in [
         "/",
-        "/projects",
         "/events",
         "/nowhere",
         "/child/01945f2c-0000-7000-8000-000000000007",
@@ -2625,7 +2611,7 @@ fn a_stale_api_fixture_fails_in_both_directions() {
 fn page_for(status: &std::path::Path, path: &str) -> String {
     let root = scratch("status");
     fs::copy(status, root.join("status.json")).unwrap();
-    let dashboard = dashboard_serving(&root, path);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
@@ -2827,21 +2813,10 @@ fn dashboard_of_status_at(at: SystemTime, status: &Status) -> Dashboard {
     Dashboard::start(&root, &["--listen", "127.0.0.1:0"])
 }
 
-/// A Dashboard over `root` with actions on: the setting under which `/projects` is still today's
-/// page, which the app's page replaces with them off.
+/// A Dashboard over `root` with actions on.
 fn dashboard_with_actions_at(root: &PathBuf) -> Dashboard {
     let description = description_with_actions("actions-on", "127.0.0.1:0", true, false);
     Dashboard::start(root, &["--description", description.to_str().unwrap()])
-}
-
-/// As `Dashboard::start` for `path`: with actions on when `path` is `/projects`, whose page they
-/// keep as it was.
-fn dashboard_serving(root: &PathBuf, path: &str) -> Dashboard {
-    if path.starts_with("/projects") {
-        dashboard_with_actions_at(root)
-    } else {
-        Dashboard::start(root, &["--listen", "127.0.0.1:0"])
-    }
 }
 
 fn page_of(dashboard: &Dashboard, path: &str) -> String {
@@ -2854,7 +2829,7 @@ fn page_of(dashboard: &Dashboard, path: &str) -> String {
 fn page_of_status_at(at: SystemTime, status: &Status, path: &str) -> String {
     let root = scratch("status");
     status::write(&root, at, status).unwrap();
-    page_of(&dashboard_serving(&root, path), path)
+    page_of(&Dashboard::start(&root, &["--listen", "127.0.0.1:0"]), path)
 }
 
 fn page_of_status(status: &Status, path: &str) -> String {
@@ -2961,7 +2936,7 @@ fn the_header_says_how_long_ago_the_status_was_written() {
 
 /// The page at `path` served from a State root with no status file, and its header nav.
 fn nav_at(path: &str) -> String {
-    let dashboard = dashboard_serving(&scratch("nav"), path);
+    let dashboard = Dashboard::start(&scratch("nav"), &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let body = body_of(&response);
@@ -3005,17 +2980,12 @@ fn the_nav_keeps_a_tz_of_zero() {
 
 #[test]
 fn the_nav_marks_the_current_page() {
-    for (path, current) in [
-        ("/", "<a href=\"/\" aria-current=\"page\">Katabatic</a>"),
-        (
-            "/projects",
-            "<a href=\"/projects\" aria-current=\"page\">Projects</a>",
-        ),
-    ] {
-        let nav = nav_at(path);
-        assert!(nav.contains(current), "{path}: {nav}");
-        assert_eq!(nav.matches("aria-current").count(), 1, "{path}: {nav}");
-    }
+    let nav = nav_at("/");
+    assert!(
+        nav.contains("<a href=\"/\" aria-current=\"page\">Katabatic</a>"),
+        "{nav}"
+    );
+    assert_eq!(nav.matches("aria-current").count(), 1, "{nav}");
 }
 
 #[test]
@@ -3350,8 +3320,6 @@ fn only_the_ledger_marks_its_body_so_only_its_links_lose_their_underline() {
         body_of(&explanation).contains("<body data-page=\"ledger\">"),
         "{explanation}"
     );
-    let projects = dashboard.get("/projects");
-    assert!(!projects.contains("<body data-page"), "{projects}");
 }
 
 #[test]
@@ -3389,53 +3357,6 @@ fn the_ledger_escapes_what_the_status_file_says() {
     for raw in ["<b>demo", "<script>", "<i>work"] {
         assert!(!page.contains(raw), "{raw}: {page}");
     }
-}
-
-#[test]
-fn settings_read_as_sentences_each_with_the_flake_text_that_sets_them() {
-    let status = Status {
-        projects: vec![
-            ProjectStatus {
-                weight: Some(3),
-                cap: Some(2),
-                awake_window: Some(vec![
-                    AwakeSpan {
-                        start: "09:00".to_string(),
-                        end: "17:30".to_string(),
-                        days: Some(vec![
-                            "mon".to_string(),
-                            "tue".to_string(),
-                            "fri".to_string(),
-                        ]),
-                    },
-                    AwakeSpan {
-                        start: "22:00".to_string(),
-                        end: "06:00".to_string(),
-                        days: None,
-                    },
-                ]),
-                ..project_status("demo")
-            },
-            ProjectStatus {
-                enabled: false,
-                ..project_status("quiet")
-            },
-        ],
-        ..status_with(4, idle_slots(4))
-    };
-    let page = page_of_status(&status, "/projects");
-    let text = visible_text(&page);
-    for expected in [
-        "The Pool is 4 Slots, shared by every Project. It is set in your Configuration flake, so change it there and Apply.",
-        "pool.size = 4;",
-        "demo is enabled. It may run up to 2 Children at once. It has Weight 3 when Projects compete for Slots. It is awake only on Mon, Tue and Fri from 09:00 to 17:30, and every day from 22:00 to 06:00 the next day, inside the host's Awake window. These are set in your Configuration flake, so change them there and Apply.",
-        "projects.demo = { enabled = true; weight = 3; cap = 2; awakeWindow = [ { start = \"09:00\"; end = \"17:30\"; days = [ \"mon\" \"tue\" \"fri\" ]; } { start = \"22:00\"; end = \"06:00\"; } ]; };",
-        "quiet is turned off: Katabatic does not evaluate, build or check it. It is set in your Configuration flake, so change it there and Apply.",
-        "projects.quiet.enabled = false;",
-    ] {
-        assert!(text.contains(expected), "{expected}\n{text}");
-    }
-    assert!(page.contains("\n  weight = 3;\n  cap = 2;\n"), "{page}");
 }
 
 /// The root page for a Status of these Projects and one idle Slot.
@@ -3714,527 +3635,6 @@ fn a_missing_status_file_is_said_so_with_a_200_and_no_ledger() {
     assert_explained_instead_of_the_ledger(
         &scratch("absent"),
         "No status file in this State root; Katabatic may not have run yet.",
-    );
-}
-
-#[test]
-fn every_committed_status_command_fixture_decodes_and_renders() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/status-command");
-    let mut seen = 0;
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let document: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(document["schema"], 1, "{path:?}");
-        let member = scratch("status-command").join("member.json");
-        fs::write(&member, serde_json::to_string(&document["status"]).unwrap()).unwrap();
-        assert_renders_headline_and_slots(&member);
-        assert_renders_a_card_per_project(&member);
-        seen += 1;
-    }
-    assert!(seen > 0);
-}
-
-const CARD: &str = "<article class=\"project\"";
-
-fn assert_renders_a_card_per_project(status: &std::path::Path) {
-    let page = page_for(status, "/projects");
-    let document: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(status).unwrap()).unwrap();
-    let projects = document["projects"].as_array().unwrap();
-    let cards: Vec<&str> = page.split(CARD).skip(1).collect();
-    assert_eq!(cards.len(), projects.len(), "{status:?}: {page}");
-    for (card, project) in cards.iter().zip(projects) {
-        let name = project["name"].as_str().unwrap();
-        let heading = card.split_once("<h2>").map(|(_, rest)| rest);
-        assert!(
-            heading.is_some_and(|rest| rest.starts_with(&format!("{name} "))),
-            "{status:?}: {name}: {card}"
-        );
-    }
-    assert!(!page.contains(NOT_BUILT_FOR), "{status:?}: {page}");
-}
-
-#[test]
-fn every_committed_status_fixture_renders_a_card_per_project() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/status");
-    let mut seen = 0;
-    for entry in fs::read_dir(dir).unwrap() {
-        assert_renders_a_card_per_project(&entry.unwrap().path());
-        seen += 1;
-    }
-    assert!(seen > 0);
-}
-
-#[test]
-fn project_cards_show_the_branches_the_committed_fixtures_do_not_reach() {
-    let document = serde_json::json!({
-        "schema": 1,
-        "at": "2026-01-02T03:04:05Z",
-        "katabatic": {"spindriftVersion": "1.4.2"},
-        "pool": {"size": 1, "slots": []},
-        "children": [],
-        "leftovers": [],
-        "projects": [
-            {
-                "name": "claimed",
-                "held": [
-                    {
-                        "cause": "foreign-claim",
-                        "issues": [
-                            {"kind": "work", "issue": "7"},
-                            {"kind": "research", "issue": "9"}
-                        ],
-                        "history": "relabelled twice",
-                        "stampedAt": "2026-01-02T03:00:00Z"
-                    },
-                    {
-                        "cause": "credentials",
-                        "need": [["A_KEY", "B_KEY"], ["C_TOKEN"]],
-                        "files": [
-                            {"path": "/etc/a.env", "problem": "unparsable", "line": 12},
-                            {"path": "/etc/b.env", "problem": "absent"},
-                            {"path": "/etc/c.env", "problem": "command-timed-out", "line": 5}
-                        ]
-                    }
-                ],
-                "probeFailed": true,
-                "probeIntervalSeconds": 30,
-                "sweepFailing": false,
-                "lastSweep": {"ended": "2026-01-02T03:03:30Z", "succeeded": false},
-                "backingOff": {"failures": 1, "nextTrial": null},
-                "running": 1,
-                "olderBuildChildren": [{"child": 4, "slot": 0, "build": "/nix/store/x-1.0"}],
-                "demand": {
-                    "recover": {"count": null, "asked": "2026-01-02T03:04:00Z", "failed": false},
-                    "work": {"count": 4, "asked": "2026-01-02T03:04:00Z", "failed": true}
-                },
-                "externalBlockers": [
-                    {
-                        "issue": "owner/repo#3",
-                        "blocker": "owner/other#8",
-                        "project": "other",
-                        "state": "unreadable",
-                        "error": "could not read <it>"
-                    },
-                    {"issue": "owner/repo#4", "blocker": "owner/other#9", "state": "open"}
-                ],
-                "heldOnRoute": 2,
-                "pin": "abc123",
-                "spindriftVersion": "9.9.9",
-                "weight": 2,
-                "cap": 3
-            }
-        ]
-    });
-    let root = scratch("project-branches");
-    let status = root.join("input.json");
-    fs::write(&status, document.to_string()).unwrap();
-    assert_renders_a_card_per_project(&status);
-    let page = page_for(&status, "/projects");
-    assert_eq!(
-        facts_of(&page, "claimed"),
-        [
-            "Held for a Foreign claim on work 7, research 9 (relabelled twice), stamped \
-             <time datetime=\"2026-01-02T03:00:00Z\" title=\"2026-01-02 03:00:00 UTC\">Fri 2 Jan 03:00</time>.",
-            "Held for credentials: needs A_KEY + B_KEY or C_TOKEN; /etc/a.env unparsable at \
-             line 12; /etc/b.env absent; /etc/c.env command-timed-out at line 5.",
-            "Backing off after 1 failure; a Trial Child is running",
-            "probe failing, every 30s",
-            "sweep ok; last ended <time datetime=\"2026-01-02T03:03:30Z\" title=\"2026-01-02 03:03:30 UTC\">Fri 2 Jan 03:03</time>, failed",
-            "Demand recover: unknown, asked <time datetime=\"2026-01-02T03:04:00Z\" title=\"2026-01-02 03:04:00 UTC\">Fri 2 Jan 03:04</time>",
-            "Demand work: failed, asked <time datetime=\"2026-01-02T03:04:00Z\" title=\"2026-01-02 03:04:00 UTC\">Fri 2 Jan 03:04</time>",
-            "running 1 of Cap 3 \u{b7} Weight 2",
-            "owner/repo#3 blocked by owner/other#8 (other), unreadable: could not read &lt;it&gt;",
-            "owner/repo#4 blocked by owner/other#9, open",
-            "2 held on route",
-            "Child 4 runs an older build: /nix/store/x-1.0",
-            "Pin <code title=\"abc123\">abc123</code> \u{b7} spindrift 9.9.9",
-        ]
-    );
-}
-
-/// The text of each `<li>` in the card of the Project called `name`.
-fn facts_of(page: &str, name: &str) -> Vec<String> {
-    let card = page
-        .split(CARD)
-        .skip(1)
-        .find(|card| {
-            card.split_once("<h2>")
-                .is_some_and(|(_, rest)| rest.starts_with(&format!("{name} ")))
-        })
-        .unwrap_or_else(|| panic!("no card for {name}: {page}"));
-    let card = card.split("</article>").next().unwrap();
-    card.split("<li>")
-        .skip(1)
-        .map(|item| item.split("</li>").next().unwrap().to_string())
-        .collect()
-}
-
-/// A Project's card without its action forms, which only an actions-on Dashboard offers, for the
-/// facts a test says are not there.
-fn without_actions(card: &str) -> String {
-    match card.split_once("<div class=\"project-actions\">") {
-        Some((before, rest)) => format!("{before}{}", rest.split_once("</div>").unwrap().1),
-        None => card.to_string(),
-    }
-}
-
-/// The `/projects` page for a Status of these Projects and one idle Slot.
-fn cards_page_of(projects: Vec<ProjectStatus>) -> String {
-    page_of_status(&status_of_projects(projects), "/projects")
-}
-
-/// A Project holding all three card times, all at `at`.
-fn timed_project_status(at: &str) -> ProjectStatus {
-    ProjectStatus {
-        last_sweep: Some(LastSweep {
-            ended: at.to_string(),
-            succeeded: true,
-            skipped_logs: Vec::new(),
-        }),
-        backing_off: Some(BackingOffStatus {
-            failures: 2,
-            next_trial: Some(at.to_string()),
-        }),
-        demand: BTreeMap::from([(
-            "work".to_string(),
-            DemandReading {
-                asked: at.to_string(),
-                ..demand_reading(Some(1))
-            },
-        )]),
-        ..project_status("timed")
-    }
-}
-
-/// A page of `/projects{query}` for one Project holding all three card times.
-fn page_of_timed_project(query: &str, at: &str) -> String {
-    page_of_status(
-        &status_of_projects(vec![timed_project_status(at)]),
-        &format!("/projects{query}"),
-    )
-}
-
-fn timed(at: &str, title: &str, shown: &str) -> String {
-    format!("<time datetime=\"{at}\" title=\"{title}\">{shown}</time>")
-}
-
-#[test]
-fn card_times_are_clock_times_at_the_requests_offset_with_the_full_time_on_hover() {
-    let then = ago(600);
-    let at = rfc3339_utc(then);
-    for (query, shift, zone) in [
-        ("?tz=60", 3_600, ""),
-        ("?tz=-90", -5_400, ""),
-        ("", 0, " UTC"),
-    ] {
-        let local = rfc3339_utc(then.checked_add_signed(shift).unwrap());
-        let time = timed(
-            &at,
-            &format!("{} {}{zone}", &local[..10], &local[11..19]),
-            &local[11..16],
-        );
-        let page = page_of_timed_project(query, &at);
-        assert_eq!(
-            facts_of(&page, "timed"),
-            [
-                format!("Backing off after 2 failures; next Trial Child {time}"),
-                format!("sweep ok; last ended {time}, succeeded"),
-                format!("Demand work: 1, asked {time}"),
-            ],
-            "{query}: {page}"
-        );
-    }
-}
-
-#[test]
-fn a_card_time_more_than_a_day_old_names_the_day_by_the_clock_at_the_offset() {
-    let at = "2026-01-02T03:04:05Z";
-    for (query, title, shown) in [
-        ("", "2026-01-02 03:04:05 UTC", "Fri 2 Jan 03:04"),
-        ("?tz=60", "2026-01-02 04:04:05", "Fri 2 Jan 04:04"),
-        ("?tz=-240", "2026-01-01 23:04:05", "Thu 1 Jan 23:04"),
-    ] {
-        let page = page_of_timed_project(query, at);
-        let time = timed(at, title, shown);
-        assert!(
-            facts_of(&page, "timed")
-                .iter()
-                .all(|fact| fact.contains(&time)),
-            "{query}: {page}"
-        );
-    }
-}
-
-#[test]
-fn a_next_trial_more_than_a_day_ahead_names_the_day_like_one_that_far_back() {
-    let trial_text = |at: &str| {
-        let page = page_of_next_trial(at);
-        let facts = facts_of(&page, "timed");
-        let fact = facts.first().unwrap_or_else(|| panic!("{page}"));
-        let text = fact.split_once("<time ").unwrap().1;
-        text.split_once('>')
-            .unwrap()
-            .1
-            .split("</time>")
-            .next()
-            .unwrap()
-            .to_string()
-    };
-    let soon = rfc3339_utc(seconds_now() + 3_600);
-    assert_eq!(trial_text(&soon).len(), 5, "{soon}");
-    assert_eq!(trial_text("2999-01-02T03:04:05Z"), "Wed 2 Jan 03:04");
-}
-
-/// A page of `/projects` for one Project backing off until `next_trial`.
-fn page_of_next_trial(next_trial: &str) -> String {
-    cards_page_of(vec![ProjectStatus {
-        backing_off: Some(BackingOffStatus {
-            failures: 2,
-            next_trial: Some(next_trial.to_string()),
-        }),
-        ..project_status("timed")
-    }])
-}
-
-#[test]
-fn a_card_time_that_is_not_a_timestamp_stays_escaped_text() {
-    let page = page_of_timed_project("", "<soon>");
-    assert!(!page.contains("<time"), "{page}");
-    assert!(
-        facts_of(&page, "timed").contains(&"Demand work: 1, asked &lt;soon&gt;".to_string()),
-        "{page}"
-    );
-}
-
-#[test]
-fn a_pin_shows_its_first_twelve_characters_with_the_full_value_on_hover() {
-    let long = "0123456789abcdef0123456789abcdef01234567";
-    let page = cards_page_of(
-        [
-            ("long", long),
-            ("short", "abc123"),
-            (
-                "wide",
-                "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}<",
-            ),
-        ]
-        .map(|(name, pin)| ProjectStatus {
-            pin: Some(pin.to_string()),
-            ..project_status(name)
-        })
-        .to_vec(),
-    );
-    assert_eq!(
-        facts_of(&page, "long"),
-        [format!("Pin <code title=\"{long}\">{}</code>", &long[..12])]
-    );
-    assert_eq!(
-        facts_of(&page, "short"),
-        ["Pin <code title=\"abc123\">abc123</code>"]
-    );
-    assert_eq!(
-        facts_of(&page, "wide"),
-        [format!(
-            "Pin <code title=\"{}&lt;\">{}</code>",
-            "\u{e9}".repeat(13),
-            "\u{e9}".repeat(12)
-        )]
-    );
-}
-
-#[test]
-fn a_bare_enabled_project_lists_no_facts() {
-    let page = cards_page_of(vec![project_status("bare")]);
-    assert!(page.contains(CARD), "{page}");
-    assert_eq!(facts_of(&page, "bare"), Vec::<String>::new(), "{page}");
-    let card = page
-        .split(CARD)
-        .nth(1)
-        .unwrap()
-        .split("</article>")
-        .next()
-        .unwrap();
-    assert!(!card.contains("<ul"), "{card}");
-}
-
-#[test]
-fn a_failing_sweep_with_no_last_sweep_says_none_ended_yet() {
-    let page = cards_page_of(vec![ProjectStatus {
-        sweep_failing: true,
-        ..project_status("p")
-    }]);
-    assert_eq!(facts_of(&page, "p"), ["sweep failing; none ended yet"]);
-}
-
-#[test]
-fn cap_and_weight_show_with_a_cap_without_one_and_not_when_disabled() {
-    let page = cards_page_of(vec![
-        ProjectStatus {
-            running: 1,
-            weight: Some(2),
-            cap: Some(3),
-            ..project_status("capped")
-        },
-        ProjectStatus {
-            weight: Some(1),
-            ..project_status("uncapped")
-        },
-        ProjectStatus {
-            enabled: false,
-            ..project_status("off")
-        },
-        ProjectStatus {
-            running: 2,
-            ..project_status("unset")
-        },
-    ]);
-    assert_eq!(
-        facts_of(&page, "capped"),
-        ["running 1 of Cap 3 \u{b7} Weight 2"]
-    );
-    assert_eq!(
-        facts_of(&page, "uncapped"),
-        ["running 0, no Cap \u{b7} Weight 1"]
-    );
-    assert_eq!(facts_of(&page, "unset"), ["running 2"]);
-    let off = page.split(CARD).find(|card| card.contains("off ")).unwrap();
-    let off = without_actions(off.split("</article>").next().unwrap());
-    assert!(!off.contains("running") && !off.contains("Weight"), "{off}");
-    assert!(!off.contains("<li>"), "{off}");
-}
-/// `/projects` says `sentence` in place of the cards.
-fn assert_projects_explained_instead_of_cards(root: &PathBuf, sentence: &str) {
-    let dashboard = dashboard_with_actions_at(root);
-    let response = dashboard.get("/projects");
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    let page = body_of(&response);
-    assert!(visible_text(page).contains(sentence), "{page}");
-    assert!(!page.contains(CARD), "{page}");
-}
-
-#[test]
-fn a_missing_status_file_is_said_so_on_projects_in_place_of_the_cards() {
-    assert_projects_explained_instead_of_cards(
-        &scratch("projects-absent"),
-        "No status file in this State root; Katabatic may not have run yet.",
-    );
-}
-
-#[test]
-fn project_names_and_blocker_errors_are_escaped() {
-    let status = status_of_projects(vec![ProjectStatus {
-        external_blockers: vec![BlockedIssue {
-            issue: "154".to_string(),
-            blocker: "example/gone#2".to_string(),
-            project: None,
-            state: "unreadable".to_string(),
-            error: Some("<script>x</script>".to_string()),
-        }],
-        ..project_status("<i>quiet</i>")
-    }]);
-    let page = page_of_status(&status, "/projects");
-    assert!(page.contains("&lt;i&gt;quiet&lt;/i&gt;"), "{page}");
-    assert!(page.contains("&lt;script&gt;x&lt;/script&gt;"), "{page}");
-    assert!(!page.contains("<script>"), "{page}");
-    assert!(!page.contains("<i>"), "{page}");
-}
-
-/// A status file with a Project in each state the Ledger has a word for.
-fn cards_of_every_state() -> (Vec<String>, String, String) {
-    let projects = vec![
-        ProjectStatus {
-            enabled: false,
-            asleep: true,
-            ..project_status("p-off")
-        },
-        ProjectStatus {
-            asleep: true,
-            ..project_status("p-asleep")
-        },
-        ProjectStatus {
-            // Any cause makes the Project Held; the cards only echo the Ledger's word for it.
-            held: vec![HeldCause::Box],
-            ..project_status("p-held")
-        },
-        ProjectStatus {
-            backing_off: Some(BackingOffStatus {
-                failures: 2,
-                next_trial: None,
-            }),
-            ..project_status("p-backing")
-        },
-        ProjectStatus {
-            probe_failed: true,
-            ..project_status("p-probe")
-        },
-        ProjectStatus {
-            running: 2,
-            ..project_status("p-running")
-        },
-        ProjectStatus {
-            demand: demanding("work", Some(1)),
-            ..project_status("p-demand")
-        },
-        project_status("p-idle"),
-    ];
-    let names = projects
-        .iter()
-        .map(|project| project.name.clone())
-        .collect();
-    let root = scratch("status");
-    status::write(&root, fixed_status_time(), &status_of_projects(projects)).unwrap();
-    let dashboard = dashboard_with_actions_at(&root);
-    (
-        names,
-        page_of(&dashboard, "/"),
-        page_of(&dashboard, "/projects"),
-    )
-}
-
-#[test]
-fn a_card_has_the_word_tone_and_colour_of_the_ledgers_project_line() {
-    let (names, ledger, projects) = cards_of_every_state();
-    let cards: Vec<&str> = projects.split(CARD).skip(1).collect();
-    assert_eq!(cards.len(), names.len(), "{projects}");
-    for (name, card) in names.iter().zip(cards) {
-        let linked = format!("<a href=\"/projects#{name}\">{name}</a>");
-        let line = format!("</span> {linked} <span data-tone=\"");
-        let at = ledger
-            .find(&line)
-            .unwrap_or_else(|| panic!("no Ledger line for {name}: {ledger}"));
-        let colour_at = ledger[..at].rfind("data-colour=\"").unwrap();
-        let colour = ledger[colour_at..at].trim_end_matches('>').to_string();
-        let tone_at = at + "</span> ".len() + linked.len() + 1;
-        let tone_and_word = &ledger[tone_at..];
-        let span = &tone_and_word[..tone_and_word.find("</span>").unwrap() + "</span>".len()];
-        let opening_tag = card.split_once('>').unwrap().0;
-        assert!(
-            opening_tag.contains(&colour),
-            "{name}: {colour}: {opening_tag}"
-        );
-        assert!(card.contains(span), "{name}: {span}: {card}");
-    }
-}
-
-#[test]
-fn a_disabled_projects_card_has_no_facts_but_keeps_its_links() {
-    let (_, _, projects) = cards_of_every_state();
-    let card = projects.split(CARD).nth(1).unwrap();
-    let card = without_actions(card.split("</article>").next().unwrap());
-    assert!(
-        card.contains("<span data-tone=\"muted\">disabled</span>"),
-        "{card}"
-    );
-    assert!(!card.contains("<ul") && !card.contains("<li"), "{card}");
-    assert!(
-        card.contains("<a href=\"/?project=p-off\">History</a>"),
-        "{card}"
-    );
-    assert!(
-        card.contains("<a href=\"/events?project=p-off\">Events</a>"),
-        "{card}"
     );
 }
 
@@ -6377,14 +5777,14 @@ fn an_unknown_or_absent_look_is_the_ledgers_own() {
 }
 
 /// The reply to each page that is not the Ledger or the app's, as `(path, response)`, over a State
-/// root with a status file and the committed events fixture: `/projects` and a Child's drill-in.
+/// root with a status file and the committed events fixture: a Child's drill-in.
 /// `query` is `""` or a query such as `"?look=nord"`.
 fn other_pages_with(query: &str) -> Vec<(String, String)> {
     let root = scratch("other-pages");
     status::write(&root, fixed_status_time(), &status_with(1, idle_slots(1))).unwrap();
     events_history::write_fixture_history(&root);
-    let dashboard = dashboard_with_actions_at(&root);
-    ["/projects", "/child/01945f2c-0000-7000-8000-000000000007"]
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    ["/child/01945f2c-0000-7000-8000-000000000007"]
         .iter()
         .map(|path| {
             let response = dashboard.get(&format!("{path}{query}"));
@@ -6518,13 +5918,7 @@ fn the_nav_on_other_pages_carries_only_the_settings() {
             nav.contains("look=nord&amp;theme=dark&amp;tz=60"),
             "{path}: {nav}"
         );
-        let current = |page: &str| {
-            format!("<a href=\"{page}?look=nord&amp;theme=dark&amp;tz=60\" aria-current=\"page\">")
-        };
-        match path.as_str() {
-            "/projects" => assert!(nav.contains(&current("/projects")), "{path}: {nav}"),
-            _ => assert!(!nav.contains("aria-current"), "{path}: {nav}"),
-        }
+        assert!(!nav.contains("aria-current"), "{path}: {nav}");
     }
 }
 
@@ -6540,18 +5934,6 @@ fn the_method_not_allowed_page_carries_the_header_too() {
         "{response}"
     );
     assert!(response.contains("aria-label=\"Look\""), "{response}");
-}
-
-#[test]
-fn other_pages_omit_the_age_when_the_status_file_cannot_be_shown() {
-    let dashboard = dashboard_with_actions_at(&scratch("no-status-header"));
-    let path = "/projects";
-    let response = dashboard.get(path);
-    // The refresh script names the selector, so look only at the markup after it.
-    let response = without_script(&response);
-    assert!(!response.contains("data-part=\"status-age\""), "{path}");
-    assert!(response.contains("aria-label=\"Look\""), "{path}");
-    assert!(response.contains("data-part=\"theme\""), "{path}");
 }
 
 /// The `(href, accessible name)` of the link inside the header's `Theme` element, the href as written in the HTML.
@@ -8182,7 +7564,7 @@ fn root_page_of_root(root: &PathBuf) -> String {
 
 /// The page at `path` of the Dashboard serving `root`.
 fn root_page_of_root_at(root: &PathBuf, path: &str) -> String {
-    let dashboard = dashboard_serving(root, path);
+    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
@@ -8958,44 +8340,6 @@ fn the_history_over_a_database_without_its_views_names_them() {
         db.execute_batch("CREATE TABLE unrelated (x)").unwrap();
     });
     assert_history_explains(&page, "lacks the events_v1 and children_v1 views");
-}
-
-#[test]
-fn the_projects_page_shows_the_status_files_cards_whatever_the_events_database_is() {
-    let projects_page = |label: &str, prepare: &dyn Fn(&Path)| {
-        let root = scratch(label);
-        status::write(&root, fixed_status_time(), &a_status_with_a_project()).unwrap();
-        prepare(&root);
-        let dashboard = dashboard_with_actions_at(&root);
-        let response = dashboard.get("/projects");
-        assert!(response.starts_with("HTTP/1.1 200"), "{label}: {response}");
-        // Each start makes its own token, and each State root its own name.
-        let (before, rest) = body_of(&response)
-            .split_once("name=\"token\" value=\"")
-            .unwrap();
-        let token = rest.split_once('"').unwrap().0;
-        (before.to_string() + &rest.replace(token, "")).replace(&root.display().to_string(), "ROOT")
-    };
-    let healthy = projects_page("projects-healthy-database", &|root| {
-        let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
-        db.execute_batch(
-            "CREATE TABLE e (x); CREATE VIEW events_v1 AS SELECT * FROM e; \
-             CREATE VIEW children_v1 AS SELECT * FROM e",
-        )
-        .unwrap();
-    });
-    assert!(healthy.contains(CARD), "{healthy}");
-    type Prepare<'a> = &'a dyn Fn(&Path);
-    let shapes: [(&str, Prepare); 2] = [
-        ("projects-no-database", &|_| {}),
-        ("projects-no-views", &|root| {
-            let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
-            db.execute_batch("CREATE TABLE unrelated (x)").unwrap();
-        }),
-    ];
-    for (label, prepare) in shapes {
-        assert_eq!(projects_page(label, prepare), healthy, "{label}");
-    }
 }
 
 #[test]
@@ -11244,90 +10588,6 @@ fn the_drills_in_log_sits_in_the_child_section_the_script_swaps() {
     assert!(script.contains("'[data-part=\"child\"]'"), "{script}");
 }
 
-/// A State root whose status file names one Project, and with one event.
-fn root_with_a_project_and_an_event() -> PathBuf {
-    let root = scratch("list-pages");
-    let status = Status {
-        projects: vec![project_status("demo")],
-        ..status_with(1, idle_slots(1))
-    };
-    status::write(&root, fixed_status_time(), &status).unwrap();
-    let sweep_failed = Event::SweepFailed {
-        project: "demo".into(),
-        output: None,
-    };
-    seed_events(&root, &[("2026-01-02T03:04:06Z", sweep_failed)]);
-    root
-}
-
-#[test]
-fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
-    let root = root_with_a_project_and_an_event();
-    for (path, part, selector) in [(
-        "/projects",
-        " data-part=\"project\" data-colour=\"",
-        "'[data-part=\"project\"]'",
-    )] {
-        let page = root_page_of_root_at(&root, path);
-        assert!(page.contains("<script type=\"module\">"), "{path}: {page}");
-        assert!(page.contains(part), "{path}: {page}");
-        assert!(page.contains(selector), "{path} script lacks {selector}");
-        assert!(
-            page.contains("<p data-part=\"status-age\""),
-            "{path}: {page}"
-        );
-        let anchors: Vec<&str> = without_script(&page).split("<a ").skip(1).collect();
-        assert!(!anchors.is_empty(), "{path}: {page}");
-        for anchor in anchors {
-            let href = anchor
-                .strip_prefix("href=\"")
-                .and_then(|rest| rest.split('"').next());
-            assert!(
-                href.is_some_and(|href| {
-                    !href.is_empty() && !href.starts_with('#') && !href.starts_with("javascript:")
-                }),
-                "{path}: not an ordinary link: <a {anchor}"
-            );
-        }
-        let markup = without_script(&page);
-        assert!(!markup.contains(" onclick="), "{path}: {page}");
-        assert!(!markup.contains(" onmouse"), "{path}: {page}");
-    }
-}
-
-#[test]
-fn the_list_pages_header_age_carries_the_instant_it_is_measured_from() {
-    let root = root_with_a_project_and_an_event();
-    let page = root_page_of_root_at(&root, "/projects");
-    assert!(
-        page.contains("<p data-part=\"status-age\" data-ago=\"1767323045\">Status written "),
-        "{page}"
-    );
-}
-
-/// The page after its script, which names selectors the markup checks must not mistake for markup.
-fn without_script(page: &str) -> &str {
-    page.split_once("</script>").map_or(page, |(_, rest)| rest)
-}
-
-#[test]
-fn the_list_pages_script_leaves_their_links_to_the_browser() {
-    let root = root_with_a_project_and_an_event();
-    let page = root_page_of_root_at(&root, "/projects");
-    let script = page.split_once("<script type=\"module\">").unwrap().1;
-    let click = script.split("addEventListener('click'").nth(1).unwrap();
-    let handler = click.split("\n});").next().unwrap();
-    let guard = "if (location.pathname === '/projects' || location.pathname === '/events') return;";
-    let guarded = handler
-        .find(guard)
-        .unwrap_or_else(|| panic!("click handler lacks `{guard}`: {handler}"));
-    let parsed = handler.find("new URL(").unwrap();
-    assert!(
-        guarded < parsed,
-        "the guard must precede new URL(: {handler}"
-    );
-}
-
 /// A Child's own image build event of slot 1, with no issue.
 fn image_build_event(started: bool, project: &str, child: u64) -> Event {
     let (project, child_id) = (project.to_string(), Some(child_id_of(child)));
@@ -11410,72 +10670,6 @@ fn a_childs_page_whose_image_build_events_cannot_be_read_has_no_such_list() {
 }
 
 #[test]
-fn a_plain_projects_card_has_an_anchor_and_history_and_events_links_keeping_only_the_settings() {
-    let page = page_of_status(
-        &status_of_projects(vec![project_status("demo")]),
-        "/projects?look=nord&theme=dark&tz=60&open=x&tab=y&project=z&failed=1&kind=k&routine=r",
-    );
-    let card = page
-        .split(CARD)
-        .nth(1)
-        .unwrap()
-        .split("</article>")
-        .next()
-        .unwrap();
-    assert!(
-        page.contains("<article class=\"project\" id=\"demo\""),
-        "{page}"
-    );
-    assert!(
-        card.contains(
-            "<a href=\"/?look=nord&amp;theme=dark&amp;tz=60&amp;project=demo\">History</a>"
-        ),
-        "{card}"
-    );
-    assert!(
-        card.contains(
-            "<a href=\"/events?look=nord&amp;theme=dark&amp;tz=60&amp;project=demo\">Events</a>"
-        ),
-        "{card}"
-    );
-}
-
-#[test]
-fn a_plain_projects_card_links_without_settings_to_a_bare_project_filter() {
-    let page = page_of_status(
-        &status_of_projects(vec![project_status("demo")]),
-        "/projects",
-    );
-    assert!(
-        page.contains("<a href=\"/?project=demo\">History</a>"),
-        "{page}"
-    );
-    assert!(
-        page.contains("<a href=\"/events?project=demo\">Events</a>"),
-        "{page}"
-    );
-}
-
-#[test]
-fn a_non_plain_projects_card_has_no_anchor_or_links_and_is_escaped() {
-    let page = page_of_status(
-        &status_of_projects(vec![project_status("<b>demo&")]),
-        "/projects?look=nord",
-    );
-    let card = page
-        .split(CARD)
-        .nth(1)
-        .unwrap()
-        .split("</article>")
-        .next()
-        .unwrap();
-    assert!(!card.contains("id="), "{card}");
-    assert!(!card.contains("<a "), "{card}");
-    assert!(card.contains("&lt;b&gt;demo&amp;"), "{card}");
-    assert!(!page.contains("<b>demo"), "{page}");
-}
-
-#[test]
 fn a_page_with_no_look_opens_in_the_default_look_the_description_names() {
     let page = ledger_page_defaulting_to("dracula", "/");
     assert!(
@@ -11528,7 +10722,7 @@ fn the_default_look_is_the_look_of_every_page() {
             description.to_str().unwrap(),
         ],
     );
-    let path = "/projects";
+    let path = "/";
     let response = dashboard.get(path);
     assert!(
         response.contains("<html lang=\"en\" data-look=\"dracula\">"),
@@ -12859,71 +12053,6 @@ fn an_answer_for_a_child_with_no_running_card_tops_the_running_section() {
     assert!(!card.contains("Abort refused"), "{card}");
 }
 
-#[test]
-fn a_paused_project_says_paused_until_its_end_on_the_ledger_and_its_card() {
-    let ends = "2026-01-02T03:04:05Z";
-    let until = timed(ends, "2026-01-02 03:04:05 UTC", "Fri 2 Jan 03:04");
-    let paused = |name: &str| ProjectStatus {
-        pause: Some(PauseStatus {
-            made: Some("2026-01-01T00:00:00Z".to_string()),
-            origin: Some(katabatic::requests::Origin::Cli {
-                user: "operator".to_string(),
-            }),
-            ends: ends.to_string(),
-        }),
-        ..project_status(name)
-    };
-    let projects = vec![
-        paused("napping"),
-        paused_project("partial"),
-        ProjectStatus {
-            enabled: false,
-            ..paused_project("off")
-        },
-        ProjectStatus {
-            asleep: true,
-            ..paused_project("sleepy")
-        },
-        ProjectStatus {
-            held: vec![HeldCause::Box],
-            ..paused_project("stuck")
-        },
-        ProjectStatus {
-            backing_off: Some(BackingOffStatus {
-                failures: 2,
-                next_trial: None,
-            }),
-            ..paused_project("backoff")
-        },
-        project_status("unset"),
-    ];
-    let ledger = root_page_of_projects(projects.clone());
-    assert_eq!(
-        pill_texts(&ledger, "Projects"),
-        [
-            "napping Paused until Fri 2 Jan 03:04",
-            "partial Paused until Fri 2 Jan 03:04",
-            "off disabled",
-            "sleepy asleep",
-            "stuck Paused until Fri 2 Jan 03:04",
-            "backoff Paused until Fri 2 Jan 03:04",
-            "unset idle"
-        ]
-    );
-    let page = cards_page_of(projects);
-    assert_eq!(
-        facts_of(&page, "napping"),
-        [format!("Paused until {until}")]
-    );
-    assert_eq!(
-        facts_of(&page, "stuck"),
-        [
-            "Held until its Box is built.".to_string(),
-            format!("Paused until {until}")
-        ]
-    );
-}
-
 /// A Dashboard over a status file holding `projects`, with the actions setting as given.
 fn dashboard_with_projects(label: &str, projects: Vec<ProjectStatus>, actions: bool) -> Dashboard {
     dashboard_with_projects_at(&scratch(label), label, projects, actions)
@@ -12980,44 +12109,25 @@ fn place_on_ledger(ledger: &str, name: &str) -> String {
         .to_string()
 }
 
-/// A Project's card on the Projects page.
-fn card_on_projects(projects: &str, name: &str) -> String {
-    projects
-        .split(CARD)
-        .skip(1)
-        .find(|card| {
-            card.split_once("<h2>")
-                .is_some_and(|(_, rest)| rest.starts_with(&format!("{name} ")))
-        })
-        .unwrap_or_else(|| panic!("no card for {name}: {projects}"))
-        .split("</article>")
-        .next()
-        .unwrap()
-        .to_string()
-}
-
-/// The forms a Project's place on the Ledger and its card on the Projects page hold, as the
-/// actions they post to, in page order.
-fn project_form_actions(dashboard: &Dashboard, name: &str) -> (Vec<String>, Vec<String>) {
+/// The forms a Project's place on the Ledger holds, as the actions they post to, in page order.
+fn project_form_actions(dashboard: &Dashboard, name: &str) -> Vec<String> {
     let forms = |html: &str| -> Vec<String> {
         html.split("<form method=\"post\" action=\"")
             .skip(1)
             .map(|form| form.split('"').next().unwrap().to_string())
             .collect()
     };
-    let place = place_on_ledger(body_of(&dashboard.get("/")), name);
-    let card = card_on_projects(body_of(&dashboard.get("/projects")), name);
-    (forms(&place), forms(&card))
+    forms(&place_on_ledger(body_of(&dashboard.get("/")), name))
 }
 
-/// A Project's place on the Ledger and its card on the Projects page at the query
-/// `?request=<id>&<action>=<project>`, with `events` seeded.
+/// A Project's place on the Ledger at the query `?request=<id>&<action>=<project>`, with `events`
+/// seeded.
 fn project_after_a_request(
     label: &str,
     action: &str,
     project: &str,
     events: &[(&str, Event)],
-) -> (String, String) {
+) -> String {
     let root = scratch(label);
     // An empty Events database is only made by a first event, so there is always one.
     seed_events(
@@ -13031,13 +12141,8 @@ fn project_after_a_request(
     seed_events(&root, events);
     let query = format!("?request={ASKED_REQUEST}&{action}={project}");
     let ledger = dashboard.get(&format!("/{query}"));
-    let projects = dashboard.get(&format!("/projects{query}"));
     assert!(ledger.starts_with("HTTP/1.1 200"), "{ledger}");
-    assert!(projects.starts_with("HTTP/1.1 200"), "{projects}");
-    (
-        place_on_ledger(body_of(&ledger), project),
-        card_on_projects(body_of(&projects), project),
-    )
+    place_on_ledger(body_of(&ledger), project)
 }
 
 fn answered_project_request(
@@ -13068,9 +12173,9 @@ fn a_projects_place_shows_a_check_now_request_as_waiting_then_accepted_or_refuse
     use katabatic::requests::Kind;
     let waiting = project_after_a_request("check-now-waiting", "check-now", "failing", &[]);
     assert!(
-        waiting.0.contains("Check asked: waiting for Katabatic"),
+        waiting.contains("Check asked: waiting for Katabatic"),
         "{}",
-        waiting.0
+        waiting
     );
     let accepted = project_after_a_request(
         "check-now-accepted",
@@ -13081,16 +12186,8 @@ fn a_projects_place_shows_a_check_now_request_as_waiting_then_accepted_or_refuse
             answered_project_request(true, Kind::CheckNow, "failing"),
         )],
     );
-    assert!(
-        accepted.0.contains("Check accepted at 03:06"),
-        "{}",
-        accepted.0
-    );
-    assert!(
-        !accepted.0.contains("waiting for Katabatic"),
-        "{}",
-        accepted.0
-    );
+    assert!(accepted.contains("Check accepted at 03:06"), "{}", accepted);
+    assert!(!accepted.contains("waiting for Katabatic"), "{}", accepted);
     let refused = project_after_a_request(
         "check-now-refused",
         "check-now",
@@ -13101,25 +12198,21 @@ fn a_projects_place_shows_a_check_now_request_as_waiting_then_accepted_or_refuse
         )],
     );
     assert!(
-        refused.0.contains("Check refused: Project is Paused"),
+        refused.contains("Check refused: Project is Paused"),
         "{}",
-        refused.0
+        refused
     );
-    assert!(
-        !refused.0.contains("waiting for Katabatic"),
-        "{}",
-        refused.0
-    );
+    assert!(!refused.contains("waiting for Katabatic"), "{}", refused);
 }
 
 #[test]
-fn a_projects_card_shows_a_try_again_request_as_waiting_then_accepted_or_refused() {
+fn a_projects_place_shows_a_try_again_request_as_waiting_then_accepted_or_refused() {
     use katabatic::requests::Kind;
     let waiting = project_after_a_request("try-again-waiting", "try-again", "failing", &[]);
     assert!(
-        waiting.1.contains("Try again asked: waiting for Katabatic"),
+        waiting.contains("Try again asked: waiting for Katabatic"),
         "{}",
-        waiting.1
+        waiting
     );
     let accepted = project_after_a_request(
         "try-again-accepted",
@@ -13131,15 +12224,11 @@ fn a_projects_card_shows_a_try_again_request_as_waiting_then_accepted_or_refused
         )],
     );
     assert!(
-        accepted.1.contains("Try again accepted at 03:06"),
+        accepted.contains("Try again accepted at 03:06"),
         "{}",
-        accepted.1
+        accepted
     );
-    assert!(
-        !accepted.1.contains("waiting for Katabatic"),
-        "{}",
-        accepted.1
-    );
+    assert!(!accepted.contains("waiting for Katabatic"), "{}", accepted);
     let refused = project_after_a_request(
         "try-again-refused",
         "try-again",
@@ -13150,13 +12239,13 @@ fn a_projects_card_shows_a_try_again_request_as_waiting_then_accepted_or_refused
         )],
     );
     assert!(
-        refused.1.contains("Try again refused: Project is Paused"),
+        refused.contains("Try again refused: Project is Paused"),
         "{}",
-        refused.1
+        refused
     );
     // The same card answers a check-now the same way.
     let check = project_after_a_request(
-        "check-now-card",
+        "check-now-place",
         "check-now",
         "failing",
         &[(
@@ -13164,15 +12253,14 @@ fn a_projects_card_shows_a_try_again_request_as_waiting_then_accepted_or_refused
             answered_project_request(true, Kind::CheckNow, "failing"),
         )],
     );
-    assert!(check.1.contains("Check accepted at 03:06"), "{}", check.1);
+    assert!(check.contains("Check accepted at 03:06"), "{}", check);
 }
 
 #[test]
 fn a_project_request_shows_only_on_the_named_project_and_only_for_its_own_kind() {
     use katabatic::requests::Kind;
-    let (place, card) =
-        project_after_a_request("project-request-named", "check-now", "failing", &[]);
-    assert!(place.contains("waiting for Katabatic") && card.contains("waiting for Katabatic"));
+    let place = project_after_a_request("project-request-named", "check-now", "failing", &[]);
+    assert!(place.contains("waiting for Katabatic"), "{place}");
     // Another Project, whose name the query does not carry, shows nothing.
     let root = scratch("project-request-other");
     seed_events(
@@ -13190,30 +12278,25 @@ fn a_project_request_shows_only_on_the_named_project_and_only_for_its_own_kind()
     );
     let query = format!("?request={ASKED_REQUEST}&check-now=failing");
     let ledger = dashboard.get(&format!("/{query}"));
-    let projects = dashboard.get(&format!("/projects{query}"));
     for name in ["idle-one", "napping"] {
         let place = place_on_ledger(body_of(&ledger), name);
-        let card = card_on_projects(body_of(&projects), name);
         assert!(!place.contains("Check asked"), "{name}: {place}");
-        assert!(!card.contains("Check asked"), "{name}: {card}");
     }
     // An answer to another kind of Request, or of another Project, shows nothing.
     for answer in [
         answered_project_request(true, Kind::TryAgain, "failing"),
         answered_project_request(true, Kind::CheckNow, "idle-one"),
     ] {
-        let (place, card) = project_after_a_request(
+        let html = project_after_a_request(
             "project-request-mismatch",
             "check-now",
             "failing",
             &[("2026-01-02T03:06:07Z", answer)],
         );
-        for html in [place, card] {
-            for words in ["Check asked", "Check accepted", "Check refused"] {
-                assert!(!html.contains(words), "{html}");
-            }
-            assert!(!html.contains("waiting for Katabatic"), "{html}");
+        for words in ["Check asked", "Check accepted", "Check refused"] {
+            assert!(!html.contains(words), "{html}");
         }
+        assert!(!html.contains("waiting for Katabatic"), "{html}");
     }
 }
 
@@ -13289,27 +12372,7 @@ fn a_project_post_names_only_the_ledger_or_the_projects_page_to_go_back_to() {
 }
 
 #[test]
-fn only_the_projects_pages_forms_name_the_page_they_post_from() {
-    let dashboard = dashboard_with_projects(
-        "project-forms-name-their-page",
-        project_actions_projects(),
-        true,
-    );
-    let forms = |html: &str| html.matches("<form method=\"post\"").count();
-    let field = "<input type=\"hidden\" name=\"page\" value=\"projects\">";
-    let ledger = body_of(&dashboard.get("/")).to_string();
-    let projects = body_of(&dashboard.get("/projects")).to_string();
-    assert!(!ledger.contains("name=\"page\""), "{ledger}");
-    assert_eq!(
-        projects.matches(field).count(),
-        forms(&projects),
-        "{projects}"
-    );
-    assert!(forms(&projects) > 0);
-}
-
-#[test]
-fn a_project_offers_the_actions_its_state_allows_on_the_ledger_and_its_card() {
+fn a_project_offers_the_actions_its_state_allows_on_the_ledger() {
     let root_lock = scratch("project-actions-lock");
     let _lock = katabatic::lock::acquire(&root_lock).unwrap();
     let dashboard = dashboard_with_projects("project-actions", project_actions_projects(), true);
@@ -13318,17 +12381,8 @@ fn a_project_offers_the_actions_its_state_allows_on_the_ledger_and_its_card() {
         ("failing", vec!["/check-now", "/try-again", "/pause"]),
         ("napping", vec!["/check-now", "/resume"]),
     ] {
-        let (place, card) = project_form_actions(&dashboard, name);
-        assert_eq!(place, expected, "{name} on the Ledger");
-        assert_eq!(card, expected, "{name} on its card");
+        assert_eq!(project_form_actions(&dashboard, name), expected, "{name}");
     }
-    let page = body_of(&dashboard.get("/projects")).to_string();
-    assert!(
-        page.contains("<input type=\"hidden\" name=\"project\" value=\"failing\">"),
-        "{page}"
-    );
-    assert!(!page.contains("name=\"length\""), "{page}");
-    assert!(page.contains("name=\"token\" value=\""), "{page}");
 }
 
 #[test]
@@ -13337,7 +12391,7 @@ fn each_project_action_is_a_glyph_button_named_by_its_wording() {
     let _lock = katabatic::lock::acquire(&root_lock).unwrap();
     let dashboard =
         dashboard_with_projects("project-actions-glyphs", project_actions_projects(), true);
-    for path in ["/", "/projects"] {
+    for path in ["/"] {
         let page = body_of(&dashboard.get(path)).to_string();
         for (action, wording) in [
             ("check-now", "Check for work now"),
@@ -13402,17 +12456,11 @@ fn a_disabled_project_is_offered_neither_pause_nor_resume() {
         true,
     );
     for name in ["off", "off-paused"] {
-        let (place, card) = project_form_actions(&dashboard, name);
-        assert_eq!(place, ["/check-now"], "{name} on the Ledger");
-        assert_eq!(card, ["/check-now"], "{name} on its card");
-        let page = body_of(&dashboard.get("/projects")).to_string();
-        let card = card_on_projects(&page, name);
-        for wording in ["Pause", "Resume"] {
-            assert!(
-                !card.contains(&format!("aria-label=\"{wording}\"")),
-                "{card}"
-            );
-        }
+        assert_eq!(
+            project_form_actions(&dashboard, name),
+            ["/check-now"],
+            "{name}"
+        );
     }
 }
 
@@ -13420,7 +12468,7 @@ fn a_disabled_project_is_offered_neither_pause_nor_resume() {
 fn with_katabatic_not_running_check_and_try_again_are_disabled_but_pause_and_resume_are_not() {
     let dashboard =
         dashboard_with_projects("project-actions-stopped", project_actions_projects(), true);
-    for path in ["/", "/projects"] {
+    for path in ["/"] {
         let page = body_of(&dashboard.get(path)).to_string();
         for (action, label, disabled) in [
             ("check-now", "Check for work now", true),
@@ -13458,7 +12506,7 @@ fn with_actions_off_no_project_has_an_action_on_either_page() {
     let _lock = katabatic::lock::acquire(&root_lock).unwrap();
     let dashboard =
         dashboard_with_projects("project-actions-off", project_actions_projects(), false);
-    for path in ["/", "/projects"] {
+    for path in ["/"] {
         let page = body_of(&dashboard.get(path)).to_string();
         for action in [
             "<form",
@@ -14197,11 +13245,7 @@ fn every_document_declares_its_language_and_keeps_its_content_in_one_main() {
     let (root, _, _, _) = root_with_logs();
     let dashboard = dashboard_with_actions_at(&root);
     let child = format!("/child/{}", child_id_of(1));
-    for (path, status) in [
-        ("/", "HTTP/1.1 200"),
-        ("/projects", "HTTP/1.1 200"),
-        (child.as_str(), "HTTP/1.1 200"),
-    ] {
+    for (path, status) in [("/", "HTTP/1.1 200"), (child.as_str(), "HTTP/1.1 200")] {
         let response = dashboard.get(path);
         assert!(response.starts_with(status), "{path}: {response}");
         let page = body_of(&response);
@@ -14375,7 +13419,6 @@ fn each_documents_one_top_level_heading_names_it_and_hides_unless_the_page_shows
     let child = format!("/child/{}", child_id_of(1));
     for (path, heading) in [
         ("/", "<h1 class=\"visually-hidden\">Katabatic</h1>"),
-        ("/projects", "<h1 class=\"visually-hidden\">Projects</h1>"),
         (child.as_str(), "<h1>Child 1 of "),
     ] {
         let response = dashboard.get(path);
@@ -14723,21 +13766,6 @@ mod hand_written_status {
         root_page_of(&document)
     }
 
-    fn page_of_projects(name: &str, projects: serde_json::Value) -> String {
-        let document = serde_json::json!({
-            "schema": 1,
-            "at": "2026-01-02T03:04:05Z",
-            "katabatic": {"spindriftVersion": "1.4.2"},
-            "pool": {"size": 1, "slots": []},
-            "children": [],
-            "leftovers": [],
-            "projects": projects,
-        });
-        let status = scratch(name).join("input.json");
-        fs::write(&status, document.to_string()).unwrap();
-        page_for(&status, "/projects")
-    }
-
     #[test]
     fn an_unreadable_status_time_carries_no_instant() {
         let page = root_page_written("not a time");
@@ -14760,13 +13788,6 @@ mod hand_written_status {
         let root = scratch("unreadable-status");
         fs::create_dir(root.join("status.json")).unwrap();
         assert_explained_instead_of_the_ledger(&root, "The status file cannot be read:");
-    }
-
-    #[test]
-    fn an_unreadable_status_file_is_said_so_on_projects_in_place_of_the_cards() {
-        let root = scratch("projects-unreadable");
-        fs::create_dir(root.join("status.json")).unwrap();
-        assert_projects_explained_instead_of_cards(&root, "The status file cannot be read:");
     }
 
     #[test]
@@ -14868,37 +13889,6 @@ mod hand_written_status {
     }
 
     #[test]
-    fn unknown_fields_and_held_causes_do_not_stop_the_project_cards() {
-        let fixture = std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/dashboard/unknown-field/status.json"
-        ));
-        let text = fs::read_to_string(fixture).unwrap();
-        assert!(text.contains("futureProjectField"));
-        assert!(text.contains("sleeping-on-it"));
-        assert_renders_a_card_per_project(fixture);
-        let page = page_for(fixture, "/projects");
-        assert!(page.contains("sleeping-on-it"), "{page}");
-    }
-
-    #[test]
-    fn a_status_file_with_another_marker_is_shown_raw_on_projects_too() {
-        let fixture = std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/dashboard/unknown-marker/status.json"
-        ));
-        let page = page_for(fixture, "/projects");
-        assert!(page.contains(NOT_BUILT_FOR), "{page}");
-        assert!(
-            page.contains("&lt;b&gt;raw &amp; unescaped&lt;/b&gt;"),
-            "{page}"
-        );
-        assert!(!page.contains("<b>raw"), "{page}");
-        assert!(!page.contains("<table>"), "{page}");
-        assert!(!page.contains(CARD), "{page}");
-    }
-
-    #[test]
     fn the_history_still_shows_when_the_status_file_cannot_be_shown() {
         let unknown_marker = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -14920,93 +13910,6 @@ mod hand_written_status {
             assert!(rows[0].contains("demo #7 work"), "{state}: {rows:?}");
             assert!(!has_section(&page, "Headline"), "{state}: {page}");
         }
-    }
-
-    #[test]
-    fn a_known_held_cause_reads_as_a_sentence_and_an_unknown_one_shows_by_name() {
-        let page = page_of_projects(
-            "held-sentences",
-            serde_json::json!([
-                {
-                    "name": "held",
-                    "held": [
-                        {"cause": "box"},
-                        {"cause": "runtime", "reason": "needs <b>nix</b>"},
-                        {"cause": "runtime", "reason": "ends with a stop."},
-                        {"cause": "runtime"},
-                        {"cause": "model-account"},
-                        {"cause": "sleeping-on-it"},
-                        {"cause": "<i>odd</i>"},
-                        {}
-                    ]
-                }
-            ]),
-        );
-        assert_eq!(
-            facts_of(&page, "held"),
-            [
-                "Held until its Box is built.",
-                "Held for its Runtime: needs &lt;b&gt;nix&lt;/b&gt;.",
-                "Held for its Runtime: ends with a stop.",
-                "Held for its Runtime.",
-                "Held while its Model account waits out a limit.",
-                "sleeping-on-it",
-                "&lt;i&gt;odd&lt;/i&gt;",
-                "unknown cause",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_foreign_claims_stamp_is_a_card_time_and_one_that_is_not_a_timestamp_is_escaped() {
-        let page_stamped = |name: &str, query: &str, stamped: &str| {
-            let document = serde_json::json!({
-                "schema": 1,
-                "at": "2026-01-02T03:04:05Z",
-                "katabatic": {"spindriftVersion": "1.4.2"},
-                "pool": {"size": 1, "slots": []},
-                "children": [],
-                "leftovers": [],
-                "projects": [{
-                    "name": "claimed",
-                    "enabled": true,
-                    "held": [{
-                        "cause": "foreign-claim",
-                        "issues": [{"kind": "work", "issue": "7"}],
-                        "stampedAt": stamped
-                    }]
-                }],
-            });
-            let status = scratch(name).join("input.json");
-            fs::write(&status, document.to_string()).unwrap();
-            page_for(&status, &format!("/projects{query}"))
-        };
-        let page = page_stamped("stamp-time", "?tz=60", "2026-01-02T03:00:00Z");
-        let time = timed(
-            "2026-01-02T03:00:00Z",
-            "2026-01-02 04:00:00",
-            "Fri 2 Jan 04:00",
-        );
-        assert_eq!(
-            facts_of(&page, "claimed"),
-            [format!(
-                "Held for a Foreign claim on work 7, stamped {time}."
-            )]
-        );
-        let page = page_stamped("stamp-raw", "", "<soon>");
-        assert_eq!(
-            facts_of(&page, "claimed"),
-            ["Held for a Foreign claim on work 7, stamped &lt;soon&gt;."]
-        );
-    }
-
-    #[test]
-    fn a_project_from_a_writer_before_weight_and_cap_shows_only_its_running() {
-        let page = page_of_projects(
-            "before-weight",
-            serde_json::json!([{"name": "older", "enabled": true, "running": 2}]),
-        );
-        assert_eq!(facts_of(&page, "older"), ["running 2"]);
     }
 
     #[test]
