@@ -8,21 +8,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{Event, HeldCause, HoldEndedCause, Open, kinds};
 use katabatic::pauses;
-use katabatic::read_model::{Child, SlotChildren};
+use katabatic::read_model::{Child, ChildResult, SlotChildren};
 use katabatic::requests;
 use katabatic::status_reader::{self, HoldCause, Status, Unread};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::events::FromQuery;
+use crate::history;
 use crate::http::{Actions, Response};
 use crate::ledger;
+use crate::logs::{self, LogState};
+use crate::markup::is_plain;
 use crate::pages::{status_epoch, status_projects};
 use crate::query::Query;
 use crate::read_model::{
     self, FeedEntry, FeedFilter, Outcome, ReadModel, Reading, Reason, RequestAnswer, Unavailable,
     unix_seconds,
 };
+use crate::readable;
 use crate::usage;
 use crate::version;
 
@@ -52,7 +56,7 @@ pub fn route(
         "/api/v0/live" => Some(version::live(state_root, now, actions.token.is_some())),
         "/api/v0/projects" => Some(version::projects(state_root)),
         _ if request_id(path).is_some() => Some(version::events(state_root)),
-        _ => None,
+        _ => child_id(path).map(|id| version::child(state_root, id, now)),
     };
     // Decided before the body is built, so a client that holds the version costs no more than
     // reading it.
@@ -72,7 +76,10 @@ pub fn route(
             "/api/v0/openapi.json" => Response::json_text(200, include_str!("openapi.json")),
             _ => match request_id(path) {
                 Some(id) => request_answer(state_root, id),
-                None => Response::json(404, &serde_json::json!({ "error": "not-found" })),
+                None => match child_id(path) {
+                    Some(id) => child_facts(state_root, id, now),
+                    None => Response::json(404, &serde_json::json!({ "error": "not-found" })),
+                },
             },
         }
     };
@@ -863,41 +870,7 @@ fn events(state_root: &Path, query: &Query) -> Response {
     let events = page
         .entries
         .into_iter()
-        .map(|FeedEntry { id, reading, .. }| match reading {
-            Reading::Known { event, fields } => {
-                let kind = word(&fields, "event");
-                let at = word(&fields, "at").as_deref().and_then(unix_seconds);
-                match (kind, at.zip(typed(&event))) {
-                    (Some(kind), Some((at, typed))) => Entry::Event(Known {
-                        kind,
-                        id,
-                        at,
-                        fields: typed,
-                    }),
-                    (event, _) => Entry::Other(Other::Unreadable(Written {
-                        id,
-                        event,
-                        line: None,
-                    })),
-                }
-            }
-            Reading::Unknown { fields, line } => {
-                let event = word(&fields, "event");
-                let known = event.as_deref().is_some_and(|kind| kinds().contains(&kind));
-                let written = Written {
-                    id,
-                    event,
-                    line: Some(line),
-                };
-                Entry::Other(if known {
-                    Other::Unreadable(written)
-                } else {
-                    Other::Unknown(written)
-                })
-            }
-            Reading::NotBuiltFor { line } => Entry::Other(Other::NotBuiltFor(Raw { id, line })),
-            Reading::NotJson { line } => Entry::Other(Other::NotJson(Raw { id, line })),
-        })
+        .map(|FeedEntry { id, reading, .. }| entry(id, reading))
         .collect();
     Response::json(
         200,
@@ -915,6 +888,45 @@ fn events(state_root: &Path, query: &Query) -> Response {
             read_any: page.read_any,
         },
     )
+}
+
+/// One stored line as the API gives it: an event it reads, or the line told apart by `kind`.
+fn entry(id: String, reading: Reading) -> Entry {
+    match reading {
+        Reading::Known { event, fields } => {
+            let kind = word(&fields, "event");
+            let at = word(&fields, "at").as_deref().and_then(unix_seconds);
+            match (kind, at.zip(typed(&event))) {
+                (Some(kind), Some((at, typed))) => Entry::Event(Known {
+                    kind,
+                    id,
+                    at,
+                    fields: typed,
+                }),
+                (event, _) => Entry::Other(Other::Unreadable(Written {
+                    id,
+                    event,
+                    line: None,
+                })),
+            }
+        }
+        Reading::Unknown { fields, line } => {
+            let event = word(&fields, "event");
+            let known = event.as_deref().is_some_and(|kind| kinds().contains(&kind));
+            let written = Written {
+                id,
+                event,
+                line: Some(line),
+            };
+            Entry::Other(if known {
+                Other::Unreadable(written)
+            } else {
+                Other::Unknown(written)
+            })
+        }
+        Reading::NotBuiltFor { line } => Entry::Other(Other::NotBuiltFor(Raw { id, line })),
+        Reading::NotJson { line } => Entry::Other(Other::NotJson(Raw { id, line })),
+    }
 }
 
 /// The id in `/api/v0/requests/<id>`: one non-empty segment.
@@ -990,6 +1002,196 @@ fn request_answer(state_root: &Path, id: &str) -> Response {
         Err(why) => return unavailable(&why),
     };
     Response::json(200, &answer)
+}
+
+/// The id in `/api/v0/children/<id>`: one plain segment, as the Child page's `/child/<id>` has.
+fn child_id(path: &str) -> Option<&str> {
+    path.strip_prefix("/api/v0/children/")
+        .filter(|id| is_plain(id))
+}
+
+/// One Child's facts: what its page shows, and where its logs are. The Live view's Child has no
+/// outcome or logs, which only an ended or logging Child has.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChildFacts {
+    id: String,
+    project: String,
+    number: u64,
+    kind: Option<Word>,
+    /// `null` when none, or when it is not a number.
+    issue: Option<u64>,
+    slot: Option<u64>,
+    note: Option<String>,
+    why: Option<String>,
+    /// Epoch seconds; `null` when no start reads.
+    started: Option<i64>,
+    /// Epoch seconds; `null` while it runs, and when no end reads.
+    ended: Option<i64>,
+    /// `null` while it runs.
+    result: Option<Ended>,
+    /// The number of its pull request; `null` when it has none, or its URL gives none.
+    pr: Option<u64>,
+    /// `null` unless it is waiting on CI.
+    ci_wait: Option<LiveCiWait>,
+    /// Its own image build events, oldest first, as the Events resource gives them.
+    image_builds: Vec<Entry>,
+    logs: ChildLogs,
+}
+
+/// A word the Events database records that a newer build may write another of: the case this build
+/// has, or what was written when that is as plain as a cause's word.
+#[derive(Serialize)]
+#[serde(tag = "case", rename_all = "kebab-case")]
+enum Word {
+    Known { word: String },
+    Unknown { written: Option<String> },
+}
+
+impl<T: Serialize> From<&Open<T>> for Word {
+    fn from(open: &Open<T>) -> Self {
+        match open {
+            Open::Known(_) => Word::Known { word: open.text() },
+            Open::Unknown(written) => Word::Unknown {
+                written: written.as_str().and_then(cause_word).map(str::to_string),
+            },
+        }
+    }
+}
+
+/// How an ended Child went, with the words today's page gives it as its outcome: the verdict of
+/// a research Child, else the outcome, else the reason; none of the three is `none recorded`.
+#[derive(Serialize)]
+struct Ended {
+    went: Went,
+    verdict: Option<String>,
+    outcome: Option<Word>,
+    reason: Option<Word>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Went {
+    Succeeded,
+    FoundNothing,
+    Failed,
+}
+
+#[derive(Serialize)]
+struct ChildLogs {
+    /// `null` when the Child has none.
+    child: Option<ChildLog>,
+    /// In pass order.
+    passes: Vec<ChildLog>,
+}
+
+#[derive(Serialize)]
+struct ChildLog {
+    /// The Dashboard path the log is served at, which only the server encodes.
+    address: String,
+    state: LogWas,
+    /// Whether it reads as rows, which only a present Pass log can.
+    readable: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum LogWas {
+    Present,
+    Pruned,
+    Missing,
+}
+
+impl ChildLog {
+    fn of(
+        path: &str,
+        removable_at: Option<&str>,
+        removal_days: Option<u64>,
+        now: SystemTime,
+        pass: bool,
+    ) -> Self {
+        let (state, present) = match logs::log_state(path, removable_at, removal_days, now) {
+            LogState::Present => (LogWas::Present, true),
+            LogState::Pruned => (LogWas::Pruned, false),
+            LogState::Missing => (LogWas::Missing, false),
+        };
+        // The Child log is never read as rows: it is not stream-json.
+        let readable = pass
+            && present
+            && logs::tail(path, logs::READABLE_WINDOW, true)
+                .is_some_and(|text| readable::read(&text).is_some());
+        ChildLog {
+            address: logs::url(path),
+            state,
+            readable,
+        }
+    }
+}
+
+fn child_facts(state_root: &Path, id: &str, now: SystemTime) -> Response {
+    let model = match read_model::open(state_root) {
+        Ok(model) => model,
+        Err(why) => return unavailable(&why),
+    };
+    let child = match model.child(id) {
+        Ok(Some(child)) => child,
+        Ok(None) => return Response::json(404, &serde_json::json!({ "error": "not-found" })),
+        Err(why) => return unavailable(&why),
+    };
+    let image_builds = match model.image_builds(id) {
+        Ok(builds) => builds
+            .into_iter()
+            .map(|event| entry(event.id, event.reading))
+            .collect(),
+        Err(why) => return unavailable(&why),
+    };
+    let removal_days = logs::removal_days(state_root);
+    let result = child.ended.then(|| Ended {
+        went: match child.result() {
+            ChildResult::Succeeded => Went::Succeeded,
+            ChildResult::FoundNothing => Went::FoundNothing,
+            ChildResult::Failed => Went::Failed,
+        },
+        verdict: history::verdict(&child).map(str::to_string),
+        outcome: child.outcome.as_ref().map(Word::from),
+        reason: child.reason.as_ref().map(Word::from),
+    });
+    let facts = ChildFacts {
+        id: id.to_string(),
+        project: child.project.clone(),
+        number: child.number,
+        kind: child.kind.as_ref().map(Word::from),
+        issue: child.issue.as_deref().and_then(|issue| issue.parse().ok()),
+        slot: child.slot.as_deref().and_then(|slot| slot.parse().ok()),
+        note: child.note.clone(),
+        why: child.why.clone(),
+        started: child.started.as_deref().and_then(unix_seconds),
+        ended: child.ended_at.as_deref().and_then(unix_seconds),
+        result,
+        pr: child.pr_url.as_deref().and_then(page_number),
+        ci_wait: child.ci_wait.as_ref().map(|wait| LiveCiWait {
+            pr: page_number(&wait.pr_url),
+            run: wait.run_url.as_deref().and_then(page_number),
+        }),
+        image_builds,
+        logs: ChildLogs {
+            child: child.child_log.as_deref().map(|path| {
+                ChildLog::of(
+                    path,
+                    child.child_log_at.as_deref(),
+                    removal_days,
+                    now,
+                    false,
+                )
+            }),
+            passes: child
+                .pass_logs
+                .iter()
+                .map(|path| ChildLog::of(path, None, removal_days, now, true))
+                .collect(),
+        },
+    };
+    Response::json(200, &facts)
 }
 
 fn word(fields: &Map<String, Value>, key: &str) -> Option<String> {

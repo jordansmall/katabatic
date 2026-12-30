@@ -2022,11 +2022,68 @@ fn the_fact_scan_finds_a_url_markup_and_a_time_but_not_a_quoted_line() {
     assert!(!is_iso_time("2026-01-03"));
 }
 
+/// A State root with two ended Children and their logs, which the golden root cannot give: a
+/// log is a file under the State root, so its address cannot be one fixed text there.
+fn api_golden_child_root() -> PathBuf {
+    let root = scratch("api-golden-child");
+    let logs = root.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let path = |name: &str| logs.join(name).to_str().unwrap().to_string();
+    fs::write(logs.join("child-1.log"), "{\"type\":\"result\"}\n").unwrap();
+    fs::write(
+        logs.join("pass-1.log"),
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"on it\"}]}}\n",
+    )
+    .unwrap();
+    fs::write(logs.join("pass-2.log"), "written as plain text\n").unwrap();
+    let first =
+        r#""project":"demo","slot":1,"child":1,"childId":"01945f2c-0000-7000-8000-000000000001""#;
+    let second =
+        r#""project":"demo","slot":2,"child":2,"childId":"01945f2c-0000-7000-8000-000000000002""#;
+    let tails = [
+        (first, "01:00:00", format!(r#""event":"child-started","kind":"work","childLog":"{}""#, path("child-1.log"))),
+        (first, "01:00:01", r#""event":"image-build-started""#.to_string()),
+        (first, "01:00:02", r#""event":"image-build-finished""#.to_string()),
+        (first, "01:00:03", format!(r#""event":"box-started","issue":"212","phase":"fix-pass-1","passLog":"{}""#, path("pass-1.log"))),
+        (first, "01:00:04", format!(r#""event":"box-started","issue":"212","phase":"fix-pass-2","passLog":"{}""#, path("pass-2.log"))),
+        (first, "01:00:05", format!(r#""event":"box-started","issue":"212","phase":"fix-pass-3","passLog":"{}""#, path("pass-3.log"))),
+        (
+            first,
+            "01:09:05",
+            format!(
+                r#""event":"child-ended","exit":"exited","code":0,"outcome":"complete","issue":"212","prUrl":"https://forge.test/o/r/pull/41","note":"merged after a fix","why":"verdict landed","childLog":"{}","passLogs":["{}","{}","{}"],"stoppedOnRequest":false"#,
+                path("child-1.log"), path("pass-1.log"), path("pass-2.log"), path("pass-3.log")
+            ),
+        ),
+        (second, "01:10:00", r#""event":"child-started","kind":"work","childLog":"/l/child-2.log""#.to_string()),
+        (
+            second,
+            "01:10:30",
+            r#""event":"child-ended","exit":"exited","code":0,"outcome":"stalled-for-good","childLog":"/l/child-2.log","passLogs":[],"stoppedOnRequest":false"#.to_string(),
+        ),
+    ];
+    let lines: Vec<String> = tails
+        .iter()
+        .enumerate()
+        .map(|(number, (child, time, tail))| {
+            format!(
+                r#"{{"schema":1,"id":"01945f2c-0000-7000-8000-0000000000d{number}","at":"2026-01-03T{time}Z",{child},{tail}}}"#
+            )
+        })
+        .collect();
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
+    root
+}
+
 /// The private API's resources, each as its fixture file and its path.
 const API_RESOURCES: &[(&str, &str)] = &[
     ("events.json", "/api/v0/events?routine=1"),
     ("live.json", "/api/v0/live"),
     ("projects.json", "/api/v0/projects"),
+    (
+        "child.running.json",
+        "/api/v0/children/01945f2c-0000-7000-8000-00000000000b",
+    ),
 ];
 
 /// What the Dashboard answers for each resource of the private API, one file per resource, as
@@ -2066,6 +2123,23 @@ fn produce_api(root: &PathBuf) -> PathBuf {
         let text = serde_json::to_string_pretty(&answer).unwrap() + "\n";
         fs::write(produced.join(file), text).unwrap();
     }
+    let child_root = api_golden_child_root();
+    let children = Dashboard::start(&child_root, &["--listen", "127.0.0.1:0"]);
+    // The scratch root is the one part of a log's address that is the host's.
+    let scratch_address = format!("/log{}", child_root.to_str().unwrap());
+    for (file, id) in [
+        ("child.ended.json", child_id_of(1)),
+        ("child.failed.json", child_id_of(2)),
+    ] {
+        let answer = api_json(&children, &format!("/api/v0/children/{id}"));
+        let text = serde_json::to_string_pretty(&answer).unwrap() + "\n";
+        fs::write(
+            produced.join(file),
+            text.replace(&scratch_address, "/log/state"),
+        )
+        .unwrap();
+    }
+    let _ = fs::remove_dir_all(&child_root);
     produce_actions(&produced);
     produced
 }
@@ -2276,6 +2350,12 @@ fn the_private_api_serves_its_own_openapi_document() {
     let paths = document["paths"].as_object().unwrap();
     for (_, path) in API_RESOURCES {
         let path = path.split('?').next().unwrap();
+        // A Child is asked for by its identity, which the document names as a parameter.
+        let path = if path.starts_with("/api/v0/children/") {
+            "/api/v0/children/{id}"
+        } else {
+            path
+        };
         assert!(paths.contains_key(path), "{path} is not in the document");
     }
     assert!(paths.contains_key("/api/v0/openapi.json"), "{paths:?}");
@@ -2283,6 +2363,7 @@ fn the_private_api_serves_its_own_openapi_document() {
         ("/api/v0/live", "Live"),
         ("/api/v0/events", "Events"),
         ("/api/v0/projects", "Projects"),
+        ("/api/v0/children/{id}", "Child"),
     ] {
         assert_eq!(
             paths[path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
@@ -2300,7 +2381,12 @@ fn the_openapi_document_describes_the_etag_the_build_header_and_the_versions() {
     let _ = fs::remove_dir_all(&root);
 
     let build = "#/components/headers/XKatabaticBuild";
-    for path in ["/api/v0/live", "/api/v0/events", "/api/v0/projects"] {
+    for path in [
+        "/api/v0/live",
+        "/api/v0/events",
+        "/api/v0/projects",
+        "/api/v0/children/{id}",
+    ] {
         let get = &document["paths"][path]["get"];
         let conditional: Vec<_> = get["parameters"]
             .as_array()
@@ -15680,6 +15766,196 @@ fn live_and_events_answer_a_strong_etag() {
         header_of(&dashboard.get("/api/v0/openapi.json"), "ETag").is_none(),
         "the OpenAPI document is not versioned"
     );
+}
+
+#[test]
+fn the_child_resource_answers_a_childs_facts_with_a_typed_result() {
+    let root = scratch("api-child");
+    seed_events(
+        &root,
+        &[
+            ("2026-01-03T01:00:00Z", child_started("demo", 1, 7, "work")),
+            (
+                "2026-01-03T01:00:01Z",
+                child_ended_event("demo", 7, "/l/child-7.log", Some("complete"), &[]),
+            ),
+        ],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let child = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(7)));
+
+    assert_eq!(child["id"], child_id_of(7));
+    assert_eq!(child["project"], "demo");
+    assert_eq!(child["number"], 7);
+    assert_eq!(
+        child["kind"],
+        serde_json::json!({ "case": "known", "word": "work" })
+    );
+    assert_eq!(child["slot"], 1);
+    assert_eq!(child["started"], 1_767_402_000);
+    assert_eq!(child["ended"], 1_767_402_001);
+    assert_eq!(child["result"]["went"], "succeeded");
+    assert_eq!(
+        child["result"]["outcome"],
+        serde_json::json!({ "case": "known", "word": "complete" })
+    );
+    assert_eq!(child["result"]["verdict"], serde_json::Value::Null);
+    assert_eq!(child["ciWait"], serde_json::Value::Null);
+}
+
+#[test]
+fn the_child_resource_gives_each_log_its_state_its_address_and_whether_it_reads_as_rows() {
+    let root = scratch("api-child-logs");
+    let logs = root.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let (child_log, rows, plain, gone) = (
+        logs.join("child 1.log"),
+        logs.join("pass-1.log"),
+        logs.join("pass-2.log"),
+        logs.join("pass-3.log"),
+    );
+    fs::write(&child_log, "{\"type\":\"assistant\"}\n").unwrap();
+    fs::write(
+        &rows,
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"on it\"}]}}\n",
+    )
+    .unwrap();
+    fs::write(&plain, "not json at all\n").unwrap();
+    let path = |log: &Path| log.to_str().unwrap().to_string();
+    let mut events = vec![(
+        "2026-01-03T01:00:00Z",
+        with_child_log(child_started("demo", 1, 7, "work"), &path(&child_log)),
+    )];
+    for (second, log) in [&rows, &plain, &gone].into_iter().enumerate() {
+        events.push((
+            [
+                "2026-01-03T01:00:01Z",
+                "2026-01-03T01:00:02Z",
+                "2026-01-03T01:00:03Z",
+            ][second],
+            box_started_event("demo", 7, &path(log)),
+        ));
+    }
+    events.push((
+        "2026-01-03T01:00:04Z",
+        child_ended_event(
+            "demo",
+            7,
+            &path(&child_log),
+            Some("complete"),
+            &[&path(&rows), &path(&plain), &path(&gone)],
+        ),
+    ));
+    seed_events(&root, &events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let child = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(7)));
+
+    let address = |log: &Path| format!("/log{}", path(log).replace(' ', "%20"));
+    assert_eq!(
+        child["logs"],
+        serde_json::json!({
+            "child": { "address": address(&child_log), "state": "present", "readable": false },
+            "passes": [
+                { "address": address(&rows), "state": "present", "readable": true },
+                { "address": address(&plain), "state": "present", "readable": false },
+                { "address": address(&gone), "state": "missing", "readable": false },
+            ],
+        })
+    );
+}
+
+#[test]
+fn the_child_resource_has_no_answer_for_a_child_that_never_started_or_an_id_that_is_not_plain() {
+    let root = scratch("api-child-unknown");
+    seed_events(
+        &root,
+        &[("2026-01-03T01:00:00Z", child_started("demo", 1, 7, "work"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    for path in [
+        "/api/v0/children/nobody",
+        "/api/v0/children/",
+        "/api/v0/children/a/b",
+        "/api/v0/children/a%2Fb",
+        "/api/v0/children/<b>",
+    ] {
+        let response = dashboard.get(path);
+        assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+        assert_eq!(body_of(&response), "{\"error\":\"not-found\"}", "{path}");
+        assert!(header_of(&response, "ETag").is_none(), "{path}: {response}");
+        assert!(
+            header_of(&response, "X-Katabatic-Build").is_some(),
+            "{path}: {response}"
+        );
+    }
+}
+
+#[test]
+fn the_child_resource_is_versioned_by_what_it_reads_and_not_modified_for_a_client_holding_it() {
+    let root = scratch("api-child-version");
+    let log = root.join("pass.log");
+    let started = child_started("demo", 1, 7, "work");
+    seed_events(
+        &root,
+        &[
+            ("2026-01-03T01:00:00Z", started),
+            (
+                "2026-01-03T01:00:01Z",
+                box_started_event("demo", 7, log.to_str().unwrap()),
+            ),
+        ],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let path = format!("/api/v0/children/{}", child_id_of(7));
+    let tag = etag_of(&dashboard.get(&path)).to_string();
+
+    let held = conditional_get(&dashboard, &path, &tag);
+    assert!(held.starts_with("HTTP/1.1 304 Not Modified\r\n"), "{held}");
+    assert_eq!(header_of(&held, "ETag"), Some(tag.as_str()));
+    assert_eq!(body_of(&held), "");
+    assert_ne!(tag, etag_of(&dashboard.get("/api/v0/events")));
+
+    // A log that comes to be moves it, though no event did.
+    fs::write(&log, "{\"type\":\"assistant\"}\n").unwrap();
+    let after = dashboard.get(&path);
+    assert!(after.starts_with("HTTP/1.1 200"), "{after}");
+    assert_ne!(etag_of(&after), tag);
+    assert!(!conditional_get(&dashboard, &path, &tag).starts_with("HTTP/1.1 304"));
+}
+
+#[test]
+fn the_child_resource_gives_a_running_child_no_result_and_its_ci_wait() {
+    let root = scratch("api-child-running");
+    let running =
+        r#""project":"demo","slot":1,"child":11,"childId":"01945f2c-0000-7000-8000-00000000000b""#;
+    let lines: Vec<String> = [
+        r#""event":"child-started","kind":"work","childLog":"/l/child-11.log""#,
+        r#""event":"waiting-on-ci","issue":"212","prUrl":"https://forge.test/o/r/pull/41","runUrl":"https://forge.test/o/r/actions/runs/907""#,
+    ]
+    .iter()
+    .enumerate()
+    .map(|(second, tail)| {
+        format!(
+            r#"{{"schema":1,"id":"01945f2c-0000-7000-8000-0000000000c{second}","at":"2026-01-03T02:00:{second:02}Z",{running},{tail}}}"#
+        )
+    })
+    .collect();
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let child = api_json(
+        &dashboard,
+        "/api/v0/children/01945f2c-0000-7000-8000-00000000000b",
+    );
+
+    assert_eq!(child["result"], serde_json::Value::Null);
+    assert_eq!(child["ended"], serde_json::Value::Null);
+    assert_eq!(child["ciWait"], serde_json::json!({ "pr": 41, "run": 907 }));
+    assert_eq!(child["issue"], serde_json::Value::Null);
+    assert_eq!(child["logs"]["passes"], serde_json::json!([]));
 }
 
 /// A GET of `path` that says it already holds `if_none_match`.

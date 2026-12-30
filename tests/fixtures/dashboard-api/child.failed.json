@@ -1,0 +1,35 @@
+{
+  "ciWait": null,
+  "ended": 1767402630,
+  "id": "01945f2c-0000-7000-8000-000000000002",
+  "imageBuilds": [],
+  "issue": null,
+  "kind": {
+    "case": "known",
+    "word": "work"
+  },
+  "logs": {
+    "child": {
+      "address": "/log/l/child-2.log",
+      "readable": false,
+      "state": "missing"
+    },
+    "passes": []
+  },
+  "note": null,
+  "number": 2,
+  "pr": null,
+  "project": "demo",
+  "result": {
+    "outcome": {
+      "case": "unknown",
+      "written": "stalled-for-good"
+    },
+    "reason": null,
+    "verdict": null,
+    "went": "failed"
+  },
+  "slot": 2,
+  "started": 1767402600,
+  "why": null
+}

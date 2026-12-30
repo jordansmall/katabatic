@@ -330,6 +330,8 @@ impl Reading {
 /// A Project's own event for its History, or a Child's own for its page, as the read model reads
 /// it: its time and its reading.
 pub struct ProjectEvent {
+    /// The identity the Events database keys the line by.
+    pub id: String,
     pub at: String,
     pub reading: Reading,
 }
@@ -784,7 +786,7 @@ const IMAGE_BUILDS_SHOWN: usize = 50;
 /// drops the oldest; `ReadModel::image_builds` turns them oldest first.
 static IMAGE_BUILDS_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT at, event FROM events_v1
+        "SELECT at, event, id FROM events_v1
          WHERE child_id = ?1 AND kind IN ('{}', '{}')
          ORDER BY at DESC, id DESC LIMIT {IMAGE_BUILDS_SHOWN}",
         kind!(ImageBuildStarted),
@@ -820,7 +822,7 @@ static REQUEST_ANSWER_SQL: LazyLock<String> = LazyLock::new(|| {
 /// The pause events of a Project and the Requests to it that a Child's history shows.
 static PROJECT_EVENTS_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT at, event FROM (
+        "SELECT at, event, id FROM (
              SELECT at, event, id FROM events_v1
              WHERE kind IN ('{}', '{}', '{}') AND project = ?1
              UNION ALL
@@ -1169,6 +1171,7 @@ impl ReadModel {
         let mut builds: Vec<ProjectEvent> = statement
             .query_map([id], |row| {
                 Ok(ProjectEvent {
+                    id: row.get(2)?,
                     at: row.get(0)?,
                     reading: Reading::of(row.get(1)?),
                 })
@@ -1372,6 +1375,7 @@ impl ReadModel {
         statement
             .query_map(rusqlite::params![project, from, until, cap], |row| {
                 Ok(ProjectEvent {
+                    id: row.get(2)?,
                     at: row.get(0)?,
                     reading: Reading::of(row.get(1)?),
                 })

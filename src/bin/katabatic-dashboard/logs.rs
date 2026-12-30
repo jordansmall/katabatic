@@ -17,6 +17,9 @@ use crate::readable;
 
 const PREFIX: &str = "/log";
 
+/// How much of a log's end is read to see whether it reads as rows.
+pub(crate) const READABLE_WINDOW: u64 = 64 * 1024;
+
 /// The request path that serves the log an event names as `named`.
 pub fn url(named: &str) -> String {
     let mut out = String::from(PREFIX);
@@ -268,7 +271,7 @@ pub(crate) fn open_logs(
         Some(path) => match log_state(path, removable_at, removal_days, now) {
             LogState::Pruned => "<p><span class=\"pruned\">pruned</span></p>".into(),
             LogState::Missing => "<p><span class=\"missing\">missing</span></p>".into(),
-            LogState::Present => tail(path, 64 * 1024, true)
+            LogState::Present => tail(path, READABLE_WINDOW, true)
                 .map(|text| {
                     // The Child log is never read as rows: it is not stream-json.
                     let rows = readable::read(&text).filter(|_| selected > 0);
@@ -315,7 +318,15 @@ pub(crate) fn open_logs(
     )
 }
 
+/// How many days the status file says a log is kept; `None` when it says no removal, and when it
+/// cannot be read at all.
+pub(crate) fn removal_days(state_root: &Path) -> Option<u64> {
+    let status = katabatic::status_reader::read_tolerant_or_why(state_root).ok()?;
+    status.katabatic.removal_days()
+}
+
 /// Whether a log an event names is still on disk.
+#[derive(Clone, Copy)]
 pub(crate) enum LogState {
     Present,
     Pruned,
