@@ -1,0 +1,43 @@
+{
+  "events": [
+    {
+      "id": "01945f2c-0000-7000-8000-000000000009",
+      "kind": "not-json",
+      "line": "{\"schema\":1,\"at\":"
+    },
+    {
+      "id": "01945f2c-0000-7000-8000-000000000006",
+      "kind": "not-built-for",
+      "line": "{\"schema\":2,\"at\":\"2026-01-03T01:00:05Z\",\"event\":\"child-started\"}"
+    },
+    {
+      "event": "child-started",
+      "id": "01945f2c-0000-7000-8000-000000000005",
+      "kind": "unreadable",
+      "line": "{\"at\":\"yesterday\",\"child\":8,\"childLog\":\"/l/child-8.log\",\"event\":\"child-started\",\"kind\":\"work\",\"project\":\"demo\",\"schema\":1,\"slot\":1}"
+    },
+    {
+      "event": "child-ended",
+      "id": "01945f2c-0000-7000-8000-000000000004",
+      "kind": "unreadable",
+      "line": "{\"schema\":1,\"at\":\"2026-01-03T01:00:03Z\",\"event\":\"child-ended\",\"project\":\"demo\"}"
+    },
+    {
+      "event": "sleeping-on-it",
+      "id": "01945f2c-0000-7000-8000-000000000003",
+      "kind": "unknown",
+      "line": "{\"schema\":1,\"at\":\"2026-01-03T01:00:02Z\",\"event\":\"sleeping-on-it\",\"project\":\"demo\",\"depth\":{\"layers\":3}}"
+    },
+    {
+      "at": 1767402001,
+      "id": "01945f2c-0000-7000-8000-000000000002",
+      "kind": "child-ended"
+    },
+    {
+      "at": 1767402000,
+      "id": "01945f2c-0000-7000-8000-000000000001",
+      "kind": "child-started"
+    }
+  ],
+  "older": false
+}

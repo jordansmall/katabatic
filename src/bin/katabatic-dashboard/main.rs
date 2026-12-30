@@ -3,6 +3,7 @@
 //! unattended loop never holds a network listener.
 
 mod actions;
+mod api;
 mod assets;
 mod child;
 mod events;

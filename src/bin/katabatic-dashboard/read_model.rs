@@ -2,7 +2,8 @@
 //! none.
 
 pub(crate) use katabatic::read_model::{
-    Holder, Outcome, ReadModel, Reason, RequestAnswer, Unavailable, open,
+    FeedEntry, FeedFilter, Holder, Outcome, ReadModel, Reading, Reason, RequestAnswer, Unavailable,
+    open, unix_seconds,
 };
 
 use crate::markup::escape;

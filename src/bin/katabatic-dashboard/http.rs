@@ -85,6 +85,14 @@ impl Response {
         }
     }
 
+    pub fn json(status: u16, body: &impl serde::Serialize) -> Response {
+        Response {
+            content_type: "application/json",
+            body: serde_json::to_vec(body).expect("a JSON answer serializes"),
+            ..Response::html(status, String::new())
+        }
+    }
+
     pub fn text(status: u16, body: String) -> Response {
         Response {
             content_type: "text/plain; charset=utf-8",
