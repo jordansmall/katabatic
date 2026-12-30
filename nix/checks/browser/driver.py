@@ -8,6 +8,7 @@ naming the fixture description, and KATABATIC_DURATIONS the table of duration ca
 import fcntl
 import json
 import os
+import re
 import select
 import shutil
 import sqlite3
@@ -468,6 +469,38 @@ def test_the_events_page_draws_the_feed_in_the_browsers_time_zone(harness):
     headings = page.locator('section[data-part="events"] h3').all_inner_texts()
     assert headings == ["Saturday 3 January", "Friday 2 January"], headings
     assert page.locator("h1").all_inner_texts() == ["Events"]
+    assert not refused, refused
+
+
+def test_the_events_page_has_one_top_level_heading_and_named_sections_at_320_pixels(harness):
+    root = harness.state_root("events-outline")
+    for id, project, at in (
+        ("box-1", "demo", "2026-01-02T10:00:00Z"),
+        ("box-2", "another-project", "2026-01-03T20:00:00Z"),
+    ):
+        line = json.dumps({
+            "schema": 1, "event": "box-built", "at": at, "project": project,
+            "result": "succeeded", "output": "", "seconds": 3,
+        })
+        root.insert_event(id=id, at=at, kind="box-built", project=project, event=line)
+    url = harness.serve(root)
+    page = harness.page(width=320)
+    refused = watch_for_refusals(page)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(2)
+
+    snapshot = page.locator("body").aria_snapshot()
+    lines = [line.strip() for line in snapshot.splitlines()]
+    top_level = [line for line in lines if re.search(r"\bheading\b.*\[level=1\]", line)]
+    assert len(top_level) == 1 and '"Events"' in top_level[0], f"{top_level}\n{snapshot}"
+    for landmark in ('region "Events"', 'navigation "Filter events"', "banner", "main"):
+        assert any(line.startswith(f"- {landmark}") for line in lines), f"no {landmark}\n{snapshot}"
+
+    expect(page.get_by_role("heading", level=1)).to_have_count(1)
+    expect(page.get_by_role("region", name="Events", exact=True)).to_be_visible()
+    width = page.evaluate("document.documentElement.scrollWidth")
+    assert width <= 320, f"scrolls sideways: scrollWidth {width} > innerWidth 320"
     assert not refused, refused
 
 
@@ -2747,6 +2780,7 @@ TESTS = [
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
     test_every_header_control_is_reachable_at_320_pixels,
     test_the_events_page_draws_the_feed_in_the_browsers_time_zone,
+    test_the_events_page_has_one_top_level_heading_and_named_sections_at_320_pixels,
     test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings,
     test_a_child_starting_inserts_one_running_card_and_one_finishing_removes_one,
     test_the_open_child_finishing_leaves_the_other_running_cards_in_place,
