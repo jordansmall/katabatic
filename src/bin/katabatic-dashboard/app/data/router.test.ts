@@ -51,7 +51,7 @@ function heldServer() {
 test('a navigation arrives with the query it asked for and the list answered to it', async () => {
   const server = heldServer();
   const router = createRouter({ get: server.get });
-  const arriving = router.navigate('?project=demo');
+  const arriving = router.navigate('?project=demo', null);
   assert.deepEqual(server.urls, ['/api/v0/events?project=demo']);
   server.release[0]!();
   const arrived = await arriving;
@@ -63,11 +63,70 @@ test('a navigation arrives with the query it asked for and the list answered to 
 test('when a second navigation starts before the first is answered, only the second arrives', async () => {
   const server = heldServer();
   const router = createRouter({ get: server.get });
-  const first = router.navigate('?project=a');
-  const second = router.navigate('?project=b');
+  const first = router.navigate('?project=a', null);
+  const second = router.navigate('?project=b', null);
   // The first is answered last, as a slow answer is.
   server.release[1]!();
   assert.deepEqual((await second)?.query.segments, ['project=b']);
   server.release[0]!();
   assert.equal(await first, null);
+});
+
+/** A server for the list that answers at once with the version it is told to be at. */
+function answeringServer(version: { tag: string }) {
+  const server = {
+    urls: [] as string[],
+    get: (async (url) => {
+      server.urls.push(url);
+      return {
+        status: 200,
+        headers: { get: (name: string) => (name.toLowerCase() === 'etag' ? version.tag : null) },
+        json: async () => fixture('events'),
+      };
+    }) as Fetch,
+  };
+  return server;
+}
+
+test('a prefetched page answers a click while the list is still of its version, and not once it has moved', async () => {
+  const version = { tag: '"v1"' };
+  const server = answeringServer(version);
+  const router = createRouter({ get: server.get });
+  await router.prefetch('?project=demo', '"v1"');
+  assert.equal((await router.navigate('?project=demo', '"v1"'))?.list.kind, 'page');
+  assert.equal(server.urls.length, 1);
+
+  version.tag = '"v2"';
+  const moved = await router.navigate('?project=demo', '"v2"');
+  assert.equal(server.urls.length, 2);
+  assert.equal(moved?.list.kind === 'page' && moved.list.etag, '"v2"');
+  await router.navigate('?project=demo', '"v2"');
+  assert.equal(server.urls.length, 2);
+});
+
+test('a page already being asked for is not asked for twice; a click awaits that request', async () => {
+  const server = heldServer();
+  const router = createRouter({ get: server.get });
+  const first = router.prefetch('?project=demo', '"v1"');
+  void router.prefetch('?project=demo', '"v1"');
+  const clicked = router.navigate('?project=demo', '"v1"');
+  assert.deepEqual(server.urls, ['/api/v0/events?project=demo']);
+  server.release[0]!();
+  await first;
+  assert.deepEqual((await clicked)?.query.segments, ['project=demo']);
+  assert.equal(server.urls.length, 1);
+});
+
+test('only the most recently used pages are kept', async () => {
+  const server = answeringServer({ tag: '"v1"' });
+  const router = createRouter({ get: server.get, keep: 2 });
+  for (const search of ['?project=a', '?project=b']) await router.prefetch(search, '"v1"');
+  await router.navigate('?project=a', '"v1"');
+  await router.prefetch('?project=c', '"v1"');
+  assert.equal(server.urls.length, 3);
+  await router.navigate('?project=a', '"v1"');
+  await router.navigate('?project=c', '"v1"');
+  assert.equal(server.urls.length, 3);
+  await router.navigate('?project=b', '"v1"');
+  assert.equal(server.urls.length, 4);
 });

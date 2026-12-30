@@ -879,6 +879,116 @@ def test_following_a_filter_and_an_older_link_moves_the_events_page_without_a_re
     expect(page.get_by_role("link", name="Older", exact=True)).to_have_count(0)
 
 
+def list_requests(page):
+    """Collects the addresses asked of the Events list, from now on."""
+    asked = []
+    page.on(
+        "request",
+        lambda request: asked.append(request.url) if "/api/v0/events" in request.url else None,
+    )
+    return asked
+
+
+def test_resting_the_pointer_on_an_events_link_fetches_its_page_before_the_click(harness):
+    root = harness.state_root("events-prefetch-rest")
+    box_built(root, child_id(1), "2026-01-02T10:00:00Z")
+    box_built(root, child_id(2), "2026-01-02T11:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events?size=2")
+    feed_has_come(page)
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(2)
+    page.evaluate("window.__marker = 'same document'")
+    link = page.locator('main nav[aria-label="Filter events"]').get_by_role("link", name="demo", exact=True)
+    asked = list_requests(page)
+
+    link.hover()
+    page.wait_for_timeout(500)
+    assert len(asked) == 1 and asked[0].endswith("/api/v0/events?size=2&project=demo"), asked
+
+    link.click()
+    expect(link).to_have_attribute("aria-current", "true")
+    page.wait_for_timeout(300)
+    assert len(asked) == 1, f"the click asked again: {asked}"
+    assert page.url == url + "/events?size=2&project=demo", page.url
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+
+
+def test_a_look_entry_is_not_fetched_ahead_as_an_events_page(harness):
+    root = harness.state_root("events-prefetch-look")
+    box_built(root, child_id(1), "2026-01-02T10:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events?size=2")
+    feed_has_come(page)
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(1)
+    asked = list_requests(page)
+
+    menu = page.locator('details[data-part="look"]')
+    menu.locator("summary").click()
+    entries = menu.locator("a:not([aria-current])")
+    expect(entries.first).to_be_visible()
+    assert "/events?" in entries.first.get_attribute("href")
+    entries.first.hover()
+    page.wait_for_timeout(500)
+    entries.nth(1).focus()
+    page.mouse.down()
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    assert asked == [], asked
+
+
+def test_focusing_an_events_link_fetches_its_page_before_it_is_followed(harness):
+    root = harness.state_root("events-prefetch-focus")
+    box_built(root, child_id(1), "2026-01-02T10:00:00Z")
+    box_built(root, child_id(2), "2026-01-02T11:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events?size=2")
+    feed_has_come(page)
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(2)
+    page.evaluate("window.__marker = 'same document'")
+    link = page.locator('main nav[aria-label="Filter events"]').get_by_role("link", name="demo", exact=True)
+    asked = list_requests(page)
+
+    link.focus()
+    page.wait_for_timeout(500)
+    assert len(asked) == 1 and asked[0].endswith("/api/v0/events?size=2&project=demo"), asked
+
+    page.keyboard.press("Enter")
+    expect(link).to_have_attribute("aria-current", "true")
+    page.wait_for_timeout(300)
+    assert len(asked) == 1, f"following the link asked again: {asked}"
+    assert page.url == url + "/events?size=2&project=demo", page.url
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+
+
+def test_pressing_an_events_link_fetches_its_page_before_the_click_is_finished(harness):
+    root = harness.state_root("events-prefetch-press")
+    box_built(root, child_id(1), "2026-01-02T10:00:00Z")
+    box_built(root, child_id(2), "2026-01-02T11:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events?size=2")
+    feed_has_come(page)
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(2)
+    page.evaluate("window.__marker = 'same document'")
+    link = page.locator('main nav[aria-label="Filter events"]').get_by_role("link", name="demo", exact=True)
+    asked = list_requests(page)
+
+    # Neither a rest nor a focus: the press alone, as a touch or a quick click would be.
+    link.evaluate("(el) => el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))")
+    page.wait_for_timeout(300)
+    assert len(asked) == 1 and asked[0].endswith("/api/v0/events?size=2&project=demo"), asked
+
+    link.click()
+    expect(link).to_have_attribute("aria-current", "true")
+    page.wait_for_timeout(300)
+    assert len(asked) == 1, f"the click asked again: {asked}"
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+
+
 def test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_other_pages_load_whole(harness):
     root = harness.state_root("events-left-to-the-browser")
     box_built(root, "box-1", "2026-01-02T10:00:00Z")
@@ -3574,6 +3684,7 @@ TESTS = [
     test_history_and_events_do_not_scroll_sideways_at_320_pixels,
     test_abort_stays_at_the_end_of_a_wrapped_run_line_clear_of_the_timer_at_320_pixels,
     test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels,
+    test_a_look_entry_is_not_fetched_ahead_as_an_events_page,
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
     test_every_header_control_is_reachable_at_320_pixels,
     test_the_events_page_draws_the_feed_in_the_browsers_time_zone,
@@ -3591,6 +3702,9 @@ TESTS = [
     test_an_event_recorded_while_the_events_page_is_open_shows_without_a_reload,
     test_an_open_event_row_and_a_focused_link_survive_a_live_update,
     test_following_a_filter_and_an_older_link_moves_the_events_page_without_a_reload,
+    test_resting_the_pointer_on_an_events_link_fetches_its_page_before_the_click,
+    test_focusing_an_events_link_fetches_its_page_before_it_is_followed,
+    test_pressing_an_events_link_fetches_its_page_before_the_click_is_finished,
     test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_other_pages_load_whole,
     test_a_hidden_events_page_makes_no_requests_and_asks_at_once_when_shown,
     test_stopping_the_server_marks_the_events_page_not_current_and_keeps_its_figures,

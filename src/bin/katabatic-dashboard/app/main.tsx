@@ -154,10 +154,12 @@ poller.subscribe(() => {
 draw();
 
 const router = createRouter();
+// The list's ETag is what the Live view names as `versions.events`, so a held page is current when they are equal.
+const eventsVersion = (): string | null => poller.snapshot().live?.versions.events ?? null;
 
 // The page drawn stays usable until the next is whole; then both appear in one draw.
 async function moveTo(href: string, search: string): Promise<void> {
-  const arrival = await router.navigate(search);
+  const arrival = await router.navigate(search, eventsVersion());
   if (arrival === null) return;
   // A list that could not be read is the browser's to try as an ordinary load.
   if (arrival.list.kind === 'refused') {
@@ -170,15 +172,51 @@ async function moveTo(href: string, search: string): Promise<void> {
   scrollTo(0, 0);
 }
 
+/** The query string of the Events address `target` is in a link to, if the page would move to it itself. */
+function movingLink(target: EventTarget | null): { anchor: Element; search: string } | null {
+  const anchor = target instanceof Element ? target.closest('a[href]') : null;
+  // The Look menu's entries are chosen by the header's own handler, which cancels the click; a fetch would never be used.
+  if (anchor?.closest('[data-part="look"]')) return null;
+  if (anchor === null || (anchor.getAttribute('target') ?? '_self') !== '_self' || anchor.hasAttribute('download')) return null;
+  const search = movedSearch(anchor.getAttribute('href') ?? '', document.baseURI);
+  return search === null ? null : { anchor, search };
+}
+
+const plain = (event: MouseEvent): boolean =>
+  !event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+
 // A plain click is the page's; a modified one still follows the link as the browser would.
 root?.addEventListener('click', (event) => {
-  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
-  if (anchor === null || (anchor.getAttribute('target') ?? '_self') !== '_self' || anchor.hasAttribute('download')) return;
-  const search = movedSearch(anchor.getAttribute('href') ?? '', document.baseURI);
-  if (search === null) return;
+  if (!plain(event)) return;
+  const link = movingLink(event.target);
+  if (link === null) return;
   event.preventDefault();
-  void moveTo(`/events${search}`, search);
+  void moveTo(`/events${link.search}`, link.search);
+});
+
+const REST_MS = 80;
+let resting: { anchor: Element; timer: ReturnType<typeof setTimeout> } | null = null;
+const stopResting = (): void => {
+  if (resting !== null) clearTimeout(resting.timer);
+  resting = null;
+};
+root?.addEventListener('pointerover', (event) => {
+  const link = movingLink(event.target);
+  if (resting !== null && resting.anchor === link?.anchor) return;
+  stopResting();
+  if (link === null) return;
+  resting = { anchor: link.anchor, timer: setTimeout(() => void router.prefetch(link.search, eventsVersion()), REST_MS) };
+});
+root?.addEventListener('focusin', (event) => {
+  const link = movingLink(event.target);
+  if (link !== null) void router.prefetch(link.search, eventsVersion());
+});
+root?.addEventListener('pointerdown', (event) => {
+  const link = plain(event) ? movingLink(event.target) : null;
+  if (link !== null) void router.prefetch(link.search, eventsVersion());
+});
+root?.addEventListener('pointerout', (event) => {
+  if (resting !== null && !(event.relatedTarget instanceof Node && resting.anchor.contains(event.relatedTarget))) stopResting();
 });
 
 // Ages and day headings move with the clock, not with answers; nothing is drawn while the page is hidden.
