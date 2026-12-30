@@ -2,10 +2,12 @@
 
 import type { ComponentChild } from 'preact';
 import type { PageHeader, Theme } from '../meaning/chrome.ts';
-import type { ChildPage, Feed, ProjectsPage } from '../view.ts';
+import type { ChildPage, Feed, LedgerPage, ProjectsPage } from '../view.ts';
 import { ChildFactsPanel, ChildLogsPanel, ImageBuildsPanel } from './child.tsx';
 import { EventsPanel } from './events.tsx';
 import { Header } from './header.tsx';
+import { HistoryPanel } from './history.tsx';
+import { HeadlinePanel, ProjectLinesPanel, RunningPanel, SlotsPanel, UsagePanel } from './ledger.tsx';
 import { Progress } from './progress.tsx';
 import { PoolPanel, ProjectsPanel, type RequestsView } from './projects.tsx';
 
@@ -25,6 +27,7 @@ export type PageValues = {
   feed: Feed;
   projects: ProjectsPage | null;
   child: ChildPage | null;
+  ledger: LedgerPage | null;
   /** Only when the Dashboard offers actions and the page carries its token; `null` offers none. */
   requests: RequestsView | null;
   /** Whether the bar for a wait on a page is drawn. */
@@ -45,11 +48,18 @@ export const panels = {
   child: { place: 'main', draw: (v) => <ChildFactsPanel page={v.child} /> },
   imageBuilds: { place: 'main', draw: (v) => <ImageBuildsPanel page={v.child} /> },
   childLogs: { place: 'main', draw: (v) => <ChildLogsPanel page={v.child} /> },
+  headline: { place: 'main', draw: (v) => <HeadlinePanel page={v.ledger} /> },
+  slots: { place: 'main', draw: (v) => <SlotsPanel page={v.ledger} /> },
+  projectLines: { place: 'main', draw: (v) => <ProjectLinesPanel page={v.ledger} /> },
+  last24: { place: 'main', draw: (v) => <UsagePanel page={v.ledger} /> },
+  running: { place: 'main', draw: (v) => <RunningPanel page={v.ledger} /> },
+  history: { place: 'main', draw: (v) => <HistoryPanel page={v.ledger} /> },
   progress: { place: 'chrome', draw: (v) => <Progress on={v.waiting} /> },
 } satisfies Record<string, Panel>;
 
 export type PanelName = keyof typeof panels;
 
+export const ledgerLayout: PanelName[] = ['header', 'headline', 'slots', 'projectLines', 'last24', 'running', 'history', 'progress'];
 export const eventsLayout: PanelName[] = ['header', 'events', 'progress'];
 export const projectsLayout: PanelName[] = ['header', 'pool', 'projects', 'progress'];
 export const childLayout: PanelName[] = ['header', 'child', 'imageBuilds', 'childLogs', 'progress'];

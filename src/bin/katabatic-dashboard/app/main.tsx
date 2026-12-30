@@ -19,7 +19,7 @@ import { parseQuery, rawQuery } from './meaning/query.ts';
 import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
 import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
-import { childLayout, eventsLayout, Layout, projectsLayout, type PanelName } from './presentation/panels.tsx';
+import { childLayout, eventsLayout, Layout, ledgerLayout, projectsLayout } from './presentation/panels.tsx';
 import { Progress } from './presentation/progress.tsx';
 import { pageView } from './view.ts';
 
@@ -102,9 +102,6 @@ let heardLive: Snapshot['live'] = poller.snapshot().live;
 // Whether the bar for a wait on a page is drawn; see `waitStarted`.
 let barOn = false;
 
-// Until the Ledger has panels of its own, the page at `/` is its header alone.
-const ledgerPlaceholder: PanelName[] = ['header', 'progress'];
-
 function draw(): void {
   if (!root) return;
   const snapshot = poller.snapshot();
@@ -130,7 +127,7 @@ function draw(): void {
       </>
     ) : (
       <Layout
-        layout={shownPath === '/' ? ledgerPlaceholder : shownPath === '/events' ? eventsLayout : shownPath === '/projects' ? projectsLayout : childLayout}
+        layout={shownPath === '/' ? ledgerLayout : shownPath === '/events' ? eventsLayout : shownPath === '/projects' ? projectsLayout : childLayout}
         values={{
           heading: view.child?.kind === 'view' ? view.child.view.heading : view.title,
           headingShown: view.child?.kind === 'view',
@@ -143,6 +140,7 @@ function draw(): void {
           feed: view.feed,
           projects: view.projects,
           child: view.child,
+          ledger: view.ledger,
           requests:
             requests !== null && pauses !== null && snapshot.live?.actions === true
               ? {

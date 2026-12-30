@@ -17,7 +17,7 @@ import { spaced } from './header.tsx';
 
 const Anchor = ({ link }: { link: Link }) => <a href={link.href}>{link.text}</a>;
 
-const words = (phrase: Phrase): ComponentChild[] =>
+export const words = (phrase: Phrase): ComponentChild[] =>
   phrase.map((word) => (typeof word === 'string' ? word : <Anchor link={word} />));
 
 function FilterNav({ filters }: { filters: Filters }) {
