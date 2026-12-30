@@ -82,21 +82,21 @@ const hold = tagged('cause', {
 });
 export type Hold = Decoded<typeof hold>;
 
-const pause = object({
+export const livePause = object({
   made: nullable(number),
   origin: nullable(
     object({ via: literal('cli', 'dashboard', 'unknown'), user: nullable(string) }),
   ),
   ends: nullable(number),
 });
-export type LivePause = Decoded<typeof pause>;
+export type LivePause = Decoded<typeof livePause>;
 
 const project = object({
   name: string,
   enabled: nullable(boolean),
   asleep: boolean,
   held: array(hold),
-  pause: nullable(pause),
+  pause: nullable(livePause),
   tracker: nullable(object({ name: string, scope: string })),
   weight: nullable(number),
   cap: nullable(number),
