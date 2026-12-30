@@ -6,6 +6,7 @@ import {
   eventsUnavailable,
   lookMenu,
   navLinks,
+  notCurrent,
   pageHeader,
   statusAge,
   themeControl,
@@ -150,4 +151,8 @@ test('a feed that is loading, unreadable or not answered says so in a plain sent
     'The events are not shown: the Dashboard answered in a form this page does not understand.',
   );
   assert.equal(eventsRefused('failed'), 'The events are not shown: the Dashboard did not answer.');
+});
+
+test('a page that cannot reach the server says what it shows is the last it knew', () => {
+  assert.equal(notCurrent, 'Not current: the Dashboard cannot be reached, so this is what was last known.');
 });

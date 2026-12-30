@@ -54,6 +54,14 @@ mod list {
             )
         )]
         EVENTS = "events", refreshed: true;
+        #[cfg_attr(
+            not(test),
+            expect(
+                dead_code,
+                reason = "the app draws this part; the stylesheet keys on it"
+            )
+        )]
+        NOT_CURRENT = "not-current", refreshed: false;
         OPEN_CHILD = "open-child", refreshed: false;
         LOOK = "look", refreshed: false;
         LIVE = "live", refreshed: false;

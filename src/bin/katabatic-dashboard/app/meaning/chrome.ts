@@ -155,3 +155,6 @@ export const eventsRefused = (why: 'unreadable' | 'failed'): string =>
   `The events are not shown: the Dashboard ${
     why === 'unreadable' ? 'answered in a form this page does not understand' : 'did not answer'
   }.`;
+
+/** Said beside the status age while the page cannot reach the server and shows what it last knew. */
+export const notCurrent = 'Not current: the Dashboard cannot be reached, so this is what was last known.';
