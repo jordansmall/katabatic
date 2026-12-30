@@ -7,7 +7,7 @@ pkgs.runCommand "dashboard-in-a-browser"
     KATABATIC_DASHBOARD = "${katabatic}/bin/katabatic-dashboard";
     # The description the pause tests apply: it names the Project `demo` and turns actions on.
     KATABATIC_DESCRIPTION = "${../../../tests/fixtures/description.json}";
-    # The duration cases the Dashboard's wording test also reads.
+    # The duration cases the server's and the app's wording tests also read.
     KATABATIC_DURATIONS = "${../../../tests/fixtures/durations.json}";
     # The nixpkgs-pinned browser, so Playwright downloads nothing and does not check the host's
     # distribution for the libraries it would otherwise expect.
