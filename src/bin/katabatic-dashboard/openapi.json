@@ -368,6 +368,60 @@
         }
       }
     },
+    "/api/v0/children/{id}": {
+      "get": {
+        "summary": "One Child's facts, with a typed result and where its logs are.",
+        "description": "Answered from the Events database's reading of the Child and the status file's log removal. The Live view's Child carries none of the outcome or log facts. The id is the Child's identity, as the Live view's id and a History row give it; it names a Child that started. Its version covers the Events inputs, the status file and each of the Child's logs, so a log that grows moves it.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The identity of the Child. Exactly one path segment of letters, digits and - . _ ~ : ; any other id has no answer.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An ETag this resource gave before. If it is still the current one, the answer is 304 with no body. `*`, or a comma-separated list that has it in it, matches; a W/ prefix is ignored (weak comparison).",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Child.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Child" }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified: the ETag sent in If-None-Match is the current one. The body is empty.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "503": {
+            "description": "The Events database cannot be read. It has no ETag.",
+            "headers": {
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/NotAvailable" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/openapi.json": {
       "get": {
         "summary": "This document.",
@@ -669,7 +723,7 @@
             "description": "Null when there is no status to read it from.",
             "oneOf": [{ "$ref": "#/components/schemas/Pool" }, { "type": "null" }]
           },
-          "children": { "type": "array", "items": { "$ref": "#/components/schemas/Child" } },
+          "children": { "type": "array", "items": { "$ref": "#/components/schemas/LiveChild" } },
           "events": {
             "description": "Null while the Events database answers; else why it does not, for the parts that rest on it besides usage: a Holder's id, and a Child's phase, building and ciWait.",
             "oneOf": [{ "$ref": "#/components/schemas/NotAvailable" }, { "type": "null" }]
@@ -796,7 +850,7 @@
           "since": { "description": "Epoch seconds.", "type": ["integer", "null"] }
         }
       },
-      "Child": {
+      "LiveChild": {
         "description": "A Child running in a Slot, with the facts the Ledger's card shows of it. It carries a Slot holder's fields beside its own.",
         "type": "object",
         "additionalProperties": false,
@@ -2276,6 +2330,129 @@
           "path": { "type": "string" },
           "problem": { "type": "string" },
           "line": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "Child": {
+        "description": "One Child, started: what its page shows, and where its logs are.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id", "project", "number", "kind", "issue", "slot", "note", "why", "started", "ended",
+          "result", "pr", "ciWait", "imageBuilds", "logs"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "project": { "type": "string" },
+          "number": { "type": "integer", "minimum": 0 },
+          "kind": {
+            "description": "Null when the Events database records none.",
+            "oneOf": [{ "$ref": "#/components/schemas/Word" }, { "type": "null" }]
+          },
+          "issue": {
+            "description": "Null when it has none, or none that is a number.",
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "slot": { "type": ["integer", "null"], "minimum": 0 },
+          "note": { "description": "The note its end recorded, as written.", "type": ["string", "null"] },
+          "why": { "description": "The why its end recorded, as written.", "type": ["string", "null"] },
+          "started": {
+            "description": "Null when no start reads.",
+            "oneOf": [{ "$ref": "#/components/schemas/EpochSeconds" }, { "type": "null" }]
+          },
+          "ended": {
+            "description": "Null while it runs, and when no end reads. For a leftover the next run found gone, when it was noticed.",
+            "oneOf": [{ "$ref": "#/components/schemas/EpochSeconds" }, { "type": "null" }]
+          },
+          "result": {
+            "description": "Null while it runs.",
+            "oneOf": [{ "$ref": "#/components/schemas/ChildResult" }, { "type": "null" }]
+          },
+          "pr": {
+            "description": "The number of its pull request; null when it has none, or its URL gives none.",
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "ciWait": {
+            "description": "Null unless it is waiting on CI.",
+            "oneOf": [{ "$ref": "#/components/schemas/CiWait" }, { "type": "null" }]
+          },
+          "imageBuilds": {
+            "description": "Its own image build events, oldest first, as the Events resource gives them.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/FeedEntry" }
+          },
+          "logs": { "$ref": "#/components/schemas/ChildLogs" }
+        }
+      },
+      "Word": {
+        "description": "A word the Events database records. A case this build has is known, with its word. Any other is unknown, with what was written only when that is as plain as a cause's word (letters, digits, - and _), and null otherwise: a newer build's wording or markup is never carried.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["case", "word"],
+            "properties": { "case": { "const": "known" }, "word": { "type": "string" } }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["case", "written"],
+            "properties": { "case": { "const": "unknown" }, "written": { "type": ["string", "null"] } }
+          }
+        ]
+      },
+      "ChildResult": {
+        "description": "How an ended Child went, with the words its outcome is given as: the verdict of a research Child when it has one, else the outcome, else the reason; with none of the three there is no outcome to give.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["went", "verdict", "outcome", "reason"],
+        "properties": {
+          "went": {
+            "description": "Succeeded is a completed Child or a landed recovery. Found nothing is one that gave a reason meaning nothing was left to run. Anything else is failed, including a Child with no outcome or one this build has no word for.",
+            "enum": ["succeeded", "found-nothing", "failed"]
+          },
+          "verdict": {
+            "description": "The word a completed research Child settled on, from its why; null for any other Child.",
+            "type": ["string", "null"]
+          },
+          "outcome": { "oneOf": [{ "$ref": "#/components/schemas/Word" }, { "type": "null" }] },
+          "reason": { "oneOf": [{ "$ref": "#/components/schemas/Word" }, { "type": "null" }] }
+        }
+      },
+      "ChildLogs": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["child", "passes"],
+        "properties": {
+          "child": {
+            "description": "Null when the Child has no Child log.",
+            "oneOf": [{ "$ref": "#/components/schemas/ChildLog" }, { "type": "null" }]
+          },
+          "passes": {
+            "description": "Its Pass logs, in pass order.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ChildLog" }
+          }
+        }
+      },
+      "ChildLog": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["address", "state", "readable"],
+        "properties": {
+          "address": {
+            "description": "The path on this Dashboard that serves the log as written, already encoded: the server alone makes it. A Range request reads from it, and Log-View: readable asks for the rows of a Pass log in a range.",
+            "type": "string"
+          },
+          "state": {
+            "description": "Present while the log is on disk. Pruned when it is gone and removal is on and the Child's newest event naming it is older than the removal days; missing otherwise.",
+            "enum": ["present", "pruned", "missing"]
+          },
+          "readable": {
+            "description": "Whether the log reads as rows: true only for a present Pass log whose end holds a JSON object. A Child log never reads as rows.",
+            "type": "boolean"
+          }
         }
       },
       "EpochSeconds": { "description": "Epoch seconds.", "type": "integer" }

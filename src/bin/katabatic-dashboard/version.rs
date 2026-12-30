@@ -12,6 +12,7 @@ use katabatic::events_database::FILE_NAME;
 use katabatic::status_reader;
 use katabatic::{pauses, status};
 
+use crate::logs;
 use crate::read_model;
 use crate::usage;
 
@@ -62,19 +63,54 @@ fn stat_of(path: &Path, hasher: &mut DefaultHasher) {
 /// Reading it never writes under the State root: it only looks at what is there.
 pub fn events(state_root: &Path) -> Version {
     let mut hasher = of_build();
-    stat_of(&state_root.join(status::FILE), &mut hasher);
+    let _ = events_inputs(state_root, &mut hasher);
+    Version(hasher.finish())
+}
+
+/// What the events list is read from, which every resource that reads the Events database rests on.
+///
+/// Returns the Read model it opened, so a caller that reads more of it need not open it again.
+fn events_inputs(state_root: &Path, hasher: &mut DefaultHasher) -> Option<read_model::ReadModel> {
+    stat_of(&state_root.join(status::FILE), hasher);
     // The files first: the writer's last commit may still be in the `-wal`, and a database
     // replaced or pruned moves them though the newest event does not.
     let database = state_root.join(FILE_NAME);
-    stat_of(&database, &mut hasher);
+    stat_of(&database, hasher);
     let mut wal = database.into_os_string();
     wal.push("-wal");
-    stat_of(Path::new(&wal), &mut hasher);
+    stat_of(Path::new(&wal), hasher);
     // A database that does not answer is a value, not a failure: it moves when it starts to.
-    read_model::open(state_root)
-        .and_then(|model| model.newest_event())
-        .ok()
-        .hash(&mut hasher);
+    let model = read_model::open(state_root).ok();
+    model
+        .as_ref()
+        .and_then(|model| model.newest_event().ok())
+        .hash(hasher);
+    model
+}
+
+/// The version of a Child resource: the events list's inputs, which hold the Child's rows and its
+/// image builds and the status file's removal days, and each of its logs. A log moves it by what
+/// is on disk (it is read for whether it reads as rows) and by the state it is in, which turns
+/// from missing to pruned with the clock alone.
+pub fn child(state_root: &Path, id: &str, now: SystemTime) -> Version {
+    let mut hasher = of_build();
+    "child".hash(&mut hasher);
+    id.hash(&mut hasher);
+    let model = events_inputs(state_root, &mut hasher);
+    let found = model.and_then(|model| model.child(id).ok().flatten());
+    if let Some(child) = found {
+        let removal_days = logs::removal_days(state_root);
+        let named = child
+            .child_log
+            .as_deref()
+            .map(|path| (path, child.child_log_at.as_deref()))
+            .into_iter()
+            .chain(child.pass_logs.iter().map(|path| (path.as_str(), None)));
+        for (path, removable_at) in named {
+            stat_of(Path::new(path), &mut hasher);
+            (logs::log_state(path, removable_at, removal_days, now) as u8).hash(&mut hasher);
+        }
+    }
     Version(hasher.finish())
 }
 

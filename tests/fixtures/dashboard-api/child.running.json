@@ -1,0 +1,30 @@
+{
+  "ciWait": {
+    "pr": 41,
+    "run": 907
+  },
+  "ended": null,
+  "id": "01945f2c-0000-7000-8000-00000000000b",
+  "imageBuilds": [],
+  "issue": null,
+  "kind": {
+    "case": "known",
+    "word": "work"
+  },
+  "logs": {
+    "child": {
+      "address": "/log/l/child-11.log",
+      "readable": false,
+      "state": "missing"
+    },
+    "passes": []
+  },
+  "note": null,
+  "number": 11,
+  "pr": null,
+  "project": "demo",
+  "result": null,
+  "slot": 1,
+  "started": 1767405600,
+  "why": null
+}

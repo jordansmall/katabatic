@@ -1,0 +1,70 @@
+{
+  "ciWait": null,
+  "ended": 1767402545,
+  "id": "01945f2c-0000-7000-8000-000000000001",
+  "imageBuilds": [
+    {
+      "at": 1767402001,
+      "child": 1,
+      "childId": "01945f2c-0000-7000-8000-000000000001",
+      "id": "01945f2c-0000-7000-8000-000000000002",
+      "kind": "image-build-started",
+      "project": "demo",
+      "slot": 1
+    },
+    {
+      "at": 1767402002,
+      "child": 1,
+      "childId": "01945f2c-0000-7000-8000-000000000001",
+      "id": "01945f2c-0000-7000-8000-000000000003",
+      "kind": "image-build-finished",
+      "project": "demo",
+      "slot": 1
+    }
+  ],
+  "issue": 212,
+  "kind": {
+    "case": "known",
+    "word": "work"
+  },
+  "logs": {
+    "child": {
+      "address": "/log/state/logs/child-1.log",
+      "readable": false,
+      "state": "present"
+    },
+    "passes": [
+      {
+        "address": "/log/state/logs/pass-1.log",
+        "readable": true,
+        "state": "present"
+      },
+      {
+        "address": "/log/state/logs/pass-2.log",
+        "readable": false,
+        "state": "present"
+      },
+      {
+        "address": "/log/state/logs/pass-3.log",
+        "readable": false,
+        "state": "missing"
+      }
+    ]
+  },
+  "note": "merged after a fix",
+  "number": 1,
+  "pr": 41,
+  "project": "demo",
+  "result": {
+    "outcome": {
+      "case": "known",
+      "word": "complete"
+    },
+    "reason": null,
+    "verdict": null,
+    "went": "succeeded"
+  },
+  "slot": 1,
+  "started": 1767402000,
+  "why": "verdict landed"
+}

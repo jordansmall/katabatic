@@ -318,7 +318,7 @@ fn outcome_cell(child: &events::Child, has_pull_request: bool) -> String {
 
 /// The word a research Child gave as its verdict: a completed Child settled on `verdict`, whose
 /// `why` reads `verdict <word>`.
-fn verdict(child: &events::Child) -> Option<&str> {
+pub(crate) fn verdict(child: &events::Child) -> Option<&str> {
     if !is_complete(child) || child.settle_reason.as_deref() != Some("verdict") {
         return None;
     }
