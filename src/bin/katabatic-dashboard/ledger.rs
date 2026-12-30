@@ -125,18 +125,8 @@ fn running(
     )
 }
 
-/// The read model's Child of each busy Slot, by Slot: the status file says who holds each (a live
-/// Child, or for a busy Slot with none, its leftover) and the read model pairs them with rows.
-/// Also why the read model could not be asked, when so: the cards then hold only what the status
-/// file gives.
-fn children_by_slot(
-    status: &Status,
-    model: Result<&ReadModel, &Unavailable>,
-) -> (Vec<(u64, events::Child)>, Option<String>) {
-    let model = match model {
-        Ok(model) => model,
-        Err(why) => return (Vec::new(), Some(why.explanation())),
-    };
+/// Who the status file says holds each busy Slot, as the read model is asked about them.
+pub(crate) fn holders(status: &Status) -> Vec<Holder<'_>> {
     let mut holders = Vec::new();
     for child in &status.children {
         if let (Some(project), Some(number), Some(slot)) =
@@ -166,7 +156,22 @@ fn children_by_slot(
             });
         }
     }
-    let found = model.children_of_slots(&holders);
+    holders
+}
+
+/// The read model's Child of each busy Slot, by Slot: the status file says who holds each (a live
+/// Child, or for a busy Slot with none, its leftover) and the read model pairs them with rows.
+/// Also why the read model could not be asked, when so: the cards then hold only what the status
+/// file gives.
+fn children_by_slot(
+    status: &Status,
+    model: Result<&ReadModel, &Unavailable>,
+) -> (Vec<(u64, events::Child)>, Option<String>) {
+    let model = match model {
+        Ok(model) => model,
+        Err(why) => return (Vec::new(), Some(why.explanation())),
+    };
+    let found = model.children_of_slots(&holders(status));
     (
         found.children,
         found.unavailable.map(|why| why.explanation()),
@@ -174,7 +179,10 @@ fn children_by_slot(
 }
 
 /// The Child a busy Slot holds, if the read model has it.
-fn matched<'a>(by_slot: &'a [(u64, events::Child)], slot: &Slot) -> Option<&'a events::Child> {
+pub(crate) fn matched<'a>(
+    by_slot: &'a [(u64, events::Child)],
+    slot: &Slot,
+) -> Option<&'a events::Child> {
     by_slot
         .iter()
         .find(|(slot_of, _)| Some(*slot_of) == slot.slot)
@@ -504,7 +512,7 @@ fn waiting_note(reset: Option<&str>, offset: Option<Offset>) -> String {
     }
 }
 
-fn live_child<'a>(status: &'a Status, slot: &Slot) -> Option<&'a Child> {
+pub(crate) fn live_child<'a>(status: &'a Status, slot: &Slot) -> Option<&'a Child> {
     status.children.iter().find(|child| child.slot == slot.slot)
 }
 
