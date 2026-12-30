@@ -141,13 +141,20 @@ class Harness:
         path.mkdir()
         return StateRoot(path)
 
-    def applied_build(self, state_root):
+    def applied_build(self, state_root, request_max_age=None):
         """Gives `state_root` an Applied build holding the fixture description, which names the
-        Project `demo`; returns the description's path, for `serve`. Pausing reads its limits there."""
+        Project `demo`; returns the description's path, for `serve`. Pausing reads its limits there.
+        `request_max_age` replaces the seconds the description gives a Request to be answered."""
         build = state_root.path.parent / (state_root.path.name + "-build")
         build.mkdir()
         description = build / "description.json"
         shutil.copy(os.environ["KATABATIC_DESCRIPTION"], description)
+        if request_max_age is not None:
+            # The copy keeps the store's read-only mode.
+            document = json.loads(description.read_text())
+            document["host"]["requests"]["maxAge"] = request_max_age
+            description.unlink()
+            description.write_text(json.dumps(document))
         (state_root.path / "applied").symlink_to(build)
         return description
 
@@ -680,15 +687,15 @@ def test_links_to_pages_not_yet_moved_carry_the_look_and_theme_in_force(harness)
     expect(page.locator('[data-part="theme"] a')).to_have_attribute(
         "aria-label", "Theme: Dark. Switch to Auto"
     )
-    # Events reads the choice from storage, so only the Ledger's and, with actions on, the server's Projects page need it carried.
-    assert nav_hrefs() == ["/?look=gruvbox&theme=dark", "/projects?look=gruvbox&theme=dark", "/events"], nav_hrefs()
+    # The Events and Projects pages read the choice from storage, so only the Ledger's link needs it carried.
+    assert nav_hrefs() == ["/?look=gruvbox&theme=dark", "/projects", "/events"], nav_hrefs()
 
     # The configured Look and the Auto theme are what a page without them shows, so they stay out.
     menu.get_by_role("link", name="Dracula").click()
-    assert nav_hrefs()[:2] == ["/?theme=dark", "/projects?theme=dark"], nav_hrefs()
+    assert nav_hrefs()[:2] == ["/?theme=dark", "/projects"], nav_hrefs()
 
 
-def test_with_actions_on_the_projects_link_loads_the_servers_page_whole_and_back_does_not_draw_it_in_place(harness):
+def test_with_actions_on_the_projects_page_is_drawn_in_place_like_with_actions_off(harness):
     root = harness.state_root("actions-on-projects-link")
     description = harness.applied_build(root)
     root.write_status(size=1, projects=[{"name": "demo"}])
@@ -697,33 +704,149 @@ def test_with_actions_on_the_projects_link_loads_the_servers_page_whole_and_back
     page.goto(url + "/events")
     page.evaluate("window.__marker = 'same document'")
     link = page.locator("header nav").get_by_role("link", name="Projects", exact=True)
-    # The server's page reads its Look and theme from the query, as the Ledger's does.
-    page.locator('[data-part="theme"] a').click()
-    page.locator('[data-part="theme"] a').click()
-    assert link.get_attribute("href") == "/projects?theme=dark", link.get_attribute("href")
+    assert link.get_attribute("href") == "/projects", link.get_attribute("href")
 
     link.click()
-    page.wait_for_url(url + "/projects?theme=dark")
-    # The app's page has no forms, so the Project's Pause being there means the server's page loaded.
-    pause = page.locator("article", has_text="demo").get_by_role(
-        "button", name="Pause", exact=True
-    )
-    expect(pause).to_be_visible()
-    assert page.evaluate("window.__marker") is None, "the page moved in place"
+    page.wait_for_url(url + "/projects")
+    expect(page.locator("article#demo")).to_be_visible()
+    assert page.evaluate("window.__marker") == "same document", "moving to Projects reloaded the page"
 
-    # Back to the Events page was made by a load, so it is a load too, and the Projects page again is whole.
     page.go_back()
     expect(page.locator("h1")).to_have_text("Events")
-    page.evaluate("window.__marker = 'same document'")
     page.go_forward()
-    expect(pause).to_be_visible()
-    assert page.evaluate("window.__marker") is None, "the page moved in place"
+    expect(page.locator("article#demo")).to_be_visible()
+    assert page.evaluate("window.__marker") == "same document", "Back or Forward reloaded the page"
+
+
+def test_with_actions_on_the_projects_page_offers_check_now_and_try_again_only_to_a_backing_off_project(harness):
+    root = harness.state_root("projects-request-controls")
+    root.write_status(
+        size=1,
+        projects=[{"name": "demo"}, {"name": "failing", "backingOff": {"failures": 2, "nextTrial": None}}],
+    )
+    url = harness.serve(root, harness.applied_build(root))
+    page = harness.page(width=800)
+    page.goto(url + "/projects")
+    demo, failing = page.locator("article#demo"), page.locator("article#failing")
+    check = lambda card: card.get_by_role("button", name="Check for work now", exact=True)
+    again = lambda card: card.get_by_role("button", name="Try again now", exact=True)
+    expect(check(demo)).to_have_count(1)
+    expect(check(failing)).to_have_count(1)
+    expect(again(failing)).to_have_count(1)
+    expect(again(demo)).to_have_count(0)
+
+    # Without actions the page offers none.
+    off = harness.serve(root)
+    page.goto(off + "/projects")
+    expect(demo).to_be_visible()
+    expect(page.get_by_role("button", name="Check for work now", exact=True)).to_have_count(0)
+
+
+def running_katabatic(root):
+    """Holds the State root's lock as Katabatic does, so the Dashboard sees it running; lasts as long as the returned file is open."""
+    lock = (root.path / "katabatic.lock").open("w")
+    fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return lock
+
+
+def answer_request(root, id, answer, **fields):
+    """Records Katabatic's answer to the Request `id`, as it writes it to the Events database: `answer` is
+    request-accepted or request-refused, and `fields` (such as reason) are the event's own."""
+    line = {
+        "schema": 1, "event": answer, "at": "2026-01-02T03:05:00Z", "request": id,
+        "kind": "check-now", "target": "demo", "origin": {"via": "dashboard", "user": None}, **fields,
+    }
+    root.insert_event(id=f"answer-{id}", at=line["at"], kind=answer, event=json.dumps(line))
+
+
+def test_check_now_turns_into_a_pending_mark_at_once_then_shows_taken_up_without_changing_the_card(harness):
+    root = harness.state_root("projects-check-now")
+    root.write_status(size=1, projects=[{"name": "demo"}])
+    lock = running_katabatic(root)
+    url = harness.serve(root, harness.applied_build(root))
+    page = harness.page(width=800)
+    page.goto(url + "/projects")
+    card = page.locator("article#demo")
+    check = card.get_by_role("button", name="Check for work now", exact=True)
+    mark = card.get_by_role("status")
+    state = card.locator("h2 [data-tone]")
+    expect(state).to_have_text("idle")
+    expect(mark).to_have_text("")
+    page.evaluate("window.__marker = 'same document'")
+
+    with page.expect_response("**/api/v0/check-now") as sent:
+        check.click()
+    # At once: the control is gone and the mark in its place, which is announced as it is put there.
+    expect(check).to_have_count(0)
+    expect(mark).not_to_have_text("")
+    expect(mark).to_have_text(re.compile(r"Waiting for Katabatic to take it up"))
+    expect(state).to_have_text("idle")
+
+    answer_request(root, sent.value.json()["id"], "request-accepted")
+    expect(mark).to_have_text("Katabatic took up the request to check demo for work now.", timeout=5_000)
+    expect(state).to_have_text("idle")
+    # Settled: the control returns beside the mark.
+    expect(check).to_have_count(1)
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+    lock.close()
+
+
+def test_a_refused_request_shows_its_reason_in_place_and_a_silent_one_goes_stale(harness):
+    root = harness.state_root("projects-request-refused")
+    root.write_status(size=1, projects=[{"name": "demo"}, {"name": "failing", "backingOff": {"failures": 2, "nextTrial": None}}])
+    lock = running_katabatic(root)
+    url = harness.serve(root, harness.applied_build(root, request_max_age=3))
+    page = harness.page(width=800)
+    page.goto(url + "/projects")
+    card = page.locator("article#demo")
+    check = card.get_by_role("button", name="Check for work now", exact=True)
+    mark = card.get_by_role("status")
+
+    with page.expect_response("**/api/v0/check-now") as sent:
+        check.click()
+    expect(mark).to_have_text(re.compile(r"Waiting for Katabatic"))
+    snapshot = card.aria_snapshot()
+    assert "- status: Request to check demo for work now written. Waiting for Katabatic to take it up." in snapshot, snapshot
+    answer_request(root, sent.value.json()["id"], "request-refused", reason="asleep")
+    expect(mark).to_have_text(
+        "Katabatic refused the request to check demo for work now. The Project is outside its Awake window.",
+        timeout=5_000,
+    )
+    expect(mark).to_have_attribute("data-tone", "warning")
+    snapshot = card.aria_snapshot()
+    assert "- status: Katabatic refused the request to check demo for work now. The Project is outside its Awake window." in snapshot, snapshot
+    expect(check).to_have_count(1)
+
+    # No answer within requests.maxAge (3 seconds here) is stale, which is not a refusal.
+    check.click()
+    expect(mark).to_have_text(re.compile(r"Waiting for Katabatic"))
+    expect(mark).to_have_text(
+        "Katabatic did not answer the request to check demo for work now in time. It may not be running; try again.",
+        timeout=8_000,
+    )
+    expect(check).to_have_count(1)
+    lock.close()
+
+
+def test_a_request_asked_while_katabatic_is_not_running_says_so_in_place(harness):
+    root = harness.state_root("projects-request-not-running")
+    root.write_status(size=1, projects=[{"name": "demo"}])
+    url = harness.serve(root, harness.applied_build(root))
+    page = harness.page(width=800)
+    page.goto(url + "/projects")
+    card = page.locator("article#demo")
+    card.get_by_role("button", name="Check for work now", exact=True).click()
+    expect(card.get_by_role("status")).to_have_text(
+        "Could not ask Katabatic to check demo for work now. Katabatic is not running, so nothing can be asked of it."
+    )
+    expect(card.get_by_role("status")).to_have_attribute("data-tone", "failure")
+    expect(card.get_by_role("button", name="Check for work now", exact=True)).to_have_count(1)
 
 
 def test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it(harness):
     root = harness.state_root("look-matrix")
-    # With actions on, /projects is still the page the server draws from the query's Look and
-    # theme, which the app's pages leave to storage; so it is the reference the app is held to.
+    # The Ledger is still drawn by the server from the query's Look and theme, which the app's
+    # pages leave to storage; so it is the reference the app is held to.
     url = harness.serve(root, harness.applied_build(root))
     paint = """() => {
         const body = getComputedStyle(document.body);
@@ -742,7 +865,7 @@ def test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it(
                     for key, value in (("look", look), ("theme", theme))
                     if value not in ("ledger", "auto")
                 )
-                drawn.goto(url + "/projects" + ("?" + query if query else ""))
+                drawn.goto(url + "/" + ("?" + query if query else ""))
                 wanted = drawn.evaluate(paint)
                 page.evaluate(
                     """([look, theme]) => {
@@ -4269,7 +4392,11 @@ TESTS = [
     test_the_theme_switch_cycles_in_place_and_a_new_tab_opens_in_the_theme,
     test_choosing_on_a_look_in_the_link_makes_it_the_readers_choice,
     test_links_to_pages_not_yet_moved_carry_the_look_and_theme_in_force,
-    test_with_actions_on_the_projects_link_loads_the_servers_page_whole_and_back_does_not_draw_it_in_place,
+    test_with_actions_on_the_projects_page_is_drawn_in_place_like_with_actions_off,
+    test_with_actions_on_the_projects_page_offers_check_now_and_try_again_only_to_a_backing_off_project,
+    test_check_now_turns_into_a_pending_mark_at_once_then_shows_taken_up_without_changing_the_card,
+    test_a_refused_request_shows_its_reason_in_place_and_a_silent_one_goes_stale,
+    test_a_request_asked_while_katabatic_is_not_running_says_so_in_place,
     test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it,
     test_an_event_recorded_while_the_events_page_is_open_shows_without_a_reload,
     test_an_open_event_row_and_a_focused_link_survive_a_live_update,
