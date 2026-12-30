@@ -16444,3 +16444,175 @@ fn a_json_pause_or_resume_from_a_stale_page_is_refused_and_writes_nothing() {
     }
     assert_eq!(katabatic::pauses::read(&root, "demo"), None);
 }
+
+/// A State root whose Events database holds `lines`, as the request-answer tests read it.
+fn request_answer_root(name: &str, lines: &[&str]) -> PathBuf {
+    let root = scratch(name);
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
+    root
+}
+
+#[test]
+fn a_request_with_no_answer_is_pending() {
+    let root = request_answer_root("api-request-pending", &api_lines());
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let answer = api_json(&dashboard, "/api/v0/requests/req-1");
+
+    assert_eq!(answer, serde_json::json!({ "answer": "pending" }));
+}
+
+#[test]
+fn an_accepted_request_is_answered_with_when_its_kind_and_its_target() {
+    let root = request_answer_root(
+        "api-request-accepted",
+        &[
+            r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"request-accepted","request":"req-1","kind":"check-now","target":"demo","origin":{"via":"cli","user":"sam"}}"#,
+        ],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let answer = api_json(&dashboard, "/api/v0/requests/req-1");
+
+    assert_eq!(
+        answer,
+        serde_json::json!({
+            "answer": "accepted",
+            "at": 1_767_402_000,
+            "kind": "check-now",
+            "target": "demo",
+        })
+    );
+}
+
+#[test]
+fn a_refused_request_is_answered_with_its_reason() {
+    let root = request_answer_root(
+        "api-request-refused",
+        &[
+            r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"request-refused","request":"req-2","kind":"abort","target":"c-9","origin":{"via":"dashboard"},"reason":"no-such-child"}"#,
+        ],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let answer = api_json(&dashboard, "/api/v0/requests/req-2");
+
+    assert_eq!(
+        answer,
+        serde_json::json!({
+            "answer": "refused",
+            "at": 1_767_402_000,
+            "kind": "abort",
+            "target": "c-9",
+            "reason": "no-such-child",
+        })
+    );
+}
+
+#[test]
+fn the_request_answer_is_versioned_and_a_held_version_is_answered_not_modified() {
+    let root = request_answer_root("api-request-etag", &api_lines());
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let tag = etag_of(&dashboard.get("/api/v0/requests/req-1")).to_string();
+
+    let response = dashboard.request(&format!(
+        "GET /api/v0/requests/req-1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         If-None-Match: {tag}\r\n\r\n"
+    ));
+
+    assert!(
+        response.starts_with("HTTP/1.1 304 Not Modified\r\n"),
+        "{response}"
+    );
+    assert_eq!(header_of(&response, "ETag"), Some(tag.as_str()));
+}
+
+#[test]
+fn a_pending_request_answer_changes_version_when_its_answer_is_recorded() {
+    let root = request_answer_root("api-request-etag-moves", &api_lines());
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let tag = etag_of(&dashboard.get("/api/v0/requests/req-1")).to_string();
+
+    seed_events(
+        &root,
+        &[(
+            "2026-01-03T01:00:09Z",
+            Event::RequestAccepted {
+                request: "req-1".into(),
+                kind: katabatic::requests::Kind::CheckNow.into(),
+                target: "demo".into(),
+                origin: katabatic::requests::Origin::Dashboard.into(),
+            },
+        )],
+    );
+    let response = dashboard.request(&format!(
+        "GET /api/v0/requests/req-1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         If-None-Match: {tag}\r\n\r\n"
+    ));
+
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("\"answer\":\"accepted\""), "{response}");
+    assert_ne!(etag_of(&response), tag);
+}
+
+#[test]
+fn the_request_answer_without_an_events_database_is_unavailable() {
+    let root = scratch("api-request-no-database");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let response = dashboard.get("/api/v0/requests/req-1");
+
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body_of(&response)).unwrap(),
+        serde_json::json!({ "unavailable": "missing" })
+    );
+}
+
+#[test]
+fn a_path_under_requests_without_exactly_one_id_is_not_found() {
+    let root = request_answer_root("api-request-not-found", &api_lines());
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    for path in [
+        "/api/v0/requests/",
+        "/api/v0/requests",
+        "/api/v0/requests/req-1/more",
+    ] {
+        let response = dashboard.get(path);
+        assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+        assert!(response.contains("not-found"), "{path}: {response}");
+        assert!(header_of(&response, "ETag").is_none(), "{path}: {response}");
+    }
+}
+
+#[test]
+fn a_refusal_this_build_has_no_word_for_is_unknown_beside_the_word_it_was_written_with() {
+    let root = request_answer_root(
+        "api-request-unknown-reason",
+        &[
+            r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"request-refused","request":"r-1","kind":"check-now","target":"demo","origin":{"via":"cli","user":"sam"},"reason":"too-sunny"}"#,
+            r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"request-refused","request":"r-2","reason":"<b>too sunny</b>"}"#,
+            r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"request-refused","request":"r-3"}"#,
+        ],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    assert_eq!(
+        api_json(&dashboard, "/api/v0/requests/r-1"),
+        serde_json::json!({
+            "answer": "refused", "at": 1_767_402_000, "kind": "check-now", "target": "demo",
+            "reason": "unknown", "written": "too-sunny",
+        })
+    );
+    for (id, at) in [("r-2", 1_767_402_001), ("r-3", 1_767_402_002)] {
+        assert_eq!(
+            api_json(&dashboard, &format!("/api/v0/requests/{id}")),
+            serde_json::json!({
+                "answer": "refused", "at": at, "kind": null, "target": null,
+                "reason": "unknown", "written": null,
+            }),
+            "{id}"
+        );
+    }
+}
