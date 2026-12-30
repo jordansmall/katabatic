@@ -86,6 +86,12 @@ impl Response {
         }
     }
 
+    /// The answer to a conditional request whose validator still holds. It has no body, so
+    /// `answer` sends neither a type nor a length for it.
+    pub fn not_modified() -> Response {
+        Response::html(304, String::new())
+    }
+
     pub fn json(status: u16, body: &impl serde::Serialize) -> Response {
         Response {
             content_type: "application/json",
@@ -222,6 +228,7 @@ fn answer(
             query,
             head.range.as_deref(),
             head.readable,
+            head.if_none_match.as_deref(),
             actions,
             now,
         )
@@ -244,6 +251,7 @@ fn answer(
         200 => "OK",
         206 => "Partial Content",
         303 => "See Other",
+        304 => "Not Modified",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
@@ -271,11 +279,19 @@ fn answer(
         .iter()
         .map(|(name, value)| format!("{name}: {value}\r\n"))
         .collect();
+    // A 304 has no body, so a type or a length would describe one that is not there.
+    let body_headers = if response.status == 304 {
+        String::new()
+    } else {
+        format!(
+            "Content-Type: {}\r\nContent-Length: {}\r\n",
+            response.content_type,
+            response.body.len()
+        )
+    };
     let mut out = format!(
-        "HTTP/1.1 {} {reason}\r\n{allow}{content_range}{extra}Content-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\n{allow}{content_range}{extra}{body_headers}X-Content-Type-Options: nosniff\r\nConnection: {}\r\n\r\n",
         response.status,
-        response.content_type,
-        response.body.len(),
         if keep { "keep-alive" } else { "close" }
     )
     .into_bytes();
@@ -313,6 +329,8 @@ pub struct Head {
     pub range: Option<String>,
     /// The `Accept-Encoding` header's value.
     pub accept_encoding: Option<String>,
+    /// The `If-None-Match` header's value.
+    pub if_none_match: Option<String>,
     /// Whether a `Log-View: readable` header came.
     pub readable: bool,
     pub host: Option<String>,
@@ -387,6 +405,7 @@ fn request_head(
         keep_alive,
         range: header_value(headers, "range"),
         accept_encoding: header_value(headers, "accept-encoding"),
+        if_none_match: header_value(headers, "if-none-match"),
         readable: log_view_readable(headers),
         host: header_value(headers, "host"),
         origin: header_value(headers, "origin"),
