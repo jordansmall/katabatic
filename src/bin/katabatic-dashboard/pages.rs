@@ -584,13 +584,21 @@ fn app_page(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime
     let configured = Query::parse("").with_default_look(query.default_look());
     let (html_attr, scheme) = theme_attr(&configured);
     let default_look = configured.default_look().query_value();
+    // A meta element is inert under the page's policy; the token stays out of the Live block,
+    // which the app polls.
+    let token = actions.token.as_deref().map_or(String::new(), |token| {
+        format!(
+            "<meta name=\"katabatic-token\" content=\"{}\">\n",
+            escape(token)
+        )
+    });
     let mut response = Response::html(
         200,
         format!(
             "<!doctype html>\n<html lang=\"en\"{html_attr}{} data-default-look=\"{default_look}\">\
              <head><meta charset=\"utf-8\">\n\
              <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>Events</title>\n\
-             <script src=\"{}\"></script>\n\
+             {token}<script src=\"{}\"></script>\n\
              <link rel=\"stylesheet\" href=\"{}\">\n\
              <script type=\"module\" src=\"{}\"></script></head>\n\
              <body>\n<script type=\"application/json\" id=\"live\">{live}</script>\n\
