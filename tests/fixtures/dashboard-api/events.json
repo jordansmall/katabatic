@@ -1,9 +1,510 @@
 {
   "events": [
     {
-      "id": "01945f2c-0000-7000-8000-000000000009",
+      "id": "01945f2c-0000-7000-8000-0000000000ff",
       "kind": "not-json",
       "line": "{\"schema\":1,\"at\":"
+    },
+    {
+      "at": 1767402109,
+      "count": 3,
+      "from": 1767399000,
+      "id": "01945f2c-0000-7000-8000-000000000038",
+      "kind": "events-lost",
+      "to": 1767399600
+    },
+    {
+      "at": 1767402108,
+      "children": 2,
+      "id": "01945f2c-0000-7000-8000-000000000037",
+      "kind": "replaced",
+      "new": "build-b",
+      "old": "build-a"
+    },
+    {
+      "applied": "build-b",
+      "at": 1767402107,
+      "id": "01945f2c-0000-7000-8000-000000000036",
+      "kind": "replacement-failed",
+      "running": "build-a",
+      "why": "exec failed"
+    },
+    {
+      "applied": "build-b",
+      "at": 1767402106,
+      "id": "01945f2c-0000-7000-8000-000000000035",
+      "kind": "replacement-cancelled",
+      "running": "build-a"
+    },
+    {
+      "applied": "build-b",
+      "at": 1767402105,
+      "id": "01945f2c-0000-7000-8000-000000000034",
+      "kind": "began-waiting-to-replace-itself",
+      "running": "build-a"
+    },
+    {
+      "at": 1767402104,
+      "id": "01945f2c-0000-7000-8000-000000000033",
+      "kind": "stopping"
+    },
+    {
+      "at": 1767402103,
+      "ends": 1767430800,
+      "id": "01945f2c-0000-7000-8000-000000000032",
+      "kind": "pause-expired",
+      "project": "demo"
+    },
+    {
+      "at": 1767402102,
+      "id": "01945f2c-0000-7000-8000-000000000031",
+      "kind": "resumed",
+      "project": "demo"
+    },
+    {
+      "at": 1767402101,
+      "ends": 1767430800,
+      "id": "01945f2c-0000-7000-8000-000000000030",
+      "kind": "paused",
+      "made": 1767401700,
+      "origin": {
+        "user": "sam",
+        "via": "cli"
+      },
+      "project": "demo"
+    },
+    {
+      "at": 1767402100,
+      "id": "01945f2c-0000-7000-8000-00000000002f",
+      "kind": "trial-brought-forward",
+      "project": "demo",
+      "request": "req-1"
+    },
+    {
+      "at": 1767402099,
+      "id": "01945f2c-0000-7000-8000-00000000002e",
+      "kind": "request-refused",
+      "origin": {
+        "via": "dashboard"
+      },
+      "reason": "no-such-child",
+      "request": "req-2",
+      "requestKind": "abort",
+      "target": "c-9"
+    },
+    {
+      "at": 1767402098,
+      "id": "01945f2c-0000-7000-8000-00000000002d",
+      "kind": "request-accepted",
+      "origin": {
+        "user": "sam",
+        "via": "cli"
+      },
+      "request": "req-1",
+      "requestKind": "check-now",
+      "target": "demo"
+    },
+    {
+      "at": 1767402097,
+      "child": 9,
+      "childId": "c-9",
+      "id": "01945f2c-0000-7000-8000-00000000002c",
+      "issue": 212,
+      "kind": "pr-merged",
+      "late": false,
+      "pr": 41,
+      "project": "demo",
+      "slot": 2
+    },
+    {
+      "at": 1767402096,
+      "id": "01945f2c-0000-7000-8000-00000000002b",
+      "issue": 212,
+      "kind": "late-merge-recorded",
+      "project": "demo"
+    },
+    {
+      "at": 1767402095,
+      "id": "01945f2c-0000-7000-8000-00000000002a",
+      "kind": "sweep-recovered",
+      "project": "demo"
+    },
+    {
+      "at": 1767402094,
+      "id": "01945f2c-0000-7000-8000-000000000029",
+      "kind": "sweep-failed",
+      "output": "/l/sweep.log",
+      "project": "demo"
+    },
+    {
+      "at": 1767402093,
+      "id": "01945f2c-0000-7000-8000-000000000028",
+      "kind": "probe-recovered",
+      "project": "demo"
+    },
+    {
+      "at": 1767402092,
+      "id": "01945f2c-0000-7000-8000-000000000027",
+      "kind": "probe-rate-limited",
+      "output": "/l/probe.log",
+      "project": "demo",
+      "reset": 1767420000
+    },
+    {
+      "at": 1767402091,
+      "cause": "exit",
+      "class": "transient",
+      "code": 2,
+      "id": "01945f2c-0000-7000-8000-000000000026",
+      "kind": "probe-failed",
+      "message": "probe died",
+      "output": "/l/probe.log",
+      "project": "demo",
+      "signal": 9,
+      "timeLimitSeconds": 60
+    },
+    {
+      "at": 1767402090,
+      "id": "01945f2c-0000-7000-8000-000000000025",
+      "kind": "demand-changed",
+      "project": "demo",
+      "recover": 3,
+      "research": 1,
+      "work": 2
+    },
+    {
+      "at": 1767402089,
+      "id": "01945f2c-0000-7000-8000-000000000024",
+      "kind": "backing-off-ended",
+      "project": "demo"
+    },
+    {
+      "at": 1767402088,
+      "id": "01945f2c-0000-7000-8000-000000000023",
+      "kind": "backing-off",
+      "project": "demo"
+    },
+    {
+      "at": 1767402087,
+      "id": "01945f2c-0000-7000-8000-000000000022",
+      "kind": "project-awake",
+      "project": "demo"
+    },
+    {
+      "at": 1767402086,
+      "id": "01945f2c-0000-7000-8000-000000000021",
+      "kind": "project-asleep",
+      "project": "demo"
+    },
+    {
+      "at": 1767402085,
+      "id": "01945f2c-0000-7000-8000-000000000020",
+      "kind": "model-account-released"
+    },
+    {
+      "at": 1767402084,
+      "id": "01945f2c-0000-7000-8000-00000000001f",
+      "kind": "model-account-limited"
+    },
+    {
+      "at": 1767402083,
+      "from": 2,
+      "id": "01945f2c-0000-7000-8000-00000000001e",
+      "kind": "pool-resized",
+      "to": 4
+    },
+    {
+      "at": 1767402082,
+      "id": "01945f2c-0000-7000-8000-00000000001d",
+      "issues": [
+        {
+          "blocker": "other/repo#5",
+          "error": "tracker said no",
+          "issue": 215,
+          "project": "other",
+          "state": "unreadable"
+        }
+      ],
+      "kind": "external-blockers-changed",
+      "project": "demo"
+    },
+    {
+      "at": 1767402081,
+      "id": "01945f2c-0000-7000-8000-00000000001c",
+      "issues": [
+        {
+          "issue": 214,
+          "kind": "research"
+        }
+      ],
+      "kind": "foreign-claims-changed",
+      "project": "demo"
+    },
+    {
+      "at": 1767402080,
+      "id": "01945f2c-0000-7000-8000-00000000001b",
+      "kind": "box-built",
+      "output": "/l/box.log",
+      "project": "demo",
+      "result": "passed",
+      "seconds": 95
+    },
+    {
+      "at": 1767402079,
+      "cause": "foreign-claim",
+      "id": "01945f2c-0000-7000-8000-00000000001a",
+      "issues": [
+        {
+          "issue": 213,
+          "kind": "work"
+        }
+      ],
+      "kind": "hold-ended",
+      "project": "demo"
+    },
+    {
+      "at": 1767402078,
+      "cause": "foreign-claim",
+      "history": "claimed twice",
+      "id": "01945f2c-0000-7000-8000-000000000019",
+      "issues": [
+        {
+          "issue": 213,
+          "kind": "work"
+        }
+      ],
+      "kind": "held",
+      "project": "demo",
+      "stampedAt": 1767401100
+    },
+    {
+      "at": 1767402077,
+      "cause": "credentials",
+      "files": [
+        {
+          "line": 3,
+          "path": "/c/token",
+          "problem": "unreadable"
+        }
+      ],
+      "id": "01945f2c-0000-7000-8000-000000000018",
+      "kind": "held",
+      "need": [
+        [
+          "TOKEN",
+          "USER"
+        ],
+        [
+          "KEY"
+        ]
+      ],
+      "project": "demo"
+    },
+    {
+      "at": 1767402076,
+      "child": 9,
+      "childId": "c-9",
+      "id": "01945f2c-0000-7000-8000-000000000017",
+      "kind": "turn-expired",
+      "project": "demo",
+      "slot": 2
+    },
+    {
+      "at": 1767402075,
+      "child": 9,
+      "childId": "c-9",
+      "id": "01945f2c-0000-7000-8000-000000000016",
+      "kind": "report-line-undecodable",
+      "line": "{torn",
+      "project": "demo",
+      "slot": 2
+    },
+    {
+      "at": 1767402074,
+      "child": 9,
+      "childId": "c-9",
+      "childLog": "/l/child-9.log",
+      "code": 1,
+      "exit": "exited",
+      "id": "01945f2c-0000-7000-8000-000000000015",
+      "issue": 212,
+      "kind": "child-ended",
+      "note": "stuck",
+      "outcome": "failed",
+      "passLogs": [
+        "/l/pass-1.log",
+        "/l/pass-2.log"
+      ],
+      "pr": 41,
+      "project": "demo",
+      "reason": "no-work",
+      "recover": "landed",
+      "settleReason": "timeout",
+      "signal": 15,
+      "slot": 2,
+      "stoppedOnRequest": true,
+      "timeLimitSeconds": 3600,
+      "why": "ci-red"
+    },
+    {
+      "at": 1767402073,
+      "id": "01945f2c-0000-7000-8000-000000000014",
+      "issue": 212,
+      "kind": "recover-outcome",
+      "outcome": "landed",
+      "project": "demo"
+    },
+    {
+      "at": 1767402072,
+      "child": 9,
+      "childId": "c-9",
+      "id": "01945f2c-0000-7000-8000-000000000013",
+      "issue": 212,
+      "kind": "waiting-on-ci",
+      "pr": 41,
+      "project": "demo",
+      "run": 907,
+      "slot": 2
+    },
+    {
+      "at": 1767402071,
+      "child": 9,
+      "childId": "c-9",
+      "id": "01945f2c-0000-7000-8000-000000000012",
+      "issue": 212,
+      "kind": "waiting-out-a-limit-ended",
+      "project": "demo",
+      "reset": 1767416400,
+      "slot": 2
+    },
+    {
+      "at": 1767402070,
+      "child": 9,
+      "childId": "c-9",
+      "id": "01945f2c-0000-7000-8000-000000000011",
+      "issue": 212,
+      "kind": "waiting-out-a-limit",
+      "project": "demo",
+      "reset": 1767416400,
+      "slot": 2
+    },
+    {
+      "at": 1767402069,
+      "child": 9,
+      "childId": "c-9",
+      "id": "01945f2c-0000-7000-8000-000000000010",
+      "issue": 212,
+      "kind": "box-started",
+      "passLog": "/l/pass-1.log",
+      "phase": "build",
+      "project": "demo",
+      "slot": 2
+    },
+    {
+      "at": 1767402068,
+      "child": 9,
+      "childId": "c-9",
+      "id": "01945f2c-0000-7000-8000-00000000000f",
+      "kind": "image-build-finished",
+      "project": "demo",
+      "slot": 2
+    },
+    {
+      "at": 1767402067,
+      "child": 9,
+      "childId": "c-9",
+      "id": "01945f2c-0000-7000-8000-00000000000e",
+      "kind": "image-build-started",
+      "project": "demo",
+      "slot": 2
+    },
+    {
+      "at": 1767402066,
+      "child": 9,
+      "childId": "c-9",
+      "id": "01945f2c-0000-7000-8000-00000000000d",
+      "issue": 212,
+      "kind": "child-claimed",
+      "project": "demo",
+      "recordId": "rec-1",
+      "slot": 2
+    },
+    {
+      "at": 1767402065,
+      "child": 10,
+      "childId": "c-10",
+      "childKind": "work",
+      "error": "no such image",
+      "id": "01945f2c-0000-7000-8000-00000000000c",
+      "kind": "child-not-started",
+      "project": "demo",
+      "slot": 2,
+      "why": "launch-failed"
+    },
+    {
+      "at": 1767402064,
+      "child": 9,
+      "childId": "c-9",
+      "childLog": "/l/child-9.log",
+      "id": "01945f2c-0000-7000-8000-00000000000b",
+      "issue": 212,
+      "kind": "leftover-child-ended",
+      "project": "demo",
+      "slot": 2
+    },
+    {
+      "at": 1767402063,
+      "child": 9,
+      "childId": "c-9",
+      "childLog": "/l/child-9.log",
+      "id": "01945f2c-0000-7000-8000-00000000000a",
+      "issue": 212,
+      "kind": "leftover-child-asked-to-stop",
+      "project": "demo",
+      "slot": 2
+    },
+    {
+      "at": 1767402062,
+      "child": 9,
+      "childId": "c-9",
+      "childLog": "/l/child-9.log",
+      "id": "01945f2c-0000-7000-8000-000000000009",
+      "issue": 212,
+      "kind": "leftover-child-gone",
+      "project": "demo",
+      "slot": 2
+    },
+    {
+      "at": 1767402061,
+      "child": 9,
+      "childId": "01945f2c-0000-7000-8000-000000000009",
+      "childKind": "work",
+      "childLog": "/l/child-9.log",
+      "configurationRevision": "rev-1",
+      "id": "01945f2c-0000-7000-8000-000000000008",
+      "issue": 212,
+      "kind": "child-adopted",
+      "modelAccount": "acct-a",
+      "pin": "abc",
+      "project": "demo",
+      "slot": 2,
+      "spindriftVersion": "1.2.3",
+      "startedAt": 1767400200
+    },
+    {
+      "at": 1767402060,
+      "child": 9,
+      "childId": "01945f2c-0000-7000-8000-000000000009",
+      "childKind": "research",
+      "childLog": "/l/child-9.log",
+      "configurationRevision": "rev-1",
+      "id": "01945f2c-0000-7000-8000-000000000007",
+      "kind": "child-started",
+      "modelAccount": "acct-a",
+      "pin": "abc",
+      "project": "demo",
+      "slot": 2,
+      "spindriftVersion": "1.2.3"
     },
     {
       "id": "01945f2c-0000-7000-8000-000000000006",
@@ -30,13 +531,31 @@
     },
     {
       "at": 1767402001,
+      "child": 7,
+      "childId": "01945f2c-0000-7000-8000-000000000007",
+      "childLog": "/var/lib/katabatic/projects/demo/logs/child-7.log",
+      "code": 0,
+      "exit": "exited",
       "id": "01945f2c-0000-7000-8000-000000000002",
-      "kind": "child-ended"
+      "kind": "child-ended",
+      "outcome": "complete",
+      "passLogs": [],
+      "project": "demo",
+      "slot": 1,
+      "stoppedOnRequest": false
     },
     {
       "at": 1767402000,
+      "child": 7,
+      "childId": "01945f2c-0000-7000-8000-000000000007",
+      "childKind": "work",
+      "childLog": "/var/lib/katabatic/projects/demo/logs/child-7.log",
       "id": "01945f2c-0000-7000-8000-000000000001",
-      "kind": "child-started"
+      "kind": "child-started",
+      "pin": "",
+      "project": "demo",
+      "slot": 1,
+      "spindriftVersion": ""
     }
   ],
   "older": false

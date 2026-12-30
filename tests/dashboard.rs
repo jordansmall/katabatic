@@ -1073,14 +1073,10 @@ fn the_events_resource_answers_each_event_with_its_id_at_and_kind() {
 
     assert_eq!(events["older"], false);
     // Newest first, as the page lists them.
-    assert_eq!(
-        events["events"][0],
-        serde_json::json!({
-            "kind": "child-ended",
-            "id": "01945f2c-0000-7000-8000-000000000002",
-            "at": 1_767_402_001,
-        })
-    );
+    let ended = &events["events"][0];
+    assert_eq!(ended["kind"], "child-ended");
+    assert_eq!(ended["id"], "01945f2c-0000-7000-8000-000000000002");
+    assert_eq!(ended["at"], 1_767_402_001);
     assert_eq!(events["events"][1]["kind"], "child-started");
     assert_eq!(events["events"][1]["at"], 1_767_402_000);
     assert_eq!(events["events"].as_array().unwrap().len(), 2);
@@ -1093,6 +1089,212 @@ fn api_events_of(lines: &[&str]) -> Vec<serde_json::Value> {
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let events = api_json(&dashboard, "/api/v0/events");
     events["events"].as_array().unwrap().clone()
+}
+
+#[test]
+fn a_known_event_carries_its_own_fields_beside_its_kind_id_and_time() {
+    let events = api_events_of(&api_lines()[..1]);
+
+    // The event's own `kind` (research, work or recover) cannot share the key the union is tagged by.
+    assert_eq!(
+        events,
+        [serde_json::json!({
+            "kind": "child-started",
+            "id": "01945f2c-0000-7000-8000-000000000001",
+            "at": 1_767_402_000,
+            "project": "demo",
+            "slot": 1,
+            "child": 7,
+            "childId": "01945f2c-0000-7000-8000-000000000007",
+            "childKind": "work",
+            "childLog": "/var/lib/katabatic/projects/demo/logs/child-7.log",
+            "pin": "",
+            "spindriftVersion": "",
+        })]
+    );
+}
+
+#[test]
+fn every_time_an_event_carries_as_text_arrives_as_epoch_seconds() {
+    let at = |tail: &str| format!(r#"{{"schema":1,"at":"2026-01-03T01:00:00Z",{tail}}}"#);
+    // 2026-01-03T01:00:00Z, and one minute and one hour before it.
+    let (now, minute, hour) = (1_767_402_000_i64, 1_767_401_940_i64, 1_767_398_400_i64);
+    let cases = [
+        (
+            at(
+                r#""event":"child-adopted","project":"demo","slot":1,"child":7,"childId":"c","kind":"work","childLog":"/l","pin":"p","spindriftVersion":"s","startedAt":"2026-01-03T00:59:00Z""#,
+            ),
+            serde_json::json!({ "startedAt": minute }),
+        ),
+        (
+            at(
+                r#""event":"probe-rate-limited","project":"demo","reset":"2026-01-03T00:00:00Z","output":"/o""#,
+            ),
+            serde_json::json!({ "reset": hour }),
+        ),
+        (
+            at(
+                r#""event":"waiting-out-a-limit","project":"demo","slot":1,"child":7,"issue":"3","reset":"2026-01-03T01:00:00Z""#,
+            ),
+            serde_json::json!({ "reset": now }),
+        ),
+        (
+            at(
+                r#""event":"held","project":"demo","cause":"foreign-claim","issues":[],"history":"h","stampedAt":"2026-01-03T00:59:00Z""#,
+            ),
+            serde_json::json!({ "stampedAt": minute }),
+        ),
+        (
+            at(
+                r#""event":"paused","project":"demo","made":"2026-01-03T00:00:00Z","ends":"2026-01-03T01:00:00Z""#,
+            ),
+            serde_json::json!({ "made": hour, "ends": now }),
+        ),
+        (
+            at(r#""event":"pause-expired","project":"demo","ends":"2026-01-03T01:00:00Z""#),
+            serde_json::json!({ "ends": now }),
+        ),
+        (
+            at(
+                r#""event":"events-lost","count":2,"from":"2026-01-03T00:00:00Z","to":"2026-01-03T00:59:00Z""#,
+            ),
+            serde_json::json!({ "from": hour, "to": minute }),
+        ),
+    ];
+    for (line, expected) in cases {
+        let events = api_events_of(&[&line]);
+        assert_eq!(events.len(), 1, "{line}");
+        for (key, seconds) in expected.as_object().unwrap() {
+            assert_eq!(events[0][key], *seconds, "{key} of {line}: {events:?}");
+        }
+    }
+}
+
+#[test]
+fn every_issue_an_event_names_arrives_as_a_number() {
+    let at = |tail: &str| format!(r#"{{"schema":1,"at":"2026-01-03T01:00:00Z",{tail}}}"#);
+    let claimed = at(
+        r#""event":"child-claimed","project":"demo","slot":1,"child":7,"issue":"212","recordId":"r""#,
+    );
+    let ended = at(
+        r#""event":"child-ended","project":"demo","slot":1,"child":7,"issue":"213","exit":"exited","code":0,"childLog":"/l","passLogs":[],"stoppedOnRequest":false"#,
+    );
+    let blocked = at(
+        r#""event":"external-blockers-changed","project":"demo","issues":[{"issue":"7","blocker":"other/repo#5","state":"open"}]"#,
+    );
+    let foreign = at(
+        r#""event":"foreign-claims-changed","project":"demo","issues":[{"kind":"work","issue":"9"}]"#,
+    );
+
+    let events = api_events_of(&[&claimed, &ended, &blocked, &foreign]);
+
+    assert_eq!(events[3]["issue"], 212);
+    assert_eq!(events[2]["issue"], 213);
+    assert_eq!(events[1]["issues"][0]["issue"], 7);
+    // A blocker is named as the tracker names it, which may be another repository's issue.
+    assert_eq!(events[1]["issues"][0]["blocker"], "other/repo#5");
+    assert_eq!(
+        events[0]["issues"][0],
+        serde_json::json!({ "kind": "work", "issue": 9 })
+    );
+}
+
+#[test]
+fn a_pull_request_or_ci_run_arrives_as_its_number_never_as_its_url() {
+    let at = |tail: &str| format!(r#"{{"schema":1,"at":"2026-01-03T01:00:00Z",{tail}}}"#);
+    let waiting = at(
+        r#""event":"waiting-on-ci","project":"demo","slot":1,"child":7,"issue":"3","prUrl":"https://forge.test/o/r/pull/41","runUrl":"https://forge.test/o/r/actions/runs/907""#,
+    );
+    let ended = at(
+        r#""event":"child-ended","project":"demo","slot":1,"child":7,"exit":"exited","code":0,"childLog":"/l","passLogs":[],"stoppedOnRequest":false,"prUrl":"https://forge.test/o/r/pull/41/""#,
+    );
+    let merged = at(
+        r#""event":"pr-merged","project":"demo","issue":"3","late":true,"prUrl":"https://forge.test/o/r/pull/41?x=1#top""#,
+    );
+
+    let events = api_events_of(&[&waiting, &ended, &merged]);
+
+    assert_eq!(
+        (events[2]["pr"].clone(), events[2]["run"].clone()),
+        (41.into(), 907.into())
+    );
+    assert_eq!(events[1]["pr"], 41);
+    assert_eq!(events[0]["pr"], 41);
+    for event in &events {
+        assert!(
+            event.get("prUrl").is_none() && event.get("runUrl").is_none(),
+            "{event}"
+        );
+    }
+}
+
+#[test]
+fn a_field_that_names_an_identity_or_time_but_does_not_read_as_one_leaves_the_event_unreadable() {
+    let at = |tail: &str| format!(r#"{{"schema":1,"at":"2026-01-03T01:00:00Z",{tail}}}"#);
+    let lines = [
+        // A time that is not RFC 3339, as a Child's own reset may be.
+        at(
+            r#""event":"waiting-out-a-limit","project":"demo","slot":1,"child":7,"issue":"3","reset":"in five minutes""#,
+        ),
+        at(r#""event":"pause-expired","project":"demo","ends":"2026-01-03 01:00""#),
+        // An issue that is not a number.
+        at(r#""event":"late-merge-recorded","project":"demo","issue":"three""#),
+        // A pull request URL that does not end in the pull request's number.
+        at(
+            r#""event":"pr-merged","project":"demo","issue":"3","late":false,"prUrl":"https://forge.test/o/r/pull/latest""#,
+        ),
+        at(
+            r#""event":"waiting-on-ci","project":"demo","slot":1,"child":7,"issue":"3","prUrl":"41","runUrl":null"#,
+        ),
+    ];
+
+    for line in lines {
+        let events = api_events_of(&[&line]);
+
+        assert_eq!(events.len(), 1, "{line}");
+        assert_eq!(events[0]["kind"], "unreadable", "{line}: {events:?}");
+        assert!(events[0]["event"].is_string(), "{line}");
+    }
+}
+
+#[test]
+fn a_value_a_newer_build_wrote_where_this_one_has_cases_leaves_the_event_unreadable() {
+    let at = |tail: &str| format!(r#"{{"schema":1,"at":"2026-01-03T01:00:00Z",{tail}}}"#);
+    let lines = [
+        at(
+            r#""event":"request-accepted","request":"r","kind":"teleport","target":"demo","origin":{"via":"cli","user":"u"}"#,
+        ),
+        at(
+            r#""event":"request-accepted","request":"r","kind":"check-now","target":"demo","origin":{"via":"web","url":"https://x.test/r"}"#,
+        ),
+        at(r#""event":"request-refused","request":"r","reason":"too-sunny""#),
+        at(r#""event":"held","project":"demo","cause":"mood","detail":"https://x.test/h""#),
+        at(r#""event":"hold-ended","project":"demo","cause":"mood""#),
+        at(
+            r#""event":"paused","project":"demo","ends":"2026-01-03T02:00:00Z","origin":{"via":"web"}"#,
+        ),
+    ];
+
+    for line in lines {
+        let events = api_events_of(&[&line]);
+
+        assert_eq!(events.len(), 1, "{line}");
+        assert_eq!(events[0]["kind"], "unreadable", "{line}: {events:?}");
+    }
+}
+
+#[test]
+fn a_request_carries_its_own_kind_as_request_kind() {
+    let line = r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"request-accepted","request":"r","kind":"check-now","target":"demo","origin":{"via":"dashboard"}}"#;
+
+    let events = api_events_of(&[line]);
+
+    assert_eq!(events[0]["kind"], "request-accepted");
+    assert_eq!(events[0]["requestKind"], "check-now");
+    assert_eq!(
+        events[0]["origin"],
+        serde_json::json!({ "via": "dashboard" })
+    );
 }
 
 #[test]
@@ -1214,26 +1416,187 @@ fn the_events_resource_pages_at_the_default_size_and_says_whether_older_events_f
     assert_eq!(page["older"], true);
 }
 
+/// One line of every kind the library writes, with every optional field given, so a field that
+/// carries a time or a link shows in the fixture.
+const API_GOLDEN_KINDS: &[&str] = &[
+    r#""event":"child-started","project":"demo","slot":2,"child":9,"childId":"01945f2c-0000-7000-8000-000000000009","kind":"research","childLog":"/l/child-9.log","pin":"abc","spindriftVersion":"1.2.3","configurationRevision":"rev-1","modelAccount":"acct-a""#,
+    r#""event":"child-adopted","project":"demo","slot":2,"child":9,"childId":"01945f2c-0000-7000-8000-000000000009","kind":"work","childLog":"/l/child-9.log","pin":"abc","spindriftVersion":"1.2.3","configurationRevision":"rev-1","modelAccount":"acct-a","issue":"212","startedAt":"2026-01-03T00:30:00Z""#,
+    r#""event":"leftover-child-gone","project":"demo","slot":2,"child":9,"childId":"c-9","childLog":"/l/child-9.log","issue":"212""#,
+    r#""event":"leftover-child-asked-to-stop","project":"demo","slot":2,"child":9,"childId":"c-9","childLog":"/l/child-9.log","issue":"212""#,
+    r#""event":"leftover-child-ended","project":"demo","slot":2,"child":9,"childId":"c-9","childLog":"/l/child-9.log","issue":"212""#,
+    r#""event":"child-not-started","project":"demo","slot":2,"child":10,"childId":"c-10","kind":"work","why":"launch-failed","error":"no such image""#,
+    r#""event":"child-claimed","project":"demo","slot":2,"child":9,"childId":"c-9","issue":"212","recordId":"rec-1""#,
+    r#""event":"image-build-started","project":"demo","slot":2,"child":9,"childId":"c-9""#,
+    r#""event":"image-build-finished","project":"demo","slot":2,"child":9,"childId":"c-9""#,
+    r#""event":"box-started","project":"demo","slot":2,"child":9,"childId":"c-9","issue":"212","phase":"build","passLog":"/l/pass-1.log""#,
+    r#""event":"waiting-out-a-limit","project":"demo","slot":2,"child":9,"childId":"c-9","issue":"212","reset":"2026-01-03T05:00:00Z""#,
+    r#""event":"waiting-out-a-limit-ended","project":"demo","slot":2,"child":9,"childId":"c-9","issue":"212","reset":"2026-01-03T05:00:00Z""#,
+    r#""event":"waiting-on-ci","project":"demo","slot":2,"child":9,"childId":"c-9","issue":"212","prUrl":"https://forge.test/o/r/pull/41","runUrl":"https://forge.test/o/r/actions/runs/907""#,
+    r#""event":"recover-outcome","project":"demo","issue":"212","outcome":"landed""#,
+    r#""event":"child-ended","project":"demo","slot":2,"child":9,"childId":"c-9","issue":"212","exit":"exited","code":1,"signal":15,"reason":"no-work","timeLimitSeconds":3600,"outcome":"failed","recover":"landed","note":"stuck","why":"ci-red","settleReason":"timeout","prUrl":"https://forge.test/o/r/pull/41","childLog":"/l/child-9.log","passLogs":["/l/pass-1.log","/l/pass-2.log"],"stoppedOnRequest":true"#,
+    r#""event":"report-line-undecodable","project":"demo","slot":2,"child":9,"childId":"c-9","line":"{torn""#,
+    r#""event":"turn-expired","project":"demo","slot":2,"child":9,"childId":"c-9""#,
+    r#""event":"held","project":"demo","cause":"credentials","need":[["TOKEN","USER"],["KEY"]],"files":[{"path":"/c/token","problem":"unreadable","line":3}]"#,
+    r#""event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"213"}],"history":"claimed twice","stampedAt":"2026-01-03T00:45:00Z""#,
+    r#""event":"hold-ended","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"213"}]"#,
+    r#""event":"box-built","project":"demo","result":"passed","output":"/l/box.log","seconds":95"#,
+    r#""event":"foreign-claims-changed","project":"demo","issues":[{"kind":"research","issue":"214"}]"#,
+    r#""event":"external-blockers-changed","project":"demo","issues":[{"issue":"215","blocker":"other/repo#5","project":"other","state":"unreadable","error":"tracker said no"}]"#,
+    r#""event":"pool-resized","from":2,"to":4"#,
+    r#""event":"model-account-limited","acct":"acct-a""#,
+    r#""event":"model-account-released","acct":"acct-a""#,
+    r#""event":"project-asleep","project":"demo""#,
+    r#""event":"project-awake","project":"demo""#,
+    r#""event":"backing-off","project":"demo""#,
+    r#""event":"backing-off-ended","project":"demo""#,
+    r#""event":"demand-changed","project":"demo","research":1,"work":2,"recover":3"#,
+    r#""event":"probe-failed","project":"demo","cause":"exit","code":2,"signal":9,"class":"transient","message":"probe died","timeLimitSeconds":60,"output":"/l/probe.log""#,
+    r#""event":"probe-rate-limited","project":"demo","reset":"2026-01-03T06:00:00Z","output":"/l/probe.log""#,
+    r#""event":"probe-recovered","project":"demo""#,
+    r#""event":"sweep-failed","project":"demo","output":"/l/sweep.log""#,
+    r#""event":"sweep-recovered","project":"demo""#,
+    r#""event":"late-merge-recorded","project":"demo","issue":"212""#,
+    r#""event":"pr-merged","project":"demo","slot":2,"child":9,"childId":"c-9","issue":"212","prUrl":"https://forge.test/o/r/pull/41","late":false"#,
+    r#""event":"request-accepted","request":"req-1","kind":"check-now","target":"demo","origin":{"via":"cli","user":"sam"}"#,
+    r#""event":"request-refused","request":"req-2","kind":"abort","target":"c-9","origin":{"via":"dashboard"},"reason":"no-such-child""#,
+    r#""event":"trial-brought-forward","project":"demo","request":"req-1""#,
+    r#""event":"paused","project":"demo","made":"2026-01-03T00:55:00Z","origin":{"via":"cli","user":"sam"},"ends":"2026-01-03T09:00:00Z""#,
+    r#""event":"resumed","project":"demo""#,
+    r#""event":"pause-expired","project":"demo","ends":"2026-01-03T09:00:00Z""#,
+    r#""event":"stopping""#,
+    r#""event":"began-waiting-to-replace-itself","running":"build-a","applied":"build-b""#,
+    r#""event":"replacement-cancelled","running":"build-a","applied":"build-b""#,
+    r#""event":"replacement-failed","running":"build-a","applied":"build-b","why":"exec failed""#,
+    r#""event":"replaced","old":"build-a","new":"build-b","children":2"#,
+    r#""event":"events-lost","count":3,"from":"2026-01-03T00:10:00Z","to":"2026-01-03T00:20:00Z""#,
+];
+
 /// A State root whose Events database holds one line of every shape the events resource answers,
 /// with ids and times that never change.
 fn api_golden_root() -> PathBuf {
     let root = scratch("api-golden");
-    let lines = [
-        api_lines()[0],
-        api_lines()[1],
-        r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"sleeping-on-it","project":"demo","depth":{"layers":3}}"#,
-        r#"{"schema":1,"at":"2026-01-03T01:00:03Z","event":"child-ended","project":"demo"}"#,
-        r#"{"schema":1,"at":"yesterday","event":"child-started","project":"demo","slot":1,"child":8,"kind":"work","childLog":"/l/child-8.log"}"#,
-        r#"{"schema":2,"at":"2026-01-03T01:00:05Z","event":"child-started"}"#,
+    let mut lines = vec![
+        api_lines()[0].to_string(),
+        api_lines()[1].to_string(),
+        r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"sleeping-on-it","project":"demo","depth":{"layers":3}}"#.into(),
+        r#"{"schema":1,"at":"2026-01-03T01:00:03Z","event":"child-ended","project":"demo"}"#.into(),
+        r#"{"schema":1,"at":"yesterday","event":"child-started","project":"demo","slot":1,"child":8,"kind":"work","childLog":"/l/child-8.log"}"#.into(),
+        r#"{"schema":2,"at":"2026-01-03T01:00:05Z","event":"child-started"}"#.into(),
     ];
+    for (second, tail) in API_GOLDEN_KINDS.iter().enumerate() {
+        lines.push(format!(
+            r#"{{"schema":1,"at":"2026-01-03T01:01:{second:02}Z",{tail}}}"#
+        ));
+    }
     seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
     seed_torn_row(
         &root,
-        "01945f2c-0000-7000-8000-000000000009",
-        "2026-01-03T01:00:06Z",
+        "01945f2c-0000-7000-8000-0000000000ff",
+        "2026-01-03T01:02:00Z",
         "{\"schema\":1,\"at\":",
     );
     root
+}
+
+#[test]
+fn the_golden_root_holds_an_event_of_every_kind_the_library_writes() {
+    let root = api_golden_root();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let events = api_json(&dashboard, "/api/v0/events");
+    let _ = fs::remove_dir_all(&root);
+
+    let shown: std::collections::BTreeSet<&str> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    let missing: Vec<&&str> = katabatic::events::kinds()
+        .iter()
+        .filter(|kind| !shown.contains(**kind))
+        .collect();
+    assert!(missing.is_empty(), "no golden event of kind {missing:?}");
+}
+
+/// Every string of `value` that is a fact the API gives, as opposed to a line it quotes as
+/// written: the `line` of an event that is not one this build reads.
+fn api_facts<'a>(value: &'a serde_json::Value, found: &mut Vec<&'a str>) {
+    match value {
+        serde_json::Value::String(text) => found.push(text),
+        serde_json::Value::Array(items) => items.iter().for_each(|item| api_facts(item, found)),
+        serde_json::Value::Object(members) => {
+            let quoting = matches!(
+                members.get("kind").and_then(|kind| kind.as_str()),
+                Some("unknown" | "unreadable" | "not-built-for" | "not-json")
+            );
+            for (name, member) in members {
+                if !(quoting && name == "line") {
+                    api_facts(member, found);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_iso_time(text: &str) -> bool {
+    text.as_bytes().windows(11).any(|w| {
+        let digits = |range: std::ops::Range<usize>| w[range].iter().all(u8::is_ascii_digit);
+        digits(0..4)
+            && w[4] == b'-'
+            && digits(5..7)
+            && w[7] == b'-'
+            && digits(8..10)
+            && w[10] == b'T'
+    })
+}
+
+#[test]
+fn no_fact_in_the_api_fixtures_is_a_url_markup_or_a_time_in_text() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dashboard-api");
+    let files = golden::files(&fixtures);
+    assert!(!files.is_empty());
+
+    for (name, text) in files {
+        let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut facts = Vec::new();
+        api_facts(&answer, &mut facts);
+        for fact in facts {
+            assert!(
+                !fact.contains("://") && !fact.contains(['<', '>']) && !is_iso_time(fact),
+                "{name} gives {fact:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_fact_scan_finds_a_url_markup_and_a_time_but_not_a_quoted_line() {
+    let answer = serde_json::json!({ "events": [
+        { "kind": "child-ended", "prUrl": "https://forge.test/o/r/pull/1" },
+        { "kind": "child-ended", "note": "<b>hi</b>" },
+        { "kind": "child-ended", "reset": "2026-01-03T01:00:00Z" },
+        { "kind": "unreadable", "event": "paused", "line": "{\"ends\":\"2026-01-03T01:00:00Z\"}" },
+    ]});
+    let mut facts = Vec::new();
+
+    api_facts(&answer, &mut facts);
+
+    assert_eq!(
+        facts,
+        [
+            "child-ended",
+            "https://forge.test/o/r/pull/1",
+            "child-ended",
+            "<b>hi</b>",
+            "child-ended",
+            "2026-01-03T01:00:00Z",
+            "paused",
+            "unreadable",
+        ]
+    );
+    assert!(is_iso_time("until 2026-01-03T01:00:00Z"));
+    assert!(!is_iso_time("2026-01-03"));
 }
 
 /// The private API's resources, each as its fixture file and its path.

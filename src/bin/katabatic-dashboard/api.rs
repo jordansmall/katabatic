@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use katabatic::events::kinds;
+use katabatic::events::{Event, Open, kinds};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -28,15 +28,18 @@ struct Page {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Entry {
-    Event(Event),
+    Event(Known),
     Other(Other),
 }
 
 #[derive(Serialize)]
-struct Event {
+struct Known {
     kind: String,
     id: String,
     at: i64,
+    /// The event's own fields, as `typed` makes them.
+    #[serde(flatten)]
+    fields: Map<String, Value>,
 }
 
 /// A line that is not one of this build's events, told apart by `kind`.
@@ -72,7 +75,13 @@ fn events(state_root: &Path) -> Response {
         Ok(model) => model,
         Err(_) => return Response::json(503, &Value::Null),
     };
-    let page = match model.feed(FeedFilter::default(), None, PAGE_SIZE, &[]) {
+    // Routine events are kept until the resource takes the page's `routine` filter, so that every
+    // kind can be seen.
+    let all = FeedFilter {
+        routine: true,
+        ..FeedFilter::default()
+    };
+    let page = match model.feed(all, None, PAGE_SIZE, &[]) {
         Ok(page) => page,
         Err(_) => return Response::json(503, &Value::Null),
     };
@@ -80,10 +89,16 @@ fn events(state_root: &Path) -> Response {
         .entries
         .into_iter()
         .filter_map(|FeedEntry { id, reading, .. }| match reading {
-            Reading::Known { fields, .. } => {
+            Reading::Known { event, fields } => {
                 let kind = word(&fields, "event")?;
-                match word(&fields, "at").as_deref().and_then(unix_seconds) {
-                    Some(at) => Some(Entry::Event(Event { kind, id, at })),
+                let at = word(&fields, "at").as_deref().and_then(unix_seconds);
+                match at.zip(typed(&event)) {
+                    Some((at, typed)) => Some(Entry::Event(Known {
+                        kind,
+                        id,
+                        at,
+                        fields: typed,
+                    })),
                     // The read model keeps no text for an event it read, so this is its fields
                     // written out again, not the bytes of the line.
                     None => Some(Entry::Other(Other::Unreadable(Written {
@@ -120,4 +135,92 @@ fn events(state_root: &Path) -> Response {
 
 fn word(fields: &Map<String, Value>, key: &str) -> Option<String> {
     fields.get(key)?.as_str().map(str::to_string)
+}
+
+/// The fields an event writes as RFC 3339 text, which the API gives as epoch seconds.
+const TIMES: [&str; 5] = ["startedAt", "reset", "stampedAt", "made", "ends"];
+
+/// The first and last time an `events-lost` covers; `pool-resized` also has a `from` and a `to`,
+/// which are sizes.
+const LOST_TIMES: [&str; 2] = ["from", "to"];
+
+/// An event's own fields under the names the library writes them with, less the `event` tag
+/// that `kind` replaces. `None` when they cannot be given as facts.
+fn typed(event: &Event) -> Option<Map<String, Value>> {
+    if written_by_a_newer_build(event) {
+        return None;
+    }
+    let Value::Object(mut fields) = serde_json::to_value(event).ok()? else {
+        return None;
+    };
+    fields.remove("event");
+    // `kind` tags the union, so an event's own kind goes by another name.
+    let own = match event {
+        Event::RequestAccepted { .. } | Event::RequestRefused { .. } => "requestKind",
+        _ => "childKind",
+    };
+    if let Some(own_kind) = fields.remove("kind") {
+        fields.insert(own.into(), own_kind);
+    }
+    let lost = matches!(event, Event::EventsLost { .. }).then_some(LOST_TIMES);
+    for key in TIMES.into_iter().chain(lost.into_iter().flatten()) {
+        if let Some(text) = fields.get_mut(key) {
+            *text = unix_seconds(text.as_str()?)?.into();
+        }
+    }
+    numbered(&mut fields)?;
+    for (url, number) in [("prUrl", "pr"), ("runUrl", "run")] {
+        if let Some(text) = fields.remove(url) {
+            fields.insert(number.into(), page_number(text.as_str()?)?.into());
+        }
+    }
+    for claimed in fields
+        .get_mut("issues")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        numbered(claimed.as_object_mut()?)?;
+    }
+    Some(fields)
+}
+
+/// `issue` as the number it reads as; `None` when it is not one.
+fn numbered(fields: &mut Map<String, Value>) -> Option<()> {
+    if let Some(issue) = fields.get_mut("issue") {
+        *issue = issue.as_str()?.parse::<u64>().ok()?.into();
+    }
+    Some(())
+}
+
+/// The number a forge's pull request or CI run URL ends in, as in `https://forge/o/r/pull/41`;
+/// forges differ in the rest of the path, so only the last segment is read.
+fn page_number(url: &str) -> Option<u64> {
+    let (_, path) = url.split_once("://")?;
+    let path = path.split(['?', '#']).next()?.trim_end_matches('/');
+    path.rsplit_once('/')?.1.parse().ok()
+}
+
+/// Whether a cause, kind, origin or reason is one this build has no case for: it would arrive as
+/// whatever JSON the newer build wrote, which no field of this API may carry unchecked.
+fn written_by_a_newer_build(event: &Event) -> bool {
+    match event {
+        Event::Held { cause, .. } => newer(cause),
+        Event::HoldEnded { cause, .. } => newer(cause),
+        Event::RequestAccepted { kind, origin, .. } => newer(kind) || newer(origin),
+        Event::RequestRefused {
+            kind,
+            origin,
+            reason,
+            ..
+        } => {
+            kind.as_ref().is_some_and(newer) || origin.as_ref().is_some_and(newer) || newer(reason)
+        }
+        Event::Paused { origin, .. } => origin.as_ref().is_some_and(newer),
+        _ => false,
+    }
+}
+
+fn newer<T>(open: &Open<T>) -> bool {
+    matches!(open, Open::Unknown(_))
 }
