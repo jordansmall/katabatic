@@ -692,6 +692,16 @@ struct Written {
     line: Option<String>,
 }
 
+/// The Events list as `route` answers it and the `ETag` it gives, for a page that carries the
+/// list it asks for; `None` unless the answer is a 200, which is the only one that has an `ETag`.
+pub(crate) fn events_with_etag(state_root: &Path, query: &Query) -> Option<(String, Vec<u8>)> {
+    // The version first, as `route` does: a write in between makes the list newer than its tag,
+    // so the app asks again rather than holds a list its tag names too late.
+    let etag = version::events(state_root).tag();
+    let answer = events(state_root, query);
+    (answer.status == 200).then_some((etag, answer.body))
+}
+
 fn events(state_root: &Path, query: &Query) -> Response {
     let model = match read_model::open(state_root) {
         Ok(model) => model,

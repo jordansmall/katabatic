@@ -568,17 +568,29 @@ const APP_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'
     style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; \
     frame-ancestors 'none'";
 
-/// The page the app draws: the Live view as an inert JSON block, the stylesheet, the blocking
-/// first-frame script and the bundle, with nothing inline that runs.
-fn app_page(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime) -> Response {
-    let live = api::live(state_root, actions, now).body;
-    let live = String::from_utf8(live).expect("JSON is UTF-8");
+/// A JSON answer as the text of an inert script block.
+fn inert_json(body: Vec<u8>) -> String {
+    let json = String::from_utf8(body).expect("JSON is UTF-8");
     // `<` ends a script element's text if it begins `</script`; U+2028/2029 end a line in
     // older JavaScript. All occur only inside JSON strings, where the escape reads back the same.
-    let live = live
-        .replace('<', "\\u003c")
+    json.replace('<', "\\u003c")
         .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// The page the app draws: the Live view as an inert JSON block, the stylesheet, the blocking
+/// first-frame script and the bundle, with nothing inline that runs. It names its build on
+/// `<html>`, and carries the Events list its query asks for, with that list's `ETag`, as a second
+/// block, left out when the list is not a 200: the app then asks for it.
+fn app_page(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime) -> Response {
+    let live = inert_json(api::live(state_root, actions, now).body);
+    let events = api::events_with_etag(state_root, query).map_or(String::new(), |(etag, body)| {
+        format!(
+            "<script type=\"application/json\" id=\"events\" data-etag=\"{}\">{}</script>\n",
+            escape(&etag),
+            inert_json(body)
+        )
+    });
     // Only the configured default is drawn here: the first-frame script puts the reader's own
     // Look and theme on the root element, from their storage and the link's `look`.
     let configured = Query::parse("").with_default_look(query.default_look());
@@ -595,15 +607,16 @@ fn app_page(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime
     let mut response = Response::html(
         200,
         format!(
-            "<!doctype html>\n<html lang=\"en\"{html_attr}{} data-default-look=\"{default_look}\">\
+            "<!doctype html>\n<html lang=\"en\"{html_attr}{} data-default-look=\"{default_look}\" data-build=\"{}\">\
              <head><meta charset=\"utf-8\">\n\
              <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>Events</title>\n\
              {token}<script src=\"{}\"></script>\n\
              <link rel=\"stylesheet\" href=\"{}\">\n\
              <script type=\"module\" src=\"{}\"></script></head>\n\
-             <body>\n<script type=\"application/json\" id=\"live\">{live}</script>\n\
+             <body>\n<script type=\"application/json\" id=\"live\">{live}</script>\n{events}\
              <div id=\"app\"></div>\n</body></html>\n",
             look_attr(&configured),
+            env!("KATABATIC_BUILD"),
             assets::FIRST_FRAME.path,
             assets::STYLESHEET.path,
             assets::APP.path,
