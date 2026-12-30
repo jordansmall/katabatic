@@ -18,6 +18,9 @@ function fakeServer() {
     liveVersion: 1,
     listVersion: 1,
     down: false,
+    build: 'build-1' as string | null,
+    /** Replaces the body of a 200 from the Live view or the list: how a test says "this build answers in another shape". */
+    bodies: {} as Record<string, unknown>,
     requests: [] as Array<{ url: string; ifNoneMatch: string | undefined }>,
     liveEtag: () => `"live-${server.liveVersion}-${server.listVersion}"`,
     listEtag: () => `"list-${server.listVersion}"`,
@@ -27,10 +30,11 @@ function fakeServer() {
       if (server.down) throw new TypeError('Failed to fetch');
       const live = url === '/api/v0/live';
       const etag = live ? server.liveEtag() : server.listEtag();
-      const body = live ? { ...fixture('live'), versions: { events: server.listEtag() } } : fixture('events');
+      const body = server.bodies[url] ?? (live ? { ...fixture('live'), versions: { events: server.listEtag() } } : fixture('events'));
+      const header = (name: string): string | null => (name.toLowerCase() === 'x-katabatic-build' ? server.build : null);
       return ifNoneMatch === etag
-        ? { status: 304, headers: { get: () => null }, json: async () => JSON.parse('') }
-        : { status: 200, headers: { get: (name: string) => (name.toLowerCase() === 'etag' ? etag : null) }, json: async () => body };
+        ? { status: 304, headers: { get: header }, json: async () => JSON.parse('') }
+        : { status: 200, headers: { get: (name: string) => (name.toLowerCase() === 'etag' ? etag : header(name)) }, json: async () => body };
     }) as Fetch,
   };
   return server;
@@ -57,7 +61,7 @@ function fakeTimers() {
 }
 
 function setup(
-  options: { visible?: boolean; live?: Live | null; list?: FeedAnswer | null; through?: (get: Fetch) => Fetch } = {},
+  options: { visible?: boolean; live?: Live | null; list?: FeedAnswer | null; build?: string | null; through?: (get: Fetch) => Fetch } = {},
 ) {
   const server = fakeServer();
   const timers = fakeTimers();
@@ -69,6 +73,7 @@ function setup(
     visible: () => view.visible,
     live: options.live ?? null,
     list: options.list ?? null,
+    build: 'build' in options ? options.build! : server.build,
   });
   const notified: Snapshot[] = [];
   poller.subscribe((snapshot) => notified.push(snapshot));
@@ -281,4 +286,130 @@ test('a list answered 304 for the version Live names is not asked for again unti
   context.server.listVersion = 3;
   await tick(context);
   assert.deepEqual(asked, ['"list-1"', '"list-1"'], 'a different version is asked for, still against the list on show');
+});
+
+test('an answer from another build freezes the figures, ends the asking, and is told once', async () => {
+  const known = decodeLive(fixture('live'));
+  const context = setup({ list: seeded('"list-1"'), live: known });
+  context.poller.start();
+  await tick(context);
+  const trusted = context.poller.snapshot();
+  assert.equal(trusted.updated, false);
+  const before = context.server.requests.length;
+  const told = context.notified.length;
+
+  context.server.build = 'build-2';
+  context.server.liveVersion = 2;
+  context.server.listVersion = 2;
+  await tick(context);
+  const after = context.poller.snapshot();
+  assert.equal(after.updated, true);
+  assert.equal(after.live, trusted.live, 'the answer that named the new build is not put on show');
+  assert.equal(after.list, trusted.list);
+  assert.deepEqual(urls(context.server).slice(before), ['/api/v0/live'], 'the list is not asked for either');
+  assert.deepEqual(context.timers.pending, [], 'nothing more is scheduled');
+  assert.equal(context.notified.length, told + 1);
+  assert.equal(context.notified.at(-1)?.updated, true);
+
+  context.poller.visibilityChanged();
+  context.poller.versionMoved('"list-3"');
+  context.poller.seedList(seeded('"list-3"'));
+  await context.poller.idle();
+  assert.equal(context.server.requests.length, before + 1);
+  assert.deepEqual(context.timers.pending, []);
+  assert.equal(context.notified.length, told + 1);
+});
+
+test('an answer that names no build, or a page that knows none, is not a different build', async () => {
+  const unnamed = setup({ list: seeded('"list-1"') });
+  unnamed.server.build = null;
+  unnamed.poller.start();
+  await tick(unnamed);
+  assert.equal(unnamed.poller.snapshot().updated, false);
+
+  const unknown = setup({ list: seeded('"list-1"'), build: null });
+  unknown.poller.start();
+  await tick(unknown);
+  assert.equal(unknown.poller.snapshot().updated, false);
+  assert.equal(unknown.timers.pending.length, 1);
+});
+
+test('a Live view this build cannot read is a reason to check the build, not a broken page', async () => {
+  const context = setup({ list: seeded('"list-1"') });
+  context.poller.start();
+  await tick(context);
+  const trusted = context.poller.snapshot();
+  context.server.bodies['/api/v0/live'] = { status: {} };
+  context.server.liveVersion = 2;
+  await tick(context);
+  const after = context.poller.snapshot();
+  assert.equal(after.updated, true);
+  assert.equal(after.live, trusted.live);
+  assert.equal(after.current, true);
+  assert.deepEqual(context.timers.pending, []);
+});
+
+test('a list this build cannot read, or that another build answers, freezes the page the same way', async () => {
+  const unreadable = setup({ list: seeded('"list-1"') });
+  unreadable.poller.start();
+  await tick(unreadable);
+  const trusted = unreadable.poller.snapshot();
+  unreadable.server.bodies['/api/v0/events'] = { events: 'x' };
+  unreadable.server.listVersion = 2;
+  await tick(unreadable);
+  assert.equal(unreadable.poller.snapshot().updated, true);
+  assert.equal(unreadable.poller.snapshot().list, trusted.list, 'the refusal is not drawn over the list');
+  assert.deepEqual(unreadable.timers.pending, []);
+
+  // The build is named on the list's answer only, as when the Live view is answered from a cache.
+  const listFromAnother = (get: Fetch): Fetch =>
+    (async (url, init) => {
+      const answer = await get(url, init);
+      const header = (name: string): string | null => (name.toLowerCase() === 'x-katabatic-build' ? 'build-2' : answer.headers.get(name));
+      return url === '/api/v0/events' ? { ...answer, headers: { get: header } } : answer;
+    }) as Fetch;
+  const other = setup({ list: seeded('"list-1"'), through: listFromAnother });
+  other.poller.start();
+  await tick(other);
+  const held = other.poller.snapshot();
+  other.server.listVersion = 2;
+  await tick(other);
+  assert.equal(other.poller.snapshot().updated, true);
+  assert.equal(other.poller.snapshot().list, held.list);
+});
+
+test('a failed answer that names another build is still an update; one that names none is just a failure', async () => {
+  const failing: Fetch = async () => ({ status: 500, headers: { get: () => 'build-2' }, json: async () => ({}) });
+  const named = setup({ list: seeded('"list-1"'), through: () => failing });
+  named.poller.start();
+  await tick(named);
+  assert.equal(named.poller.snapshot().updated, true);
+
+  const bare = setup({ list: seeded('"list-1"'), through: () => async () => ({ status: 500, headers: { get: () => null }, json: async () => ({}) }) });
+  bare.poller.start();
+  await tick(bare);
+  assert.equal(bare.poller.snapshot().updated, false);
+  assert.equal(bare.poller.snapshot().current, false);
+  assert.equal(bare.timers.pending.length, 1);
+});
+
+test('the page own list, arriving late, is the same check: another build or an unreadable list updates it', () => {
+  const unreadable = setup();
+  unreadable.poller.start();
+  unreadable.poller.seedList({ kind: 'refused', why: 'unreadable' });
+  assert.equal(unreadable.poller.snapshot().updated, true);
+  assert.equal(unreadable.poller.snapshot().list, null);
+  assert.equal(unreadable.notified.length, 1);
+  assert.deepEqual(unreadable.timers.pending, []);
+
+  const other = setup();
+  other.poller.start();
+  other.poller.seedList({ ...seeded('"list-1"'), build: 'build-2' });
+  assert.equal(other.poller.snapshot().updated, true);
+  assert.equal(other.poller.snapshot().list, null);
+
+  const same = setup();
+  same.poller.seedList({ ...seeded('"list-1"'), build: 'build-1' });
+  assert.equal(same.poller.snapshot().updated, false);
+  assert.equal(same.poller.snapshot().list?.kind, 'page');
 });

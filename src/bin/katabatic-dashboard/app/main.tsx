@@ -1,6 +1,6 @@
 import { render } from 'preact';
 import { applyToRoot, remember, remembered } from './data/appearance.ts';
-import { loadEvents } from './data/feed.ts';
+import { loadEvents, readEvents } from './data/feed.ts';
 import { readLive } from './data/live.ts';
 import { createPoller, type Snapshot } from './data/poller.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
@@ -11,8 +11,11 @@ import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
 let query = parseQuery(location.search);
-// Asked for before anything draws, so the answer is on its way while the header is drawn.
-const answer = loadEvents(query);
+// The list the page was served with; only when it carries none this build can read is it asked for, before anything
+// draws, so the answer is on its way while the header is drawn.
+const eventsBlock = document.getElementById('events');
+const inlined = readEvents(eventsBlock?.textContent ?? null, eventsBlock?.dataset.etag ?? null);
+const answer = inlined === null ? loadEvents(query) : null;
 
 const defaultLook = document.documentElement.dataset.defaultLook ?? 'ledger';
 // The first-frame script has already put this on the root element, from the same inputs.
@@ -25,7 +28,8 @@ const poller = createPoller({
   timer: { set: (fn, ms) => setTimeout(fn, ms), clear: (handle) => clearTimeout(handle as number) },
   visible,
   live: readLive(document.getElementById('live')?.textContent ?? null),
-  list: null,
+  list: inlined,
+  build: document.documentElement.dataset.build ?? null,
 });
 
 // The status age in a Live view is the server's as of when it was sent, so it is aged from when it came.
@@ -87,7 +91,10 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Whatever fails in reading the answer must not leave the page on "Loading".
-void answer
-  .then((answered) => poller.seedList(answered))
-  .catch(() => poller.seedList({ kind: 'refused', why: 'unreadable' }))
-  .finally(() => poller.start());
+if (answer === null) poller.start();
+else {
+  answer
+    .then((answered) => poller.seedList(answered))
+    .catch(() => poller.seedList({ kind: 'refused', why: 'unreadable' }))
+    .finally(() => poller.start());
+}

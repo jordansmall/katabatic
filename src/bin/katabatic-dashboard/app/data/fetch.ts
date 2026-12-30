@@ -7,3 +7,6 @@ export type Fetch = (
 
 // `no-store` keeps the browser's own cache out of it: a revalidation there would hide the 304 from the page.
 export const realFetch: Fetch = (url, init) => fetch(url, { ...init, cache: 'no-store' });
+
+/** The response header every API answer names the server's build in. */
+export const BUILD_HEADER = 'X-Katabatic-Build';

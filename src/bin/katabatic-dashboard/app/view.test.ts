@@ -16,7 +16,7 @@ const query = parseQuery('');
 const inForce = { look: 'ledger', theme: 'auto' } as const;
 
 test('a page that knows no list yet says it is loading, under the header the Live view gives', () => {
-  const snapshot: Snapshot = { live, list: null, current: true };
+  const snapshot: Snapshot = { live, list: null, current: true, updated: false };
   const view = pageView(snapshot, query, 1_700_000_000, 1_700_000_000, inForce, 'ledger');
   assert.deepEqual(view.feed, { kind: 'sentence', text: 'Loading events.' });
   assert.equal(view.current, true);
@@ -25,7 +25,7 @@ test('a page that knows no list yet says it is loading, under the header the Liv
 });
 
 test('a page that cannot reach the server keeps what it knew and says it is not current', () => {
-  const snapshot: Snapshot = { live, list: { kind: 'page', page, etag: '"1"' }, current: false };
+  const snapshot: Snapshot = { live, list: { kind: 'page', page, etag: '"1"' }, current: false, updated: false };
   const view = pageView(snapshot, query, 1_700_000_000, 1_700_000_000, inForce, 'ledger');
   assert.equal(view.current, false);
   assert.equal(view.notice, 'Not current: the Dashboard cannot be reached, so this is what was last known.');
@@ -34,15 +34,15 @@ test('a page that cannot reach the server keeps what it knew and says it is not 
 });
 
 test('the status age grows with the time since the Live view was heard, with no new answer', () => {
-  const snapshot: Snapshot = { live, list: null, current: true };
+  const snapshot: Snapshot = { live, list: null, current: true, updated: false };
   const at = (now: number) => pageView(snapshot, query, now, 1000, inForce, 'ledger').header.age?.text;
   assert.ok(at(1010) !== at(1070));
   assert.equal(at(1000), pageView(snapshot, query, 1000, 1000, inForce, 'ledger').header.age?.text);
 });
 
 test('a list the server refused is a sentence or an explanation, in place of the feed', () => {
-  const view = (list: Snapshot['list']) => pageView({ live: null, list, current: true }, query, 0, 0, inForce, 'ledger').feed;
+  const view = (list: Snapshot['list']) => pageView({ live: null, list, current: true, updated: false }, query, 0, 0, inForce, 'ledger').feed;
   assert.deepEqual(view({ kind: 'refused', why: 'failed' }), { kind: 'sentence', text: 'The events are not shown: the Dashboard did not answer.' });
   assert.equal(view({ kind: 'unavailable', why: 'missing' }).kind, 'explanation');
-  assert.equal(pageView({ live: null, list: null, current: true }, query, 0, 0, inForce, 'ledger').header.age, null);
+  assert.equal(pageView({ live: null, list: null, current: true, updated: false }, query, 0, 0, inForce, 'ledger').header.age, null);
 });
