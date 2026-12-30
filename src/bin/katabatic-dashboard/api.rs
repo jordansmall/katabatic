@@ -666,6 +666,23 @@ const LOST_TIMES: [&str; 2] = ["from", "to"];
 /// An event's own fields under the names the library writes them with, less the `event` tag
 /// that `kind` replaces. `None` when they cannot be given as facts.
 fn typed(event: &Event) -> Option<Map<String, Value>> {
+    if let Event::Held {
+        project,
+        cause: Open::Unknown(written),
+    }
+    | Event::HoldEnded {
+        project,
+        cause: Open::Unknown(written),
+    } = event
+    {
+        // As the Live view does: the word the cause was written with, and nothing else of it.
+        let name = written.get("cause").and_then(Value::as_str);
+        return Some(Map::from_iter([
+            ("project".into(), project.as_str().into()),
+            ("cause".into(), "unknown".into()),
+            ("name".into(), name.into()),
+        ]));
+    }
     if written_by_a_newer_build(event) {
         return None;
     }
@@ -724,8 +741,6 @@ fn page_number(url: &str) -> Option<u64> {
 /// whatever JSON the newer build wrote, which no field of this API may carry unchecked.
 fn written_by_a_newer_build(event: &Event) -> bool {
     match event {
-        Event::Held { cause, .. } => newer(cause),
-        Event::HoldEnded { cause, .. } => newer(cause),
         Event::RequestAccepted { kind, origin, .. } => newer(kind) || newer(origin),
         Event::RequestRefused {
             kind,
