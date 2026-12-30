@@ -20,18 +20,60 @@ export function movedSearch(href: string, base: string): string | null {
 /** A page that is ready to be shown whole: the query it is of and the list answered to it. */
 export type Arrival = { query: PageQuery; list: FeedAnswer };
 
-export type RouterDeps = { get?: Fetch };
+/** `keep`: how many pages are held at most. */
+export type RouterDeps = { get?: Fetch; keep?: number };
 
 export function createRouter(deps: RouterDeps = {}) {
   const get = deps.get ?? realFetch;
+  const keep = deps.keep ?? 16;
+  // Keyed by address: the list's version is of the State root and ignores the query, so it cannot tell pages apart.
+  const pages = new Map<string, FeedAnswer & { kind: 'page' }>();
   let latest = 0;
 
+  const keepOne = (search: string, page: FeedAnswer & { kind: 'page' }): void => {
+    pages.delete(search);
+    pages.set(search, page);
+    for (const oldest of pages.keys()) {
+      if (pages.size <= keep) break;
+      pages.delete(oldest);
+    }
+  };
+
+  /** The page held for `search` if the list is still the `version` it is of. */
+  const held = (search: string, version: string | null): FeedAnswer | null => {
+    const page = pages.get(search);
+    if (page === undefined || version === null || page.etag !== version) return null;
+    // Last in the order is the most recently used.
+    keepOne(search, page);
+    return page;
+  };
+
+  const flights = new Map<string, Promise<FeedAnswer>>();
+
+  /** One request per address at a time: whoever asks while it is in flight shares its answer. */
+  const ask = (search: string): Promise<FeedAnswer> => {
+    const flying = flights.get(search);
+    if (flying !== undefined) return flying;
+    const flight = loadEvents(parseQuery(search), undefined, get).then((list) => {
+      flights.delete(search);
+      if (list.kind === 'page') keepOne(search, list);
+      return list;
+    });
+    flights.set(search, flight);
+    return flight;
+  };
+
   return {
+    /** Asks for the page at `search` ahead of a click, unless it is already held for the list's `version`. */
+    prefetch(search: string, version: string | null): Promise<void> {
+      if (held(search, version) !== null) return Promise.resolve();
+      return ask(search).then(() => undefined);
+    },
     /** Asks for the page at `search`; settles `null` when a later navigation began before this one was answered. */
-    async navigate(search: string): Promise<Arrival | null> {
+    async navigate(search: string, version: string | null): Promise<Arrival | null> {
       const mine = ++latest;
       const query = parseQuery(search);
-      const list = await loadEvents(query, undefined, get);
+      const list = held(search, version) ?? (await ask(search));
       return mine === latest ? { query, list } : null;
     },
   };
