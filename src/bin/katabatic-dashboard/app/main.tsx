@@ -6,6 +6,7 @@ import { readLive } from './data/live.ts';
 import { createPoller, type Snapshot } from './data/poller.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
 import { parseQuery, rawQuery } from './meaning/query.ts';
+import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
 import { EventsMain } from './presentation/events.tsx';
 import { Header } from './presentation/header.tsx';
 import { pageView } from './view.ts';
@@ -26,13 +27,18 @@ const now = (): number => Date.now() / 1000;
 const clock = freezable(now);
 const visible = (): boolean => document.visibilityState === 'visible';
 
+// The page's own build, under which a reload is remembered for the rest of the tab's life.
+const reloadKey = 'katabatic-reloaded-from';
+const ownBuild = document.documentElement.dataset.build ?? null;
+
 const poller = createPoller({
   query,
   timer: { set: (fn, ms) => setTimeout(fn, ms), clear: (handle) => clearTimeout(handle as number) },
   visible,
   live: readLive(document.getElementById('live')?.textContent ?? null),
   list: inlined,
-  build: document.documentElement.dataset.build ?? null,
+  build: ownBuild,
+  answered: forgetReload,
 });
 
 // The status age in a Live view is the server's as of when it was sent, so it is aged from when it came.
@@ -78,14 +84,75 @@ function chooseTheme(theme: Theme): void {
   draw();
 }
 
+let lastActivity = Date.now();
+let watching: ReturnType<typeof setInterval> | null = null;
+
+function storedReload(): string | null {
+  try {
+    return sessionStorage.getItem(reloadKey);
+  } catch {
+    return null;
+  }
+}
+
+// Once its own build has answered, a later update is a new build, not the same trouble again.
+function forgetReload(): void {
+  try {
+    sessionStorage.removeItem(reloadKey);
+  } catch {
+    // nothing was stored that could hold the page back
+  }
+}
+
+/** Reloads if the page is updated, nothing would be lost, and it has not already reloaded on this same build. */
+function reload(trigger: Moment['trigger']): void {
+  if (!poller.snapshot().updated) return;
+  const typing = 'input:not([type=button],[type=checkbox],[type=radio],[type=submit]), textarea, select, [contenteditable]';
+  const moment: Moment = {
+    trigger,
+    idleMs: Date.now() - lastActivity,
+    typing: document.activeElement?.matches(typing) ?? false,
+    menuOpen: document.querySelector('details[data-part="look"][open]') !== null,
+  };
+  if (!reloadNow(moment)) return;
+  // Updated again on the very build it reloaded from means the server still cannot be read; reloading again would loop.
+  // Known limit: behind a rolling deploy a reload can get the old build's HTML and the new build's answers, so the page stays as it is.
+  if (reloadedBefore(storedReload(), ownBuild)) {
+    if (watching !== null) clearInterval(watching);
+    return;
+  }
+  try {
+    sessionStorage.setItem(reloadKey, ownBuild ?? '');
+  } catch {
+    return; // without the entry the loop guard cannot hold, so the page stays rather than risk a loop
+  }
+  location.reload();
+}
+
+// The idle wait counts from the moment the page became updated; a check that finds a menu open or text typed tries again.
+function watchForReload(): void {
+  if (watching !== null) return;
+  lastActivity = Date.now();
+  watching = setInterval(() => reload('idle'), 1000);
+}
+for (const activity of ['keydown', 'pointerdown', 'input', 'wheel', 'scroll'])
+  window.addEventListener(activity, () => (lastActivity = Date.now()), { capture: true, passive: true });
+// A click the app handled in place is one the browser will not follow, so it is the app that moves on to the new build.
+window.addEventListener('click', (event) => {
+  if (event.defaultPrevented) reload('click');
+});
+
+let ticking: ReturnType<typeof setInterval> | null = null;
 poller.subscribe(() => {
   draw();
-  if (poller.snapshot().updated) tick(); // stops the clock's interval; ticking cannot change a frozen page
+  if (poller.snapshot().updated) {
+    tick(); // stops the clock's interval; ticking cannot change a frozen page
+    watchForReload();
+  }
 });
 draw();
 
 // Ages and day headings move with the clock, not with answers; nothing is drawn while the page is hidden.
-let ticking: ReturnType<typeof setInterval> | null = null;
 function tick(): void {
   if (ticking !== null) clearInterval(ticking);
   ticking = visible() && !poller.snapshot().updated ? setInterval(draw, 1000) : null;
@@ -94,6 +161,7 @@ tick();
 document.addEventListener('visibilitychange', () => {
   tick();
   if (visible()) draw();
+  else reload('hidden');
   poller.visibilityChanged();
 });
 
