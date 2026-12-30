@@ -3,19 +3,38 @@
   "info": {
     "title": "Katabatic Dashboard private API",
     "version": "v0",
-    "description": "The API the Dashboard's single-page app reads. It is private to that app and is v0: it is not a Published surface, so none of a Published surface's promises apply, and its shape may change in any release. This document is written by hand and no code is generated from it, so change it in the same change as any resource it describes. Any other path under /api/v0 answers 404 with the NotFound response, which is described once because it belongs to no path of its own."
+    "description": "The API the Dashboard's single-page app reads. It is private to that app and is v0: it is not a Published surface, so none of a Published surface's promises apply, and its shape may change in any release. This document is written by hand and no code is generated from it, so change it in the same change as any resource it describes. Any other path under /api/v0 answers 404 with the NotFound response, and any method but GET or HEAD answers 405 with the MethodNotAllowed response; each is described once because it belongs to no path of its own."
   },
   "paths": {
     "/api/v0/live": {
       "get": {
         "summary": "The Live view as one resource.",
+        "parameters": [
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An ETag this resource gave before. If it is still the current one, the answer is 304 with no body. `*`, or a comma-separated list that has it in it, matches; a W/ prefix is ignored (weak comparison).",
+            "schema": { "type": "string" }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The Live view.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Live" }
               }
+            }
+          },
+          "304": {
+            "description": "Not modified: the ETag sent in If-None-Match is the current one. The body is empty.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
             }
           }
         }
@@ -54,19 +73,39 @@
             "in": "query",
             "description": "The id of the event the page comes before, for the next older page. A value that is not a canonical lower-case UUIDv7 is ignored.",
             "schema": { "type": "string" }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An ETag this resource gave before. If it is still the current one, the answer is 304 with no body. `*`, or a comma-separated list that has it in it, matches; a W/ prefix is ignored (weak comparison).",
+            "schema": { "type": "string" }
           }
         ],
         "responses": {
           "200": {
             "description": "A page of the Events feed.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Events" }
               }
             }
           },
+          "304": {
+            "description": "Not modified: the ETag sent in If-None-Match is the current one. The body is empty.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            }
+          },
           "503": {
-            "description": "The Events database cannot be read.",
+            "description": "The Events database cannot be read. It has no ETag.",
+            "headers": {
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/NotAvailable" }
@@ -81,7 +120,10 @@
         "summary": "This document.",
         "responses": {
           "200": {
-            "description": "This OpenAPI document.",
+            "description": "This OpenAPI document. It has no ETag.",
+            "headers": {
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
             "content": {
               "application/json": {
                 "schema": { "type": "object" }
@@ -93,17 +135,51 @@
     }
   },
   "components": {
+    "headers": {
+      "ETag": {
+        "description": "A strong entity tag built from the inputs the resource is read from (the build, and the state of the files it reads), not from its body: the same tag means the same body apart from the ages, which the client counts itself, and it changes whenever an input does. Quoted, as an ETag is. Send it back as If-None-Match.",
+        "schema": { "type": "string" }
+      },
+      "XKatabaticBuild": {
+        "description": "The build serving the answer. It is stable within one build, so a client that sees it change knows a new build is serving. Every answer carries it, whatever its status.",
+        "schema": { "type": "string" }
+      }
+    },
     "responses": {
       "NotFound": {
         "description": "A path under /api/v0 that this API does not have.",
+        "headers": {
+          "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+        },
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/Error" }
           }
         }
+      },
+      "MethodNotAllowed": {
+        "description": "A method other than GET or HEAD, on any path under /api/v0.",
+        "headers": {
+          "Allow": {
+            "description": "The methods this API takes.",
+            "schema": { "const": "GET, HEAD" }
+          },
+          "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/MethodNotAllowedError" }
+          }
+        }
       }
     },
     "schemas": {
+      "MethodNotAllowedError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": { "error": { "const": "method-not-allowed" } }
+      },
       "Error": {
         "type": "object",
         "additionalProperties": false,
@@ -114,7 +190,7 @@
         "description": "The Live view as one resource.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["status", "actions", "pool", "children", "events", "usage", "projects"],
+        "required": ["status", "actions", "pool", "children", "events", "usage", "projects", "versions"],
         "properties": {
           "status": { "$ref": "#/components/schemas/StatusFile" },
           "actions": { "type": "boolean" },
@@ -133,7 +209,19 @@
               { "$ref": "#/components/schemas/NotAvailable" }
             ]
           },
-          "projects": { "type": "array", "items": { "$ref": "#/components/schemas/Project" } }
+          "projects": { "type": "array", "items": { "$ref": "#/components/schemas/Project" } },
+          "versions": {
+            "description": "The current version of each list a page reads, so a page that polls this view asks for a list only when its version moves. Keyed by list; a later page's list is added here.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["events"],
+            "properties": {
+              "events": {
+                "description": "The ETag /api/v0/events gives now, quotes included, so it can be sent back as If-None-Match. The same whatever the query. It is given even while the Events database cannot be read and the list has no ETag of its own.",
+                "type": "string"
+              }
+            }
+          }
         }
       },
       "StatusFile": {
