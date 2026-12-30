@@ -49,8 +49,8 @@ export function agoMoment(seconds: number, now: number, zone?: string): Moment {
 }
 
 const DAY = 86400;
-const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-const MONTHS = [
+export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+export const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
@@ -68,4 +68,15 @@ export function dayHeading(day: number | null, today: number): string {
   if (day + 1 === today) return 'Yesterday';
   const date = new Date(day * DAY * 1000);
   return `${WEEKDAYS[(((day + 3) % 7) + 7) % 7]} ${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]}`;
+}
+
+/** The clock within a day of `now` either way, else with its weekday and date: `Fri 2 Jan 03:04`. */
+export function cardMoment(seconds: number, now: number, zone?: string): Moment {
+  const clock = clockMoment(seconds, zone);
+  if (Math.abs(now - seconds) <= DAY) return clock;
+  const day = dayNumber(seconds, zone);
+  const weekday = WEEKDAYS[(((day + 3) % 7) + 7) % 7]?.slice(0, 3);
+  const month = MONTHS[new Date(day * DAY * 1000).getUTCMonth()]?.slice(0, 3);
+  const date = new Date(day * DAY * 1000).getUTCDate();
+  return { ...clock, text: `${weekday} ${date} ${month} ${clock.text}` };
 }
