@@ -29,6 +29,15 @@ test('the nav carries the look and theme in force to the page not yet moved, and
   assert.deepEqual(navLinks(parseQuery(''), null, plain, 'ledger').map((link) => link.current), [false, false, false]);
 });
 
+test("with actions on the Projects link is of a page not yet moved, so it carries the look and theme like the Ledger's", () => {
+  const query = parseQuery('?look=nord&theme=dark&live=off');
+  const links = navLinks(query, 'events', { look: 'gruvbox', theme: 'dark' }, 'ledger', true);
+  assert.deepEqual(
+    links.map((link) => link.href),
+    ['/?look=gruvbox&theme=dark&live=off', '/projects?look=gruvbox&theme=dark&live=off', '/events?live=off'],
+  );
+});
+
 test('the nav leaves out the default look and the auto theme, as a page without them shows them', () => {
   const hrefs = (look: string, theme: 'auto' | 'light', defaultLook: string) =>
     navLinks(parseQuery('?live=off'), 'events', { look, theme }, defaultLook).map((link) => link.href.split('?')[1]);

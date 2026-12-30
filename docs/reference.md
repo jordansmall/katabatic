@@ -4118,9 +4118,11 @@ instance to read what happened after a crash.
   the choice the reader's own and drops `look` from the address. Those
   pages do not read `theme` from the query. Their nav link to the Ledger
   carries the Look and theme in force as `look` and `theme`, since the Ledger
-  still reads them from the query; their links to `/projects` and `/events`
-  carry neither, so a `/projects` served with actions on, which does read
-  them from the query, shows the default Look until one is chosen on it.
+  still reads them from the query; their link to `/events` carries neither,
+  and so does their link to `/projects` with actions off. With actions on,
+  `/projects` is today's page, which reads them from the query: the nav's
+  link to it carries them as the Ledger's does, and following it, or going
+  Back or Forward to it, loads it whole rather than moving in place.
   Every page carries this header and reads `live` as the Ledger does; every
   page but `/events` and, with actions off, `/projects` reads `look`, `theme`
   and `tz` that way too, and those two show times in the browser's own time

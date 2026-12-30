@@ -12,10 +12,16 @@ export type PagePath = '/events' | '/projects';
 export const pagePath = (path: string): PagePath | null => (path === '/events' || path === '/projects' ? path : null);
 
 /**
+ * Whether the app draws `path` itself. With actions on the Projects page is the server's, whose forms the app's page
+ * has not got yet, so it is only ever loaded whole.
+ */
+export const draws = (path: PagePath, actions: boolean): boolean => !(actions && path === '/projects');
+
+/**
  * The page and query string (with its `?`, or empty) of `href`, resolved against the document's `base`, when it is a
  * same-origin address of a page the app draws; else `null`. An address with a fragment is the browser's: it scrolls to it.
  */
-export function movedPage(href: string, base: string): { path: PagePath; search: string } | null {
+export function movedPage(href: string, base: string, actions = false): { path: PagePath; search: string } | null {
   let url;
   try {
     url = new URL(href, base);
@@ -23,7 +29,7 @@ export function movedPage(href: string, base: string): { path: PagePath; search:
     return null;
   }
   const path = pagePath(url.pathname);
-  if (url.origin !== new URL(base).origin || path === null || url.hash !== '') return null;
+  if (url.origin !== new URL(base).origin || path === null || url.hash !== '' || !draws(path, actions)) return null;
   return { path, search: url.search };
 }
 

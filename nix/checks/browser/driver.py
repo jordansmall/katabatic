@@ -680,12 +680,44 @@ def test_links_to_pages_not_yet_moved_carry_the_look_and_theme_in_force(harness)
     expect(page.locator('[data-part="theme"] a')).to_have_attribute(
         "aria-label", "Theme: Dark. Switch to Auto"
     )
-    # Events and Projects read the choice from storage, so only the Ledger's link has to carry it.
-    assert nav_hrefs() == ["/?look=gruvbox&theme=dark", "/projects", "/events"], nav_hrefs()
+    # Events reads the choice from storage, so only the Ledger's and, with actions on, the server's Projects page need it carried.
+    assert nav_hrefs() == ["/?look=gruvbox&theme=dark", "/projects?look=gruvbox&theme=dark", "/events"], nav_hrefs()
 
     # The configured Look and the Auto theme are what a page without them shows, so they stay out.
     menu.get_by_role("link", name="Dracula").click()
-    assert nav_hrefs()[0] == "/?theme=dark", nav_hrefs()
+    assert nav_hrefs()[:2] == ["/?theme=dark", "/projects?theme=dark"], nav_hrefs()
+
+
+def test_with_actions_on_the_projects_link_loads_the_servers_page_whole_and_back_does_not_draw_it_in_place(harness):
+    root = harness.state_root("actions-on-projects-link")
+    description = harness.applied_build(root)
+    root.write_status(size=1, projects=[{"name": "demo"}])
+    url = harness.serve(root, description)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    page.evaluate("window.__marker = 'same document'")
+    link = page.locator("header nav").get_by_role("link", name="Projects", exact=True)
+    # The server's page reads its Look and theme from the query, as the Ledger's does.
+    page.locator('[data-part="theme"] a').click()
+    page.locator('[data-part="theme"] a').click()
+    assert link.get_attribute("href") == "/projects?theme=dark", link.get_attribute("href")
+
+    link.click()
+    page.wait_for_url(url + "/projects?theme=dark")
+    # The app's page has no forms, so the Project's Pause being there means the server's page loaded.
+    pause = page.locator("article", has_text="demo").get_by_role(
+        "button", name="Pause", exact=True
+    )
+    expect(pause).to_be_visible()
+    assert page.evaluate("window.__marker") is None, "the page moved in place"
+
+    # Back to the Events page was made by a load, so it is a load too, and the Projects page again is whole.
+    page.go_back()
+    expect(page.locator("h1")).to_have_text("Events")
+    page.evaluate("window.__marker = 'same document'")
+    page.go_forward()
+    expect(pause).to_be_visible()
+    assert page.evaluate("window.__marker") is None, "the page moved in place"
 
 
 def test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it(harness):
@@ -4237,6 +4269,7 @@ TESTS = [
     test_the_theme_switch_cycles_in_place_and_a_new_tab_opens_in_the_theme,
     test_choosing_on_a_look_in_the_link_makes_it_the_readers_choice,
     test_links_to_pages_not_yet_moved_carry_the_look_and_theme_in_force,
+    test_with_actions_on_the_projects_link_loads_the_servers_page_whole_and_back_does_not_draw_it_in_place,
     test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it,
     test_an_event_recorded_while_the_events_page_is_open_shows_without_a_reload,
     test_an_open_event_row_and_a_focused_link_survive_a_live_update,

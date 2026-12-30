@@ -95,3 +95,13 @@ test('the Projects page without a Live view says it is loading; one whose facts 
   assert.equal(pageView(failed, query, 0, 0, inForce, 'ledger', '/projects').projects?.kind, 'view');
   assert.equal(pageView(failed, query, 0, 0, inForce, 'ledger', '/projects').current, false);
 });
+
+test("the Live view's actions decide whether the nav's Projects link carries the look in force", () => {
+  const dark = { look: 'nord', theme: 'dark' } as const;
+  const hrefs = (actions: boolean): (string | undefined)[] => {
+    const snapshot: Snapshot = { live: live && { ...live, actions }, list: null, projects: null, current: true, updated: false };
+    return pageView(snapshot, query, 1_700_000_000, 1_700_000_000, dark, 'ledger').header.nav.map((link) => link.href);
+  };
+  assert.deepEqual(hrefs(false), ['/?look=nord&theme=dark', '/projects', '/events']);
+  assert.deepEqual(hrefs(true), ['/?look=nord&theme=dark', '/projects?look=nord&theme=dark', '/events']);
+});
