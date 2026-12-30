@@ -40,6 +40,41 @@
         }
       }
     },
+    "/api/v0/projects": {
+      "get": {
+        "summary": "What the Projects page shows of each Project beyond what the Live view carries.",
+        "description": "Answered from the status file. A page draws a Project's card from its entry in the Live view's projects, and from this entry, found by name, for the facts below. Its version has its own ETag, which the Live view's versions.projects also gives.",
+        "parameters": [
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An ETag this resource gave before. If it is still the current one, the answer is 304 with no body. `*`, or a comma-separated list that has it in it, matches; a W/ prefix is ignored (weak comparison).",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Projects resource.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Projects" }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified: the ETag sent in If-None-Match is the current one. The body is empty.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/events": {
       "get": {
         "summary": "The Events feed.",
@@ -626,13 +661,17 @@
           },
           "projects": { "type": "array", "items": { "$ref": "#/components/schemas/Project" } },
           "versions": {
-            "description": "The current version of each list a page reads, so a page that polls this view asks for a list only when its version moves. Keyed by list; a later page's list is added here.",
+            "description": "The current version of each list a page reads, so a page that polls this view asks for a list only when its version moves. Keyed by list.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["events"],
+            "required": ["events", "projects"],
             "properties": {
               "events": {
                 "description": "The ETag /api/v0/events gives now, quotes included, so it can be sent back as If-None-Match. The same whatever the query. It is given even while the Events database cannot be read and the list has no ETag of its own.",
+                "type": "string"
+              },
+              "projects": {
+                "description": "The ETag /api/v0/projects gives now, quotes included, so it can be sent back as If-None-Match.",
                 "type": "string"
               }
             }
@@ -989,7 +1028,7 @@
             "type": ["string", "null"]
           },
           "state": {
-            "description": "open or unreadable; what the launcher said of an unreadable one is not given.",
+            "description": "open or unreadable; what the launcher said of an unreadable one is in /api/v0/projects.",
             "type": "string"
           }
         }
@@ -1021,8 +1060,93 @@
           }
         }
       },
+      "Projects": {
+        "description": "What the Projects page shows of each Project beyond what the Live view carries, in the status's order. Empty when there is no status to read it from, as the Live view's projects is.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projects", "unread"],
+        "properties": {
+          "projects": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectMore" } },
+          "unread": {
+            "description": "Why the status file, which is there, could not be read, as the Dashboard's server-rendered page says it. Null when it was read and when there is no file.",
+            "oneOf": [{ "$ref": "#/components/schemas/NotRead" }, { "type": "null" }]
+          }
+        }
+      },
+      "NotRead": {
+        "description": "A status file that is there but cannot be read. Both are as the Dashboard words them, or the file wrote them, so they are text to show and not facts to act on.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["why", "text"],
+        "properties": {
+          "why": {
+            "description": "What the page gives after \"The status file cannot be read:\", or after \"The status file is shown raw, not interpreted.\" when there is a text.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The file's text when it was read but is not JSON. Null when it could not be read at all.",
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "ProjectMore": {
+        "description": "One Project's facts besides the Live view's. Its two lists run in step with the same Project's lists there, entry for entry.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "held", "blockerErrors", "pauseEnds", "nextTrial", "lastSweepEnded", "demandAsked"],
+        "properties": {
+          "name": { "type": "string" },
+          "held": {
+            "description": "One for each entry of the Project's held in the Live view.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/HoldMore" }
+          },
+          "blockerErrors": {
+            "description": "One for each entry of the Project's externalBlockers in the Live view: what the launcher said when it could not read the blocker, as the launcher wrote it. It is an external tool's own text, so a page shows it and does not act on it. Null when there is none.",
+            "type": "array",
+            "items": { "type": ["string", "null"] }
+          },
+          "pauseEnds": {
+            "description": "The Pause's end as the status file wrote it, when it does not read as a time and the Live view's pause.ends is null for it; a page shows it as written. Null otherwise, and when the Project is not paused.",
+            "type": ["string", "null"]
+          },
+          "nextTrial": {
+            "description": "When Backing off, the next Trial Child's time as the status file wrote it, when it does not read as a time and the Live view's backingOff.nextTrial is null for it. Null otherwise.",
+            "type": ["string", "null"]
+          },
+          "lastSweepEnded": {
+            "description": "The last sweep's end as the status file wrote it, when it does not read as a time and the Live view's lastSweep.ended is null for it. Null otherwise, and before the first sweep ends.",
+            "type": ["string", "null"]
+          },
+          "demandAsked": {
+            "description": "One entry for each kind of the Project's demand in the Live view: when the ask began as the status file wrote it, when it does not read as a time and the Live view's asked is null for it; null otherwise.",
+            "type": "object",
+            "additionalProperties": { "type": ["string", "null"] }
+          }
+        }
+      },
+      "HoldMore": {
+        "description": "What a Hold carries that the Live view's Hold does not. Both are as the status file wrote them, so they are text to show and not facts to act on.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reason", "written", "stampedAt"],
+        "properties": {
+          "reason": {
+            "description": "The reason a Runtime Hold gives. Null for any other cause, and for a Runtime Hold that gives none.",
+            "type": ["string", "null"]
+          },
+          "written": {
+            "description": "The cause an Unknown Hold was written with, whatever it was; the Live view's name gives it only when it is one bare word. Null for any other cause, and for an Unknown one written with none.",
+            "type": ["string", "null"]
+          },
+          "stampedAt": {
+            "description": "A Foreign claim's stamp as the status file wrote it, when it does not read as a time and the Live view's stampedAt is null for it. Null for any other cause, and otherwise.",
+            "type": ["string", "null"]
+          }
+        }
+      },
       "Hold": {
-        "description": "Why a Project is Held, by cause. What a failed Runtime check or an unreadable blocker's launcher said is left out: an external tool's own text is not a fact.",
+        "description": "Why a Project is Held, by cause. What a failed Runtime check said is left out, as an external tool's own text is not a fact; /api/v0/projects gives it as text.",
         "oneOf": [
           {
             "type": "object",

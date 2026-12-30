@@ -18,6 +18,7 @@ test('the golden live.json decodes', () => {
 
 test('the versions of the lists decode, the Events one with its quotes', () => {
   assert.equal(decodeLive(golden()).versions.events, '"0000000000000000"');
+  assert.equal(decodeLive(golden()).versions.projects, '"0000000000000000"');
 });
 
 const rejectedAt = (json: unknown, path: string): void =>
@@ -80,7 +81,7 @@ test('an unreadable status, an unavailable database and an unknown Hold decode',
     events: { unavailable: 'unopenable' },
     usage: { unavailable: 'unopenable' },
     projects: [],
-    versions: { events: '"0000000000000000"' },
+    versions: { events: '"0000000000000000"', projects: '"0000000000000000"' },
   });
   assert.deepEqual(live.status, { unreadable: 'not-json' });
   assert.deepEqual(live.usage, { unavailable: 'unopenable' });
