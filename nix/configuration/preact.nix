@@ -9,7 +9,7 @@ let
   };
 in
 # The registry tarball nests everything under `package/`.
-pkgs.runCommand "preact-${version}" { } ''
+pkgs.runCommand "preact-${version}" { passthru = { inherit version; }; } ''
   mkdir $out
   tar -xzf ${tarball} --strip-components=1 -C $out
 ''
