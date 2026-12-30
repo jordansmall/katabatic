@@ -1,9 +1,11 @@
 // The Child page's panels: the Child's facts, the Box image's events, and the open Child's logs.
-// Each draws what the meaning layer says of the Child and never fetches; the log text is drawn into the
-// elements this leaves empty, by whatever follows the log.
+// Each draws what the meaning layer says of the Child; only the open log reaches out, to follow its file
+// (data/log.ts says what to ask and what each answer adds), into the element the meaning leaves empty.
 
 import { Fragment, type ComponentChild } from 'preact';
-import type { ChildFact, ImageBuildRow, LogBody } from '../meaning/child.ts';
+import { useEffect, useRef } from 'preact/hooks';
+import { createLogFollower, FOLLOW_MS, following, realLogFetch, type LogChange, type LogView } from '../data/log.ts';
+import { LOG_UNREADABLE, type ChildFact, type ImageBuildRow, type LogBody } from '../meaning/child.ts';
 import type { Link, Phrase } from '../meaning/sentences.ts';
 import type { ChildPage } from '../view.ts';
 
@@ -89,14 +91,58 @@ export function ImageBuildsPanel({ page }: { page: ChildPage | null }) {
   );
 }
 
+const atBottom = (el: HTMLElement): boolean => el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+
+function show(el: HTMLElement, change: LogChange): void {
+  const bottom = atBottom(el);
+  if (change.kind === 'unreadable') {
+    // In the place of the text: a row of its own in the readable list.
+    if (el instanceof HTMLOListElement) el.replaceChildren(Object.assign(document.createElement('li'), { textContent: LOG_UNREADABLE }));
+    else el.textContent = LOG_UNREADABLE;
+    return;
+  }
+  // The server escapes the rows, so its markup is parsed inertly, in a template, and only then moved in.
+  const rows = document.createElement('template');
+  if (el instanceof HTMLOListElement) rows.innerHTML = change.content;
+  const add = el instanceof HTMLOListElement ? rows.content : change.content;
+  if (change.kind === 'replace') el.replaceChildren(add);
+  else el.append(add);
+  if (change.kind === 'replace' || bottom) el.scrollTop = el.scrollHeight;
+}
+
+/** Fills the open log, and keeps it following the file while it stays on show; another log is another follower. */
+function useFollowing(address: string, view: LogView) {
+  const element = useRef<HTMLPreElement & HTMLOListElement>(null);
+  useEffect(() => {
+    const follower = createLogFollower(address, view, realLogFetch);
+    const follow = (): void => {
+      const el = element.current;
+      if (el === null || !following(location.search, document.visibilityState === 'visible')) return;
+      void follower.step().then((change) => change !== null && element.current === el && show(el, change));
+    };
+    follow();
+    const timer = setInterval(follow, FOLLOW_MS);
+    return () => {
+      clearInterval(timer);
+      follower.stop();
+    };
+  }, [address, view]);
+  return element;
+}
+
+function OpenLog({ view, address, label }: { view: LogView; address: string; label: string }) {
+  const element = useFollowing(address, view);
+  // Keyed by the log, so another one is another element, empty until its own text comes.
+  return view === 'raw' ? (
+    <pre key={address} ref={element} data-log={address} aria-label={label} tabIndex={0}></pre>
+  ) : (
+    <ol key={address} ref={element} data-readable={address} aria-label={label} tabIndex={0}></ol>
+  );
+}
+
 function Body({ body }: { body: LogBody }) {
   if ('text' in body) return <p>{body.kind === 'none' ? body.text : <span class={body.kind}>{body.text}</span>}</p>;
-  const address = body.address;
-  return body.kind === 'raw' ? (
-    <pre data-log={address} aria-label={body.label} tabIndex={0}></pre>
-  ) : (
-    <ol data-readable={address} aria-label={body.label} tabIndex={0}></ol>
-  );
+  return <OpenLog view={body.kind} address={body.address} label={body.label} />;
 }
 
 const Anchor = ({ link, class: className }: { link: Link; class?: string }) => (
