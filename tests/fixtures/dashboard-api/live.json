@@ -12,6 +12,7 @@
       "issue": 212,
       "kind": "work",
       "leftover": false,
+      "peek": "reading the issue\nrunning the checks\nall green so far",
       "phase": "fix-pass-1",
       "project": "demo",
       "slot": 1,

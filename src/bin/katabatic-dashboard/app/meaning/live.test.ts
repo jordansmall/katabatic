@@ -56,6 +56,7 @@ test('a deleted field is rejected', () => {
   // `usage` is one of two shapes, so the path is the answer's own, not a field of either.
   rejectedAt(edited((live) => delete live.usage.bucketSeconds), '$.usage');
   rejectedAt(edited((live) => delete live.children[0].waiting), '$.children[0].waiting');
+  rejectedAt(edited((live) => delete live.children[0].peek), '$.children[0].peek');
   rejectedAt(edited((live) => delete live.projects[0].name), '$.projects[0].name');
 });
 

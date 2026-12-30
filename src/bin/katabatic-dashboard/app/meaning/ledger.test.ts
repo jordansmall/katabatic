@@ -79,6 +79,7 @@ const childOf = (slot: number, project: string, kind: string | null, issue: numb
   building: false,
   ciWait: null,
   waiting: null,
+  peek: null,
   ...over,
 });
 
@@ -237,6 +238,12 @@ test('a Running card carries the kind and the chip', () => {
   assert.equal(card?.progress, 'fix pass 3');
   assert.equal(cardOf({ building: true, phase: 'initial' })?.progress, 'building its Box image');
   assert.equal(cardOf({ phase: null })?.progress, null);
+});
+
+// a_card_peeks_at_the_last_three_lines_of_its_child_log, a_child_with_no_child_log_has_no_peek
+test('a Running card carries its Child log peek as the lines it is, and none when Live gives none', () => {
+  assert.equal(cardOf({ peek: 'three\nfour\nfive' })?.peek, 'three\nfour\nfive');
+  assert.equal(cardOf({ peek: null })?.peek, null);
 });
 
 test('a Running card says it is waiting out a limit, and when the limit resets', () => {

@@ -489,7 +489,7 @@ fn abort_dialog(offered: &Offered, id: &str) -> String {
 }
 
 /// The last three lines of the Child log at `path`, from at most its last 4 KiB.
-fn peek(path: &str) -> Option<String> {
+pub(crate) fn peek(path: &str) -> Option<String> {
     let text = logs::tail(path, 4096, false)?;
     if text.trim().is_empty() {
         return None;

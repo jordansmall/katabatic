@@ -1892,6 +1892,14 @@ const API_GOLDEN_KINDS: &[&str] = &[
 /// with ids and times that never change.
 fn api_golden_root() -> PathBuf {
     let root = scratch("api-golden");
+    // The one Child log a Live peek reads, which is a file; `produce_api` writes its address as `/l`.
+    let logs = root.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("child-11.log"),
+        "reading the issue\nrunning the checks\nall green so far\n",
+    )
+    .unwrap();
     let mut lines = vec![
         api_lines()[0].to_string(),
         api_lines()[1].to_string(),
@@ -1909,8 +1917,12 @@ fn api_golden_root() -> PathBuf {
     // line is read back into its Child's row only when it carries the id the writer gave it.
     let running =
         r#""project":"demo","slot":1,"child":11,"childId":"01945f2c-0000-7000-8000-00000000000b""#;
+    let started = format!(
+        r#""event":"child-started","kind":"work","childLog":"{}/child-11.log""#,
+        logs.display()
+    );
     for (second, tail) in [
-        r#""event":"child-started","kind":"work","childLog":"/l/child-11.log""#,
+        started.as_str(),
         r#""event":"box-started","issue":"212","phase":"fix-pass-1""#,
         r#""event":"waiting-on-ci","issue":"212","prUrl":"https://forge.test/o/r/pull/41","runUrl":"https://forge.test/o/r/actions/runs/907""#,
     ]
@@ -2170,6 +2182,8 @@ fn produce_api(root: &PathBuf) -> PathBuf {
             }
         }
         let text = serde_json::to_string_pretty(&answer).unwrap() + "\n";
+        // The scratch root is the one part of the golden Child log's address that is the host's.
+        let text = text.replace(root.join("logs").to_str().unwrap(), "/l");
         fs::write(produced.join(file), text).unwrap();
     }
     let child_root = api_golden_child_root();
@@ -14781,9 +14795,36 @@ fn the_live_resource_gives_each_running_child_with_its_typed_facts() {
             "kind": "work", "leftover": false, "startedAt": 1_767_322_800,
             "phase": "fix-pass-1", "building": false,
             "ciWait": { "pr": 41, "run": 907 },
-            "waiting": { "reset": 1_767_396_600 },
+            "waiting": { "reset": 1_767_396_600 }, "peek": null,
         }])
     );
+}
+
+#[test]
+fn the_live_resource_gives_each_running_childs_peek_as_the_card_shows_it() {
+    let path = scratch("api-live-peek").join("child.log");
+    fs::write(&path, b"one\ntwo\nthree\nfour\nfive\n").unwrap();
+    let status = Status {
+        children: vec![
+            child_status(1, "demo", 0, "work", Some("10")),
+            child_status(2, "demo", 1, "work", Some("11")),
+        ],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), busy_slot(1, "demo", 2)])
+    };
+    let at = rfc3339_ago(600);
+    let live = api_live_of(
+        &status,
+        &[
+            (
+                &at,
+                with_child_log(child_started("demo", 0, 1, "work"), path.to_str().unwrap()),
+            ),
+            (&at, child_started("demo", 1, 2, "work")),
+        ],
+    );
+
+    assert_eq!(live["children"][0]["peek"], "three\nfour\nfive");
+    assert!(live["children"][1]["peek"].is_null(), "{live}");
 }
 
 /// What an external tool or the OS said, as a launcher error can: a URL and markup around words.
@@ -15031,7 +15072,7 @@ fn the_live_resource_without_an_events_database_still_answers_the_status_file_pa
         serde_json::json!([{
             "slot": 0, "project": "demo", "child": 1, "id": null, "issue": 10,
             "kind": "work", "leftover": false, "startedAt": 1_767_322_800,
-            "phase": null, "building": false, "ciWait": null, "waiting": null,
+            "phase": null, "building": false, "ciWait": null, "waiting": null, "peek": null,
         }])
     );
 }
@@ -15060,7 +15101,7 @@ fn the_live_resource_gives_a_leftover_as_the_holder_with_the_kind_the_events_dat
         serde_json::json!([{
             "slot": 0, "project": "demo", "child": 3, "id": child_id_of(3), "issue": 17,
             "kind": "research", "leftover": true, "startedAt": 1_767_322_800,
-            "phase": null, "building": false, "ciWait": null, "waiting": null,
+            "phase": null, "building": false, "ciWait": null, "waiting": null, "peek": null,
         }])
     );
 }

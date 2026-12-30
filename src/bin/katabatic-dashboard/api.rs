@@ -1682,6 +1682,10 @@ struct LiveChild {
     ci_wait: Option<LiveCiWait>,
     /// `null` unless it is waiting out a limit of its Model account.
     waiting: Option<LiveWaiting>,
+    /// The last three lines of its Child log, from at most its last 4 KiB, as the Ledger's card
+    /// peeks at them; `null` when it has no log that reads or the log is blank. A line is text an
+    /// external tool wrote, so it is shown as text and never read as a fact.
+    peek: Option<String>,
 }
 
 /// The pull request and CI run it waits for, by their numbers; each `null` when its URL gives none.
@@ -1726,6 +1730,9 @@ impl LiveChild {
                 .map(|waiting| LiveWaiting {
                     reset: waiting.reset.as_deref().and_then(unix_seconds),
                 }),
+            peek: matched
+                .and_then(|child| child.child_log.as_deref())
+                .and_then(ledger::peek),
         }
     }
 }
