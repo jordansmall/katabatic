@@ -74,6 +74,7 @@ function chooseLook(look: string): void {
   if (query.get('look') !== null) {
     history.replaceState(history.state, '', `${location.pathname}${rawQuery(location.search).with('look', null)}`);
     query = parseQuery(location.search);
+    shownSearch = location.search;
   }
   draw();
 }
@@ -157,19 +158,61 @@ const router = createRouter();
 // The list's ETag is what the Live view names as `versions.events`, so a held page is current when they are equal.
 const eventsVersion = (): string | null => poller.snapshot().live?.versions.events ?? null;
 
-// The page drawn stays usable until the next is whole; then both appear in one draw.
-async function moveTo(href: string, search: string): Promise<void> {
+// The address the page on show is of; Back and Forward change `location` before the page follows it.
+let shownSearch = location.search;
+
+// The browser would restore the scroll before a page that was waited for is drawn, and clamp it to the page then on show.
+history.scrollRestoration = 'manual';
+// Each history entry is told apart by a key in its state, so Back can find where its page was left. A page left by
+// Back or Forward cannot be written to (its entry is no longer the current one), so the positions are kept here too.
+const newKey = (): string => Math.random().toString(36).slice(2);
+const keyOf = (state: unknown): string | null => (state as { key?: string } | null)?.key ?? null;
+const scrolls = new Map<string, number>();
+let shownKey: string | null = keyOf(history.state) ?? newKey();
+history.replaceState({ ...history.state, key: shownKey }, '');
+// The position is also kept in the state, for a reload or Back across a page load. It is written as scrolling rests,
+// not as the page goes: a state replaced while unloading is not kept. Not while the history is ahead of the page on
+// show, when the current entry is another's.
+const keepScroll = (): void => {
+  if (keyOf(history.state) === shownKey) history.replaceState({ ...history.state, scroll: scrollY }, '');
+};
+let scrolling: ReturnType<typeof setTimeout> | undefined;
+addEventListener('scroll', () => {
+  clearTimeout(scrolling);
+  scrolling = setTimeout(keepScroll, 150);
+});
+
+// The page drawn stays usable until the next is whole; then both appear in one draw. `href` is where a click pushes
+// the history to; `null` is Back or Forward, which have already moved it.
+async function moveTo(search: string, href: string | null): Promise<void> {
   const arrival = await router.navigate(search, eventsVersion());
   if (arrival === null) return;
   // A list that could not be read is the browser's to try as an ordinary load.
   if (arrival.list.kind === 'refused') {
-    location.assign(href);
+    if (href === null) location.reload();
+    else location.assign(href);
     return;
   }
-  history.pushState(null, '', href);
+  // As it is now, not as it was fetched: it may have been brought up to date since.
+  const leaving = poller.snapshot().list;
+  if (leaving !== null) router.remember(shownSearch, leaving);
+  if (shownKey !== null) scrolls.set(shownKey, scrollY);
+  if (href !== null && search === shownSearch && keyOf(history.state) === shownKey) {
+    // A link to the address already on show adds no entry, as a browser treats it; the entry on show keeps its key.
+    if (shownKey !== null) scrolls.delete(shownKey);
+    history.replaceState({ ...history.state, scroll: 0 }, '', href);
+  } else if (href !== null) {
+    keepScroll();
+    shownKey = newKey();
+    history.pushState({ key: shownKey }, '', href);
+  } else {
+    shownKey = keyOf(history.state);
+  }
+  shownSearch = search;
   query = arrival.query;
   poller.navigate(arrival.query, arrival.list);
-  scrollTo(0, 0);
+  const wasAt = shownKey === null ? undefined : scrolls.get(shownKey);
+  scrollTo(0, href !== null ? 0 : (wasAt ?? history.state?.scroll ?? 0));
 }
 
 /** The query string of the Events address `target` is in a link to, if the page would move to it itself. */
@@ -191,7 +234,15 @@ root?.addEventListener('click', (event) => {
   const link = movingLink(event.target);
   if (link === null) return;
   event.preventDefault();
-  void moveTo(`/events${link.search}`, link.search);
+  void moveTo(link.search, `/events${link.search}`);
+});
+
+addEventListener('popstate', () => {
+  // Only Events addresses are pushed by the page, so another is a document of the server's to be loaded.
+  if (location.pathname !== '/events') location.reload();
+  // Back or Forward to the page already on show (a quick Back then Forward, or duplicate entries): nothing to fetch.
+  else if (location.search === shownSearch) router.cancel();
+  else void moveTo(location.search, null);
 });
 
 const REST_MS = 80;
@@ -232,11 +283,22 @@ document.addEventListener('visibilitychange', () => {
   poller.visibilityChanged();
 });
 
+// Left as the entry's state says when it was last on show, if it ever was: a reload, or Back across a page load.
+function restoreScroll(): void {
+  const was = history.state?.scroll;
+  if (typeof was === 'number') scrollTo(0, was);
+}
+
 // Whatever fails in reading the answer must not leave the page on "Loading".
-if (answer === null) poller.start();
-else {
+if (answer === null) {
+  restoreScroll();
+  poller.start();
+} else {
   answer
-    .then((answered) => poller.seedList(answered))
+    .then((answered) => {
+      poller.seedList(answered);
+      restoreScroll();
+    })
     .catch(() => poller.seedList({ kind: 'refused', why: 'unreadable' }))
     .finally(() => poller.start());
 }
