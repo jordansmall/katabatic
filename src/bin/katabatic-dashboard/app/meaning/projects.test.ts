@@ -342,7 +342,7 @@ test('the page is the Pool block and a card for each Project, from the golden an
     'Child 5 runs an older build: /nix/store/old-katabatic',
     'Pin 0123456789ab · spindrift 1.4.2',
   ]);
-  assert.deepEqual(odd?.facts.map(said), ['from-the-future', 'unknown cause', 'Paused until 03:04']);
+  assert.deepEqual(odd?.facts.map(said), ['from-the-future', 'unknown cause', 'Paused until Fri 1 Jan 00:00']);
   assert.equal(busy?.settings?.snippet.split('\n')[0], 'projects.busy = {');
 });
 

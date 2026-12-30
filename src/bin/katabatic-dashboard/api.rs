@@ -301,7 +301,11 @@ pub(crate) fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Res
             let written = status_epoch(status);
             // A status written in the future (a clock set back) is as fresh as one can be.
             let age = written.zip(epoch(now)).map(|(w, n)| n.saturating_sub(w));
-            let projects = status.projects.iter().map(LiveProject::from).collect();
+            let projects = status
+                .projects
+                .iter()
+                .map(|project| LiveProject::of(project, state_root, now))
+                .collect();
             (
                 StatusFile::Read { written, age },
                 Some(LivePool::of(status, &held.children)),
@@ -522,14 +526,22 @@ struct LiveSpan {
     days: Option<Vec<String>>,
 }
 
-impl From<&status_reader::Project> for LiveProject {
-    fn from(project: &status_reader::Project) -> Self {
+impl LiveProject {
+    /// The `pause` comes from the Project's pause file, not the status: Katabatic reads pause files
+    /// once per check interval, so the status's pause can trail a pause or resume by that long.
+    fn of(project: &status_reader::Project, state_root: &Path, now: SystemTime) -> Self {
+        let pause = Some(project.name.as_str())
+            .filter(|name| version::names_one_directory(name))
+            .and_then(|name| pauses::read(state_root, name))
+            // Katabatic removes an expired pause on its next scan; until then it is not a pause.
+            .filter(|found| found.ends() > now)
+            .map(|found| LivePause::from(&found));
         LiveProject {
             name: project.name.clone(),
             enabled: project.enabled,
             asleep: project.asleep,
             held: project.held.iter().map(Hold::from).collect(),
-            pause: project.pause.as_ref().map(LivePause::from),
+            pause,
             tracker: project.tracker.as_ref().map(|tracker| LiveTracker {
                 name: tracker.name.clone(),
                 scope: tracker.scope.clone(),
@@ -697,25 +709,6 @@ struct LiveOrigin {
 enum Via {
     Cli,
     Dashboard,
-    /// Made through something this build has no case for.
-    Unknown,
-}
-
-impl From<&status_reader::Pause> for LivePause {
-    fn from(pause: &status_reader::Pause) -> Self {
-        LivePause {
-            made: pause.made.as_deref().and_then(unix_seconds),
-            origin: pause.origin.as_ref().map(|origin| LiveOrigin {
-                via: match origin.via.as_deref() {
-                    Some("cli") => Via::Cli,
-                    Some("dashboard") => Via::Dashboard,
-                    _ => Via::Unknown,
-                },
-                user: origin.user.clone(),
-            }),
-            ends: unix_seconds(&pause.ends),
-        }
-    }
 }
 
 impl From<&pauses::Found> for LivePause {

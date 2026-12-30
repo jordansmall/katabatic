@@ -85,7 +85,7 @@ export type Hold = Decoded<typeof hold>;
 export const livePause = object({
   made: nullable(number),
   origin: nullable(
-    object({ via: literal('cli', 'dashboard', 'unknown'), user: nullable(string) }),
+    object({ via: literal('cli', 'dashboard'), user: nullable(string) }),
   ),
   ends: nullable(number),
 });
