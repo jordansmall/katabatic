@@ -215,6 +215,8 @@ const entry: Decoder<Decoded<typeof byKind> | Decoded<typeof held> | Decoded<typ
   return byKind(value, path);
 };
 export type Entry = Decoded<typeof entry>;
+/** One entry of the Events feed, as other resources (a Child's image builds) carry it. */
+export const decodeEntry: Decoder<Entry> = entry;
 
 const filter = object({ project: nullable(string), kind: nullable(string), routine: boolean });
 export type EventsFilter = Decoded<typeof filter>;
