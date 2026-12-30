@@ -103,7 +103,7 @@ export type HistoryView = {
 };
 
 /** `https://github.com/<owner>/<repo>` for a GitHub Tracker whose scope is plain; no other Tracker has pages to link to. */
-function repositoryOf(tracker: History['trackers'][string] | undefined): string | null {
+export function repositoryOf(tracker: History['trackers'][string] | undefined): string | null {
   if (tracker === undefined || tracker.name !== 'github') return null;
   const [owner, repo, ...rest] = tracker.scope.split('/');
   const plain = (segment: string | undefined): segment is string => segment !== undefined && isPlain(segment) && segment !== '.' && segment !== '..';

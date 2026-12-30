@@ -262,7 +262,7 @@ export type ProjectsView =
 const HEADING = 'Projects';
 
 /** What the page says with no word of why, which is all the Live view gives; the Projects answer may give the why. */
-const NO_STATUS = {
+export const NO_STATUS = {
   missing: 'No status file in this State root; Katabatic may not have run yet.',
   unreadable: 'The status file cannot be read.',
   'not-json': 'The status file is not valid JSON, so it is not interpreted.',
