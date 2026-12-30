@@ -756,6 +756,164 @@ def test_the_events_page_has_one_top_level_heading_and_named_sections_at_320_pix
     assert not refused, refused
 
 
+def box_built(root, id, at, project="demo"):
+    line = json.dumps({
+        "schema": 1, "event": "box-built", "at": at, "project": project,
+        "result": "succeeded", "output": "", "seconds": 3,
+    })
+    root.insert_event(id=id, at=at, kind="box-built", project=project, event=line)
+
+
+def test_an_event_recorded_while_the_events_page_is_open_shows_without_a_reload(harness):
+    root = harness.state_root("events-live")
+    box_built(root, "box-1", "2026-01-02T10:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    page.evaluate("window.__loaded = true")
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(1)
+
+    box_built(root, "box-2", "2026-01-02T11:00:00Z")
+
+    # The page asks once a second, so the row shows within about two.
+    expect(rows).to_have_count(2, timeout=2_500)
+    assert page.evaluate("window.__loaded === true"), "the page reloaded"
+
+
+def test_an_open_event_row_and_a_focused_link_survive_a_live_update(harness):
+    root = harness.state_root("events-live-keep")
+    box_built(root, "box-1", "2026-01-02T10:00:00Z")
+    box_built(root, "box-2", "2026-01-02T10:30:00Z", project="another-project")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(2)
+
+    # Mark the very elements, so a redraw that rebuilt them would lose the marks.
+    page.evaluate("window.__loaded = true")
+    row = rows.filter(has=page.locator('time[datetime="2026-01-02T10:00:00Z"]'))
+    row.evaluate("element => { element.__same = true; }")
+    row.locator("details > summary").click()
+    expect(row.locator("details")).to_have_attribute("open", "")
+    link = page.locator('main nav[aria-label] a[href]').first
+    href = link.get_attribute("href")
+    link.focus()
+    link.evaluate("element => { element.__same = true; }")
+
+    box_built(root, "box-3", "2026-01-02T11:00:00Z")
+    expect(rows).to_have_count(3, timeout=2_500)
+
+    assert page.evaluate("window.__loaded === true"), "the page reloaded"
+    assert row.evaluate("element => element.__same === true"), "the open row was rebuilt"
+    expect(row.locator("details")).to_have_attribute("open", "")
+    focused = page.evaluate(
+        "[document.activeElement.localName, document.activeElement.getAttribute('href'),"
+        " document.activeElement.__same === true]"
+    )
+    assert focused == ["a", href, True], focused
+
+
+def test_a_hidden_events_page_makes_no_requests_and_asks_at_once_when_shown(harness):
+    root = harness.state_root("events-hidden")
+    box_built(root, "box-1", "2026-01-02T10:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    # Reads as visible until the test flips the flag, from before the page's own scripts run.
+    page.add_init_script(
+        """
+        window.__hidden = false;
+        Object.defineProperty(document, 'visibilityState', {
+            get: () => (window.__hidden ? 'hidden' : 'visible'),
+        });
+        """
+    )
+    asked = []
+    page.on(
+        "request",
+        lambda request: asked.append(request.url) if "/api/v0/" in request.url else None,
+    )
+    page.goto(url + "/events")
+    feed_has_come(page)
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(1)
+
+    page.evaluate(
+        "window.__hidden = true; document.dispatchEvent(new Event('visibilitychange'))"
+    )
+    # An answer already on its way when the page was hidden may still be counted; let it land.
+    page.wait_for_timeout(500)
+    box_built(root, "box-2", "2026-01-02T11:00:00Z")
+    asked.clear()
+    page.wait_for_timeout(3_000)
+    assert asked == [], f"a hidden page asked: {asked}"
+    assert rows.count() == 1
+
+    with page.expect_request(lambda request: "/api/v0/" in request.url, timeout=500):
+        page.evaluate(
+            "window.__hidden = false; document.dispatchEvent(new Event('visibilitychange'))"
+        )
+    expect(rows).to_have_count(2, timeout=1_000)
+
+
+def test_stopping_the_server_marks_the_events_page_not_current_and_keeps_its_figures(harness):
+    root = harness.state_root("events-stopped")
+    box_built(root, "box-1", "2026-01-02T10:00:00Z")
+    box_built(root, "box-2", "2026-01-02T11:00:00Z")
+    url = harness.serve(root)
+    server = harness.processes[-1]
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(2)
+    status = page.locator('header p[role="status"]')
+    mark = status.locator('[data-part="not-current"]')
+    expect(status).to_have_count(1)
+    expect(status).to_be_empty()
+    expect(mark).to_have_count(0)
+    expect(page.locator('main[data-current="false"]')).to_have_count(0)
+    before = rows.all_inner_texts()
+
+    server.terminate()
+    server.wait()
+
+    expect(mark).to_have_text(
+        "Not current: the Dashboard cannot be reached, so this is what was last known.",
+        timeout=5_000,
+    )
+    expect(page.locator('main[data-current="false"]')).to_have_count(1)
+    assert rows.all_inner_texts() == before, "the last figures changed"
+
+
+def test_polling_the_live_view_with_nothing_changed_is_answered_as_not_modified(harness):
+    root = harness.state_root("events-not-modified")
+    box_built(root, "box-1", "2026-01-02T10:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    answers = []
+    page.on(
+        "response",
+        lambda response: answers.append(response.status)
+        if response.url.split("?")[0].endswith("/api/v0/live")
+        else None,
+    )
+    page.goto(url + "/events")
+    feed_has_come(page)
+    # The first answer to the Live view may be a whole body, which names the version to ask against.
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(1)
+    page.wait_for_timeout(1_500)
+    answers.clear()
+
+    page.wait_for_timeout(4_000)
+
+    assert len(answers) >= 3, f"{len(answers)} polls in 4 seconds"
+    assert set(answers) == {304}, answers
+
+
 # WCAG 1.4.12 text spacing, the most a reader may impose without losing content.
 TEXT_SPACING = """* { line-height: 1.5 !important; letter-spacing: 0.12em !important;
   word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }"""
@@ -801,7 +959,8 @@ def test_history_and_events_cells_wrap_instead_of_cutting_text_off(harness):
 # summary. Entries inside the menu's list are checked separately, once it is open.
 HEADER_CONTROLS = """() => [...document.querySelectorAll(
     'header a, header p, header summary, header [role=img]')]
-  .filter(el => !el.closest('details ul'))
+  // The status line stays mounted so its notice is announced; while empty it is no control.
+  .filter(el => !el.closest('details ul') && !el.matches('p[role=status]:empty'))
   .map(el => {
     const box = el.getBoundingClientRect();
     return {name: el.tagName.toLowerCase() + ' ' + el.textContent.trim().slice(0, 20),
@@ -3043,6 +3202,11 @@ TESTS = [
     test_choosing_on_a_look_in_the_link_makes_it_the_readers_choice,
     test_links_to_pages_not_yet_moved_carry_the_look_and_theme_in_force,
     test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it,
+    test_an_event_recorded_while_the_events_page_is_open_shows_without_a_reload,
+    test_an_open_event_row_and_a_focused_link_survive_a_live_update,
+    test_a_hidden_events_page_makes_no_requests_and_asks_at_once_when_shown,
+    test_stopping_the_server_marks_the_events_page_not_current_and_keeps_its_figures,
+    test_polling_the_live_view_with_nothing_changed_is_answered_as_not_modified,
     test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings,
     test_a_child_starting_inserts_one_running_card_and_one_finishing_removes_one,
     test_the_open_child_finishing_leaves_the_other_running_cards_in_place,
