@@ -1729,6 +1729,40 @@ fn the_private_api_matches_its_fixtures() {
 }
 
 #[test]
+fn the_private_api_serves_its_own_openapi_document() {
+    let root = api_golden_root();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let document = api_json(&dashboard, "/api/v0/openapi.json");
+    let _ = fs::remove_dir_all(&root);
+
+    assert!(
+        document["openapi"].as_str().unwrap().starts_with("3.1."),
+        "{document}"
+    );
+    let description = document["info"]["description"].as_str().unwrap();
+    assert!(description.contains("private"), "{description}");
+    assert!(
+        description.contains("not a Published surface"),
+        "{description}"
+    );
+    assert!(document.get("servers").is_none(), "{document}");
+
+    let paths = document["paths"].as_object().unwrap();
+    for (_, path) in API_RESOURCES {
+        let path = path.split('?').next().unwrap();
+        assert!(paths.contains_key(path), "{path} is not in the document");
+    }
+    assert!(paths.contains_key("/api/v0/openapi.json"), "{paths:?}");
+    for (path, schema) in [("/api/v0/live", "Live"), ("/api/v0/events", "Events")] {
+        assert_eq!(
+            paths[path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            format!("#/components/schemas/{schema}")
+        );
+        assert!(document["components"]["schemas"][schema].is_object());
+    }
+}
+
+#[test]
 fn a_stale_api_fixture_fails_in_both_directions() {
     let root = api_golden_root();
     let produced = produce_api(&root);

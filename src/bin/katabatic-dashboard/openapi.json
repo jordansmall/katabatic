@@ -1,0 +1,61 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Katabatic Dashboard private API",
+    "version": "v0",
+    "description": "The API the Dashboard's single-page app reads. It is private to that app and is v0: it is not a Published surface, so none of a Published surface's promises apply, and its shape may change in any release. This document is written by hand and no code is generated from it, so change it in the same change as any resource it describes."
+  },
+  "paths": {
+    "/api/v0/live": {
+      "get": {
+        "summary": "The Live view as one resource.",
+        "responses": {
+          "200": {
+            "description": "The Live view.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Live" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/events": {
+      "get": {
+        "summary": "The Events feed.",
+        "responses": {
+          "200": {
+            "description": "A page of the Events feed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Events" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/openapi.json": {
+      "get": {
+        "summary": "This document.",
+        "responses": {
+          "200": {
+            "description": "This OpenAPI document.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Live": { "type": "object" },
+      "Events": { "type": "object" }
+    }
+  }
+}
