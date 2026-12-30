@@ -3,7 +3,7 @@
   "info": {
     "title": "Katabatic Dashboard private API",
     "version": "v0",
-    "description": "The API the Dashboard's single-page app reads. It is private to that app and is v0: it is not a Published surface, so none of a Published surface's promises apply, and its shape may change in any release. This document is written by hand and no code is generated from it, so change it in the same change as any resource it describes."
+    "description": "The API the Dashboard's single-page app reads. It is private to that app and is v0: it is not a Published surface, so none of a Published surface's promises apply, and its shape may change in any release. This document is written by hand and no code is generated from it, so change it in the same change as any resource it describes. Any other path under /api/v0 answers 404 with the NotFound response, which is described once because it belongs to no path of its own."
   },
   "paths": {
     "/api/v0/live": {
@@ -24,12 +24,52 @@
     "/api/v0/events": {
       "get": {
         "summary": "The Events feed.",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Only this Project's events. Compared as received, never percent-decoded. Empty is the same as absent.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only events of this kind. Compared as received, never percent-decoded. Empty is the same as absent. Asking for a kind shows its routine events too.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "routine",
+            "in": "query",
+            "description": "Routine events, such as a box starting or a Child claimed, are left out unless this is exactly 1 or kind is given.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "How many events a page holds: at most 1000. A value that is not all decimal digits, or is 0, or is absent, is 100.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The id of the event the page comes before, for the next older page. A value that is not a canonical lower-case UUIDv7 is ignored.",
+            "schema": { "type": "string" }
+          }
+        ],
         "responses": {
           "200": {
             "description": "A page of the Events feed.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Events" }
+              }
+            }
+          },
+          "503": {
+            "description": "The Events database cannot be read.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/NotAvailable" }
               }
             }
           }
@@ -53,7 +93,23 @@
     }
   },
   "components": {
+    "responses": {
+      "NotFound": {
+        "description": "A path under /api/v0 that this API does not have.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" }
+          }
+        }
+      }
+    },
     "schemas": {
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": { "error": { "const": "not-found" } }
+      },
       "Live": {
         "description": "The Live view as one resource.",
         "type": "object",

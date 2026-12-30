@@ -1763,6 +1763,43 @@ fn the_private_api_serves_its_own_openapi_document() {
 }
 
 #[test]
+fn the_openapi_document_describes_the_events_query_and_the_errors() {
+    let root = api_golden_root();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let document = api_json(&dashboard, "/api/v0/openapi.json");
+    let _ = fs::remove_dir_all(&root);
+
+    let events = &document["paths"]["/api/v0/events"]["get"];
+    let mut names: Vec<&str> = events["parameters"]
+        .as_array()
+        .expect("the events parameters")
+        .iter()
+        .map(|parameter| {
+            assert_eq!(parameter["in"], "query", "{parameter}");
+            parameter["name"].as_str().unwrap()
+        })
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["before", "kind", "project", "routine", "size"]);
+    let live = &document["paths"]["/api/v0/live"]["get"];
+    assert!(live.get("parameters").is_none(), "{live}");
+    assert!(live["responses"]["503"].is_null(), "{live}");
+
+    assert_eq!(
+        events["responses"]["503"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/NotAvailable"
+    );
+    let not_found = &document["components"]["responses"]["NotFound"];
+    assert_eq!(
+        not_found["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/Error"
+    );
+    let error = &document["components"]["schemas"]["Error"];
+    assert_eq!(error["additionalProperties"], false, "{error}");
+    assert_eq!(error["properties"]["error"]["const"], "not-found");
+}
+
+#[test]
 fn a_stale_api_fixture_fails_in_both_directions() {
     let root = api_golden_root();
     let produced = produce_api(&root);
