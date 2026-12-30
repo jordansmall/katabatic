@@ -12,13 +12,13 @@ import { clockMoment, type Moment } from './times.ts';
 import { compactDuration } from '../wording.ts';
 
 // A word a newer build may have another of; `written` is given only when it is as plain as a cause's word.
-const word = tagged('case', { known: { word: string }, unknown: { written: nullable(string) } });
+export const word = tagged('case', { known: { word: string }, unknown: { written: nullable(string) } });
 export type Word = Decoded<typeof word>;
 
 const went = literal('succeeded', 'found-nothing', 'failed');
 export type Went = Decoded<typeof went>;
 
-const result = object({ went, verdict: nullable(string), outcome: nullable(word), reason: nullable(word) });
+export const result = object({ went, verdict: nullable(string), outcome: nullable(word), reason: nullable(word) });
 export type ChildResult = Decoded<typeof result>;
 
 const log = object({ address: string, state: literal('present', 'pruned', 'missing'), readable: boolean });
@@ -95,13 +95,13 @@ export const LOG_UNREADABLE = 'unreadable';
 /** One of the Child's own events: when, and what the Events page says of it. */
 export type ImageBuildRow = { id: string; time: Moment | null; sentence: Phrase };
 
-const TONES: Record<Went, Tone> = { succeeded: 'success', 'found-nothing': 'neutral', failed: 'failure' };
+export const TONES: Record<Went, Tone> = { succeeded: 'success', 'found-nothing': 'neutral', failed: 'failure' };
 
 /** A word as the page says it; a newer build's word that is not plain is only known to have been written. */
-const wordText = (given: Word): string => (given.case === 'known' ? given.word : (given.written ?? 'unknown'));
+export const wordText = (given: Word): string => (given.case === 'known' ? given.word : (given.written ?? 'unknown'));
 
 /** The verdict, else the outcome, else the reason the Child gave. */
-function outcomeText(result: ChildResult): string {
+export function outcomeText(result: ChildResult): string {
   if (result.verdict !== null) return result.verdict;
   const given = result.outcome ?? result.reason;
   return given === null ? 'none recorded' : wordText(given);
