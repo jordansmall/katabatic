@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { loadChild } from './child.ts';
+import { loadChild, readChild } from './child.ts';
 import type { Fetch } from './fetch.ts';
 
 const golden = (): any =>
@@ -45,4 +45,13 @@ test('the Child is the same while the server says 304, not found on 404, and ref
     }),
     { kind: 'refused', why: 'failed', build: null },
   );
+});
+
+test('the inlined Child is read with its ETag, and none this build can read is none', () => {
+  const read = readChild(JSON.stringify(golden()), '"c1"');
+  assert.equal(read?.kind === 'page' && read.etag, '"c1"');
+  assert.equal(read?.kind === 'page' && read.child.number, 1);
+  assert.equal(readChild(null, null), null);
+  assert.equal(readChild('{"id":1}', null), null);
+  assert.equal(readChild('not json', null), null);
 });

@@ -1,6 +1,6 @@
 import { render } from 'preact';
 import { applyToRoot, remember, remembered } from './data/appearance.ts';
-import { loadChild } from './data/child.ts';
+import { loadChild, readChild } from './data/child.ts';
 import { freezable } from './data/clock.ts';
 import { loadEvents, readEvents } from './data/feed.ts';
 import { readLive } from './data/live.ts';
@@ -35,9 +35,11 @@ const answer = shownPath === '/events' && inlined === null ? loadEvents(query) :
 const projectsBlock = shownPath === '/projects' ? document.getElementById('projects') : null;
 const inlinedProjects = readProjects(projectsBlock?.textContent ?? null, projectsBlock?.dataset.etag ?? null);
 const projectsAnswer = shownPath === '/projects' && inlinedProjects === null ? loadProjects() : null;
-// A Child's facts are never served with the page: they are asked for.
+// A Child's facts come with the page; only when it carries none this build can read are they asked for.
 const bootChild = shownPath === null ? null : childId(shownPath);
-const childAnswer = bootChild === null ? null : loadChild(bootChild);
+const childBlock = bootChild === null ? null : document.getElementById('child');
+const inlinedChild = readChild(childBlock?.textContent ?? null, childBlock?.dataset.etag ?? null);
+const childAnswer = bootChild === null || inlinedChild !== null ? null : loadChild(bootChild);
 
 const defaultLook = document.documentElement.dataset.defaultLook ?? 'ledger';
 // The first-frame script has already put this on the root element, from the same inputs.
@@ -58,6 +60,7 @@ const poller = createPoller({
   live: readLive(document.getElementById('live')?.textContent ?? null),
   list: inlined,
   projects: inlinedProjects,
+  child: inlinedChild,
   build: ownBuild,
   answered: forgetReload,
   wantsList: shownPath === '/events',

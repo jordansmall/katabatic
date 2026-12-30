@@ -502,6 +502,64 @@ fn with_actions_off_projects_answers_the_apps_page_with_the_projects_resource_in
     assert_eq!(text, body_of(&api));
 }
 
+/// The inert Child block of the app's page, as `projects_block` finds the Projects block.
+fn child_block(page: &str) -> Option<(&str, &str)> {
+    let open = "<script type=\"application/json\" id=\"child\"";
+    let at = page.find(open)?;
+    let tag_end = at + page[at..].find('>')? + 1;
+    let end = tag_end + page[tag_end..].find("</script>")?;
+    Some((&page[at..tag_end], &page[tag_end..end]))
+}
+
+#[test]
+fn a_childs_address_answers_the_apps_page_with_the_child_resource_inlined() {
+    let root = scratch("app-child-page");
+    events_history::write_fixture_history(&root);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let id = "01945f2c-0000-7000-8000-000000000007";
+    let api = dashboard.get(&format!("/api/v0/children/{id}"));
+    let etag = header_of(&api, "ETag").unwrap();
+    let response = dashboard.get(&format!("/child/{id}?look=gruvbox&theme=dark&tab=1"));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("Content-Security-Policy"), "{response}");
+    let page = body_of(&response);
+    assert!(page.contains("<title>Child</title>"), "{page}");
+    assert!(page.contains("<div id=\"app\"></div>"), "{page}");
+    assert!(!page.contains("<main"), "{page}");
+    assert!(page.contains("id=\"live\""), "{page}");
+    let (tag, text) = child_block(page).unwrap_or_else(|| panic!("no child block: {page}"));
+    assert_eq!(
+        tag,
+        format!(
+            "<script type=\"application/json\" id=\"child\" data-etag=\"{}\">",
+            etag.replace('"', "&quot;")
+        ),
+    );
+    assert!(!text.contains('<'), "{text}");
+    assert_eq!(text, body_of(&api));
+}
+
+#[test]
+fn an_unknown_childs_address_answers_the_apps_no_such_page() {
+    let root = scratch("app-child-unknown");
+    events_history::write_fixture_history(&root);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for id in [
+        // No Child has it.
+        "01945f2c-0000-7000-8000-000000000099",
+        // Its row is `not-started`: that Child never started.
+        "01945f2c-0000-7000-8000-000000000008",
+    ] {
+        let response = dashboard.get(&format!("/child/{id}"));
+        assert!(response.starts_with("HTTP/1.1 404"), "{id}: {response}");
+        let page = body_of(&response);
+        assert!(page.contains("<title>Not found</title>"), "{id}: {page}");
+        assert!(page.contains("<div id=\"app\"></div>"), "{id}: {page}");
+        assert!(!page.contains("<main"), "{id}: {page}");
+        assert!(child_block(page).is_none(), "{id}: {page}");
+    }
+}
+
 #[test]
 fn with_actions_on_projects_answers_the_apps_page_with_the_token() {
     let root = scratch("app-projects-actions-on");
@@ -622,15 +680,6 @@ fn the_ledger_carries_the_refresh_script_and_a_refused_post_does_not() {
         dashboard.request("POST /projects HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n");
     assert!(refused.starts_with("HTTP/1.1 405"), "{refused}");
     assert!(!refused.contains("<script"), "{refused}");
-}
-
-#[test]
-fn the_drill_in_carries_the_ledgers_refresh_script() {
-    let (root, _, _, _) = root_with_logs();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(&format!("/child/{}", child_id_of(1)));
-    assert!(response.contains("<script type=\"module\">"), "{response}");
-    assert!(response.contains("<pre data-log=\""), "{response}");
 }
 
 #[test]
@@ -3799,81 +3848,7 @@ fn fixture_history_page(path: &str) -> String {
 }
 
 #[test]
-fn a_childs_drill_in_shows_its_outcome_issue_pull_request_and_logs() {
-    let response = fixture_history_page("/child/01945f2c-0000-7000-8000-000000000007");
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    let body = body_of(&response);
-    assert!(body.contains("complete"), "{body}");
-    assert!(body.contains("budget-exhausted"), "{body}");
-    assert!(body.contains("152"), "{body}");
-    assert!(
-        body.contains("<a href=\"https://github.com/example/demo/pull/153\" target=\"_blank\" rel=\"noopener noreferrer\">"),
-        "{body}"
-    );
-    assert!(body.contains(">Child log</a>"), "{body}");
-    assert!(body.contains(">Pass log 1</a>"), "{body}");
-    assert!(!body.contains("<dt>Child log</dt>"), "{body}");
-    assert!(!body.contains("<dt>Pass logs</dt>"), "{body}");
-    assert!(
-        body.contains("<span class=\"missing\">missing</span>"),
-        "{body}"
-    );
-}
-
-#[test]
-fn a_childs_drill_in_reads_like_an_open_ledger_card() {
-    let mut ended = child_ended_event("demo", 7, "/logs/child-7.log", Some("complete"), &[]);
-    let Event::ChildEnded {
-        issue, note, why, ..
-    } = &mut ended
-    else {
-        unreachable!("not a ChildEnded event")
-    };
-    *issue = Some("152".into());
-    *note = Some("budget-exhausted".into());
-    *why = Some("pull request opened".into());
-    let events = [
-        ("2026-01-02T03:04:05Z", child_started("demo", 1, 7, "work")),
-        ("2026-01-02T03:04:11Z", ended),
-    ];
-    let response = seeded_page(&events, &format!("/child/{}?tz=60", child_id_of(7)));
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    let body = body_of(&response);
-    for fact in [
-        "<dt>Project</dt><dd><span data-colour=\"",
-        "</span>demo</dd>",
-        "<dt>Kind</dt><dd>work</dd>",
-        "<dt>Issue</dt><dd>152</dd>",
-        "<dt>Slot</dt><dd>1</dd>",
-        "<dt>Outcome</dt><dd data-outcome data-tone=\"success\">complete</dd>",
-        "<dt>Note</dt><dd>budget-exhausted</dd>",
-        "<dt>Why</dt><dd>pull request opened</dd>",
-        "<dt>Started</dt><dd><time datetime=\"2026-01-02T03:04:05Z\">2026-01-02 04:04</time></dd>",
-        "<dt>Ended</dt><dd><time datetime=\"2026-01-02T03:04:11Z\">2026-01-02 04:04</time></dd>",
-        "<dt>Duration</dt><dd>6s</dd>",
-    ] {
-        assert!(body.contains(fact), "{fact}: {body}");
-    }
-    assert!(!body.contains("2026-01-02T04:04"), "{body}");
-}
-
-#[test]
-fn a_running_childs_drill_in_says_so_and_shows_how_long_it_has_run() {
-    let events = [("2026-01-02T03:04:05Z", child_started("demo", 1, 3, "work"))];
-    let response = seeded_page(&events, &format!("/child/{}?tz=-90", child_id_of(3)));
-    let body = body_of(&response);
-    for fact in [
-        "<dt>Outcome</dt><dd data-outcome>none yet: this Child is still running</dd>",
-        "<dt>Started</dt><dd><time datetime=\"2026-01-02T03:04:05Z\">2026-01-02 01:34</time></dd>",
-        "<dt>Ended</dt><dd>unknown</dd>",
-        "<dt>Duration</dt><dd>still running, <span class=\"since\" data-since=\"1767323045\">",
-    ] {
-        assert!(body.contains(fact), "{fact}: {body}");
-    }
-}
-
-#[test]
-fn everything_a_drill_in_takes_from_the_events_is_escaped() {
+fn everything_a_childs_page_takes_from_the_events_reaches_it_only_as_escaped_json() {
     let mut ended = child_ended_event("demo", 1, "<c>", Some("<o>"), &[]);
     let Event::ChildEnded {
         issue,
@@ -3890,27 +3865,22 @@ fn everything_a_drill_in_takes_from_the_events_is_escaped() {
     *why = Some("<w>".into());
     *pr_url = Some("<pr>".into());
     let events = [
-        ("2026-01-02T03:00:00Z", child_started("demo", 1, 1, "<k>")),
+        ("2026-01-02T03:00:00Z", child_started("<demo>", 1, 1, "<k>")),
         ("2026-01-02T03:00:05Z", box_started_event("demo", 1, "<l>")),
         ("2026-01-02T03:01:00Z", ended),
     ];
     let response = seeded_page(&events, &format!("/child/{}", child_id_of(1)));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let body = body_of(&response);
-    for raw in ["<k>", "<i>", "<o>", "<n>", "<w>", "<pr>", "<c>", "<l>"] {
+    for raw in [
+        "<k>", "<i>", "<o>", "<n>", "<w>", "<pr>", "<c>", "<l>", "<demo>",
+    ] {
         assert!(!body.contains(raw), "{raw}: {body}");
     }
-    for escaped in [
-        "&lt;k&gt;",
-        "&lt;i&gt;",
-        "&lt;o&gt;",
-        "&lt;n&gt;",
-        "&lt;w&gt;",
-        "&lt;pr&gt;",
-    ] {
+    for escaped in ["\\u003cn>", "\\u003cw>", "\\u003cdemo>"] {
         assert!(body.contains(escaped), "{escaped}: {body}");
     }
 }
-
 #[test]
 fn a_malformed_or_unknown_child_identity_is_not_found() {
     for path in [
@@ -3921,14 +3891,17 @@ fn a_malformed_or_unknown_child_identity_is_not_found() {
         "/child/01945f2c-0000-7000-8000-000000000007%20",
         "/child/%30",
         "/child/",
-        // Its row is `not-started`: that Child never started, so it has no drill-in.
+        // Its row is `not-started`: that Child never started, so it has no page.
         "/child/01945f2c-0000-7000-8000-000000000008",
     ] {
         let response = fixture_history_page(path);
         assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+        assert!(
+            body_of(&response).contains("<div id=\"app\"></div>"),
+            "{path}: {response}"
+        );
     }
 }
-
 #[test]
 fn a_child_with_no_start_has_no_drill_in() {
     let events = [(
@@ -3944,125 +3917,6 @@ fn a_child_with_no_start_has_no_drill_in() {
     )];
     let response = seeded_page(&events, &format!("/child/{}", child_id_of(1)));
     assert!(response.starts_with("HTTP/1.1 404"), "{response}");
-}
-
-#[test]
-fn a_running_child_has_no_outcome_yet_and_shows_its_pass_log() {
-    let events = [
-        (
-            "2026-01-02T03:04:05Z",
-            child_started_with_log("demo", 3, "/logs/child-3.log"),
-        ),
-        (
-            "2026-01-02T03:04:09Z",
-            box_started_event("demo", 3, "/logs/pass-1.log"),
-        ),
-    ];
-    let response = seeded_page(&events, &format!("/child/{}", child_id_of(3)));
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    let body = body_of(&response);
-    assert!(body.contains("still running"), "{body}");
-    assert!(body.contains(">Child log</a>"), "{body}");
-    assert!(body.contains(">Pass log 1</a>"), "{body}");
-}
-
-#[test]
-fn a_drill_in_stops_where_the_same_child_number_starts_again() {
-    let (old_id, new_id) = (child_id_of(0), "01945f2c-0000-7000-8000-0000000000a0");
-    let events = [
-        (
-            "2026-01-02T03:00:00Z",
-            child_started_with_log("demo", 0, "/logs/old.log"),
-        ),
-        (
-            "2026-01-02T03:00:30Z",
-            box_started_event("demo", 0, "/logs/old-pass.log"),
-        ),
-        (
-            "2026-01-02T03:01:00Z",
-            child_ended_event(
-                "demo",
-                0,
-                "/logs/old.log",
-                Some("complete"),
-                &["/logs/old-pass.log"],
-            ),
-        ),
-        (
-            "2026-01-02T04:00:00Z",
-            with_child_id(child_started_with_log("demo", 0, "/logs/new.log"), new_id),
-        ),
-    ];
-    let root = scratch("drill-in");
-    seed_events(&root, &events);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let old = dashboard.get(&format!("/child/{old_id}"));
-    assert!(body_of(&old).contains(">Pass log 1</a>"), "{old}");
-    let new = dashboard.get(&format!("/child/{new_id}"));
-    assert!(body_of(&new).contains("still running"), "{new}");
-    assert!(body_of(&new).contains(">Child log</a>"), "{new}");
-    assert!(!body_of(&new).contains("Pass log 1"), "{new}");
-}
-
-#[test]
-fn a_leftover_child_ended_ends_the_child_even_after_the_number_starts_again() {
-    let second_id = "01945f2c-0000-7000-8000-0000000000a3";
-    let events = [
-        (
-            "2026-01-02T03:00:00Z",
-            child_started_with_log("demo", 3, "/logs/a.log"),
-        ),
-        (
-            "2026-01-02T04:00:00Z",
-            with_child_id(child_started_with_log("demo", 3, "/logs/b.log"), second_id),
-        ),
-        (
-            "2026-01-02T04:00:30Z",
-            Event::LeftoverChildEnded {
-                project: "demo".into(),
-                slot: 1,
-                child: 3,
-                child_id: Some(child_id_of(3)),
-                child_log: "/logs/a.log".into(),
-                issue: Some("12".into()),
-            },
-        ),
-    ];
-    let root = scratch("drill-in");
-    seed_events(&root, &events);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let first = dashboard.get(&format!("/child/{}", child_id_of(3)));
-    let first = body_of(&first);
-    assert!(!first.contains("still running"), "{first}");
-    assert!(first.contains("none recorded"), "{first}");
-    assert!(first.contains("<dt>Issue</dt><dd>12</dd>"), "{first}");
-    let second = dashboard.get(&format!("/child/{second_id}"));
-    let second = body_of(&second);
-    assert!(second.contains("still running"), "{second}");
-    assert!(!second.contains("<dd>12</dd>"), "{second}");
-}
-
-#[test]
-fn a_pull_request_that_is_not_http_is_not_a_link() {
-    let mut ended = child_ended_event("demo", 1, "/l", Some("complete"), &[]);
-    let Event::ChildEnded { pr_url, .. } = &mut ended else {
-        unreachable!("not a ChildEnded event")
-    };
-    *pr_url = Some("javascript:alert(\"<b>\")".into());
-    let events = [
-        (
-            "2026-01-02T03:00:00Z",
-            child_started_with_log("demo", 1, "/l"),
-        ),
-        ("2026-01-02T03:01:00Z", ended),
-    ];
-    let response = seeded_page(&events, &format!("/child/{}", child_id_of(1)));
-    let body = body_of(&response);
-    assert!(!body.contains("href=\"javascript"), "{body}");
-    assert!(
-        body.contains("javascript:alert(&quot;&lt;b&gt;&quot;)"),
-        "{body}"
-    );
 }
 
 /// A State root whose database names a Child log and a Pass log that exist, next to a file it
@@ -4139,7 +3993,11 @@ fn every_page_works_with_no_events_directory_and_ignores_one() {
     let without = pages_of(&root);
     assert_eq!(without[5], "child log text\n");
     assert!(without[2].contains("demo"), "{}", without[2]);
-    assert!(without[4].contains("child log text") || without[4].contains("data-log"));
+    assert!(
+        without[4].contains(&format!("\"address\":\"/log{}\"", child_log.display())),
+        "{}",
+        without[4]
+    );
     assert!(!root.join("events").exists());
 
     let day = plant_events_file(&root);
@@ -4753,18 +4611,11 @@ fn a_named_log_that_log_removal_deleted_is_pruned_with_only_the_database() {
     fs::remove_file(&log).unwrap();
     status::write(&root, fixed_status_time(), &status_with_removal(Some(1))).unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let page = dashboard.get(&format!("/child/{}?tab=0", child_id_of(1)));
-    let body = body_of(&page);
-    assert!(
-        body.contains("<p><span class=\"pruned\">pruned</span></p>"),
-        "{body}"
-    );
-    let href = format!("/log{}", log.display());
-    assert!(!body.contains(&format!("href=\"{href}\"")), "{body}");
-    let response = dashboard.get(&href);
+    let child = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(1)));
+    assert_eq!(child["logs"]["child"]["state"], "pruned");
+    let response = dashboard.get(&format!("/log{}", log.display()));
     assert!(response.starts_with("HTTP/1.1 404"), "{response}");
 }
-
 #[test]
 fn a_traversal_from_a_named_path_is_refused() {
     let (root, child_log, _, _) = root_with_logs();
@@ -4887,18 +4738,13 @@ fn a_named_path_is_served_by_its_encoded_form() {
     let encoded = format!("/log{}/odd%20dir/a%26b%25c.log", root.display());
     let response = dashboard.get(&encoded);
     assert_eq!(body_of(&response), "odd name\n", "{response}");
-    let page = dashboard.get(&format!("/child/{}", child_id_of(1)));
-    assert!(
-        body_of(&page).contains(&format!(
-            "<pre data-log=\"{encoded}\" aria-label=\"Raw log\" tabindex=\"0\">"
-        )),
-        "{page}"
-    );
+    let child = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(1)));
+    assert_eq!(child["logs"]["child"]["address"], encoded);
 }
-
-/// The drill-in page of Child 1, whose events at `at` name an absent Child log and an absent
-/// Pass log, with the tab `tab` open. `status` is what the writer writes, or none for no file.
-fn absent_logs_page(at: &str, status: Option<&Status>, tab: usize) -> String {
+/// The state the Child resource gives a log of Child 1, whose events at `at` name an absent
+/// Child log and an absent Pass log: the Child log for `tab` 0, Pass log `tab` otherwise.
+/// `status` is what the writer writes, or none for no file.
+fn absent_log_state(at: &str, status: Option<&Status>, tab: usize) -> String {
     let root = scratch("absent-logs");
     seed_events(
         &root,
@@ -4911,9 +4757,12 @@ fn absent_logs_page(at: &str, status: Option<&Status>, tab: usize) -> String {
         status::write(&root, fixed_status_time(), status).unwrap();
     }
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(&format!("/child/{}?tab={tab}", child_id_of(1)));
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    body_of(&response).to_string()
+    let child = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(1)));
+    let log = match tab {
+        0 => &child["logs"]["child"],
+        pass => &child["logs"]["passes"][pass - 1],
+    };
+    log["state"].as_str().unwrap().to_string()
 }
 
 /// A Status whose Katabatic removes logs after `days`, or never when `None`.
@@ -4926,64 +4775,42 @@ fn status_with_removal(days: Option<u64>) -> Status {
 #[test]
 fn an_absent_child_log_is_pruned_when_removal_is_enabled_and_the_event_is_old() {
     let at = "2000-01-01T00:00:00Z";
-    let body = absent_logs_page(at, Some(&status_with_removal(Some(1))), 0);
-    assert!(
-        body.contains("<p><span class=\"pruned\">pruned</span></p>"),
-        "{body}"
+    assert_eq!(
+        absent_log_state(at, Some(&status_with_removal(Some(1))), 0),
+        "pruned"
     );
-    assert!(!body.contains("href=\"/log/gone/child.log\""), "{body}");
 }
 
 #[test]
 fn an_absent_log_is_missing_when_removal_is_disabled() {
-    let body = absent_logs_page("2000-01-01T00:00:00Z", Some(&status_with_removal(None)), 0);
-    assert!(
-        body.contains("<p><span class=\"missing\">missing</span></p>"),
-        "{body}"
-    );
-    assert!(!body.contains("pruned"), "{body}");
-    assert!(!body.contains("href=\"/log/gone/child.log\""), "{body}");
+    let state = absent_log_state("2000-01-01T00:00:00Z", Some(&status_with_removal(None)), 0);
+    assert_eq!(state, "missing");
 }
 
 #[test]
 fn an_absent_log_is_missing_when_the_event_is_not_old_enough() {
-    let body = absent_logs_page(
+    let state = absent_log_state(
         "2999-01-01T00:00:00Z",
         Some(&status_with_removal(Some(1))),
         0,
     );
-    assert!(
-        body.contains("<p><span class=\"missing\">missing</span></p>"),
-        "{body}"
-    );
-    assert!(!body.contains("pruned"), "{body}");
+    assert_eq!(state, "missing");
 }
 
 #[test]
 fn an_absent_pass_log_is_missing_even_when_removal_is_enabled_and_the_event_is_old() {
-    let body = absent_logs_page(
+    let state = absent_log_state(
         "2000-01-01T00:00:00Z",
         Some(&status_with_removal(Some(1))),
         1,
     );
-    assert!(
-        body.contains("<p><span class=\"missing\">missing</span></p>"),
-        "{body}"
-    );
-    assert!(!body.contains("href=\"/log/gone/pass.log\""), "{body}");
+    assert_eq!(state, "missing");
 }
 
 #[test]
 fn an_absent_log_is_missing_when_there_is_no_status_file() {
-    let body = absent_logs_page("2000-01-01T00:00:00Z", None, 0);
-    assert!(
-        body.contains("<p><span class=\"missing\">missing</span></p>"),
-        "{body}"
-    );
-    assert!(!body.contains("pruned"), "{body}");
-    assert!(!body.contains("href=\"/log/gone/child.log\""), "{body}");
+    assert_eq!(absent_log_state("2000-01-01T00:00:00Z", None, 0), "missing");
 }
-
 /// `YYYY-MM-DDTHH:MM:SSZ` for `seconds` since the Unix epoch.
 fn rfc3339_utc(seconds: u64) -> String {
     let days = i64::try_from(seconds / 86_400).unwrap();
@@ -5018,18 +4845,11 @@ fn an_absent_log_is_pruned_only_once_the_event_is_older_than_the_removal_days() 
         .unwrap()
         .as_secs();
     let status = status_with_removal(Some(1));
-    let just_inside = absent_logs_page(&rfc3339_utc(now - 86_400 + 120), Some(&status), 0);
-    assert!(
-        just_inside.contains("<p><span class=\"missing\">missing</span></p>"),
-        "{just_inside}"
-    );
-    let just_outside = absent_logs_page(&rfc3339_utc(now - 86_400 - 120), Some(&status), 0);
-    assert!(
-        just_outside.contains("<p><span class=\"pruned\">pruned</span></p>"),
-        "{just_outside}"
-    );
+    let just_inside = absent_log_state(&rfc3339_utc(now - 86_400 + 120), Some(&status), 0);
+    assert_eq!(just_inside, "missing");
+    let just_outside = absent_log_state(&rfc3339_utc(now - 86_400 - 120), Some(&status), 0);
+    assert_eq!(just_outside, "pruned");
 }
-
 #[test]
 fn an_asked_to_stop_event_of_a_restarted_number_keeps_the_log_missing_not_pruned() {
     let root = scratch("asked-to-stop-restarted");
@@ -5062,18 +4882,10 @@ fn an_asked_to_stop_event_of_a_restarted_number_keeps_the_log_missing_not_pruned
     );
     status::write(&root, fixed_status_time(), &status_with_removal(Some(1))).unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(&format!("/child/{}", child_id_of(1)));
-    let body = body_of(&response);
-    assert!(
-        body.contains("<p><span class=\"missing\">missing</span></p>"),
-        "{body}"
-    );
-    assert!(
-        body.contains("none yet: this Child is still running"),
-        "{body}"
-    );
+    let child = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(1)));
+    assert_eq!(child["logs"]["child"]["state"], "missing");
+    assert_eq!(child["result"], serde_json::Value::Null, "{child}");
 }
-
 #[test]
 fn an_asked_to_stop_freshens_the_log_time_of_a_child_started_long_ago() {
     let now = SystemTime::now()
@@ -5103,140 +4915,9 @@ fn an_asked_to_stop_freshens_the_log_time_of_a_child_started_long_ago() {
     );
     status::write(&root, fixed_status_time(), &status_with_removal(Some(1))).unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(&format!("/child/{}", child_id_of(1)));
-    let body = body_of(&response);
-    assert!(
-        body.contains("<p><span class=\"missing\">missing</span></p>"),
-        "{body}"
-    );
-    assert!(!body.contains("pruned"), "{body}");
+    let child = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(1)));
+    assert_eq!(child["logs"]["child"]["state"], "missing");
 }
-
-#[test]
-fn a_leftover_closed_child_whose_events_are_removed_keeps_the_row_it_has() {
-    let root = scratch("leftover-events-removed");
-    seed_events(
-        &root,
-        &[
-            (
-                "2026-01-02T03:00:00Z",
-                child_started_with_log("demo", 6, "/logs/a.log"),
-            ),
-            (
-                "2026-01-02T03:10:00Z",
-                Event::LeftoverChildGone {
-                    project: "demo".into(),
-                    slot: 1,
-                    child: 6,
-                    child_id: Some(child_id_of(6)),
-                    child_log: "/logs/a.log".into(),
-                    issue: None,
-                },
-            ),
-        ],
-    );
-    // Old events are removed per table, so the closed row can outlive its leftover event.
-    let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
-    db.execute("DELETE FROM events WHERE kind = 'leftover-child-gone'", [])
-        .unwrap();
-    drop(db);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(&format!("/child/{}", child_id_of(6)));
-    let body = body_of(&response);
-    assert!(!body.contains("still running"), "{body}");
-    assert!(
-        body.contains("<time datetime=\"2026-01-02T03:10:00Z\">"),
-        "{body}"
-    );
-}
-
-#[test]
-fn a_leftover_child_gone_inside_the_range_ends_the_child() {
-    let events = [
-        (
-            "2026-01-02T03:00:00Z",
-            child_started_with_log("demo", 4, "/logs/a.log"),
-        ),
-        (
-            "2026-01-02T03:30:00Z",
-            Event::LeftoverChildGone {
-                project: "demo".into(),
-                slot: 1,
-                child: 4,
-                child_id: Some(child_id_of(4)),
-                child_log: "/logs/a.log".into(),
-                issue: None,
-            },
-        ),
-    ];
-    let response = seeded_page(&events, &format!("/child/{}", child_id_of(4)));
-    let body = body_of(&response);
-    assert!(!body.contains("still running"), "{body}");
-    assert!(body.contains("none recorded"), "{body}");
-}
-
-#[test]
-fn leftover_events_and_unstarted_children_of_another_identity_do_not_end_the_child() {
-    let other = "01945f2c-0000-7000-8000-0000000000b5";
-    let events = [
-        (
-            "2026-01-02T03:00:00Z",
-            child_started_with_log("demo", 5, "/logs/a.log"),
-        ),
-        (
-            "2026-01-02T03:10:00Z",
-            Event::LeftoverChildEnded {
-                project: "demo".into(),
-                slot: 1,
-                child: 5,
-                child_id: Some(other.into()),
-                child_log: "/logs/other.log".into(),
-                issue: None,
-            },
-        ),
-        (
-            "2026-01-02T03:20:00Z",
-            Event::LeftoverChildGone {
-                project: "demo".into(),
-                slot: 1,
-                child: 5,
-                child_id: Some(other.into()),
-                child_log: "/logs/other.log".into(),
-                issue: None,
-            },
-        ),
-        (
-            "2026-01-02T03:25:00Z",
-            Event::LeftoverChildAskedToStop {
-                project: "demo".into(),
-                slot: 1,
-                child: 5,
-                child_id: Some(other.into()),
-                child_log: "/logs/other.log".into(),
-                issue: None,
-            },
-        ),
-        (
-            "2026-01-02T03:28:00Z",
-            Event::LeftoverChildAskedToStop {
-                project: "demo".into(),
-                slot: 1,
-                child: 5,
-                child_id: Some(child_id_of(5)),
-                child_log: "/logs/a.log".into(),
-                issue: None,
-            },
-        ),
-        (
-            "2026-01-02T03:30:00Z",
-            with_child_id(child_not_started_event("demo", 5), other),
-        ),
-    ];
-    let response = seeded_page(&events, &format!("/child/{}", child_id_of(5)));
-    let body = body_of(&response);
-    assert!(body.contains("still running"), "{body}");
-}
-
 /// A description like the fixture's, naming `listen` as the Dashboard's address.
 fn description_listening_on(label: &str, listen: &str) -> PathBuf {
     let fixture = fs::read_to_string(concat!(
@@ -5866,152 +5547,6 @@ fn an_unknown_or_absent_look_is_the_ledgers_own() {
     ] {
         let page = ledger_page_at(target);
         assert!(page.contains("<html lang=\"en\">"), "{target}: {page}");
-    }
-}
-
-/// The reply to each page that is not the Ledger or the app's, as `(path, response)`, over a State
-/// root with a status file and the committed events fixture: a Child's drill-in.
-/// `query` is `""` or a query such as `"?look=nord"`.
-fn other_pages_with(query: &str) -> Vec<(String, String)> {
-    let root = scratch("other-pages");
-    status::write(&root, fixed_status_time(), &status_with(1, idle_slots(1))).unwrap();
-    events_history::write_fixture_history(&root);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    ["/child/01945f2c-0000-7000-8000-000000000007"]
-        .iter()
-        .map(|path| {
-            let response = dashboard.get(&format!("{path}{query}"));
-            assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
-            (path.to_string(), response)
-        })
-        .collect()
-}
-
-#[test]
-fn other_pages_take_the_look_and_theme_from_the_query() {
-    for (path, response) in other_pages_with("?look=catppuccin-mocha&theme=dark") {
-        assert!(
-            response
-                .contains("<html lang=\"en\" data-theme=\"dark\" data-look=\"catppuccin-mocha\">"),
-            "{path}: {response}"
-        );
-    }
-    for (path, response) in other_pages_with("?look=nord&theme=light") {
-        assert!(
-            response.contains("<html lang=\"en\" data-look=\"nord\">"),
-            "{path}: {response}"
-        );
-    }
-}
-
-#[test]
-fn every_other_page_carries_the_ledgers_header() {
-    for (path, response) in other_pages_with("") {
-        let page = body_of(&response);
-        assert!(
-            status_age(page).starts_with("Status written"),
-            "{path}: {page}"
-        );
-        assert_eq!(look_menu(page).len(), 12, "{path}: {page}");
-        assert_eq!(
-            theme_switch(page).1,
-            "Theme: Auto. Switch to Light",
-            "{path}: {page}"
-        );
-        assert!(
-            visible_text(page).contains("Times are in UTC."),
-            "{path}: {page}"
-        );
-    }
-    for (path, response) in other_pages_with("?tz=60") {
-        let page = body_of(&response);
-        assert!(
-            !visible_text(page).contains("Times are in UTC."),
-            "{path}: {page}"
-        );
-    }
-}
-
-#[test]
-fn the_look_menu_and_theme_switch_link_to_the_page_they_are_on_with_its_query() {
-    for (path, response) in other_pages_with("?open=x&theme=light") {
-        let page = body_of(&response);
-        assert_eq!(
-            theme_switch(page).0,
-            format!("{path}?open=x&amp;theme=dark"),
-            "{path}: {page}"
-        );
-        assert_eq!(
-            look_menu(page)[1].0,
-            format!("{path}?open=x&amp;theme=light&amp;look=solarized"),
-            "{path}: {page}"
-        );
-        assert_eq!(
-            look_menu(page)[0].0,
-            format!("{path}?open=x&amp;theme=light"),
-            "{path}: {page}"
-        );
-    }
-}
-
-#[test]
-fn a_one_sided_look_gives_other_pages_a_fixed_icon_in_place_of_the_switch() {
-    for (look, note) in [("nord", "Dark only"), ("nord-snow-storm", "Light only")] {
-        for (path, response) in other_pages_with(&format!("?look={look}")) {
-            let page = body_of(&response);
-            let element = theme_element(page);
-            assert!(!element.contains("<a"), "{look} {path}: {page}");
-            assert!(
-                element.contains(&format!(
-                    "role=\"img\" aria-label=\"Theme: {note}\" title=\"{note}\""
-                )),
-                "{look} {path}: {page}"
-            );
-            assert!(element.contains("<svg"), "{look} {path}: {page}");
-            assert!(!visible_text(page).contains(note), "{look} {path}: {page}");
-            assert!(!page.contains("Switch to"), "{look} {path}: {page}");
-        }
-    }
-}
-
-#[test]
-fn other_pages_ignore_unknown_and_malformed_settings() {
-    for query in ["?look=nope&theme=purple&tz=abc", "?tz=99999&look=&theme="] {
-        for (path, response) in other_pages_with(query) {
-            let page = body_of(&response);
-            assert!(page.contains("<html lang=\"en\">"), "{path}{query}: {page}");
-            assert_eq!(
-                theme_switch(page).1,
-                "Theme: Auto. Switch to Light",
-                "{path}{query}"
-            );
-            assert!(
-                visible_text(page).contains("Times are in UTC."),
-                "{path}{query}: {page}"
-            );
-        }
-    }
-}
-
-#[test]
-fn the_nav_on_other_pages_carries_only_the_settings() {
-    let query = "?project=x&failed=1&look=nord&open=y&tab=2&theme=dark&tz=60";
-    for (path, response) in other_pages_with(query) {
-        let nav = response
-            .split_once("<nav>")
-            .unwrap()
-            .1
-            .split_once("</nav>")
-            .unwrap()
-            .0;
-        for dropped in ["project=", "failed=", "open=", "tab="] {
-            assert!(!nav.contains(dropped), "{path}: {nav}");
-        }
-        assert!(
-            nav.contains("look=nord&amp;theme=dark&amp;tz=60"),
-            "{path}: {nav}"
-        );
-        assert!(!nav.contains("aria-current"), "{path}: {nav}");
     }
 }
 
@@ -7108,51 +6643,44 @@ fn a_running_card_links_no_url_that_is_not_http() {
     );
 }
 
-/// The Child page of Child 1 of `demo`, which started and then reported `waiting_on_ci_in`.
-fn waiting_child_page(pr_url: &str, run_url: Option<&str>, later: Vec<(&str, Event)>) -> String {
+fn waiting_child(
+    pr_url: &str,
+    run_url: Option<&str>,
+    later: Vec<(&str, Event)>,
+) -> serde_json::Value {
     let mut events = vec![
         ("2026-01-02T03:00:00Z", child_started("demo", 0, 1, "work")),
         ("2026-01-02T03:05:00Z", waiting_on_ci_in(1, pr_url, run_url)),
     ];
     events.extend(later);
-    body_of(&seeded_page(&events, &format!("/child/{}", child_id_of(1)))).to_string()
+    seeded_child(&events, &child_id_of(1))
 }
 
 #[test]
-fn a_childs_page_gives_a_waiting_child_a_ci_line_linking_the_run() {
-    let page = waiting_child_page(
+fn the_child_resource_gives_a_waiting_child_its_pull_request_and_run() {
+    let child = waiting_child(
         "https://forge.test/pull/7",
         Some("https://forge.test/runs/9"),
         vec![],
     );
-    assert!(
-        page.contains("<dt>CI</dt><dd>waiting on CI run <a href=\"https://forge.test/runs/9\""),
-        "{page}"
-    );
-    assert!(!page.contains("pull/7"), "{page}");
+    assert_eq!(child["ciWait"], serde_json::json!({ "pr": 7, "run": 9 }));
 }
 
 #[test]
-fn a_childs_page_links_the_pr_while_no_run_is_known_and_no_url_that_is_not_http() {
-    let page = waiting_child_page("https://forge.test/pull/7", None, vec![]);
-    assert!(
-        page.contains("<dt>CI</dt><dd>waiting on CI for <a href=\"https://forge.test/pull/7\""),
-        "{page}"
-    );
-    let inert = waiting_child_page("javascript:alert(1)", Some("ftp://x.test/<b>"), vec![]);
-    assert!(
-        inert.contains("<dt>CI</dt><dd>waiting on CI</dd>"),
-        "{inert}"
-    );
-    assert!(
-        !inert.contains("javascript:") && !inert.contains("ftp:"),
-        "{inert}"
+fn the_child_resource_gives_the_pull_request_while_no_run_is_known_and_no_number_from_a_url_that_has_none()
+ {
+    let child = waiting_child("https://forge.test/pull/7", None, vec![]);
+    assert_eq!(child["ciWait"], serde_json::json!({ "pr": 7, "run": null }));
+    let inert = waiting_child("javascript:alert(1)", Some("ftp://x.test/<b>"), vec![]);
+    assert_eq!(
+        inert["ciWait"],
+        serde_json::json!({ "pr": null, "run": null })
     );
 }
 
 #[test]
-fn a_childs_page_has_no_ci_line_after_a_later_box_started_or_the_end() {
-    let after_box = waiting_child_page(
+fn the_child_resource_has_no_ci_wait_after_a_later_box_started_or_the_end() {
+    let after_box = waiting_child(
         "https://forge.test/pull/7",
         None,
         vec![(
@@ -7160,8 +6688,8 @@ fn a_childs_page_has_no_ci_line_after_a_later_box_started_or_the_end() {
             box_started_in("demo", 1, Some("fix-pass-1")),
         )],
     );
-    assert!(!after_box.contains("<dt>CI</dt>"), "{after_box}");
-    let ended = waiting_child_page(
+    assert_eq!(after_box["ciWait"], serde_json::Value::Null);
+    let ended = waiting_child(
         "https://forge.test/pull/7",
         None,
         vec![(
@@ -7169,9 +6697,8 @@ fn a_childs_page_has_no_ci_line_after_a_later_box_started_or_the_end() {
             child_ended_event("demo", 1, "/logs/a.log", None, &[]),
         )],
     );
-    assert!(!ended.contains("<dt>CI</dt>"), "{ended}");
+    assert_eq!(ended["ciWait"], serde_json::Value::Null);
 }
-
 #[test]
 fn neither_card_says_waiting_on_ci_once_the_next_box_starts() {
     let page = seeded_root_page_of_status(
@@ -10466,26 +9993,6 @@ fn failures_only_leaves_out_every_verdict_but_keeps_a_failed_child() {
 }
 
 #[test]
-fn a_research_childs_page_names_its_verdict_as_its_outcome() {
-    let mut ended = child_ended_event("demo", 7, "/logs/child-7.log", Some("complete"), &[]);
-    settle_as_verdict(&mut ended, "verdict reject");
-    let events = [
-        (
-            "2026-01-02T03:04:05Z",
-            child_started("demo", 1, 7, "research"),
-        ),
-        ("2026-01-02T03:04:11Z", ended),
-    ];
-    let response = seeded_page(&events, &format!("/child/{}", child_id_of(7)));
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    let body = body_of(&response);
-    assert!(
-        body.contains("<dt>Outcome</dt><dd data-outcome data-tone=\"success\">reject</dd>"),
-        "{body}"
-    );
-}
-
-#[test]
 fn a_projects_palette_position_is_the_same_under_every_look() {
     let status = Status {
         children: vec![child_status(1, "demo", 0, "work", Some("10"))],
@@ -10542,39 +10049,6 @@ fn the_header_switch_shows_an_icon_not_words_and_one_per_setting() {
     assert_ne!(icons[0], icons[2]);
 }
 
-/// A drill-in page for Child 1 whose Child log and two Pass logs exist, with `query` appended.
-fn drill_in_with_logs(query: &str) -> String {
-    let root = scratch("drill-in-tabs");
-    let dir = root.join("projects/demo");
-    fs::create_dir_all(&dir).unwrap();
-    let logs = ["child.log", "pass-1.log", "pass-2.log"].map(|name| {
-        let path = dir.join(name);
-        fs::write(&path, format!("text of {name}\n")).unwrap();
-        path.to_str().unwrap().to_string()
-    });
-    seed_events(
-        &root,
-        &[
-            (
-                "2026-01-02T03:00:00Z",
-                child_started_with_log("demo", 1, &logs[0]),
-            ),
-            (
-                "2026-01-02T03:00:05Z",
-                box_started_event("demo", 1, &logs[1]),
-            ),
-            (
-                "2026-01-02T03:00:09Z",
-                box_started_event("demo", 1, &logs[2]),
-            ),
-        ],
-    );
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(&format!("/child/{}{query}", child_id_of(1)));
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    body_of(&response).to_string()
-}
-
 /// A description like the fixture's, its `dashboard.look` set to `look` or, for `None`, absent
 /// as in a description written before the setting existed.
 fn description_with_look(label: &str, look: Option<&str>) -> PathBuf {
@@ -10619,68 +10093,6 @@ fn ledger_page_described_by(description: &Path, target: &str) -> String {
     body_of(&response).to_string()
 }
 
-#[test]
-fn a_drill_ins_logs_are_tabs_with_the_child_log_first_and_tab_selects_one() {
-    let body = drill_in_with_logs("?tz=60");
-    let tabs = [
-        "<a href=\"/child/01945f2c-0000-7000-8000-000000000001?tz=60&amp;tab=0\" aria-current=\"page\">Child log</a>",
-        "<a href=\"/child/01945f2c-0000-7000-8000-000000000001?tz=60&amp;tab=1\">Pass log 1</a>",
-        "<a href=\"/child/01945f2c-0000-7000-8000-000000000001?tz=60&amp;tab=2\">Pass log 2</a>",
-    ];
-    let mut from = 0;
-    for tab in tabs {
-        let at = body[from..]
-            .find(tab)
-            .unwrap_or_else(|| panic!("{tab}: {body}"));
-        from += at + tab.len();
-    }
-    assert!(body.contains("text of child.log"), "{body}");
-    assert!(!body.contains("text of pass-"), "{body}");
-    let body = drill_in_with_logs("?tab=2&tz=60");
-    assert!(body.contains("text of pass-2.log"), "{body}");
-    assert!(!body.contains("text of child.log"), "{body}");
-    assert!(
-        body.contains("<a href=\"/child/01945f2c-0000-7000-8000-000000000001?tz=60&amp;tab=2\" aria-current=\"page\">Pass log 2</a>"),
-        "{body}"
-    );
-    assert!(!body.contains("class=\"close\""), "{body}");
-}
-
-#[test]
-fn the_drills_in_log_sits_in_the_child_section_the_script_swaps() {
-    let root = scratch("drill-in-follow");
-    let log = root.join("child-3.log");
-    fs::write(&log, "working\n").unwrap();
-    seed_events(
-        &root,
-        &[(
-            "2026-01-02T03:04:05Z",
-            child_started_with_log("demo", 3, log.to_str().unwrap()),
-        )],
-    );
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let page = dashboard.get(&format!("/child/{}", child_id_of(3)));
-    let page = body_of(&page);
-    let child = page
-        .find("<section aria-label=\"Child\" data-part=\"child\" data-colour=")
-        .unwrap_or_else(|| panic!("no Child section: {page}"));
-    let (facts_end, open) = (
-        page.find("</dl>").unwrap(),
-        page.find("<section aria-label=\"Open Child\" data-part=\"open-child\">")
-            .unwrap(),
-    );
-    let log = page.find("<pre data-log=").unwrap();
-    assert!(
-        child < facts_end && facts_end < open && open < log,
-        "{page}"
-    );
-    // Both sections close after the log, so the Child section holds it.
-    assert!(page[log..].matches("</section>").count() >= 2, "{page}");
-    assert!(page.contains("data-since="), "{page}");
-    let script = dashboard.get(&format!("/child/{}", child_id_of(3)));
-    assert!(script.contains("'[data-part=\"child\"]'"), "{script}");
-}
-
 /// A Child's own image build event of slot 1, with no issue.
 fn image_build_event(started: bool, project: &str, child: u64) -> Event {
     let (project, child_id) = (project.to_string(), Some(child_id_of(child)));
@@ -10702,47 +10114,33 @@ fn image_build_event(started: bool, project: &str, child: u64) -> Event {
 }
 
 #[test]
-fn a_childs_page_lists_its_own_image_build_events_apart_from_the_box_build() {
+fn the_child_resource_lists_its_own_image_build_events_apart_from_the_box_build() {
     let events = [
         ("2026-01-02T03:00:00Z", child_started("demo", 1, 1, "work")),
         ("2026-01-02T03:00:10Z", image_build_event(true, "demo", 1)),
         ("2026-01-02T03:00:20Z", image_build_event(false, "demo", 1)),
         ("2026-01-02T03:00:30Z", image_build_event(true, "demo", 2)),
     ];
-    let body = seeded_page(&events, &format!("/child/{}", child_id_of(1)));
-    let list = body
-        .split("<ul data-image-build>")
-        .nth(1)
-        .and_then(|rest| rest.split("</ul>").next())
-        .unwrap_or_else(|| panic!("no image build list: {body}"));
-    let rows: Vec<&str> = list.split("<li data-event").skip(1).collect();
-    assert_eq!(rows.len(), 2, "{list}");
-    assert!(
-        rows[0].contains("<span data-sentence>Child 1 began building its Box image</span>"),
-        "{list}"
-    );
-    assert!(
-        rows[1].contains("<span data-sentence>Child 1 finished building its Box image</span>"),
-        "{list}"
-    );
-    assert!(!list.contains("Box build"), "{list}");
-    assert!(!list.contains("<a "), "{list}");
-    // With its date, as the rest of the page shows times: a Child may run past midnight.
-    assert!(
-        rows[0].contains("<time datetime=\"2026-01-02T03:00:10Z\">2026-01-02 03:00</time>"),
-        "{list}"
-    );
+
+    let child = seeded_child(&events, &child_id_of(1));
+
+    let builds = child["imageBuilds"].as_array().unwrap();
+    assert_eq!(builds.len(), 2, "{builds:?}");
+    assert_eq!(builds[0]["kind"], "image-build-started", "{builds:?}");
+    assert_eq!(builds[0]["at"], 1_767_322_810, "{builds:?}");
+    assert_eq!(builds[1]["kind"], "image-build-finished", "{builds:?}");
+    assert_eq!(builds[1]["at"], 1_767_322_820, "{builds:?}");
 }
 
 #[test]
-fn a_childs_page_without_an_image_build_has_no_such_list() {
+fn the_child_resource_without_an_image_build_has_an_empty_list() {
     let events = [("2026-01-02T03:00:00Z", child_started("demo", 1, 1, "work"))];
-    let body = seeded_page(&events, &format!("/child/{}", child_id_of(1)));
-    assert!(!body.contains("data-image-build"), "{body}");
+    let child = seeded_child(&events, &child_id_of(1));
+    assert_eq!(child["imageBuilds"], serde_json::json!([]));
 }
 
 #[test]
-fn a_childs_page_whose_image_build_events_cannot_be_read_has_no_such_list() {
+fn the_child_resource_gives_an_image_build_event_this_build_cannot_read_as_not_an_event() {
     let root = scratch("image-build-unreadable");
     seed_events(
         &root,
@@ -10756,12 +10154,16 @@ fn a_childs_page_whose_image_build_events_cannot_be_read_has_no_such_list() {
         )],
     );
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let body = dashboard.get(&format!("/child/{}", child_id_of(1)));
-    assert!(body.contains("<dt>Pull request</dt>"), "{body}");
-    assert!(!body.contains("Box image"), "{body}");
-    assert!(!body.contains("data-image-build"), "{body}");
+    let child = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(1)));
+    assert_eq!(child["project"], "demo");
+    let builds = child["imageBuilds"].as_array().unwrap();
+    assert!(
+        builds
+            .iter()
+            .all(|build| build["kind"] != "image-build-started" || build.get("at").is_none()),
+        "{builds:?}"
+    );
 }
-
 #[test]
 fn a_page_with_no_look_opens_in_the_default_look_the_description_names() {
     let page = ledger_page_defaulting_to("dracula", "/");
@@ -10879,76 +10281,62 @@ fn an_unknown_default_look_in_the_description_is_refused_naming_the_setting() {
     assert!(stderr.contains("sepia"), "{stderr}");
 }
 
-/// The page at `path` a Dashboard serves over a State root `prepare` has set up, with the State
-/// root left as it was found.
-fn page_over(label: &str, path: &str, prepare: impl FnOnce(&Path)) -> String {
+/// The Child resource of Child 7 over a State root `prepare` has set up, with the State root left
+/// as it was found; with the page of its address, which is the app's whatever the answer.
+fn child_resource_over(label: &str, prepare: impl FnOnce(&Path)) -> String {
     let root = scratch(label);
     prepare(&root);
     let before = tree(&root);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(path);
+    let path = format!("/child/{}", child_id_of(7));
+    let page = dashboard.get(&path);
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("<div id=\"app\"></div>"), "{page}");
+    assert!(child_block(body_of(&page)).is_none(), "{page}");
+    let response = dashboard.get(&format!("/api/v0/children/{}", child_id_of(7)));
     assert_eq!(tree(&root), before, "serving wrote under the State root");
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    let body = body_of(&response).to_string();
-    assert!(body.contains("<nav"), "the page does not answer: {body}");
-    body
-}
-
-/// The drill-in of Child 7 over a State root `prepare` has set up.
-fn drill_in_over(label: &str, prepare: impl FnOnce(&Path)) -> String {
-    page_over(label, &format!("/child/{}", child_id_of(7)), prepare)
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    body_of(&response).to_string()
 }
 
 #[test]
-fn a_drill_in_with_no_events_database_says_so() {
-    let body = drill_in_over("no-database", |_| {});
-    assert!(body.contains("No Events database"), "{body}");
+fn the_child_resource_with_no_events_database_says_so() {
+    let body = child_resource_over("no-database", |_| {});
+    assert_eq!(body, "{\"unavailable\":\"missing\"}");
 }
 
 #[test]
-fn a_drill_in_over_a_database_that_cannot_be_opened_says_why() {
-    let body = drill_in_over("unopenable", |root| {
+fn the_child_resource_over_a_database_that_cannot_be_opened_says_why() {
+    let body = child_resource_over("unopenable", |root| {
         fs::write(
             root.join("katabatic.db"),
             "this is not a database".repeat(100),
         )
         .unwrap();
     });
-    assert!(
-        body.contains("The Events database cannot be opened: "),
-        "{body}"
-    );
-    assert!(body.contains("not a database"), "{body}");
+    assert_eq!(body, "{\"unavailable\":\"unopenable\"}");
 }
 
 #[test]
-fn a_drill_in_over_a_database_that_fails_a_read_says_it_cannot_be_read() {
-    let body = drill_in_over("unreadable", |root| {
+fn the_child_resource_over_a_database_that_fails_a_read_says_it_cannot_be_read() {
+    let body = child_resource_over("unreadable", |root| {
         let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
         db.execute_batch(
             "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v1 AS SELECT 1 AS x;",
         )
         .unwrap();
     });
-    assert!(
-        body.contains("The Events database cannot be read: "),
-        "{body}"
-    );
-    assert!(!body.contains("cannot be opened"), "{body}");
+    assert_eq!(body, "{\"unavailable\":\"unreadable\"}");
 }
 
 #[test]
-fn a_drill_in_over_a_database_without_its_views_names_them() {
-    let body = drill_in_over("no-views", |root| {
+fn the_child_resource_over_a_database_without_its_views_names_the_case() {
+    let body = child_resource_over("no-views", |root| {
         let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
         db.execute_batch("CREATE TABLE unrelated (x)").unwrap();
     });
-    assert!(
-        body.contains("lacks the <code>events_v1</code> and <code>children_v1</code> views"),
-        "{body}"
-    );
+    assert_eq!(body, "{\"unavailable\":\"no-views\"}");
 }
-
 #[test]
 fn serving_beside_a_live_writer_reads_its_wal_and_writes_nothing() {
     let root = scratch("live-writer");
@@ -11022,11 +10410,8 @@ fn links_open_the_child_they_were_made_for_when_two_share_a_number() {
             .unwrap_or_else(|| panic!("no open row: {opened}"))
             .to_string();
         assert!(row.contains(&format!("#{issue} work")), "{row}");
-        let drill_in = body_of(&dashboard.get(&format!("/child/{id}"))).to_string();
-        assert!(
-            drill_in.contains(&format!("<dd>{issue}</dd>")),
-            "{drill_in}"
-        );
+        let child = api_json(&dashboard, &format!("/api/v0/children/{id}"));
+        assert_eq!(child["issue"].to_string(), issue, "{child}");
     }
     let events = api_json(&dashboard, "/api/v0/events");
     let events = events["events"].as_array().unwrap();
@@ -13337,23 +12722,29 @@ fn every_hours_figures_sit_inside_its_own_bar_for_screen_readers() {
 fn every_document_declares_its_language_and_keeps_its_content_in_one_main() {
     let (root, _, _, _) = root_with_logs();
     let dashboard = dashboard_with_actions_at(&root);
-    let child = format!("/child/{}", child_id_of(1));
-    for (path, status) in [("/", "HTTP/1.1 200"), (child.as_str(), "HTTP/1.1 200")] {
-        let response = dashboard.get(path);
-        assert!(response.starts_with(status), "{path}: {response}");
-        let page = body_of(&response);
-        assert!(page.contains("<html lang=\"en\""), "{path}: {page}");
-        assert_eq!(page.matches("<main").count(), 1, "{path}: {page}");
-        assert_eq!(page.matches("</main>").count(), 1, "{path}: {page}");
-        let main = page.split_once("<main").unwrap().1;
-        let main = main.split_once("</main>").unwrap().0;
-        assert!(!main.contains("<header"), "{path}: {page}");
-        assert_eq!(page.matches("<h1").count(), 1, "{path}: {page}");
-        assert!(
-            main.trim_start_matches(">").trim_start().starts_with("<h1"),
-            "{path}: {page}"
-        );
-    }
+    // The app's page keeps its content in the one element the app draws, which has no `<main>` yet.
+    let app = dashboard.get(&format!("/child/{}", child_id_of(1)));
+    assert!(app.starts_with("HTTP/1.1 200"), "{app}");
+    assert!(body_of(&app).contains("<html lang=\"en\""), "{app}");
+    assert_eq!(
+        body_of(&app).matches("<div id=\"app\">").count(),
+        1,
+        "{app}"
+    );
+    let response = dashboard.get("/");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let page = body_of(&response);
+    assert!(page.contains("<html lang=\"en\""), "{page}");
+    assert_eq!(page.matches("<main").count(), 1, "{page}");
+    assert_eq!(page.matches("</main>").count(), 1, "{page}");
+    let main = page.split_once("<main").unwrap().1;
+    let main = main.split_once("</main>").unwrap().0;
+    assert!(!main.contains("<header"), "{page}");
+    assert_eq!(page.matches("<h1").count(), 1, "{page}");
+    assert!(
+        main.trim_start_matches(">").trim_start().starts_with("<h1"),
+        "{page}"
+    );
 }
 
 /// The header's live-updates paragraph of `page`, as rendered.
@@ -13386,36 +12777,6 @@ fn only_live_off_pauses_live_updates() {
         let page = root_page_of_root_at(&root, &format!("/{query}"));
         assert!(live_paragraph(&page).contains("Pause updates"), "{query}");
     }
-}
-
-#[test]
-fn every_page_offers_the_live_updates_link_back_to_itself() {
-    for (path, response) in other_pages_with("?tz=60&live=off") {
-        let live = live_paragraph(&response);
-        assert!(
-            live.contains(&format!("<a href=\"{path}?tz=60\">Resume updates</a>")),
-            "{path}: {live}"
-        );
-    }
-    for (path, response) in other_pages_with("?tz=60") {
-        let live = live_paragraph(&response);
-        assert!(
-            live.contains(&format!(
-                "<a href=\"{path}?tz=60&amp;live=off\">Pause updates</a>"
-            )),
-            "{path}: {live}"
-        );
-    }
-}
-
-#[test]
-fn a_childs_page_title_names_its_project_and_child() {
-    let events = [("2026-01-02T03:00:00Z", child_started("<demo>", 1, 3, "k"))];
-    let response = seeded_page(&events, &format!("/child/{}", child_id_of(3)));
-    assert!(
-        response.contains("<title>Child 3 of &lt;demo&gt;</title>"),
-        "{response}"
-    );
 }
 
 /// The `<section>` opening tags of `page`, each as its attribute text.
@@ -13509,25 +12870,18 @@ fn history_day_headings_sit_one_level_below_their_sections_heading() {
 fn each_documents_one_top_level_heading_names_it_and_hides_unless_the_page_shows_it() {
     let (root, _, _, _) = root_with_logs();
     let dashboard = dashboard_with_actions_at(&root);
-    let child = format!("/child/{}", child_id_of(1));
-    for (path, heading) in [
-        ("/", "<h1 class=\"visually-hidden\">Katabatic</h1>"),
-        (child.as_str(), "<h1>Child 1 of "),
-    ] {
-        let response = dashboard.get(path);
-        let page = body_of(&response);
-        let main = page.split_once("<main>").unwrap().1.trim_start();
-        assert!(main.starts_with(heading), "{path}: {main}");
-    }
+    let response = dashboard.get("/");
+    let page = body_of(&response);
+    let main = page.split_once("<main>").unwrap().1.trim_start();
+    assert!(
+        main.starts_with("<h1 class=\"visually-hidden\">Katabatic</h1>"),
+        "{main}"
+    );
 }
-
 #[test]
 fn no_paragraph_carries_a_label_and_the_fixed_theme_icon_names_the_theme() {
     let mut pages: Vec<(String, String)> = Vec::new();
     for query in ["", "?look=nord"] {
-        for (path, response) in other_pages_with(query) {
-            pages.push((format!("{path}{query}"), body_of(&response).to_string()));
-        }
         pages.push((format!("/{query}"), ledger_page_at(&format!("/{query}"))));
     }
     for (path, page) in &pages {
@@ -13549,18 +12903,6 @@ fn no_paragraph_carries_a_label_and_the_fixed_theme_icon_names_the_theme() {
         "{}",
         nord.1
     );
-}
-
-#[test]
-fn every_link_that_keeps_the_look_keeps_paused_live_updates() {
-    for (path, response) in other_pages_with("?live=off&tz=60&look=nord") {
-        let resume = format!("{path}?tz=60&amp;look=nord");
-        for href in hrefs_of(&response) {
-            if href.contains("look=nord") && href != resume {
-                assert!(href.contains("live=off"), "{path}: {href}");
-            }
-        }
-    }
 }
 
 #[test]
@@ -15956,6 +15298,295 @@ fn the_child_resource_gives_a_running_child_no_result_and_its_ci_wait() {
     assert_eq!(child["ciWait"], serde_json::json!({ "pr": 41, "run": 907 }));
     assert_eq!(child["issue"], serde_json::Value::Null);
     assert_eq!(child["logs"]["passes"], serde_json::json!([]));
+}
+
+/// The Child resource of `id`, over a State root seeded with `events`.
+fn seeded_child(events: &[(&str, Event)], id: &str) -> serde_json::Value {
+    let root = scratch("child-resource");
+    seed_events(&root, events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    api_json(&dashboard, &format!("/api/v0/children/{id}"))
+}
+
+#[test]
+fn the_child_resource_gives_an_ended_childs_outcome_issue_note_why_pull_request_and_times() {
+    let mut ended = child_ended_event("demo", 7, "/logs/child-7.log", Some("complete"), &[]);
+    let Event::ChildEnded {
+        issue,
+        note,
+        why,
+        pr_url,
+        ..
+    } = &mut ended
+    else {
+        unreachable!("not a ChildEnded event")
+    };
+    *issue = Some("152".into());
+    *note = Some("budget-exhausted".into());
+    *why = Some("pull request opened".into());
+    *pr_url = Some("https://github.com/example/demo/pull/153".into());
+    let events = [
+        ("2026-01-02T03:04:05Z", child_started("demo", 1, 7, "work")),
+        ("2026-01-02T03:04:11Z", ended),
+    ];
+
+    let child = seeded_child(&events, &child_id_of(7));
+
+    assert_eq!(child["project"], "demo");
+    assert_eq!(child["kind"]["word"], "work");
+    assert_eq!(child["issue"], 152);
+    assert_eq!(child["slot"], 1);
+    assert_eq!(child["note"], "budget-exhausted");
+    assert_eq!(child["why"], "pull request opened");
+    assert_eq!(child["pr"], 153);
+    assert_eq!(child["started"], 1_767_323_045);
+    assert_eq!(child["ended"], 1_767_323_051);
+    assert_eq!(child["result"]["went"], "succeeded");
+    assert_eq!(child["result"]["outcome"]["word"], "complete");
+}
+
+#[test]
+fn the_child_resource_gives_a_research_childs_verdict() {
+    let mut ended = child_ended_event("demo", 7, "/logs/child-7.log", Some("complete"), &[]);
+    settle_as_verdict(&mut ended, "verdict reject");
+    let events = [
+        (
+            "2026-01-02T03:04:05Z",
+            child_started("demo", 1, 7, "research"),
+        ),
+        ("2026-01-02T03:04:11Z", ended),
+    ];
+
+    let child = seeded_child(&events, &child_id_of(7));
+
+    assert_eq!(child["result"]["verdict"], "reject");
+}
+
+#[test]
+fn the_child_resource_gives_a_pull_request_only_when_it_is_a_web_address_ending_in_a_number() {
+    let mut ended = child_ended_event("demo", 1, "/l", Some("complete"), &[]);
+    let Event::ChildEnded { pr_url, .. } = &mut ended else {
+        unreachable!("not a ChildEnded event")
+    };
+    *pr_url = Some("javascript:alert(\"<b>\")".into());
+    let events = [
+        (
+            "2026-01-02T03:00:00Z",
+            child_started_with_log("demo", 1, "/l"),
+        ),
+        ("2026-01-02T03:01:00Z", ended),
+    ];
+
+    let child = seeded_child(&events, &child_id_of(1));
+
+    assert_eq!(child["pr"], serde_json::Value::Null);
+}
+
+#[test]
+fn the_child_resource_has_a_running_child_with_its_logs_and_no_result() {
+    let events = [
+        (
+            "2026-01-02T03:04:05Z",
+            child_started_with_log("demo", 3, "/logs/child-3.log"),
+        ),
+        (
+            "2026-01-02T03:04:09Z",
+            box_started_event("demo", 3, "/logs/pass-1.log"),
+        ),
+    ];
+
+    let child = seeded_child(&events, &child_id_of(3));
+
+    assert_eq!(child["result"], serde_json::Value::Null);
+    assert_eq!(child["ended"], serde_json::Value::Null);
+    assert_eq!(child["logs"]["child"]["address"], "/log/logs/child-3.log");
+    assert_eq!(child["logs"]["passes"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        child["logs"]["passes"][0]["address"],
+        "/log/logs/pass-1.log"
+    );
+}
+
+#[test]
+fn the_child_resource_stops_where_the_same_child_number_starts_again() {
+    let (old_id, new_id) = (child_id_of(0), "01945f2c-0000-7000-8000-0000000000a0");
+    let events = [
+        (
+            "2026-01-02T03:00:00Z",
+            child_started_with_log("demo", 0, "/logs/old.log"),
+        ),
+        (
+            "2026-01-02T03:00:30Z",
+            box_started_event("demo", 0, "/logs/old-pass.log"),
+        ),
+        (
+            "2026-01-02T03:01:00Z",
+            child_ended_event(
+                "demo",
+                0,
+                "/logs/old.log",
+                Some("complete"),
+                &["/logs/old-pass.log"],
+            ),
+        ),
+        (
+            "2026-01-02T04:00:00Z",
+            with_child_id(child_started_with_log("demo", 0, "/logs/new.log"), new_id),
+        ),
+    ];
+    let root = scratch("child-resource");
+    seed_events(&root, &events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let old = api_json(&dashboard, &format!("/api/v0/children/{old_id}"));
+    let new = api_json(&dashboard, &format!("/api/v0/children/{new_id}"));
+
+    assert_eq!(old["logs"]["passes"].as_array().unwrap().len(), 1);
+    assert_eq!(old["result"]["went"], "succeeded");
+    assert_eq!(new["result"], serde_json::Value::Null);
+    assert_eq!(new["logs"]["child"]["address"], "/log/logs/new.log");
+    assert_eq!(new["logs"]["passes"], serde_json::json!([]));
+}
+
+#[test]
+fn the_child_resource_ends_a_child_a_leftover_ended_even_after_the_number_starts_again() {
+    let second_id = "01945f2c-0000-7000-8000-0000000000a3";
+    let events = [
+        (
+            "2026-01-02T03:00:00Z",
+            child_started_with_log("demo", 3, "/logs/a.log"),
+        ),
+        (
+            "2026-01-02T04:00:00Z",
+            with_child_id(child_started_with_log("demo", 3, "/logs/b.log"), second_id),
+        ),
+        (
+            "2026-01-02T04:00:30Z",
+            Event::LeftoverChildEnded {
+                project: "demo".into(),
+                slot: 1,
+                child: 3,
+                child_id: Some(child_id_of(3)),
+                child_log: "/logs/a.log".into(),
+                issue: Some("12".into()),
+            },
+        ),
+    ];
+    let root = scratch("child-resource");
+    seed_events(&root, &events);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let first = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(3)));
+    let second = api_json(&dashboard, &format!("/api/v0/children/{second_id}"));
+
+    assert_ne!(first["result"], serde_json::Value::Null, "{first}");
+    assert_eq!(first["result"]["outcome"], serde_json::Value::Null);
+    assert_eq!(first["issue"], 12);
+    assert_eq!(second["result"], serde_json::Value::Null, "{second}");
+    assert_eq!(second["issue"], serde_json::Value::Null);
+}
+
+#[test]
+fn the_child_resource_ends_a_child_a_leftover_is_gone_and_keeps_the_row_when_the_event_is_removed()
+{
+    let gone = || {
+        [
+            (
+                "2026-01-02T03:00:00Z",
+                child_started_with_log("demo", 4, "/logs/a.log"),
+            ),
+            (
+                "2026-01-02T03:30:00Z",
+                Event::LeftoverChildGone {
+                    project: "demo".into(),
+                    slot: 1,
+                    child: 4,
+                    child_id: Some(child_id_of(4)),
+                    child_log: "/logs/a.log".into(),
+                    issue: None,
+                },
+            ),
+        ]
+    };
+    let child = seeded_child(&gone(), &child_id_of(4));
+    assert_ne!(child["result"], serde_json::Value::Null, "{child}");
+    assert_eq!(child["result"]["outcome"], serde_json::Value::Null);
+    assert_eq!(child["ended"], 1_767_324_600);
+
+    // Old events are removed per table, so the closed row can outlive its leftover event.
+    let root = scratch("leftover-events-removed");
+    seed_events(&root, &gone());
+    let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+    db.execute("DELETE FROM events WHERE kind = 'leftover-child-gone'", [])
+        .unwrap();
+    drop(db);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let kept = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(4)));
+    assert_ne!(kept["result"], serde_json::Value::Null, "{kept}");
+    assert_eq!(kept["ended"], 1_767_324_600);
+}
+
+#[test]
+fn the_child_resource_is_not_ended_by_leftover_events_or_unstarted_children_of_another_identity() {
+    let other = "01945f2c-0000-7000-8000-0000000000b5";
+    let events = [
+        (
+            "2026-01-02T03:00:00Z",
+            child_started_with_log("demo", 5, "/logs/a.log"),
+        ),
+        (
+            "2026-01-02T03:10:00Z",
+            Event::LeftoverChildEnded {
+                project: "demo".into(),
+                slot: 1,
+                child: 5,
+                child_id: Some(other.into()),
+                child_log: "/logs/other.log".into(),
+                issue: None,
+            },
+        ),
+        (
+            "2026-01-02T03:20:00Z",
+            Event::LeftoverChildGone {
+                project: "demo".into(),
+                slot: 1,
+                child: 5,
+                child_id: Some(other.into()),
+                child_log: "/logs/other.log".into(),
+                issue: None,
+            },
+        ),
+        (
+            "2026-01-02T03:25:00Z",
+            Event::LeftoverChildAskedToStop {
+                project: "demo".into(),
+                slot: 1,
+                child: 5,
+                child_id: Some(other.into()),
+                child_log: "/logs/other.log".into(),
+                issue: None,
+            },
+        ),
+        (
+            "2026-01-02T03:28:00Z",
+            Event::LeftoverChildAskedToStop {
+                project: "demo".into(),
+                slot: 1,
+                child: 5,
+                child_id: Some(child_id_of(5)),
+                child_log: "/logs/a.log".into(),
+                issue: None,
+            },
+        ),
+        (
+            "2026-01-02T03:30:00Z",
+            with_child_id(child_not_started_event("demo", 5), other),
+        ),
+    ];
+
+    let child = seeded_child(&events, &child_id_of(5));
+
+    assert_eq!(child["result"], serde_json::Value::Null, "{child}");
 }
 
 /// A GET of `path` that says it already holds `if_none_match`.

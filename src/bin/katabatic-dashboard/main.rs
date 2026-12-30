@@ -5,7 +5,6 @@
 mod actions;
 mod api;
 mod assets;
-mod child;
 mod events;
 mod follow;
 mod history;

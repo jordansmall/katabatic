@@ -33,3 +33,13 @@ export async function loadChild(id: string, etag?: string, get: Fetch = realFetc
     return { kind: 'refused', why: 'failed', build };
   }
 }
+
+/** `null` when the page carries none, or any this build does not understand: it is then asked for. */
+export function readChild(text: string | null, etag: string | null): ChildAnswer | null {
+  if (text === null) return null;
+  try {
+    return { kind: 'page', child: decodeChild(JSON.parse(text)), etag };
+  } catch {
+    return null;
+  }
+}

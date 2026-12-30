@@ -188,22 +188,6 @@ pub(crate) fn clock_range(from: i64, to: i64, offset: Option<Offset>) -> String 
     )
 }
 
-/// An instant as `<time>` reading `YYYY-MM-DD HH:MM` at the offset. Echoed from the database, so a
-/// value that is not a timestamp is escaped rather than trusted.
-pub(crate) fn date_time_text(at: &str, offset: Option<Offset>) -> String {
-    if parse_rfc3339(at).is_none() {
-        return escape(at);
-    }
-    // Slicing out date and HH:MM drops the `Z`, which shifted text would falsely carry.
-    let shown = query::local(at, offset);
-    format!(
-        "<time datetime=\"{}\">{} {}</time>",
-        escape(at),
-        &shown[..10],
-        hour_minute(&shown)
-    )
-}
-
 /// An instant as `<time>` reading `HH:MM` at the offset, with the instant itself on hover. Echoed
 /// from the log, so a value that is not a timestamp is escaped rather than trusted.
 pub(crate) fn clock_time_text(at: &str, offset: Option<Offset>) -> String {
@@ -292,20 +276,6 @@ mod tests {
                 case.seconds
             );
         }
-    }
-
-    #[test]
-    fn an_instant_reads_as_date_and_minute() {
-        let at = "2026-01-02T23:45:10Z";
-        assert_eq!(
-            date_time_text(at, None),
-            "<time datetime=\"2026-01-02T23:45:10Z\">2026-01-02 23:45</time>"
-        );
-        assert_eq!(
-            date_time_text(at, Some(Offset::minutes(60))),
-            "<time datetime=\"2026-01-02T23:45:10Z\">2026-01-03 00:45</time>"
-        );
-        assert_eq!(date_time_text("<b>", None), "&lt;b&gt;");
     }
 
     #[test]

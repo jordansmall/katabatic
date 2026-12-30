@@ -5,7 +5,6 @@ use katabatic::events::parse_rfc3339;
 
 use crate::api;
 use crate::assets;
-use crate::child;
 use crate::history;
 use crate::http::{Actions, Response};
 use crate::ledger;
@@ -60,7 +59,7 @@ pub fn route(
             "Events",
             Inline::Events,
         ),
-        _ => child_page(state_root, &query, path, now)
+        _ => child_page(state_root, &query, actions, path, now)
             .or_else(|| match logs::serve(state_root, path, range, readable) {
                 Ok(served) => served,
                 // Not 200: a client fetching a log must not take the explanation for its bytes.
@@ -94,36 +93,25 @@ pub fn route(
 }
 
 /// `/child/<identity>`, the identity `children_v1` keys the Child by.
-fn child_page(state_root: &Path, query: &Query, path: &str, now: SystemTime) -> Option<Response> {
+fn child_page(
+    state_root: &Path,
+    query: &Query,
+    actions: &Actions,
+    path: &str,
+    now: SystemTime,
+) -> Option<Response> {
     let id = path.strip_prefix("/child/")?;
     if !is_plain(id) {
         return None;
     }
-    let status = shown(status_reader::read(state_root)).ok();
-    let removal_days = status
-        .as_deref()
-        .and_then(|status| status.katabatic.removal_days());
-    let mut title = "Child".to_string();
-    let body = match read_model::open(state_root) {
-        Ok(model) => match model.child(id) {
-            Ok(Some(facts)) => {
-                title = format!("Child {} of {}", facts.number, facts.project);
-                match model.image_builds(id) {
-                    Ok(image_builds) => {
-                        child::render(&facts, &image_builds, removal_days, query, now)
-                    }
-                    Err(unavailable) => unavailable.explanation(),
-                }
-            }
-            Ok(None) => return None,
-            Err(unavailable) => unavailable.explanation(),
-        },
-        Err(unavailable) => unavailable.explanation(),
+    let inline = match api::child_with_etag(state_root, id, now) {
+        // No page, so the address is the app's "No such page".
+        api::InlineChild::Unknown => return None,
+        api::InlineChild::Unread => Inline::Nothing,
+        api::InlineChild::Found(etag, body) => Inline::Child(etag, body),
     };
-    let under_nav = header(path, query, status.as_deref(), now);
-    Some(Response::html(
-        200,
-        layout(&title, query, None, "", LEDGER_SCRIPT, &under_nav, &body),
+    Some(app_page(
+        state_root, query, actions, now, 200, "Child", inline,
     ))
 }
 
@@ -564,6 +552,8 @@ enum Inline {
     Events,
     /// The Projects resource, which has no query.
     Projects,
+    /// A started Child's resource, as `api::child_with_etag` answers it, with its `ETag`.
+    Child(String, Vec<u8>),
     /// A page that has no list to draw first: one with no page at that address.
     Nothing,
 }
@@ -571,7 +561,7 @@ enum Inline {
 /// The page the app draws: the Live view as an inert JSON block, the stylesheet, the blocking
 /// first-frame script and the bundle, with nothing inline that runs. It names its build on
 /// `<html>`, and carries the list its page draws, with that list's `ETag`, as a second block
-/// (`events` or `projects`), so the first view arrives filled in.
+/// (`events`, `projects` or `child`), so the first view arrives filled in.
 fn app_page(
     state_root: &Path,
     query: &Query,
@@ -585,6 +575,7 @@ fn app_page(
     let (id, listed) = match inline {
         Inline::Events => ("events", api::events_with_etag(state_root, query)),
         Inline::Projects => ("projects", Some(api::projects_with_etag(state_root))),
+        Inline::Child(etag, body) => ("child", Some((etag, body))),
         Inline::Nothing => ("", None),
     };
     let list = listed.map_or(String::new(), |(etag, body)| {
@@ -815,13 +806,8 @@ mod tests {
             String::from_utf8_lossy(&page.body).into_owned()
         };
         let child_path = format!("/child/{running_id}");
-        for path in ["/", child_path.as_str()] {
-            let html = serve(path);
-            assert!(
-                html.contains("Status written 2 minutes ago"),
-                "{path}: {html}"
-            );
-        }
+        let html = serve("/");
+        assert!(html.contains("Status written 2 minutes ago"), "{html}");
 
         let ledger = serve("/");
         assert!(ledger.contains(">6m 5s</span>"), "{ledger}");
@@ -846,21 +832,19 @@ mod tests {
         )
         .unwrap();
         let events = serve("/events");
-        assert!(
-            events.contains(&format!(
-                "id=\"live\">{}</script>",
-                live.replace('<', "\\u003c")
-            )),
-            "{events}"
-        );
+        let child = serve(&child_path);
+        for page in [&events, &child] {
+            assert!(
+                page.contains(&format!(
+                    "id=\"live\">{}</script>",
+                    live.replace('<', "\\u003c")
+                )),
+                "{page}"
+            );
+        }
 
         // Its log is gone but only six minutes old, so a day's removal has not come for it yet.
-        let child = serve(&child_path);
-        assert!(
-            child.contains("<span class=\"missing\">missing</span>"),
-            "{child}"
-        );
-        assert!(child.contains(">6m 5s</span>"), "{child}");
+        assert!(child.contains("\"state\":\"missing\""), "{child}");
     }
 
     #[cfg(debug_assertions)]
