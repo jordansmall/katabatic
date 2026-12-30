@@ -2598,6 +2598,74 @@ in
     touch $out
   '';
 
+  ci-preact-advisories = pkgs.runCommand "ci-preact-advisories" { } ''
+    status=0
+    mkdir bin
+    # Stands in for `gh api ... --jq`, which prints the already-filtered lines.
+    cat > bin/gh <<'EOF'
+    #!${pkgs.runtimeShell}
+    echo "$*" >> "$GH_LOG"
+    [ -z "''${FAKE_GH_FAIL:-}" ] || { echo "gh: HTTP 502" >&2; exit 1; }
+    printf '%s' "''${FAKE_GH_OUT:-}"
+    EOF
+    chmod +x bin/gh
+    export PATH=$PWD/bin:$PATH GH_LOG=$PWD/gh.log
+
+    expect() {
+      want=$1
+      shift
+      got=0
+      : > "$GH_LOG"
+      bash ${../../.github/ci/preact-advisories} "$@" > out.txt 2> err.txt || got=$?
+      if [ "$got" -ne "$want" ]; then
+        echo "wrong exit (want $want, got $got): $*" >&2
+        cat out.txt err.txt >&2
+        status=1
+      fi
+    }
+    expect_called() {
+      if ! grep -qF -- "$1" "$GH_LOG"; then
+        echo "gh was not called with: $1" >&2
+        cat "$GH_LOG" >&2
+        status=1
+      fi
+    }
+    expect_not_called() {
+      if [ -s "$GH_LOG" ]; then
+        echo "gh was called for an invalid version: $1" >&2
+        status=1
+      fi
+    }
+
+    expect 0 11.3.0
+    expect_called "--method GET"
+    expect_called "ecosystem=npm"
+    expect_called "affects=preact@11.3.0"
+    grep -q 'no published advisory covers preact@11.3.0' out.txt || { echo "missing all-clear line" >&2; status=1; }
+
+    FAKE_GH_OUT=$'GHSA-36hm-qxxp-pg3m\thigh\tJSON VNode Injection\thttps://github.com/advisories/GHSA-36hm-qxxp-pg3m\n' \
+      expect 1 10.26.5
+    expect_called "affects=preact@10.26.5"
+    grep -q GHSA-36hm-qxxp-pg3m out.txt || { echo "advisory not reported" >&2; status=1; }
+
+    FAKE_GH_FAIL=1 expect 3 11.3.0
+    # A failed query must not look like a clean one.
+    ! grep -q 'no published advisory' out.txt err.txt || { echo "gh failure read as clean" >&2; status=1; }
+
+    for bad in "" "^11.3.0" "11.3" "latest" "11.3.0 --foo" "v11.3.0" "11.3.0;x"; do
+      expect 2 "$bad"
+      expect_not_called "$bad"
+    done
+    expect 2
+    expect_not_called "no argument"
+    expect 2 11.3.0 extra
+    expect_not_called "extra argument"
+    expect 0 11.4.0-rc.1+build.5
+
+    [ "$status" -eq 0 ]
+    touch $out
+  '';
+
   ci-program-only = pkgs.runCommand "ci-program-only" { nativeBuildInputs = [ pkgs.git ]; } ''
     status=0
     expect() {
