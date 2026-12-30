@@ -1,0 +1,37 @@
+name: Preact advisories
+
+# Preact is pinned in the flake rather than a lockfile (ADR 0012), so no
+# dependency bot watches it; this check takes that place.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Check this Preact version instead of the pinned one
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@v32
+
+      - name: Check the version against GitHub's advisories
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ -z "$VERSION" ]; then
+            VERSION=$(nix eval --raw .#preact.version)
+          fi
+          bash .github/ci/preact-advisories "$VERSION"
