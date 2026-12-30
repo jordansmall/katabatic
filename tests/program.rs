@@ -2641,6 +2641,16 @@ impl Drop for DashboardProcess {
     }
 }
 
+/// The form token the app's page carries for its own requests.
+fn page_token(page: &str) -> &str {
+    page.split_once("<meta name=\"katabatic-token\" content=\"")
+        .unwrap_or_else(|| panic!("no token in {page}"))
+        .1
+        .split_once('"')
+        .unwrap()
+        .0
+}
+
 #[test]
 fn an_abort_posted_to_the_dashboard_makes_the_named_child_stop_as_the_command_does() {
     let (run, child_id) = start_two_children("abort-dashboard");
@@ -2650,27 +2660,25 @@ fn an_abort_posted_to_the_dashboard_makes_the_named_child_stop_as_the_command_do
     let description_path = run.root.join("dashboard-description.json");
     fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
     let dashboard = DashboardProcess::start(&run.state_root, &description_path);
-    // The form needs the Child both in the status file, written after its child-started event,
-    // and in the read model, which a page may find busy while Katabatic writes to it.
+    // The abort finds the Child only once it is recorded as running, after its child-started
+    // event; Live names it from then on.
     let deadline = Instant::now() + Duration::from_secs(10);
-    let page = loop {
-        let page = dashboard.request(&format!(
-            "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+    loop {
+        let live = dashboard.request(&format!(
+            "GET /api/v0/live HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
             dashboard.serving
         ));
-        if page.contains("name=\"token\" value=\"") {
-            break page;
+        if live.contains(&format!("\"{child_id}\"")) {
+            break;
         }
-        assert!(Instant::now() < deadline, "no token field in {page}");
+        assert!(Instant::now() < deadline, "no running {child_id} in {live}");
         thread::sleep(Duration::from_millis(20));
-    };
-    let token = page
-        .split_once("name=\"token\" value=\"")
-        .unwrap()
-        .1
-        .split_once('"')
-        .unwrap()
-        .0;
+    }
+    let page = dashboard.request(&format!(
+        "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        dashboard.serving
+    ));
+    let token = page_token(&page);
     let body = format!("child={child_id}&token={token}");
 
     let response = dashboard.request(&format!(
@@ -2745,13 +2753,7 @@ fn a_pause_posted_to_the_dashboard_holds_the_project_as_the_command_does_with_or
         "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
         dashboard.serving
     ));
-    let token = page
-        .split_once("name=\"token\" value=\"")
-        .unwrap_or_else(|| panic!("no token field in {page}"))
-        .1
-        .split_once('"')
-        .unwrap()
-        .0;
+    let token = page_token(&page);
     let body = format!("project=demo&token={token}");
 
     let response = dashboard.request(&format!(

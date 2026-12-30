@@ -206,8 +206,7 @@ class Harness:
         return "http://" + line[len(prefix):]
 
     def serve_with_actions(self, state_root):
-        """Starts the Dashboard with the Project actions on, which still answers the Ledger with
-        the server's own page; with them off `/` is the app's."""
+        """Starts the Dashboard with the Project actions on; `/` is the app's, as with them off."""
         return self.serve(state_root, self.applied_build(state_root))
 
     def page(self, width, reduced_motion=True, timezone_id=None):

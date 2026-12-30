@@ -40,8 +40,7 @@ pub fn route(
         _ if api::is_api_path(path) => {
             api::route(state_root, path, &query, actions, if_none_match, now)
         }
-        // With actions on, the app does not claim `/`: only today's Ledger has their controls.
-        "/" if actions.token.is_none() => app_page(
+        "/" => app_page(
             state_root,
             &query,
             actions,
@@ -50,7 +49,6 @@ pub fn route(
             "Katabatic",
             Inline::History,
         ),
-        "/" => root(state_root, &query, actions, now),
         "/projects" => app_page(
             state_root,
             &query,
@@ -145,6 +143,10 @@ fn offered<'a>(state_root: &Path, actions: &'a Actions) -> Option<ledger::Offere
 /// The Ledger, with the status file's age in the header, then History; when the status file
 /// cannot be shown, why in place of the Headline, Slots, Projects and Running, with Last 24 hours
 /// and History still following.
+#[expect(
+    dead_code,
+    reason = "no route answers it since `/` became the app's; #628 deletes it"
+)]
 fn root(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime) -> Response {
     let offset = Offset::from_query(query);
     let filter = history::Filter::from_query(query);
@@ -804,12 +806,6 @@ mod tests {
         writer.write(running_at, &running).unwrap();
 
         let serve = |path: &str| {
-            // `/` is today's Ledger only with actions on; with them off it is the app's page.
-            let actions = if path == "/" {
-                Actions::on(false).unwrap()
-            } else {
-                Actions::off()
-            };
             let page = route(
                 root,
                 Look::Ledger,
@@ -818,23 +814,12 @@ mod tests {
                 None,
                 false,
                 None,
-                &actions,
+                &Actions::off(),
                 now,
             );
             String::from_utf8_lossy(&page.body).into_owned()
         };
         let child_path = format!("/child/{running_id}");
-        let html = serve("/");
-        assert!(html.contains("Status written 2 minutes ago"), "{html}");
-
-        let ledger = serve("/");
-        assert!(ledger.contains(">6m 5s</span>"), "{ledger}");
-        for wanted in [
-            "busiest half hour 03:00\u{2013}03:30 UTC, 1.0 \u{b7} average 0.2 Slots",
-            "23:00\u{2013}23:30 UTC: 1.0 busy Slots (beta 1.0)",
-        ] {
-            assert!(ledger.contains(wanted), "{wanted}: {ledger}");
-        }
 
         // The app's page inlines the Live view as of this same now, byte for byte.
         let live = String::from_utf8(
@@ -849,9 +834,10 @@ mod tests {
             .body,
         )
         .unwrap();
+        let ledger = serve("/");
         let events = serve("/events");
         let child = serve(&child_path);
-        for page in [&events, &child] {
+        for page in [&ledger, &events, &child] {
             assert!(
                 page.contains(&format!(
                     "id=\"live\">{}</script>",
