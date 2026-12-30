@@ -8,21 +8,37 @@ use katabatic::events::{Event, Open, kinds};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::events::FromQuery;
 use crate::http::Response;
-use crate::query::PAGE_SIZE;
-use crate::read_model::{self, FeedEntry, FeedFilter, Reading, unix_seconds};
+use crate::pages::status_projects;
+use crate::query::Query;
+use crate::read_model::{self, FeedEntry, FeedFilter, Reading, Unavailable, unix_seconds};
 
-pub fn route(state_root: &Path, path: &str) -> Response {
+pub fn route(state_root: &Path, path: &str, query: &Query) -> Response {
     match path {
-        "/api/v0/events" => events(state_root),
+        "/api/v0/events" => events(state_root, query),
         _ => Response::json(404, &serde_json::json!({ "error": "not-found" })),
     }
 }
 
+/// A page of the feed, with the selection the Events page would have applied to the query.
 #[derive(Serialize)]
-struct Page {
+struct Page<'a> {
     events: Vec<Entry>,
-    older: bool,
+    filter: Applied<'a>,
+    size: usize,
+    before: Option<&'a str>,
+    /// The id to ask `before` with for the next older page; present exactly when the Events page
+    /// offers Older.
+    older: Option<String>,
+}
+
+/// The filter as applied: a project or kind nothing names is left out, as the page leaves it out.
+#[derive(Serialize)]
+struct Applied<'a> {
+    project: Option<&'a str>,
+    kind: Option<&'a str>,
+    routine: bool,
 }
 
 #[derive(Serialize)]
@@ -70,20 +86,21 @@ struct Written {
     line: String,
 }
 
-fn events(state_root: &Path) -> Response {
+fn events(state_root: &Path, query: &Query) -> Response {
     let model = match read_model::open(state_root) {
         Ok(model) => model,
-        Err(_) => return Response::json(503, &Value::Null),
+        Err(why) => return unavailable(&why),
     };
-    // Routine events are kept until the resource takes the page's `routine` filter, so that every
-    // kind can be seen.
-    let all = FeedFilter {
-        routine: true,
-        ..FeedFilter::default()
-    };
-    let page = match model.feed(all, None, PAGE_SIZE, &[]) {
+    let size = query.page_size();
+    let projects = status_projects(state_root);
+    let page = match model.feed(
+        FeedFilter::from_query(query),
+        query.before(),
+        size,
+        &projects,
+    ) {
         Ok(page) => page,
-        Err(_) => return Response::json(503, &Value::Null),
+        Err(why) => return unavailable(&why),
     };
     let events = page
         .entries
@@ -128,7 +145,14 @@ fn events(state_root: &Path) -> Response {
         200,
         &Page {
             events,
-            older: page.older.is_some(),
+            filter: Applied {
+                project: page.filter.project,
+                kind: page.filter.kind,
+                routine: page.filter.routine,
+            },
+            size,
+            before: page.before,
+            older: page.older,
         },
     )
 }
@@ -223,4 +247,25 @@ fn written_by_a_newer_build(event: &Event) -> bool {
 
 fn newer<T>(open: &Open<T>) -> bool {
     matches!(open, Open::Unknown(_))
+}
+
+/// Which of the read model's cases there is no page for. The reason the library gives for an
+/// unopenable or unreadable database is the database's own text, not a fact, so it is left out.
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Case {
+    Missing,
+    Unopenable,
+    Unreadable,
+    NoViews,
+}
+
+fn unavailable(why: &Unavailable) -> Response {
+    let case = match why {
+        Unavailable::Missing => Case::Missing,
+        Unavailable::Unopenable(_) => Case::Unopenable,
+        Unavailable::Unreadable(_) => Case::Unreadable,
+        Unavailable::NoViews => Case::NoViews,
+    };
+    Response::json(503, &serde_json::json!({ "unavailable": case }))
 }

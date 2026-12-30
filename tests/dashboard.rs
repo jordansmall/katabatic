@@ -1071,7 +1071,7 @@ fn the_events_resource_answers_each_event_with_its_id_at_and_kind() {
 
     let events = api_json(&dashboard, "/api/v0/events");
 
-    assert_eq!(events["older"], false);
+    assert_eq!(events["older"], serde_json::Value::Null);
     // Newest first, as the page lists them.
     let ended = &events["events"][0];
     assert_eq!(ended["kind"], "child-ended");
@@ -1087,7 +1087,7 @@ fn api_events_of(lines: &[&str]) -> Vec<serde_json::Value> {
     let root = scratch("api-lines");
     seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let events = api_json(&dashboard, "/api/v0/events");
+    let events = api_json(&dashboard, "/api/v0/events?routine=1");
     events["events"].as_array().unwrap().clone()
 }
 
@@ -1413,7 +1413,7 @@ fn the_events_resource_pages_at_the_default_size_and_says_whether_older_events_f
     let page = api_json(&dashboard, "/api/v0/events");
 
     assert_eq!(page["events"].as_array().unwrap().len(), 100);
-    assert_eq!(page["older"], true);
+    assert_eq!(page["older"], "01945f2c-0000-7000-8000-000000000002");
 }
 
 /// One line of every kind the library writes, with every optional field given, so a field that
@@ -1502,7 +1502,7 @@ fn api_golden_root() -> PathBuf {
 fn the_golden_root_holds_an_event_of_every_kind_the_library_writes() {
     let root = api_golden_root();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let events = api_json(&dashboard, "/api/v0/events");
+    let events = api_json(&dashboard, "/api/v0/events?routine=1");
     let _ = fs::remove_dir_all(&root);
 
     let shown: std::collections::BTreeSet<&str> = events["events"]
@@ -1600,7 +1600,7 @@ fn the_fact_scan_finds_a_url_markup_and_a_time_but_not_a_quoted_line() {
 }
 
 /// The private API's resources, each as its fixture file and its path.
-const API_RESOURCES: &[(&str, &str)] = &[("events.json", "/api/v0/events")];
+const API_RESOURCES: &[(&str, &str)] = &[("events.json", "/api/v0/events?routine=1")];
 
 /// What the Dashboard answers for each resource of the private API, one file per resource, as
 /// pretty JSON so a change to a resource reads as a change to the fixture.
@@ -1636,7 +1636,7 @@ fn a_stale_api_fixture_fails_in_both_directions() {
     let events = produced.join("events.json");
     let changed = fs::read_to_string(&events)
         .unwrap()
-        .replace("\"older\": false", "\"older\": true");
+        .replace("\"size\": 100", "\"size\": 99");
     fs::write(&events, changed).unwrap();
     let stale = golden::check("dashboard-api", &produced).unwrap_err();
 
@@ -14921,5 +14921,263 @@ mod hand_written_status {
         document["projects"] = serde_json::json!([{"name": "unasked", "enabled": null}]);
         let page = root_page_of(&document);
         assert_eq!(pill_texts(&page, "Projects"), ["unasked idle"]);
+    }
+}
+
+const ROUTINE_LINE: &str = r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"child-claimed","project":"demo","slot":1,"child":7,"childId":"c-7","issue":"212","recordId":"rec-1"}"#;
+
+#[test]
+fn the_events_resource_hides_routine_events_as_the_page_does_unless_routine_is_one() {
+    let root = scratch("api-routine");
+    seed_event_lines(
+        &root,
+        &[(
+            "2026-01-03.jsonl".into(),
+            [ROUTINE_LINE, api_lines()[0]].join("\n"),
+        )],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let kinds = |path: &str| -> Vec<String> {
+        api_json(&dashboard, path)["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["kind"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    assert_eq!(kinds("/api/v0/events"), ["child-started"]);
+    assert_eq!(kinds("/api/v0/events?routine=0"), ["child-started"]);
+    assert_eq!(
+        kinds("/api/v0/events?routine=1"),
+        ["child-started", "child-claimed"]
+    );
+}
+
+#[test]
+fn the_events_resource_echoes_the_filter_size_and_cursor_the_page_applied() {
+    let root = scratch("api-applied");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let applied = |path: &str| {
+        let mut page = api_json(&dashboard, path);
+        page.as_object_mut().unwrap().remove("events");
+        page
+    };
+
+    assert_eq!(
+        applied("/api/v0/events"),
+        serde_json::json!({
+            "filter": { "project": null, "kind": null, "routine": false },
+            "size": 100,
+            "before": null,
+            "older": null,
+        })
+    );
+    // A project and a kind that name an event are kept; a size is held to the cap; a cursor that
+    // names an event is kept.
+    assert_eq!(
+        applied(
+            "/api/v0/events?project=demo&kind=child-started&routine=1&size=1&before=01945f2c-0000-7000-8000-000000000002"
+        ),
+        serde_json::json!({
+            "filter": { "project": "demo", "kind": "child-started", "routine": true },
+            "size": 1,
+            "before": "01945f2c-0000-7000-8000-000000000002",
+            "older": null,
+        })
+    );
+    // What nothing names is dropped, as the page drops it from its links.
+    assert_eq!(
+        applied(
+            "/api/v0/events?project=nowhere&kind=nothing&size=x&before=01945f2c-0000-7000-8000-0000000000aa"
+        ),
+        serde_json::json!({
+            "filter": { "project": null, "kind": null, "routine": false },
+            "size": 100,
+            "before": null,
+            "older": null,
+        })
+    );
+}
+
+/// The status line and typed answer of the events resource over a State root `prepare` has set up.
+fn api_unavailable_over(label: &str, prepare: impl FnOnce(&Path)) -> (String, serde_json::Value) {
+    let root = scratch(label);
+    prepare(&root);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/api/v0/events");
+    assert!(
+        response.contains("Content-Type: application/json\r\n"),
+        "{response}"
+    );
+    let status = response.lines().next().unwrap().to_string();
+    (status, serde_json::from_str(body_of(&response)).unwrap())
+}
+
+#[test]
+fn an_events_database_that_cannot_be_read_is_answered_as_a_typed_fact_never_prose() {
+    type Prepare<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Prepare, &str); 4] = [
+        ("api-no-database", &|_| {}, "missing"),
+        (
+            "api-no-views",
+            &|root| {
+                let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+                db.execute_batch("CREATE TABLE unrelated (x)").unwrap();
+            },
+            "no-views",
+        ),
+        (
+            "api-unopenable",
+            &|root| {
+                fs::write(
+                    root.join("katabatic.db"),
+                    "this is not a database".repeat(100),
+                )
+                .unwrap();
+            },
+            "unopenable",
+        ),
+        (
+            "api-unreadable",
+            &|root| {
+                let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+                db.execute_batch(
+                    "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v1 AS SELECT 1 AS x;",
+                )
+                .unwrap();
+            },
+            "unreadable",
+        ),
+    ];
+    for (label, prepare, case) in cases {
+        let (status, answer) = api_unavailable_over(label, prepare);
+        assert!(status.starts_with("HTTP/1.1 503"), "{label}: {status}");
+        assert_eq!(
+            answer,
+            serde_json::json!({ "unavailable": case }),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn the_events_resource_keeps_a_project_only_the_status_file_names_as_the_page_does() {
+    let root = scratch("api-status-project");
+    status::write(
+        &root,
+        fixed_status_time(),
+        &status_of_projects(vec![project_status("quiet")]),
+    )
+    .unwrap();
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events?project=quiet");
+    let html = page_of(&dashboard, "/events?project=quiet");
+
+    assert_eq!(page["filter"]["project"], "quiet");
+    assert!(html.contains("aria-current=\"true\">quiet</a>"), "{html}");
+    let page = api_json(&dashboard, "/api/v0/events?project=ghost");
+    assert_eq!(page["filter"]["project"], serde_json::Value::Null);
+}
+
+/// Thirty events on two Projects: every fifth a routine `child-claimed`, the rest of kinds this
+/// build does not know, named `n-<number>` so the page's rows can be told apart.
+fn parity_lines() -> String {
+    (0..30)
+        .map(|n| {
+            let project = ["a", "b", "a"][n % 3];
+            let event = if n % 5 == 4 {
+                "child-claimed".to_string()
+            } else {
+                format!("n-{n}")
+            };
+            format!(
+                r#"{{"schema":1,"at":"2026-01-03T01:00:{n:02}Z","event":"{event}","project":"{project}","slot":1,"child":{n},"childId":"c-{n}","issue":"1","recordId":"r"}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The `event` each row of an Events page names, in the order shown.
+fn shown_event_names(page: &str) -> Vec<String> {
+    page.split(EVENT_ROW)
+        .skip(1)
+        .map(|row| {
+            let name = row
+                .split("event: ")
+                .nth(1)
+                .unwrap_or_else(|| panic!("{row}"));
+            let name = name
+                .strip_prefix("<a ")
+                .map_or(name, |link| link.split_once('>').unwrap().1);
+            name.split('<').next().unwrap().to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn the_events_resource_selects_what_the_events_page_selects() {
+    let root = scratch("api-parity");
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), parity_lines())]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let id = |n: usize| format!("01945f2c-0000-7000-8000-{n:012x}");
+    let queries = [
+        String::new(),
+        "?routine=1".into(),
+        "?project=a".into(),
+        "?project=b&routine=1".into(),
+        "?kind=n-3".into(),
+        "?kind=child-claimed".into(),
+        "?project=a&kind=n-2".into(),
+        "?project=nowhere&kind=nothing".into(),
+        "?size=7".into(),
+        "?size=7&routine=1".into(),
+        // Exactly the rows there are, so nothing older follows.
+        "?size=24".into(),
+        "?size=23".into(),
+        "?size=0".into(),
+        "?size=junk".into(),
+        "?size=1000".into(),
+        format!("?size=5&before={}", id(20)),
+        format!("?size=5&project=a&before={}", id(20)),
+        format!("?size=500&before={}", id(3)),
+        format!("?size=5&before={}", id(1)),
+        // A cursor naming no event, and one that is not an identity.
+        format!("?size=5&before={}", id(99)),
+        "?size=5&before=nonsense".into(),
+    ];
+    for query in queries {
+        let page = api_json(&dashboard, &format!("/api/v0/events{query}"));
+        let html = page_of(&dashboard, &format!("/events{query}"));
+
+        let names: Vec<&str> = page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["event"].as_str().or(event["kind"].as_str()).unwrap())
+            .collect();
+        assert_eq!(names, shown_event_names(&html), "{query}");
+        assert_eq!(
+            page["events"].as_array().unwrap().len(),
+            html.matches(EVENT_ROW).count() + html.matches(RAW_ROW).count(),
+            "{query}"
+        );
+        let offered =
+            older_href(&html).map(|href| href.split("before=").last().unwrap().to_string());
+        assert_eq!(
+            page["older"].as_str().map(str::to_string),
+            offered,
+            "{query}"
+        );
     }
 }
