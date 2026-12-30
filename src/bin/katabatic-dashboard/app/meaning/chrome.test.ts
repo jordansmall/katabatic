@@ -10,6 +10,7 @@ import {
   pageHeader,
   statusAge,
   themeControl,
+  updated,
 } from './chrome.ts';
 import { parseQuery } from './query.ts';
 
@@ -155,4 +156,11 @@ test('a feed that is loading, unreadable or not answered says so in a plain sent
 
 test('a page that cannot reach the server says what it shows is the last it knew', () => {
   assert.equal(notCurrent, 'Not current: the Dashboard cannot be reached, so this is what was last known.');
+});
+
+test('a page on an old build, or answered in a form it cannot read, says it shows what was last known until reloaded', () => {
+  assert.equal(
+    updated,
+    'Updated: the Dashboard has changed, or answered in a form this page cannot read, so this page shows what was last known until it is reloaded.',
+  );
 });

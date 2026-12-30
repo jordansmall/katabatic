@@ -5,6 +5,7 @@ import { decodeEventsPage } from './meaning/events.ts';
 import { decodeLive } from './meaning/live.ts';
 import { parseQuery } from './meaning/query.ts';
 import type { Snapshot } from './data/poller.ts';
+import { eventsRefused, updated } from './meaning/chrome.ts';
 import { pageView } from './view.ts';
 
 const fixture = (name: string): any =>
@@ -45,4 +46,20 @@ test('a list the server refused is a sentence or an explanation, in place of the
   assert.deepEqual(view({ kind: 'refused', why: 'failed' }), { kind: 'sentence', text: 'The events are not shown: the Dashboard did not answer.' });
   assert.equal(view({ kind: 'unavailable', why: 'missing' }).kind, 'explanation');
   assert.equal(pageView({ live: null, list: null, current: true, updated: false }, query, 0, 0, inForce, 'ledger').header.age, null);
+});
+
+test('a page on an old build says it is updated, in place of not current, and keeps what it knew', () => {
+  const snapshot: Snapshot = { live, list: { kind: 'page', page, etag: '"1"' }, current: false, updated: true };
+  const view = pageView(snapshot, query, 1_700_000_000, 1_700_000_000, inForce, 'ledger');
+  assert.equal(view.updated, true);
+  assert.equal(view.notice, updated);
+  assert.equal(view.feed.kind, 'feed');
+  assert.equal(pageView({ ...snapshot, current: true, updated: false }, query, 0, 0, inForce, 'ledger').updated, false);
+});
+
+test('an updated page that never had a list does not say it is loading', () => {
+  const snapshot: Snapshot = { live: null, list: null, current: true, updated: true };
+  const view = pageView(snapshot, query, 0, 0, inForce, 'ledger');
+  assert.equal(view.notice, updated);
+  assert.deepEqual(view.feed, { kind: 'sentence', text: eventsRefused('unreadable') });
 });

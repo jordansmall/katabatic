@@ -62,6 +62,14 @@ mod list {
             )
         )]
         NOT_CURRENT = "not-current", refreshed: false;
+        #[cfg_attr(
+            not(test),
+            expect(
+                dead_code,
+                reason = "only the app draws this part; no stylesheet or Rust page names it"
+            )
+        )]
+        UPDATED = "updated", refreshed: false;
         OPEN_CHILD = "open-child", refreshed: false;
         LOOK = "look", refreshed: false;
         LIVE = "live", refreshed: false;

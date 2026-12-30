@@ -7,6 +7,7 @@ import {
   eventsUnavailable,
   notCurrent,
   pageHeader,
+  updated,
   type Explanation,
   type InForce,
   type PageHeader,
@@ -26,6 +27,8 @@ export type PageView = {
   current: boolean;
   /** Said beside the header's age when what is shown is not current; `null` when it is. */
   notice: string | null;
+  /** Whether `notice` is the updated mark rather than the not-current one. */
+  updated: boolean;
 };
 
 /**
@@ -48,7 +51,8 @@ export function pageView(
       : status;
   const feed: Feed =
     list === null
-      ? { kind: 'sentence', text: eventsLoading }
+      ? // An updated page asks for nothing more, so a list it never got would stay "loading" for good.
+        { kind: 'sentence', text: snapshot.updated ? eventsRefused('unreadable') : eventsLoading }
       : list.kind === 'page'
         ? { kind: 'feed', view: eventsView(list.page, query, now) }
         : list.kind === 'unavailable'
@@ -58,6 +62,7 @@ export function pageView(
     header: pageHeader('/events', query, aged, now, undefined, 'events', inForce, defaultLook),
     feed,
     current: snapshot.current,
-    notice: snapshot.current ? null : notCurrent,
+    notice: snapshot.updated ? updated : snapshot.current ? null : notCurrent,
+    updated: snapshot.updated,
   };
 }
