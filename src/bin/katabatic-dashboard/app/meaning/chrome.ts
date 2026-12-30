@@ -9,15 +9,30 @@ import { agoMoment, type Moment } from './times.ts';
 export type NavLink = { text: string; href: string; current: boolean };
 export type NavEntry = 'ledger' | 'projects' | 'events';
 
-/** The links carry only the settings, never another page's own parameters. */
-export function navLinks(query: PageQuery, current: NavEntry | null): NavLink[] {
-  const settings = query.settings();
-  const pages: [NavEntry, string, string][] = [
-    ['ledger', '/', 'Katabatic'],
-    ['projects', '/projects', 'Projects'],
-    ['events', '/events', 'Events'],
+/** What the reader sees in force: the Look and theme the page is drawn in. */
+export type InForce = { look: string; theme: Theme };
+
+/**
+ * The links carry only the settings, never another page's own parameters. A page not yet moved
+ * still reads its Look and theme from its query, so its link carries the ones in force, minus what
+ * it would show anyway; the Events page reads them from storage, so its link carries neither.
+ */
+export function navLinks(query: PageQuery, current: NavEntry | null, inForce: InForce, defaultLook: string): NavLink[] {
+  const live = query.without('look').without('theme').settings().slice(1);
+  const joined = (...segments: string[]): string => {
+    const all = [...segments, ...(live === '' ? [] : [live])].join('&');
+    return all === '' ? '' : `?${all}`;
+  };
+  const carried = joined(
+    ...(inForce.look === defaultLook ? [] : [`look=${inForce.look}`]),
+    ...(inForce.theme === 'auto' ? [] : [`theme=${inForce.theme}`]),
+  );
+  const pages: [NavEntry, string, string, string][] = [
+    ['ledger', '/', 'Katabatic', carried],
+    ['projects', '/projects', 'Projects', carried],
+    ['events', '/events', 'Events', joined()],
   ];
-  return pages.map(([entry, path, text]) => ({ text, href: `${path}${settings}`, current: entry === current }));
+  return pages.map(([entry, path, text, settings]) => ({ text, href: `${path}${settings}`, current: entry === current }));
 }
 
 // `value` is what the `look` parameter says; the Ledger's own is also the default of a page that
@@ -38,21 +53,18 @@ const LOOK_NAMES: Record<(typeof LOOK_VALUES)[number], string> = {
 };
 const LOOKS: [value: string, name: string][] = LOOK_VALUES.map((value) => [value, LOOK_NAMES[value]]);
 
-/** The `look` value in force: the query's when it names a known look, else `defaultLook`. */
-export function currentLook(query: PageQuery, defaultLook = 'ledger'): string {
-  const asked = query.get('look');
-  return LOOKS.some(([value]) => value === asked) ? (asked as string) : defaultLook;
-}
+export type LookMenu = { summary: string; entries: { name: string; value: string; href: string; current: boolean }[] };
 
-export type LookMenu = { summary: string; entries: { name: string; href: string; current: boolean }[] };
-
-/** Every look as a plain link to `path` with the page's own query; the default look's address has no `look`. */
-export function lookMenu(path: string, query: PageQuery, defaultLook = 'ledger'): LookMenu {
-  const current = currentLook(query, defaultLook);
+/**
+ * Every look, with the `value` a choice remembers and a shareable link to `path` with the page's
+ * own query; the default look's link has no `look`.
+ */
+export function lookMenu(path: string, query: PageQuery, current: string, defaultLook: string): LookMenu {
   return {
     summary: `Look: ${LOOKS.find(([value]) => value === current)?.[1]}`,
     entries: LOOKS.map(([value, name]) => ({
       name,
+      value,
       href: `${path}${query.with('look', value === defaultLook ? null : value)}`,
       current: value === current,
     })),
@@ -64,26 +76,19 @@ const THEMES: Theme[] = ['auto', 'light', 'dark'];
 const THEME_NAMES: Record<Theme, string> = { auto: 'Auto', light: 'Light', dark: 'Dark' };
 
 export type ThemeControl =
-  // `href` leads to the next step; Auto is the absence of a `theme`.
-  | { kind: 'switch'; theme: Theme; name: string; href: string }
-  // A one-sided look ignores the pin, so it has a fixed icon and no link.
+  // `next` is the step a choice takes; Auto is no pin at all.
+  | { kind: 'switch'; theme: Theme; name: string; next: Theme }
+  // A one-sided look ignores the pin, so it has a fixed icon and nothing to choose.
   | { kind: 'one-side'; side: 'light' | 'dark'; name: string; title: string };
 
-export function themeControl(path: string, query: PageQuery, defaultLook = 'ledger'): ThemeControl {
-  const side = ONE_SIDED[currentLook(query, defaultLook)];
+export function themeControl({ look, theme }: InForce): ThemeControl {
+  const side = ONE_SIDED[look];
   if (side !== undefined) {
     const title = `${THEME_NAMES[side]} only`;
     return { kind: 'one-side', side, name: `Theme: ${title}`, title };
   }
-  const asked = query.get('theme');
-  const theme = THEMES.find((candidate) => candidate === asked) ?? 'auto';
   const next = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length] as Theme;
-  return {
-    kind: 'switch',
-    theme,
-    name: `Theme: ${THEME_NAMES[theme]}. Switch to ${THEME_NAMES[next]}`,
-    href: `${path}${query.with('theme', next === 'auto' ? null : next)}`,
-  };
+  return { kind: 'switch', theme, name: `Theme: ${THEME_NAMES[theme]}. Switch to ${THEME_NAMES[next]}`, next };
 }
 
 export type AgeLine = { text: string; moment: Moment | null };
@@ -131,13 +136,15 @@ export function pageHeader(
   now: number,
   zone: string | undefined,
   current: NavEntry | null,
-  defaultLook = 'ledger',
+  inForce: InForce,
+  defaultLook: string,
 ): PageHeader {
   return {
-    nav: navLinks(query, current),
+    nav: navLinks(query, current, inForce, defaultLook),
     age: status === null ? null : statusAge(status, now, zone),
-    look: lookMenu(path, query, defaultLook),
-    theme: themeControl(path, query, defaultLook),
+    // The Events page reads its theme from storage, so a `theme` in a link would be dead.
+    look: lookMenu(path, current === 'events' ? query.without('theme') : query, inForce.look, defaultLook),
+    theme: themeControl(inForce),
   };
 }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseQuery } from './query.ts';
+import { parseQuery, rawQuery } from './query.ts';
 
 test('with drops every segment of a name, keeps the rest as received, and appends the new one', () => {
   const cases: [string, string, string | null, string][] = [
@@ -38,4 +38,10 @@ test('get reads the first value of a name, and a segment without = never matches
   assert.equal(query.get('kind'), null);
   assert.equal(query.get('size'), null);
   assert.equal(parseQuery('a=1&a=2').get('a'), '1');
+});
+
+test('rawQuery keeps tz where parseQuery drops it, so a rewritten address loses only what it names', () => {
+  assert.equal(rawQuery('?look=nord&tz=60&&project=a').with('look', null), '?tz=60&project=a');
+  assert.equal(rawQuery('?look=nord').with('look', null), '');
+  assert.equal(rawQuery('tz=60').segments.length, 1);
 });
