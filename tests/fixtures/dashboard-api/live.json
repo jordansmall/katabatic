@@ -119,8 +119,7 @@
           "cause": "box"
         },
         {
-          "cause": "runtime",
-          "reason": "docker is down"
+          "cause": "runtime"
         },
         {
           "cause": "model-account"
@@ -230,7 +229,6 @@
       "externalBlockers": [
         {
           "blocker": "other#9",
-          "error": "launcher failed",
           "issue": "7",
           "project": "other",
           "state": "unreadable"

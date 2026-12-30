@@ -63,8 +63,7 @@
       "at": 1767402109,
       "id": "01945f2c-0000-7000-8000-000000000038",
       "kind": "replacement-failed",
-      "running": "build-a",
-      "why": "exec failed"
+      "running": "build-a"
     },
     {
       "applied": "build-b",
@@ -190,11 +189,9 @@
     {
       "at": 1767402093,
       "cause": "exit",
-      "class": "transient",
       "code": 2,
       "id": "01945f2c-0000-7000-8000-000000000028",
       "kind": "probe-failed",
-      "message": "probe died",
       "output": "/l/probe.log",
       "project": "demo",
       "signal": 9,
@@ -256,7 +253,6 @@
       "issues": [
         {
           "blocker": "other/repo#5",
-          "error": "tracker said no",
           "issue": 215,
           "project": "other",
           "state": "unreadable"
@@ -368,7 +364,6 @@
       "childId": "c-9",
       "id": "01945f2c-0000-7000-8000-000000000016",
       "kind": "report-line-undecodable",
-      "line": "{torn",
       "project": "demo",
       "slot": 2
     },
@@ -392,12 +387,10 @@
       "project": "demo",
       "reason": "no-work",
       "recover": "landed",
-      "settleReason": "timeout",
       "signal": 15,
       "slot": 2,
       "stoppedOnRequest": true,
-      "timeLimitSeconds": 3600,
-      "why": "ci-red"
+      "timeLimitSeconds": 3600
     },
     {
       "at": 1767402073,
@@ -487,7 +480,6 @@
       "child": 10,
       "childId": "c-10",
       "childKind": "work",
-      "error": "no such image",
       "id": "01945f2c-0000-7000-8000-00000000000c",
       "kind": "child-not-started",
       "project": "demo",
@@ -568,7 +560,7 @@
       "event": "child-started",
       "id": "01945f2c-0000-7000-8000-000000000005",
       "kind": "unreadable",
-      "line": "{\"at\":\"yesterday\",\"child\":8,\"childLog\":\"/l/child-8.log\",\"event\":\"child-started\",\"kind\":\"work\",\"project\":\"demo\",\"schema\":1,\"slot\":1}"
+      "line": null
     },
     {
       "event": "child-ended",
