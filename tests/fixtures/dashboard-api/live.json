@@ -1,16 +1,89 @@
 {
   "actions": false,
+  "children": [
+    {
+      "building": false,
+      "child": 11,
+      "ciWait": {
+        "pr": 41,
+        "run": 907
+      },
+      "id": "01945f2c-0000-7000-8000-00000000000b",
+      "issue": 212,
+      "kind": "work",
+      "leftover": false,
+      "phase": "fix-pass-1",
+      "project": "demo",
+      "slot": 1,
+      "startedAt": 1767405600,
+      "waiting": {
+        "reset": 1767416400
+      }
+    }
+  ],
+  "events": null,
+  "pool": {
+    "size": 3,
+    "slots": [
+      {
+        "holder": null,
+        "slot": 0,
+        "state": "idle"
+      },
+      {
+        "holder": {
+          "child": 11,
+          "id": "01945f2c-0000-7000-8000-00000000000b",
+          "issue": 212,
+          "leftover": false,
+          "project": "demo"
+        },
+        "slot": 1,
+        "state": "busy"
+      },
+      {
+        "holder": null,
+        "slot": 2,
+        "state": "idle"
+      }
+    ],
+    "startingTurn": {
+      "child": 12,
+      "since": 1767322980
+    }
+  },
   "projects": [
     {
       "asleep": false,
+      "awakeWindow": null,
+      "backingOff": null,
+      "cap": null,
+      "demand": {},
       "enabled": true,
+      "externalBlockers": [],
       "held": [],
+      "heldOnRoute": 0,
+      "lastSweep": null,
       "name": "quiet",
-      "pause": null
+      "olderBuildChildren": [],
+      "pause": null,
+      "pin": null,
+      "probeFailed": false,
+      "probeIntervalSeconds": null,
+      "running": 0,
+      "spindriftVersion": null,
+      "sweepFailing": false,
+      "tracker": null,
+      "weight": null
     },
     {
       "asleep": true,
+      "awakeWindow": null,
+      "backingOff": null,
+      "cap": null,
+      "demand": {},
       "enabled": false,
+      "externalBlockers": [],
       "held": [
         {
           "cause": "credentials",
@@ -53,14 +126,33 @@
           "cause": "model-account"
         }
       ],
+      "heldOnRoute": 0,
+      "lastSweep": null,
       "name": "held",
-      "pause": null
+      "olderBuildChildren": [],
+      "pause": null,
+      "pin": null,
+      "probeFailed": false,
+      "probeIntervalSeconds": null,
+      "running": 0,
+      "spindriftVersion": null,
+      "sweepFailing": false,
+      "tracker": null,
+      "weight": null
     },
     {
       "asleep": false,
+      "awakeWindow": null,
+      "backingOff": null,
+      "cap": null,
+      "demand": {},
       "enabled": true,
+      "externalBlockers": [],
       "held": [],
+      "heldOnRoute": 0,
+      "lastSweep": null,
       "name": "napping",
+      "olderBuildChildren": [],
       "pause": {
         "ends": 1767323045,
         "made": 1767312000,
@@ -68,22 +160,117 @@
           "user": "operator",
           "via": "cli"
         }
-      }
+      },
+      "pin": null,
+      "probeFailed": false,
+      "probeIntervalSeconds": null,
+      "running": 0,
+      "spindriftVersion": null,
+      "sweepFailing": false,
+      "tracker": null,
+      "weight": null
     },
     {
       "asleep": false,
+      "awakeWindow": null,
+      "backingOff": null,
+      "cap": null,
+      "demand": {},
       "enabled": true,
+      "externalBlockers": [],
       "held": [],
+      "heldOnRoute": 0,
+      "lastSweep": null,
       "name": "partial",
+      "olderBuildChildren": [],
       "pause": {
         "ends": 1767323045,
         "made": null,
         "origin": null
-      }
+      },
+      "pin": null,
+      "probeFailed": false,
+      "probeIntervalSeconds": null,
+      "running": 0,
+      "spindriftVersion": null,
+      "sweepFailing": false,
+      "tracker": null,
+      "weight": null
     },
     {
       "asleep": false,
+      "awakeWindow": [
+        {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "end": "06:00",
+          "start": "22:00"
+        }
+      ],
+      "backingOff": {
+        "failures": 2,
+        "nextTrial": 1767323400
+      },
+      "cap": 2,
+      "demand": {
+        "research": {
+          "asked": 1767322920,
+          "count": null,
+          "failed": true
+        },
+        "work": {
+          "asked": 1767322860,
+          "count": 4,
+          "failed": false
+        }
+      },
       "enabled": true,
+      "externalBlockers": [
+        {
+          "blocker": "other#9",
+          "error": "launcher failed",
+          "issue": "7",
+          "project": "other",
+          "state": "unreadable"
+        }
+      ],
+      "held": [],
+      "heldOnRoute": 2,
+      "lastSweep": {
+        "ended": 1767322800,
+        "succeeded": false
+      },
+      "name": "busy",
+      "olderBuildChildren": [
+        {
+          "build": "/nix/store/old-katabatic",
+          "child": 5,
+          "slot": 1
+        }
+      ],
+      "pause": null,
+      "pin": "0123456789abcdef",
+      "probeFailed": true,
+      "probeIntervalSeconds": 60,
+      "running": 1,
+      "spindriftVersion": "1.4.2",
+      "sweepFailing": true,
+      "tracker": {
+        "name": "github",
+        "scope": "owner/repo"
+      },
+      "weight": 3
+    },
+    {
+      "asleep": false,
+      "awakeWindow": null,
+      "backingOff": null,
+      "cap": null,
+      "demand": {},
+      "enabled": true,
+      "externalBlockers": [],
       "held": [
         {
           "cause": "unknown",
@@ -94,7 +281,10 @@
           "name": null
         }
       ],
+      "heldOnRoute": 0,
+      "lastSweep": null,
       "name": "odd",
+      "olderBuildChildren": [],
       "pause": {
         "ends": 1767323045,
         "made": null,
@@ -102,11 +292,461 @@
           "user": null,
           "via": "unknown"
         }
-      }
+      },
+      "pin": null,
+      "probeFailed": false,
+      "probeIntervalSeconds": null,
+      "running": null,
+      "spindriftVersion": null,
+      "sweepFailing": false,
+      "tracker": null,
+      "weight": null
     }
   ],
   "status": {
     "age": 0,
     "written": 1767323045
+  },
+  "usage": {
+    "bucketSeconds": 1800,
+    "buckets": [
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 0
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 1800
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 3600
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 5400
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 7200
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 9000
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 10800
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 12600
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 14400
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 16200
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 18000
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 19800
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 21600
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 23400
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 25200
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 27000
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 28800
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 30600
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 32400
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 34200
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 36000
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 37800
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 39600
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 41400
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 43200
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 45000
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 46800
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 48600
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 50400
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 52200
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 54000
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 55800
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 57600
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 59400
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 61200
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 63000
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 64800
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 66600
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 68400
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 70200
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 72000
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 73800
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 75600
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 77400
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 79200
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 81000
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 82800
+      },
+      {
+        "segments": [
+          {
+            "project": "demo",
+            "value": 1.0
+          }
+        ],
+        "start": 84600
+      }
+    ],
+    "summary": {
+      "busiest": 47,
+      "mean": 1.0,
+      "total": 1.0
+    }
   }
 }

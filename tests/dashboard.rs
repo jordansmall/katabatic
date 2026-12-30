@@ -1488,6 +1488,22 @@ fn api_golden_root() -> PathBuf {
             r#"{{"schema":1,"at":"2026-01-03T01:01:{second:02}Z",{tail}}}"#
         ));
     }
+    // A Child still running in a Slot, with a Box and a CI wait, as the Live resource shows it. A
+    // line is read back into its Child's row only when it carries the id the writer gave it.
+    let running =
+        r#""project":"demo","slot":1,"child":11,"childId":"01945f2c-0000-7000-8000-00000000000b""#;
+    for (second, tail) in [
+        r#""event":"child-started","kind":"work","childLog":"/l/child-11.log""#,
+        r#""event":"box-started","issue":"212","phase":"fix-pass-1""#,
+        r#""event":"waiting-on-ci","issue":"212","prUrl":"https://forge.test/o/r/pull/41","runUrl":"https://forge.test/o/r/actions/runs/907""#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        lines.push(format!(
+            r#"{{"schema":1,"id":"01945f2c-0000-7000-8000-0000000000c{second}","at":"2026-01-03T02:00:{second:02}Z",{running},{tail}}}"#
+        ));
+    }
     seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
     seed_torn_row(
         &root,
@@ -1495,12 +1511,24 @@ fn api_golden_root() -> PathBuf {
         "2026-01-03T01:02:00Z",
         "{\"schema\":1,\"at\":",
     );
-    status::write(
-        &root,
-        fixed_status_time(),
-        &status_of_projects(api_live_projects()),
-    )
-    .unwrap();
+    let mut projects = api_live_projects();
+    projects.push(api_full_project());
+    let mut status = Status {
+        children: vec![ChildStatus {
+            waiting: Some(WaitingStatus {
+                reset: Some("2026-01-03T05:00:00Z".into()),
+            }),
+            ..child_status(11, "demo", 1, "work", Some("212"))
+        }],
+        ..status_of_projects(projects)
+    };
+    status.pool.size = 3;
+    status.pool.slots = vec![idle_slot(0), busy_slot(1, "demo", 11), idle_slot(2)];
+    status.pool.starting_turn = Some(katabatic::status::StartingTurn {
+        child: 12,
+        since: "2026-01-02T03:03:00Z".into(),
+    });
+    status::write(&root, fixed_status_time(), &status).unwrap();
     // What only a newer build writes, which the writer cannot.
     let file = root.join(status::FILE);
     let mut document: serde_json::Value =
@@ -1636,6 +1664,19 @@ fn produce_api(root: &PathBuf) -> PathBuf {
         if let Some(age) = answer.pointer_mut("/status/age") {
             assert!(age.is_u64(), "age is not seconds: {age}");
             *age = 0.into();
+        }
+        // The half hours are counted from the clock, so only their order and spacing are given.
+        if let Some(buckets) = answer
+            .pointer_mut("/usage/buckets")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            let first = buckets[0]["start"].as_i64().unwrap();
+            assert_eq!(first % 1800, 0, "{first}");
+            for (index, bucket) in buckets.iter_mut().enumerate() {
+                let offset = 1800 * index as i64;
+                assert_eq!(bucket["start"], first + offset);
+                bucket["start"] = offset.into();
+            }
         }
         let text = serde_json::to_string_pretty(&answer).unwrap() + "\n";
         fs::write(produced.join(file), text).unwrap();
@@ -15220,6 +15261,10 @@ fn the_live_resource_with_no_status_file_says_it_is_missing() {
         serde_json::json!({
             "status": { "unreadable": "missing" },
             "actions": false,
+            "pool": null,
+            "children": [],
+            "events": { "unavailable": "missing" },
+            "usage": { "unavailable": "missing" },
             "projects": [],
         })
     );
@@ -15353,7 +15398,20 @@ fn the_live_resource_gives_each_project_with_its_holds_and_pause_as_facts() {
 
     assert_eq!(live["actions"], true);
     assert_eq!(
-        live["projects"],
+        // Only what this test is about; the rest of a Project's state has its own.
+        serde_json::Value::Array(
+            live["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|project| {
+                    let kept = ["name", "enabled", "asleep", "held", "pause"];
+                    let facts = project.as_object().unwrap().iter();
+                    let facts = facts.filter(|(name, _)| kept.contains(&name.as_str()));
+                    serde_json::Value::Object(facts.map(|(k, v)| (k.clone(), v.clone())).collect())
+                })
+                .collect()
+        ),
         serde_json::json!([
             { "name": "quiet", "enabled": true, "asleep": false, "held": [], "pause": null },
             {
@@ -15421,5 +15479,285 @@ fn the_live_resource_gives_a_hold_cause_or_pause_origin_it_has_no_case_for_as_un
     assert_eq!(
         live["projects"][0]["pause"]["origin"],
         serde_json::json!({ "via": "unknown", "user": "grey" })
+    );
+}
+
+/// The Live resource over `status` as the writer wrote it, beside `events`.
+fn api_live_of(status: &Status, events: &[(&str, Event)]) -> serde_json::Value {
+    let root = scratch("api-live-of");
+    status::write(&root, fixed_status_time(), status).unwrap();
+    seed_events(&root, events);
+    api_json(
+        &Dashboard::start(&root, &["--listen", "127.0.0.1:0"]),
+        "/api/v0/live",
+    )
+}
+
+#[test]
+fn the_live_resource_gives_the_pool_and_who_holds_each_slot() {
+    let status = Status {
+        children: vec![child_status(1, "demo", 0, "work", Some("10"))],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), idle_slot(1)])
+    };
+    let live = api_live_of(
+        &status,
+        &[(&rfc3339_ago(600), child_started("demo", 0, 1, "work"))],
+    );
+
+    assert_eq!(
+        live["pool"],
+        serde_json::json!({
+            "size": 2,
+            "startingTurn": null,
+            "slots": [
+                {
+                    "slot": 0, "state": "busy",
+                    "holder": {
+                        "project": "demo", "child": 1, "id": child_id_of(1), "issue": 10,
+                        "leftover": false,
+                    },
+                },
+                { "slot": 1, "state": "idle", "holder": null },
+            ],
+        })
+    );
+}
+
+#[test]
+fn the_live_resource_gives_each_running_child_with_its_typed_facts() {
+    let status = Status {
+        children: vec![ChildStatus {
+            waiting: Some(WaitingStatus {
+                reset: Some("2026-01-02T23:30:00Z".into()),
+            }),
+            ..child_status(1, "demo", 0, "work", Some("10"))
+        }],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), idle_slot(1)])
+    };
+    let at = "2026-01-02T03:00:00Z";
+    let live = api_live_of(
+        &status,
+        &[
+            (at, child_started("demo", 0, 1, "work")),
+            (at, box_started_in("demo", 1, Some("fix-pass-1"))),
+            (
+                at,
+                waiting_on_ci_in(
+                    1,
+                    "https://forge.test/o/r/pull/41",
+                    Some("https://forge.test/o/r/actions/runs/907"),
+                ),
+            ),
+        ],
+    );
+
+    assert_eq!(
+        live["children"],
+        serde_json::json!([{
+            "slot": 0, "project": "demo", "child": 1, "id": child_id_of(1), "issue": 10,
+            "kind": "work", "leftover": false, "startedAt": 1_767_322_800,
+            "phase": "fix-pass-1", "building": false,
+            "ciWait": { "pr": 41, "run": 907 },
+            "waiting": { "reset": 1_767_396_600 },
+        }])
+    );
+}
+
+/// A Project with every part of the state the Live resource gives besides its holds and pause.
+fn api_full_project() -> ProjectStatus {
+    ProjectStatus {
+        tracker: Some(TrackerStatus {
+            name: "github".into(),
+            scope: "owner/repo".into(),
+        }),
+        weight: Some(3),
+        cap: Some(2),
+        running: 1,
+        probe_failed: true,
+        probe_interval_seconds: Some(60),
+        sweep_failing: true,
+        last_sweep: Some(LastSweep {
+            ended: "2026-01-02T03:00:00Z".into(),
+            succeeded: false,
+            skipped_logs: vec![],
+        }),
+        backing_off: Some(BackingOffStatus {
+            failures: 2,
+            next_trial: Some("2026-01-02T03:10:00Z".into()),
+        }),
+        demand: BTreeMap::from([
+            (
+                "work".to_string(),
+                DemandReading {
+                    count: Some(4),
+                    asked: "2026-01-02T03:01:00Z".into(),
+                    failed: false,
+                },
+            ),
+            (
+                "research".to_string(),
+                DemandReading {
+                    count: None,
+                    asked: "2026-01-02T03:02:00Z".into(),
+                    failed: true,
+                },
+            ),
+        ]),
+        external_blockers: vec![BlockedIssue {
+            issue: "7".into(),
+            blocker: "other#9".into(),
+            project: Some("other".into()),
+            state: "unreadable".into(),
+            error: Some("launcher failed".into()),
+        }],
+        held_on_route: 2,
+        older_build_children: vec![katabatic::status::OlderBuildChild {
+            child: 5,
+            slot: 1,
+            build: "/nix/store/old-katabatic".into(),
+        }],
+        pin: Some("0123456789abcdef".into()),
+        spindrift_version: Some("1.4.2".into()),
+        awake_window: Some(vec![AwakeSpan {
+            start: "22:00".into(),
+            end: "06:00".into(),
+            days: Some(vec!["mon".into(), "tue".into()]),
+        }]),
+        ..project_status("busy")
+    }
+}
+
+#[test]
+fn the_live_resource_gives_each_projects_state_beyond_its_holds_and_pause() {
+    let live = api_live_of(&status_of_projects(vec![api_full_project()]), &[]);
+
+    assert_eq!(
+        live["projects"][0],
+        serde_json::json!({
+            "name": "busy", "enabled": true, "asleep": false, "held": [], "pause": null,
+            "tracker": { "name": "github", "scope": "owner/repo" },
+            "weight": 3, "cap": 2, "running": 1,
+            "probeFailed": true, "probeIntervalSeconds": 60,
+            "sweepFailing": true,
+            "lastSweep": { "ended": 1_767_322_800, "succeeded": false },
+            "backingOff": { "failures": 2, "nextTrial": 1_767_323_400 },
+            "demand": {
+                "research": { "count": null, "asked": 1_767_322_920, "failed": true },
+                "work": { "count": 4, "asked": 1_767_322_860, "failed": false },
+            },
+            "externalBlockers": [{
+                "issue": "7", "blocker": "other#9", "project": "other",
+                "state": "unreadable", "error": "launcher failed",
+            }],
+            "heldOnRoute": 2,
+            "olderBuildChildren": [{ "child": 5, "slot": 1, "build": "/nix/store/old-katabatic" }],
+            "pin": "0123456789abcdef", "spindriftVersion": "1.4.2",
+            "awakeWindow": [{ "start": "22:00", "end": "06:00", "days": ["mon", "tue"] }],
+        })
+    );
+}
+
+#[test]
+fn the_live_resource_gives_the_last_24_hours_by_project_in_half_hours() {
+    let long_ago = "2026-01-02T03:00:00Z";
+    let status = Status {
+        children: vec![child_status(1, "demo", 0, "work", Some("10"))],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), idle_slot(1)])
+    };
+    let before = epoch_now() as i64;
+    let live = api_live_of(&status, &[(long_ago, child_started("demo", 0, 1, "work"))]);
+    let after = epoch_now() as i64;
+
+    let usage = &live["usage"];
+    assert_eq!(usage["bucketSeconds"], 1800, "{usage}");
+    let buckets = usage["buckets"].as_array().unwrap();
+    assert_eq!(buckets.len(), 48);
+    let starts: Vec<i64> = buckets
+        .iter()
+        .map(|bucket| bucket["start"].as_i64().unwrap())
+        .collect();
+    assert!(starts.windows(2).all(|pair| pair[1] - pair[0] == 1800));
+    let current = |now: i64| now.div_euclid(1800) * 1800;
+    assert!(
+        (current(before)..=current(after)).contains(&starts[47]),
+        "{starts:?}"
+    );
+    // Running through every bucket, a Child counts as one Slot in each.
+    for bucket in buckets {
+        assert_eq!(
+            bucket["segments"],
+            serde_json::json!([{ "project": "demo", "value": 1.0 }])
+        );
+    }
+    assert_eq!(
+        usage["summary"],
+        serde_json::json!({ "busiest": 47, "total": 1.0, "mean": 1.0 })
+    );
+}
+
+#[test]
+fn the_live_resource_without_an_events_database_still_answers_the_status_file_parts() {
+    let root = scratch("api-live-no-events");
+    let status = Status {
+        children: vec![child_status(1, "demo", 0, "work", Some("10"))],
+        projects: vec![project_status("demo")],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), idle_slot(1)])
+    };
+    status::write(&root, fixed_status_time(), &status).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let live = api_json(&dashboard, "/api/v0/live");
+
+    assert_eq!(
+        live["events"],
+        serde_json::json!({ "unavailable": "missing" })
+    );
+    assert_eq!(
+        live["usage"],
+        serde_json::json!({ "unavailable": "missing" })
+    );
+    assert_eq!(live["projects"][0]["name"], "demo");
+    assert_eq!(live["pool"]["size"], 2);
+    assert_eq!(
+        live["pool"]["slots"][0]["holder"],
+        serde_json::json!({
+            "project": "demo", "child": 1, "id": null, "issue": 10, "leftover": false,
+        })
+    );
+    assert_eq!(
+        live["children"],
+        serde_json::json!([{
+            "slot": 0, "project": "demo", "child": 1, "id": null, "issue": 10,
+            "kind": "work", "leftover": false, "startedAt": 1_767_322_800,
+            "phase": null, "building": false, "ciWait": null, "waiting": null,
+        }])
+    );
+}
+
+#[test]
+fn the_live_resource_says_the_events_database_answered_with_null() {
+    let live = api_live_of(
+        &status_with(1, idle_slots(1)),
+        &[("2026-01-02T03:00:00Z", child_started("demo", 0, 1, "work"))],
+    );
+    assert_eq!(live["events"], serde_json::Value::Null, "{live}");
+}
+
+#[test]
+fn the_live_resource_gives_a_leftover_as_the_holder_with_the_kind_the_events_database_knows() {
+    let live = api_live_of(
+        &leftover_demo_status(),
+        &[(
+            "2026-01-02T03:00:00Z",
+            child_started("demo", 0, 3, "research"),
+        )],
+    );
+
+    assert_eq!(
+        live["children"],
+        serde_json::json!([{
+            "slot": 0, "project": "demo", "child": 3, "id": child_id_of(3), "issue": 17,
+            "kind": "research", "leftover": true, "startedAt": 1_767_322_800,
+            "phase": null, "building": false, "ciWait": null, "waiting": null,
+        }])
     );
 }

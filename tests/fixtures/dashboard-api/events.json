@@ -7,6 +7,42 @@
       "line": "{\"schema\":1,\"at\":"
     },
     {
+      "at": 1767405602,
+      "child": 11,
+      "childId": "01945f2c-0000-7000-8000-00000000000b",
+      "id": "01945f2c-0000-7000-8000-00000000003b",
+      "issue": 212,
+      "kind": "waiting-on-ci",
+      "pr": 41,
+      "project": "demo",
+      "run": 907,
+      "slot": 1
+    },
+    {
+      "at": 1767405601,
+      "child": 11,
+      "childId": "01945f2c-0000-7000-8000-00000000000b",
+      "id": "01945f2c-0000-7000-8000-00000000003a",
+      "issue": 212,
+      "kind": "box-started",
+      "phase": "fix-pass-1",
+      "project": "demo",
+      "slot": 1
+    },
+    {
+      "at": 1767405600,
+      "child": 11,
+      "childId": "01945f2c-0000-7000-8000-00000000000b",
+      "childKind": "work",
+      "childLog": "/l/child-11.log",
+      "id": "01945f2c-0000-7000-8000-000000000039",
+      "kind": "child-started",
+      "pin": "",
+      "project": "demo",
+      "slot": 1,
+      "spindriftVersion": ""
+    },
+    {
       "at": 1767402109,
       "count": 3,
       "from": 1767399000,
