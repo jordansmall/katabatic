@@ -3918,7 +3918,9 @@ instance to read what happened after a crash.
 - It answers `GET` and `HEAD` and, with actions on, `POST` to `/abort`,
   `/check-now`, `/try-again`, `/pause` and `/resume` (see below), and the same
   five as JSON under `/api/v0`, the app's private API, which
-  `/api/v0/openapi.json` describes. Any other method, and any other `POST` with actions off, is answered `405`
+  `/api/v0/openapi.json` describes and which also serves, to `GET`, the Live
+  view, the Events list and the Projects facts (`/api/v0/projects`: what a
+  Project's card shows beyond the Live view). Any other method, and any other `POST` with actions off, is answered `405`
   with `Allow: GET, HEAD`; `404` is for a path that is not below (the `404`
   page is described under `/events`). It is a plain HTTP server on the
   standard library, one thread per connection and at most 32 at once; a
@@ -4103,7 +4105,8 @@ instance to read what happened after a crash.
   link that keeps the page's other query parameters. The default look's entry
   links without `look`; every other entry carries its own `look` value, the
   Ledger's too when it is not the default. The switch's links keep `look`.
-  On the Events page (`/events`) the Look and theme are the reader's own,
+  On the Events page (`/events`), and on the Projects page (`/projects`) when
+  actions are off, the Look and theme are the reader's own,
   kept in the browser's local storage rather than the query: choosing a Look
   in the menu or pressing the switch applies at once, without a page load,
   and the browser remembers it, so a new tab opens in it. A script loaded
@@ -4112,24 +4115,28 @@ instance to read what happened after a crash.
   With nothing remembered, the default look applies and the theme follows
   the system. `look=` in a link applies for that visit only and leaves the
   remembered choice alone; choosing from the menu during such a visit makes
-  the choice the reader's own and drops `look` from the address. The Events
-  page does not read `theme` from the query. Its nav links to the Ledger and
-  `/projects` carry the Look and theme in force as `look` and `theme`, since
-  those pages still read them from the query. Every page carries this header
-  and reads `live` as the Ledger does; every page but `/events` reads `look`,
-  `theme` and `tz` that way too, and `/events` shows times in the browser's
-  own time zone. The `404` page, the app's own like `/events`, takes the Look
+  the choice the reader's own and drops `look` from the address. Those
+  pages do not read `theme` from the query. Their nav link to the Ledger
+  carries the Look and theme in force as `look` and `theme`, since the Ledger
+  still reads them from the query; their links to `/projects` and `/events`
+  carry neither, so a `/projects` served with actions on, which does read
+  them from the query, shows the default Look until one is chosen on it.
+  Every page carries this header and reads `live` as the Ledger does; every
+  page but `/events` and, with actions off, `/projects` reads `look`, `theme`
+  and `tz` that way too, and those two show times in the browser's own time
+  zone. The `404` page, the app's own like `/events`, takes the Look
   and theme from the reader the same way. `/projects`, `/events`, a Child's
   drill-in and the `404` and `405` pages show the nav, the status file's age
   (when it can be shown), the Look menu and the switch or fixed pill, and the
   Look menu and switch link back to the page they are on, with its query; on
-  `/events` and the `404` page the Look menu's links drop `theme` and the
-  switch's link is `#`.
+  `/events`, the `404` page and, with actions off, `/projects` the Look menu's
+  links drop `theme` and the switch's link is `#`.
   The header wraps onto more lines when
   it does not fit, and below 40rem the Look menu opens from the header's left
   edge and spans the header's width, so every control stays reachable. The
-  nav's links keep only `look`, `theme`, `tz` and `live` (on `/events`, only
-  `live` and the Look and theme in force), never another page's
+  nav's links keep only `look`, `theme`, `tz` and `live` (on `/events` and, with
+  actions off, `/projects`, only `live`, and the link to the Ledger also the
+  Look and theme in force), never another page's
   parameters such as `project`, `failed`, `open` or `tab`, and the link to the
   current page has `aria-current="page"`. The header also holds a live updates
   control, after the theme control: a `Pause updates` link to the page it is on
@@ -4334,17 +4341,21 @@ instance to read what happened after a crash.
   scroll load stops. A drill-in carries the same script: it refreshes its
   own path and query, with `tz` set as above, rewrites a running Child's
   elapsed time and follows the open log; its tab links are ordinary page
-  loads. `/projects` and `/events` carry the same
+  loads. `/projects` served with actions on carries the same
   script: it refreshes the page's own path and query, with `tz` set as above,
   every five seconds while the tab is visible and once on load, and swaps in
-  only the status age, each Project card and the Events feed with its day
-  headings, when they differ. The status age ticks between refreshes, and an
+  only the status age and each Project card, when they differ. The status age ticks between refreshes, and an
   open disclosure (an event row's fields, the Look menu) and the scroll
-  position survive a swap. On `/projects` every link stays an ordinary page
-  load; on `/events` the links below move the page in place. Without the
-  script, the page is as served and every link is an ordinary page load.
-  While updates are paused these two pages neither refresh
-  nor tick. `/projects` shows one card
+  position survive a swap. On that page every link stays an ordinary page
+  load, and while updates are paused it neither refreshes nor ticks. Without
+  the script, the page is as served. With actions off, `/projects` is the
+  app's page, like `/events`: drawn from Panels registered by name, from the
+  Live view and the Projects facts, both served inside the page so the first
+  view arrives filled in. It asks for the Live view about once a second while
+  the tab is visible, and for the Projects facts only when their version in it
+  moves, so a pause written to a Project shows in about a second. Its links
+  move the page in place (below), and it has none of the Project actions,
+  which only the page served with actions on offers. `/projects` shows one card
   per Project, in the status file's order, in its palette colour, headed by
   its name and the same word and tone as the Ledger's Project line; a disabled
   Project's card says only that, besides its settings block (below).
@@ -4370,7 +4381,9 @@ instance to read what happened after a crash.
   change nothing, and each sentence says the setting is set in the
   Configuration flake, so a lasting change is made there and Applied. `Copy`
   puts the flake text on the clipboard, which the browser allows only on a
-  secure origin such as loopback; elsewhere the text stays selectable. A card
+  secure origin such as loopback; elsewhere the text stays selectable. On the
+  app's page the button reads `Copied` for about a second and a half after it
+  has. A card
   whose name is plain, a disabled one too, has it as its anchor
   (`id="<name>"`) and ends with two links, History to `/?project=<name>` and
   Events to `/events?project=<name>`, each keeping only `look`, `theme`, `tz`
@@ -4444,13 +4457,15 @@ instance to read what happened after a crash.
   without the script; a filter link drops `before`, so it starts from the
   newest row. When nothing matches, the page says `No events match.` with a link
   that clears the filters, keeping `look`, `theme`, `tz` and `live`.
-- Within the Events page the app moves between its own addresses without a page
-  load. A plain click on a filter link, the `Older` and `Newest` links, the
-  link that clears the filters or the nav's link to `/events` asks for that
-  address's list while the page on show stays drawn, then shows the new page
+- Within the pages it draws, `/events` and `/projects` with actions off, the app
+  moves between its own addresses without a page load. A plain click on a
+  filter link, the `Older` and `Newest` links, the link that clears the
+  filters, or the nav's link to `/events` or `/projects`, from either page,
+  asks for that address's list while the page on show stays drawn, then shows the new page
   whole and adds its address to the browser's history. A click with a modifier
-  key, a middle click, a link that opens elsewhere or downloads, and a link to
-  any other page are left to the browser and load whole, as is every link
+  key, a middle click, a link that opens elsewhere or downloads, a link with a
+  fragment, and a link to any page the app does not draw are left to the
+  browser and load whole, as is every link
   when the script does not run. The list is asked for ahead of the click when
   the pointer rests on a link for about 80 ms, when a link takes focus and
   when it is pressed. Up to 16 pages are kept, the least recently used going
@@ -5262,6 +5277,11 @@ click on a resting pointer, on focus and on press, that the progress bar shows
 only after 300 ms and pulses only without reduced motion, that focus lands on
 the heading after a change and the page is usable by keyboard alone, and that a
 modified or middle click, and a link to another page, are left to the browser.
+On the Projects page, with actions off, it checks that moving between Projects
+and Events is in place and that Back and Forward follow, that a pause written
+to a Project shows without a reload, that the page has one top-level heading
+and named sections at 320 pixels, and that a settings block's `Copy` puts its
+flake text on the clipboard and says so for a moment.
 It also checks that an address with no page is answered `404` with the app's
 `Not found` page, which asks for no Events list, and that its Look links stay on
 the host.
