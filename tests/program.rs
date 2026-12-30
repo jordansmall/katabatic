@@ -2742,7 +2742,7 @@ fn a_pause_posted_to_the_dashboard_holds_the_project_as_the_command_does_with_or
         thread::sleep(Duration::from_millis(20));
     }
     let page = dashboard.request(&format!(
-        "GET /projects HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
         dashboard.serving
     ));
     let token = page

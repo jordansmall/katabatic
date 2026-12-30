@@ -585,9 +585,7 @@ fn project_line(
         }
         _ => String::new(),
     };
-    let actions = offered.map_or_else(String::new, |offered| {
-        project_actions(offered, project, Page::Ledger)
-    });
+    let actions = offered.map_or_else(String::new, |offered| project_actions(offered, project));
     let asked = ProjectAsked::line_for(asked, &project.name);
     format!(
         "<span data-colour=\"{}\"></span> {} <span data-tone=\"{}\">{}</span>{until}{actions}{asked}",
@@ -598,23 +596,11 @@ fn project_line(
     )
 }
 
-/// The page a Project form is on, so its POST can send the operator back to it.
-#[derive(Clone, Copy)]
-pub(crate) enum Page {
-    Ledger,
-    Projects,
-}
-
 /// The forms that act on `project`: each posts the page's token and the Project's name. A refresh
 /// replaces them with the page, so none may carry state the next render would not.
-pub(crate) fn project_actions(offered: &Offered, project: &Project, page: Page) -> String {
+pub(crate) fn project_actions(offered: &Offered, project: &Project) -> String {
     let name = escape(&project.name);
     let token = escape(offered.token);
-    // The Ledger is where a POST returns to unless the form names the Projects page.
-    let page = match page {
-        Page::Ledger => "",
-        Page::Projects => "<input type=\"hidden\" name=\"page\" value=\"projects\">",
-    };
     // Check and Try again hand work to a running Katabatic; Pause and Resume only write the
     // pause file, which the commands do with Katabatic down.
     let (disabled, why) = match &offered.unavailable {
@@ -631,7 +617,6 @@ pub(crate) fn project_actions(offered: &Offered, project: &Project, page: Page) 
             "<form method=\"post\" action=\"/{action}\">\
              <input type=\"hidden\" name=\"project\" value=\"{name}\">\
              <input type=\"hidden\" name=\"token\" value=\"{token}\">\
-             {page}\
              <button type=\"submit\" class=\"glyph\" aria-label=\"{label}\"{disabled}>\
              <svg {SVG_FRAME}>{drawing}</svg></button>{why}</form>"
         )

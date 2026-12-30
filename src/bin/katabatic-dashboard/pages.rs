@@ -15,7 +15,6 @@ use crate::logs;
 use crate::markup::external_link;
 use crate::markup::{escape, is_plain};
 use crate::parts;
-use crate::projects;
 use crate::query::{Look, Offset, Query, Side, Theme};
 use crate::read_model::{self, Explanation};
 // `pub(crate)` only so the untouched `crate::pages::STYLE` in Parts' test still resolves.
@@ -43,8 +42,7 @@ pub fn route(
             api::route(state_root, path, &query, actions, if_none_match, now)
         }
         "/" => root(state_root, &query, actions, now),
-        // Today's page keeps its controls, which the app's page does not have yet.
-        "/projects" if actions.token.is_none() => app_page(
+        "/projects" => app_page(
             state_root,
             &query,
             actions,
@@ -53,39 +51,6 @@ pub fn route(
             "Projects",
             Inline::Projects,
         ),
-        "/projects" => {
-            let offset = Offset::from_query(&query);
-            // One read, so the header's age and the cards describe the same file.
-            let reading = shown(status_reader::read(state_root));
-            let model = read_model::open(state_root);
-            let (status, body) = match &reading {
-                Ok(status) => (
-                    Some(&**status),
-                    projects::render(
-                        status,
-                        &query,
-                        offset,
-                        now,
-                        model.as_ref(),
-                        offered(state_root, actions).as_ref(),
-                    ),
-                ),
-                Err(explanation) => (None, explanation.clone()),
-            };
-            Response::html(
-                200,
-                page_with(
-                    status,
-                    path,
-                    &query,
-                    "Projects",
-                    Some(NavEntry::Projects),
-                    LEDGER_SCRIPT,
-                    &body,
-                    now,
-                ),
-            )
-        }
         "/events" => app_page(
             state_root,
             &query,
@@ -834,14 +799,8 @@ mod tests {
         let running = started("alpha", 1, running_id);
         writer.write(running_at, &running).unwrap();
 
-        // Only today's Projects page, served with actions on, draws the age on the server.
-        let on = Actions::on(false).unwrap();
         let serve = |path: &str| {
-            let actions = if path == "/projects" {
-                &on
-            } else {
-                &Actions::off()
-            };
+            let actions = Actions::off();
             let page = route(
                 root,
                 Look::Ledger,
@@ -850,13 +809,13 @@ mod tests {
                 None,
                 false,
                 None,
-                actions,
+                &actions,
                 now,
             );
             String::from_utf8_lossy(&page.body).into_owned()
         };
         let child_path = format!("/child/{running_id}");
-        for path in ["/", "/projects", child_path.as_str()] {
+        for path in ["/", child_path.as_str()] {
             let html = serve(path);
             assert!(
                 html.contains("Status written 2 minutes ago"),

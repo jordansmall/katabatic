@@ -41,7 +41,6 @@ mod list {
         HEADLINE = "headline", refreshed: true;
         SLOTS = "slots", refreshed: true;
         PROJECTS = "projects", refreshed: true;
-        PROJECT = "project", refreshed: true;
         LAST_24_HOURS = "last-24-hours", refreshed: true;
         RUNNING = "running", refreshed: true;
         HISTORY = "history", refreshed: true;
