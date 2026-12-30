@@ -26,6 +26,8 @@ export type PollerDeps = {
   build: string | null;
   /** Called after each round of asking in which the page's own build was heard and the page is not updated, whether or not anything changed. */
   answered?: () => void;
+  /** False on a page that has no list, which never asks for one. */
+  wantsList?: boolean;
   get?: Fetch;
 };
 
@@ -121,7 +123,7 @@ export function createPoller(deps: PollerDeps) {
 
   /** Asks for the list when `wanted`, the version the server now names, is not the one the list on show is of. */
   async function syncList(wanted: string): Promise<void> {
-    if (updated || wanted === listVersion || wanted === sameFor) return;
+    if (updated || deps.wantsList === false || wanted === listVersion || wanted === sameFor) return;
     const asked = query;
     const answer = await loadEvents(asked, listVersion ?? undefined, get);
     if (outdated(answer.build, answer.kind === 'refused' && answer.why === 'unreadable')) return;

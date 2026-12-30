@@ -61,7 +61,15 @@ function fakeTimers() {
 }
 
 function setup(
-  options: { visible?: boolean; live?: Live | null; list?: FeedAnswer | null; build?: string | null; through?: (get: Fetch) => Fetch; answered?: () => void } = {},
+  options: {
+    visible?: boolean;
+    live?: Live | null;
+    list?: FeedAnswer | null;
+    build?: string | null;
+    wantsList?: boolean;
+    through?: (get: Fetch) => Fetch;
+    answered?: () => void;
+  } = {},
 ) {
   const server = fakeServer();
   const timers = fakeTimers();
@@ -75,6 +83,7 @@ function setup(
     list: options.list ?? null,
     build: 'build' in options ? options.build! : server.build,
     answered: options.answered,
+    wantsList: options.wantsList,
   });
   const notified: Snapshot[] = [];
   poller.subscribe((snapshot) => notified.push(snapshot));
@@ -499,4 +508,16 @@ test('an answer for the address the page has left, still in flight when it moved
   release();
   await context.poller.idle();
   assert.equal((context.poller.snapshot().list as { etag: string }).etag, '"list-9"');
+});
+
+test('a page with no list asks for none, however the Live view says the versions moved', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), wantsList: false });
+  context.poller.start();
+  await tick(context);
+  context.server.listVersion = 2;
+  await tick(context);
+  context.poller.versionMoved('"list-3"');
+  await context.poller.idle();
+  assert.deepEqual(urls(context.server), ['/api/v0/live', '/api/v0/live']);
+  assert.equal(context.poller.snapshot().list, null);
 });
