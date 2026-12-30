@@ -1962,6 +1962,67 @@ fn the_private_api_serves_its_own_openapi_document() {
 }
 
 #[test]
+fn the_openapi_document_describes_the_etag_the_build_header_and_the_versions() {
+    let root = api_golden_root();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let document = api_json(&dashboard, "/api/v0/openapi.json");
+    let _ = fs::remove_dir_all(&root);
+
+    let build = "#/components/headers/XKatabaticBuild";
+    for path in ["/api/v0/live", "/api/v0/events"] {
+        let get = &document["paths"][path]["get"];
+        let conditional: Vec<_> = get["parameters"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter(|parameter| parameter["in"] == "header")
+            .collect();
+        assert_eq!(conditional.len(), 1, "{path}: {conditional:?}");
+        assert_eq!(conditional[0]["name"], "If-None-Match", "{path}");
+        for status in ["200", "304"] {
+            let headers = &get["responses"][status]["headers"];
+            assert_eq!(
+                headers["ETag"]["$ref"], "#/components/headers/ETag",
+                "{path} {status}"
+            );
+            assert_eq!(
+                headers["X-Katabatic-Build"]["$ref"], build,
+                "{path} {status}"
+            );
+        }
+        assert!(
+            get["responses"]["304"].get("content").is_none(),
+            "{path}: a 304 has no body"
+        );
+    }
+    let events = &document["paths"]["/api/v0/events"]["get"]["responses"]["503"];
+    assert_eq!(events["headers"]["X-Katabatic-Build"]["$ref"], build);
+    let openapi = &document["paths"]["/api/v0/openapi.json"]["get"]["responses"]["200"];
+    assert_eq!(openapi["headers"]["X-Katabatic-Build"]["$ref"], build);
+    assert!(openapi["headers"].get("ETag").is_none(), "{openapi}");
+    let not_found = &document["components"]["responses"]["NotFound"];
+    assert_eq!(not_found["headers"]["X-Katabatic-Build"]["$ref"], build);
+
+    let header = &document["components"]["headers"]["ETag"];
+    assert!(
+        header["description"].as_str().unwrap().contains("strong"),
+        "{header}"
+    );
+    let versions = &document["components"]["schemas"]["Live"]["properties"]["versions"];
+    assert_eq!(versions["additionalProperties"], false, "{versions}");
+    assert_eq!(versions["required"], serde_json::json!(["events"]));
+    assert_eq!(versions["properties"]["events"]["type"], "string");
+    assert!(
+        document["components"]["schemas"]["Live"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "versions")
+    );
+}
+
+#[test]
 fn the_openapi_document_describes_the_events_query_and_the_errors() {
     let root = api_golden_root();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
@@ -1973,6 +2034,7 @@ fn the_openapi_document_describes_the_events_query_and_the_errors() {
         .as_array()
         .expect("the events parameters")
         .iter()
+        .filter(|parameter| parameter["in"] != "header")
         .map(|parameter| {
             assert_eq!(parameter["in"], "query", "{parameter}");
             parameter["name"].as_str().unwrap()
@@ -1981,7 +2043,8 @@ fn the_openapi_document_describes_the_events_query_and_the_errors() {
     names.sort_unstable();
     assert_eq!(names, ["before", "kind", "project", "routine", "size"]);
     let live = &document["paths"]["/api/v0/live"]["get"];
-    assert!(live.get("parameters").is_none(), "{live}");
+    // The only parameter of the Live view is the conditional-request header.
+    assert_eq!(live["parameters"].as_array().unwrap().len(), 1, "{live}");
     assert!(live["responses"]["503"].is_null(), "{live}");
 
     assert_eq!(
@@ -1996,6 +2059,28 @@ fn the_openapi_document_describes_the_events_query_and_the_errors() {
     let error = &document["components"]["schemas"]["Error"];
     assert_eq!(error["additionalProperties"], false, "{error}");
     assert_eq!(error["properties"]["error"]["const"], "not-found");
+}
+
+#[test]
+fn the_openapi_document_describes_the_method_not_allowed_answer() {
+    let root = api_golden_root();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let document = api_json(&dashboard, "/api/v0/openapi.json");
+    let _ = fs::remove_dir_all(&root);
+
+    let refused = &document["components"]["responses"]["MethodNotAllowed"];
+    assert_eq!(
+        refused["headers"]["X-Katabatic-Build"]["$ref"],
+        "#/components/headers/XKatabaticBuild"
+    );
+    assert_eq!(refused["headers"]["Allow"]["schema"]["const"], "GET, HEAD");
+    assert_eq!(
+        refused["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/MethodNotAllowedError"
+    );
+    let error = &document["components"]["schemas"]["MethodNotAllowedError"];
+    assert_eq!(error["additionalProperties"], false, "{error}");
+    assert_eq!(error["properties"]["error"]["const"], "method-not-allowed");
 }
 
 #[test]
