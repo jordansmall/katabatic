@@ -4058,7 +4058,9 @@ instance to read what happened after a crash.
   beside it, under the issue's. When no Slot is busy it says
   `Nothing is running.` The page follows the system's light or dark setting
   unless the query says `theme=light` or `theme=dark`, which pins that theme;
-  any other value, or none, follows the system.
+  any other value, or none, follows the system. (The Events page is the
+  exception: it does not read `theme`, and keeps its Look and theme in the
+  browser, as set out after the Look menu below.)
   The header's switch cycles Auto, Light, Dark as plain links that
   keep the page's other query parameters. It is a small pill showing an icon
   of the current setting, an inline line drawing in the text colour: a
@@ -4097,15 +4099,32 @@ instance to read what happened after a crash.
   Nord, then Nord Snow Storm) and marks the current one; each entry is a plain
   link that keeps the page's other query parameters. The default look's entry
   links without `look`; every other entry carries its own `look` value, the
-  Ledger's too when it is not the default. The switch's links keep `look`. Every
-  page carries this header and reads `look`, `theme`, `tz` and `live` as the
-  Ledger does: `/projects`, `/events`, a Child's drill-in and the `404` and `405`
-  pages show the nav, the status file's age (when it can be shown), the Look
-  menu and the switch or fixed pill, and the Look menu and switch link back to
-  the page they are on, with its query. The header wraps onto more lines when
+  Ledger's too when it is not the default. The switch's links keep `look`.
+  On the Events page (`/events`) the Look and theme are the reader's own,
+  kept in the browser's local storage rather than the query: choosing a Look
+  in the menu or pressing the switch applies at once, without a page load,
+  and the browser remembers it, so a new tab opens in it. A script loaded
+  from its own file, ahead of the first draw, puts the remembered choice on
+  the page, so it does not flash; the content security policy is unchanged.
+  With nothing remembered, the default look applies and the theme follows
+  the system. `look=` in a link applies for that visit only and leaves the
+  remembered choice alone; choosing from the menu during such a visit makes
+  the choice the reader's own and drops `look` from the address. The Events
+  page does not read `theme` from the query. Its nav links to the Ledger and
+  `/projects` carry the Look and theme in force as `look` and `theme`, since
+  those pages still read them from the query. Every page carries this header
+  and reads `live` as the Ledger does; every page but `/events` reads `look`,
+  `theme` and `tz` that way too, and `/events` shows times in the browser's
+  own time zone. `/projects`, `/events`, a Child's
+  drill-in and the `404` and `405` pages show the nav, the status file's age
+  (when it can be shown), the Look menu and the switch or fixed pill, and the
+  Look menu and switch link back to the page they are on, with its query; on
+  `/events` the Look menu's links drop `theme` and the switch's link is `#`.
+  The header wraps onto more lines when
   it does not fit, and below 40rem the Look menu opens from the header's left
   edge and spans the header's width, so every control stays reachable. The
-  nav's links keep only `look`, `theme`, `tz` and `live`, never another page's
+  nav's links keep only `look`, `theme`, `tz` and `live` (on `/events`, only
+  `live` and the Look and theme in force), never another page's
   parameters such as `project`, `failed`, `open` or `tab`, and the link to the
   current page has `aria-current="page"`. The header also holds a live updates
   control, after the theme control: a `Pause updates` link to the page it is on
