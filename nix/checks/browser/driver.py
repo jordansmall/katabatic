@@ -680,9 +680,8 @@ def test_links_to_pages_not_yet_moved_carry_the_look_and_theme_in_force(harness)
     expect(page.locator('[data-part="theme"] a')).to_have_attribute(
         "aria-label", "Theme: Dark. Switch to Auto"
     )
-    assert nav_hrefs() == [
-        "/?look=gruvbox&theme=dark", "/projects?look=gruvbox&theme=dark", "/events"
-    ], nav_hrefs()
+    # Events and Projects read the choice from storage, so only the Ledger's link has to carry it.
+    assert nav_hrefs() == ["/?look=gruvbox&theme=dark", "/projects", "/events"], nav_hrefs()
 
     # The configured Look and the Auto theme are what a page without them shows, so they stay out.
     menu.get_by_role("link", name="Dracula").click()
@@ -691,7 +690,9 @@ def test_links_to_pages_not_yet_moved_carry_the_look_and_theme_in_force(harness)
 
 def test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it(harness):
     root = harness.state_root("look-matrix")
-    url = harness.serve(root)
+    # With actions on, /projects is still the page the server draws from the query's Look and
+    # theme, which the app's pages leave to storage; so it is the reference the app is held to.
+    url = harness.serve(root, harness.applied_build(root))
     paint = """() => {
         const body = getComputedStyle(document.body);
         return [body.backgroundColor, body.color, getComputedStyle(document.documentElement).colorScheme];
@@ -754,6 +755,135 @@ def test_the_events_page_has_one_top_level_heading_and_named_sections_at_320_pix
     width = page.evaluate("document.documentElement.scrollWidth")
     assert width <= 320, f"scrolls sideways: scrollWidth {width} > innerWidth 320"
     assert not refused, refused
+
+
+def test_moving_between_events_and_projects_is_in_place_and_back_and_forward_follow(harness):
+    root = harness.state_root("events-projects-move")
+    root.write_status(size=1, projects=[{"name": "demo"}])
+    box_built(root, "box-1", "2026-01-02T10:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    page.evaluate("window.__marker = 'same document'")
+    nav = page.locator("header nav")
+    focused = "[document.activeElement.localName, document.activeElement.textContent]"
+
+    nav.get_by_role("link", name="Projects", exact=True).click()
+    page.wait_for_url(url + "/projects")
+    expect(page.locator("article#demo")).to_be_visible()
+    expect(nav.get_by_role("link", name="Projects", exact=True)).to_have_attribute("aria-current", "page")
+    expect(nav.get_by_role("link", name="Events", exact=True)).not_to_have_attribute("aria-current", "page")
+    expect(page.get_by_role("heading", level=1)).to_have_text("Projects")
+    expect(page.locator('section[data-part="events"]')).to_have_count(0)
+    assert page.evaluate(focused) == ["h1", "Projects"], page.evaluate(focused)
+    assert page.evaluate("window.__marker") == "same document", "moving to Projects reloaded the page"
+
+    nav.get_by_role("link", name="Events", exact=True).click()
+    page.wait_for_url(url + "/events")
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(1)
+    expect(page.get_by_role("heading", level=1)).to_have_text("Events")
+    assert page.locator("article#demo").count() == 0
+    assert page.evaluate("window.__marker") == "same document", "moving to Events reloaded the page"
+
+    page.go_back()
+    page.wait_for_url(url + "/projects")
+    expect(page.locator("article#demo")).to_be_visible()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Projects")
+    page.go_forward()
+    page.wait_for_url(url + "/events")
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(1)
+    assert page.evaluate("window.__marker") == "same document", "Back or Forward reloaded the page"
+
+    # A card's own links move the page too: its Events link filters the Events page to the Project.
+    page.go_back()
+    page.wait_for_url(url + "/projects")
+    page.locator("article#demo p.links").get_by_role("link", name="Events", exact=True).click()
+    page.wait_for_url(re.compile(r"/events\?.*project=demo"))
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(1)
+    assert page.evaluate("window.__marker") == "same document", "a card's link reloaded the page"
+
+
+def test_a_pause_written_to_a_project_shows_on_the_open_projects_page_without_a_reload(harness):
+    root = harness.state_root("projects-pause")
+    root.write_status(size=1, projects=[{"name": "demo"}, {"name": "another-project"}])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/projects")
+    card = page.locator("article#demo")
+    expect(card).to_be_visible()
+    assert "Paused" not in card.inner_text(), card.inner_text()
+    other = page.locator("article#another-project")
+    other_element = other.element_handle()
+    page.evaluate("window.__marker = 'same document'")
+
+    ends = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    root.write_status(
+        size=1, projects=[{"name": "demo", "pause": {"ends": ends}}, {"name": "another-project"}]
+    )
+
+    # The page asks once a second, so the pause shows within about two.
+    expect(card.locator("ul.facts li", has_text="Paused until")).to_have_count(1, timeout=2_500)
+    expect(card.locator("h2 [data-tone]")).to_have_text("Paused")
+    assert "Paused" not in other.inner_text(), other.inner_text()
+    assert other_element.evaluate("(e) => e.isConnected"), "the other Project's card was replaced"
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+
+    root.write_status(size=1, projects=[{"name": "demo"}, {"name": "another-project"}])
+    expect(card.locator("ul.facts li", has_text="Paused until")).to_have_count(0, timeout=2_500)
+
+
+def test_the_projects_page_has_one_top_level_heading_and_named_sections_at_320_pixels(harness):
+    root = harness.state_root("projects-outline")
+    root.write_status(size=1, projects=[{"name": "demo"}, {"name": "another-project"}])
+    url = harness.serve(root)
+    page = harness.page(width=320)
+    refused = watch_for_refusals(page)
+    page.goto(url + "/projects")
+    expect(page.locator("article.project")).to_have_count(2)
+
+    snapshot = page.locator("body").aria_snapshot()
+    lines = [line.strip() for line in snapshot.splitlines()]
+    top_level = [line for line in lines if re.search(r"\bheading\b.*\[level=1\]", line)]
+    assert len(top_level) == 1 and '"Projects"' in top_level[0], f"{top_level}\n{snapshot}"
+    for landmark in ('region "Pool"', 'region "Projects"', "banner", "main", 'link "Projects"'):
+        assert any(line.startswith(f"- {landmark}") for line in lines), f"no {landmark}\n{snapshot}"
+    for name in ("demo", "another-project"):
+        assert any(re.match(rf'- heading "{name}\b.*\[level=2\]', line) for line in lines), \
+            f"no card heading for {name}\n{snapshot}"
+
+    expect(page.get_by_role("heading", level=1)).to_have_count(1)
+    expect(page.get_by_role("region", name="Pool", exact=True)).to_be_visible()
+    expect(page.get_by_role("region", name="Projects", exact=True)).to_be_visible()
+    width = page.evaluate("document.documentElement.scrollWidth")
+    assert width <= 320, f"scrolls sideways: scrollWidth {width} > innerWidth 320"
+    assert not refused, refused
+
+
+def test_a_settings_blocks_copy_button_puts_its_snippet_on_the_clipboard_and_says_so_for_a_moment(harness):
+    root = harness.state_root("projects-copy")
+    root.write_status(size=3, projects=[{"name": "demo", "enabled": True, "cap": 2}])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=url)
+    page.goto(url + "/projects")
+    block = page.locator("article#demo .settings")
+    expect(block).to_have_count(1)
+    copy = block.get_by_role("button", name="Copy", exact=True)
+    snippet = block.locator("pre").inner_text()
+    assert "enabled = true;" in snippet, snippet
+    expect(page.locator('section[aria-label="Pool"]').get_by_role("button", name="Copy")).to_have_count(1)
+
+    copy.click()
+    expect(block.get_by_role("button", name="Copied", exact=True)).to_have_count(1)
+    assert page.evaluate("navigator.clipboard.readText()") == snippet
+    # A refresh in the meantime does not take the word back early.
+    page.wait_for_timeout(1_100)
+    expect(block.get_by_role("button", name="Copied", exact=True)).to_have_count(1)
+    expect(block.get_by_role("button", name="Copy", exact=True)).to_have_count(1, timeout=1_500)
+
+    page.locator('section[aria-label="Pool"]').get_by_role("button", name="Copy").click()
+    assert page.evaluate("navigator.clipboard.readText()") == "pool.size = 3;"
 
 
 def box_built(root, id, at, project="demo"):
@@ -1336,7 +1466,7 @@ def test_the_events_page_is_used_by_keyboard_alone_and_focus_carries_on_from_its
     assert page.evaluate("window.__marker") == "same document", "the page reloaded"
 
 
-def test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_other_pages_load_whole(harness):
+def test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_the_ledger_loads_whole(harness):
     root = harness.state_root("events-left-to-the-browser")
     box_built(root, "box-1", "2026-01-02T10:00:00Z")
     url = harness.serve(root)
@@ -1357,9 +1487,9 @@ def test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and
         assert page.url == url + "/events", (click, page.url)
         assert page.evaluate("window.__marker") == "same document", (click, "the page reloaded")
 
-    # The other pages are not the app's to move to yet: the link loads them whole.
-    page.get_by_role("link", name="Projects", exact=True).click()
-    page.wait_for_url(url + "/projects")
+    # The Ledger is not the app's to move to yet: the link loads it whole.
+    page.locator("header nav").get_by_role("link", name="Katabatic", exact=True).click()
+    page.wait_for_url(url + "/")
     assert page.evaluate("window.__marker") is None, "the page was not loaded again"
 
 
@@ -4094,6 +4224,10 @@ TESTS = [
     test_every_header_control_is_reachable_at_320_pixels,
     test_the_events_page_draws_the_feed_in_the_browsers_time_zone,
     test_the_events_page_has_one_top_level_heading_and_named_sections_at_320_pixels,
+    test_moving_between_events_and_projects_is_in_place_and_back_and_forward_follow,
+    test_a_pause_written_to_a_project_shows_on_the_open_projects_page_without_a_reload,
+    test_the_projects_page_has_one_top_level_heading_and_named_sections_at_320_pixels,
+    test_a_settings_blocks_copy_button_puts_its_snippet_on_the_clipboard_and_says_so_for_a_moment,
     test_a_remembered_look_and_theme_are_on_the_root_element_at_the_first_frame,
     test_with_nothing_remembered_the_configured_look_applies_and_a_remembered_ledger_beats_it,
     test_a_look_in_the_link_applies_to_that_visit_and_leaves_the_remembered_one,
@@ -4122,7 +4256,7 @@ TESTS = [
     test_a_progress_bar_shows_only_once_an_events_page_has_been_waited_for_past_300_ms,
     test_the_progress_bar_animates_only_where_motion_is_not_reduced,
     test_the_events_page_is_used_by_keyboard_alone_and_focus_carries_on_from_its_heading,
-    test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_other_pages_load_whole,
+    test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_the_ledger_loads_whole,
     test_an_address_the_dashboard_has_no_page_for_says_so_in_the_app_and_asks_for_no_events,
     test_the_look_links_on_an_address_with_no_page_stay_on_this_host,
     test_a_hidden_events_page_makes_no_requests_and_asks_at_once_when_shown,
