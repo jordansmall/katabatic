@@ -32,6 +32,8 @@
           ./nix/configuration/looks.json
           # The wording test reads it with `include_str!`.
           ./tests/fixtures/durations.json
+          # The app's decoder tests read the golden fixtures the API's Rust tests write.
+          ./tests/fixtures/dashboard-api
         ];
       };
 
