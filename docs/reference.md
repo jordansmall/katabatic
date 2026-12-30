@@ -3920,8 +3920,9 @@ instance to read what happened after a crash.
   five as JSON under `/api/v0`, the app's private API, which
   `/api/v0/openapi.json` describes and which also serves, to `GET`, the Live
   view, the Events list, the Projects facts (`/api/v0/projects`: what a
-  Project's card shows beyond the Live view) and one Child's facts
-  (`/api/v0/children/<id>`, below). Any other method, and any other `POST` with actions off, is answered `405`
+  Project's card shows beyond the Live view), one Child's facts
+  (`/api/v0/children/<id>`, below) and History (`/api/v0/history`, below).
+  Any other method, and any other `POST` with actions off, is answered `405`
   with `Allow: GET, HEAD`; `404` is for a path that is not below (the `404`
   page is described under `/events`). It is a plain HTTP server on the
   standard library, one thread per connection and at most 32 at once; a
@@ -3935,8 +3936,15 @@ instance to read what happened after a crash.
   `Cache-Control: public, max-age=31536000, immutable`.
 - A link that leaves the Dashboard (an event's pull request, a History row's
   `PR` and a GitHub issue) opens in a new tab and is announced to a screen
-  reader as opening one; every link within the Dashboard opens in place.
-- `/` is the Ledger. Its header says how long ago the status file was
+  reader as opening one; every link within the Dashboard opens in place. The
+  app builds a link to a pull request, a CI run or an issue only for a
+  Project whose Tracker is GitHub.
+- `/` is the Ledger. With actions off it is the app's page, like `/events`:
+  drawn from Panels registered by name, from the Live view and History
+  (`GET /api/v0/history`, below), served inside the page so the first view
+  arrives filled in; with actions on it is the server's Ledger, which has the
+  abort the app's does not yet. What follows describes both, and says where
+  the app's differs. Its header says how long ago the status file was
   written (`just now` for a time in the future). It opens with a headline,
   `<busy> of <pool size> slots in use.` or `All <pool size> slots are free.`,
   with zero to twelve written as words and larger numbers as digits, and
@@ -3968,7 +3976,7 @@ instance to read what happened after a crash.
   A Project whose name is plain is a link to its card, `/projects#<name>`,
   keeping `look`, `theme`, `tz` and `live`; a name that is not plain is not
   linked.
-  The query parameter
+  On the server's Ledger the query parameter
   `open=<id>`, with `<id>` the Child's identity (the Child page's key, compared
   as received), opens that Child in place, in its Running card or, once
   finished, in its History row: one tab for its Child log,
@@ -4012,7 +4020,10 @@ instance to read what happened after a crash.
   links to `open`; the open History row's link and the open Running card's run
   line go to `/` without `open` and `tab` (other parameters kept), so
   activating either again closes it. The open Running card's logs also carry
-  a `Close` link to the same place.
+  a `Close` link to the same place. The app's Ledger reads neither `open` nor
+  `tab`: a busy Slot's card, a Running card's run line and a History row link
+  to the Child's page, `/child/<id>`, where the logs are, and nothing opens in
+  place.
   Below that, Last 24 hours, worked out from `children_v1` and `events_v1`,
   shows 48 half-hour bars: the 47 most recent whole
   UTC half hours and the current one, measured over the time so far. Each
@@ -4053,7 +4064,8 @@ instance to read what happened after a crash.
   from at most the last 4 KiB of the file and escaped; a Child with no Child
   log yet, or one that cannot be read or is blank, has none, and the peek is
   left out while the card is open, its tabs and selected log showing below its
-  line. The issue is a link to `https://github.com/<scope>/issues/<number>`
+  line. The app's Ledger has no open card, and takes the peek from the Live
+  view, which carries it for each running Child. The issue is a link to `https://github.com/<scope>/issues/<number>`
   when its Project's `tracker.name` in the status file is `github`, the
   `tracker.scope` is a plain `owner/repo` and the issue is only digits; on any
   other Tracker, or when the status file names none, it stays a plain
@@ -4106,8 +4118,9 @@ instance to read what happened after a crash.
   link that keeps the page's other query parameters. The default look's entry
   links without `look`; every other entry carries its own `look` value, the
   Ledger's too when it is not the default. The switch's links keep `look`.
-  On the Events page (`/events`), the Projects page (`/projects`) and a Child's
-  page (`/child/<id>`) the Look and theme are the reader's own,
+  On the Events page (`/events`), the Projects page (`/projects`), a Child's
+  page (`/child/<id>`) and, with actions off, the Ledger (`/`) the Look and
+  theme are the reader's own,
   kept in the browser's local storage rather than the query: choosing a Look
   in the menu or pressing the switch applies at once, without a page load,
   and the browser remembers it, so a new tab opens in it. A script loaded
@@ -4117,25 +4130,26 @@ instance to read what happened after a crash.
   the system. `look=` in a link applies for that visit only and leaves the
   remembered choice alone; choosing from the menu during such a visit makes
   the choice the reader's own and drops `look` from the address. Those
-  pages do not read `theme` from the query. Their nav link to the Ledger
-  carries the Look and theme in force as `look` and `theme`, since the Ledger
-  still reads them from the query; their links to `/events` and `/projects`
-  carry neither.
+  pages do not read `theme` from the query. With actions on, their nav link
+  to the Ledger carries the Look and theme in force as `look` and `theme`,
+  since the server's Ledger still reads them from the query; with actions off
+  it carries neither, as their links to `/events` and `/projects` do not.
   Every page carries this header and reads `live` as the Ledger does; every
-  page but `/events`, `/projects` and a Child's reads `look`, `theme` and `tz`
-  that way too, and those three show times in the browser's own time zone. The `404` page, the app's own like `/events`, takes the Look
+  page but `/events`, `/projects`, a Child's and, with actions off, `/` reads
+  `look`, `theme` and `tz` that way too, and those show times in the browser's
+  own time zone. The `404` page, the app's own like `/events`, takes the Look
   and theme from the reader the same way. `/projects`, `/events`, a Child's
-  page and the `404` and `405` pages show the nav, the status file's age
+  page, the app's Ledger and the `404` and `405` pages show the nav, the status file's age
   (when it can be shown), the Look menu and the switch or fixed pill, and the
   Look menu and switch link back to the page they are on, with its query; on
-  `/events`, `/projects`, a Child's page and the `404` page the Look menu's
-  links drop `theme` and the switch's link is `#`.
+  `/events`, `/projects`, a Child's page, the app's Ledger and the `404` page
+  the Look menu's links drop `theme` and the switch's link is `#`.
   The header wraps onto more lines when
   it does not fit, and below 40rem the Look menu opens from the header's left
   edge and spans the header's width, so every control stays reachable. The
   nav's links keep only `look`, `theme`, `tz` and `live` (on `/events`,
-  `/projects` and a Child's page, only `live`, and the link to the Ledger also
-  the Look and theme in force), never another page's
+  `/projects`, a Child's page and the app's Ledger, only `live`, and the link
+  to the server's Ledger also the Look and theme in force), never another page's
   parameters such as `project`, `failed`, `open` or `tab`, and the link to the
   current page has `aria-current="page"`. The header also holds a live updates
   control, after the theme control: a `Pause updates` link to the page it is on
@@ -4145,8 +4159,8 @@ instance to read what happened after a crash.
   load, follows no open Child's log and does not tick times, so times stay as
   the server rendered them (UTC without `tz`) until a link is followed; a
   followed link still loads or swaps, and resuming that way restarts refresh,
-  log following and ticking without a reload. Every clock time on the Ledger is
-  UTC, and
+  log following and ticking without a reload. Every clock time on the server's
+  Ledger is UTC, and
   every page's header says `Times are in UTC.`, unless the query says
   `tz=<minutes east of UTC>`: whole minutes, `-?digits`, from -720 to 840
   (UTC-12 to UTC+14). With it History's day headings and its end and start
@@ -4337,7 +4351,15 @@ instance to read what happened after a crash.
   the result: `Loaded N older Children.` (`Loaded 1 older Child.` for one,
   followed by `No older Child.` when that was the last) or `No older Child.`.
   Once History shows the depth cap the link is an ordinary page load and the
-  scroll load stops. `/projects`, whether actions are on or off, is the app's page, like
+  scroll load stops.
+  The app's Ledger draws the same parts (headline, Slots, Projects line, Last
+  24 hours, Running and History) from Panels registered by name, with no
+  abort. It asks for the Live view about once a second while the tab is
+  visible, and for History, with the `ETag` it holds, only when Live's
+  `versions.history` moves or its query changes. History's filters and
+  `Older` move the page in place (below), and each shows a new page rather
+  than adding rows to the one on show. Times are in the browser's own time
+  zone. `/projects`, whether actions are on or off, is the app's page, like
   `/events`: drawn from Panels registered by name, from the
   Live view and the Projects facts, both served inside the page so the first
   view arrives filled in. It asks for the Live view about once a second while
@@ -4450,13 +4472,16 @@ instance to read what happened after a crash.
   without the script; a filter link drops `before`, so it starts from the
   newest row. When nothing matches, the page says `No events match.` with a link
   that clears the filters, keeping `look`, `theme`, `tz` and `live`.
-- Within the pages it draws, `/events`, `/projects` and a Child's, the app
+- Within the pages it draws, `/events`, `/projects`, a Child's and, with actions
+  off, `/`, the app
   moves between its own addresses without a page load. A plain click on a
   filter link, the `Older` and `Newest` links, the link that clears the
-  filters, the nav's link to `/events` or `/projects`, a Child's link in the
-  Events feed, or a tab link or the link between the readable and as written
+  filters, the nav's link to `/events`, `/projects` or, with actions off, `/`, a
+  Child's link in the Events feed, on a Running card or Slot card or in a
+  History row, or a tab link or the link between the readable and as written
   views on a Child's page, from any of them,
-  asks for that address's list (a Child's facts, for a Child's page) while the page on show stays drawn, then shows the new page
+  asks for that address's list (a Child's facts, for a Child's page; History,
+  for the Ledger) while the page on show stays drawn, then shows the new page
   whole and adds its address to the browser's history. A click with a modifier
   key, a middle click, a link that opens elsewhere or downloads, a link with a
   fragment, and a link to any page the app does not draw are left to the
@@ -4465,7 +4490,9 @@ instance to read what happened after a crash.
   the pointer rests on a link for about 80 ms, when a link takes focus and
   when it is pressed. Up to 16 pages are kept, the least recently used going
   first, each with the version of the list it was read at; a kept page is
-  shown only while that version is still the current one. A Child's page is
+  shown only while that version is still the current one (History's, for the
+  Ledger). With actions on, a link to `/` from another page loads today's
+  Ledger whole. A Child's page is
   kept by its path alone, at the version of the events it was read at, so
   one kept page serves every tab and view of that Child. Back and Forward
   show a kept page at once when it is still current, and otherwise keep the
@@ -4555,6 +4582,15 @@ instance to read what happened after a crash.
   Events inputs, the status file and each of the Child's logs, and answers
   `If-None-Match` with `304`. An id that names no started Child is `404` with
   `{"error":"not-found"}`; with the Events database unreadable it is `503`.
+- `/api/v0/history` answers History as JSON (the `History` schema of
+  `/api/v0/openapi.json`), a page of the Children that have finished and, with
+  `project` and not `failed`, that Project's Requests and pauses, as the
+  Ledger's History lists them. It takes `project`, `failed`, `before`,
+  `through` and `size` as the Ledger does, with the same rules. It gives an
+  `ETag` and answers `If-None-Match` with `304`; with the Events database
+  unreadable it is `503`. The Live view names the current `ETag` as
+  `versions.history`, whatever the query, and carries for each running Child a
+  `peek`, the last three lines of its Child log, or `null`.
 - `/log<path>` serves a log file only when the Events database names it,
   read through the read model: a `children_v1` row's Child log or Pass logs,
   or an `events_v1` event's `childLog`, `passLog`, `passLogs` or `output`
