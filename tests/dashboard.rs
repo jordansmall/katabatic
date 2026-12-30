@@ -1962,6 +1962,7 @@ fn the_fact_scan_finds_a_url_markup_and_a_time_but_not_a_quoted_line() {
 const API_RESOURCES: &[(&str, &str)] = &[
     ("events.json", "/api/v0/events?routine=1"),
     ("live.json", "/api/v0/live"),
+    ("projects.json", "/api/v0/projects"),
 ];
 
 /// What the Dashboard answers for each resource of the private API, one file per resource, as
@@ -1971,12 +1972,14 @@ fn produce_api(root: &PathBuf) -> PathBuf {
     let produced = scratch("api-produced");
     for (file, path) in API_RESOURCES {
         let mut answer = api_json(&dashboard, path);
-        // The version rests on the build, the files' inodes and times: it is the events list's
-        // own `ETag`, and only that is given.
-        if let Some(version) = answer.pointer_mut("/versions/events") {
-            let tag = etag_of(&dashboard.get("/api/v0/events")).to_string();
-            assert_eq!(*version, tag);
-            *version = "\"0000000000000000\"".into();
+        // Each version rests on the build, the files' inodes and times: it is its list's own
+        // `ETag`, and only that is given.
+        for list in ["events", "projects"] {
+            if let Some(version) = answer.pointer_mut(&format!("/versions/{list}")) {
+                let tag = etag_of(&dashboard.get(&format!("/api/v0/{list}"))).to_string();
+                assert_eq!(*version, tag);
+                *version = "\"0000000000000000\"".into();
+            }
         }
         // The age is the one fact that depends on the clock the Dashboard reads.
         if let Some(age) = answer.pointer_mut("/status/age") {
@@ -2212,7 +2215,11 @@ fn the_private_api_serves_its_own_openapi_document() {
         assert!(paths.contains_key(path), "{path} is not in the document");
     }
     assert!(paths.contains_key("/api/v0/openapi.json"), "{paths:?}");
-    for (path, schema) in [("/api/v0/live", "Live"), ("/api/v0/events", "Events")] {
+    for (path, schema) in [
+        ("/api/v0/live", "Live"),
+        ("/api/v0/events", "Events"),
+        ("/api/v0/projects", "Projects"),
+    ] {
         assert_eq!(
             paths[path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
             format!("#/components/schemas/{schema}")
@@ -2229,7 +2236,7 @@ fn the_openapi_document_describes_the_etag_the_build_header_and_the_versions() {
     let _ = fs::remove_dir_all(&root);
 
     let build = "#/components/headers/XKatabaticBuild";
-    for path in ["/api/v0/live", "/api/v0/events"] {
+    for path in ["/api/v0/live", "/api/v0/events", "/api/v0/projects"] {
         let get = &document["paths"][path]["get"];
         let conditional: Vec<_> = get["parameters"]
             .as_array()
@@ -2271,8 +2278,12 @@ fn the_openapi_document_describes_the_etag_the_build_header_and_the_versions() {
     );
     let versions = &document["components"]["schemas"]["Live"]["properties"]["versions"];
     assert_eq!(versions["additionalProperties"], false, "{versions}");
-    assert_eq!(versions["required"], serde_json::json!(["events"]));
+    assert_eq!(
+        versions["required"],
+        serde_json::json!(["events", "projects"])
+    );
     assert_eq!(versions["properties"]["events"]["type"], "string");
+    assert_eq!(versions["properties"]["projects"]["type"], "string");
     assert!(
         document["components"]["schemas"]["Live"]["required"]
             .as_array()
@@ -15939,6 +15950,228 @@ fn the_live_resource_gives_a_hold_cause_or_pause_origin_it_has_no_case_for_as_un
     );
 }
 
+#[test]
+fn the_projects_resource_gives_what_the_card_shows_and_live_does_not() {
+    let mut projects = api_live_projects();
+    projects.push(api_full_project());
+    let full = projects.last().unwrap().name.clone();
+    let dashboard = dashboard_with_projects("api-projects-facts", projects, false);
+    let answer = api_json(&dashboard, "/api/v0/projects");
+
+    let nothing = serde_json::json!({ "reason": null, "written": null, "stampedAt": null });
+    assert_eq!(
+        answer,
+        serde_json::json!({
+            "projects": [
+                { "name": "quiet", "held": [], "blockerErrors": [], "pauseEnds": null, "nextTrial": null, "lastSweepEnded": null, "demandAsked": {} },
+                {
+                    "name": "held",
+                    "held": [
+                        nothing,
+                        nothing,
+                        nothing,
+                        { "reason": "docker is down", "written": null, "stampedAt": null },
+                        nothing,
+                    ],
+                    "blockerErrors": [], "pauseEnds": null, "nextTrial": null, "lastSweepEnded": null, "demandAsked": {},
+                },
+                { "name": "napping", "held": [], "blockerErrors": [], "pauseEnds": null, "nextTrial": null, "lastSweepEnded": null, "demandAsked": {} },
+                { "name": "partial", "held": [], "blockerErrors": [], "pauseEnds": null, "nextTrial": null, "lastSweepEnded": null, "demandAsked": {} },
+                { "name": full, "held": [], "blockerErrors": ["launcher failed"], "pauseEnds": null, "nextTrial": null, "lastSweepEnded": null, "demandAsked": { "research": null, "work": null } },
+            ],
+            "unread": null,
+        })
+    );
+}
+
+#[test]
+fn the_projects_resource_gives_an_unknown_cause_as_written_where_live_gives_only_a_word() {
+    let root = scratch("api-projects-unknown");
+    fs::write(
+        root.join(status::FILE),
+        r#"{"schema":1,"at":"2026-01-02T03:04:05Z","projects":[{"name":"odd","enabled":true,
+            "held":[
+                {"cause":"from-the-future"},
+                {"cause":"see <b>x</b> now"},
+                {"cause":7},
+                {"no":"cause"},
+                {"cause":"runtime"}
+            ],
+            "externalBlockers":[{"issue":"1","blocker":"o#2","state":"open"}]}]}"#,
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let answer = api_json(&dashboard, "/api/v0/projects");
+
+    assert_eq!(
+        answer["projects"][0]["held"],
+        serde_json::json!([
+            { "reason": null, "written": "from-the-future", "stampedAt": null },
+            { "reason": null, "written": "see <b>x</b> now", "stampedAt": null },
+            { "reason": null, "written": null, "stampedAt": null },
+            { "reason": null, "written": null, "stampedAt": null },
+            { "reason": null, "written": null, "stampedAt": null },
+        ])
+    );
+    assert_eq!(
+        answer["projects"][0]["blockerErrors"],
+        serde_json::json!([null])
+    );
+}
+
+#[test]
+fn the_projects_resource_gives_a_card_time_as_written_only_where_live_gives_none() {
+    let root = scratch("api-projects-times");
+    fs::write(
+        root.join(status::FILE),
+        r#"{"schema":1,"at":"2026-01-02T03:04:05Z","projects":[
+            {"name":"odd","enabled":true,
+             "held":[{"cause":"foreign-claim","issues":[],"stampedAt":"yesterday <b>"},{"cause":"box"}],
+             "pause":{"ends":"when it is done"},
+             "backingOff":{"failures":1,"nextTrial":"soon"},
+             "lastSweep":{"ended":"a while ago","succeeded":true},
+             "demand":{"work":{"count":1,"asked":"later"},"recover":{"count":1,"asked":"2026-01-02T03:00:00Z"}}},
+            {"name":"fine","enabled":true,
+             "held":[{"cause":"foreign-claim","issues":[],"stampedAt":"2026-01-02T03:00:00Z"}],
+             "pause":{"ends":"2026-01-02T05:00:00Z"},
+             "backingOff":{"failures":1},
+             "lastSweep":{"ended":"2026-01-02T03:00:00Z","succeeded":true}}
+        ]}"#,
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let answer = api_json(&dashboard, "/api/v0/projects");
+    let live = api_json(&dashboard, "/api/v0/live");
+
+    let (odd, fine) = (&answer["projects"][0], &answer["projects"][1]);
+    assert_eq!(odd["pauseEnds"], "when it is done");
+    assert_eq!(odd["nextTrial"], "soon");
+    assert_eq!(odd["lastSweepEnded"], "a while ago");
+    assert_eq!(
+        odd["demandAsked"],
+        serde_json::json!({ "work": "later", "recover": null })
+    );
+    assert_eq!(odd["held"][0]["stampedAt"], "yesterday <b>");
+    assert_eq!(odd["held"][1]["stampedAt"], serde_json::Value::Null);
+    assert_eq!(fine["pauseEnds"], serde_json::Value::Null);
+    assert_eq!(fine["nextTrial"], serde_json::Value::Null);
+    assert_eq!(fine["lastSweepEnded"], serde_json::Value::Null);
+    assert_eq!(fine["demandAsked"], serde_json::json!({}));
+    assert_eq!(fine["held"][0]["stampedAt"], serde_json::Value::Null);
+    // Each is given exactly where the Live view has none.
+    let live_odd = &live["projects"][0];
+    assert_eq!(live_odd["pause"]["ends"], serde_json::Value::Null);
+    assert_eq!(live_odd["backingOff"]["nextTrial"], serde_json::Value::Null);
+    assert_eq!(live_odd["lastSweep"]["ended"], serde_json::Value::Null);
+    assert_eq!(live_odd["demand"]["work"]["asked"], serde_json::Value::Null);
+    assert_eq!(live_odd["held"][0]["stampedAt"], serde_json::Value::Null);
+    assert!(live["projects"][1]["pause"]["ends"].is_i64());
+}
+
+#[test]
+fn the_projects_resource_gives_why_a_status_file_cannot_be_read_and_its_text_when_it_is_not_json() {
+    let root = scratch("api-projects-unread");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let unread = |dashboard: &Dashboard| api_json(dashboard, "/api/v0/projects")["unread"].clone();
+
+    assert_eq!(unread(&dashboard), serde_json::Value::Null);
+
+    fs::write(root.join(status::FILE), r#"{"at":"#).unwrap();
+    let raw = unread(&dashboard);
+    assert!(
+        raw["why"]
+            .as_str()
+            .unwrap()
+            .starts_with("It is not valid JSON ("),
+        "{raw}"
+    );
+    assert_eq!(raw["text"], r#"{"at":"#);
+
+    fs::remove_file(root.join(status::FILE)).unwrap();
+    fs::create_dir(root.join(status::FILE)).unwrap();
+    let unreadable = unread(&dashboard);
+    assert!(
+        !unreadable["why"].as_str().unwrap().is_empty(),
+        "{unreadable}"
+    );
+    assert_eq!(unreadable["text"], serde_json::Value::Null);
+
+    fs::remove_dir(root.join(status::FILE)).unwrap();
+    fs::write(root.join(status::FILE), r#"{"projects":[]}"#).unwrap();
+    assert_eq!(unread(&dashboard), serde_json::Value::Null);
+}
+
+#[test]
+fn the_projects_resource_with_no_status_file_gives_no_projects() {
+    let root = scratch("api-projects-missing");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    assert_eq!(
+        api_json(&dashboard, "/api/v0/projects"),
+        serde_json::json!({ "projects": [], "unread": null })
+    );
+}
+
+#[test]
+fn the_projects_resource_answers_a_strong_etag_and_not_modified_to_a_holder_of_it() {
+    let root = scratch("api-projects-etag");
+    let mut status = status_with(1, vec![idle_slot(0)]);
+    status.projects = vec![project_status("demo")];
+    status::write(&root, fixed_status_time(), &status).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let path = "/api/v0/projects";
+    let tag = etag_of(&dashboard.get(path)).to_string();
+
+    let response = conditional_get(&dashboard, path, &tag);
+
+    assert!(
+        response.starts_with("HTTP/1.1 304 Not Modified\r\n"),
+        "{response}"
+    );
+    assert_eq!(header_of(&response, "ETag"), Some(tag.as_str()));
+    assert!(header_of(&response, "X-Katabatic-Build").is_some());
+    assert!(header_of(&response, "Content-Length").is_none());
+    assert_eq!(body_of(&response), "");
+    let other = conditional_get(&dashboard, path, "\"0000000000000000\"");
+    assert!(other.starts_with("HTTP/1.1 200"), "{other}");
+}
+
+#[test]
+fn the_projects_etag_moves_with_the_status_file_and_not_with_a_pause_file_or_an_event() {
+    let root = scratch("api-projects-etag-moves");
+    let resumed = |project: &str| Event::Resumed {
+        project: project.into(),
+    };
+    seed_events(&root, &[("2026-01-02T05:00:00Z", resumed("a"))]);
+    let mut status = status_with(1, vec![idle_slot(0)]);
+    status.projects = vec![project_status("demo")];
+    status::write(&root, fixed_status_time(), &status).unwrap();
+    set_status_mtime(&root, UNIX_EPOCH + Duration::from_secs(1_767_323_045));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let tag = |dashboard: &Dashboard| etag_of(&dashboard.get("/api/v0/projects")).to_string();
+    let first = tag(&dashboard);
+    assert_eq!(first, tag(&dashboard), "nothing changed");
+
+    set_status_mtime(&root, UNIX_EPOCH + Duration::from_secs(1_767_323_100));
+    let touched = tag(&dashboard);
+    assert_ne!(first, touched, "the status file touched");
+
+    // The body reads the status file alone, so what only the Live view rests on moves nothing.
+    let at = UNIX_EPOCH + Duration::from_secs(1_767_400_000);
+    let pause = katabatic::pauses::Pause {
+        made: at,
+        origin: katabatic::requests::Origin::Dashboard,
+        ends: at + Duration::from_secs(3600),
+    };
+    katabatic::pauses::write(&root, "demo", &pause).unwrap();
+    assert_eq!(touched, tag(&dashboard), "a pause file written");
+    katabatic::pauses::remove(&root, "demo").unwrap();
+    assert_eq!(touched, tag(&dashboard), "a pause file removed");
+
+    seed_events(&root, &[("2026-01-02T05:00:01Z", resumed("b"))]);
+    assert_eq!(touched, tag(&dashboard), "an event recorded");
+}
+
 /// The Live resource over `status` as the writer wrote it, beside `events`.
 fn api_live_of(status: &Status, events: &[(&str, Event)]) -> serde_json::Value {
     let root = scratch("api-live-of");
@@ -16627,7 +16860,10 @@ fn the_live_view_carries_the_events_lists_version_as_its_etag_and_it_moves_with_
         let events = etag_of(&dashboard.get("/api/v0/events")).to_string();
         let held = live["versions"]["events"].as_str().unwrap().to_string();
         assert_eq!(held, events, "{live}");
-        assert_eq!(live["versions"].as_object().unwrap().len(), 1, "{live}");
+        // Each list's own version, as that list's resource gives it.
+        let projects = etag_of(&dashboard.get("/api/v0/projects")).to_string();
+        assert_eq!(live["versions"]["projects"], projects, "{live}");
+        assert_eq!(live["versions"].as_object().unwrap().len(), 2, "{live}");
         held
     };
     let first = listed(&dashboard);

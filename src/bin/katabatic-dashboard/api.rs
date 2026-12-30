@@ -50,6 +50,7 @@ pub fn route(
     let version = match path {
         "/api/v0/events" => Some(version::events(state_root)),
         "/api/v0/live" => Some(version::live(state_root, now, actions.token.is_some())),
+        "/api/v0/projects" => Some(version::projects(state_root)),
         _ if request_id(path).is_some() => Some(version::events(state_root)),
         _ => None,
     };
@@ -65,6 +66,7 @@ pub fn route(
         match path {
             "/api/v0/events" => events(state_root, query),
             "/api/v0/live" => live(state_root, actions, now),
+            "/api/v0/projects" => projects(state_root),
             // Hand-written, and served as it is: nothing is generated from it (ADR 0011, the
             // Dashboard as a single-page app over its own private API).
             "/api/v0/openapi.json" => Response::json_text(200, include_str!("openapi.json")),
@@ -112,6 +114,8 @@ struct Live {
 struct LiveVersions {
     /// The Events page's list, which is the same whatever its query.
     events: String,
+    /// The Projects resource, which the Projects page reads.
+    projects: String,
 }
 
 /// What became of the status file.
@@ -136,6 +140,138 @@ enum Why {
     Missing,
     Unreadable,
     NotJson,
+}
+
+/// The Projects page's facts that the Live view does not carry, by Project in the status's order.
+/// Each Project's lists run in step with the same Project's in the Live view, entry for entry.
+#[derive(Serialize)]
+struct Projects {
+    /// Empty when there is no status to read it from, as the Live view's `projects` is.
+    projects: Vec<ProjectMore>,
+    /// Why a status file that is there could not be read, as the server-rendered page says it; `null`
+    /// when it was read, and when there is no file.
+    unread: Option<NotRead>,
+}
+
+#[derive(Serialize)]
+struct NotRead {
+    /// What the page gives after "The status file cannot be read:" or "is shown raw, not interpreted.".
+    why: String,
+    /// The file's text when it was read but is not JSON; `null` when it could not be read at all.
+    text: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectMore {
+    name: String,
+    /// One for each of the Project's Live `held`.
+    held: Vec<HoldMore>,
+    /// One for each of the Project's Live `externalBlockers`: what the launcher said when it
+    /// could not read the blocker, as text for the person to read and not as a fact.
+    blocker_errors: Vec<Option<String>>,
+    /// Each card time below is the status file's own text where the Live view's time is `null`
+    /// because it does not read as one, and `null` otherwise, so the page can show it as written.
+    pause_ends: Option<String>,
+    next_trial: Option<String>,
+    last_sweep_ended: Option<String>,
+    /// One for each kind of the Project's Live `demand`.
+    demand_asked: BTreeMap<String, Option<String>>,
+}
+
+/// `at` as written, when `unix_seconds` (the Live view's reading of a time) finds no time in it.
+fn unread_time(at: &str) -> Option<String> {
+    unix_seconds(at).is_none().then(|| at.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HoldMore {
+    /// What a Runtime hold gives as its reason; `null` for any other cause, or none given.
+    reason: Option<String>,
+    /// The `cause` an Unknown hold was written with, as it was written, which the Live view
+    /// gives only when it is one bare word; `null` for any other cause, or one written with none.
+    written: Option<String>,
+    /// A Foreign claim's stamp, as written when the Live view's `stampedAt` is `null` for it.
+    stamped_at: Option<String>,
+}
+
+pub(crate) fn projects(state_root: &Path) -> Response {
+    let read = status_reader::read_tolerant_or_why(state_root);
+    let projects = read
+        .as_ref()
+        .map(|status| {
+            status
+                .projects
+                .iter()
+                .map(|project| ProjectMore {
+                    name: project.name.clone(),
+                    held: project
+                        .held
+                        .iter()
+                        .map(|cause| match cause {
+                            HoldCause::Runtime { reason } => HoldMore {
+                                reason: reason.clone(),
+                                written: None,
+                                stamped_at: None,
+                            },
+                            HoldCause::Unknown { name, .. } => HoldMore {
+                                reason: None,
+                                written: name.clone(),
+                                stamped_at: None,
+                            },
+                            HoldCause::ForeignClaim { stamped_at, .. } => HoldMore {
+                                reason: None,
+                                written: None,
+                                stamped_at: stamped_at.as_deref().and_then(unread_time),
+                            },
+                            _ => HoldMore {
+                                reason: None,
+                                written: None,
+                                stamped_at: None,
+                            },
+                        })
+                        .collect(),
+                    blocker_errors: project
+                        .external_blockers
+                        .iter()
+                        .map(|blocker| blocker.error.clone())
+                        .collect(),
+                    pause_ends: project
+                        .pause
+                        .as_ref()
+                        .and_then(|pause| unread_time(&pause.ends)),
+                    next_trial: project
+                        .backing_off
+                        .as_ref()
+                        .and_then(|backing| backing.next_trial.as_deref())
+                        .and_then(unread_time),
+                    last_sweep_ended: project
+                        .last_sweep
+                        .as_ref()
+                        .and_then(|sweep| unread_time(&sweep.ended)),
+                    demand_asked: project
+                        .demand
+                        .iter()
+                        .map(|(kind, demand)| (kind.clone(), unread_time(&demand.asked)))
+                        .collect(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // The tolerant read has no wording, so the page's own reading is asked only when it failed.
+    let unread = match read {
+        Err(Unread::Unreadable | Unread::NotJson) => match status_reader::read(state_root) {
+            status_reader::Reading::Unreadable(why) => Some(NotRead { why, text: None }),
+            status_reader::Reading::Raw { text, why } => Some(NotRead {
+                why,
+                text: Some(text),
+            }),
+            _ => None,
+        },
+        _ => None,
+    };
+    Response::json(200, &Projects { projects, unread })
 }
 
 pub(crate) fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Response {
@@ -193,6 +329,7 @@ pub(crate) fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Res
             projects,
             versions: LiveVersions {
                 events: version::events(state_root).tag(),
+                projects: version::projects(state_root).tag(),
             },
         },
     )
@@ -364,7 +501,8 @@ struct LiveBlocker {
     blocker: String,
     /// The configured Project that owns the blocker, when one does.
     project: Option<String>,
-    /// `open` or `unreadable`; what the launcher said of an unreadable one is not given.
+    /// `open` or `unreadable`; what the launcher said of an unreadable one is in the Projects
+    /// resource.
     state: String,
 }
 
@@ -458,8 +596,8 @@ impl From<&status_reader::Project> for LiveProject {
     }
 }
 
-/// Why a Project is Held, by `cause`. What a failed Runtime check or an unreadable blocker's
-/// launcher said is left out: an external tool's own text is not a fact.
+/// Why a Project is Held, by `cause`. What a failed Runtime check said is left out, as an
+/// external tool's own text is not a fact: the Projects resource gives it, as text.
 #[derive(Serialize)]
 #[serde(
     tag = "cause",

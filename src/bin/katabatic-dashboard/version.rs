@@ -94,6 +94,17 @@ fn pause_files(state_root: &Path, hasher: &mut DefaultHasher) {
     }
 }
 
+/// The version of the Projects resource: the build and the status file, which is all its body
+/// reads. An event or a pause file moves the Live view's version but not this one. The clock plays
+/// no part: the body holds no time.
+pub fn projects(state_root: &Path) -> Version {
+    let mut hasher = of_build();
+    // Told apart from the other versions, which hash some of the same inputs.
+    "projects".hash(&mut hasher);
+    stat_of(&state_root.join(status::FILE), &mut hasher);
+    Version(hasher.finish())
+}
+
 /// The version of the Live view: the events list's inputs, whether actions are on (the body says
 /// so, and a restart can switch it on the same build), the pause file of each Project the
 /// status names, and the clock's part in the usage.

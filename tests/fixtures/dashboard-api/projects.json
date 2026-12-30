@@ -1,0 +1,101 @@
+{
+  "projects": [
+    {
+      "blockerErrors": [],
+      "demandAsked": {},
+      "held": [],
+      "lastSweepEnded": null,
+      "name": "quiet",
+      "nextTrial": null,
+      "pauseEnds": null
+    },
+    {
+      "blockerErrors": [],
+      "demandAsked": {},
+      "held": [
+        {
+          "reason": null,
+          "stampedAt": null,
+          "written": null
+        },
+        {
+          "reason": null,
+          "stampedAt": null,
+          "written": null
+        },
+        {
+          "reason": null,
+          "stampedAt": null,
+          "written": null
+        },
+        {
+          "reason": "docker is down",
+          "stampedAt": null,
+          "written": null
+        },
+        {
+          "reason": null,
+          "stampedAt": null,
+          "written": null
+        }
+      ],
+      "lastSweepEnded": null,
+      "name": "held",
+      "nextTrial": null,
+      "pauseEnds": null
+    },
+    {
+      "blockerErrors": [],
+      "demandAsked": {},
+      "held": [],
+      "lastSweepEnded": null,
+      "name": "napping",
+      "nextTrial": null,
+      "pauseEnds": null
+    },
+    {
+      "blockerErrors": [],
+      "demandAsked": {},
+      "held": [],
+      "lastSweepEnded": null,
+      "name": "partial",
+      "nextTrial": null,
+      "pauseEnds": null
+    },
+    {
+      "blockerErrors": [
+        "launcher failed"
+      ],
+      "demandAsked": {
+        "research": null,
+        "work": null
+      },
+      "held": [],
+      "lastSweepEnded": null,
+      "name": "busy",
+      "nextTrial": null,
+      "pauseEnds": null
+    },
+    {
+      "blockerErrors": [],
+      "demandAsked": {},
+      "held": [
+        {
+          "reason": null,
+          "stampedAt": null,
+          "written": "from-the-future"
+        },
+        {
+          "reason": null,
+          "stampedAt": null,
+          "written": null
+        }
+      ],
+      "lastSweepEnded": null,
+      "name": "odd",
+      "nextTrial": null,
+      "pauseEnds": null
+    }
+  ],
+  "unread": null
+}

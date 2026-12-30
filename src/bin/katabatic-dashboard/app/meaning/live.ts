@@ -147,7 +147,7 @@ const live = object({
   usage,
   projects: array(project),
   // The current ETag of each list, quotes included, to send back as If-None-Match; keyed by list.
-  versions: object({ events: string }),
+  versions: object({ events: string, projects: string }),
 });
 export type Live = Decoded<typeof live>;
 

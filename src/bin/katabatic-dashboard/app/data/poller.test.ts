@@ -30,7 +30,7 @@ function fakeServer() {
       if (server.down) throw new TypeError('Failed to fetch');
       const live = url === '/api/v0/live';
       const etag = live ? server.liveEtag() : server.listEtag();
-      const body = server.bodies[url] ?? (live ? { ...fixture('live'), versions: { events: server.listEtag() } } : fixture('events'));
+      const body = server.bodies[url] ?? (live ? { ...fixture('live'), versions: { ...fixture('live').versions, events: server.listEtag() } } : fixture('events'));
       const header = (name: string): string | null => (name.toLowerCase() === 'x-katabatic-build' ? server.build : null);
       return ifNoneMatch === etag
         ? { status: 304, headers: { get: header }, json: async () => JSON.parse('') }
