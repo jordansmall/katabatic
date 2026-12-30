@@ -886,6 +886,12 @@ unpacked Preact package. The flake's development shells and its package
 provide them; elsewhere the build fails naming the missing tool or
 `KATABATIC_PREACT`.
 
+The unpacked Preact is defined in `nix/configuration/preact.nix`, where
+upgrading is a version and a hash. The flake also offers it as its `preact`
+package, whose `version` the Preact advisories workflow reads, and
+`preact-version-is-what-builds` checks that this package is the Preact the
+build uses.
+
 Each Published surface has a directory of committed fixtures under
 `tests/fixtures/`; `tests/fixtures/events-database/` holds `events_v1.txt` and
 `children_v1.txt`, text dumps of what the Events database's `events_v1` and
@@ -5218,3 +5224,13 @@ unused, or sooner, least recently used first, if the repository nears its 10
 GB limit. A change to the Rust sources does not change the key, so the checks
 built from the crate are rebuilt on every run. A documentation-only run
 neither restores, saves nor deletes a cache.
+
+The Preact advisories workflow, `.github/workflows/preact-advisories.yml`,
+stands apart from CI. It runs daily and on demand, reads the flake's
+Preact version with `nix eval --raw .#preact.version`, and runs
+`.github/ci/preact-advisories` on it. The script asks GitHub's advisory
+database about that version and exits 1 when a published advisory covers it,
+and 3 when `gh` cannot answer, so an outage is not read as "no
+advisories". A manual run can name another version in its `version` input;
+10.26.5, covered by GHSA-36hm-qxxp-pg3m, shows the failure.
+`ci-preact-advisories` pins the script's answers.
