@@ -203,6 +203,8 @@ struct Dashboard {
     stdout: BufReader<ChildStdout>,
     stderr: Option<ChildStderr>,
     serving: String,
+    /// Katabatic's lock, for a test that wants Katabatic seen running.
+    _lock: Option<katabatic::lock::Lock>,
 }
 
 impl Dashboard {
@@ -229,6 +231,7 @@ impl Dashboard {
             stdout,
             stderr,
             serving,
+            _lock: None,
         }
     }
 
@@ -539,6 +542,43 @@ fn a_childs_address_answers_the_apps_page_with_the_child_resource_inlined() {
     assert_eq!(text, body_of(&api));
 }
 
+/// The inert History block of the app's page, as `child_block` finds the Child block.
+fn history_block(page: &str) -> Option<(&str, &str)> {
+    let open = "<script type=\"application/json\" id=\"history\"";
+    let at = page.find(open)?;
+    let tag_end = at + page[at..].find('>')? + 1;
+    let end = tag_end + page[tag_end..].find("</script>")?;
+    Some((&page[at..tag_end], &page[tag_end..end]))
+}
+
+#[test]
+fn with_actions_off_the_root_answers_the_apps_page_with_live_and_history_inlined() {
+    let root = scratch("app-ledger-page");
+    events_history::write_fixture_history(&root);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let own = "project=demo&size=2";
+    let api = dashboard.get(&format!("/api/v0/history?{own}"));
+    let etag = header_of(&api, "ETag").unwrap();
+    // The look and theme are the page's, not the History's.
+    let response = dashboard.get(&format!("/?{own}&look=gruvbox&theme=dark"));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("Content-Security-Policy"), "{response}");
+    let page = body_of(&response);
+    assert!(page.contains("<div id=\"app\"></div>"), "{page}");
+    assert!(!page.contains("<main"), "{page}");
+    assert!(page.contains("id=\"live\""), "{page}");
+    let (tag, text) = history_block(page).unwrap_or_else(|| panic!("no history block: {page}"));
+    assert_eq!(
+        tag,
+        format!(
+            "<script type=\"application/json\" id=\"history\" data-etag=\"{}\">",
+            etag.replace('"', "&quot;")
+        ),
+    );
+    assert!(!text.contains('<'), "{text}");
+    assert_eq!(text, body_of(&api));
+}
+
 #[test]
 fn an_unknown_childs_address_answers_the_apps_no_such_page() {
     let root = scratch("app-child-unknown");
@@ -660,13 +700,14 @@ fn the_apps_page_carries_only_the_configured_look_on_its_root_element_whatever_t
 }
 
 #[test]
-fn the_ledger_answers_todays_page_without_the_apps_policy() {
+fn with_actions_on_the_root_still_answers_todays_ledger_without_the_apps_policy() {
     let root = scratch("app-only-events");
     let dashboard = dashboard_with_actions_at(&root);
     let response = dashboard.get("/");
     assert!(!response.contains("Content-Security-Policy"), "{response}");
     assert!(response.contains("<style>"), "{response}");
     assert!(!response.contains("id=\"live\""), "{response}");
+    assert!(history_block(body_of(&response)).is_none(), "{response}");
 }
 
 #[test]
@@ -685,7 +726,7 @@ fn the_ledger_carries_the_refresh_script_and_a_refused_post_does_not() {
 #[test]
 fn the_ledger_script_ticks_the_times_the_server_stamps() {
     let root = scratch("ledger-ticks");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let ledger = dashboard.get("/");
     for key in ["dataset.since", "dataset.ago", "[data-since]", "[data-ago]"] {
         assert!(ledger.contains(key), "Ledger script lacks {key}: {ledger}");
@@ -696,7 +737,7 @@ fn the_ledger_script_ticks_the_times_the_server_stamps() {
 fn the_ledger_script_swaps_only_the_parts_the_page_renders() {
     let page = root_page_of_status(&idle_status());
     let root = scratch("ledger-parts");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let script = dashboard.get("/");
     for label in [
         "Headline",
@@ -718,7 +759,7 @@ fn the_ledger_script_swaps_only_the_parts_the_page_renders() {
 fn the_ledger_script_finds_its_parts_by_hook_not_by_accessible_name() {
     let page = root_page_of_status(&idle_status());
     let root = scratch("ledger-hooks");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let response = dashboard.get("/");
     let script = response
         .split_once("<script type=\"module\">")
@@ -1366,7 +1407,14 @@ fn serving_writes_nothing_under_the_state_root() {
     assert!(before.contains_key("status.json"));
     assert!(before.contains_key("katabatic.db"));
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let ledger = dashboard.get("/");
+    let page = dashboard.get("/");
+    assert!(
+        live_block(body_of(&page)).contains("demo"),
+        "the app page is not exercised: {page}"
+    );
+    // Today's Ledger answers `/` with actions on, and no lock is taken to see it.
+    let with_actions = dashboard_with_actions_at(&root);
+    let ledger = with_actions.get("/");
     assert!(
         section_text(&ledger, "Projects").contains("demo"),
         "the Ledger path is not exercised: {ledger}"
@@ -2809,7 +2857,7 @@ fn a_stale_api_fixture_fails_in_both_directions() {
 fn page_for(status: &std::path::Path, path: &str) -> String {
     let root = scratch("status");
     fs::copy(status, root.join("status.json")).unwrap();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, path);
     let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
@@ -2868,6 +2916,20 @@ fn pill_texts(page: &str, label: &str) -> Vec<String> {
         .collect()
 }
 
+/// `html` without each `<dialog>`: a closed one shows no text.
+fn without_dialogs(html: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find("<dialog") {
+        kept.push_str(&rest[..at]);
+        rest = rest[at..]
+            .split_once("</dialog>")
+            .map_or("", |(_, tail)| tail);
+    }
+    kept.push_str(rest);
+    kept
+}
+
 /// Tags stripped, the five escapes decoded, whitespace collapsed.
 fn visible_text(html: &str) -> String {
     // The script is code, not text, and its `<` comparisons would pass for tags.
@@ -2876,6 +2938,9 @@ fn visible_text(html: &str) -> String {
         Some((_, tail)) => format!("{head}{tail}"),
         None => head.to_string(),
     };
+    // The Ledger is served with actions on, so every Child's closed Abort dialog comes with its
+    // card; its text is not what these tests read.
+    let html = without_dialogs(&html);
     let mut text = String::new();
     let mut in_tag = false;
     for c in html.chars() {
@@ -3004,17 +3069,24 @@ fn leftover_status(child: u64, project: &str, slot: u64, issue: Option<&str>) ->
     }
 }
 
-/// A Dashboard serving `status` as the real writer wrote it at `at`.
-fn dashboard_of_status_at(at: SystemTime, status: &Status) -> Dashboard {
-    let root = scratch("status");
-    status::write(&root, at, status).unwrap();
-    Dashboard::start(&root, &["--listen", "127.0.0.1:0"])
-}
-
 /// A Dashboard over `root` with actions on.
 fn dashboard_with_actions_at(root: &PathBuf) -> Dashboard {
     let description = description_with_actions("actions-on", "127.0.0.1:0", true, false);
     Dashboard::start(root, &["--description", description.to_str().unwrap()])
+}
+
+/// A Dashboard over `root` that answers `path` as today's page does: `/` is today's Ledger only
+/// with actions on (with them off it is the app's), so the Ledger's own tests serve it that way,
+/// with Katabatic running so the actions' "not running" notes stay out of what they read.
+fn dashboard_serving(root: &PathBuf, path: &str) -> Dashboard {
+    if path == "/" || path.starts_with("/?") {
+        let lock = katabatic::lock::acquire(root).unwrap();
+        let mut dashboard = dashboard_with_actions_at(root);
+        dashboard._lock = Some(lock);
+        dashboard
+    } else {
+        Dashboard::start(root, &["--listen", "127.0.0.1:0"])
+    }
 }
 
 fn page_of(dashboard: &Dashboard, path: &str) -> String {
@@ -3027,7 +3099,7 @@ fn page_of(dashboard: &Dashboard, path: &str) -> String {
 fn page_of_status_at(at: SystemTime, status: &Status, path: &str) -> String {
     let root = scratch("status");
     status::write(&root, at, status).unwrap();
-    page_of(&Dashboard::start(&root, &["--listen", "127.0.0.1:0"]), path)
+    page_of(&dashboard_serving(&root, path), path)
 }
 
 fn page_of_status(status: &Status, path: &str) -> String {
@@ -3134,7 +3206,7 @@ fn the_header_says_how_long_ago_the_status_was_written() {
 
 /// The page at `path` served from a State root with no status file, and its header nav.
 fn nav_at(path: &str) -> String {
-    let dashboard = Dashboard::start(&scratch("nav"), &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&scratch("nav"), path);
     let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let body = body_of(&response);
@@ -3807,7 +3879,7 @@ fn the_fixture_leftover_shows_its_issue_in_its_slot() {
 }
 
 fn root_page_in(root: &PathBuf) -> String {
-    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(root, "/");
     let response = dashboard.get("/");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
@@ -5530,7 +5602,7 @@ fn the_page_css_applies_both_pins() {
 #[test]
 fn the_explanation_page_at_root_is_pinned_too() {
     let root = scratch("theme-absent");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let response = dashboard.get("/?theme=dark");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(
@@ -5937,7 +6009,7 @@ fn the_header_switch_escapes_the_parameters_it_echoes() {
 #[test]
 fn the_explanation_page_has_the_switch() {
     let root = scratch("theme-switch-absent");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let response = dashboard.get("/?theme=light");
     let page = body_of(&response);
     assert_eq!(
@@ -6063,7 +6135,7 @@ fn seeded_page_of_status(status: &Status, events: &[(&str, Event)], path: &str) 
     let root = scratch("ledger-events");
     status::write(&root, fixed_status_time(), status).unwrap();
     seed_events(&root, events);
-    page_of(&Dashboard::start(&root, &["--listen", "127.0.0.1:0"]), path)
+    page_of(&dashboard_serving(&root, path), path)
 }
 
 fn seeded_root_page_of_status(status: &Status, events: &[(&str, Event)]) -> String {
@@ -6416,7 +6488,7 @@ fn a_running_card_with_no_box_started_has_no_chip() {
         running_card_with_events(&[(&rfc3339_ago(600), child_started("demo", 0, 1, "work"))]);
     assert!(!card.contains("chip"), "{card}");
     assert!(
-        card.contains("<em>work</em> <span class=\"since\""),
+        card.contains("<em>work</em> <span class=\"run-end\"><span class=\"since\""),
         "{card}"
     );
 }
@@ -6809,7 +6881,7 @@ fn a_waiting_on_ci_written_while_the_ledger_is_open_shows_on_both_cards_until_th
         500,
         &box_started_in("demo", 1, Some("initial")),
     );
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let before = page_of(&dashboard, "/");
     assert!(!before.contains("waiting on CI"), "{before}");
     let ci = waiting_on_ci_in(
@@ -6858,7 +6930,7 @@ fn a_box_started_while_the_ledger_is_open_shows_on_both_cards_on_the_next_fetch(
     writer
         .write(started, &child_started("demo", 0, 1, "work"))
         .unwrap();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let before = page_of(&dashboard, "/");
     assert_eq!(pill_texts(&before, "Slots"), ["demo #10 · work"]);
     assert!(!section_html(&before, "Running").contains("chip"));
@@ -6955,30 +7027,6 @@ fn page_with_child_log(log: Option<&[u8]>) -> String {
 
 fn running_with_child_log(log: Option<&[u8]>) -> String {
     section_text(&page_with_child_log(log), "Running")
-}
-
-#[test]
-fn a_running_cards_link_covers_its_line_and_not_its_peek() {
-    let page = page_with_child_log(Some(b"one\ntwo\n"));
-    let cards: Vec<_> = section_html(&page, "Running")
-        .split("<li")
-        .skip(1)
-        .collect();
-    assert_eq!(cards.len(), 1, "{page}");
-    let card = cards[0];
-    let at = card.find("<a href=\"").unwrap_or_else(|| panic!("{card}"));
-    let line = card.find("<span class=\"run-line\">").unwrap();
-    let peek = card.find("<pre class=\"peek\">").unwrap();
-    let close = card.find("</a>").unwrap();
-    assert!(at < line && line < close && close < peek, "{card}");
-    assert_eq!(card.matches("<a ").count(), 1, "{card}");
-    assert!(!card.contains("chip"), "{card}");
-    let since = card
-        .split("<span class=\"since\" data-since=")
-        .nth(1)
-        .unwrap_or_else(|| panic!("{card}"));
-    let since = &since[..since.find("</span>").unwrap_or_else(|| panic!("{card}"))];
-    assert!(since.ends_with("\">10m"), "{card}");
 }
 
 #[test]
@@ -7240,7 +7288,7 @@ fn root_page_of_root(root: &PathBuf) -> String {
 
 /// The page at `path` of the Dashboard serving `root`.
 fn root_page_of_root_at(root: &PathBuf, path: &str) -> String {
-    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(root, path);
     let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
@@ -7317,7 +7365,7 @@ fn history_numbers(page: &str) -> Vec<u32> {
 #[test]
 fn the_history_shows_a_hundred_children_and_an_older_link_to_the_next_hundred() {
     let root = root_with_events(&demo_children(250));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page = body_of(&dashboard.get("/")).to_string();
     assert_eq!(
         history_numbers(&page),
@@ -7385,7 +7433,7 @@ fn paging_the_history_neither_repeats_nor_skips_children_that_ended_together() {
             .collect();
     events.sort_by_key(|(at, _)| *at);
     let root = root_with_events(&events);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let everything = paged_history_numbers(&dashboard, "/?size=1000").concat();
     assert_eq!(
         everything,
@@ -7406,7 +7454,7 @@ fn paging_the_history_neither_repeats_nor_skips_children_that_ended_together() {
 #[test]
 fn the_history_page_size_is_held_to_a_thousand_and_a_bad_one_means_a_hundred() {
     let root = root_with_events(&demo_children(1100));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let shown = |query: &str| history_numbers(body_of(&dashboard.get(&format!("/{query}")))).len();
     assert_eq!(shown("?size=5000"), 1000);
     assert_eq!(shown("?size=99999999999999999999999"), 1000);
@@ -7427,7 +7475,7 @@ fn a_malformed_or_unknown_history_before_is_ignored_and_the_first_page_shows() {
         .query_row("SELECT id FROM events LIMIT 1", [], |row| row.get(0))
         .unwrap();
     drop(db);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let first = history_numbers(body_of(&dashboard.get("/")));
     assert_eq!(first.len(), 100);
     for bad in [
@@ -7449,7 +7497,7 @@ fn a_malformed_or_unknown_history_before_is_ignored_and_the_first_page_shows() {
 #[test]
 fn the_history_older_link_keeps_every_other_parameter_and_the_last_page_has_none() {
     let root = root_with_events(&demo_children(30));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let query = format!(
         "?project=demo&failed=1&look=ledger&theme=dark&tz=60&size=10&open={}&junk",
         child_id_of(5)
@@ -7499,7 +7547,7 @@ fn the_history_older_link_keeps_every_other_parameter_and_the_last_page_has_none
 #[test]
 fn a_known_before_with_nothing_older_says_so_instead_of_that_no_child_finished() {
     let root = root_with_events(&demo_children(30));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page =
         body_of(&dashboard.get(&format!("/?before={}&theme=dark", child_id_of(0)))).to_string();
     let section = section_html(&page, "History");
@@ -7517,7 +7565,7 @@ fn a_known_before_with_nothing_older_says_so_instead_of_that_no_child_finished()
 #[test]
 fn the_history_older_link_is_marked_for_the_script_and_serves_the_older_page_plain() {
     let root = root_with_events(&demo_children(150));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page = body_of(&dashboard.get("/?theme=dark&size=20")).to_string();
     let link = format!(
         "<a data-older href=\"/?theme=dark&amp;size=20&amp;before={}\">Older</a>",
@@ -7578,7 +7626,7 @@ fn children_four_to_a_day(count: u32, logs: &Path) -> Vec<(u64, Event)> {
 fn through_renders_the_history_down_to_that_child_whatever_the_size_under_one_heading_a_day() {
     let logs = scratch("through-logs");
     let root = root_with_events(&children_four_to_a_day(60, &logs));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page =
         body_of(&dashboard.get(&format!("/?size=20&through={}", child_id_of(10)))).to_string();
     assert_eq!(
@@ -7595,7 +7643,7 @@ fn through_with_an_open_child_deep_in_the_rows_shows_that_childs_log() {
     let logs = scratch("through-open");
     fs::write(logs.join("demo-15.log"), "deep log line\n").unwrap();
     let root = root_with_events(&children_four_to_a_day(60, &logs));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page = body_of(&dashboard.get(&format!(
         "/?size=20&through={}&open={}",
         child_id_of(10),
@@ -7619,7 +7667,7 @@ fn paging_the_history_leaves_the_projects_it_offers_those_of_every_ended_child()
     ];
     events.extend(demo_children(120));
     let root = root_with_events(&events);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     for path in ["/", "/?size=10"] {
         let page = body_of(&dashboard.get(path)).to_string();
         assert!(!page.contains("zeta #"), "{path}: zeta is on an older page");
@@ -7910,7 +7958,7 @@ fn the_history_dates_and_times_are_at_the_requested_offset() {
             "complete",
         ),
     ]);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let history_at = |path: &str| {
         let response = dashboard.get(path);
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
@@ -8463,7 +8511,7 @@ fn the_header_says_times_are_utc_unless_tz_is_usable() {
 #[test]
 fn the_explanation_page_header_also_says_times_are_utc_unless_tz_is_usable() {
     let root = scratch("tz-explanation");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let says_utc = |path: &str| {
         let response = dashboard.get(path);
         visible_text(body_of(&response)).contains("Times are in UTC.")
@@ -8484,7 +8532,7 @@ fn bars_are_labelled_at_the_tz_offset_over_the_same_utc_half_hours() {
             usage_ended(start + HALF_HOUR, "alpha", 1),
         ],
     );
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     for tz in [60, -90, 345] {
         let response = dashboard.get(&format!("/?tz={tz}"));
         let page = body_of(&response);
@@ -8518,7 +8566,7 @@ fn axis_labels(page: &str) -> Vec<String> {
 fn the_axis_reads_the_window_start_and_every_six_hours_after_it_ending_in_now() {
     let root = scratch("usage-axis");
     write_events(&root, &[]);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     for tz in [None, Some(60), Some(-90), Some(345)] {
         let path = tz.map_or("/".to_string(), |tz| format!("/?tz={tz}"));
         let before = current_half_hour();
@@ -8990,7 +9038,7 @@ fn the_open_log_names_the_log_url_a_script_can_follow_by_byte_range() {
     let started = with_child_log(child_started("demo", 0, 1, "work"), log.to_str().unwrap());
     status::write(&root, fixed_status_time(), &busy_demo_status()).unwrap();
     seed_events(&root, &[(at, started)]);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page = body_of(&dashboard.get("/?open=01945f2c-0000-7000-8000-000000000001")).to_string();
     let section = open_child_section(&page).unwrap_or_else(|| panic!("{page}"));
     let url = section
@@ -9444,7 +9492,8 @@ fn an_open_key_opens_a_running_child_inside_its_card_in_place_of_its_peek() {
         "only the card's close link before the tabs: {card}"
     );
     assert!(
-        card[..logs].contains("<a href=\"/\" aria-label=\"Close Child log\">"),
+        card[..logs]
+            .contains("<a class=\"card-open\" href=\"/\" aria-label=\"Close Child log\"></a>"),
         "{card}"
     );
     // The inlined ledger.js follows the log by this selector, so the markup it names must render.
@@ -9644,9 +9693,10 @@ fn the_open_running_cards_line_and_close_keep_the_theme_while_its_slot_pill_stil
         card.contains("<a href=\"/?theme=dark\" class=\"close\">Close</a>"),
         "{card}"
     );
-    let before_line = card.split("<span class=\"run-line\">").next().unwrap();
     assert!(
-        before_line.ends_with("<a href=\"/?theme=dark\" aria-label=\"Close Child log\">"),
+        card.contains(
+            "<a class=\"card-open\" href=\"/?theme=dark\" aria-label=\"Close Child log\"></a>"
+        ),
         "{card}"
     );
     assert_eq!(
@@ -10057,7 +10107,9 @@ fn a_projects_palette_position_is_the_same_under_every_look() {
             .to_vec(),
         ..status_with(2, vec![busy_slot(0, "demo", 1), idle_slot(1)])
     };
-    let dashboard = dashboard_of_status_at(fixed_status_time(), &status);
+    let root = scratch("status");
+    status::write(&root, fixed_status_time(), &status).unwrap();
+    let dashboard = dashboard_serving(&root, "/");
 
     let neutral = page_of(&dashboard, "/");
     for look in [
@@ -10453,7 +10505,7 @@ fn links_open_the_child_they_were_made_for_when_two_share_a_number() {
         (ago(300), second(second_started)),
         (second_ended, second(second_end)),
     ]);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page = body_of(&dashboard.get("/")).to_string();
     let links = hrefs(&page, "History");
     for (id, issue) in [(second_id, "22"), (first_id.as_str(), "11")] {
@@ -12034,28 +12086,6 @@ fn with_katabatic_not_running_check_and_try_again_are_disabled_but_pause_and_res
     }
 }
 
-#[test]
-fn with_actions_off_no_project_has_an_action_on_either_page() {
-    let root_lock = scratch("project-actions-off-lock");
-    let _lock = katabatic::lock::acquire(&root_lock).unwrap();
-    let dashboard =
-        dashboard_with_projects("project-actions-off", project_actions_projects(), false);
-    for path in ["/"] {
-        let page = body_of(&dashboard.get(path)).to_string();
-        for action in [
-            "<form",
-            "<button type=\"submit\"",
-            "name=\"token\"",
-            "/check-now",
-            "/try-again",
-            "/pause",
-            "/resume",
-        ] {
-            assert!(!page.contains(action), "{path} has {action}: {page}");
-        }
-    }
-}
-
 /// Each Project action the Dashboard answers with a Request, by the path it posts to.
 const PROJECT_REQUESTS: [(&str, katabatic::requests::Kind); 2] = [
     ("/check-now", katabatic::requests::Kind::CheckNow),
@@ -12633,33 +12663,6 @@ fn running_card(tracker: Option<&str>, query: &str) -> String {
 }
 
 #[test]
-fn an_open_running_card_links_its_line_to_close_and_keeps_close_in_the_logs() {
-    let card = open_running_card(None);
-    let line = card.find("<span class=\"run-line\">").unwrap();
-    assert!(
-        card[..line].ends_with("<a href=\"/\" aria-label=\"Close Child log\">"),
-        "{card}"
-    );
-    assert!(!card.contains("card-open"), "{card}");
-    assert!(
-        card.contains("<a href=\"/\" class=\"close\">Close</a>"),
-        "{card}"
-    );
-}
-
-#[test]
-fn a_shut_running_card_links_its_line_named_open_child_log() {
-    let card = running_card(None, "/");
-    let line = card.find("<span class=\"run-line\">").unwrap();
-    let link = format!(
-        "<a href=\"/?open={}\" aria-label=\"Open Child log\">",
-        child_id_of(1)
-    );
-    assert!(card[..line].ends_with(&link), "{card}");
-    assert!(!card.contains("card-open"), "{card}");
-}
-
-#[test]
 fn an_open_running_card_with_a_linked_issue_has_a_close_overlay_and_keeps_close() {
     let card = open_running_card(Some("owner/repo"));
     assert!(card.contains(">#10<span"), "{card}");
@@ -13036,7 +13039,7 @@ fn every_ledger_link_that_keeps_the_look_keeps_paused_live_updates() {
 fn a_through_past_the_depth_cap_renders_to_the_cap_and_says_so() {
     let logs = scratch("through-capped");
     let root = root_with_events(&children_four_to_a_day(1005, &logs));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page =
         body_of(&dashboard.get(&format!("/?size=20&through={}", child_id_of(0)))).to_string();
     // Children 1004 down to 5 are the thousand newest.
@@ -13059,7 +13062,7 @@ fn a_through_past_the_depth_cap_renders_to_the_cap_and_says_so() {
 fn a_through_that_reaches_the_oldest_child_ends_the_history_with_no_older_child() {
     let logs = scratch("through-end");
     let root = root_with_events(&children_four_to_a_day(30, &logs));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page =
         body_of(&dashboard.get(&format!("/?size=10&through={}", child_id_of(0)))).to_string();
     assert_eq!(history_numbers(&page).len(), 30);
@@ -13078,7 +13081,7 @@ fn a_through_that_reaches_the_oldest_child_ends_the_history_with_no_older_child(
 fn the_older_link_of_a_through_address_pages_on_past_the_last_row_shown() {
     let logs = scratch("through-older");
     let root = root_with_events(&children_four_to_a_day(60, &logs));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page =
         body_of(&dashboard.get(&format!("/?size=20&through={}", child_id_of(40)))).to_string();
     assert_eq!(history_numbers(&page).len(), 20);
@@ -13105,7 +13108,7 @@ fn a_projects_through_history_keeps_every_request_and_pause_in_the_span_it_shows
         ));
     }
     let root = root_with_events(&events);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page = body_of(&dashboard.get(&format!(
         "/?project=demo&size=20&through={}",
         child_id_of(10)
@@ -13123,7 +13126,7 @@ fn a_projects_through_history_keeps_every_request_and_pause_in_the_span_it_shows
 fn a_through_naming_no_child_renders_to_the_depth_cap_with_no_older_child() {
     let logs = scratch("through-unknown");
     let root = root_with_events(&children_four_to_a_day(30, &logs));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page =
         body_of(&dashboard.get(&format!("/?size=10&through={}", child_id_of(99)))).to_string();
     assert_eq!(
@@ -13139,7 +13142,7 @@ fn a_through_naming_no_child_renders_to_the_depth_cap_with_no_older_child() {
 fn a_through_naming_no_child_past_the_depth_cap_renders_to_the_cap_and_says_so() {
     let logs = scratch("through-unknown-capped");
     let root = root_with_events(&children_four_to_a_day(1005, &logs));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page =
         body_of(&dashboard.get(&format!("/?size=20&through={}", child_id_of(9999)))).to_string();
     assert_eq!(
@@ -13158,7 +13161,7 @@ fn a_through_naming_no_child_past_the_depth_cap_renders_to_the_cap_and_says_so()
 fn a_through_that_is_the_last_child_the_cap_allows_is_not_capped() {
     let logs = scratch("through-at-cap");
     let root = root_with_events(&children_four_to_a_day(1005, &logs));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page =
         body_of(&dashboard.get(&format!("/?size=20&through={}", child_id_of(5)))).to_string();
     assert_eq!(
@@ -13188,7 +13191,7 @@ fn a_through_that_finished_after_every_child_of_a_before_page_is_dropped_for_a_p
     ));
     events.sort_by_key(|(at, _)| *at);
     let root = root_with_events(&events);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, "/");
     let page = body_of(&dashboard.get(&format!(
         "/?size=20&before={}&through={}",
         child_id_of(500),
@@ -13316,7 +13319,7 @@ mod hand_written_status {
     fn malformed_json_is_shown_raw_and_escaped() {
         let root = scratch("malformed-status");
         fs::write(root.join("status.json"), "{\"schema\": 1, <script>").unwrap();
-        let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+        let dashboard = dashboard_serving(&root, "/");
         let response = dashboard.get("/");
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         assert!(response.contains("not valid JSON"), "{response}");

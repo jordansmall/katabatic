@@ -40,6 +40,16 @@ pub fn route(
         _ if api::is_api_path(path) => {
             api::route(state_root, path, &query, actions, if_none_match, now)
         }
+        // With actions on, the app does not claim `/`: only today's Ledger has their controls.
+        "/" if actions.token.is_none() => app_page(
+            state_root,
+            &query,
+            actions,
+            now,
+            200,
+            "Katabatic",
+            Inline::History,
+        ),
         "/" => root(state_root, &query, actions, now),
         "/projects" => app_page(
             state_root,
@@ -552,6 +562,8 @@ enum Inline {
     Events,
     /// The Projects resource, which has no query.
     Projects,
+    /// The History its query asks for, left out when it is not a 200: the app then asks.
+    History,
     /// A started Child's resource, as `api::child_with_etag` answers it, with its `ETag`.
     Child(String, Vec<u8>),
     /// A page that has no list to draw first: one with no page at that address.
@@ -561,7 +573,7 @@ enum Inline {
 /// The page the app draws: the Live view as an inert JSON block, the stylesheet, the blocking
 /// first-frame script and the bundle, with nothing inline that runs. It names its build on
 /// `<html>`, and carries the list its page draws, with that list's `ETag`, as a second block
-/// (`events`, `projects` or `child`), so the first view arrives filled in.
+/// (`events`, `projects`, `history` or `child`), so the first view arrives filled in.
 fn app_page(
     state_root: &Path,
     query: &Query,
@@ -575,6 +587,7 @@ fn app_page(
     let (id, listed) = match inline {
         Inline::Events => ("events", api::events_with_etag(state_root, query)),
         Inline::Projects => ("projects", Some(api::projects_with_etag(state_root))),
+        Inline::History => ("history", api::history_with_etag(state_root, query)),
         Inline::Child(etag, body) => ("child", Some((etag, body))),
         Inline::Nothing => ("", None),
     };
@@ -791,7 +804,12 @@ mod tests {
         writer.write(running_at, &running).unwrap();
 
         let serve = |path: &str| {
-            let actions = Actions::off();
+            // `/` is today's Ledger only with actions on; with them off it is the app's page.
+            let actions = if path == "/" {
+                Actions::on(false).unwrap()
+            } else {
+                Actions::off()
+            };
             let page = route(
                 root,
                 Look::Ledger,
