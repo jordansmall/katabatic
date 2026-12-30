@@ -251,13 +251,13 @@
     },
     "/api/v0/pause": {
       "post": {
-        "summary": "Pause a Project for the longest pause its description allows.",
+        "summary": "Pause a Project for the length asked, or for the longest pause its description allows.",
         "parameters": [{ "$ref": "#/components/parameters/XKatabaticToken" }],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/ProjectBody" }
+              "schema": { "$ref": "#/components/schemas/PauseBody" }
             }
           }
         },
@@ -530,12 +530,31 @@
         "required": ["project"],
         "properties": { "project": { "type": "string" } }
       },
+      "PauseBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project"],
+        "properties": {
+          "project": { "type": "string" },
+          "length": {
+            "description": "How long to pause for: a whole number of s, m, h or d, like 2h, or bare seconds. Absent or null is the longest pause.",
+            "type": ["string", "null"]
+          }
+        }
+      },
       "Accepted": {
         "description": "A Request was written for the Pool to take up.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["id"],
-        "properties": { "id": { "type": "string" } }
+        "required": ["id", "maxAge"],
+        "properties": {
+          "id": { "type": "string" },
+          "maxAge": {
+            "description": "The whole seconds Katabatic has to answer the Request, from the Applied build's requests.maxAge, before a mark waiting on it is stale.",
+            "type": "integer",
+            "minimum": 1
+          }
+        }
       },
       "ProjectState": {
         "description": "A Project's pause after the action.",
@@ -572,7 +591,9 @@
         "required": ["error", "refused"],
         "properties": {
           "error": { "const": "refused" },
-          "refused": { "enum": ["undeclared", "disabled", "too-long", "ends-too-far"] }
+          "refused": {
+            "enum": ["undeclared", "disabled", "too-long", "ends-too-far", "not-a-length"]
+          }
         }
       },
       "RequestAnswer": {

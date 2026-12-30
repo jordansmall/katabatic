@@ -753,7 +753,10 @@ impl From<&pauses::Found> for LivePause {
 pub fn paused(project: &str, found: Option<&pauses::Found>) -> Response {
     named_by_build(Response::json(
         200,
-        &serde_json::json!({ "project": project, "pause": found.map(LivePause::from) }),
+        &serde_json::json!({
+            "project": project,
+            "pause": found.map(LivePause::from),
+        }),
     ))
 }
 
