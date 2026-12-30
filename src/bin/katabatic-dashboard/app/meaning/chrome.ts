@@ -1,6 +1,7 @@
 // What sits around a page on every page: the nav, the Look menu, the theme control, the status
 // file's age line, and the words for an Events database that cannot be read.
 
+import { LOOK_VALUES, ONE_SIDED, type Theme } from './appearance.ts';
 import type { StatusFile, UnavailableCase } from './live.ts';
 import type { PageQuery } from './query.ts';
 import { agoMoment, type Moment } from './times.ts';
@@ -21,20 +22,21 @@ export function navLinks(query: PageQuery, current: NavEntry | null): NavLink[] 
 
 // `value` is what the `look` parameter says; the Ledger's own is also the default of a page that
 // names none, so it is the one a description can name.
-const LOOKS: [value: string, name: string][] = [
-  ['ledger', 'Ledger'],
-  ['solarized', 'Solarized'],
-  ['catppuccin-frappe', 'Catppuccin Frappé'],
-  ['catppuccin-macchiato', 'Catppuccin Macchiato'],
-  ['catppuccin-mocha', 'Catppuccin Mocha'],
-  ['gruvbox', 'Gruvbox'],
-  ['tokyo-night', 'Tokyo Night'],
-  ['tokyo-night-storm', 'Tokyo Night Storm'],
-  ['tokyo-night-moon', 'Tokyo Night Moon'],
-  ['dracula', 'Dracula'],
-  ['nord', 'Nord'],
-  ['nord-snow-storm', 'Nord Snow Storm'],
-];
+const LOOK_NAMES: Record<(typeof LOOK_VALUES)[number], string> = {
+  ledger: 'Ledger',
+  solarized: 'Solarized',
+  'catppuccin-frappe': 'Catppuccin Frappé',
+  'catppuccin-macchiato': 'Catppuccin Macchiato',
+  'catppuccin-mocha': 'Catppuccin Mocha',
+  gruvbox: 'Gruvbox',
+  'tokyo-night': 'Tokyo Night',
+  'tokyo-night-storm': 'Tokyo Night Storm',
+  'tokyo-night-moon': 'Tokyo Night Moon',
+  dracula: 'Dracula',
+  nord: 'Nord',
+  'nord-snow-storm': 'Nord Snow Storm',
+};
+const LOOKS: [value: string, name: string][] = LOOK_VALUES.map((value) => [value, LOOK_NAMES[value]]);
 
 /** The `look` value in force: the query's when it names a known look, else `defaultLook`. */
 export function currentLook(query: PageQuery, defaultLook = 'ledger'): string {
@@ -57,7 +59,7 @@ export function lookMenu(path: string, query: PageQuery, defaultLook = 'ledger')
   };
 }
 
-export type Theme = 'auto' | 'light' | 'dark';
+export type { Theme };
 const THEMES: Theme[] = ['auto', 'light', 'dark'];
 const THEME_NAMES: Record<Theme, string> = { auto: 'Auto', light: 'Light', dark: 'Dark' };
 
@@ -66,8 +68,6 @@ export type ThemeControl =
   | { kind: 'switch'; theme: Theme; name: string; href: string }
   // A one-sided look ignores the pin, so it has a fixed icon and no link.
   | { kind: 'one-side'; side: 'light' | 'dark'; name: string; title: string };
-
-const ONE_SIDED: Record<string, 'light' | 'dark'> = { nord: 'dark', 'nord-snow-storm': 'light' };
 
 export function themeControl(path: string, query: PageQuery, defaultLook = 'ledger'): ThemeControl {
   const side = ONE_SIDED[currentLook(query, defaultLook)];
