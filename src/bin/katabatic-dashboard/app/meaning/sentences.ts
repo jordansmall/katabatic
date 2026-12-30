@@ -2,6 +2,7 @@
 // this build cannot read. Words only: a link is the identity it names, given as an app path.
 
 import type { Entry, Origin, Refusal, RequestKind } from './events.ts';
+import { clockParts } from './times.ts';
 
 export type Link = { text: string; href: string };
 export type Phrase = (string | Link)[];
@@ -18,21 +19,12 @@ export type Options = {
 
 // The drill-in route compares the id as received, so an id that would need percent-encoding
 // cannot be linked.
-const isPlain = (segment: string): boolean => /^[A-Za-z0-9._~:-]+$/.test(segment);
+export const isPlain = (segment: string): boolean => /^[A-Za-z0-9._~:-]+$/.test(segment);
 
 /** An instant as `YYYY-MM-DD HH:MM` in `zone`, as the page words the time of a row. */
 export function timeText(seconds: number, zone?: string): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: zone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(seconds * 1000);
-  const part = (type: string): string => parts.find((p) => p.type === type)?.value ?? '';
-  return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`;
+  const p = clockParts(seconds, zone);
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
 }
 
 const refusalWords: Record<Refusal, string> = {
