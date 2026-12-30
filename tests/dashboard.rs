@@ -1884,6 +1884,13 @@ fn produce_api(root: &PathBuf) -> PathBuf {
     let produced = scratch("api-produced");
     for (file, path) in API_RESOURCES {
         let mut answer = api_json(&dashboard, path);
+        // The version rests on the build, the files' inodes and times: it is the events list's
+        // own `ETag`, and only that is given.
+        if let Some(version) = answer.pointer_mut("/versions/events") {
+            let tag = etag_of(&dashboard.get("/api/v0/events")).to_string();
+            assert_eq!(*version, tag);
+            *version = "\"0000000000000000\"".into();
+        }
         // The age is the one fact that depends on the clock the Dashboard reads.
         if let Some(age) = answer.pointer_mut("/status/age") {
             assert!(age.is_u64(), "age is not seconds: {age}");
@@ -14866,7 +14873,15 @@ fn the_events_resource_keeps_a_project_only_the_status_file_names() {
 fn the_live_resource_with_no_status_file_says_it_is_missing() {
     let root = scratch("api-live-missing");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let live = api_json(&dashboard, "/api/v0/live");
+    let mut live = api_json(&dashboard, "/api/v0/live");
+    // The list is unavailable and so has no `ETag`, yet its version is given: it moves once the
+    // database starts to answer.
+    let versions = live.as_object_mut().unwrap().remove("versions").unwrap();
+    let tag = versions["events"].as_str().unwrap();
+    assert!(
+        tag.len() == 18 && tag.starts_with('"') && tag.ends_with('"'),
+        "{tag}"
+    );
     assert_eq!(
         live,
         serde_json::json!({
@@ -15726,6 +15741,76 @@ fn the_etags_move_when_an_event_is_recorded_and_not_before() {
         assert_ne!(old, new);
     }
     assert_eq!(third, tags(&dashboard));
+}
+
+#[test]
+fn the_live_etag_moves_when_a_shown_projects_pause_file_is_written_or_removed() {
+    let root = scratch("api-etag-pause");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let mut status = status_with(1, vec![idle_slot(0)]);
+    status.projects = vec![project_status("demo")];
+    status::write(&root, fixed_status_time(), &status).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let live = |dashboard: &Dashboard| etag_of(&dashboard.get("/api/v0/live")).to_string();
+    let events = |dashboard: &Dashboard| etag_of(&dashboard.get("/api/v0/events")).to_string();
+    let (bare, bare_events) = (live(&dashboard), events(&dashboard));
+    assert_eq!(bare, live(&dashboard));
+
+    let at = UNIX_EPOCH + Duration::from_secs(1_767_400_000);
+    let pause = katabatic::pauses::Pause {
+        made: at,
+        origin: katabatic::requests::Origin::Dashboard,
+        ends: at + Duration::from_secs(3600),
+    };
+    katabatic::pauses::write(&root, "demo", &pause).unwrap();
+    let paused = live(&dashboard);
+    assert_ne!(bare, paused, "a pause file written");
+    assert_eq!(paused, live(&dashboard));
+
+    katabatic::pauses::remove(&root, "demo").unwrap();
+    let resumed = live(&dashboard);
+    assert_ne!(paused, resumed, "a pause file removed");
+    assert_eq!(bare, resumed, "absent is the same value as it was");
+
+    // The events list does not read the pause files, so its version holds.
+    katabatic::pauses::write(&root, "demo", &pause).unwrap();
+    assert_eq!(bare_events, events(&dashboard));
+    // A pause of a Project the view does not show moves nothing.
+    katabatic::pauses::write(&root, "elsewhere", &pause).unwrap();
+    katabatic::pauses::remove(&root, "demo").unwrap();
+    assert_eq!(bare, live(&dashboard));
+}
+
+#[test]
+fn the_live_view_carries_the_events_lists_version_as_its_etag_and_it_moves_with_an_event() {
+    let root = scratch("api-live-versions");
+    let resumed = |project: &str| Event::Resumed {
+        project: project.into(),
+    };
+    seed_events(&root, &[("2026-01-02T05:00:00Z", resumed("a"))]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    // The tag as it goes in the header, quotes and all, so a client can send it back as it is.
+    let listed = |dashboard: &Dashboard| {
+        let live = api_json(dashboard, "/api/v0/live");
+        let events = etag_of(&dashboard.get("/api/v0/events")).to_string();
+        let held = live["versions"]["events"].as_str().unwrap().to_string();
+        assert_eq!(held, events, "{live}");
+        assert_eq!(live["versions"].as_object().unwrap().len(), 1, "{live}");
+        held
+    };
+    let first = listed(&dashboard);
+
+    // The tag it carries is the one that earns a 304 for any Events URL.
+    for path in ["/api/v0/events", "/api/v0/events?routine=1&size=5"] {
+        let response = conditional_get(&dashboard, path, &first);
+        assert!(response.starts_with("HTTP/1.1 304"), "{path}: {response}");
+    }
+
+    seed_events(&root, &[("2026-01-02T05:00:01Z", resumed("b"))]);
+    assert_ne!(first, listed(&dashboard));
 }
 
 #[test]

@@ -9,7 +9,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use katabatic::events_database::FILE_NAME;
-use katabatic::status;
+use katabatic::status_reader;
+use katabatic::{pauses, status};
 
 use crate::read_model;
 use crate::usage;
@@ -77,15 +78,36 @@ pub fn events(state_root: &Path) -> Version {
     Version(hasher.finish())
 }
 
-/// The version of the Live view: the events list's inputs and the clock's part in the usage.
+/// What the pause file of each Project the status names is, in the status's order. A name that is
+/// not one directory's name is skipped, as it names nothing under the State root's projects.
+fn pause_files(state_root: &Path, hasher: &mut DefaultHasher) {
+    let Ok(status) = status_reader::read_tolerant_or_why(state_root) else {
+        return;
+    };
+    for project in &status.projects {
+        let name = project.name.as_str();
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+            continue;
+        }
+        name.hash(hasher);
+        stat_of(&pauses::path(state_root, name), hasher);
+    }
+}
+
+/// The version of the Live view: the events list's inputs, whether actions are on (the body says
+/// so, and a restart can switch it on the same build), the pause file of each Project the
+/// status names, and the clock's part in the usage.
 ///
 /// The usage's window moves with each half hour, and its current bucket is averaged over the
 /// part of it that has passed, so while any Child's span reaches that bucket the figures move
 /// every second. With none, they hold for the half hour. The ages the body also carries are left
-/// out: the app counts them itself.
-pub fn live(state_root: &Path, now: SystemTime) -> Version {
+/// out: the app counts them itself. A pause file written or removed moves it though the status
+/// has not yet been rewritten to say so.
+pub fn live(state_root: &Path, now: SystemTime, actions: bool) -> Version {
     let mut hasher = DefaultHasher::new();
     events(state_root).0.hash(&mut hasher);
+    pause_files(state_root, &mut hasher);
+    actions.hash(&mut hasher);
     let now = now
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -170,8 +192,8 @@ mod tests {
     fn the_live_version_moves_each_second_while_a_child_runs() {
         let root = root_with("running", "2027-01-15T07:59:00Z", None);
         let (now, later) = (
-            live(&root, at(HALF_HOUR + 10)),
-            live(&root, at(HALF_HOUR + 11)),
+            live(&root, at(HALF_HOUR + 10), false),
+            live(&root, at(HALF_HOUR + 11), false),
         );
         assert_ne!(now.tag(), later.tag());
         fs::remove_dir_all(&root).unwrap();
@@ -181,11 +203,23 @@ mod tests {
     fn the_live_version_holds_through_a_half_hour_when_no_child_reaches_it() {
         // Ended before the half hour began, so no bucket of it is partly spent.
         let root = root_with("idle", "2027-01-15T07:00:00Z", Some("2027-01-15T07:10:00Z"));
-        let first = live(&root, at(HALF_HOUR + 10)).tag();
-        assert_eq!(first, live(&root, at(HALF_HOUR + 11)).tag());
-        assert_eq!(first, live(&root, at(HALF_HOUR + 1799)).tag());
+        let first = live(&root, at(HALF_HOUR + 10), false).tag();
+        assert_eq!(first, live(&root, at(HALF_HOUR + 11), false).tag());
+        assert_eq!(first, live(&root, at(HALF_HOUR + 1799), false).tag());
         // The window slides by a bucket.
-        assert_ne!(first, live(&root, at(HALF_HOUR + 1800)).tag());
+        assert_ne!(first, live(&root, at(HALF_HOUR + 1800), false).tag());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_live_version_moves_with_whether_actions_are_on() {
+        let root = root_with(
+            "actions",
+            "2027-01-15T07:00:00Z",
+            Some("2027-01-15T07:10:00Z"),
+        );
+        let now = at(HALF_HOUR + 10);
+        assert_ne!(live(&root, now, true).tag(), live(&root, now, false).tag());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -230,8 +264,8 @@ mod tests {
     fn the_live_version_holds_when_a_leftover_child_went_before_the_half_hour() {
         let root = root_with_leftovers("leftover-gone", &[("2027-01-15T07:10:00Z", gone)]);
         assert_eq!(
-            live(&root, at(HALF_HOUR + 10)).tag(),
-            live(&root, at(HALF_HOUR + 11)).tag()
+            live(&root, at(HALF_HOUR + 10), false).tag(),
+            live(&root, at(HALF_HOUR + 11), false).tag()
         );
         fs::remove_dir_all(&root).unwrap();
     }
@@ -241,8 +275,8 @@ mod tests {
         let root =
             root_with_leftovers("leftover-asked", &[("2027-01-15T07:10:00Z", asked_to_stop)]);
         assert_ne!(
-            live(&root, at(HALF_HOUR + 10)).tag(),
-            live(&root, at(HALF_HOUR + 11)).tag()
+            live(&root, at(HALF_HOUR + 10), false).tag(),
+            live(&root, at(HALF_HOUR + 11), false).tag()
         );
         fs::remove_dir_all(&root).unwrap();
     }
@@ -258,8 +292,8 @@ mod tests {
             ],
         );
         assert_ne!(
-            live(&root, at(HALF_HOUR + 10)).tag(),
-            live(&root, at(HALF_HOUR + 11)).tag()
+            live(&root, at(HALF_HOUR + 10), false).tag(),
+            live(&root, at(HALF_HOUR + 11), false).tag()
         );
         fs::remove_dir_all(&root).unwrap();
     }
@@ -272,8 +306,8 @@ mod tests {
             Some("2027-01-15T08:00:05Z"),
         );
         assert_ne!(
-            live(&root, at(HALF_HOUR + 10)).tag(),
-            live(&root, at(HALF_HOUR + 11)).tag()
+            live(&root, at(HALF_HOUR + 10), false).tag(),
+            live(&root, at(HALF_HOUR + 11), false).tag()
         );
         fs::remove_dir_all(&root).unwrap();
     }
