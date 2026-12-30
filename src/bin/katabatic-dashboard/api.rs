@@ -20,7 +20,8 @@ use crate::ledger;
 use crate::pages::{status_epoch, status_projects};
 use crate::query::Query;
 use crate::read_model::{
-    self, FeedEntry, FeedFilter, ReadModel, Reading, Unavailable, unix_seconds,
+    self, FeedEntry, FeedFilter, Outcome, ReadModel, Reading, Reason, RequestAnswer, Unavailable,
+    unix_seconds,
 };
 use crate::usage;
 use crate::version;
@@ -49,6 +50,7 @@ pub fn route(
     let version = match path {
         "/api/v0/events" => Some(version::events(state_root)),
         "/api/v0/live" => Some(version::live(state_root, now, actions.token.is_some())),
+        _ if request_id(path).is_some() => Some(version::events(state_root)),
         _ => None,
     };
     // Decided before the body is built, so a client that holds the version costs no more than
@@ -66,7 +68,10 @@ pub fn route(
             // Hand-written, and served as it is: nothing is generated from it (ADR 0011, the
             // Dashboard as a single-page app over its own private API).
             "/api/v0/openapi.json" => Response::json_text(200, include_str!("openapi.json")),
-            _ => Response::json(404, &serde_json::json!({ "error": "not-found" })),
+            _ => match request_id(path) {
+                Some(id) => request_answer(state_root, id),
+                None => Response::json(404, &serde_json::json!({ "error": "not-found" })),
+            },
         }
     };
     if let Some(version) = version
@@ -759,6 +764,81 @@ fn events(state_root: &Path, query: &Query) -> Response {
             read_any: page.read_any,
         },
     )
+}
+
+/// The id in `/api/v0/requests/<id>`: one non-empty segment.
+fn request_id(path: &str) -> Option<&str> {
+    path.strip_prefix("/api/v0/requests/")
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// How Katabatic has answered a Request.
+#[derive(Serialize)]
+#[serde(tag = "answer", rename_all = "kebab-case")]
+enum Answer {
+    Pending,
+    Accepted {
+        at: Option<i64>,
+        kind: Option<requests::Kind>,
+        target: Option<String>,
+    },
+    Refused {
+        at: Option<i64>,
+        kind: Option<requests::Kind>,
+        target: Option<String>,
+        #[serde(flatten)]
+        reason: Refused,
+    },
+}
+
+/// Why a Request was refused, in the word the Events feed gives a `request-refused`'s `reason`. A
+/// reason this build has no word for is `unknown`, with what was written only when that is a plain
+/// word, so a newer build's wording or markup is never carried.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Refused {
+    Known {
+        reason: requests::Refusal,
+    },
+    Unknown {
+        reason: &'static str,
+        written: Option<String>,
+    },
+}
+
+fn request_answer(state_root: &Path, id: &str) -> Response {
+    let model = match read_model::open(state_root) {
+        Ok(model) => model,
+        Err(why) => return unavailable(&why),
+    };
+    let answer = match model.request_answer(id) {
+        Ok(RequestAnswer::Pending) => Answer::Pending,
+        Ok(RequestAnswer::Answered {
+            at,
+            kind,
+            target,
+            outcome,
+        }) => {
+            let at = unix_seconds(&at);
+            match outcome {
+                Outcome::Accepted => Answer::Accepted { at, kind, target },
+                Outcome::Refused(reason) => Answer::Refused {
+                    at,
+                    kind,
+                    target,
+                    reason: match reason {
+                        Reason::Known(reason) => Refused::Known { reason },
+                        Reason::Unknown(written) => Refused::Unknown {
+                            reason: "unknown",
+                            written: written.as_deref().and_then(cause_word).map(str::to_string),
+                        },
+                    },
+                },
+            }
+        }
+        Err(why) => return unavailable(&why),
+    };
+    Response::json(200, &answer)
 }
 
 fn word(fields: &Map<String, Value>, key: &str) -> Option<String> {
