@@ -76,7 +76,7 @@ pub fn route(
                 ),
             )
         }
-        "/events" => app_page(state_root, &query, actions, now),
+        "/events" => app_page(state_root, &query, actions, now, 200, "Events"),
         _ => child_page(state_root, &query, path, now)
             .or_else(|| match logs::serve(state_root, path, range, readable) {
                 Ok(served) => served,
@@ -95,21 +95,8 @@ pub fn route(
                     ),
                 )),
             })
-            .unwrap_or_else(|| {
-                Response::html(
-                    404,
-                    page(
-                        state_root,
-                        path,
-                        &query,
-                        "Not found",
-                        None,
-                        "",
-                        &format!("<p>No such page: {}</p>", escape(path)),
-                        now,
-                    ),
-                )
-            }),
+            // The app names the address itself, from its own path.
+            .unwrap_or_else(|| app_page(state_root, &query, actions, now, 404, "Not found")),
     }
 }
 
@@ -581,10 +568,23 @@ fn inert_json(body: Vec<u8>) -> String {
 /// The page the app draws: the Live view as an inert JSON block, the stylesheet, the blocking
 /// first-frame script and the bundle, with nothing inline that runs. It names its build on
 /// `<html>`, and carries the Events list its query asks for, with that list's `ETag`, as a second
-/// block, left out when the list is not a 200: the app then asks for it.
-fn app_page(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime) -> Response {
+/// block, left out when the list is not a 200: the app then asks for it. A page that is not the
+/// Events page (any status but 200) has no list, so carries none.
+fn app_page(
+    state_root: &Path,
+    query: &Query,
+    actions: &Actions,
+    now: SystemTime,
+    status: u16,
+    title: &str,
+) -> Response {
     let live = inert_json(api::live(state_root, actions, now).body);
-    let events = api::events_with_etag(state_root, query).map_or(String::new(), |(etag, body)| {
+    let listed = if status == 200 {
+        api::events_with_etag(state_root, query)
+    } else {
+        None
+    };
+    let events = listed.map_or(String::new(), |(etag, body)| {
         format!(
             "<script type=\"application/json\" id=\"events\" data-etag=\"{}\">{}</script>\n",
             escape(&etag),
@@ -605,11 +605,11 @@ fn app_page(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime
         )
     });
     let mut response = Response::html(
-        200,
+        status,
         format!(
             "<!doctype html>\n<html lang=\"en\"{html_attr}{} data-default-look=\"{default_look}\" data-build=\"{}\">\
              <head><meta charset=\"utf-8\">\n\
-             <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>Events</title>\n\
+             <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>{title}</title>\n\
              {token}<script src=\"{}\"></script>\n\
              <link rel=\"stylesheet\" href=\"{}\">\n\
              <script type=\"module\" src=\"{}\"></script></head>\n\
@@ -811,7 +811,7 @@ mod tests {
             String::from_utf8_lossy(&page.body).into_owned()
         };
         let child_path = format!("/child/{running_id}");
-        for path in ["/", "/projects", "/nowhere", child_path.as_str()] {
+        for path in ["/", "/projects", child_path.as_str()] {
             let html = serve(path);
             assert!(
                 html.contains("Status written 2 minutes ago"),

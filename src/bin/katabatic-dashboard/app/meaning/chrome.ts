@@ -162,3 +162,12 @@ export const notCurrent = 'Not current: the Dashboard cannot be reached, so this
 /** Said in place of `notCurrent` once a newer build is serving, or the server answers in a form this build cannot read. */
 export const updated =
   'Updated: the Dashboard has changed, or answered in a form this page cannot read, so this page shows what was last known until it is reloaded.';
+
+/** Said, in place of a page, for an address the Dashboard has no page for. */
+export const noSuchPage = (path: string): { heading: string; sentence: string } => ({
+  heading: 'Not found',
+  sentence: `No such page: ${path}`,
+});
+
+/** `path` as a link may carry it: a leading `//` or `/\` would make the link another host's. */
+export const ownPath = (path: string): string => `/${path.replace(/^[/\\]+/, '')}`;

@@ -34,6 +34,7 @@ export type PageView = {
 /**
  * `now` is epoch seconds; ages and day headings are worked out from it, so a later `now` is a later page.
  * `heard` is when the snapshot's Live view arrived: the status age in it is the server's as of then.
+ * `at` is the path the page is served at; only `/events` is the Events page.
  */
 export function pageView(
   snapshot: Snapshot,
@@ -42,6 +43,7 @@ export function pageView(
   heard: number,
   inForce: InForce,
   defaultLook: string,
+  at = '/events',
 ): PageView {
   const { list, live } = snapshot;
   const status = live?.status ?? null;
@@ -59,7 +61,7 @@ export function pageView(
           ? { kind: 'explanation', explanation: eventsUnavailable(list.why) }
           : { kind: 'sentence', text: eventsRefused(list.why) };
   return {
-    header: pageHeader('/events', query, aged, now, undefined, 'events', inForce, defaultLook),
+    header: pageHeader(at, query, aged, now, undefined, at === '/events' ? 'events' : null, inForce, defaultLook),
     feed,
     current: snapshot.current,
     notice: snapshot.updated ? updated : snapshot.current ? null : notCurrent,

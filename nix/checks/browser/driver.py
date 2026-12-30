@@ -1363,6 +1363,65 @@ def test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and
     assert page.evaluate("window.__marker") is None, "the page was not loaded again"
 
 
+def test_a_fragment_move_on_the_no_such_page_does_not_load_the_page_again(harness):
+    root = harness.state_root("no-such-page-fragment")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/nope")
+    expect(page.locator("#app main")).to_contain_text("No such page: /nope")
+    page.evaluate("window.__marker = 'same document'")
+
+    page.evaluate("location.hash = 'x'")
+    page.wait_for_url(url + "/nope#x")
+    page.evaluate("history.back()")
+    page.wait_for_url(url + "/nope")
+    page.wait_for_timeout(500)
+    assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
+
+
+def test_an_address_the_dashboard_has_no_page_for_says_so_in_the_app_and_asks_for_no_events(harness):
+    root = harness.state_root("no-such-page")
+    box_built(root, "box-1", "2026-01-02T10:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    asked = []
+    page.on(
+        "request",
+        lambda request: asked.append(request.url) if "/api/v0/events" in request.url else None,
+    )
+    response = page.goto(url + "/no/such/page")
+    assert response.status == 404, response.status
+    expect(page.locator("#app header")).to_be_visible()
+    expect(page.locator("#app main h1")).to_have_text("Not found")
+    expect(page.locator("#app main")).to_contain_text("No such page: /no/such/page")
+    expect(page.locator("#app section[data-part='events']")).to_have_count(0)
+    page.wait_for_timeout(2_500)
+    assert asked == [], asked
+    # The header's Events link is an ordinary load from here.
+    page.evaluate("window.__marker = 'same document'")
+    page.get_by_role("link", name="Events", exact=True).click()
+    page.wait_for_url(url + "/events")
+    assert page.evaluate("window.__marker") is None, "the page was not loaded again"
+    feed_has_come(page)
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(1)
+
+
+def test_the_look_links_on_an_address_with_no_page_stay_on_this_host(harness):
+    root = harness.state_root("no-such-page-self-links")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "//evil.example?look=nord")
+    links = page.locator("#app header details[data-part='look'] a")
+    expect(links.first).to_be_attached()
+    hrefs = links.evaluate_all("els => els.map(el => el.getAttribute('href'))")
+    assert hrefs and all(href.startswith("/evil.example") for href in hrefs), hrefs
+    # Choosing a look rewrites the address in place, on this host.
+    page.locator("#app header details[data-part='look']").evaluate("el => el.open = true")
+    page.get_by_role("link", name="Dracula", exact=True).click()
+    page.wait_for_function("location.search === ''")
+    assert page.url == url + "//evil.example", page.url
+
+
 def test_a_hidden_events_page_makes_no_requests_and_asks_at_once_when_shown(harness):
     root = harness.state_root("events-hidden")
     box_built(root, "box-1", "2026-01-02T10:00:00Z")
@@ -4031,7 +4090,6 @@ TESTS = [
     test_history_and_events_do_not_scroll_sideways_at_320_pixels,
     test_abort_stays_at_the_end_of_a_wrapped_run_line_clear_of_the_timer_at_320_pixels,
     test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels,
-    test_a_look_entry_is_not_fetched_ahead_as_an_events_page,
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
     test_every_header_control_is_reachable_at_320_pixels,
     test_the_events_page_draws_the_feed_in_the_browsers_time_zone,
@@ -4056,6 +4114,8 @@ TESTS = [
     test_following_the_events_link_from_the_events_page_adds_no_history_entry,
     test_a_reloaded_events_page_returns_to_where_it_was_scrolled,
     test_resting_the_pointer_on_an_events_link_fetches_its_page_before_the_click,
+    test_a_look_entry_is_not_fetched_ahead_as_an_events_page,
+    test_a_fragment_move_on_the_no_such_page_does_not_load_the_page_again,
     test_focusing_an_events_link_fetches_its_page_before_it_is_followed,
     test_pressing_an_events_link_fetches_its_page_before_the_click_is_finished,
     test_focus_lands_on_the_events_heading_after_a_page_change_and_after_back,
@@ -4063,6 +4123,8 @@ TESTS = [
     test_the_progress_bar_animates_only_where_motion_is_not_reduced,
     test_the_events_page_is_used_by_keyboard_alone_and_focus_carries_on_from_its_heading,
     test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_other_pages_load_whole,
+    test_an_address_the_dashboard_has_no_page_for_says_so_in_the_app_and_asks_for_no_events,
+    test_the_look_links_on_an_address_with_no_page_stay_on_this_host,
     test_a_hidden_events_page_makes_no_requests_and_asks_at_once_when_shown,
     test_stopping_the_server_marks_the_events_page_not_current_and_keeps_its_figures,
     test_a_new_build_on_the_api_shows_the_updated_mark_and_freezes_the_figures,

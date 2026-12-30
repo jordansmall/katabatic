@@ -533,7 +533,7 @@ fn the_apps_page_carries_only_the_configured_look_on_its_root_element_whatever_t
 fn every_other_path_answers_todays_page_without_the_apps_policy() {
     let root = scratch("app-only-events");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    for path in ["/", "/projects", "/nowhere"] {
+    for path in ["/", "/projects"] {
         let response = dashboard.get(path);
         assert!(!response.contains("Content-Security-Policy"), "{response}");
         assert!(response.contains("<style>"), "{path}: {response}");
@@ -548,7 +548,6 @@ fn the_list_pages_carry_the_refresh_script_and_others_do_not() {
     for (path, status, scripted) in [
         ("/", "HTTP/1.1 200", true),
         ("/projects", "HTTP/1.1 200", true),
-        ("/nowhere", "HTTP/1.1 404", false),
     ] {
         let response = dashboard.get(path);
         assert!(response.starts_with(status), "{path}: {response}");
@@ -1282,18 +1281,29 @@ fn serving_writes_nothing_under_the_state_root() {
 }
 
 #[test]
-fn the_look_links_on_an_unknown_path_stay_on_this_host() {
-    let root = scratch("self-links");
+fn an_address_with_no_page_answers_404_with_the_apps_page_to_say_so() {
+    let root = scratch("app-no-such-page");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let page = dashboard.get("//evil.example?look=nord");
-    assert!(
-        !page.contains("href=\"//"),
-        "a protocol-relative link leaves the host: {page}"
-    );
-    assert!(page.contains("href=\"/evil.example?"), "{page}");
-    let page = dashboard.get("/\\evil.example?look=nord");
-    assert!(!page.contains("href=\"/\\"), "{page}");
-    assert!(page.contains("href=\"/evil.example?"), "{page}");
+    let events = dashboard.get("/events");
+    for path in ["/nowhere", "/no/such/page?look=nord", "//evil.example"] {
+        let response = dashboard.get(path);
+        assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+        assert!(
+            response.contains("Content-Security-Policy"),
+            "{path}: {response}"
+        );
+        assert!(
+            response.contains("<div id=\"app\"></div>"),
+            "{path}: {response}"
+        );
+        assert!(response.contains("id=\"live\""), "{path}: {response}");
+        assert!(
+            response.contains("<title>Not found</title>"),
+            "{path}: {response}"
+        );
+        assert!(!response.contains("<main"), "{path}: {response}");
+    }
+    assert!(events.contains("<title>Events</title>"), "{events}");
 }
 
 #[test]
@@ -4529,7 +4539,7 @@ fn with_the_database_missing_no_log_is_served_and_the_page_says_why() {
 
     let other = dashboard.get("/no/such/page");
     assert!(other.starts_with("HTTP/1.1 404"), "{other}");
-    assert!(body_of(&other).contains("No such page"), "{other}");
+    assert!(body_of(&other).contains("<div id=\"app\">"), "{other}");
 }
 
 #[test]
@@ -4541,7 +4551,10 @@ fn with_the_database_missing_a_path_only_resembling_log_is_not_found() {
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get("/logfoo");
     assert!(response.starts_with("HTTP/1.1 404"), "{response}");
-    assert!(body_of(&response).contains("No such page"), "{response}");
+    assert!(
+        body_of(&response).contains("<div id=\"app\">"),
+        "{response}"
+    );
 }
 
 #[test]
@@ -6224,30 +6237,21 @@ fn an_unknown_or_absent_look_is_the_ledgers_own() {
 }
 
 /// The reply to each page that is not the Ledger or the app's, as `(path, response)`, over a State
-/// root with a status file and the committed events fixture: `/projects`, a Child's drill-in and
-/// a path with no page. `query` is `""` or a query such as `"?look=nord"`.
+/// root with a status file and the committed events fixture: `/projects` and a Child's drill-in.
+/// `query` is `""` or a query such as `"?look=nord"`.
 fn other_pages_with(query: &str) -> Vec<(String, String)> {
     let root = scratch("other-pages");
     status::write(&root, fixed_status_time(), &status_with(1, idle_slots(1))).unwrap();
     events_history::write_fixture_history(&root);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    [
-        "/projects",
-        "/child/01945f2c-0000-7000-8000-000000000007",
-        "/nowhere",
-    ]
-    .iter()
-    .map(|path| {
-        let response = dashboard.get(&format!("{path}{query}"));
-        let status_line = if *path == "/nowhere" {
-            "HTTP/1.1 404"
-        } else {
-            "HTTP/1.1 200"
-        };
-        assert!(response.starts_with(status_line), "{path}: {response}");
-        (path.to_string(), response)
-    })
-    .collect()
+    ["/projects", "/child/01945f2c-0000-7000-8000-000000000007"]
+        .iter()
+        .map(|path| {
+            let response = dashboard.get(&format!("{path}{query}"));
+            assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+            (path.to_string(), response)
+        })
+        .collect()
 }
 
 #[test]
@@ -6401,14 +6405,13 @@ fn the_method_not_allowed_page_carries_the_header_too() {
 #[test]
 fn other_pages_omit_the_age_when_the_status_file_cannot_be_shown() {
     let dashboard = Dashboard::start(&scratch("no-status-header"), &["--listen", "127.0.0.1:0"]);
-    for path in ["/projects", "/nowhere"] {
-        let response = dashboard.get(path);
-        // The refresh script names the selector, so look only at the markup after it.
-        let response = without_script(&response);
-        assert!(!response.contains("data-part=\"status-age\""), "{path}");
-        assert!(response.contains("aria-label=\"Look\""), "{path}");
-        assert!(response.contains("data-part=\"theme\""), "{path}");
-    }
+    let path = "/projects";
+    let response = dashboard.get(path);
+    // The refresh script names the selector, so look only at the markup after it.
+    let response = without_script(&response);
+    assert!(!response.contains("data-part=\"status-age\""), "{path}");
+    assert!(response.contains("aria-label=\"Look\""), "{path}");
+    assert!(response.contains("data-part=\"theme\""), "{path}");
 }
 
 /// The `(href, accessible name)` of the link inside the header's `Theme` element, the href as written in the HTML.
@@ -11380,13 +11383,12 @@ fn the_default_look_is_the_look_of_every_page() {
             description.to_str().unwrap(),
         ],
     );
-    for path in ["/projects", "/nowhere"] {
-        let response = dashboard.get(path);
-        assert!(
-            response.contains("<html lang=\"en\" data-look=\"dracula\">"),
-            "{path}: {response}"
-        );
-    }
+    let path = "/projects";
+    let response = dashboard.get(path);
+    assert!(
+        response.contains("<html lang=\"en\" data-look=\"dracula\">"),
+        "{path}: {response}"
+    );
     let response = dashboard.request("POST /events HTTP/1.1\r\nHost: x\r\n\r\n");
     assert!(response.starts_with("HTTP/1.1 405"), "{response}");
     assert!(
@@ -14054,7 +14056,6 @@ fn every_document_declares_its_language_and_keeps_its_content_in_one_main() {
         ("/", "HTTP/1.1 200"),
         ("/projects", "HTTP/1.1 200"),
         (child.as_str(), "HTTP/1.1 200"),
-        ("/nowhere", "HTTP/1.1 404"),
     ] {
         let response = dashboard.get(path);
         assert!(response.starts_with(status), "{path}: {response}");
@@ -14231,7 +14232,6 @@ fn each_documents_one_top_level_heading_names_it_and_hides_unless_the_page_shows
         ("/", "<h1 class=\"visually-hidden\">Katabatic</h1>"),
         ("/projects", "<h1 class=\"visually-hidden\">Projects</h1>"),
         (child.as_str(), "<h1>Child 1 of "),
-        ("/nowhere", "<h1 class=\"visually-hidden\">Not found</h1>"),
     ] {
         let response = dashboard.get(path);
         let page = body_of(&response);

@@ -6,6 +6,8 @@ import {
   eventsUnavailable,
   lookMenu,
   navLinks,
+  noSuchPage,
+  ownPath,
   notCurrent,
   pageHeader,
   statusAge,
@@ -163,4 +165,14 @@ test('a page on an old build, or answered in a form it cannot read, says it show
     updated,
     'Updated: the Dashboard has changed, or answered in a form this page cannot read, so this page shows what was last known until it is reloaded.',
   );
+});
+
+test('an address with no page is named in the words the server used for it', () => {
+  assert.deepEqual(noSuchPage('/evnets'), { heading: 'Not found', sentence: 'No such page: /evnets' });
+});
+
+test('a link to the page at an address never starts with two slashes, which would leave this host', () => {
+  assert.equal(ownPath('//evil.example'), '/evil.example');
+  assert.equal(ownPath('/\\evil.example'), '/evil.example');
+  assert.equal(ownPath('/no/such/page'), '/no/such/page');
 });

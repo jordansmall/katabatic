@@ -6,20 +6,24 @@ import { readLive } from './data/live.ts';
 import { createPoller, type Snapshot } from './data/poller.ts';
 import { createRouter, movedSearch } from './data/router.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
+import { noSuchPage, ownPath } from './meaning/chrome.ts';
 import { parseQuery, rawQuery } from './meaning/query.ts';
 import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
 import { EventsMain } from './presentation/events.tsx';
 import { Header } from './presentation/header.tsx';
+import { MissingMain } from './presentation/missing.tsx';
 import { Progress } from './presentation/progress.tsx';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
 let query = parseQuery(location.search);
+// Only `/events` is the Events page; at any other address the server has no page and the app says so.
+const atEvents = location.pathname === '/events';
 // The list the page was served with; only when it carries none this build can read is it asked for, before anything
 // draws, so the answer is on its way while the header is drawn.
-const eventsBlock = document.getElementById('events');
+const eventsBlock = atEvents ? document.getElementById('events') : null;
 const inlined = readEvents(eventsBlock?.textContent ?? null, eventsBlock?.dataset.etag ?? null);
-const answer = inlined === null ? loadEvents(query) : null;
+const answer = atEvents && inlined === null ? loadEvents(query) : null;
 
 const defaultLook = document.documentElement.dataset.defaultLook ?? 'ledger';
 // The first-frame script has already put this on the root element, from the same inputs.
@@ -41,6 +45,7 @@ const poller = createPoller({
   list: inlined,
   build: ownBuild,
   answered: forgetReload,
+  wantsList: atEvents,
 });
 
 // The status age in a Live view is the server's as of when it was sent, so it is aged from when it came.
@@ -59,12 +64,12 @@ function draw(): void {
     heard = at;
   }
   // The feed's links are built from `query`, so a change to it shows at the next draw.
-  const view = pageView(snapshot, query, at, heard, inForce, defaultLook);
+  const view = pageView(snapshot, query, at, heard, inForce, defaultLook, ownPath(location.pathname));
   // The same tree again: what did not change keeps its element, so focus, selection and open menus stay.
   render(
     <>
       <Header header={view.header} notice={view.notice} updated={view.updated} onLook={chooseLook} onTheme={chooseTheme} />
-      <EventsMain feed={view.feed} current={view.current} />
+      {atEvents ? <EventsMain feed={view.feed} current={view.current} /> : <MissingMain {...noSuchPage(location.pathname)} />}
       <Progress on={barOn} />
     </>,
     root,
@@ -77,7 +82,10 @@ function chooseLook(look: string): void {
   applyToRoot(rootAttributes(inForce));
   // The choice is now the reader's own, so the link's `look` no longer speaks for this visit.
   if (query.get('look') !== null) {
-    history.replaceState(history.state, '', `${location.pathname}${rawQuery(location.search).with('look', null)}`);
+    // Whole, not as a path: a path of `//host` read as an address would be another origin's.
+    const url = new URL(location.href);
+    url.search = `${rawQuery(location.search).with('look', null)}`;
+    history.replaceState(history.state, '', url.href);
     query = parseQuery(location.search);
     shownSearch = location.search;
   }
@@ -248,7 +256,8 @@ async function moveTo(search: string, href: string | null): Promise<void> {
 
 /** The query string of the Events address `target` is in a link to, if the page would move to it itself. */
 function movingLink(target: EventTarget | null): { anchor: Element; search: string } | null {
-  const anchor = target instanceof Element ? target.closest('a[href]') : null;
+  // A page with no list has nothing to move to in place; its links load whole.
+  const anchor = atEvents && target instanceof Element ? target.closest('a[href]') : null;
   // The Look menu's entries are chosen by the header's own handler, which cancels the click; a fetch would never be used.
   if (anchor?.closest('[data-part="look"]')) return null;
   if (anchor === null || (anchor.getAttribute('target') ?? '_self') !== '_self' || anchor.hasAttribute('download')) return null;
@@ -269,10 +278,10 @@ root?.addEventListener('click', (event) => {
 });
 
 addEventListener('popstate', () => {
-  // Only Events addresses are pushed by the page, so another is a document of the server's to be loaded.
-  if (location.pathname !== '/events') location.reload();
-  // Back or Forward to the page already on show (a quick Back then Forward, or duplicate entries): nothing to fetch.
-  else if (location.search === shownSearch) router.cancel();
+  // On a page with no list a popstate can only be a move within the document (a fragment): nothing to load.
+  if (!atEvents) return;
+  // Back or Forward to the page already on show (a quick Back then Forward, or a fragment move): nothing to fetch.
+  if (location.search === shownSearch) router.cancel();
   else void moveTo(location.search, null);
 });
 

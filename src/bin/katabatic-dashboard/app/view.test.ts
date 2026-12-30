@@ -63,3 +63,13 @@ test('an updated page that never had a list does not say it is loading', () => {
   assert.equal(view.notice, updated);
   assert.deepEqual(view.feed, { kind: 'sentence', text: eventsRefused('unreadable') });
 });
+
+test('a page at an address with no page marks no nav entry current and keeps the Look links at that address', () => {
+  const snapshot: Snapshot = { live, list: null, current: true, updated: false };
+  const view = pageView(snapshot, query, 1_700_000_000, 1_700_000_000, inForce, 'ledger', '/no/such/page');
+  assert.deepEqual(
+    view.header.nav.map((link) => link.current),
+    [false, false, false],
+  );
+  assert.ok(view.header.look.entries.every((entry) => entry.href.startsWith('/no/such/page')));
+});
