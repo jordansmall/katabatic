@@ -7,6 +7,7 @@ use katabatic::identity::Generator;
 use katabatic::pauses;
 use katabatic::requests;
 
+use crate::api;
 use crate::http::{Actions, Head, Response};
 
 /// The kind of Request a POST to `path` makes, if it makes one.
@@ -42,29 +43,10 @@ pub fn request(
     let Some(target) = form.get(field).filter(|target| !target.is_empty()) else {
         return Response::text(400, format!("The form names no {noun}."));
     };
-    let running = katabatic::lock::running(state_root);
-    match running {
-        katabatic::lock::Running::Process(_) | katabatic::lock::Running::OutsideNamespace => {}
-        katabatic::lock::Running::Not => {
-            return Response::text(409, running.message(state_root));
-        }
-        katabatic::lock::Running::CannotTell(_) => {
-            return Response::text(500, running.message(state_root));
-        }
-    }
-    let request = match requests::from_dashboard(&mut Generator::new(), now, kind, target) {
+    let request = match make_request(kind, state_root, target, now) {
         Ok(request) => request,
-        Err(e) => return Response::text(500, format!("cannot make the Request: {e}")),
+        Err(failure) => return Response::text(failure.status, failure.message),
     };
-    if let Err(e) = requests::write(state_root, &request) {
-        return Response::text(
-            500,
-            format!(
-                "cannot write the Request under {}: {e}",
-                state_root.display()
-            ),
-        );
-    }
     let mut response = Response::text(303, format!("Request {} made.\n", request.id));
     response.headers = vec![
         (
@@ -79,6 +61,147 @@ pub fn request(
         ("X-Katabatic-Request", request.id),
     ];
     response
+}
+
+/// Why a Request was not made: the status to answer with, the word the API names it by, and the
+/// sentence the form's page shows.
+struct NotMade {
+    status: u16,
+    word: &'static str,
+    message: String,
+}
+
+/// Makes a Request of `kind` for `target` and writes it, once Katabatic is running to take it up.
+fn make_request(
+    kind: requests::Kind,
+    state_root: &Path,
+    target: &str,
+    now: SystemTime,
+) -> Result<requests::Request, NotMade> {
+    let running = katabatic::lock::running(state_root);
+    match running {
+        katabatic::lock::Running::Process(_) | katabatic::lock::Running::OutsideNamespace => {}
+        katabatic::lock::Running::Not => {
+            return Err(NotMade {
+                status: 409,
+                word: "not-running",
+                message: running.message(state_root),
+            });
+        }
+        katabatic::lock::Running::CannotTell(_) => {
+            return Err(NotMade {
+                status: 500,
+                word: "cannot-tell",
+                message: running.message(state_root),
+            });
+        }
+    }
+    let cannot_write = |message| NotMade {
+        status: 500,
+        word: "cannot-write",
+        message,
+    };
+    let request = requests::from_dashboard(&mut Generator::new(), now, kind, target)
+        .map_err(|e| cannot_write(format!("cannot make the Request: {e}")))?;
+    requests::write(state_root, &request).map_err(|e| {
+        cannot_write(format!(
+            "cannot write the Request under {}: {e}",
+            state_root.display()
+        ))
+    })?;
+    Ok(request)
+}
+
+/// Whether `path` names one of the API's five actions, which only a POST takes.
+pub fn is_api_action(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/v0/abort"
+            | "/api/v0/check-now"
+            | "/api/v0/try-again"
+            | "/api/v0/pause"
+            | "/api/v0/resume"
+    )
+}
+
+/// Answers a POST of JSON to an API action. The refusals come in the order the form's are, so
+/// nothing is read from a client that may not act, and every answer names the build.
+pub fn api_action(
+    path: &str,
+    state_root: &Path,
+    actions: &Actions,
+    head: &Head,
+    now: SystemTime,
+    read_body: impl FnOnce() -> Result<Vec<u8>, Response>,
+) -> Response {
+    let refused = |status, word: &str| {
+        api::named_by_build(Response::json(
+            status,
+            &serde_json::json!({ "error": word }),
+        ))
+    };
+    let Some(expected) = actions.token.as_deref() else {
+        return refused(403, "actions-off");
+    };
+    if same_origin(actions, head).is_err() {
+        return refused(403, "other-origin");
+    }
+    let is_json = head.content_type.as_deref().is_some_and(|value| {
+        value
+            .split(';')
+            .next()
+            .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
+    });
+    if !is_json {
+        return refused(415, "not-json");
+    }
+    match head.token.as_deref() {
+        None => return refused(403, "no-token"),
+        Some(sent) if !same_bytes(sent.as_bytes(), expected.as_bytes()) => {
+            return refused(403, "stale-page");
+        }
+        Some(_) => {}
+    }
+    let body = match read_body() {
+        Ok(body) => body,
+        Err(failure) => {
+            // The body that did not arrive in time is the one 400 `read_body` gives with a length.
+            return match (failure.status, head.content_length) {
+                (413, _) => refused(413, "too-large"),
+                (_, None) => refused(400, "no-length"),
+                _ => refused(400, "bad-body"),
+            };
+        }
+    };
+    let kind = match path {
+        "/api/v0/abort" => requests::Kind::Abort,
+        "/api/v0/check-now" => requests::Kind::CheckNow,
+        "/api/v0/try-again" => requests::Kind::TryAgain,
+        _ => return api::method_not_allowed(),
+    };
+    let field = if kind == requests::Kind::Abort {
+        "child"
+    } else {
+        "project"
+    };
+    let target = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|body| {
+            body.get(field)?
+                .as_str()
+                .filter(|target| !target.is_empty())
+                .map(str::to_string)
+        });
+    let Some(target) = target else {
+        return refused(400, "bad-body");
+    };
+    match make_request(kind, state_root, &target, now) {
+        Ok(request) => api::named_by_build(Response::json(
+            202,
+            &serde_json::json!({ "id": request.id }),
+        )),
+        Err(failure) => refused(failure.status, failure.word),
+    }
 }
 
 /// Whether a POST to `path` pauses or resumes a Project, which it does with a file, not a Request.

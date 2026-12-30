@@ -232,6 +232,10 @@ fn answer(
             actions,
             now,
         )
+    } else if method == "POST" && actions::is_api_action(path) {
+        actions::api_action(path, state_root, actions, &head, now, || {
+            read_body(stream, &head)
+        })
     } else if let Some(kind) =
         actions::kind_posted_to(path).filter(|_| method == "POST" && actions.token.is_some())
     {
@@ -249,6 +253,7 @@ fn answer(
     };
     let reason = match response.status {
         200 => "OK",
+        202 => "Accepted",
         206 => "Partial Content",
         303 => "See Other",
         304 => "Not Modified",
@@ -258,6 +263,7 @@ fn answer(
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Content Too Large",
+        415 => "Unsupported Media Type",
         416 => "Range Not Satisfiable",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
@@ -336,6 +342,10 @@ pub struct Head {
     pub host: Option<String>,
     pub origin: Option<String>,
     pub referer: Option<String>,
+    /// The `Content-Type` header's value.
+    pub content_type: Option<String>,
+    /// The `X-Katabatic-Token` header's value: how the API's actions carry the token.
+    pub token: Option<String>,
     pub content_length: Option<usize>,
     /// Whether the connection stays open after the answer. Only a GET or HEAD without a body
     /// does: any other request's unread body would be parsed as the next request.
@@ -410,6 +420,8 @@ fn request_head(
         host: header_value(headers, "host"),
         origin: header_value(headers, "origin"),
         referer: header_value(headers, "referer"),
+        content_type: header_value(headers, "content-type"),
+        token: header_value(headers, "x-katabatic-token"),
         content_length: match length {
             Length::Agreed(n) => Some(n),
             Length::Absent | Length::Invalid => None,

@@ -76,7 +76,7 @@ pub fn route(
     named_by_build(response)
 }
 
-fn named_by_build(mut response: Response) -> Response {
+pub fn named_by_build(mut response: Response) -> Response {
     response
         .headers
         .push(("X-Katabatic-Build", env!("KATABATIC_BUILD").to_string()));
