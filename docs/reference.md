@@ -3916,7 +3916,9 @@ instance to read what happened after a crash.
   <addr>` on stdout. A non-loopback address also prints a warning on stderr at
   start that it is serving every Project's logs unauthenticated.
 - It answers `GET` and `HEAD` and, with actions on, `POST` to `/abort`,
-  `/check-now`, `/try-again`, `/pause` and `/resume` (see below). Any other method, and any `POST` with actions off, is answered `405`
+  `/check-now`, `/try-again`, `/pause` and `/resume` (see below), and the same
+  five as JSON under `/api/v0`, the app's private API, which
+  `/api/v0/openapi.json` describes. Any other method, and any other `POST` with actions off, is answered `405`
   with `Allow: GET, HEAD`; `404` is for a path that is not below. It is a plain HTTP server on the
   standard library, one thread per connection and at most 32 at once; a
   connection beyond that is answered `503`.
@@ -4580,7 +4582,12 @@ Project's place on the Ledger and on its card on the Projects page:
   The check is made on the address actually bound, so an inherited
   `--listener` is held to it too. The Dashboard has no authentication of its
   own; the setting only records that a proxy supplies it.
-- Every `POST` is checked before anything is written, in this order, and
+- A `POST` to an action under `/api/v0` is held to the same address rules,
+  and also needs a JSON content type and the page's token in an
+  `X-Katabatic-Token` header, so a plain form from another site cannot make
+  it. It is turned away with a typed reason in JSON rather than a sentence,
+  and with actions off it is answered `403`.
+- Every other `POST` is checked before anything is written, in this order, and
   turned away with a plain-text sentence saying why: `403` when it names
   neither `Origin` nor `Referer` (the first is used when both are sent), or the
   one it names is not the host and port of its `Host` header, or, unless
