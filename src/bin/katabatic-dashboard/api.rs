@@ -2,19 +2,25 @@
 //! answers facts, never sentences: times are epoch seconds, and every answer comes from the read
 //! model's typed readings, never from the Events database itself.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{Event, Open, kinds};
-use katabatic::status_reader::{self, HoldCause, Unread};
+use katabatic::read_model::{Child, SlotChildren};
+use katabatic::status_reader::{self, HoldCause, Status, Unread};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::events::FromQuery;
 use crate::http::{Actions, Response};
+use crate::ledger;
 use crate::pages::{status_epoch, status_projects};
 use crate::query::Query;
-use crate::read_model::{self, FeedEntry, FeedFilter, Reading, Unavailable, unix_seconds};
+use crate::read_model::{
+    self, FeedEntry, FeedFilter, ReadModel, Reading, Unavailable, unix_seconds,
+};
+use crate::usage;
 
 pub fn route(
     state_root: &Path,
@@ -35,6 +41,13 @@ pub fn route(
 struct Live {
     status: StatusFile,
     actions: bool,
+    /// `null` when there is no status to read it from.
+    pool: Option<LivePool>,
+    children: Vec<LiveChild>,
+    /// `null` while the Events database answers; else why it does not, for the parts that rest on
+    /// it besides `usage`: a Holder's `id`, and a Child's `phase`, `building` and `ciWait`.
+    events: Option<NotAvailable>,
+    usage: LiveUsage,
     projects: Vec<LiveProject>,
 }
 
@@ -63,13 +76,38 @@ enum Why {
 }
 
 fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Response {
-    let (status, projects) = match status_reader::read_tolerant_or_why(state_root) {
+    let read = status_reader::read_tolerant_or_why(state_root);
+    let model = read_model::open(state_root);
+    let held = match (&read, &model) {
+        (Ok(status), Ok(model)) => model.children_of_slots(&ledger::holders(status)),
+        _ => SlotChildren::default(),
+    };
+    let events = model
+        .as_ref()
+        .err()
+        .or(held.unavailable.as_ref())
+        .map(|why| NotAvailable {
+            unavailable: Case::of(why),
+        });
+    let children = read
+        .as_ref()
+        .map(|status| {
+            let busy = status.pool.slots.iter().filter(|slot| slot.state == "busy");
+            busy.map(|slot| LiveChild::of(status, slot, ledger::matched(&held.children, slot)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let (status, pool, projects) = match &read {
         Ok(status) => {
-            let written = status_epoch(&status);
+            let written = status_epoch(status);
             // A status written in the future (a clock set back) is as fresh as one can be.
             let age = written.zip(epoch(now)).map(|(w, n)| n.saturating_sub(w));
             let projects = status.projects.iter().map(LiveProject::from).collect();
-            (StatusFile::Read { written, age }, projects)
+            (
+                StatusFile::Read { written, age },
+                Some(LivePool::of(status, &held.children)),
+                projects,
+            )
         }
         Err(unread) => {
             let unreadable = match unread {
@@ -77,7 +115,7 @@ fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Response {
                 Unread::Unreadable => Why::Unreadable,
                 Unread::NotJson => Why::NotJson,
             };
-            (StatusFile::Unreadable { unreadable }, Vec::new())
+            (StatusFile::Unreadable { unreadable }, None, Vec::new())
         }
     };
     Response::json(
@@ -85,15 +123,111 @@ fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Response {
         &Live {
             status,
             actions: actions.token.is_some(),
+            pool,
+            children,
+            events,
+            usage: LiveUsage::of(&model, epoch(now).and_then(|now| i64::try_from(now).ok())),
             projects,
         },
     )
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LivePool {
+    /// `null` when the file gives no size that reads.
+    size: Option<u64>,
+    slots: Vec<LiveSlot>,
+    starting_turn: Option<LiveStartingTurn>,
+}
+
+#[derive(Serialize)]
+struct LiveSlot {
+    slot: Option<u64>,
+    /// The writer's word for it: `idle` or `busy`.
+    state: String,
+    /// Who holds it; `null` for a Slot that is not busy.
+    holder: Option<SlotHolder>,
+}
+
+/// A Child that holds a Slot, by the identities it is known by.
+#[derive(Serialize)]
+struct SlotHolder {
+    project: Option<String>,
+    /// The Child's number, which restarts with each Katabatic.
+    child: Option<u64>,
+    /// The identity the Events database keys it by; `null` while the Events database cannot say.
+    id: Option<String>,
+    /// `null` until the Child has claimed one, or when the tracker's id is not a number.
+    issue: Option<u64>,
+    /// One an earlier Katabatic left, still holding the Slot until its process is gone.
+    leftover: bool,
+}
+
+impl LivePool {
+    fn of(status: &Status, found: &[(u64, Child)]) -> Self {
+        LivePool {
+            size: status.pool.size,
+            slots: status
+                .pool
+                .slots
+                .iter()
+                .map(|slot| LiveSlot {
+                    slot: slot.slot,
+                    state: slot.state.clone(),
+                    holder: (slot.state == "busy")
+                        .then(|| SlotHolder::of(status, slot, ledger::matched(found, slot))),
+                })
+                .collect(),
+            starting_turn: status
+                .pool
+                .starting_turn
+                .as_ref()
+                .map(|turn| LiveStartingTurn {
+                    child: turn.child,
+                    since: turn.since.as_deref().and_then(unix_seconds),
+                }),
+        }
+    }
+}
+
+impl SlotHolder {
+    fn of(status: &Status, slot: &status_reader::Slot, matched: Option<&Child>) -> Self {
+        let live = ledger::live_child(status, slot);
+        let leftover = match live {
+            Some(_) => None,
+            None => status.leftovers.iter().find(|l| Some(l.slot) == slot.slot),
+        };
+        SlotHolder {
+            project: live
+                .and_then(|c| c.project.clone())
+                .or_else(|| leftover.and_then(|l| l.project.clone()))
+                .or_else(|| slot.project.clone()),
+            child: live
+                .and_then(|c| c.child)
+                .or_else(|| leftover.and_then(|l| l.child))
+                .or(slot.child),
+            id: matched.and_then(|child| child.id.clone()),
+            issue: live
+                .and_then(|c| c.issue.as_deref())
+                .or_else(|| leftover.and_then(|l| l.issue.as_deref()))
+                .and_then(|issue| issue.parse().ok()),
+            leftover: leftover.is_some(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct LiveStartingTurn {
+    child: Option<u64>,
+    since: Option<i64>,
 }
 fn epoch(time: SystemTime) -> Option<u64> {
     Some(time.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct LiveProject {
     name: String,
     /// `null` when the file says nothing that reads.
@@ -101,6 +235,88 @@ struct LiveProject {
     asleep: bool,
     held: Vec<Hold>,
     pause: Option<LivePause>,
+    /// `null` while no Tracker is known, as when the Project is disabled.
+    tracker: Option<LiveTracker>,
+    /// `null` while the writer holds no Weight for the Project, as when it is disabled.
+    weight: Option<u64>,
+    /// `null` when the Project has no Cap or is disabled.
+    cap: Option<u64>,
+    /// `null` when the file gives no count that reads.
+    running: Option<u64>,
+    probe_failed: bool,
+    probe_interval_seconds: Option<u64>,
+    sweep_failing: bool,
+    /// `null` until the Project's first sweep ends.
+    last_sweep: Option<LiveSweep>,
+    /// `null` unless the Project is Backing off.
+    backing_off: Option<LiveBackingOff>,
+    /// By the kind asked about: `recover`, `research` or `work`.
+    demand: BTreeMap<String, LiveDemand>,
+    external_blockers: Vec<LiveBlocker>,
+    held_on_route: u64,
+    older_build_children: Vec<LiveOlderBuild>,
+    pin: Option<String>,
+    spindrift_version: Option<String>,
+    /// `null` when the file gives none; empty when the Project has no window of its own.
+    awake_window: Option<Vec<LiveSpan>>,
+}
+
+#[derive(Serialize)]
+struct LiveTracker {
+    name: String,
+    scope: String,
+}
+
+#[derive(Serialize)]
+struct LiveSweep {
+    /// Epoch seconds; `null` when the file gives no time that reads.
+    ended: Option<i64>,
+    succeeded: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveBackingOff {
+    failures: u64,
+    /// Epoch seconds the Trial Child may start; `null` while it runs.
+    next_trial: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct LiveDemand {
+    /// `null` while no ask has succeeded.
+    count: Option<u64>,
+    /// Epoch seconds the latest ask began.
+    asked: Option<i64>,
+    failed: bool,
+}
+
+#[derive(Serialize)]
+struct LiveBlocker {
+    issue: String,
+    blocker: String,
+    /// The configured Project that owns the blocker, when one does.
+    project: Option<String>,
+    /// `open` or `unreadable`.
+    state: String,
+    /// What the launcher said, only for `unreadable`.
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct LiveOlderBuild {
+    child: Option<u64>,
+    slot: Option<u64>,
+    build: String,
+}
+
+/// A span of a Project's Awake window, as the Configuration wrote it: `HH:MM` in the host's zone.
+#[derive(Serialize)]
+struct LiveSpan {
+    start: String,
+    end: String,
+    /// `mon` to `sun`; `null` is every day.
+    days: Option<Vec<String>>,
 }
 
 impl From<&status_reader::Project> for LiveProject {
@@ -111,6 +327,69 @@ impl From<&status_reader::Project> for LiveProject {
             asleep: project.asleep,
             held: project.held.iter().map(Hold::from).collect(),
             pause: project.pause.as_ref().map(LivePause::from),
+            tracker: project.tracker.as_ref().map(|tracker| LiveTracker {
+                name: tracker.name.clone(),
+                scope: tracker.scope.clone(),
+            }),
+            weight: project.weight,
+            cap: project.cap,
+            running: project.running,
+            probe_failed: project.probe_failed,
+            probe_interval_seconds: project.probe_interval_seconds,
+            sweep_failing: project.sweep_failing,
+            last_sweep: project.last_sweep.as_ref().map(|sweep| LiveSweep {
+                ended: unix_seconds(&sweep.ended),
+                succeeded: sweep.succeeded,
+            }),
+            backing_off: project.backing_off.as_ref().map(|backing| LiveBackingOff {
+                failures: backing.failures,
+                next_trial: backing.next_trial.as_deref().and_then(unix_seconds),
+            }),
+            demand: project
+                .demand
+                .iter()
+                .map(|(kind, demand)| {
+                    let live = LiveDemand {
+                        count: demand.count,
+                        asked: unix_seconds(&demand.asked),
+                        failed: demand.failed,
+                    };
+                    (kind.clone(), live)
+                })
+                .collect(),
+            external_blockers: project
+                .external_blockers
+                .iter()
+                .map(|blocker| LiveBlocker {
+                    issue: blocker.issue.clone(),
+                    blocker: blocker.blocker.clone(),
+                    project: blocker.project.clone(),
+                    state: blocker.state.clone(),
+                    error: blocker.error.clone(),
+                })
+                .collect(),
+            held_on_route: project.held_on_route,
+            older_build_children: project
+                .older_build_children
+                .iter()
+                .map(|child| LiveOlderBuild {
+                    child: child.child,
+                    slot: child.slot,
+                    build: child.build.clone(),
+                })
+                .collect(),
+            pin: project.pin.clone(),
+            spindrift_version: project.spindrift_version.clone(),
+            awake_window: project.awake_window.as_ref().map(|window| {
+                window
+                    .iter()
+                    .map(|span| LiveSpan {
+                        start: span.start.clone(),
+                        end: span.end.clone(),
+                        days: span.days.clone(),
+                    })
+                    .collect()
+            }),
         }
     }
 }
@@ -476,12 +755,180 @@ enum Case {
     NoViews,
 }
 
+impl Case {
+    fn of(why: &Unavailable) -> Self {
+        match why {
+            Unavailable::Missing => Case::Missing,
+            Unavailable::Unopenable(_) => Case::Unopenable,
+            Unavailable::Unreadable(_) => Case::Unreadable,
+            Unavailable::NoViews => Case::NoViews,
+        }
+    }
+}
+
+/// What a part of an answer that rests on the Events database is when the database cannot be read.
+#[derive(Serialize)]
+struct NotAvailable {
+    unavailable: Case,
+}
+
 fn unavailable(why: &Unavailable) -> Response {
-    let case = match why {
-        Unavailable::Missing => Case::Missing,
-        Unavailable::Unopenable(_) => Case::Unopenable,
-        Unavailable::Unreadable(_) => Case::Unreadable,
-        Unavailable::NoViews => Case::NoViews,
-    };
-    Response::json(503, &serde_json::json!({ "unavailable": case }))
+    Response::json(
+        503,
+        &NotAvailable {
+            unavailable: Case::of(why),
+        },
+    )
+}
+
+/// The Last 24 hours: how many of each Project's Children were running, per half hour.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum LiveUsage {
+    Counted(Usage),
+    Unavailable(NotAvailable),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Usage {
+    bucket_seconds: i64,
+    /// Oldest first; the last is the half hour that holds now.
+    buckets: Vec<UsageBucket>,
+    /// Over the buckets that have data; `null` when none does.
+    summary: Option<UsageSummary>,
+}
+
+#[derive(Serialize)]
+struct UsageBucket {
+    /// Epoch seconds the half hour begins.
+    start: i64,
+    /// `null` when the Events database does not reach back over the whole half hour, which is not
+    /// the same as nothing running.
+    segments: Option<Vec<UsageSegment>>,
+}
+
+#[derive(Serialize)]
+struct UsageSegment {
+    project: String,
+    /// The average number of the Project's Children running over the half hour.
+    value: f64,
+}
+
+/// The busiest half hour, by its index in `buckets` (the most recent when several tie), and the
+/// Slots in use then and on average.
+#[derive(Serialize)]
+struct UsageSummary {
+    busiest: usize,
+    total: f64,
+    mean: f64,
+}
+
+impl LiveUsage {
+    fn of(model: &Result<ReadModel, Unavailable>, now: Option<i64>) -> Self {
+        let now = now.unwrap_or_default();
+        let spans = match model {
+            Ok(model) => model.spans(usage::window_start(now)),
+            Err(why) => Err(why.clone()),
+        };
+        match spans {
+            Ok(spans) => {
+                let built = usage::build(now, &spans.children, spans.oldest, None);
+                LiveUsage::Counted(Usage {
+                    bucket_seconds: usage::BUCKET_SECS,
+                    buckets: built
+                        .buckets
+                        .into_iter()
+                        .map(|bucket| UsageBucket {
+                            start: bucket.start,
+                            segments: bucket.segments.map(|segments| {
+                                segments
+                                    .into_iter()
+                                    .map(|segment| UsageSegment {
+                                        project: segment.project,
+                                        value: segment.value,
+                                    })
+                                    .collect()
+                            }),
+                        })
+                        .collect(),
+                    summary: built.summary.map(|summary| UsageSummary {
+                        busiest: summary.busiest,
+                        total: summary.total,
+                        mean: summary.mean,
+                    }),
+                })
+            }
+            Err(why) => LiveUsage::Unavailable(NotAvailable {
+                unavailable: Case::of(&why),
+            }),
+        }
+    }
+}
+
+/// A Child running in a Slot, with the facts the Ledger's card shows of it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveChild {
+    slot: Option<u64>,
+    #[serde(flatten)]
+    holder: SlotHolder,
+    /// `null` for a leftover the Events database cannot name the kind of.
+    kind: Option<String>,
+    /// Epoch seconds; `null` when no start reads.
+    started_at: Option<i64>,
+    /// The pass it is on, by the word the Events database records; `null` before it has a Box.
+    phase: Option<String>,
+    /// Building its Box image, which takes the pass's place until it ends.
+    building: bool,
+    /// `null` unless it is waiting on CI.
+    ci_wait: Option<LiveCiWait>,
+    /// `null` unless it is waiting out a limit of its Model account.
+    waiting: Option<LiveWaiting>,
+}
+
+/// The pull request and CI run it waits for, by their numbers; each `null` when its URL gives none.
+#[derive(Serialize)]
+struct LiveCiWait {
+    pr: Option<u64>,
+    run: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct LiveWaiting {
+    /// Epoch seconds the limit resets; `null` when it reported none, or none that reads.
+    reset: Option<i64>,
+}
+
+impl LiveChild {
+    fn of(status: &Status, slot: &status_reader::Slot, matched: Option<&Child>) -> Self {
+        let live = ledger::live_child(status, slot);
+        let kind = match (live, matched.and_then(|child| child.kind.as_ref())) {
+            (Some(live), _) => Some(live.kind.clone()),
+            (None, Some(Open::Known(kind))) => Some(kind.name().to_string()),
+            _ => None,
+        };
+        let started = matched
+            .and_then(|child| child.started.as_deref())
+            .or_else(|| live?.started.as_deref());
+        LiveChild {
+            slot: slot.slot,
+            holder: SlotHolder::of(status, slot, matched),
+            kind,
+            started_at: started.and_then(unix_seconds),
+            phase: matched.and_then(|child| child.phase.clone()),
+            building: matched.is_some_and(|child| child.building),
+            ci_wait: matched
+                .and_then(|child| child.ci_wait.as_ref())
+                .map(|wait| LiveCiWait {
+                    pr: page_number(&wait.pr_url),
+                    run: wait.run_url.as_deref().and_then(page_number),
+                }),
+            waiting: live
+                .and_then(|child| child.waiting.as_ref())
+                .map(|waiting| LiveWaiting {
+                    reset: waiting.reset.as_deref().and_then(unix_seconds),
+                }),
+        }
+    }
 }
