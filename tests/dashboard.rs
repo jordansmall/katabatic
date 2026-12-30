@@ -1268,8 +1268,6 @@ fn a_value_a_newer_build_wrote_where_this_one_has_cases_leaves_the_event_unreada
             r#""event":"request-accepted","request":"r","kind":"check-now","target":"demo","origin":{"via":"web","url":"https://x.test/r"}"#,
         ),
         at(r#""event":"request-refused","request":"r","reason":"too-sunny""#),
-        at(r#""event":"held","project":"demo","cause":"mood","detail":"https://x.test/h""#),
-        at(r#""event":"hold-ended","project":"demo","cause":"mood""#),
         at(
             r#""event":"paused","project":"demo","ends":"2026-01-03T02:00:00Z","origin":{"via":"web"}"#,
         ),
@@ -1280,6 +1278,40 @@ fn a_value_a_newer_build_wrote_where_this_one_has_cases_leaves_the_event_unreada
 
         assert_eq!(events.len(), 1, "{line}");
         assert_eq!(events[0]["kind"], "unreadable", "{line}: {events:?}");
+    }
+}
+
+#[test]
+fn a_hold_of_a_cause_a_newer_build_wrote_arrives_as_a_hold_with_an_unknown_cause() {
+    let at = |tail: &str| format!(r#"{{"schema":1,"at":"2026-01-03T01:00:00Z",{tail}}}"#);
+    let cases = [
+        (
+            "held",
+            r#""cause":"mood","detail":"https://x.test/h","deep":{"a":[1]}"#,
+            Some("mood"),
+        ),
+        ("hold-ended", r#""cause":"mood""#, Some("mood")),
+        ("held", r#""cause":7,"detail":"x""#, None),
+        ("hold-ended", r#""detail":"x""#, None),
+    ];
+
+    for (kind, tail, name) in cases {
+        let line = at(&format!(r#""event":"{kind}","project":"demo",{tail}"#));
+
+        let events = api_events_of(&[&line]);
+
+        assert_eq!(
+            events,
+            [serde_json::json!({
+                "kind": kind,
+                "id": "01945f2c-0000-7000-8000-000000000001",
+                "at": 1_767_402_000,
+                "project": "demo",
+                "cause": "unknown",
+                "name": name,
+            })],
+            "{line}"
+        );
     }
 }
 
@@ -1439,6 +1471,8 @@ const API_GOLDEN_KINDS: &[&str] = &[
     r#""event":"held","project":"demo","cause":"credentials","need":[["TOKEN","USER"],["KEY"]],"files":[{"path":"/c/token","problem":"unreadable","line":3}]"#,
     r#""event":"held","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"213"}],"history":"claimed twice","stampedAt":"2026-01-03T00:45:00Z""#,
     r#""event":"hold-ended","project":"demo","cause":"foreign-claim","issues":[{"kind":"work","issue":"213"}]"#,
+    r#""event":"held","project":"demo","cause":"mood","detail":"https://x.test/h","deep":{"a":[1]}"#,
+    r#""event":"hold-ended","project":"demo","cause":"mood""#,
     r#""event":"box-built","project":"demo","result":"passed","output":"/l/box.log","seconds":95"#,
     r#""event":"foreign-claims-changed","project":"demo","issues":[{"kind":"research","issue":"214"}]"#,
     r#""event":"external-blockers-changed","project":"demo","issues":[{"issue":"215","blocker":"other/repo#5","project":"other","state":"unreadable","error":"tracker said no"}]"#,
