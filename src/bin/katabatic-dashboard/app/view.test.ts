@@ -160,10 +160,11 @@ test('a Ledger page without its parts says each is loading; History that was ref
   assert.equal(view({ live })?.ledger.kind, 'view');
 });
 
-test('the nav link to the Ledger carries the look and theme in force only while the server still draws the Ledger', () => {
+test('the nav link to the Ledger is the app\'s own whether or not the Dashboard offers actions', () => {
   const none = { live: null, list: null, projects: null, child: null, history: null, current: true, updated: false } as Snapshot;
   const inNord = { look: 'nord', theme: 'dark' } as const;
   const hrefOf = (snapshot: Snapshot) => pageView(snapshot, query, 0, 0, inNord, 'ledger', '/events').header.nav[0]?.href;
-  assert.equal(hrefOf({ ...none, live: { ...live, actions: true } }), '/?look=nord&theme=dark');
+  assert.equal(hrefOf({ ...none, live: { ...live, actions: true } }), '/');
   assert.equal(hrefOf({ ...none, live: { ...live, actions: false } }), '/');
+  assert.equal(hrefOf(none), '/');
 });

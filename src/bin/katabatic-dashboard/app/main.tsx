@@ -25,10 +25,9 @@ import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
 let query = parseQuery(location.search);
-// Only `/events`, `/projects`, a Child's and, when the Dashboard offers no actions, `/` are pages; at any other address the
-// server has none and the app says so. The page on show changes as the app moves between them. The server serves the app
-// at `/` only when it offers no actions, so the page at `/` is the app's Ledger as it is loaded.
-let shownPath: PagePath | null = pagePath(location.pathname, true);
+// Only `/`, `/events`, `/projects` and a Child's are pages; at any other address the server has none and the app says so.
+// The page on show changes as the app moves between them.
+let shownPath: PagePath | null = pagePath(location.pathname);
 // The list the page was served with; only when it carries none this build can read is it asked for, before anything
 // draws, so the answer is on its way while the header is drawn.
 const eventsBlock = shownPath === '/events' ? document.getElementById('events') : null;
@@ -75,10 +74,6 @@ const poller = createPoller({
   wantsChild: bootChild ?? undefined,
   wantsHistory: shownPath === '/',
 });
-
-// `/` is the app's page while the page is on it, and from any other once Live says the Dashboard offers no actions:
-// with actions the server draws the Ledger, so a link to it is a page load.
-const ledgerMoved = (): boolean => shownPath === '/' || poller.snapshot().live?.actions === false;
 
 // A page served without the token has no actions to offer: the server would refuse each of them.
 const token = readToken(document);
@@ -375,7 +370,7 @@ function movingLink(target: EventTarget | null): { anchor: Element; path: PagePa
   // The Look menu's entries are chosen by the header's own handler, which cancels the click; a fetch would never be used.
   if (anchor?.closest('[data-part="look"]')) return null;
   if (anchor === null || (anchor.getAttribute('target') ?? '_self') !== '_self' || anchor.hasAttribute('download')) return null;
-  const moved = movedPage(anchor.getAttribute('href') ?? '', document.baseURI, ledgerMoved());
+  const moved = movedPage(anchor.getAttribute('href') ?? '', document.baseURI);
   return moved === null ? null : { anchor, ...moved };
 }
 
@@ -393,10 +388,10 @@ root?.addEventListener('click', (event) => {
 
 addEventListener('popstate', () => {
   // On a page with no list a popstate can only be a move within the document (a fragment): nothing to load.
-  const path = pagePath(location.pathname, ledgerMoved());
+  const path = pagePath(location.pathname);
   if (shownPath === null) return;
   if (path === null) {
-    // The app only pushes addresses it draws, so one it no longer draws (`/` once actions came on) is the server's.
+    // The app only pushes addresses it draws, so one it does not draw is the server's.
     location.reload();
     return;
   }

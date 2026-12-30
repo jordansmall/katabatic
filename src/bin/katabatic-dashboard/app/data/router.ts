@@ -15,25 +15,22 @@ export type PagePath = '/' | '/events' | '/projects' | ChildPath;
 /** The id a Child's address names, when it is one the server takes as plain (`markup::is_plain`). */
 export const childId = (path: string): string | null => /^\/child\/([A-Za-z0-9._~:-]+)$/.exec(path)?.[1] ?? null;
 
-/**
- * `ledger`: whether `/` is the app's Ledger. The server keeps its own Ledger there while it offers actions, so
- * a move to `/` is then a page load.
- */
-export const pagePath = (path: string, ledger = false): PagePath | null =>
-  path === '/' ? (ledger ? path : null) : path === '/events' || path === '/projects' ? path : childId(path) === null ? null : (path as ChildPath);
+/** `path` as one of the pages the app draws, or `null` for an address the server answers. */
+export const pagePath = (path: string): PagePath | null =>
+  path === '/' || path === '/events' || path === '/projects' ? path : childId(path) === null ? null : (path as ChildPath);
 
 /**
  * The page and query string (with its `?`, or empty) of `href`, resolved against the document's `base`, when it is a
  * same-origin address of a page the app draws; else `null`. An address with a fragment is the browser's: it scrolls to it.
  */
-export function movedPage(href: string, base: string, ledger = false): { path: PagePath; search: string } | null {
+export function movedPage(href: string, base: string): { path: PagePath; search: string } | null {
   let url;
   try {
     url = new URL(href, base);
   } catch {
     return null;
   }
-  const path = pagePath(url.pathname, ledger);
+  const path = pagePath(url.pathname);
   if (url.origin !== new URL(base).origin || path === null || url.hash !== '') return null;
   return { path, search: url.search };
 }
