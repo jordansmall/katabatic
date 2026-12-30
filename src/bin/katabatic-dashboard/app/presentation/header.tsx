@@ -74,15 +74,17 @@ function Age({ age }: { age: AgeLine }) {
   );
 }
 
-/** `notice`: what the page says while what it shows is not current; `null` when it is. */
+/** `notice`: what the page says while what it shows is not current; `null` when it is. `updated`: it is the updated mark. */
 export function Header({
   header,
   notice,
+  updated,
   onLook,
   onTheme,
 }: {
   header: PageHeader;
   notice: string | null;
+  updated: boolean;
   onLook: (value: string) => void;
   onTheme: (next: Theme) => void;
 }) {
@@ -101,7 +103,7 @@ export function Header({
       <div>
         {age !== null && <Age age={age} />}
         {/* Always mounted: a live region that arrives with its text is often not announced. */}
-        <p role="status">{notice !== null && <span data-part="not-current">{notice}</span>}</p>
+        <p role="status">{notice !== null && <span data-part={updated ? 'updated' : 'not-current'}>{notice}</span>}</p>
         <details aria-label="Look" data-part="look">
           <summary>{look.summary}</summary>
           <ul>

@@ -1,5 +1,6 @@
 import { render } from 'preact';
 import { applyToRoot, remember, remembered } from './data/appearance.ts';
+import { freezable } from './data/clock.ts';
 import { loadEvents, readEvents } from './data/feed.ts';
 import { readLive } from './data/live.ts';
 import { createPoller, type Snapshot } from './data/poller.ts';
@@ -21,6 +22,8 @@ const defaultLook = document.documentElement.dataset.defaultLook ?? 'ledger';
 // The first-frame script has already put this on the root element, from the same inputs.
 let inForce = appearance(query.get('look'), remembered(), defaultLook);
 const now = (): number => Date.now() / 1000;
+// Once the page is updated its figures stop where they were, so they are not mistaken for live ones.
+const clock = freezable(now);
 const visible = (): boolean => document.visibilityState === 'visible';
 
 const poller = createPoller({
@@ -39,16 +42,17 @@ let heardLive: Snapshot['live'] = poller.snapshot().live;
 function draw(): void {
   if (!root) return;
   const snapshot = poller.snapshot();
+  const at = clock(snapshot.updated);
   if (snapshot.live !== heardLive) {
     heardLive = snapshot.live;
-    heard = now();
+    heard = at;
   }
   // The feed's links are built from `query`, so a change to it shows at the next draw.
-  const view = pageView(snapshot, query, now(), heard, inForce, defaultLook);
+  const view = pageView(snapshot, query, at, heard, inForce, defaultLook);
   // The same tree again: what did not change keeps its element, so focus, selection and open menus stay.
   render(
     <>
-      <Header header={view.header} notice={view.notice} onLook={chooseLook} onTheme={chooseTheme} />
+      <Header header={view.header} notice={view.notice} updated={view.updated} onLook={chooseLook} onTheme={chooseTheme} />
       <EventsMain feed={view.feed} current={view.current} />
     </>,
     root,
@@ -74,14 +78,17 @@ function chooseTheme(theme: Theme): void {
   draw();
 }
 
-poller.subscribe(draw);
+poller.subscribe(() => {
+  draw();
+  if (poller.snapshot().updated) tick(); // stops the clock's interval; ticking cannot change a frozen page
+});
 draw();
 
 // Ages and day headings move with the clock, not with answers; nothing is drawn while the page is hidden.
 let ticking: ReturnType<typeof setInterval> | null = null;
 function tick(): void {
   if (ticking !== null) clearInterval(ticking);
-  ticking = visible() ? setInterval(draw, 1000) : null;
+  ticking = visible() && !poller.snapshot().updated ? setInterval(draw, 1000) : null;
 }
 tick();
 document.addEventListener('visibilitychange', () => {

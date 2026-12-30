@@ -158,3 +158,7 @@ export const eventsRefused = (why: 'unreadable' | 'failed'): string =>
 
 /** Said beside the status age while the page cannot reach the server and shows what it last knew. */
 export const notCurrent = 'Not current: the Dashboard cannot be reached, so this is what was last known.';
+
+/** Said in place of `notCurrent` once a newer build is serving, or the server answers in a form this build cannot read. */
+export const updated =
+  'Updated: the Dashboard has changed, or answered in a form this page cannot read, so this page shows what was last known until it is reloaded.';
